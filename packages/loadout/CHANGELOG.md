@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
+  deny written before it. loadout now places its rules so that the stricter of two rules
+  for one command holds, yours or another item's; your own entries keep their order. Rules
+  in the wrong order read `stale`, and the next `moxi loadout install` puts them right.
+  Where a later, laxer rule still wins, `status` and `install` name both. An allow that
+  can't be written without lifting a deny or ask, because of a wildcard such as
+  `"ba*": "ask"`, is left out and its item reads `blocked`.
+- Fixed: a rule for `curl` in OpenCode also held for `curlish`. loadout now writes
+  `curl *`, and the next install rewrites the older form; one you edited waits for
+  `--replace`.
+- Fixed: an item's own `bash` table under its `opencode` key replaced the shell rules of
+  every other item. Its patterns now stand beside them.
+- An OpenCode rule you had before loadout is changed only by `--replace`, also when the
+  item that lists it changes. Of two items that decide one command differently, the
+  stricter rule is written and the other item reads `blocked`; before, the item listed
+  first won.
+- With usage, what the skill counts cover and what they did not read stand under the page's
+  tables. They stood above them and came a moment after the rows, so on a wide page the
+  rows moved down and a click at that moment was lost or opened the row above.
+
 ## 0.1.7 (2026-12-24)
 
 - The push asks each push address of its remote which branches and tags it has, and scans

@@ -366,13 +366,20 @@ test("left and used add to 100, the used part rounded down", () => {
 
 test("the meter says what is left of the leading window, and its reset unless it fills first", () => {
   const meter = stripMeter(claude(), NOW, TODAY, UTC);
-  assert.deepEqual([meter.name, meter.left, meter.value, meter.tone, meter.resets, meter.title],
-                   ["Claude", "38% left", 62, null, "resets 23:00", "3 h 48 m to the reset"]);
+  assert.deepEqual([meter.name, meter.left, meter.value, meter.resets, meter.title],
+                   ["Claude", "38% left", 62, "resets 23:00", "3 h 48 m to the reset"]);
   assert.equal(meter.tick, 97);
   assert.match(meter.label, /^Claude 38% left of the week, 97% of the window gone$/);
   const early = stripMeter(claude({ full_at: "2026-11-08T21:00:00Z" }), NOW, TODAY, UTC);
-  assert.deepEqual([early.tone, early.resets], ["warn", null]);
+  assert.equal(early.resets, null);
   assert.equal(stripMeter(null, NOW, TODAY, UTC), null);
+});
+
+test("the strip's meter takes no tone, also while the window fills before it resets", () => {
+  for (const row of [claude(), claude({ full_at: "2026-11-08T21:00:00Z" })]) {
+    const meter = stripMeter(row, NOW, TODAY, UTC);
+    assert.equal(Object.hasOwn(meter, "tone"), false, JSON.stringify(meter));
+  }
 });
 
 test("the fill line names the window that fills soonest, the pace and how long before its reset", () => {

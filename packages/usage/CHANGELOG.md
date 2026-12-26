@@ -2,12 +2,53 @@
 
 ## Unreleased
 
-## 0.2.3 (2026-12-24)
-
+- Sessions and Projects are drawn with the kit, as Overview and Windows are: Sessions' filters
+  in two toolbar rows and its rows in a box in the kit's table look, one line a row from
+  1280 px, a `codex` chip, `Compare` and `Load more` as small buttons and `No session here.`
+  as an empty state; Projects' charts and places as two sections, each its heading over a
+  box, a long name wrapping whole rather than cut, and `Nothing was used in this range.` as
+  an empty state. Neither tab, nor the strip's meter while its window fills early, takes the
+  warning colour any more: `past 2×` is told in heavy words, and the mark on `Prices` takes
+  the text colour.
+- `session-facts` adds, after a session's `context` figure, `context 1.5x` and `context 2x`
+  with the tokens at those marks, each only when the mark has a number above 0. The marks
+  are not multiples of each other.
 - `moxi doctor usage` no longer shows a failed row in place of its last rows, and a text
   that names a usage command no longer fails, where turns is installed but the part of it
   that answers which commands a session is refused can't be loaded: nothing is refused
   then, as where turns lacks it.
+- usage counts GitHub Copilot CLI's sessions. `copilot` joins usage's harness list, last,
+  so the index gains a `copilot` lane after `pi` and every archive lane ranks one on
+  (from 8); the reports, `context`, the marks and the page take `copilot`. A session's one
+  file is read once for all its agents, so a helper's tokens are in the session's sums
+  once, however the file is read, and the `session`, `terms` and `requests` reports show
+  them as the helper's (kind `subagent`, in `subagent_cost`). The session's context fill,
+  cold resume, restart point, turns and compactions are its main agent's alone; a helper's
+  compaction shows on no agent. A Copilot usage line with no `usageId` is a place in one
+  file, a helper's (`<agent>:line:<n>`) too. Every other harness's rows and keys read as
+  before. The allowlist reads a Copilot call by its own fields (`Bash` by `command`, the
+  file tools by `path`), but the worker ceiling still names no Copilot call.
+- The commit switch, the stop's and a ceiling scope's, keeps its `HEAD` reads and baselines
+  on disk: in `STATE/usage/stop/<harness>-<session_id>.heads`, and in `heads` beside an
+  agent's markers. The sweeps that delete latches and markers delete them. A run without
+  the switch gets no file. `heads` also keeps the latch of an agent that made a commit past
+  its `warn_at`: it holds in every folder, in each process and while the record can't be
+  read, with no git started, until the row's `warn_at` changes. The wait for either file's
+  lock takes a part of the check's time at most; then the switch goes on in memory. Each
+  file names the warn mark it was written at, and a run with another mark takes no baseline
+  from it.
+- The stop and a ceiling scope decide the hard mark from the record before `HEAD` is read,
+  and start no git once it is passed. A git asked for `HEAD` answers within the check's own
+  time or is ended: 0.4 s after the stop's check began, 1.6 s after a ceiling scope's. A
+  `HEAD` that isn't known leaves the reads and baselines as they are, and the next call reads
+  it again.
+- The stop's judge and the ceiling's name what they import (`LOADS_FIRST` in usage's guards
+  file), so a check that is a process of its own loads it before the judge's time starts.
+- The stop and a ceiling scope read the model table once for each call they judge, not once
+  for each request the call's record gained.
+
+## 0.2.3 (2026-12-24)
+
 - The token index reads sessions' store of pulled cloud Claude Code sessions as a `cloud`
   lane, ranked after the live lanes and before the archives. A request a copy shares with
   another lane's file is counted by that file, so a session teleported by hand counts once

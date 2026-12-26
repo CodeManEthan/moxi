@@ -6,9 +6,12 @@
   words, so a label such as `Agents here` no longer touches them; a longer label wraps.
   The foot and the remove step line up with the wider column. Under 720 px nothing
   changes.
-
-## 0.1.6 (2026-12-24)
-
+- An agent's own folder: the setting `agents_dir` (`Agents folder`, no default) names
+  where a new agent's folder goes, and interface 4 of the API adds `agents_dir()`,
+  `make_agent_project(key, *, from_page=False)`, which makes the folder under the agents
+  folder and a project of kind `agent` at it together (no `git init`, no questions put),
+  leaving nothing when it fails, and `take_back(made)`, which undoes one, returning a
+  sentence for each thing that stays.
 - The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
   `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
   twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,
@@ -24,6 +27,9 @@
   are resolved, says a root that is gone or can't be read, answers within 1.5 s on a folder
   that hangs, reads each root on threads of its own so one that hangs holds up no other,
   writes nothing, and isn't reached from the phone.
+
+## 0.1.6 (2026-12-24)
+
 - Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
   many project tiles as fit the column, ordered by last activity (running sessions from
   launcher's `/api/running` and recent launches from one page of `/api/launches` when

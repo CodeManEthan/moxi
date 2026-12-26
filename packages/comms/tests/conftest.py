@@ -45,6 +45,7 @@ from moxi_comms import scoped as scoped_mod
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
 from moxi_comms.claimfile import HOLDS
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
+from moxi_comms.client import DaemonError
 from moxi_comms.daemon import Daemon
 from moxi_comms.local_record import LocalRecord
 from moxi_comms.membership import SELF, root_of
@@ -1142,6 +1143,30 @@ def frame_kinds(frames, kind):
 # The queue's release points ride `activity` frames from the
 # binding's own connection. These send them raw through an adapter's own daemon client,
 # so a test of the daemon does not depend on which adapter code sends them.
+
+def reregister(adapter) -> None:
+    """Replace a harness adapter's live registration: close its connection and register
+    again, trying until the daemon has dropped the old binding.
+
+    It holds `claims.register_lock` throughout, as `start` does, so the adapter's
+    supervisor skips its turn while the claim is offline here. The old connection's close
+    says nothing, since the adapter is marked offline before it."""
+    with adapter.claims.register_lock:
+        with adapter._lock:
+            old, adapter._daemon = adapter._daemon, None
+            adapter.offline = True
+        if old is not None:
+            old.close()
+        deadline = time.monotonic() + PROC_WAIT_S
+        while True:
+            try:
+                adapter.connect_daemon()
+                return
+            except DaemonError as exc:
+                if "already bound" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+
 
 def own_activity(adapter, **fields) -> None:
     """One `activity` frame on `adapter`'s own daemon connection, with its session

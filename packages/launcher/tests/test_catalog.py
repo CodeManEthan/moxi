@@ -50,7 +50,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
                  "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
                  "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
-                 "stop_at_commit"}
+                 "start_text_off", "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -650,7 +650,7 @@ def test_each_pass_through_catalog_has_an_evidence_table():
     assert catalog.PASSTHROUGH_FLAG_CLASSES["pi"] == {}
     for table in catalog.PASSTHROUGH_FLAG_CLASSES.values():
         assert list(table) == sorted(table)
-        assert set(table.values()) <= catalog.PASSTHROUGH_CLASSES
+        assert set(table.values()) <= {"none", "one", "optional", "prompt", "several"}
 
 
 @pytest.mark.parametrize(("harness", "tokens", "mode", "issues"), [

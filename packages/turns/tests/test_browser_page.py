@@ -15,13 +15,15 @@ The shells, the stand-in `claude` and the helpers are `panel_kit`'s.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 
 import pytest
 from playwright.sync_api import expect
 
 from moxi_turns.results import Agent
-from panel_kit import (MARKS, copied, full, group, harness, key_of, keys, launch, line, on,
-                       open_panel, own_panel, row, rows, shown, small, started, time_pattern)
+from panel_kit import (MARKS, address, cell, chevron, copied, count, full, group, harness, key_of, keys,
+                       launch, line, on, open_panel, own_panel, row, rows, shown, small, started,
+                       time_pattern)
 
 pytestmark = MARKS
 
@@ -88,7 +90,8 @@ def test_which_sessions_are_running_named_by_cwd_and_start_time(panel, make_endp
     assert data["reach"]["claude"] == "start"
     page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     expect(root.locator("div[data-state]")).to_have_attribute("data-state", "up")
-    expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("2 idle")
+    expect(count(root, "idle")).to_have_text("2")
+    expect(root.locator('[data-line="summary"]')).to_have_text("2 idle")
     # No since-time for either: the newest start first.
     expect(rows(root)).to_have_count(2)
     assert keys(root) == [key_of(newer), key_of(older)]
@@ -99,11 +102,10 @@ def test_which_sessions_are_running_named_by_cwd_and_start_time(panel, make_endp
     expect(row(root, key_of(older))).to_have_attribute(
         "name", started("parser", ui_times, start[key_of(older)]))
     for ep in (older, newer):
-        expect(row(root, key_of(ep))).not_to_have_attribute("where", re.compile("."))
-        expect(row(root, key_of(ep)).locator('[data-action="open"]')).to_have_text("Open")
-    foot = root.locator('[data-part="foot"]')
-    expect(foot.locator('[data-action="settings"]')).to_have_text("Settings › turns")
-    reach = foot.locator('[data-line="reach"]')
+        expect(cell(row(root, key_of(ep)), "where")).to_have_text("")
+        expect(chevron(row(root, key_of(ep)))).to_have_attribute("aria-label", re.compile(r"^Open "))
+    expect(root.locator('[data-part="header"] [data-action="settings"]')).to_have_text("Settings › turns")
+    reach = root.locator('[data-part="foot"] [data-line="reach"]')
     if panel.is_small:
         expect(reach).to_have_text(START_SMALL)
     else:
@@ -121,28 +123,31 @@ def test_which_is_idle_and_which_working_each_since_when(panel, make_endpoint, u
     moving, fake = make_endpoint(harness("/srv/work/moving"), session_id=SID2)
     panel.listed({key_of(found), key_of(moving)})
     page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
-    expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("2 idle")
+    expect(count(root, "idle")).to_have_text("2")
     # Found idle, with no turn seen to end and no ready: no since-time to give.
     for ep in (found, moving):
-        expect(row(root, key_of(ep))).not_to_have_attribute("fact", re.compile("."))
+        expect(cell(row(root, key_of(ep)), "state")).to_have_text("idle")
+        expect(row(root, key_of(ep)).locator("moxi-ui-mark")).to_have_attribute("state", "idle")
 
     fake.start_turn()
     working = group(root, "working")
-    expect(working.locator('[data-line="label"]')).to_have_text("1 working")
-    expect(working.locator(f'moxi-ui-row[data-key="{key_of(moving)}"]')).to_have_attribute(
-        "fact", re.compile(rf"^since {t}$"))
-    expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("1 idle")
+    expect(count(root, "working")).to_have_text("1")
+    moving_row = working.locator(f'moxi-ui-row[data-key="{key_of(moving)}"]')
+    expect(cell(moving_row, "state")).to_have_text(re.compile(rf"^working since {t}$"))
+    expect(moving_row.locator("moxi-ui-mark")).to_have_attribute("state", "running")
+    expect(count(root, "idle")).to_have_text("1")
+    expect(root.locator('[data-line="summary"]')).to_have_text("1 idle · 1 working")
     ui_times.check(root)
 
     fake.end_turn()
     expect(working).to_have_count(0)
-    expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("2 idle")
+    expect(count(root, "idle")).to_have_text("2")
     # The turn ended while the panel was open: idle since it ended, and first, as the
     # latest change.
-    expect(row(root, key_of(moving))).to_have_attribute("fact", re.compile(rf"^since {t}$"))
-    expect(row(root, key_of(found))).not_to_have_attribute("fact", re.compile("."))
+    expect(cell(row(root, key_of(moving)), "state")).to_have_text(re.compile(rf"^idle since {t}$"))
+    expect(cell(row(root, key_of(found)), "state")).to_have_text("idle")
     assert keys(root) == [key_of(moving), key_of(found)]
-    row(root, key_of(moving)).locator('[data-action="open"]').click()
+    chevron(row(root, key_of(moving))).click()
     expect(line(root.locator('[data-part="opened"]'), "now")).to_have_text(
         re.compile(rf"^idle since {t} · turn 1$"))
     ui_times.check(root)
@@ -150,7 +155,7 @@ def test_which_is_idle_and_which_working_each_since_when(panel, make_endpoint, u
 
 # --- the planner's busy subagent, and both its agents opened ----------------------------------
 
-def test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened_row(
+def test_the_planners_busy_subagent_is_its_news_and_both_agents_in_the_opened_row(
         panel, make_endpoint, ui_contexts, ui_times):
     agents = [Agent("a1", "subagent", "running", final=False, description="Check the plan"),
               Agent("a2", "subagent", "done", final=True, description="Read the tests")]
@@ -160,14 +165,15 @@ def test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened
     data = panel.listed({key_of(planner), key_of(quiet)})
     page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     busy = row(root, key_of(planner))
-    expect(busy).to_have_attribute("lead", "1 subagent busy")
-    expect(busy).to_have_attribute("rest", "Check the plan")
-    expect(busy).not_to_have_attribute("tail", re.compile("."))
-    # A row with no news is one line.
-    expect(row(root, key_of(quiet))).not_to_have_attribute("lead", re.compile("."))
+    expect(cell(busy, "news")).to_have_text("1 subagent busy")
+    # The agent's own description, its free text, is not on the closed row.
+    expect(busy).not_to_contain_text("Check the plan")
+    expect(cell(busy, "harness")).to_have_text("Claude Code")
+    expect(cell(row(root, key_of(quiet)), "news")).to_have_text("")
 
-    busy.locator('[data-action="open"]').click()
-    expect(busy.locator('[data-action="open"]')).to_have_text("Close")
+    chevron(busy).click()
+    expect(chevron(busy)).to_have_attribute("aria-expanded", "true")
+    expect(chevron(busy)).to_have_attribute("aria-label", re.compile(r"^Close "))
     opened = busy.locator('[data-part="opened"]')
     entries = opened.locator("[data-agent]")
     expect(entries).to_have_count(2)
@@ -186,7 +192,7 @@ def test_the_planners_busy_subagent_is_on_line_two_and_both_agents_in_the_opened
     expect(line(opened, "details")).to_have_text(re.compile(r"^pid \d+ · turns \S+$"))
     # The other row has no box and no agent: no prompt box line and no agents line when it
     # opens.
-    row(root, key_of(quiet)).locator('[data-action="open"]').click()
+    chevron(row(root, key_of(quiet))).click()
     expect(busy.locator('[data-part="opened"]')).to_have_count(0)
     expect(row(root, key_of(quiet)).locator('[data-line="session"]')).to_have_count(1)
     expect(row(root, key_of(quiet)).locator('[data-line="prompt-box"]')).to_have_count(0)
@@ -209,28 +215,27 @@ def test_a_trouble_row_and_an_unread_one_are_problems_that_keep_their_state(
     busy_fake.start_turn()
     page, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     problems = group(root, "problem")
-    expect(problems.locator('[data-line="label"]')).to_have_text("2 problems")
+    expect(count(root, "problem")).to_have_text("2")
     expect(problems.locator("moxi-ui-row")).to_have_count(2)
-    expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("1 idle")
-    expect(group(root, "working").locator('[data-line="label"]')).to_have_text("1 working")
+    expect(count(root, "idle")).to_have_text("1")
+    expect(count(root, "working")).to_have_text("1")
+    expect(root.locator('[data-line="summary"]')).to_have_text("2 problems · 1 idle · 1 working")
     # Problems first, then idle, then working.
-    assert root.locator("section.grp").evaluate_all("(gs) => gs.map((g) => g.dataset.group)") == [
+    assert root.locator(".grp").evaluate_all("(gs) => gs.map((g) => g.dataset.group)") == [
         "problem", "idle", "working"]
     trouble = row(root, key_of(linked))
-    expect(trouble).to_have_attribute("lead", "Its link to Moxi has trouble")
-    expect(trouble).to_have_attribute("lead-heavy", "")
-    expect(trouble).to_have_attribute("rest", "the host is loading the thread")
-    expect(trouble).to_have_attribute("rest-strong", "")
-    # A problem row keeps its state on line one.
-    expect(trouble).to_have_attribute("fact", re.compile(rf"^working since {time_pattern(ui_times.clock)}$"))
+    expect(trouble).to_have_attribute("note", "Its link to Moxi has trouble · the host is loading the thread")
+    # A problem row keeps its state, with the failed mark.
+    expect(cell(trouble, "state")).to_have_text(re.compile(rf"^working since {time_pattern(ui_times.clock)}$"))
+    expect(trouble.locator("moxi-ui-mark")).to_have_attribute("state", "failed")
     unread_row = row(root, key_of(unread))
-    expect(unread_row).to_have_attribute("lead", "Moxi can't read its live state")
-    expect(unread_row).to_have_attribute("rest", "the session gave no answer Moxi could use")
-    expect(unread_row).to_have_attribute("fact", "idle")
-    # The box was not read either: no draft is told, so line three is empty.
-    expect(unread_row).not_to_have_attribute("note", re.compile("."))
+    expect(unread_row).to_have_attribute(
+        "note", "Moxi can't read its live state · the session gave no answer Moxi could use")
+    expect(cell(unread_row, "state")).to_have_text("idle")
+    # The box was not read either: no draft is told, so it has no news.
+    expect(cell(unread_row, "news")).to_have_text("")
 
-    unread_row.locator('[data-action="open"]').click()
+    chevron(unread_row).click()
     opened = unread_row.locator('[data-part="opened"]')
     expect(line(opened, "now")).to_have_text("idle")
     expect(opened.locator('[data-line="not-known"]')).to_have_text(
@@ -261,11 +266,17 @@ def test_a_session_with_an_open_interaction_waits_between_problem_and_idle(
     assert listed[key_of(waiting)]["facts"]["interactions"] == 1
     _, root = open_panel(panel, ui_contexts, times=ui_times,
                          launches=None if panel.is_small else [])
-    expect(root.locator("section.grp")).to_have_count(3)
-    assert root.locator("section.grp").evaluate_all(
+    expect(root.locator(".grp")).to_have_count(3)
+    assert root.locator(".grp").evaluate_all(
         "(gs) => gs.map((g) => g.dataset.group)") == ["problem", "waiting", "idle"]
-    expect(group(root, "waiting").locator('[data-line="label"]')).to_have_text("1 waiting")
-    expect(row(root, key_of(waiting))).to_have_count(1)
+    expect(count(root, "waiting")).to_have_text("1")
+    expect(root.locator('[data-line="summary"]')).to_have_text("1 problem · 1 waiting · 1 idle")
+    waits = row(root, key_of(waiting))
+    expect(waits).to_have_count(1)
+    # The amber diamond, and its words at 600.
+    expect(waits.locator("moxi-ui-mark")).to_have_attribute("state", "yours")
+    expect(cell(waits, "state")).to_have_text(re.compile(r"^waiting( since .+)?$"))
+    expect(cell(waits, "state").locator(".moxi-need")).to_have_css("font-weight", "600")
 
 
 def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui_contexts, ui_times):
@@ -275,9 +286,8 @@ def test_a_session_that_does_not_answer_in_time_says_so(panel, make_endpoint, ui
     panel.listed({key_of(late)})
     _, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     late_row = row(root, key_of(late))
-    expect(late_row).to_have_attribute("lead", "Moxi can't read its live state")
-    expect(late_row).to_have_attribute("rest", "the session did not answer in time")
-    expect(group(root, "problem").locator('[data-line="label"]')).to_have_text("1 problem")
+    expect(late_row).to_have_attribute("note", "Moxi can't read its live state · the session did not answer in time")
+    expect(count(root, "problem")).to_have_text("1")
     expect(late_row).to_have_attribute("name", started("late", ui_times))
     ui_times.check(root)
 
@@ -295,17 +305,17 @@ def test_a_draft_not_sent_is_news_and_a_box_not_read_is_not(panel, make_endpoint
     drafts = {entry["key"]: entry["facts"]["draft"] for entry in data["sessions"]}
     assert drafts == {key_of(drafted): True, key_of(unread): None, key_of(empty): False}
     _, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
-    expect(group(root, "idle").locator('[data-line="label"]')).to_have_text("3 idle")
-    expect(row(root, key_of(drafted))).to_have_attribute("lead", "draft not sent")
-    # Neither a box not read nor an empty one is news: both rows are one line.
+    expect(count(root, "idle")).to_have_text("3")
+    expect(cell(row(root, key_of(drafted)), "news")).to_have_text("draft not sent")
+    # Neither a box not read nor an empty one is news.
     for ep in (unread, empty):
-        expect(row(root, key_of(ep))).not_to_have_attribute("lead", re.compile("."))
+        expect(cell(row(root, key_of(ep)), "news")).to_have_text("")
     ui_times.check(root)
     boxes = {drafted: "draft not sent",
              unread: "not known · it could not be read, so it may hold a draft",
              empty: "empty"}
     for ep, said in boxes.items():
-        row(root, key_of(ep)).locator('[data-action="open"]').click()
+        chevron(row(root, key_of(ep))).click()
         expect(line(row(root, key_of(ep)).locator('[data-part="opened"]'), "prompt-box")).to_have_text(said)
 
 
@@ -341,7 +351,7 @@ def test_the_name_typed_in_claude_code_names_its_row(panel, records, make_endpoi
     # The typed name comes first, before a launch's; the launch still says where it runs.
     expect(row(root, key_of(named))).to_have_attribute("name", "billing-export")
     if not panel.is_small:
-        expect(row(root, key_of(named))).to_have_attribute("where", "slot 2 · kestrel-web")
+        expect(cell(row(root, key_of(named)), "where")).to_have_text("slot 2 · kestrel-web")
     expect(row(root, key_of(other))).to_have_attribute("name", started("parser", ui_times))
 
     # A name Claude Code made from the folder is not one typed: at the next read, the row
@@ -367,8 +377,8 @@ def test_a_session_found_idle_is_idle_since_its_last_turn_ended(panel, make_endp
     assert listed["ended_at"] == kept
     _, root = open_panel(panel, ui_contexts, times=ui_times, launches=None if panel.is_small else [])
     # The end in the shell's zone and clock, not the browser's.
-    expect(row(root, key_of(found))).to_have_attribute(
-        "fact", re.compile(rf"^since (?:yesterday )?{re.escape(shown(kept, ui_times))}$"))
+    expect(cell(row(root, key_of(found)), "state")).to_have_text(
+        re.compile(rf"^idle since (?:yesterday )?{re.escape(shown(kept, ui_times))}$"))
     ui_times.check(root)
 
 
@@ -416,9 +426,218 @@ def test_a_launch_names_its_row_and_where_it_runs(full_panel, make_endpoint, ui_
     _, root = open_panel(full_panel, ui_contexts, times=ui_times, launches=launches)
     expect(rows(root)).to_have_count(3)
     expect(row(root, key_of(slotted))).to_have_attribute("name", "kestrel-builder")
-    expect(row(root, key_of(slotted))).to_have_attribute("where", "slot 2 · kestrel-web")
+    expect(cell(row(root, key_of(slotted)), "where")).to_have_text("slot 2 · kestrel-web")
     expect(row(root, key_of(termed))).to_have_attribute("name", "parser-fix")
-    expect(row(root, key_of(termed))).to_have_attribute("where", "terminal · parser")
+    expect(cell(row(root, key_of(termed)), "where")).to_have_text("terminal · parser")
     expect(row(root, key_of(plain))).to_have_attribute("name", started("quiet", ui_times))
-    expect(row(root, key_of(plain))).not_to_have_attribute("where", re.compile("."))
+    expect(cell(row(root, key_of(plain)), "where")).to_have_text("")
+    # The opened row says where the launch runs too, for a table too narrow for the cell.
+    chevron(row(root, key_of(termed))).click()
+    expect(line(row(root, key_of(termed)).locator('[data-part="opened"]'), "where")).to_have_text(
+        "terminal · parser")
     ui_times.check(root)
+
+
+# --- the kit's frame, the one table, the chevron, the card -------------------------------------
+
+#: The page's column: its class and its width, and the header's distance to what follows.
+FRAME = """(page) => {
+  const column = page.shadowRoot.querySelector(".moxi-page");
+  const header = page.shadowRoot.querySelector(".moxi-header");
+  const next = header.nextElementSibling;
+  return { column: column !== null, width: getComputedStyle(column).maxWidth,
+           gap: Math.round(next.getBoundingClientRect().top - header.getBoundingClientRect().bottom) };
+}"""
+
+
+def waiting_harness(cwd: str):
+    """A stand-in harness that keeps interactions, so one opened makes its row wait."""
+    fake = harness(cwd)
+    fake.can = frozenset({*fake.can, "interactions"})
+    return fake
+
+
+def ask(ep, session_id: str) -> None:
+    """Opens a permission question on `ep`'s session, which then waits on the person."""
+    ep.interaction_opened({
+        "interaction": "i1", "session_id": session_id, "kind": "permission",
+        "title": "Run a command", "detail": {}, "turn_id": None,
+        "opened_at": 1.0, "closed_at": None, "how": None, "by": None, "options": []})
+
+
+def test_the_page_stands_in_the_kits_frame_as_one_table_whose_chevron_opens_a_row(
+        full_panel, make_endpoint, ui_contexts, ui_times):
+    planner, _ = make_endpoint(harness("/srv/work/planner", name="claude"), session_id=SID)
+    quiet, _ = make_endpoint(harness("/srv/work/quiet"), session_id=SID2)
+    full_panel.listed({key_of(planner), key_of(quiet)})
+    page, root = open_panel(full_panel, ui_contexts, times=ui_times, launches=[launch(SID, "kestrel-builder")],
+                            viewport={"width": 1440, "height": 900})
+    expect(rows(root)).to_have_count(2)
+    frame = root.evaluate(FRAME)
+    assert frame == {"column": True, "width": "1200px", "gap": 24}, frame
+    # The title is the page's one heading; the summary counts the groups.
+    expect(root.get_by_role("heading")).to_have_count(1)
+    expect(root.get_by_role("heading", level=1)).to_have_text("Live sessions")
+    expect(root.locator('[data-line="summary"]')).to_have_text("2 idle")
+    expect(root.locator('[data-line="summary"] b')).to_have_text(["2"])
+    # One table, found by its role and name, with its column labels.
+    expect(root.get_by_role("table")).to_have_count(1)
+    table = root.get_by_role("table", name="Live sessions")
+    expect(table.get_by_role("columnheader")).to_have_text(["Session", "Where", "State", "News", "Harness", "Open"])
+    # Each row: its five cells, one an empty one, and one control.
+    for key in (key_of(planner), key_of(quiet)):
+        expect(row(root, key).locator('[slot="cell"][role="cell"]')).to_have_count(5)
+        expect(row(root, key).get_by_role("button")).to_have_count(1)
+    expect(cell(row(root, key_of(quiet)), "where")).to_have_text("")
+    expect(cell(row(root, key_of(planner)), "where")).to_have_text("slot 2 · kestrel-web")
+    # One line per row, at this width and at 1280 px.
+    for width in (1440, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        heights = rows(root).evaluate_all("(rows) => rows.map((r) => r.getBoundingClientRect().height)")
+        assert all(height <= 41 for height in heights), (width, heights)
+
+    planned = row(root, key_of(planner))
+    named = planned.get_attribute("name")
+    expect(chevron(planned)).to_have_attribute("aria-label", f"Open {named}")
+    expect(chevron(planned)).to_have_attribute("aria-expanded", "false")
+    depth = page.evaluate("() => history.length")
+    chevron(planned).click()
+    expect(chevron(planned)).to_have_attribute("aria-label", f"Close {named}")
+    expect(chevron(planned)).to_have_attribute("aria-expanded", "true")
+    # In place: the opened lines are the row's own, under its line.
+    expect(planned.locator('[data-part="opened"]')).to_have_count(1)
+    expect(line(planned.locator('[data-part="opened"]'), "where")).to_have_text("slot 2 · kestrel-web")
+    assert address(page) == f"session/{key_of(planner)}"
+    chevron(planned).click()
+    expect(planned.locator('[data-part="opened"]')).to_have_count(0)
+    expect(chevron(planned)).to_have_attribute("aria-expanded", "false")
+    assert address(page) == ""
+    assert page.evaluate("() => history.length") == depth
+    ui_times.check(root)
+
+
+#: Each row's cells at a phone's width: each cell's left edge, top, whether it shows, and
+#: the label `kitStyles` prints before it; and the width of the label row.
+CARD = """(page) => {
+  const labels = page.shadowRoot.querySelector(".moxi-labels");
+  return { labels: getComputedStyle(labels).display,
+           rows: [...page.shadowRoot.querySelectorAll("moxi-ui-row[data-key]")].map((row) =>
+             [...row.querySelectorAll('[slot="cell"]')].map((cell) => {
+               const box = cell.getBoundingClientRect();
+               return { col: cell.dataset.col, left: Math.round(box.left), top: Math.round(box.top),
+                        shown: getComputedStyle(cell).display !== "none" && box.height > 0,
+                        label: getComputedStyle(cell, "::before").content, text: cell.textContent };
+             })) };
+}"""
+
+
+def test_at_a_phones_width_a_row_is_a_stacked_card_with_every_fact(
+        full_panel, make_endpoint, ui_contexts, ui_times, ui_width_check):
+    agents = [Agent("a1", "subagent", "running", final=False, description="Check the plan")]
+    busy, _ = make_endpoint(harness("/srv/work/planner", name="claude", entries=agents), session_id=SID)
+    full_panel.listed({key_of(busy)})
+    page, root = open_panel(full_panel, ui_contexts, times=ui_times, launches=[launch(SID, "kestrel-builder")],
+                            viewport={"width": 390, "height": 844})
+    expect(cell(row(root, key_of(busy)), "where")).to_have_text("slot 2 · kestrel-web")
+    card = root.evaluate(CARD)
+    assert card["labels"] == "none", card
+    [cells] = card["rows"]
+    by = {one["col"]: one for one in cells}
+    # Every fact of the row is shown, one under the other at one left edge.
+    assert all(one["shown"] for one in cells), cells
+    assert len({one["left"] for one in cells}) == 1, cells
+    tops = [one["top"] for one in cells]
+    assert tops == sorted(tops) and len(set(tops)) == len(tops), cells
+    assert by["session"]["text"] == "kestrel-builder"
+    assert by["state"]["text"] == "idle"
+    assert by["news"]["text"] == "1 subagent busy"
+    assert by["harness"]["text"] == "Claude Code"
+    # A value that says nothing alone carries its column's label.
+    assert by["where"]["label"] == '"Where"', by["where"]
+    assert by["harness"]["label"] == '"Harness"', by["harness"]
+    assert by["state"]["label"] == "none", by["state"]
+    ui_width_check(page, width=390)
+    ui_times.check(root)
+
+
+def test_no_text_is_cut_with_long_names_long_places_a_problem_line_and_a_row_open(
+        full_panel, make_endpoint, ui_contexts, ui_times, ui_clip_check):
+    long = "kestrel-web-with-a-rather-long-folder-name-that-runs-on-" * 3
+    agents = [Agent("a1", "subagent", "running", final=False, description="Check the plan " * 12),
+              Agent("a2", "shell", "running", final=False)]
+    busy, fake = make_endpoint(harness(f"/srv/work/{long}", name="claude", entries=agents, draft=True),
+                               session_id=SID)
+    trouble, _ = make_endpoint(harness("/srv/work/parser", trouble="the host is loading the thread " * 6),
+                               session_id=SID2)
+    full_panel.listed({key_of(busy), key_of(trouble)})
+    fake.start_turn()
+    launches = [launch(SID, "a-launch-name-that-goes-on-" * 4, project="atlas-" * 12, segment="segment-" * 10),
+                launch(SID2, "parser-fix", target="terminal", slot=None, project=None, segment="p" * 90)]
+    page, root = open_panel(full_panel, ui_contexts, times=ui_times, route=f"session/{key_of(busy)}",
+                            launches=launches)
+    expect(row(root, key_of(busy)).locator('[data-part="opened"]')).to_have_count(1)
+    expect(row(root, key_of(trouble))).to_have_attribute("note", re.compile(r"^Its link to Moxi has trouble · "))
+    expect(cell(row(root, key_of(busy)), "news")).to_have_text("1 subagent busy · 1 shell running · draft not sent")
+    ui_clip_check(page)
+    ui_times.check(root)
+
+
+#: How many lines the text of an element stands on.
+_LINES = """(node) => {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return new Set([...range.getClientRects()].map((box) => Math.round(box.bottom))).size;
+}"""
+
+
+def _zone_at_ten() -> str:
+    """A fixed zone whose clock reads ten o'clock now: `Etc/GMT-N` is N hours east of UTC,
+    and the zones go from 14 hours east to 12 west."""
+    east = (10 - datetime.now(UTC).hour) % 24
+    east = east - 24 if east > 14 else east
+    return f"Etc/GMT{-east:+d}"
+
+
+def test_a_name_with_its_start_stands_on_one_line_and_a_time_never_breaks(
+        full_panel, make_endpoint, ui_contexts, ui_times):
+    # Every start has a two-digit hour, the widest, at any time of day: the shell's clock
+    # reads ten o'clock, and at most eleven when the test ends.
+    ui_times.zone = _zone_at_ten()
+    segments = {SID: "parser", SID2: "billing-export", SID3: "kestrel-web", SID4: "quiet"}
+    made = {make_endpoint(harness(f"/srv/work/{segment}"), session_id=sid)[0]: segment
+            for sid, segment in segments.items()}
+    full_panel.listed({key_of(ep) for ep in made})
+    page, root = open_panel(full_panel, ui_contexts, times=ui_times, viewport={"width": 1280, "height": 900})
+    for ep, segment in made.items():
+        name = cell(row(root, key_of(ep)), "session")
+        expect(name).to_have_text(started(segment, ui_times))
+        assert re.search(r" 1[0-2]:\d\d", name.inner_text()), name.inner_text()
+        assert name.evaluate(_LINES) == 1, segment
+    # Where a name has to wrap, its time still stands on one line.
+    page.set_viewport_size({"width": 780, "height": 900})
+    whole = root.locator(".c-session .time")
+    expect(whole).to_have_count(len(made) if ui_times.clock == "12-hour" else 0)
+    assert all(time.evaluate(_LINES) == 1 for time in whole.all())
+
+
+# The Live sessions page's render test: a row in every group and a problem line, on a
+# shell of its own.
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_row_in_every_group_cuts_off_no_text_at_any_width(own_panel, make_endpoint, ui_contexts,
+                                                            ui_render):
+    panel = own_panel("start", small=True)
+    trouble, _ = make_endpoint(harness("/srv/work/parser", trouble="the host is loading the thread"),
+                               session_id=SID)
+    asking, _ = make_endpoint(waiting_harness("/srv/work/billing-export"), session_id=SID2)
+    ask(asking, SID2)
+    agents = [Agent("a1", "subagent", "running", final=False, description="Check the plan")]
+    working, fake = make_endpoint(harness("/srv/work/kestrel-web", name="claude", entries=agents),
+                                  session_id=SID3)
+    idle, _ = make_endpoint(harness("/srv/work/quiet"), session_id=SID4)
+    panel.listed({key_of(trouble), key_of(asking), key_of(working), key_of(idle)})
+    fake.start_turn()
+    page, root = open_panel(panel, ui_contexts, viewport={"width": 1280, "height": 900})
+    expect(root.locator(".grp")).to_have_count(4)
+    expect(root.locator('[data-line="summary"]')).to_have_text("1 problem · 1 waiting · 1 idle · 1 working")
+    ui_render(page, module="turns")

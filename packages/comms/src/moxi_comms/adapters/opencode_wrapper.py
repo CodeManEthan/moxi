@@ -29,7 +29,9 @@ Where it differs from the Codex wrapper:
   * **Instructions.** The caller's `--instructions-file F` is taken, not refused: the
     wrapper writes one 0600 file in the session's runtime directory, layer one, a blank
     line, then F's text, so a seat's text can't hide layer one. Each repeatable
-    `--instruction-file F` stays separate and follows that file on the host's line.
+    `--instruction-file F` stays separate and follows that file on the host's line. A
+    launch that goes without comms' start text (`context.leaves_start_text_out`) writes
+    no file: the host is given F as it is, or no instructions file.
   * **`--resume SESSION` and `--fork SESSION`** pass to the host. A resume is reported
     as a resume of SESSION; a fork is a new session, the host's copy of SESSION.
   * **The window.** The `--name` form opens the host's window unless `--no-window` or
@@ -72,7 +74,7 @@ from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
 from ..constants import OPENCODE_READY_WAIT_S
-from ..context import BARE_COMMS, comms_command, own_script
+from ..context import BARE_COMMS, comms_command, leaves_start_text_out, own_script
 from ..mcp.additions import TOKEN_ENV
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import headless as headless_mod
@@ -314,7 +316,10 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
                   comms_path_class=None if choice is None else choice.path_class,
                   tools_url=tools_url, tools_why=tools_why, resume=read["resume"],
                   exit_rule=exit_rule, brief=brief,
-                  caller_instructions=read["instructions"], wanted=wanted,
+                  caller_instructions=read["instructions"],
+                  caller_instructions_path=None if caller_file is None
+                  else os.path.abspath(caller_file),
+                  start_text_off=leaves_start_text_out(os.environ), wanted=wanted,
                   instruction_files=read["instruction_files"],
                   log_level=args.log_level or "INFO")
 
@@ -363,13 +368,15 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     elif options.get("model"):
         say(f"  model      {options['model']}")
     plan_comms(launch.comms_path, say)
+    if launch.start_text_off:
+        say(hosted_wrapper.START_TEXT_OFF_LINE)
     if launch.tools_url is not None:
         say(f"  tools      {launch.tools_url} (token in {TOKEN_ENV}, minted at launch)")
     say(f"  claim      {launch.claim_socket}")
     say(f"  adapter    log {launch.log_path()}")
     if launch.caller_instructions is not None:
-        say(f"  instructions  layer one, then the caller's ({len(launch.caller_instructions)} "
-            "chars)")
+        whose = "layer one, then the caller's" if launch.writes_layer_one else "the caller's"
+        say(f"  instructions  {whose} ({len(launch.caller_instructions)} chars)")
     if launch.headless:
         say(f"  headless   no window; ends on {', '.join(launch.exit_rule.values)}, "
             "exit-session, or its host or adapter ending")
@@ -452,7 +459,7 @@ def main(argv=None, prog: str = PROG) -> int:
     except FileNotFoundError:
         host = None
     print_plan(launch, launch.host_argv(host or HOST))
-    if launch.comms_path is None:
+    if launch.comms_path is None and launch.writes_layer_one:
         print(f"{prog}: this environment has no `moxi` script; layer one names a bare "
               f"`{BARE_COMMS}`, which the agent's PATH decides", file=sys.stderr)
     if launch.tools_url is None:
@@ -520,17 +527,16 @@ def _write_files(launch: Launch) -> None:
 
 def _prepare_host_line(host, launch: Launch) -> None:
     """Check the final host line's batch-file spelling and read its options before the
-    adapter starts. The instructions file is checked with the whole line after bind,
-    when it exists."""
+    adapter starts. The instructions file, when the host is given one, is checked with the
+    whole line after bind, when it exists."""
     line = launch.host_argv(host)
     refusal = batch_refusal(str(host), enumerate(line[1:], start=1))
     if refusal is not None:
         raise Refused(refusal)
-    try:
-        instructions = line.index("--instructions-file", 1)
-    except ValueError:                                     # pragma: no cover - contract
-        raise Refused("the host line does not name its instructions file")
-    without_instructions = line[1:instructions] + line[instructions + 2:]
+    without_instructions = line[1:]
+    if launch.host_instructions is not None:
+        at = without_instructions.index("--instructions-file")
+        del without_instructions[at:at + 2]
     read = launch_args(without_instructions)
     launch.options = read["options"]
 
@@ -582,7 +588,10 @@ def instructions_text(layer_one: str, caller: str | None) -> str:
 
 def _write_instructions(launch: Launch, env: dict, roster=None) -> None:
     """The host's one instructions file: layer one in the form the launch's tools give,
-    then the caller's own. The director sentence keys on the launch's own directors."""
+    then the caller's own. The director sentence keys on the launch's own directors.
+    Nothing for a launch that goes without comms' start text."""
+    if not launch.writes_layer_one:
+        return
     from ..context import layer_one_form
     from .codex import fetch_roster, layer_one_text
 
@@ -613,7 +622,8 @@ def launch_spec(launch: Launch) -> dict:
             "comms_path": launch.comms_path, "comms_path_class": launch.comms_path_class,
             "resume": launch.resume, "options": launch.options,
             "small_model": launch.small_model, "notices": launch.notices,
-            "log_level": launch.log_level,
+            "log_level": launch.log_level, "start_text_off": launch.start_text_off,
+            "caller_instructions_path": launch.caller_instructions_path,
             "exit": list(launch.exit_rule.values) if launch.headless else None}
 
 
@@ -629,7 +639,9 @@ def launch_of(spec: dict) -> Launch:
                     comms_path_class=spec.get("comms_path_class"),
                     resume=spec.get("resume"), small_model=spec.get("small_model"),
                     notices=list(spec.get("notices") or []),
-                    log_level=spec.get("log_level") or "INFO")
+                    log_level=spec.get("log_level") or "INFO",
+                    start_text_off=bool(spec.get("start_text_off")),
+                    caller_instructions_path=spec.get("caller_instructions_path"))
     if spec.get("exit") is not None:
         launch.exit_rule = headless_mod.parse_exit(spec["exit"], harness="opencode")
         launch.brief = launch.brief_path.read_text(encoding="utf-8")
@@ -819,9 +831,10 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
     adapter = OpenCodeHostedAdapter(
         launch.agent, harness_pid=harness_pid, claim_socket=launch.claim_socket,
         comms_path=launch.comms_path or BARE_COMMS, comms_path_class=launch.comms_path_class,
-        wait_when_held=False, resume=launch.resume, brief=launch.brief,
+        layer_one=launch.writes_layer_one, wait_when_held=False, resume=launch.resume,
+        brief=launch.brief,
         exit_rule=launch.exit_rule, launched=launched, options=launch.options,
-        instructions=launch.instructions, model=launch.small_model,
+        instructions=launch.host_instructions, model=launch.small_model,
         notices=launch.notices)
     try:
         return serve(adapter, handle, say=say)

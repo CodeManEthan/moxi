@@ -23,6 +23,14 @@ from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
 
+
+@pytest.fixture(scope="module")
+def ui_shell_options(fixture_site):
+    """The shell without launcher, whose tool boxes would turn Home's desk on: these tests
+    know Home by its rows."""
+    return {"site": [fixture_site], "leave_out": ["launcher"]}
+
+
 # The doctor runs `moxi doctor --json` in a child; give it longer than a click.
 DOCTOR_MS = 20_000
 

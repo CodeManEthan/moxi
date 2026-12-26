@@ -4,14 +4,15 @@ The file holds the thread of the identity's CURRENT launch. A launch is one
 `moxi-comms-codex` process, and it starts a new thread unless it is told to resume one.
 Its first load starts a new thread with `thread/start`, or, told to resume thread T
 (`--resume T`), resumes T with `thread/resume`; either way the launch records the id
-here, with the hash of the layer one it gave the thread. So a fresh launch and a
-relaunch start a fresh conversation, as a Claude relaunch does, and only a launch whose
-caller names a thread continues one. Inside one launch the host resumes only the thread
-that launch loaded, which it holds in memory, and never replaces it: a resume that fails
-is loud and retried. No launch reads a thread id from this file to resume it: the id
-comes only from the caller. The file is read only for the keys kept beside the launch's
-own id (`rollout`, `layer_one`), and only when the file names that id. An earlier
-launch's thread stays in Codex's own session store.
+here, with the hash of the layer one it gave the thread, or no hash when it gave none
+(`context.leaves_start_text_out`). So a fresh launch and a relaunch start a fresh
+conversation, as a Claude relaunch does, and only a launch whose caller names a thread
+continues one. Inside one launch the host resumes only the thread that launch loaded,
+which it holds in memory, and never replaces it: a resume that fails is loud and
+retried. No launch reads a thread id from this file to resume it: the id comes only from
+the caller. The file is read only for the keys kept beside the launch's own id
+(`rollout`, `layer_one`), and only when the file names that id. An earlier launch's
+thread stays in Codex's own session store.
 
 The ADAPTER writes this file and the daemon never does: it is the adapter's own state,
 not comms' books. It is not routing (routing is who is connected right now, and stays
@@ -55,40 +56,6 @@ def read_meta(qualified: str) -> dict | None:
     return record if isinstance(record, dict) else None
 
 
-#: What one read of the record found: no record, a thread id, or a file that exists but
-#: could not be read as one. Only `NONE` is evidence that a thread the wrapper then
-#: starts is new.
-NONE, RECORDED, UNREADABLE = "none", "recorded", "unreadable"
-
-
-def read_outcome(qualified: str) -> tuple:
-    """(NONE | RECORDED | UNREADABLE, the thread id or None).
-
-    NONE: the file does not exist, or it parsed as a JSON object with no `thread_id`.
-    RECORDED: it parsed and holds an id. UNREADABLE: it exists but the read failed, it
-    did not parse as a JSON object, or its `thread_id` is not a string. `read_meta`
-    folds the last into "none"; this read keeps them apart."""
-    p = path(qualified)
-    try:
-        text = p.read_text()
-    except FileNotFoundError:
-        return NONE, None
-    except OSError:
-        return UNREADABLE, None
-    try:
-        record = json.loads(text)
-    except ValueError:
-        return UNREADABLE, None
-    if not isinstance(record, dict):
-        return UNREADABLE, None
-    thread_id = record.get("thread_id")
-    if thread_id is None or thread_id == "":
-        return NONE, None
-    if not isinstance(thread_id, str):
-        return UNREADABLE, None
-    return RECORDED, thread_id
-
-
 def write(qualified: str, thread_id: str, **extra) -> str:
     """Record the thread id. Returns it, so callers read as `tid = write(q, tid)`."""
     record = {"thread_id": str(thread_id),
@@ -122,5 +89,4 @@ def update(qualified: str, thread_id: str, **fields) -> dict | None:
     return read_meta(qualified)
 
 
-__all__ = ["path", "read", "read_meta", "read_outcome", "write", "update",
-           "NONE", "RECORDED", "UNREADABLE"]
+__all__ = ["path", "read", "read_meta", "write", "update"]

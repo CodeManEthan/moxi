@@ -144,7 +144,6 @@ import functools
 import json
 import secrets
 import shlex
-import subprocess
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -152,7 +151,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moxi import exit as exits
-from moxi import files, modules, proc
+from moxi import files, modules
+from moxi import git as core_git
 from moxi.config import ConfigError
 
 from . import (builds, check_line, check_places, checking, cloud_check, folders, gitreads,
@@ -725,21 +725,21 @@ def push(cwd: Path, *, remote: str, commit: str, branch: str,
             f"{commit}:refs/heads/{branch}"]
     said = ""
     for _n in range(2):
-        try:
-            done = proc.run(argv, timeout_s=checking.PUSH_TIMEOUT_S,
-                            env={**gitreads.git_env(), **push_env}, cwd=cwd, stdin_data=b"")
-        except subprocess.TimeoutExpired:
+        answer = gitreads.entered(cwd, gitreads.remote(
+            cwd, *argv[1:], timeout_s=checking.PUSH_TIMEOUT_S, extra_env=push_env))
+        if answer.state == core_git.TIMED_OUT:
             way = checking.by_hand(cwd, argv, env_names=list(push_env),
                                    env_from="cloud_check.push_env")
             return Answer(REFUSED, why=f"{shlex.join(argv)} ran past "
                           f"{checking.PUSH_TIMEOUT_S:g} s; {way}", later=True)
-        except OSError as exc:
-            return Answer(REFUSED, why=_line(f"{shlex.join(argv)} could not run: {exc}"),
+        if answer.state == core_git.NOT_RUN:
+            return Answer(REFUSED, why=_line(f"{shlex.join(argv)} could not run: "
+                                             f"{answer.error}"),
                           fix="install git, or put it on PATH")
-        if done.returncode == 0:
+        if answer.ok:
             return None
-        said = (_line(checking.repo_line_first(done.stderr.decode(errors="replace")))
-                or f"exit {done.returncode}")
+        said = (_line(checking.repo_line_first(answer.err.decode(errors="replace")))
+                or f"exit {answer.code}")
         try:
             head = remote_head(cwd, remote=remote, branch=branch)
         except cloud_check.ReadFailed as exc:

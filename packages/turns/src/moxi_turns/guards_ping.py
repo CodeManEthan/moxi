@@ -45,6 +45,13 @@ error covers it (the table's, or the stand-ins by the record when no table loade
 when the payload didn't read; else it passes the call. A Codex hook that exits with no
 output lets the call run, so every refusal is printed here.
 
+The judges' time. The ping loads only the guards that could cover its call, and imports
+the judges the call needs, with what they import as they judge, before it asks them
+(`GuardRunner.load_judges`): a judge's bound covers its judging, and the wall the rest.
+The answer is due `ANSWER_S` before the wall. A guard whose imports aren't done by its own
+bound before that is asked all the same: it breaks at its bound where they hang, its
+`on_error` decides, and the guards beside it judge the call.
+
 It writes the record of the last table when turns' config read and the facts differ from
 the record's (`guards.seen`).
 
@@ -102,6 +109,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .codex_env import HOST_ENV as CODEX_HOST_ENV
+from .codex_env import IPC_HOST_ENV as CODEX_IPC_HOST_ENV
 from .run_limit import RUN_LIMIT_ENV
 from .tool_list import REFUSE_ENV, TOOLS_ENV
 
@@ -117,6 +126,8 @@ MARGIN_S = 1.0
 RECORD_WAIT_S = 1.0
 #: How much of the wall a Claude judge's bound leaves for the answer, in seconds.
 JUDGE_MARGIN_S = 0.5
+#: How long before the wall the judges' answer is due, in seconds: the time to print it.
+ANSWER_S = 0.2
 #: The refusal of a covered call the ping couldn't judge within its wall; it names no
 #: guard, since the ping can't tell which one would have refused.
 CANNOT_CHECK = "turns could not check this call"
@@ -176,7 +187,7 @@ class Ping:
     def __init__(self, harness: str, *, env: Mapping[str, str] | None = None,
                  guards=None, seen_path=None, judge_cap_ms: int | None = None,
                  out=None, point: str = "pre", host: bool = False,
-                 host_deadline: float | None = None):
+                 host_deadline: float | None = None, due: float | None = None):
         from .guards import seen
 
         self.harness = harness
@@ -186,6 +197,8 @@ class Ping:
         self.host = host
         #: The monotonic time the host's answer must come by; None for no bound.
         self.host_deadline = host_deadline
+        #: The monotonic time the judges' answer is due; None for no such time.
+        self.due = due
         self.env = dict(os.environ if env is None else env)
         #: The exit code: `NO_ANSWER` for a Grok payload with no tool name.
         self.code = 0
@@ -237,7 +250,8 @@ class Ping:
             from .guards.run import GuardRunner
 
             self.guards = GuardRunner(self.harness, env=self.env, settings=self._settings,
-                                      watched=False, seen_path=self.seen_path)
+                                      watched=False, seen_path=self.seen_path,
+                                      warms=False)
         return self.guards
 
     def read(self, stream) -> dict:
@@ -261,12 +275,12 @@ class Ping:
         tool = _text(data.get("tool_name"))
         if tool is None:
             return render(self.harness, deny=CANNOT_CHECK)
-        runner = self._runner()
-        runner.reload()
-        self.entries = runner.entries
         agent_id = _text(data.get("agent_id"))
         given = data.get("tool_input")
         given = dict(given) if isinstance(given, Mapping) else {}
+        runner = self._runner()
+        runner.reload((tool, agent_id, given))
+        self.entries = runner.entries
         decision = decide(self.entries, tool, agent_id, given)
         if decision.deny is not None:
             from . import run_limit
@@ -282,22 +296,32 @@ class Ping:
         call = ToolCall(self.harness, _text(data.get("session_id")), agent_id, tool,
                         _text(data.get("tool_use_id")), given, cwd,
                         _text(data.get("transcript_path")), self.env)
-        answer = runner.ask(call, decision.ask)
+        runner.load_judges(call, decision.ask)
+        answer = runner.ask(call, decision.ask, end=self.due)
         if answer.deny is not None:
             return render(self.harness, deny=answer.deny)
         return render(self.harness, lines=[*answer.lines, *answer.broken])
 
     def record(self, last: Mapping[str, Any] | None) -> bool:
         """Write the record when turns' config read and its facts differ from `last`'s
-        (the record before the load). Returns whether it wrote."""
+        (the record before the load). A table loaded for one call says less than the whole
+        one, so facts that differ are read again from the whole table first. Returns
+        whether it wrote."""
         from .guards.seen import FACTS
 
         runner = self.guards
         if runner is None or not runner.config_ok:
             return False
-        if isinstance(last, Mapping) and all(last.get(f) == runner.facts.get(f)
-                                             for f in FACTS):
+        def same() -> bool:
+            return isinstance(last, Mapping) and all(last.get(f) == runner.facts.get(f)
+                                                     for f in FACTS)
+
+        if same():
             return False
+        if runner.loaded is not None and runner.loaded.skipped:
+            runner.reload()
+            if same():
+                return False
         return runner.record_facts()
 
     def work(self, stream) -> None:
@@ -333,7 +357,9 @@ class Ping:
 
     def _hosted(self, data: Mapping[str, Any]) -> bool:
         """Whether a Codex host answers for this call (`codex_hooks.host_answers`), asked
-        through the socket the call's environment names."""
+        through the socket the call's environment names; no when it names none."""
+        if not self.env.get(CODEX_HOST_ENV) and not self.env.get(CODEX_IPC_HOST_ENV):
+            return False
         from .codex_hooks import host_answers
 
         return host_answers(dict(data), self.env)
@@ -457,12 +483,12 @@ class GrokPing(Ping):
         if tool is None:
             self.code = NO_ANSWER
             return None
-        runner = self._runner()
-        runner.reload()
-        self.entries = runner.entries
         agent_id = _text(data.get("agent_id"))
         given = data.get("tool_input")
         given = dict(given) if isinstance(given, Mapping) else {}
+        runner = self._runner()
+        runner.reload((tool, agent_id, given))
+        self.entries = runner.entries
         entries = self.entries
         if self.marked:
             entries = tuple(e for e in entries if not e.id.startswith(STAND_IN_PREFIX))
@@ -480,8 +506,9 @@ class GrokPing(Ping):
         call = ToolCall(self.harness, _text(data.get("session_id")), agent_id, tool,
                         _text(data.get("tool_use_id")), given, cwd,
                         _text(data.get("transcript_path")), self.env)
+        runner.load_judges(call, decision.ask)
         if not self.marked:
-            answer = runner.ask(call, decision.ask)
+            answer = runner.ask(call, decision.ask, end=self.due)
             if answer.deny is None:
                 return render(self.harness, lines=[*answer.lines, *answer.broken])
             if answer.deny in {break_deny(b.id, b.why, fix=b.fix) for b in answer.breaks
@@ -491,8 +518,10 @@ class GrokPing(Ping):
         # Marked: each judge asked alone, so a break's refusal never hides a judge's own.
         lines: list[str] = []
         broken: list[str] = []
+        keep_ms = sum(e.deadline_ms for e in entries if e.id in decision.ask)
         for gid in decision.ask:
-            answer = runner.ask(call, [gid])
+            keep_ms -= next(e.deadline_ms for e in entries if e.id == gid)
+            answer = runner.ask(call, [gid], end=self.due, keep_ms=keep_ms)
             denied = [b for b in answer.breaks if b.denied]
             if answer.deny is not None and not denied:
                 return render(self.harness, deny=answer.deny)
@@ -560,9 +589,9 @@ class ClaudePing(Ping):
         from . import claude_cloud
 
         super().__init__("claude", env=claude_cloud.judge_env(env, placed), guards=guards,
-                         seen_path=seen_path, out=out, point=point)
+                         seen_path=seen_path, out=out, point=point,
+                         due=deadline - JUDGE_MARGIN_S)
         self.placed = dict(placed)
-        self.deadline = deadline
         self.own_process = own_process
         self._sealed = sealed if sealed is not None else claude_cloud.sealed
         self._remote = claude_cloud.is_remote(env)
@@ -597,7 +626,7 @@ class ClaudePing(Ping):
                     return kept
             self.guards = GuardRunner("claude", env=self.env, settings=settings,
                                       watched=False, seen_path=self.seen_path,
-                                      in_endpoint=False)
+                                      in_endpoint=False, warms=False)
         return self.guards
 
     def read(self, stream) -> dict:
@@ -655,9 +684,8 @@ class ClaudePing(Ping):
                             _text(data.get("tool_use_id")), given, data["cwd"],
                             _text(data.get("transcript_path")), self.env,
                             permission_mode=mode)
-            left_s = self.deadline - JUDGE_MARGIN_S - time.monotonic()
-            answer = runner.ask(call, decision.ask, self._step,
-                                cap_ms=max(1, int(left_s * 1000)),
+            runner.load_judges(call, decision.ask)
+            answer = runner.ask(call, decision.ask, self._step, end=self.due,
                                 on_refused=self._keep)
             self._refusal = answer.deny
         self._asked = True
@@ -740,7 +768,8 @@ def run(harness: str, *, wait_s: float = WAIT_S, stream=None, out=None,
         ping_class = GrokPing if harness == "grok" else Ping
         ping = ping_class(harness, env=env, guards=guards, seen_path=seen_path,
                           judge_cap_ms=cap_ms, out=out, point=point, host=host,
-                          host_deadline=started + wait_s - MARGIN_S)
+                          host_deadline=started + wait_s - MARGIN_S,
+                          due=started + wait_s - ANSWER_S)
     worker = threading.Thread(target=ping.work, args=(sys.stdin if stream is None
                                                       else stream,),
                               name="turns-guards-ping", daemon=True)
@@ -844,6 +873,7 @@ def _main(argv: list[str]) -> int:
 
 
 __all__ = [
+    "ANSWER_S",
     "BYPASS_MODE",
     "CANNOT_CHECK",
     "CLAUDE_EVENTS",

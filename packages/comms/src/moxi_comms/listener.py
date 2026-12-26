@@ -20,6 +20,16 @@ at once (`adapters.respawn`), and that adapter leaves the line in a one-shot not
 session's runtime directory. A refusal note is printed once before the next event's own
 line; an ordinary note is printed only when the event has no line (`take_note`).
 
+**A session that goes without comms' start text** (`context.leaves_start_text_out`). turns
+asks at its start all the same and drops the answer, so the listener does the start's
+work there (it seeds the roster memory and replaces a gone adapter), takes no note and
+answers None. The notes wait for the next prompt, which also tells what went wrong with
+the new adapter: a refusal leaves its own note, an adapter that can't be started is tried
+again by the prompt, and the listener itself leaves the note for `OFFLINE`, which nothing
+else would tell. One it started here that bound, or was still binding when the wait ended,
+is not told of; on Windows, and when the daemon started it, the adapter's own note tells.
+A prompt leaves out the joins and leaves and nothing else.
+
 **comms' tools.** A session whose launch carries comms' MCP entry (the wrapper stamped
 the token and the URL, `moxi_comms.mcp.additions.carries`) gets layer one's tools form at
 `start` (`context.layer_one_form`): the tools taught as the way to send and read, the CLI
@@ -195,8 +205,10 @@ def answer(event) -> str | None:
     if event.harness not in HARNESSES or event.event not in ("start", "prompt"):
         return None
     from .adapters import shim_roster
+    from .context import leaves_start_text_out
     from .paths import daemon_socket
 
+    text_off = leaves_start_text_out(env)
     deadline = time.monotonic() + QUERY_TIMEOUT
     socket_path = daemon_socket(env)
     state = memory_path(env)
@@ -208,10 +220,16 @@ def answer(event) -> str | None:
             shim_roster.write_state(state, shim_roster.roster_of(info))
     elif state is not None:
         text, _online = shim_roster.delta(socket_path, state, env=env,
-                                          timeout=QUERY_TIMEOUT)
+                                          timeout=QUERY_TIMEOUT,
+                                          tell_changes=not text_off)
     from .adapters import respawn
 
-    line = respawn_gone_adapter(env, wait_s=max(0.0, deadline - time.monotonic()))
+    wait_s = max(0.0, deadline - time.monotonic())
+    if text_off and event.event == "start":
+        # turns drops this answer, so a note taken here would be lost.
+        respawn_gone_adapter(env, wait_s=wait_s, leave_note=True)
+        return None
+    line = respawn_gone_adapter(env, wait_s=wait_s)
     refused = take_note(env, respawn.REFUSED_NOTE)
     note = take_note(env, respawn.NOTE)
     if refused is not None:
@@ -227,7 +245,8 @@ def answer(event) -> str | None:
     return f"{line}\n\n{text}" if event.event == "start" else f"{line}\n{text}"
 
 
-def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
+def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT,
+                         leave_note: bool = False) -> str | None:
     """Start a new adapter for this session when its adapter is gone while it runs
     (`claimfile.adapter_gone`, its claim file found by the claim socket the wrapper
     stamped), and say how that went in one line; None while the adapter serves.
@@ -239,9 +258,15 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
     that comes after this wait is kept in a one-shot note and said at the next event. A
     headless session's adapter is not replaced: the line says the session ends with it
     (`headless_ended_line`). On Windows a start or prompt leaves an ask for the session's
-    wrapper (`session.Keeper`) and says that a new adapter is binding."""
+    wrapper (`session.Keeper`) and says that a new adapter is binding.
+
+    `leave_note`, for a caller that shows nobody the line, also leaves it as the session's
+    note (`respawn.NOTE`) when the new adapter's word is `OFFLINE`: mail is still stopped
+    then, and no other note says so. On Windows the wrapper's new adapter leaves that note
+    itself."""
     from . import claimfile
     from .adapters import respawn
+    from .adapters.word import OFFLINE
     from .claimhold import CLAIM_SOCKET_ENV
 
     value = env.get(CLAIM_SOCKET_ENV)
@@ -270,7 +295,10 @@ def respawn_gone_adapter(env, *, wait_s: float = QUERY_TIMEOUT) -> str | None:
             return headless_ended_line(who)
         except respawn.CannotRespawn as exc:
             return mail_stopped_line(who, f"a new one can't be started: {exc}")
-        return respawn_line(who, word)
+        line = respawn_line(who, word)
+        if leave_note and word is not None and word[0] == OFFLINE:
+            respawn.write_note(respawn.session_dir(key, env), line)
+        return line
     return None
 
 

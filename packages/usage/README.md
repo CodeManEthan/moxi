@@ -319,8 +319,8 @@ is checked at its last known rate, worked out again from the readings kept
 (`limits.history_days`) inside the current plan epoch, and the answer says how old it is.
 A window with no rate ever known takes no part in the floor, whatever its reading or the
 profile says, and the answer says so; with no other window and no marks the reason is
-`no-rate`, with room. That is every Antigravity window, every OpenCode and Pi entry (no
-usage reader), any account whose plan is incomplete (for Muse and Grok, until a
+`no-rate`, with room. That is every Antigravity window, every OpenCode, Pi and Copilot
+entry (no usage reader), any account whose plan is incomplete (for Muse and Grok, until a
 `[[usage_account]]` row gives the plan), and every window after a plan change until the
 new plan's first rate. Its percentage marks still hold the entry.
 
@@ -551,7 +551,8 @@ such a job, an interval (left out and counted) and an account's burn are unknown
 text names the model once, with the fix: its published price goes into the model table
 (`moxi usage prices update`, or a `[[model]]` row in usage's config).
 
-An account whose harness has no usage reader (OpenCode and Pi) has no used or left points,
+An account whose harness has no usage reader (OpenCode, Pi and Copilot) has no used or
+left points,
 burn, fill or cost: each is unknown, with the reason `no usage reader`. A window its plan
 lacks has no share and decides nothing; its table names the account with `no such window`.
 A window that counts only some of its account's models gets a rate only when its source
@@ -620,6 +621,11 @@ The lanes, in the order a copy of the same request is claimed when two files hol
   same step and line both count, and two copies of one conversation's record count once.
   An Antigravity conversation another one names is filed as that one's subagent, under
   its parent, from the listing's parent where its own header names none;
+- `copilot`: GitHub Copilot CLI's session files, one a session, which hold the lines of
+  every agent of the session, a helper's with its own `agentId`. Each file is read once
+  for all its agents, so a helper's tokens are in its session's sums once and the
+  reports show them as the helper's. A helper whose parent can't be told from the file
+  is counted by usage all the same; memory doesn't index it;
 - `cloud`: the stored copies of cloud Claude Code sessions, in the store sessions pulls
   them into (see sessions' README, Cloud sessions). The lane is there while the store's
   folder exists and sessions offers its folder (interface 18); with an older sessions there
@@ -683,7 +689,8 @@ other lane keeps its recorded key.
 ## Reports
 
     moxi usage daily|monthly|sessions|models|projects [--since DATE] [--until DATE]
-        [--harness claude|codex|opencode] [--project KEY] [--model MODEL]
+        [--harness claude|codex|opencode|muse|grok|antigravity|pi|copilot]
+        [--project KEY] [--model MODEL]
         [--utc] [--no-pass] [--json]
 
 Each report runs the token index's pass first, so it counts what the harnesses have
@@ -746,8 +753,8 @@ request only when a turn ends, as a sum over the turn, which is no context). The
 the one the harness wrote on the newest request (Codex does), else the model table's for
 the model that request names (on Grok the last finished turn's), and when neither is
 known the line says `window unknown`. `--agent ID` reads one of the session's
-agents from its own file, `--harness` names the harness (else Claude Code, Codex and
-OpenCode are all asked, and a session more than one holds is refused, naming each
+agents from its own file (a Copilot helper's lines in its session's file), `--harness`
+names the harness (else every harness whose sessions usage reads is asked, and a session more than one holds is refused, naming each
 harness and where it holds the session). It exits 0 whenever it names the context's
 state, `context unknown: <why>` included. A session or agent it cannot find, or a session
 in more than one harness, is an error: one line on stderr, nothing on stdout (with
@@ -1019,20 +1026,29 @@ call is held even when the after-tool listener did not run.
 A launch can also turn on the commit switch, stamped `MOXI_USAGE_STOP_AT_COMMIT=1` (the
 launcher's `stop_at_commit`, off by default). The stop then latches at the run's first
 commit after its warn mark, so the slice in hand is finished and committed and no new one
-starts. Before each call the guard reads the worktree's `HEAD` (`git rev-parse` in the
-folder the call runs in, at most 2 seconds) and keeps it by the call's id. The crossing
+starts. The hard mark is decided first, from the record, and once it is passed no git is
+started. Else the guard reads the worktree's `HEAD` before the call runs (`git rev-parse` in
+the folder the call runs in, ended 0.4 seconds after the check began) and keeps it by the
+call's id. The crossing
 request is the first request the record shows at or past the warn mark. Each git
 directory has its own baseline: its first `HEAD` read before a call that request, or a
 later one, made. The first call that finds `HEAD` moved from its git directory's baseline
 latches. So a commit made by a call of the crossing request latches at the next call,
 even when the record shows that request a call late, and a later commit at the call after
-it. A `HEAD` that can't be read latches nothing. A call in another repository, even the
+it. A `HEAD` that can't be read latches nothing and leaves the baselines as they are; the
+next call reads it again. A call in another repository, even the
 crossing request's first, doesn't hide a later commit in the worktree, but it gives that
 repository a baseline of its own. So a commit there latches too, whoever made it: when two
 calls past the warn mark run in the same other repository (the main checkout, a notes
 repository) and its `HEAD` moves between them, the second call latches, even when the
 commit was a lander's or another agent's. With no warn mark stamped the switch does
-nothing.
+nothing. The reads and the baselines are kept beside the latch, in
+`STATE/usage/stop/<harness>-<session_id>.heads`, so they hold when a call is judged by a
+process of its own and when a session is resumed; the doctor's `marks` row deletes the
+file with the old latches. Where it can't be read or written, or another process holds its
+lock for longer than a part of the check's time, the switch goes on in memory. The file
+names the stop mark its baselines were read at: a session resumed with the same mark keeps
+them, and one resumed with another mark fixes its own once it is past that mark.
 
 From then on usage's guard `usage.stop` refuses every tool call of the main session
 except the wrap-up: git's fixed status, diff and read forms; `git add -A`, `git add -u`
@@ -1117,8 +1133,7 @@ unchecked. A latch
 already written keeps refusing with the record gone or usage's config unreadable (in its
 shipped words), and a session that passed its mark is refused even when its latch can't
 be written. A session whose launch set no stop mark, one not past its mark, a record
-with no request yet and the wrap-up calls are let through as before, and the commit
-switch, which compares `HEAD` with an earlier call's, doesn't act in a new process.
+with no request yet and the wrap-up calls are let through as before.
 
 ## The worker ceiling
 
@@ -1158,7 +1173,12 @@ token-growth rule. Each row has a distinct `name`, a `match` regular expression 
 from the start of each line in the agent's first prompt, `warn_at` and `stop_at` as
 restart-point multiples such as `1x` and `1.5x`, its own `allow_commands`, and
 `stop_at_commit` (default false), which latches the agent at its first commit after its
-`warn_at`, read from its own record as the stop reads a run's. A matching
+`warn_at`, read from its own record as the stop reads a run's, with the `HEAD` reads kept
+in `heads` beside the agent's markers. There too the record is read first, and a git that
+gives no answer is ended 1.6 seconds after the check began. An agent latched at a commit
+stays latched, whatever folder its later calls run in and whatever `HEAD` is then, and no
+git is started for it; `heads` keeps that latch, which holds until the row's `warn_at`
+changes. A matching
 agent uses those marks from its own calls, capped at 90% of its reported or model-table
 window. On a model the table can't price both marks are estimates, as the stop's are,
 and the warning and each refusal end with the sentence that says so. Every unmatched agent keeps `ceiling.warn_tokens` and `ceiling.hard_tokens`.
@@ -1206,8 +1226,16 @@ crossed the mark, since Grok drops text added before one. On OpenCode, Antigravi
 harness's own spelled as one of the allowlist's (`Bash`, `Write`, `Edit`, `Read`,
 `apply_patch`) is refused as `<harness>'s <name>`.
 
-The ceiling doesn't cover Copilot or Pi, where it can't read a subagent's own size while
-the subagent runs: turns' launch line and `moxi doctor turns` say it covers no call there.
+The ceiling doesn't cover Pi, where it can't read a subagent's own size while the
+subagent runs, or GitHub Copilot CLI. A Copilot helper's size can be read while it runs,
+from the usage lines its session's file holds with its `agentId`, but that has been seen
+only with a stand-in model, so the ceiling doesn't cover Copilot until a run on a
+signed-in account has shown the size too. On both, turns' launch line and `moxi doctor
+turns` say it covers no call there. Once Copilot is covered, a Copilot helper is stopped
+up to one model call later than on the other harnesses, since the line with a call's
+size reaches the disk shortly after the call's check, and the guard doesn't wait for
+it; a latched helper's `Bash` is the shell tool, by its `command`, and `Write`, `Edit`
+and `Read` are the hand-off writes and read, by their `path`.
 
 On Codex the same rules hold for its shell tool, and its file tool, `apply_patch`, is
 allowed when the patch only adds or updates `.md` files under `ceiling.handoff_roots`; a
@@ -1306,7 +1334,7 @@ trailing `/`, and lower-cased when it starts with a drive letter. It is null for
 with no files, such as one an MCP server serves.
 
 **Which harnesses are counted.** `harnesses` names the harnesses whose skill loads the count
-reads. A harness the index holds requests of and this list leaves out (Pi) has no loads
+reads. A harness the index holds requests of and this list leaves out (Pi, Copilot) has no loads
 counted, and neither `complete` nor `missing` speaks of it, so a page draws no zero for a
 skill placed there.
 
@@ -1504,8 +1532,8 @@ carries a mark, `Prices ●`, while a model with tokens in the last 30 days has 
 and its name then says so (`Prices, one model has no price`). At the strip's right end,
 on every tab but Overview, a meter shows the leading window: `Claude 38% left`, a bar with
 a tick at how much of the window's time has gone, and `resets 11:00 PM`, with the time to
-the reset on hover. While that window fills before it resets, the bar takes the theme's
-warning colour and the reset is left off.
+the reset on hover. While that window fills before it resets, the reset is left off; the
+bar takes no state's colour.
 
 The leading window belongs to the harness whose readings are the newest: its weekly
 window while that one is fresh, else its 5-hour window. No harness is put first by name,
@@ -1649,21 +1677,28 @@ Then a harness switch (`All`, then each harness), a project select
 (`Every project`, or `Every folder`) and a model select (`Every model`), each drawn only
 when there is more than one to choose or one is set, and `Find a session`, which keeps the
 sessions whose name, folder or project holds what you type (2 to 200 characters), over
-every session of the range. A sentence says what is listed (`54 sessions since Claude's
-week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running now.`).
+every session of the range. These sit in two rows over the list, the chips and the range
+menu first, and wrap rather than cut a control. A sentence says what is listed (`54
+sessions since Claude's week opened Mon 11:00 PM, dearest first.`; `The 2 sessions running
+now.`).
 
-Its columns: Session (its name, with a `codex` badge on a Codex session, set in from the
+Its columns: Session (its name, with a `codex` chip on a Codex session, set in from the
 box's edge so its check box and the row cursor sit inside it), Project or Folder, Started,
 Active, Requests, Output, Context (a bar with a tick at each of the
 session's own 1×, 1.5× and 2× restart marks that falls within its window, how full it is
 and the marks on hover, and `past 2×` beside it naming the highest mark it is at or over,
-in the warning colour past 2×) and Cost (a bar); Running now leaves out Active and Output.
+in heavy words past 2×, with no warning colour) and Cost (a bar); Running now leaves out
+Active and Output.
 Where the cache module is
-installed, two more: Cache (`warm for 56 m more`, `cold 9 h`) and To resume, what a cold
-resume would pay to write the context to the cache again (`$3.25`, `warm, no cost` while
-it is warm). A header sorts by it, highest first, and again the other way. The rows sit in
-a box of their own that draws only those in view. They are read 500 at a time: the next
-500 are read as you scroll near the end of those read, or on `Load more`. A row opens its
+installed, two more: Cache (`warm 56 m more`, `cold 9 h`) and To resume, what a cold
+resume would pay to write the context to the cache again (`$3.25`, `no cost` while it is
+warm, as Cache says beside it). A header sorts by it, highest first, and again the other
+way. The rows sit in a box of their own, in the kit's table look, that draws only those
+in view; from 1280 px a row is one line, and on a phone the columns it has no room for are
+left out. With no
+session to list the box gives way to `No session here.` They are read 500 at a time: the
+next 500 are read as you scroll near the end of those read, or on `Load more` under the
+box. A row opens its
 session as a tab; check two rows and `Compare` opens them side by side. `j` and `k`, or the
 arrow keys on a row, move a row cursor, `x` checks its row and Enter opens it.
 
@@ -1674,9 +1709,12 @@ scale, by day, or by month past 92 days and for All time. The heading names the 
 (`Projects, each day, Last 7 days`), and each chart's figure gives its cost over it and
 this window (`$3,603 in the last 30 days · $423 this window`), this window's days shaded;
 on This window a chart shows the window alone. Then `This window, dearest first`, named
-for the range, a table of each project (or folder), its cost and output; a name too long
-for its column is cut, never a figure. A chart or a row opens Sessions filtered to it. A
-folder is written under your home folder, as `~/…`, as the answer's `home` gives it.
+for the range, a table of each project (or folder), its cost and output, and how many
+there are under it, or `Nothing was used in this range.` in its place; a long name wraps
+in its column and over its chart, whole, and the figures keep one line. Each is a section,
+its heading over a box, the charts beside the places and on a phone above them; their
+tables are in the kit's look. A chart or a row opens Sessions filtered to it. A folder is
+written under your home folder, as `~/…`, as the answer's `home` gives it.
 
 **Prices** covers a range of its own, the last 30 days until you pick another from its
 range menu (Today, Last 7 days, Last 30 days, Last 90 days, All time, From … to). It has a
@@ -1755,8 +1793,8 @@ be; while a tab's new reads are out, what it showed stays, faded, until they ans
 only tab: under any limits read it says `Nothing counted yet`, what usage does, and gives
 `moxi usage index` to copy, and offers no pass. With an index that holds no request yet,
 it says `Usage hasn't read any sessions yet`, what it reads, naming the harnesses the index
-lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build, Antigravity
-and Pi keep on this machine.`), when it
+lists (`It reads the sessions Claude, Codex, OpenCode, Muse Code, Grok Build, Antigravity,
+Pi and Copilot CLI keep on this machine.`), when it
 last looked if it has, and `Read sessions now`; once a pass counts a request, the other
 tabs come in. When the index fails (a harness not read, files held back, a pass that
 failed or was refused), the band says so with `Read again`, and the plan limits stay
@@ -1793,10 +1831,10 @@ its newest end.
 **Themes.** The page draws only in the shell theme's colours, in both palettes (`plain` and
 `midnight-neon`, ui's `theme.palette`) and in each by day and by night (`theme.mode`). The
 accent marks only what a click or key acts on: buttons and links, the selected tab and
-switch segment, and focus. Bad news (the strip's meter while its window fills early, a model
-with no price, a cold cache) takes the theme's warning colours, which in `plain` are the
-text colour and a grey, so there it is told by its place and its words; the band and
-Overview's tiles take none. Cost classes and
+switch segment, and focus. Bad news (a model with no price, a cold cache) takes the theme's
+warning colours, which in `plain` are the text colour and a grey, so there it is told by
+its place and its words; the band, the strip's meter, Overview's tiles, Sessions and
+Projects take none, and tell it by their words alone. Cost classes and
 models take the theme's series colours: greys in `plain`, its hues in `midnight-neon`.
 Fields, selects and check boxes take the theme's colours too.
 
@@ -2000,13 +2038,18 @@ usage's `session-facts` component (`home_as: "facts"`, `about: "session"`, `orde
 tells Home how full each recent session's context is. It draws nothing. It sends what
 ui's `docs/home.md` asks of a facts component, a `moxi-home-facts` event: one fact for
 each session with a request in the last 24 hours (`/api/sessions`, the 500 started last),
-keyed by the session's claim, `<harness>/<session id>`, with one figure, `context`: the
+keyed by the session's claim, `<harness>/<session id>`, with the figure `context`: the
 newest request's whole prompt in tokens over its window, and the session's own 1x
-restart-point mark as its `tick`:
+restart-point mark as its `tick`; after it `context 1.5x` and `context 2x`, the tokens at
+the session's 1.5x and 2x marks, each only when that mark has a number above 0. The marks
+are not multiples of each other (each is worked out on its own), so the 2x mark is not
+twice the 1x mark in tokens:
 
 ```json
 {"facts": [{"key": "claude/<session id>",
-            "figures": [{"label": "context", "value": 82000, "max": 200000, "tick": 120000}]}]}
+            "figures": [{"label": "context", "value": 82000, "max": 200000, "tick": 120000},
+                        {"label": "context 1.5x", "value": 150000},
+                        {"label": "context 2x", "value": 172000}]}]}
 ```
 
 A session whose context or window is not known has no fact, never a 0, and one with no

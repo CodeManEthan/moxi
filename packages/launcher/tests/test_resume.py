@@ -936,7 +936,9 @@ def test_a_restored_slot_launch_records_the_process_that_runs_claude(work, harne
                                             "chain": "r1"}}}})
     result = restore.restore([3], turns=None)
     assert result.exit_code == 0, result.lines
-    [entry] = with_store(lambda c: store.entries_log(c))
+    [(entry_id,)] = with_store(
+        lambda c: c.execute("SELECT entry_id FROM park_entries").fetchall())
+    entry = with_store(lambda c: store.get_entry(c, entry_id))
     assert entry.state == "restored" and entry.restore_request_id
     new = with_store(lambda c: store.get(c, entry.restore_request_id))
     assert (new.resume_of, new.slot) == ("r1", "3")

@@ -65,6 +65,8 @@ class Places:
 @pytest.fixture
 def places(build, write_config, tmp_path, fenced, monkeypatch):  # noqa: F811
     monkeypatch.setattr(checking, "LANE_POLL_S", 0.1)
+    # A wait whose lanes and line stay as they are ends red here, not with the whole run.
+    monkeypatch.setattr(check_line, "STALL_S", 60.0)
     return Places(write_config, tmp_path)
 
 

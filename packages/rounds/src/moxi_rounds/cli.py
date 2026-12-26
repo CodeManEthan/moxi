@@ -26,7 +26,7 @@
                       [--no-wait] [--as NAME]
     moxi rounds precheck [ROUND STAGE] [--part ID | --wait] [--as NAME]
     moxi rounds render [ROUND STAGE] [--max-pages N] [--at base] [--no-wait] [--as NAME]
-    moxi rounds finish [ROUND STAGE] [--again ID | --urgent | --leave] [--as NAME]
+    moxi rounds finish [ROUND STAGE] [--again ID | --leave] [--as NAME]
     moxi rounds merge-target [ROUND STAGE] [--as NAME]
     moxi rounds ask ROUND|PROJECT TEXT --from PTR [--blocks LIST|none] [--record PTR]
                     [--option K=TEXT]... [--see PTR]... [--tags LIST] [--as NAME]
@@ -332,10 +332,10 @@ nothing would be lost, and with no merge only the scratch folder. Run with no ro
 a build's worktree, it finishes that build. In a repo whose `land` is `queue` it merges
 nothing: it reads the same gates but the target's, the check met by the scoped local
 check, and joins the repo's queue at the tip, printing its position; the repo's lander
-merges it. `--urgent` marks the build urgent: it joins ahead of every member that is not
-urgent, now and at every later finish until it lands or is dropped, and a member already
-waiting at the tip is made urgent where it stands. `--leave` takes it out of the queue at
-once.
+merges it. A build's level says how urgent it is, and it changes by `mark`: `--urgent`
+is refused for every build, before anything is written, with the `mark` that sets a
+level, or for a build marked urgent before levels, which keeps its place, the plain
+finish that joins it urgent. `--leave` takes it out of the queue at once.
 `mark ROUND thread:NAME --close` or `--accept-risk`, with `--record` naming where the
 lead wrote why, is the lead's decision on a thread of the design's verification, made
 once the last two verdicts each sent the design back and it was frozen since: no
@@ -3251,31 +3251,32 @@ def _declare_finish(verbs) -> None:
                         help="run once more the command action ID, which started and "
                              "has no result at the tip, once you have looked at what "
                              "it did; taken for no other action")
-    queued = parser.add_mutually_exclusive_group()
-    queued.add_argument("--urgent", action="store_true",
-                        help="in a repo that lands through its queue, mark the build "
-                             "urgent, for a fix to a red target: it joins ahead of every "
-                             "member that is not urgent, and is batched even while the "
-                             "queue is paused, at this join and every later one until it "
-                             "lands or is dropped; a member already waiting at the tip "
-                             "is made urgent where it stands")
-    queued.add_argument("--leave", action="store_true",
+    parser.add_argument("--urgent", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--leave", action="store_true",
                         help="in a repo that lands through its queue, take the build "
                              "out of the queue at once")
     _writes(parser)
 
 
-def _refuse_urgent_over_a_level(name: str, stage: str) -> None:
-    """Refuse `finish --urgent` for a build with a level on record: a set level is
-    changed by `mark`, with a reason, and an urgent mark over it would move nothing."""
+def _refuse_urgent(name: str, stage: str) -> None:
+    """Refuse `finish --urgent`, for every build: a build's level says how urgent it is,
+    and it changes by `mark`, with a reason. A build with a level on record is told so;
+    one marked urgent before levels (`levels.stage_level`'s `old_urgent`) stays so until
+    it lands or is dropped, and a plain finish joins it urgent."""
     from . import levels
 
     placed = levels.build_levels([(name, stage)])[0]
-    if placed is None or placed["old_urgent"]:
-        return
-    raise Refused([Unmet(
-        f"{stage} has a level on record ({placed['level']}); a level changes by mark",
-        f"moxi rounds mark {name} {stage} --level LEVEL --reason TEXT")])
+    mark = f"moxi rounds mark {name} {stage} --level LEVEL --reason TEXT"
+    if placed is None:
+        unmet = Unmet("finish takes no --urgent: a build's level says how urgent it is, "
+                      "and it changes by mark", mark)
+    elif placed["old_urgent"]:
+        unmet = Unmet(f"{stage} is marked urgent already, and stays so until it lands or "
+                      "is dropped: finish it with no flag", f"moxi rounds finish {name} {stage}")
+    else:
+        unmet = Unmet(f"{stage} has a level on record ({placed['level']}); a level "
+                      "changes by mark", mark)
+    raise Refused([unmet])
 
 
 def _finish(args, out) -> int:
@@ -3291,11 +3292,10 @@ def _finish(args, out) -> int:
         raise BadArgument(f"{name} is named with no stage, and a finish is of one build",
                           f"moxi rounds finish {name} B<n>, or moxi rounds finish in the "
                           "build's worktree")
+    if args.urgent:
+        _refuse_urgent(name, stage)
     repo = joining.queue_repo(name, stage)
-    joining.refuse_flags(urgent=args.urgent, leave_=args.leave, repo=repo, name=name,
-                         stage=stage)
-    if repo is not None and args.urgent:
-        _refuse_urgent_over_a_level(name, stage)
+    joining.refuse_flags(leave_=args.leave, repo=repo, name=name, stage=stage)
     if repo is not None:
         return _queue_finish(args, name, stage, out)
 
@@ -3384,7 +3384,7 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
                   f"and logs to {started.log}", file=out)
         return codes.OK
     try:
-        joined = joining.join(name, stage, by=_actor(args), urgent=args.urgent)
+        joined = joining.join(name, stage, by=_actor(args))
     except Locked as exc:  # its one record was not written
         raise finishing.Held.of(exc) from None
     started = lander.start(joined.repo)
@@ -3393,7 +3393,7 @@ def _queue_finish(args, name: str, stage: str, out) -> int:
     how = ("made urgent where it waits" if joined.made_urgent
            else "already queued" if joined.already else "queued")
     urgent = ", urgent" if joined.urgent else ""
-    if joined.urgent and joined.marked and not args.urgent:
+    if joined.urgent and joined.marked:
         urgent += " (the build is marked urgent until it lands or is dropped)"
     print(f"{how}: position {joined.position}{urgent}, {joined.name} {joined.stage} at "
           f"{joined.tip[:12]}; the lander merges it, and moxi rounds next names what "
@@ -3863,7 +3863,9 @@ def _start_landers(found: dict) -> list[str]:
 def _declare_queue(verbs) -> None:
     said = ("Show each queue project's queue: whether its lander runs, a pause and its "
             "reason, its running batches, stack cap and CI readings, the members in the "
-            "queue in the order they are taken, and the target's last full run. Where a "
+            "queue in the order they are taken with each one's level, kind and rank, the "
+            "builds out of it still urgent or ahead of the plain level, and the "
+            "target's last full run. Where a "
             "member waits and no lander runs, start one and say so. With --resume, lift "
             "a pause. Under each queue, how many of the repo's builds aren't completed, "
             "started or not, and in how many rounds; the started ones by step (building, "
@@ -3885,7 +3887,9 @@ def _declare_queue(verbs) -> None:
                              "ISO time, UTC when it names no zone, or a length back from "
                              "now, as 90m, 6h or 2d (default 6h)")
     parser.add_argument("--json", dest="as_json", action="store_true",
-                        help="print only the figures, as data, and start no lander")
+                        help="print the figures and each queue's critical hold, "
+                             "members and builds out of it with their levels, as data, "
+                             "and start no lander")
     _writes(parser)
 
 
@@ -3893,7 +3897,7 @@ def _queue(args, out) -> int:
     import json
     import time
 
-    from . import build_count, joining, lander, pass_record, queue_file, queue_view, telling
+    from . import build_count, lander, pass_record, queue_file, queue_view, telling
     from . import settings as own
 
     settings = own.load()
@@ -3902,17 +3906,23 @@ def _queue(args, out) -> int:
         raise BadArgument("--resume and --drop-undelivered each change the queue",
                           "give one of them")
     if args.as_json and (args.resume or args.drop_undelivered):
-        raise BadArgument("--json prints only the figures, and --resume and "
-                          "--drop-undelivered change the queue",
+        raise BadArgument("--json only reads the queue, and --resume and "
+                          "--drop-undelivered change it",
                           "run the change without --json, then --json alone")
     now = build_count.utc_now()
     since = build_count.since_of(args.since, now)
     if args.as_json:
         logs = build_count.read(settings) if repos else build_count.Logs((), (), ())
-        found = [build_count.count(logs, repo, members=[
-            one.key for one in queue_file.read(repo).queued()], since=since, now=now)
-            for repo in repos]
-        out.write(json.dumps(build_count.as_json(found, now), indent=2) + "\n")
+        level_of = build_count.level_of(logs)
+        queues = [queue_file.read(repo) for repo in repos]
+        found = [build_count.count(logs, repo, members=[one.key for one in queue.queued()],
+                                   since=since, now=now)
+                 for repo, queue in zip(repos, queues, strict=True)]
+        said = build_count.as_json(found, now)
+        now_s = time.time()
+        for shown, queue in zip(said["repos"], queues, strict=True):
+            shown.update(queue_view.data(queue, now_s, level_of=level_of))
+        out.write(json.dumps(said, indent=2) + "\n")
         return codes.OK if all(one.adds_up for one in found) else codes.ERROR
     # Read once for every repo shown; a failure is said after the queues' own lines.
     logs, failed = None, None
@@ -3957,8 +3967,7 @@ def _queue(args, out) -> int:
                                      now_s=time.time(),
                                      batches_at_once=own.build_setting(
                                          settings, repo, "batches_at_once"),
-                                     still_urgent=lambda name, stage: joining.still_urgent(
-                                         name, stage, settings=settings),
+                                     level_of=build_count.level_of(logs),
                                      passes=pass_record.read(
                                          pass_record.lander_loop(repo))):
             print(line, file=out)
@@ -4298,8 +4307,9 @@ def _declare_show(verbs) -> None:
     said = ("Show one round: what it is for, its status, its flow and the steps "
             "recorded for it, the step it is at and what its close waits for, its "
             "design, its stages and builds with their checks, verdicts, findings, "
-            "waiting items and decisions, its questions by state, its rulings, its "
-            "history and, once it has "
+            "waiting items and decisions, each open build's level and what the merge "
+            "queue and the launcher's queue hold of it, its questions by state, its "
+            "rulings, its history and, once it has "
             "ended, its numbers. Nothing is recorded. A project's rounds are listed "
             "with list.")
     parser = verbs.add_parser("show", help=said, description=said)
@@ -4311,7 +4321,7 @@ def _declare_show(verbs) -> None:
 def _show(args, out) -> int:
     from . import showing
 
-    found = showing.show(args.round, reads_core=True)
+    found = showing.show(args.round, reads_core=True, reads_queues=True)
     out.write(showing.as_json(found) if args.as_json else showing.as_text(found))
     return codes.OK
 

@@ -18,6 +18,7 @@ from moxi import times
 from moxi_dev.testing import time_settings
 from test_queue_read import Busy, Launcher, stand_in
 from test_queue_read import job as queue_job
+from test_show import leveled  # noqa: F401 -- fixtures
 from test_switch_shown import finished as switch_stage_finished
 from test_switch_shown import folded as switch_state
 from test_switch_shown import install as install_switch
@@ -1516,3 +1517,138 @@ def test_next_line_refuses_what_check_due_refuses(round_dir, capsys):
         written_fh.write(b"not an event\n")
     with pytest.raises(Unreadable):
         next_step.next_line(ROUND)
+
+
+# -- a build's level and how a stage on hold is released ---------------------------------
+
+def groups_by_stage(found: dict) -> dict[str, list[dict]]:
+    by_stage: dict[str, list[dict]] = {}
+    for one in found["groups"]:
+        if one["stage"] is not None:
+            by_stage.setdefault(one["stage"], []).append(one)
+    return by_stage
+
+
+@pytest.fixture
+def leveled_next(leveled, monkeypatch):
+    from test_queue_read import stand_in
+
+    stand_in(monkeypatch, installed=False)
+    return leveled
+
+
+def test_next_says_a_level_below_the_head_and_nothing_for_a_plain_build(
+        leveled_next, capsys):
+    from test_show import A, set_level
+
+    round_dir = leveled_next(B2="work")
+    set_level(round_dir, "B3", "critical", kind="red-main", rank=2)
+    log.append(log.round_log(round_dir), "queue.urgent", {"stage": "B4", "by": "coder"},
+               by="coder")
+    set_level(round_dir, "B5", "priority", kind="ruled")
+    found = next_step.read(A, run_trial=False)
+    by_stage = groups_by_stage(found)
+    assert all("level" not in one for one in by_stage["B1"] + by_stage["B2"])
+    assert by_stage["B3"][0]["level"] == {"level": "critical", "kind": "red-main",
+                                          "rank": 2, "old_urgent": False,
+                                          "said": "critical (kind red-main, rank 2)"}
+    text = next_step.as_text(found).splitlines()
+    heads = {one: text.index(next_step._head(found, by_stage[one][0]))
+             for one in ("B1", "B2", "B3", "B4", "B5")}
+    assert text[heads["B3"] + 1] == "level: critical (kind red-main, rank 2)"
+    assert text[heads["B4"] + 1] == "level: urgent (marked before levels)"
+    assert text[heads["B5"] + 1] == "level: priority (kind ruled)"
+    assert not text[heads["B1"] + 1].startswith("level:")
+    assert not text[heads["B2"] + 1].startswith("level:")
+    assert not any(line.startswith("release:") for line in text)
+
+
+def test_next_says_how_a_stage_on_hold_is_released_and_each_release_works(
+        leveled_next, capsys):
+    from moxi_rounds import on_hold
+    from test_show import A, set_level
+
+    round_dir = leveled_next()
+    set_level(round_dir, "B2", "priority", kind="ruled")
+    assert main(["mark", A, "B2", "--rank", "1", "--reason", "it goes first",
+                 "--as", "planner"]) == 0
+    assert main(["mark", "proj-a", "--park", "--record", "comms:40", "--as",
+                 "planner"]) == 0
+    for one in ("B1", "B3", "B4", "B5", "B6"):
+        assert main(["mark", A, one, "--release", "--record", "comms:41", "--as",
+                     "planner"]) == 0
+    set_level(round_dir, "B1", "parked", kind="backlog")
+    capsys.readouterr()
+    found = next_step.read(A, run_trial=False)
+    by_stage = groups_by_stage(found)
+    text = next_step.as_text(found).splitlines()
+    one = text.index(next_step._head(found, by_stage["B1"][0]))
+    assert text[one + 1:one + 3] == [
+        "on hold: level parked, kind backlog",
+        f"release: moxi rounds mark {A} B1 --level LEVEL --reason TEXT"]
+    assert "level" not in by_stage["B1"][0]
+    two = text.index(next_step._head(found, by_stage["B2"][0]))
+    assert text[two + 1:two + 4] == [
+        "level: priority (kind ruled, rank 1)",
+        "on hold: project's mark, record comms:40",
+        f"release: moxi rounds mark {A} B2 --release --record PTR"]
+    assert by_stage["B2"][0]["release"] == f"moxi rounds mark {A} B2 --release --record PTR"
+    assert "release" not in by_stage["B3"][0]
+
+    def run_line(line: str, **filled: str) -> None:
+        argv = line.split()[2:]
+        argv = [filled.get(word, word) for word in argv]
+        assert main([*argv, "--as", "planner"]) == 0
+
+    run_line(by_stage["B2"][0]["release"], PTR="comms:42")
+    run_line(by_stage["B1"][0]["release"], LEVEL="normal", TEXT="released")
+    capsys.readouterr()
+    state = states.fold(log.read(log.round_log(round_dir)))
+    register = states.fold(log.read(log.project_log(round_dir.parent)))
+    assert on_hold.of(state, register, "B1") is None
+    assert on_hold.of(state, register, "B2") is None
+    after = groups_by_stage(next_step.read(A, run_trial=False))
+    assert "on_hold" not in after["B1"][0] and "release" not in after["B2"][0]
+
+
+def test_a_stage_parked_by_its_own_mark_says_the_mark_and_its_release(
+        leveled_next, capsys):
+    from test_show import A, set_level
+
+    round_dir = leveled_next()
+    # A park of a stage with an open build sets its level: the level holds it.
+    assert main(["mark", A, "B1", "--park", "--record", "comms:43", "--as",
+                 "planner"]) == 0
+    # A stage's own mark beside a build at a level that runs, as a log may hold one.
+    set_level(round_dir, "B2", "priority", kind="ruled")
+    log.append(log.round_log(round_dir), "stage.parked",
+               {"stage": "B2", "state": "parked", "record": "comms:44"}, by="planner")
+    capsys.readouterr()
+    found = next_step.read(A, run_trial=False)
+    by_stage = groups_by_stage(found)
+    text = next_step.as_text(found).splitlines()
+    one = text.index(next_step._head(found, by_stage["B1"][0]))
+    assert text[one + 1:one + 3] == [
+        "on hold: level parked, record comms:43",
+        f"release: moxi rounds mark {A} B1 --level LEVEL --reason TEXT"]
+    two = text.index(next_step._head(found, by_stage["B2"][0]))
+    assert text[two + 1:two + 4] == [
+        "level: priority (kind ruled)", "on hold: stage's mark, record comms:44",
+        f"release: moxi rounds mark {A} B2 --release --record PTR"]
+
+
+def test_next_says_levels_of_other_names_and_a_level_no_longer_configured(
+        leveled_next, capsys, write_config):
+    from test_show import A, RENAMED, set_level
+
+    write_config(RENAMED)
+    round_dir = leveled_next()
+    set_level(round_dir, "B1", "now", kind="red-main")
+    set_level(round_dir, "B2", "usual", kind="work")
+    set_level(round_dir, "B3", "hotfix")
+    set_level(round_dir, "B4", "usual", rank=2)
+    by_stage = groups_by_stage(next_step.read(A, run_trial=False))
+    assert by_stage["B1"][0]["level"]["said"] == "now (kind red-main)"
+    assert "level" not in by_stage["B2"][0]
+    assert by_stage["B3"][0]["level"]["said"] == "hotfix"
+    assert by_stage["B4"][0]["level"]["said"] == "usual (rank 2)"

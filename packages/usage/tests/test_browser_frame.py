@@ -1,6 +1,6 @@
 """The frame of usage's page in a browser, through a real shell that starts usage's real
 page server: the tab strip and its five fixed tabs, the meter at its right end on every tab
-but Overview, the band's fill line and its `See the pace`, the status line, the failure notice a
+but Overview, in no warning tone while its window fills before it resets, the band's fill line and its `See the pace`, the status line, the failure notice a
 failed read leaves and the dim line of an unknown address, `Reading…` before the first answers, and the
 leading window: the harness read most recently leads, Codex or Claude alike, and the meter
 shows the window Overview's head shows.
@@ -19,6 +19,7 @@ import sys
 import pytest
 from playwright.sync_api import expect
 
+from tab_shells import READINGS as FILLS_EARLY
 from tab_shells import build_index, seed_plain, seed_readings
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
@@ -172,6 +173,17 @@ OTHER_TABS = {"Windows": "windows", "Sessions": "sessions", "Projects": "project
 
 
 @pytest.fixture(scope="module")
+def fills_early(ui_shells, ui_shell_options):
+    """A shell of the module's own over the same sessions, with `tab_shells`' readings:
+    Claude's week leads and fills before it resets."""
+    shell = ui_shells(**ui_shell_options)
+    seed_plain(shell, *SESSIONS)
+    build_index(shell)
+    seed_readings(shell, FILLS_EARLY)
+    return shell
+
+
+@pytest.fixture(scope="module")
 def claude_first(ui_shells, ui_shell_options):
     """A shell of the module's own over the same sessions, Claude's readings the newest."""
     shell = ui_shells(**ui_shell_options)
@@ -231,6 +243,21 @@ def test_each_other_tab_shows_the_leading_windows_meter(times_page, name, ui_tim
     expect(meter.locator("moxi-ui-meter")).to_have_attribute("value", "41")
     expect(meter).to_have_attribute("title", re.compile(r"^\d+ d \d+ h to the reset$"))
     ui_times.check(seeded_page.locator("#moxi-panel"))
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_meter_takes_no_tone_while_its_window_fills_before_it_resets(fills_early, ui_contexts, width):
+    """While the leading window fills before it resets, the meter, beside the strip or on
+    its line under it, leaves the reset off and takes no tone, on every tab it is on."""
+    page = ui_contexts(fills_early, viewport={"width": width, "height": 900}).pages[0]
+    for route in OTHER_TABS.values():
+        panel = open_page(page, route)
+        expect(panel.locator("[data-part=view]")).to_have_attribute("data-tab", route)
+        meter = panel.locator("[data-part=meter]")
+        expect(meter).to_have_text(re.compile(r"^\s*Claude \d+% left\s*$"))
+        expect(meter.locator("moxi-ui-meter")).to_have_count(1)
+        assert not meter.locator("moxi-ui-meter").evaluate("(node) => node.hasAttribute('tone')"), route
+        expect(panel.locator("moxi-ui-meter[tone=warn]")).to_have_count(0)
 
 
 #: How long a test waits for a route it holds to reach its handler.

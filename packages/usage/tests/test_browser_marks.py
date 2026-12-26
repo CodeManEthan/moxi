@@ -1,6 +1,6 @@
 """Each session's own restart-point marks on usage's page in a browser, through a real shell
 that starts usage's, launcher's and cache's real page servers: the 1x, 1.5x and 2x ticks
-and `past 2×` on Sessions' context bar, the marks and `passed 2×` on a session tab's curve
+and `past 2×` on Sessions' context bar, told in words with no warning colour, the marks and `passed 2×` on a session tab's curve
 with the ended-at sentence under it, Compare's marks and its sentence, and Overview's
 needs-a-look row for the running sessions past their 2x mark, with `cold` and the resume
 cost where cache says cold and `Compare them`. Without cache the row has no cold words; while
@@ -239,13 +239,13 @@ def test_sessions_tick_each_mark_on_the_context_bar_and_name_the_highest_passed(
 
     past = context(COLD)
     expect(past.locator("moxi-ui-meter")).to_have_attribute("tick", re.compile(r"^\d+ \d+ \d+$"))
-    expect(past.locator("moxi-ui-meter")).to_have_attribute("tone", "warn")
+    expect(past.locator("moxi-ui-meter")).not_to_have_attribute("tone", re.compile(r"."))
     expect(past.locator("[data-part=past]")).to_have_text("past 2×")
-    expect(past.locator("[data-part=past]")).to_have_class(re.compile(r"\bwarn\b"))
+    expect(past.locator("[data-part=past]")).to_have_class(re.compile(r"\bmoxi-need\b"))
     mid = context(MID)
     expect(mid.locator("[data-part=past]")).to_have_text("past 1.5×")
-    expect(mid.locator("[data-part=past]")).not_to_have_class(re.compile(r"\bwarn\b"))
-    expect(mid.locator("moxi-ui-meter")).not_to_have_attribute("tone", "warn")
+    expect(mid.locator("[data-part=past]")).not_to_have_class(re.compile(r"\bmoxi-need\b"))
+    expect(mid.locator("moxi-ui-meter")).not_to_have_attribute("tone", re.compile(r"."))
     short = context(SHORT)
     expect(short.locator("moxi-ui-meter")).to_have_attribute("tick", re.compile(r"^\d+ \d+ \d+$"))
     expect(short.locator("[data-part=past]")).to_have_count(0)

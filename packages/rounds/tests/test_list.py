@@ -12,6 +12,7 @@ from moxi import cli, times as moxi_times
 from moxi_rounds import (answering, asking, dropping, export, index, listing, log, notices,
                          opening, options, paths, preparing, ruling)
 from moxi_rounds.cli import main
+from test_show import leveled  # noqa: F401 -- fixtures
 
 A = "proj-a/a-round"
 B = "proj-a/b-round"
@@ -101,11 +102,11 @@ def test_the_open_rounds_of_every_project_are_listed_with_flow_and_counts(
 
     assert printed(capsys) == (
         f"{A}   open   flow fix   step commission of B1, waiting   "
-        "open questions: 2   parked: 1\n"
+        "open questions: 2   parked questions: 1\n"
         f"{B}   open   flow fix   step commission, ready   "
-        "open questions: 0   parked: 0\n"
+        "open questions: 0   parked questions: 0\n"
         f"{C}   open   flow fix   step commission, waiting   "
-        "open questions: 1   parked: 0\n")
+        "open questions: 1   parked questions: 0\n")
 
 
 def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
@@ -127,6 +128,8 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "ready_stages": [],
              "on_hold": [],
              "broken": None,
+             "levels": [],
+             "kinds_ruled": [],
              "ended": None},
         {"name": B, "project": "proj-a", "folder": str(rounds / "b-round"),
          "status": "open", "flow": "fix", "lead": None,
@@ -137,6 +140,8 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "ready_stages": [],
              "on_hold": [],
              "broken": None,
+             "levels": [],
+             "kinds_ruled": [],
              "ended": None},
         {"name": C, "project": "proj-b",
          "folder": str(rounds.parent.parent / "notes-b" / "rounds" / "c-round"),
@@ -148,6 +153,8 @@ def test_the_rounds_as_data_are_the_rounds_as_lines(rounds, capsys):
              "ready_stages": [],
              "on_hold": [],
              "broken": None,
+             "levels": [],
+             "kinds_ruled": [],
              "ended": None}]
 
 
@@ -157,7 +164,7 @@ def test_a_project_named_keeps_the_rounds_to_its_own(rounds, capsys):
     assert data(capsys, "proj-b")["project"] == "proj-b"
     assert printed(capsys, "proj-b").splitlines() == [
         f"{C}   open   flow fix   step commission, ready   "
-        "open questions: 0   parked: 0"]
+        "open questions: 0   parked questions: 0"]
 
 
 def test_a_parked_question_whose_wait_is_over_is_counted_as_open(rounds, capsys):
@@ -196,7 +203,7 @@ def test_a_dropped_round_is_listed_only_among_the_ended_with_how_and_when(
     assert found["counts"] == {"open": 0, "parked": 0}
     assert printed(capsys, "--closed") == printed(capsys, "proj-a", "--closed") == (
         f"{B}   dropped by operator at {shown(T6)}, record comms:30   flow fix   "
-        "open questions: 0   parked: 0\n")
+        "open questions: 0   parked questions: 0\n")
     assert printed(capsys, "proj-b", "--closed") == "no round of proj-b has ended\n"
 
 
@@ -243,7 +250,7 @@ def test_a_stage_ready_past_its_days_is_listed_beside_a_held_job_and_a_hold(roun
         f"B3 job held since {shown(held)}   "
         f"B2 ready since {shown(b2)} (9 days), not started, "
         f"B1 ready since {shown(b1)} (8 days), not started   "
-        "on hold: B3 (stage's mark, record comms:40)   open questions: 0   parked: 0")
+        "on hold: B3 (stage's mark, record comms:40)   open questions: 0   parked questions: 0")
     assert "ready since" not in lines[1]
 
 
@@ -365,7 +372,7 @@ def test_a_project_whose_own_log_cant_be_read_is_named(
     out = printed(capsys)
     assert out.splitlines()[0] == (
         f"{A}   open   flow fix   step commission of B1, waiting   "
-        "open questions: 1   parked: 0")
+        "open questions: 1   parked questions: 0")
     assert "logs that can't be read, whose records are not listed:" in out
     found = data(capsys)
     assert found["rounds"][0]["counts"] == {"open": 1, "parked": 0}
@@ -1049,3 +1056,135 @@ def test_what_waits_says_whether_each_open_question_has_a_current_prepared_answe
     rows = json.loads(printed(capsys, "--waiting", "--json"))["open"]
     found = {row["id"]: row["prepared"]["current"] for row in rows if "prepared" in row}
     assert found == {"Q1": True, "Q2": False}
+
+
+# -- the levels and the kinds ruled ------------------------------------------------------
+
+def leveled_round(leveled):
+    """The round A with B1 plain, B2 at critical with a rank, B3 marked urgent before
+    levels, B4 parked by its level, B5 low and B6 of kind work at the plain level."""
+    from test_show import set_level
+
+    round_dir = leveled(B6="work")
+    set_level(round_dir, "B2", "critical", kind="red-main", rank=2)
+    log.append(log.round_log(round_dir), "queue.urgent", {"stage": "B3", "by": "coder"},
+               by="coder")
+    set_level(round_dir, "B4", "parked", kind="backlog", record="comms:50")
+    set_level(round_dir, "B5", "low")
+    return round_dir
+
+
+def listed_line(**given) -> str:
+    (line,) = [one for one in listing.rounds_as_text(listing.rounds(**given)).splitlines()
+               if one.startswith(A)]
+    return line
+
+
+LEVELS_PART = ("   levels: B2 critical (kind red-main, rank 2), B3 urgent (marked before "
+               "levels), B5 low   on hold: B4 (level parked, kind backlog, record comms:50)   ")
+
+
+def test_the_list_says_each_build_that_is_not_plain_from_the_index_with_no_log_read(
+        leveled, monkeypatch):
+    leveled_round(leveled)
+
+    def refused(*_args, **_kwargs):
+        raise AssertionError("a log was read")
+
+    monkeypatch.setattr(listing, "_step", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(log, "read", refused)
+    monkeypatch.setattr(log, "read_round", refused)
+    line = listed_line(read_git=False)
+    assert LEVELS_PART in line
+    assert line.endswith("open questions: 0   parked questions: 0")
+    (one,) = [round_ for round_ in listing.rounds(read_git=False).rounds
+              if round_.name == A]
+    assert one.data()["levels"] == [
+        {"stage": "B2", "level": "critical", "kind": "red-main", "rank": 2,
+         "old_urgent": False},
+        {"stage": "B3", "level": None, "kind": None, "rank": 0, "old_urgent": True},
+        {"stage": "B4", "level": "parked", "kind": "backlog", "rank": 0,
+         "old_urgent": False},
+        {"stage": "B5", "level": "low", "kind": None, "rank": 0, "old_urgent": False}]
+    assert one.data()["kinds_ruled"] == []
+
+
+def test_a_stale_row_gives_the_same_from_the_log(leveled, monkeypatch):
+    leveled_round(leveled)
+    monkeypatch.setattr(listing, "_step", lambda *_args, **_kwargs: None)
+    fresh = listed_line(read_git=False, refresh=False)
+    assert LEVELS_PART in fresh
+    reads: list[str] = []
+    real = log.parse_round
+
+    def counted(path, data):
+        reads.append(str(path))
+        return real(path, data)
+
+    # A row of another version is stale: the index derives it again from the log.
+    monkeypatch.setattr(log, "parse_round", counted)
+    monkeypatch.setattr(index, "DERIVED", index.DERIVED + 1)
+    assert listed_line(read_git=False, refresh=False) == fresh
+    assert reads
+
+
+def test_a_kind_ruling_that_stands_is_said_and_one_taken_back_is_not(leveled):
+    from moxi_rounds import ruling
+
+    leveled()
+    first = ruling.rule(A, item="kind:ruled", record="comms:51", by="lead")
+    assert "   kind ruled: ruled   " in listed_line(read_git=False)
+    second = ruling.rule(A, item="kind:ruled", record="comms:52", by="lead")
+    ruling.rule(A, item=f"revoke:{first.id}", record="comms:53", by="lead")
+    assert "   kind ruled: ruled   " in listed_line(read_git=False)
+    ruling.rule(A, item=f"revoke:{second.id}", record="comms:54", by="lead")
+    line = listed_line(read_git=False)
+    assert "kind ruled" not in line and "levels:" not in line
+
+
+def test_a_round_whose_builds_are_plain_has_no_levels_part(leveled):
+    from test_show import set_level
+
+    round_dir = leveled(B2="work")
+    set_level(round_dir, "B3", "normal", kind="work")
+    line = listed_line(read_git=False)
+    assert "levels:" not in line and "kind ruled" not in line
+    (one,) = [found for found in listing.rounds(read_git=False).rounds if found.name == A]
+    assert one.data()["levels"] == [] and one.data()["kinds_ruled"] == []
+
+
+def test_levels_of_other_names_and_one_no_longer_configured_read_by_their_names(
+        leveled, write_config):
+    from test_show import RENAMED, set_level
+
+    write_config(RENAMED)
+    round_dir = leveled()
+    set_level(round_dir, "B1", "now", kind="red-main")
+    set_level(round_dir, "B2", "usual", rank=2)
+    set_level(round_dir, "B3", "hotfix")
+    set_level(round_dir, "B4", "shelved")
+    set_level(round_dir, "B5", "usual")
+    line = listed_line(read_git=False)
+    assert "   levels: B1 now (kind red-main), B2 usual (rank 2), B3 hotfix   " in line
+    assert "   on hold: B4 (level shelved)   " in line
+
+
+def test_a_stage_parked_by_its_projects_mark_keeps_its_level_in_the_list(leveled, capsys):
+    from test_show import set_level
+
+    round_dir = leveled()
+    set_level(round_dir, "B1", "priority", kind="ruled")
+    assert main(["mark", "proj-a", "--park", "--record", "comms:55", "--as",
+                 "planner"]) == 0
+    capsys.readouterr()
+    line = listed_line(read_git=False)
+    assert "   levels: B1 priority (kind ruled)   on hold: B1, B2, B3, B4, B5, B6 " in line
+
+
+def test_an_ended_round_has_neither_part(leveled):
+    leveled_round(leveled)
+    dropping.drop(A, by="operator", record="comms:56", run_by="planner")
+    (line,) = [one for one in listing.rounds_as_text(listing.rounds(
+        ended=True, read_git=False)).splitlines() if one.startswith(A)]
+    assert "levels:" not in line and "kind ruled" not in line
+    assert line.endswith("parked questions: 0")

@@ -952,7 +952,7 @@ def test_a_fix_job_spends_when_its_commits_cannot_be_read(
         usage, tmp_path, monkeypatch):
     brief = fix_brief(tmp_path)
     job = started(usage, brief, tmp_path, git_dir=True)
-    monkeypatch.setattr(tick, "run_commits", lambda run, began=None: {"end_head": "abc"})
+    monkeypatch.setattr(tick, "run_commits", lambda run, began=None, **kwargs: {"end_head": "abc"})
     write_handoff(job, "state: left")
     fire(monkeypatch, notice=1.0)
     end_row(job.request_id, 0)

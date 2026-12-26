@@ -2,42 +2,50 @@
 
 ## Unreleased
 
-## 0.1.7 (2026-12-24)
-
-- **A check in a cloud session that rounds starts itself (`cloud_check.start`) needs a
-  moxi-cloud newer than 0.1.0,** the newest on PyPI when this version came out. Until then
-  rounds refuses such a check, says what is missing and sends nothing;
-  `moxi rounds check --local` runs it on this machine.
-- The round notice timer's pass and the driver tell what they stand. Each error the
-  driver, the timer, a finish's driver run (`_start_next`) and the small fixes' pass
-  dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after
-  a verb; an install step `installed` skipped is said too. The driver's due file gains a
-  key `failed`: the calls in a row that put each round back with an error, counted once
-  another round's drive went through in the same call or since the round was last put
-  back (`through_at`); at the third its lead is told once per streak, and a round put back
-  with an error goes behind the rounds that wait. A full call, another drive's lock and a
-  refusal already told neither count nor clear, and a sweep clears no count of a round
-  still due. A round's fault that is the timer pass's names the round. The
-  timer keeps a record of its passes (`passes/notices.json`): each of its steps is
-  guarded, a fault fails the pass at that step and the later steps still run, the third
-  failed pass in a row is told once to comms' queue owner (else the leads of the rounds
-  due) and its end once, and a pass that counted its fault exits 0 where a fault in the
-  stall reading ended it with 1. The timer's step `lander look` tells the lander's names
-  once when two passes in a row find builds waiting with no lander, and once when one runs
-  again or nothing waits. `pass_record.Telling` takes a loop's own words and count. The
-  doctor gains a `notice timer` row, and its queue row says, with `notices.timer` off,
-  that nobody is told of a member waiting with no lander.
-- The Rounds page updates live and never answers a first opening with a 504. The topic
-  `rounds` carries the board's `mark`, `read_at` and the first reading's count, not the
-  board, so it stays under ui's cap at any number of rounds. `GET /api/rounds` waits at
-  most 3 seconds for one shared gather, then gives the last whole board marked `behind`
-  with its own read time, or before the first board how far it is (`reading`).
-  `GET /api/record` answers `reading` and `GET /api/name` an error before the first
-  board. The page shows `Reading 120 of 222 rounds`, then `Read 222 rounds, putting the
-  page together`, until the board is whole, says
-  "reading again" in its foot while a newer board is made, and keeps an address, a round
-  block's step and a stale board until then; Home's questions row reports unread.
-
+- A lane no longer refuses every check of a project after its first one there was cut off
+  while git made the lane's repository. The repository is now made beside its name and
+  renamed once it is whole, and one left half made earlier is made anew at the next check.
+- `finish` takes no `--urgent`: it is refused for every build, before anything is
+  written, with `moxi rounds mark ROUND B<n> --level LEVEL --reason TEXT`, or for a build
+  marked urgent before levels, which keeps its place, with the plain finish that joins it
+  urgent. The lander's notices name the level: an ejected, left, held or halved member,
+  one under a red batch's diagnosis or confirmation and one ejected for a conflict say
+  the level the build stays at and how its fix job is queued (`--round`, `--stage`,
+  `--step build`), or, at the level that never runs, the `mark` that releases it; one
+  marked urgent before levels says it stays urgent, and a plain build's notices are as
+  they were. A red target's notices to its owner, its covered leads and the director
+  name the kinds that declare `needs_target_red` and the `mark` that gives an open build
+  one; the pause's notice and `queue`'s `paused:` line name the levels that land while
+  paused, and the builds marked urgent before levels while one waits. If a notice written
+  before the upgrade still names `--urgent`, the refusal says what to run.
+- Every git call of rounds that reaches a remote goes through one function,
+  `gitreads.remote`: the pushes of a finish, a check, a cloud request and the queue, the
+  reads and fetches of a cloud result, and the listing and removal of CI's refs. The
+  merge, a rebuilt merge's commit and a lane's own git go through `moxi.git` too. The time
+  limits, the environment and the words stay as they were, but for two on a lane: a git
+  past its time limit or ended from outside gave no answer, where it `could not run` or
+  `failed`, and a commit git gives no answer about is no longer told as one that was not
+  sent. Output that is not UTF-8 no longer stops a push, a merge, a commit or a listing of
+  CI's refs with a decoding error.
+- The views say a build's level, its kind and its rank, in one set of words
+  (`critical (kind red-main, rank 2)`, `urgent (marked before levels)` for an urgent
+  mark with no level), and a plain build adds nothing. `show` gives an open build's
+  `level:` line, its changes oldest first, a parked build's `release:` line, one
+  `merge queue:` line where the queue holds it otherwise and a `builder queue:` line for
+  each launcher job tied to it; `list` gives `levels:` and `kind ruled:` parts, and its
+  `parked: N` is now `parked questions: N`; `next` gives a `level:` line and a held
+  stage's `release:` line; `queue` says each member's level and lists the builds out of
+  the queue that keep a level ahead of the plain one. New JSON keys: `queue --json`'s
+  `hold`, `members` and `out` on each repo; `show --json`'s `level`, `level_changes`,
+  `merge_queue` and `jobs` on each build and `builder_queue_unread` on the round; `list
+  --json`'s `levels` and `kinds_ruled`; `next --json`'s `level` and `release`. The index
+  keeps each open round's levels and kinds ruled (`level` items).
+- rounds' tools in the chat apps need a connector with provider interface 8, which the
+  released connector 0.1.2 is the first to offer. Beside an older one, a connector
+  installed from the repository before mid-December, rounds' tools and its section of
+  `startup` are gone from the chat app and `moxi connector status` shows a failed `rounds`
+  row. Such a connector may give its version as 0.1.2 too. The cure is to install
+  connector 0.1.2 or later from its release.
 - The Rounds page's first board, and each later one, take less work: inside one gather
   each round's log, each project's own log and each index summary is read once while
   unchanged and let go when the gather ends; what a reader asks of every stage of a round
@@ -80,6 +88,43 @@
   --level` is the way. `moxi config rounds check` refuses a `start_kind` that names no
   configured kind. A `--start-*` mark beside `--kind`, `--level`, `--rank`, `--step`,
   `--tags` or `--done-when` is refused, where the builder was dropped before.
+
+## 0.1.7 (2026-12-24)
+
+- **A check in a cloud session that rounds starts itself (`cloud_check.start`) needs a
+  moxi-cloud newer than 0.1.0,** the newest on PyPI when this version came out. Until then
+  rounds refuses such a check, says what is missing and sends nothing;
+  `moxi rounds check --local` runs it on this machine.
+- The round notice timer's pass and the driver tell what they stand. Each error the
+  driver, the timer, a finish's driver run (`_start_next`) and the small fixes' pass
+  dropped is now one line: in the timer's log, or on stderr as `rounds driver: ...` after
+  a verb; an install step `installed` skipped is said too. The driver's due file gains a
+  key `failed`: the calls in a row that put each round back with an error, counted once
+  another round's drive went through in the same call or since the round was last put
+  back (`through_at`); at the third its lead is told once per streak, and a round put back
+  with an error goes behind the rounds that wait. A full call, another drive's lock and a
+  refusal already told neither count nor clear, and a sweep clears no count of a round
+  still due. A round's fault that is the timer pass's names the round. The
+  timer keeps a record of its passes (`passes/notices.json`): each of its steps is
+  guarded, a fault fails the pass at that step and the later steps still run, the third
+  failed pass in a row is told once to comms' queue owner (else the leads of the rounds
+  due) and its end once, and a pass that counted its fault exits 0 where a fault in the
+  stall reading ended it with 1. The timer's step `lander look` tells the lander's names
+  once when two passes in a row find builds waiting with no lander, and once when one runs
+  again or nothing waits. `pass_record.Telling` takes a loop's own words and count. The
+  doctor gains a `notice timer` row, and its queue row says, with `notices.timer` off,
+  that nobody is told of a member waiting with no lander.
+- The Rounds page updates live and never answers a first opening with a 504. The topic
+  `rounds` carries the board's `mark`, `read_at` and the first reading's count, not the
+  board, so it stays under ui's cap at any number of rounds. `GET /api/rounds` waits at
+  most 3 seconds for one shared gather, then gives the last whole board marked `behind`
+  with its own read time, or before the first board how far it is (`reading`).
+  `GET /api/record` answers `reading` and `GET /api/name` an error before the first
+  board. The page shows `Reading 120 of 222 rounds`, then `Read 222 rounds, putting the
+  page together`, until the board is whole, says
+  "reading again" in its foot while a newer board is made, and keeps an address, a round
+  block's step and a stale board until then; Home's questions row reports unread.
+
 - The lander's turn is guarded: the config, the pass and the reads of the queue file after
   it. Any error but the test fence's is a failed pass at a step (`config`, `pass`,
   `read`, `merge`, `round`, `worktree`, or `ended` for a pass whose process died in it),

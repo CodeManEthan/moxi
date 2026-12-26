@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The Status line page is drawn in ui's kit: a header with the title, a summary line of
+  the items on the line and off and the page's sentence, Save and Discard at the header's
+  right while the draft has changes, then Preview, The line, Options and Claude Code's
+  status line, each a heading over one box. The line's box holds Row 1, Row 2 and Off as
+  heading rows with their counts, an item a line. A problem is a failure notice, a saved
+  answer carries the done mark and a warning the problem icon. The page root counts the
+  first preview as a read out from when the page is placed until it is drawn, so a test's
+  press never lands on an empty Preview.
+
 ## 0.1.3 (2026-12-24)
 
 - Detection makes its throwaway repository through the core's git call (`moxi.git`). A

@@ -17,7 +17,8 @@ The closed sets:
   read as an option. Also `loginctl show-user <user> -p Linger`, read only.
 - launchd: `launchctl` with `bootstrap gui/<uid> <plist>`, `bootout gui/<uid>/<label>`,
   `enable` and `disable` of `gui/<uid>/<label>`, `kickstart -k gui/<uid>/<label>`,
-  `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`.
+  `kill SIGTERM gui/<uid>/<label>` and `print gui/<uid>`; and `bootsession`, the fixed
+  read-only `sysctl -n kern.bootsessionuuid`, the machine's boot session.
 - Task Scheduler: `schtasks` with `/create /tn <task> /xml <file> /f`, `/delete /tn <task>
   /f`, `/run /tn <task>`, `/end /tn <task>`, `/query /fo csv /nh`, `/query /tn <task> /xml`
   (read only: the one task's XML), and `/change /tn <task>` with only `/enable` or
@@ -58,6 +59,7 @@ TASK_REFS_MAX = 32_767
 SYSTEMCTL = "systemctl"
 LOGINCTL = "loginctl"
 LAUNCHCTL = "launchctl"
+SYSCTL = "sysctl"
 SCHTASKS = "schtasks"
 POWERSHELL = "powershell.exe"
 
@@ -310,6 +312,12 @@ def _launchctl(verb: str, pattern: re.Pattern, *, head: tuple[str, ...] = (),
     return build
 
 
+def _boot_session(args: list[str]) -> list[str]:
+    if args:
+        raise _refuse("bootsession", args, "no arguments")
+    return [SYSCTL, "-n", "kern.bootsessionuuid"]
+
+
 def _task(args: list[str], verb: str) -> str:
     if not args or not _UNIT.fullmatch(args[0]) or not args[0].startswith("\\"):
         raise _refuse(verb, args, "a task path starting with \\")
@@ -364,6 +372,7 @@ _BUILDERS: dict[str, dict[str, Callable[[list[str]], list[str]]]] = {
     "launchd": {
         "bootstrap": _launchctl("bootstrap", _DOMAIN, plist=True),
         "bootout": _launchctl("bootout", _TARGET),
+        "bootsession": _boot_session,
         "enable": _launchctl("enable", _TARGET),
         "disable": _launchctl("disable", _TARGET),
         "kickstart": _launchctl("kickstart", _TARGET, head=("-k",)),
