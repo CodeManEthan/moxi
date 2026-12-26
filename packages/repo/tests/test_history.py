@@ -502,7 +502,7 @@ def test_a_full_days_file_takes_no_more_and_says_when_it_was_full(tmp_path):
         return json.dumps({"at": now - 60, "event": "pre-commit", "piece": "a/b",
                            "ended": "refused", "line": text}) + "\n"
 
-    with open(path, "w", encoding="utf-8") as fh:
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
         while fh.tell() + 2 * len(line("x" * 100)) < _history.FULL_BYTES:
             fh.write(line("x" * 100))
         # One byte short of full.
