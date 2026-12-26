@@ -1,0 +1,22 @@
+{
+  "tip": "919d89d30bef97d13e3dc8c8ac677520f89bcdf9",
+  "base": "14161303d8e6ed17fb0333ad87c1dcaacc59b836",
+  "command": "uv run --locked moxi-dev check --base 14161303d8e6ed17fb0333ad87c1dcaacc59b836",
+  "exit": 1,
+  "packages": {
+    "ui": "failed"
+  },
+  "failed_ids": [
+    "packages/ui/tests/test_waits.py::test_every_wait_for_function_in_the_repository_waits_on_a_function"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24
+  },
+  "duration_s": 1246,
+  "notes": "ui suite ran to its end with browser tests: 1 failed, 2721 passed, 24 skipped; the failure reproduced alone (new bare-expression wait_for_function at test_browser_pins.py:954, not in BASE). git 2.43.0 (git-core PPA blocked); Playwright chromium 1248 symlinked to preinstalled 1243.",
+  "failure_text": {
+    "packages/ui/tests/test_waits.py::test_every_wait_for_function_in_the_repository_waits_on_a_function": "    assert not refused, (\"a `wait_for_function` predicate must be a function \"\n                             \"(\\\"() => ...\\\"); a bare expression is evaluated on every poll, \"\n                             \"which the pages' policy refuses:\\n\" + \"\\n\".join(refused))\nE       AssertionError: a `wait_for_function` predicate must be a function (\"() => ...\"); a bare expression is evaluated on every poll, which the pages' policy refuses:\nE         ui/tests/test_browser_pins.py:954: not a function: 'window.moxiFixtureFinds === 4'\nE       assert not [\"ui/tests/test_browser_pins.py:954: not a function: 'window.moxiFixtureFinds === 4'\"]\n\ntests/test_waits.py:107: AssertionError"
+  }
+}
