@@ -5098,13 +5098,15 @@ that finds, wakes, messages or relaunches a session reads the title. A resume or
 relaunch takes its launch's title over; a fork or a child is another session and starts
 with none.
 
-`POST /api/title` with `{request, title}` keeps it: the title is trimmed, at most 80
-printable characters on one line, and an empty one is stored as none. It answers
+`POST /api/title` with `{request, title}` trims and keeps up to 80 characters of
+one-line Unicode text without control characters, including emoji. An empty title
+clears it. The route answers
 `{refused: null, title}` with the title kept (null for none), or a `refused` with the code
 `bad-title` or, for a request id the log doesn't hold, `unknown-launch`, each with words
 the line shows. It takes the same checks as the launcher's other page acts and tells the
 topics `running` and `launches`, so other open pages show the title with no reload.
-`/api/running` and `/api/launches` carry `title` on each entry, null for none.
+`/api/running`, `/api/launches` and `moxi launcher log --json` carry `title` on each
+launch, with `null` when no title is set.
 
 **The Sessions row on Home.** The `running` component is the phone's: on the desk it reads
 nothing and reports nothing, and the tool boxes (below) show the sessions. On the phone's

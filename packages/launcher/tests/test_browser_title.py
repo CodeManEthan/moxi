@@ -122,6 +122,33 @@ def test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing(ui_shell, u
     assert _kept(ui_shell, claude) is None
 
 
+def test_rename_keeps_emoji_sequences(ui_shell, ui_contexts, seeded):
+    claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
+    _count(ui_shell, 1)
+    page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
+    _open(page)
+    title = "🇨🇦 👨‍👩‍👧‍👦 ✈️"
+    _rename(page, "claude", claude, title)
+    expect(_line(page, "claude", claude).locator(".n a")).to_have_text(title)
+    assert _kept(ui_shell, claude) == title
+
+
+def test_rename_shows_the_refusal_for_a_control_or_line_separator(ui_shell, ui_contexts, seeded):
+    claude, _ = seeded.run("claude", name="20261225-2010-plan", slot=3)
+    _count(ui_shell, 1)
+    page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
+    _open(page)
+    _rename(page, "claude", claude, "Kept title")
+    line = _line(page, "claude", claude)
+    expect(line.locator(".n a")).to_have_text("Kept title")
+    for title in ("a\x07b", "a\u2028b"):
+        _rename(page, "claude", claude, title)
+        expect(line.get_by_role("alert")).to_have_text(
+            "Use one line of text without control characters.")
+        expect(line.locator(".n a")).to_have_text("Kept title")
+        assert _kept(ui_shell, claude) == "Kept title"
+
+
 _BOXES = """li => [...li.querySelectorAll(':scope > span')].map((cell) => {
   const box = cell.getBoundingClientRect();
   return [Math.round(box.left), Math.round(box.top), Math.round(box.width), Math.round(box.height)];

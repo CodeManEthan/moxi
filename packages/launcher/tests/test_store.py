@@ -919,6 +919,14 @@ def test_a_resume_of_a_fork_keeps_the_forks_title(conn):
         == "Try the other fix"
 
 
+@pytest.mark.parametrize("how", ["resume_of", "relaunch_of"])
+def test_a_replay_with_a_different_fork_mark_starts_without_a_title(conn, how):
+    codex(conn, "f1", fork_of="s-copied")
+    store.set_title(conn, "f1", "Try the other fix")
+    new = codex(conn, "f2", fork_of="s-other", **{how: "f1"}).row
+    assert new.title is None
+
+
 def test_a_relaunched_child_keeps_its_title(conn):
     codex(conn, "k1", child_of="s-parent", child="reviewer", lifetime="until-report")
     store.set_title(conn, "k1", "Review")

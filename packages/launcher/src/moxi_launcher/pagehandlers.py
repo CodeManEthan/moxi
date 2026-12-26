@@ -1938,7 +1938,7 @@ async def set_title(call: Any) -> dict[str, Any]:
         title = names.title(str(call.body["title"]))
     except ValueError as exc:
         return {"refused": {"code": "bad-title", "row": None, "problem": str(exc),
-                            "hint": "write the title on one line, shorter"}, "title": None}
+                            "hint": "edit the title and try again"}, "title": None}
     with call.busy("title"):
         try:
             row = await aio.offload(lambda: _keep_title(request_id, title))

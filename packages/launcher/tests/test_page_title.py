@@ -61,13 +61,24 @@ def test_an_empty_title_clears_it(conn):
     assert running("r1")["title"] is None and store.get(conn, "r1").title is None
 
 
-@pytest.mark.parametrize("title", ["two\nlines", "a\rb", "tab\there", "bell\x07"])
-def test_a_title_of_more_than_one_line_of_text_is_refused_and_nothing_kept(conn, title):
+def test_a_title_can_include_emoji_sequences(conn):
+    launched(conn, "r1")
+    title = "🇨🇦 👨‍👩‍👧‍👦 ✈️"
+    status, said = post("/api/title", {"request": "r1", "title": title})
+    assert status == 200 and said == {"refused": None, "title": title}
+    assert store.get(conn, "r1").title == title
+
+
+@pytest.mark.parametrize("title", [
+    "two\nlines", "a\rb", "tab\there", "bell\x07", "line\u2028separator", "a\u2029b",
+])
+def test_a_title_with_controls_or_line_separators_leaves_the_previous_title(conn, title):
     launched(conn, "r1")
     post("/api/title", {"request": "r1", "title": "kept"})
     status, said = post("/api/title", {"request": "r1", "title": title})
     assert status == 200 and said["title"] is None
-    assert said["refused"]["code"] == "bad-title" and said["refused"]["problem"]
+    assert said["refused"]["code"] == "bad-title"
+    assert said["refused"]["problem"] == "Use one line of text without control characters."
     assert store.get(conn, "r1").title == "kept"
 
 
@@ -137,6 +148,11 @@ def test_a_title_is_trimmed_and_an_empty_one_is_none(text, kept):
 
 @pytest.mark.parametrize("text", ["a\nb", "a\u2028b", "a\x00b",
                                   "x" * (names.TITLE_MAX_CHARS + 1)])
-def test_a_title_that_is_not_one_short_printable_line_is_refused(text):
-    with pytest.raises(ValueError, match="title"):
+def test_an_invalid_title_raises_a_value_error(text):
+    with pytest.raises(ValueError, match="Use one line|A title is at most"):
         names.title(text)
+
+
+def test_a_title_with_an_unpaired_surrogate_is_refused():
+    with pytest.raises(ValueError, match="valid Unicode text"):
+        names.title("a\ud800b")

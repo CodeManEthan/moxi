@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Session titles accept one-line emoji sequences. `moxi launcher log --json` includes
+  `title` on each launch, with `null` when no title is set.
 - A running session can be given a title on its line in Home's tool boxes: `Rename` opens a
   field, Enter keeps the title and Escape leaves it. The title names the session on its
   line, on the phone's Sessions row and in Launches, for every tool, and carries over to a

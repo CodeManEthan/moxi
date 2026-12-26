@@ -29,8 +29,9 @@ no piece) is never rendered: `chosen` gives the shipped template in its place, w
 warning line that names the key.
 
 **A title** is what the user calls a launch's session on its row, kept on the launch's
-row and shown over its name (`title`): one line of printable text, its ends trimmed, at
-most `TITLE_MAX_CHARS` characters; empty clears it. The name stays the launch's own.
+row and shown over its name (`title`). It holds one line of Unicode text without
+control characters, its ends trimmed, at most `TITLE_MAX_CHARS` characters. Empty clears
+it. The name stays the launch's own.
 
 This module imports `live`, `store` and `catalog` of the launcher and nothing of the UI
 shell, so a launch on an install without it is named too.
@@ -40,6 +41,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -240,15 +242,16 @@ def shown(row: store.LaunchRow) -> str:
 
 def title(text: str) -> str | None:
     """`text` as the title of a launch's session: its ends trimmed, None when nothing is
-    left. Raises `ValueError`, in words a row can show, for more than one line, a
-    character that isn't printable, or more than `TITLE_MAX_CHARS` characters."""
+    left. Raises `ValueError` for control characters, line or paragraph separators,
+    unpaired surrogates, or more than `TITLE_MAX_CHARS` characters."""
     kept = text.strip()
     if not kept:
         return None
-    if "\n" in kept or "\r" in kept:
-        raise ValueError("A title is one line.")
-    if not kept.isprintable():
-        raise ValueError("A title holds only printable characters.")
+    categories = {unicodedata.category(char) for char in kept}
+    if categories.intersection(("Cc", "Zl", "Zp")):
+        raise ValueError("Use one line of text without control characters.")
+    if "Cs" in categories:
+        raise ValueError("A title must use valid Unicode text.")
     if len(kept) > TITLE_MAX_CHARS:
         raise ValueError(f"A title is at most {TITLE_MAX_CHARS} characters.")
     return kept
