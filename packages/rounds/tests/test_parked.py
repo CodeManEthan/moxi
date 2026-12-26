@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 
 import design_kit
 import pytest
@@ -549,27 +550,65 @@ def still_runs(stage):
 
 
 def run_printed(command):
-    argv = command.split()[2:]
-    argv[argv.index("TEXT")] = "parked with the rest"
+    argv = ["parked with the rest" if word == "TEXT" else word
+            for word in shlex.split(command)[2:]]
     assert main([*argv, "--as", "planner"]) == 0
 
 
-def test_a_projects_mark_over_an_open_build_names_the_mark_that_parks_it(built, capsys):
+@pytest.mark.parametrize(("why", "args"), [
+    ({"record": PROJECT_PTR}, f"--record {PROJECT_PTR}"),
+    ({"reason": "- waiting for the other work"}, "'--reason=- waiting for the other work'"),
+    ({"record": PROJECT_PTR, "reason": "waiting for the other work"},
+     f"--record {PROJECT_PTR} --reason 'waiting for the other work'"),
+])
+def test_a_projects_mark_over_an_open_build_names_the_mark_that_parks_it(
+        built, capsys, why, args):
     commission("B1")
-    log.append(log.project_log(built.parent), "stage.parked",
-               {"state": "parked", "record": PROJECT_PTR}, by="planner")
-    command, row = still_runs("B1")
+    project_log = log.project_log(built.parent)
+    log.append(project_log, "stage.parked", {"state": "parked", **why}, by="planner")
+    before = project_log.read_bytes()
+    command = f"moxi rounds mark proj-a --park {args}"
 
     line, data = listed_round(capsys)
 
     assert f"   parked, but its build still runs: B1 ({command})   " in line
-    assert data["parked_running"] == [row]
+    assert data["parked_running"] == [{"stage": "B1", "command": command}]
     assert [one["stage"] for one in data["on_hold"]] == ["B1", "B2"]
 
-    run_printed(command)
+    run_printed(data["parked_running"][0]["command"])
 
     line, data = listed_round(capsys)
+    assert project_log.read_bytes() == before
     assert "still runs" not in line and data["parked_running"] == []
+    mark("proj-a", "--release", record=NEXT)
+    assert held(built.parent, "B1") is None
+
+
+def test_an_interrupted_project_release_lists_only_the_build_the_project_still_owns(
+        built, capsys):
+    commission("B1")
+    commission("B2")
+    mark("proj-a", "--park", record=PROJECT_PTR)
+    assert "parked_release_pending" not in listed_round(capsys)[1]
+    mark(ROUND, "B2", "--park")
+    capsys.readouterr()
+    project_log = log.project_log(built.parent)
+    log.append(project_log, "stage.parked",
+               {"state": "released", "record": NEXT}, by="planner")
+    before = project_log.read_bytes()
+    command = f"moxi rounds mark proj-a --release --record {NEXT}"
+
+    line, data = listed_round(capsys)
+
+    assert f"   project release pending: B1 ({command})   " in line
+    assert data["parked_release_pending"] == [{"stage": "B1", "command": command}]
+    run_printed(data["parked_release_pending"][0]["command"])
+
+    line, data = listed_round(capsys)
+    assert project_log.read_bytes() == before
+    assert "project release pending" not in line and "parked_release_pending" not in data
+    assert held(built.parent, "B1") is None
+    assert held(built.parent, "B2") == ("level", PTR)
 
 
 def test_an_old_stage_mark_over_an_open_build_names_the_mark_that_parks_it(built, capsys):
