@@ -522,6 +522,23 @@ def test_a_failed_preflight_is_not_ready_and_frees_the_far_place(lane, work, tmp
     assert check_line.holder(lane.lock) is None and lane.tree_dirs() == []
 
 
+def test_a_run_that_starts_keeps_its_preflight_pass_and_one_not_ready_forgets_it(
+        lane, work, tmp_path):
+    from moxi_rounds import preflight_passes
+
+    fine = f"{Path(PY).as_posix()} -c pass"
+    run(lane, work, [PY, "-c", "raise SystemExit(4)"], tmp_path, preflight=[fine])
+    assert preflight_passes.stands("far", "far-test", "proj-a", [fine]) is not None
+
+    with pytest.raises(sending.NotReady):
+        run(lane, work, [PY, "-c", "pass"], tmp_path,
+            preflight=[f"{Path(PY).as_posix()} -c \"raise SystemExit(2)\""])
+    assert not preflight_passes.path("far", "far-test", "proj-a").exists()
+
+    run(lane, work, [PY, "-c", "pass"], tmp_path)
+    assert not preflight_passes.path("far", "far-test", "proj-a").exists()
+
+
 #: A far side that takes a place, then ends with no result.
 GONE = textwrap.dedent("""
     import json, sys
