@@ -438,7 +438,7 @@ class Memory:
     #: The command git stands open in: `head`, HEAD before it; the notes before it, as the
     #: commit `last` and what `differs` from it; `had`, per note home's copies and what
     #: home had given up before the first change since; `apart`, the notes whose change at
-    #: the last look was in the file alone, none in a rebase.
+    #: the last look was in the file alone, in a rebase only those HEAD doesn't have.
     command: dict | None = None
     #: What home gave up for the hand's older text or deletion, per note: the `copy`, the
     #: `texts` it had, in order, what the hand `put` there last, and per text how many
@@ -1442,8 +1442,10 @@ class _Judge:
         look, was = self.look, self.was
         if not look.in_command:
             return None
-        # The abort of a merge or a pick leaves these files alone, a rebase's doesn't.
-        apart = [] if look.in_rebase else sorted(look.apart)
+        # The abort of a merge or a pick leaves these files alone, a rebase's only those of
+        # notes git doesn't have.
+        apart = sorted(note for note in look.apart
+                       if not look.in_rebase or note not in self.head)
         if was.command is None:
             return {"head": look.stood_on or look.head, "last": was.head,
                     "differs": dict(was.differs), "had": {}, "apart": apart}

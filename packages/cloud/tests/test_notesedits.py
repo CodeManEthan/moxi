@@ -1014,6 +1014,22 @@ CASES = [
          [*TWO_HOME, "upstream b=theirs", MERGE, "look", "write a.md later", "look",
           {"a.md": "later", "b.md": "minb"}, "git merge --abort", STASH],
          {"a.md": "later", "b.md": "minb"}),
+    *(case(f"a new note written while a {what} stands stopped, aborted and {name} in one look",
+           ["write b.md minb", COMMIT, "look", "upstream b=theirs", start, "look",
+            "write n.md new", "look", f"git {what} --abort", *then], {"b.md": "minb", **want})
+      for what, start in (("merge", MERGE), ("rebase", REBASE))
+      for name, then, want in (
+          ("edited on", ["write n.md newer"], {"n.md": "newer"}),
+          ("stashed", [STASH + " -u"], {"n.md": "new"}),
+          ("edited on and stashed", ["write n.md newer", STASH + " -u"], {"n.md": "new"}),
+          ("deleted", ["delete n.md"], {"n.md": "new"}))),
+    case("a new note staged while a rebase stands stopped, aborted",
+         ["write b.md minb", COMMIT, "look", "upstream b=theirs", REBASE, "look",
+          "write n.md new", "git add notes/n.md", "look", "git rebase --abort"],
+         {"b.md": "minb"}),
+    case("a note edited while a rebase stands stopped, aborted, edited on and stashed in one look",
+         ["write b.md minb", COMMIT, "look", "upstream b=theirs", REBASE, "look", MINE, "look",
+          "git rebase --abort", "write a.md after", STASH], {"b.md": "minb"}),
     *(case(f"an edit on an older branch, origin gone on, then a {what} settled{name}",
            [TO_OLDER, MINE, "look", {"a.copy-2.md": "mine"}, COMMIT, "look",
             "upstream a=third", start, *between, "write a.md both", *then, *ends],
