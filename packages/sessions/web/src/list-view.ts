@@ -66,8 +66,9 @@
 // turns says of its session (`live.ts`): its state word and what is busy, its trouble,
 // and, opened, turns' `Now`, `Agents` and `Prompt box` lines; the summary counts the rows
 // working. In every state of the list the header also links turns' page, worded with its
-// title (`Live sessions`). turns' routes are not the gateway's, so the phone reads none of
-// it and draws no link.
+// title (`Live sessions`). At the desk the list also reads turns' open interactions and
+// follows its topic. A session with an open request leads its group with the request.
+// The phone draws no live State details or link.
 //
 // With cache installed, at the desk, the list also reads cache's `/api/clocks` when it
 // opens and when its tab is shown again, and follows cache's topic `clocks`. A row whose
@@ -91,6 +92,7 @@ import {
 } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
+import { AsksFeed } from "./asks-feed.ts";
 import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
@@ -183,6 +185,7 @@ const STYLES = css`
   .c-state moxi-ui-mark { margin-right: 6px; vertical-align: 1px; }
   .c-state .more, .c-harness .model { color: var(--moxi-text-faint); }
   .c-state .more { display: block; font-size: var(--moxi-font-size-sm); }
+  .c-state:has(moxi-ui-mark[state="yours"]) .more { color: var(--moxi-text-dim); }
   .c-harness [data-part="state"] { display: inline-block; margin-left: var(--moxi-space-2); vertical-align: middle; }
   .s-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--moxi-space-2) var(--moxi-space-3);
             min-height: 34px; padding: var(--moxi-space-1) var(--moxi-space-3); color: var(--moxi-text-dim);
@@ -319,6 +322,7 @@ export class SessionsList extends LitElement {
   #turnsOut = false;
   #turnsAgain = false;
   #stopTurns: (() => void) | null = null;
+  #asks: AsksFeed | null = null;
   /** cache's records as last read, one read at a time; the topic's stop; and the wait for
    * the next warm record's cold time. */
   #clocks: Clocks | null = null;
@@ -388,7 +392,11 @@ export class SessionsList extends LitElement {
       this.#runningFirst = new Promise((done) => { this.#runningCame = done; });
       if (!gateway()) this.#stopRunning = subscribe("launcher", RUNNING_TOPIC, (data) => this.#takeRunning(data));
     }
-    if (this.#readsTurns()) this.#stopTurns = subscribe("turns", LIVE_TOPIC, (data) => this.#takeTurns(data));
+    if (this.#readsTurns()) {
+      this.#stopTurns = subscribe("turns", LIVE_TOPIC, (data) => this.#takeTurns(data));
+      this.#asks = new AsksFeed(() => this.requestUpdate());
+      void this.#asks.refresh();
+    }
     if (this.#readsCache()) this.#stopClocks = subscribe("cache", CLOCKS_TOPIC, (data) => this.#takeClocks(data));
     if (this.#readsComms()) {
       this.#stopRoster = subscribe("comms", ROSTER_TOPIC, (data) => {
@@ -432,6 +440,8 @@ export class SessionsList extends LitElement {
     this.#stopTurns?.();
     this.#stopTurns = null;
     this.#turnsRead = null;
+    this.#asks?.close();
+    this.#asks = null;
     this.#stopClocks?.();
     this.#stopClocks = null;
     this.#clocks = null;
@@ -451,6 +461,7 @@ export class SessionsList extends LitElement {
     this.#reader?.readList();
     void this.#readRunning();
     void this.#readTurns();
+    void this.#asks?.refresh();
     void this.#readRoster();
   }
 
@@ -953,6 +964,7 @@ export class SessionsList extends LitElement {
     const roster = this.#roster;
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
+                                   asks: this.#asks?.waiting(this.#turnsRead?.value ?? null) ?? null,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });

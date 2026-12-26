@@ -14,6 +14,8 @@
 import { charCount, cutAt, fmtCount, harnessLabel, isHarness, routeOf } from "./views.ts";
 import type { FeedState } from "./views.ts";
 import type { FoldersAnswer, Group, ListAnswer, ListRow, MoreAnswer, Root } from "./list-feed.ts";
+import { askDetail, orderByAsk, WAITING_ON_YOU } from "./asks.ts";
+import type { WaitingAsk } from "./asks.ts";
 import { countedKinds, factOf, lastAt, leadOf, ordered, stampOf, whereText } from "./running.ts";
 import type { RunningEntry, RunningRead } from "./running.ts";
 import { liveOpened, liveRow, pairsOf, unreadRow } from "./live.ts";
@@ -634,10 +636,20 @@ export function subagentsLead(row: ListRow): string | null {
 /** A row's State cell: the plain mark's state, the words beside it, whether they are the
  * row's need (drawn heavier), and the row's own text after them on a row that can't open. */
 export interface StateView {
-  mark: "running" | "idle" | "off";
+  mark: "running" | "idle" | "off" | "yours";
   words: string;
   heavy: boolean;
   more: string | null;
+}
+
+/** An open request leads a row's State cell. Its other cells keep their own facts. */
+function withAsk<Row extends RowView>(row: Row, ask: WaitingAsk | undefined,
+                                      when: (at: number) => string): Row {
+  if (ask === undefined) return row;
+  return {
+    ...row,
+    state: { mark: "yours", words: WAITING_ON_YOU, heavy: true, more: askDetail(ask, when) },
+  };
 }
 
 /** The row's own message, whole: what the opened row shows until the session's read gives
@@ -1129,8 +1141,9 @@ function turnsPartOf(entries: readonly RunningEntry[], turnsRead: LiveRead | nul
  * `held` comms' held mail, where the list reads comms.
  */
 export function runningGroup(state: ListState, read: RunningRead | null,
-                             { times, turnsRead = null, cache = null, held = null }:
-                             { times: Times; turnsRead?: LiveRead | null; cache?: CacheRead | null; held?: HeldOf | null })
+                             { times, turnsRead = null, cache = null, held = null, asks = null }:
+                             { times: Times; turnsRead?: LiveRead | null; cache?: CacheRead | null;
+                               held?: HeldOf | null; asks?: ReadonlyMap<string, WaitingAsk> | null })
   : { group: RunningGroupView | null; taken: Set<string> } {
   const taken = new Set<string>();
   if (read === null || state.query.find !== null) return { group: null, taken };
@@ -1141,14 +1154,20 @@ export function runningGroup(state: ListState, read: RunningRead | null,
   const kept = isFiltered(state.query) ? shownKeys(state.groups) : null;
   const entries = ordered(read.value.sessions).filter((entry) => kept === null || kept.has(runningKey(entry)));
   const partOf = turnsPartOf(entries, turnsRead);
-  const rows = entries.map((entry) => runningRowView(entry, state, { times, turnsPart: partOf(entry), cache, held }));
+  const when = cacheWhen(state.today, times);
+  const rows = entries.map((entry) => {
+    const row = runningRowView(entry, state, { times, turnsPart: partOf(entry), cache, held });
+    return withAsk(row, asks?.get(row.session), when);
+  });
+  if (asks !== null) orderByAsk(rows, (row) => asks.get(row.session));
   for (const row of rows) taken.add(row.key);
   if (rows.length === 0) return { group: null, taken };
   return { group: { label: RUNNING, count: rows.length, note: RUNNING_NOTE, rows, line: null, reason: null }, taken };
 }
 
 function groupView(group: GroupState, state: ListState, times: Times, taken: Set<string>,
-                   cache: CacheRead | null, held: HeldOf | null): GroupView | null {
+                   cache: CacheRead | null, held: HeldOf | null,
+                   asks: ReadonlyMap<string, WaitingAsk> | null): GroupView | null {
   const today = state.today;
   const label = groupLabel(group.key, today, times);
   if (group.key === "earlier") {
@@ -1163,22 +1182,28 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
   // Cache's records speak only on `Active recently`'s rows; a day's, a find's and an
   // earlier day's rows say nothing of cache, whatever it holds.
   const clocks = group.key === "recent" ? cache : null;
+  const recentAsks = group.key === "recent" ? asks : null;
+  const askOf = (row: ListRow) => row.held_in === undefined || row.held_in === "live"
+    ? recentAsks?.get(row.session) : undefined;
+  const when = cacheWhen(today, times);
   const view = (row: ListRow): RowView => {
     const drawn = withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), times), clocks, today, times);
     const mail = held !== null ? held(row.session) : null;
-    return mail !== null ? { ...drawn, note: mail } : drawn;
+    return withAsk(mail !== null ? { ...drawn, note: mail } : drawn, askOf(row), when);
   };
   // A session the running group holds is drawn there only. It still counts as shown here,
   // so `N more` stays the group's count less the rows read.
   const free = (row: ListRow): boolean => !taken.has(keyOf(row));
   const program = group.program;
   const runs = [...group.rows, ...(program?.rows ?? [])].filter((row) => !free(row)).length;
+  const rows = group.rows.filter(free);
+  if (recentAsks !== null) orderByAsk(rows, askOf);
   const drawn: GroupView = {
     key: group.key,
     label,
     count: Math.max(0, group.count + programCount - runs),
     note: null,
-    rows: group.rows.filter(free).map(view),
+    rows: rows.map(view),
     more: moreLine(group.count, group.rows.length, group.before),
     program: program === null || program.count <= 0 ? null : {
       text: `${fmtCount(program.count)} started by a program`,
@@ -1212,12 +1237,13 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
  * and the list.
  */
 export function listView(state: ListState, { times, launcher = false, running = null,
-                                            readsTurns = false, turnsRead = null, cache = null, held = null }:
+                                            readsTurns = false, turnsRead = null, cache = null, held = null, asks = null }:
   { times: Times; launcher?: boolean; running?: RunningRead | null; readsTurns?: boolean;
-    turnsRead?: LiveRead | null; cache?: CacheRead | null; held?: HeldOf | null }): ListView {
+    turnsRead?: LiveRead | null; cache?: CacheRead | null; held?: HeldOf | null;
+    asks?: ReadonlyMap<string, WaitingAsk> | null }): ListView {
   const shown = runningGroup(state, launcher ? running : null,
-                             { times, turnsRead: readsTurns ? turnsRead : null, cache, held });
-  const groups = state.groups.map((group) => groupView(group, state, times, shown.taken, cache, held))
+                             { times, turnsRead: readsTurns ? turnsRead : null, cache, held, asks });
+  const groups = state.groups.map((group) => groupView(group, state, times, shown.taken, cache, held, asks))
     .filter((group): group is GroupView => group !== null);
   const first = groups.findIndex((group) => group.label !== null);
   if (first >= 0) groups[first] = { ...groups[first], note: NOT_RUNNING_NOTE };

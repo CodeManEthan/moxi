@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- At the desk, a session with an open ACP request rises to the top of its group and
+  shows what it asks and since when in the Sessions list, running column and picker.
 - On the phone, a permission request and a chat tool row show the kind of call in place of
   the agent's title, which could hold the command and any secret in it. The request says that
   what it would run is hidden and can be read at the desk, its buttons read by their kind

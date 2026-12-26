@@ -34,6 +34,8 @@ export interface Facts {
   turn_started_at: number | null;
   /** Busy agents; null when they could not be listed. */
   agents: number | null;
+  /** Open interactions that Moxi can answer; null when the count is unavailable. */
+  interactions: number | null;
   /** On a session with `has_box`: true for a draft, false for an empty box, null when the
    * box was not read. */
   draft: boolean | null;
@@ -116,12 +118,14 @@ function parseFacts(value: unknown): Facts | null {
   if (!isTable(value) || typeof value.turn_open !== "boolean") return null;
   const turn = finite(value.turn_number);
   const agents = finite(value.agents);
+  const interactions = finite(value.interactions);
   return {
     session_id: text(value.session_id),
     turn_number: turn !== null && Number.isInteger(turn) ? turn : 0,
     turn_open: value.turn_open,
     turn_started_at: finite(value.turn_started_at),
     agents: agents !== null && Number.isInteger(agents) ? agents : null,
+    interactions: interactions !== null && Number.isInteger(interactions) ? interactions : null,
     draft: typeof value.draft === "boolean" ? value.draft : null,
     ready: parseReady(value.ready),
     live_error: text(value.live_error),

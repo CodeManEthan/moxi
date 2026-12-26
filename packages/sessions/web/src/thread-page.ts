@@ -93,6 +93,7 @@ import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./o
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import "./acp.ts";
+import { AsksFeed } from "./asks-feed.ts";
 import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
 import type { Live, LiveSession } from "./live.ts";
 import {
@@ -143,11 +144,16 @@ const STYLES = [BASE, VIEW, css`
   .switch .nm { min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
   .switch .sl { font-size: 13px; font-weight: normal; color: var(--moxi-text-dim); }
   .switch .st, .switch .past { color: var(--moxi-text-dim); }
+  .ask { min-width: 0; overflow-wrap: anywhere; }
+  .ask .moxi-state { display: inline-flex; align-items: center; gap: 6px; }
+  .ask .moxi-need { color: var(--moxi-text); font-weight: 600; }
+  .ask .detail { display: block; color: var(--moxi-text-dim); }
   .switch .q { font-weight: 600; }
   .switch .past { margin: 12px 0 0; padding: 0 8px; }
   .switch .past a { color: var(--moxi-text); }
   .pick { display: none; margin: 0 0 8px; padding: 0 2px; color: var(--moxi-text-dim); font-size: 13px; }
   .pick select { max-width: calc(100% - 64px); margin-left: 6px; font: inherit; color: var(--moxi-text); }
+  .pick .ask { display: block; margin-top: 4px; }
   .crumb { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-width: 0; padding: 0 2px;
            color: var(--moxi-text-dim); }
   .crumb .c { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
@@ -426,6 +432,7 @@ export class SessionThread extends SessionView {
   #levelsOpen: boolean | null = null;
   /** turns' sessions as last read, for the switcher's rows. */
   #liveAll: Kept<Live> = null;
+  #asks: AsksFeed | null = null;
   /** Each running session's open questions, by session id (a session whose reads failed,
    * or which holds no name now, has none), and the ids they were read for. */
   #asked: Kept<Map<string, Asked>> = null;
@@ -464,6 +471,7 @@ export class SessionThread extends SessionView {
       }));
     }
     if (readsTurns()) {
+      if (installed("launcher")) this.#asks = new AsksFeed(() => this.requestUpdate());
       this.#stops.push(subscribe("turns", LIVE_TOPIC, (data) => {
         const live = parseLive(data);
         if (live !== null) this.#takeLive(live, true);
@@ -489,6 +497,8 @@ export class SessionThread extends SessionView {
     this.#endPress();
     for (const stop of this.#stops) stop();
     this.#stops = [];
+    this.#asks?.close();
+    this.#asks = null;
     clearInterval(this.#timer);
     clearInterval(this.#shellTimer);
     this.#shellTimer = undefined;
@@ -623,6 +633,7 @@ export class SessionThread extends SessionView {
       });
     }
     if (readsTurns()) {
+      void this.#asks?.refresh();
       void api("turns", LIVE_PATH).then((answer) => {
         if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
       });
@@ -1597,6 +1608,7 @@ export class SessionThread extends SessionView {
     const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
     const rows = target.agent === null ? switchRows({
       launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
+      asks: this.#asks?.waiting(this.#liveAll),
       roster: this.#roster, questions: this.#asked !== null ? questionCounts(this.#asked) : null,
     }, (at) => times.clock(at)) : [];
     const pane = this.#pane;
@@ -1650,6 +1662,7 @@ export class SessionThread extends SessionView {
       <h2>${RUNNING_LABEL}</h2>
       <ul>${repeat(rows, (row) => row.key, (row) => {
         const body = html`<span class="nm">${row.name}${row.where !== null ? html` <span class="sl">${row.where}</span>` : nothing}</span>${
+          this.#waiting(row.waiting)}${
           row.busy !== null || row.held !== null ? html`<span class="st" data-line="busy">${row.busy ?? ""}${
             row.busy !== null && row.held !== null ? " · " : ""}${row.held !== null ? html`<span data-line="held">${row.held}</span>`
             : nothing}</span>` : nothing}${row.questions !== null ? html`<span class="q" data-line="questions">${row.questions}</span>`
@@ -1668,18 +1681,25 @@ export class SessionThread extends SessionView {
     </nav>`;
   }
 
+  #waiting(waiting: SwitchRow["waiting"]) {
+    if (waiting === null) return nothing;
+    return html`<span class="ask" data-line="ask"><span class="moxi-state"><moxi-ui-mark plain state="yours"></moxi-ui-mark>
+      <span class="moxi-need">${waiting.state}</span></span>${waiting.detail !== null
+        ? html`<span class="detail">${waiting.detail}</span>` : nothing}</span>`;
+  }
+
   /** The `Session` picker, in the column's place on a narrow screen. A session no running
    * launch holds stays picked under its own name. */
   #picker(rows: readonly SwitchRow[], name: string | null) {
     const current = rows.find((row) => row.current) ?? null;
-    return html`<label class="pick" data-part="picker">${PICK_LABEL}<select @change=${(event: Event) => {
+    return html`<div class="pick" data-part="picker"><label>${PICK_LABEL}<select @change=${(event: Event) => {
         const route = (event.target as HTMLSelectElement).value;
         if (route !== "") navigate("sessions", route + location.search);
       }}>
       ${current === null ? html`<option value="" selected>${name ?? ""}</option>` : nothing}
-      ${rows.map((row) => html`<option value=${row.route ?? ""} ?disabled=${row.route === null} ?selected=${row.current}>${
+      ${repeat(rows, (row) => row.key, (row) => html`<option value=${row.route ?? ""} ?disabled=${row.route === null} ?selected=${row.current}>${
         pickWords(row)}</option>`)}
-    </select></label>`;
+    </select></label>${this.#waiting(current?.waiting ?? null)}</div>`;
   }
 }
 

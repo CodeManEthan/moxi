@@ -62,7 +62,7 @@ test("the rows are launcher's launches in the list's order, each with turns', co
   assert.deepEqual(rows.map((row) => row.key), ["builder-1", "kestrel", "pending"]);
   assert.deepEqual(rows[0], {
     key: "builder-1", route: `claude/${ID}`, session: ID, name: "builder-1", where: "slot 2 · atlas",
-    busy: "working · 1 subagent busy", held: "1 held", questions: "1 question · not blocking", current: true,
+    busy: "working · 1 subagent busy", waiting: null, held: "1 held", questions: "1 question · not blocking", current: true,
   });
   assert.equal(rows[1].busy, "idle since 01:00");
   assert.equal(rows[1].current, false);
