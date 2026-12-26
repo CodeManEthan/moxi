@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
+  optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
+  for a daemon only, `needed_by` (at most 160). A module that gives one without
+  announcing 6 is broken with the reason, and so is an empty, multi-line, too long or
+  non-text value, or `needed_by` on a timer; a run-time declaration is held to the same
+  rules. The unit's `Spec` in `moxi.units` carries them, None when not given. No unit
+  file and no declaration digest holds them, so adding or changing one rewrites no unit
+  and ends no approval. The README says how the announcement schema works.
 - `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
   as a second turns sorts after the ones before it and is not the one pruned.
 - `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
