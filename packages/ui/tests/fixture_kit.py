@@ -125,6 +125,30 @@ def install(site: Path, version: str = "0.1.0", *, main: bool = False, fields: b
     return site
 
 
+#: The announcement of `plain`, a module with no page whose work shows on the fixture's.
+PLAIN = '''"""The announcement of plain, a module the ui module's tests install: it has no page,
+and its work shows on the fixture's."""
+
+INTERFACES = frozenset({1})
+SUMMARY = "A module the UI's tests install, with no page of its own"
+SHORT_SUMMARY = "a module with no page"
+SHOWN_ON = {"fixture": "its counts show"}
+'''
+
+
+def install_plain(site: Path) -> Path:
+    """Write the module `plain` (`PLAIN`) and its `.dist-info` into `site`."""
+    package = site / "moxi_plain"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text("")
+    (package / "module.py").write_text(PLAIN)
+    info = site / "moxi_plain-0.1.0.dist-info"
+    info.mkdir(exist_ok=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: moxi-plain\nVersion: 0.1.0\n")
+    (info / "entry_points.txt").write_text("[moxi.modules]\nplain = moxi_plain.module\n")
+    return site
+
+
 def add_fields(schema: Path) -> None:
     """Write `FIELDS` into the fixture's schema at `schema`, each under its key's header."""
     lines = []

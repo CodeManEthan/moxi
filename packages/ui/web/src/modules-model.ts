@@ -155,7 +155,7 @@ export function pressFailure(status: number): string {
 export interface ModulesValue {
   at?: string | null;
   error: string | null;
-  core?: { version: string } | null;
+  core?: { version: string; short_summary?: string } | null;
   modules: ModuleView[];
 }
 
@@ -212,6 +212,9 @@ export function verdictMark(name: string, value: Checks | null): MarkState | nul
 /** One row of Installed. */
 export interface InstalledRow {
   name: string;
+  /** The row's What it is: the module's short line, or its summary when it has none. */
+  line: string;
+  /** The whole summary, which the opened row keeps. */
   summary: string;
   version: string;
   verdict: Verdict | null;
@@ -226,9 +229,13 @@ function byName(a: string, b: string): number {
 export function installedRows(value: ModulesValue | null, checks: Checks | null): InstalledRow[] {
   if (value === null) return [];
   const rows: InstalledRow[] = [];
-  if (value.core) rows.push({ name: CORE, summary: "", version: value.core.version, verdict: verdictOf(CORE, checks) });
+  if (value.core) {
+    rows.push({ name: CORE, line: value.core.short_summary || "", summary: "", version: value.core.version,
+                verdict: verdictOf(CORE, checks) });
+  }
   for (const mod of value.modules) {
-    rows.push({ name: mod.name, summary: mod.summary, version: mod.version, verdict: verdictOf(mod.name, checks) });
+    rows.push({ name: mod.name, line: mod.short_summary || mod.summary, summary: mod.summary, version: mod.version,
+                verdict: verdictOf(mod.name, checks) });
   }
   const rank = (row: InstalledRow): number => {
     const mine = (checks?.rows ?? []).filter((item) => item.module === row.name && !isMarked(item));
@@ -431,8 +438,20 @@ export interface FootItem {
   route?: string;
 }
 
+/** Where a page-less module's work shows: each installed module it names in `shown_on`
+ * that places its page, as `<words> on <that page's title>`, by module; "" when none. */
+function shownOn(mod: ModuleView, value: ModulesValue): string {
+  const places = Object.entries(mod.shown_on ?? {}).sort(([a], [b]) => byName(a, b)).flatMap(([name, words]) => {
+    const other = value.modules.find((item) => item.name === name);
+    if (other === undefined || !placesPage(other) || !words) return [];
+    return [`${words} on ${other.components.find((comp) => comp.name === "page")?.title || name}`];
+  });
+  return joinAnd(places);
+}
+
 /** The opened row's foot at the desk: the module's page, or why it can't be reached, or
- * that it has none; and its Settings section. */
+ * that it has none, with where its work shows when an installed module's page shows it;
+ * and its Settings section. */
 export function footItems(name: string, value: ModulesValue | null): FootItem[] {
   const items: FootItem[] = [];
   const mod = value?.modules.find((item) => item.name === name);
@@ -445,7 +464,8 @@ export function footItems(name: string, value: ModulesValue | null): FootItem[] 
       const title = mod.components.find((comp) => comp.name === "page")?.title || name;
       items.push({ text: `${title} page`, module: name, route: "" });
     } else if (!mod.page) {
-      items.push({ text: "No page of its own." });
+      const shown = shownOn(mod, value as ModulesValue);
+      items.push({ text: shown ? `No page of its own: ${shown}` : "No page of its own." });
     }
   }
   if (name === CORE || mod?.has_settings === true) {
@@ -541,16 +561,19 @@ export class BlockHold {
 export interface CatalogueValue {
   at: string | null;
   error: string | null;
-  modules: Array<{ name: string; summary: string; install: string; state: string }>;
+  /** Each row's `brings` is the modules its install would add here, null or absent when
+   * that is unknown. */
+  modules: Array<{ name: string; summary: string; install: string; state: string; brings?: string[] | null }>;
 }
 
-/** A module Could add offers: its line, each installed module's sentence about it, and
- * the line that installs it. */
+/** A module Could add offers: its line, each installed module's sentence about it, the
+ * line that installs it, and what else that install brings ("" when nothing is known). */
 export interface AddModule {
   name: string;
   summary: string;
   with: string[];
   install: string;
+  also: string;
 }
 
 /** An extra of an installed module that is not installed. */
@@ -567,7 +590,7 @@ const AUTHORS_EXTRA = "testing";
 
 /**
  * Could add, from the catalogue joined with `ui.modules`: the catalogue's absent modules,
- * by name, and each installed module's extras that are not installed, but `testing` and
+ * by name, each saying what else its install brings when the catalogue knows, and each installed module's extras that are not installed, but `testing` and
  * an extra named for a catalogue module, which that module's own entry carries. Null
  * when neither list has an item, or before both values are in.
  */
@@ -579,6 +602,7 @@ export function couldAdd(catalogue: CatalogueValue | null, value: ModulesValue |
   const modules = catalogue.modules.filter((row) => row.state === "absent").sort((a, b) => byName(a.name, b.name))
     .map((row): AddModule => ({
       name: row.name, summary: row.summary, install: row.install,
+      also: row.brings && row.brings.length ? `also installs ${joinAnd([...row.brings].sort(byName))}` : "",
       with: [...value.modules].sort((a, b) => byName(a.name, b.name)).flatMap((mod) => (mod.optional ?? [])
         .filter((extra) => extra.extra === row.name).map((extra) => `With ${mod.name}: ${extra.sentence}`)),
     }));

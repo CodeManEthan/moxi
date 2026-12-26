@@ -12,6 +12,7 @@ ANNOUNCES = 2
 API = "moxi_ui.api"
 CLI = "moxi_ui.cli:main"
 SUMMARY = "The browser shell: one origin for every module's page"
+SHORT_SUMMARY = "these pages, in your browser"
 #: The `testing` extra brings only what moxi_ui.testing's browser fixtures need.
 OPTIONAL = {"testing": "Playwright and pytest for moxi_ui.testing, the plugin a module's "
                        "own tests use to run its pages in a test shell and a browser.",

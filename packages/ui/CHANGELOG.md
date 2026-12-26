@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Modules page and Home's Health lead each problem with its module's sentence when it
+  gives one, the detail moving under it, and draw the fix's words before its command, whose
+  `Copy` takes the command alone; words with no command have nothing to copy. Installed
+  shows each module's short line, with the whole summary in the opened row; a module with
+  no page says on which installed page its work shows; and Could add says what else each
+  install brings. `/api/checks` rows gain `problem`, `fix_words` and `fix_command` (null
+  on the phone), `/api/modules` gains `short_summary` and `shown_on`, and `/api/catalogue`
+  rows gain `brings`. A module or a kept run that gives none of these reads as before. ui
+  declares its own short line.
+
 - `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
   switch, with its state, its name from `label` and one tab stop; `disabled` and
   `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,

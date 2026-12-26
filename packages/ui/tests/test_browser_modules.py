@@ -640,10 +640,14 @@ def test_a_module_with_no_page_says_so_and_links_its_settings(ui_shell, ui_page)
     without = [mod for mod in listing["modules"] if not mod["page"] and mod["state"] == "present"]
     if not without:
         pytest.skip("every module installed here has a page")
-    mod = without[0]
+    # One whose work shows on no other module's page, so its foot says no more than that.
+    plain = [mod for mod in without if not mod.get("shown_on")]
+    if not plain:
+        pytest.skip("each module here with no page names one its work shows on")
+    mod = plain[0]
     ui_page.goto(f"/m/ui/modules/{mod['name']}")
     row = ui_page.locator(f"{PAGE} .item[data-module='{mod['name']}']")
-    expect(row.locator("[data-line=summary]")).to_have_text(mod["summary"])
+    expect(row.locator("[data-line=summary]")).to_have_text(mod.get("short_summary") or mod["summary"])
     foot = ["No page of its own."] + ([f"Settings › {mod['name']}"] if mod["has_settings"] else [])
     expect(row.locator("[data-part=foot] [data-line=foot]")).to_have_text(foot)
 
@@ -929,3 +933,146 @@ def test_the_modules_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts, 
     expect(page.locator(f"{PAGE} .item[data-module=fixture] [data-line=Checks]")).to_be_visible()
     settled(page)
     ui_render(page, module="ui", route="modules/fixture")
+
+
+# --- a problem in words, a module with no page, and what an install brings ------------------
+
+#: A kept run whose problems say what is wrong in a sentence: the fixture's failing one
+#: with its fix in words and a command, its warning with words alone, ui's with a sentence
+#: and a fix given whole, and the core's from a module that gives neither.
+WORDS = {"rows": [
+    {"module": "fixture", "name": "count", "state": "fail", "detail": "count.db: no such table: counts",
+     "problem": "The fixture's counts can't be read.", "fix_words": "Rebuild the count table:",
+     "fix_command": "moxi fixture count --reset",
+     "fix": "Rebuild the count table: moxi fixture count --reset"},
+    {"module": "fixture", "name": "banner", "state": "warn", "detail": "banner.txt is empty",
+     "problem": "The fixture's banner has nothing to show.",
+     "fix_words": "Write a line into the banner's file.", "fix": "Write a line into the banner's file."},
+    {"module": "ui", "name": "shell", "state": "warn", "detail": "The shell answered late",
+     "problem": "The shell is slow to answer.", "fix": "moxi ui restart"},
+    {"module": "moxi", "name": "terminal record", "state": "warn", "detail": "No terminal record is kept",
+     "fix": "moxi config set terminal.record on"},
+]}
+COUNT, BANNER, SHELL, RECORD = WORDS["rows"]
+
+
+@pytest.fixture(scope="module")
+def plain_site(tmp_path_factory):
+    """A site directory holding `plain`, a module with no page whose work shows on the
+    fixture's."""
+    return fixture_kit.install_plain(tmp_path_factory.mktemp("plain-site"))
+
+
+@pytest.fixture(scope="module")
+def worded(ui_shells, fixture_site, plain_site):
+    """A shell over ui, the fixture and `plain` alone with `WORDS` kept."""
+    return ui_shells(site=[fixture_site, plain_site], leave_out=_others(), kept=WORDS)
+
+
+def _joined(names: list[str]) -> str:
+    """`names` as the page joins them: "a", "a and b", "a, b and c"."""
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def test_a_problem_leads_with_its_sentence_and_copy_takes_its_command_alone(worded, ui_contexts):
+    context = ui_contexts(worded)
+    ready_copying(context)
+    page = context.pages[0]
+    page.goto("/m/ui/modules")
+    health = page.locator(f"{PAGE} [data-group=health]")
+    expect(health.locator("[data-check]")).to_have_count(4)
+    # The sentence leads, and the detail moves to the dim line after the module and name.
+    count = health.locator("[data-check='fixture.count']")
+    expect(count.locator(".sum")).to_have_text(COUNT["problem"])
+    expect(count.locator("[data-line=detail]")).to_have_text(COUNT["detail"])
+    expect(count.locator(".more").first).to_contain_text("fixture")
+    expect(count.locator("[data-line=fix-words]")).to_have_text(COUNT["fix_words"])
+    expect(count.locator("code")).to_have_text(COUNT["fix_command"])
+    count.locator("[data-action=copy]").click()
+    expect(count.locator("[data-action=copy]")).to_have_text("Copied")
+    assert copied(page) == COUNT["fix_command"]
+    # The words before a command are dim; words alone are in the text colour, with no Copy.
+    banner = health.locator("[data-check='fixture.banner']")
+    expect(banner.locator(".sum")).to_have_text(BANNER["problem"])
+    expect(banner.locator("[data-line=fix-words]")).to_have_text(BANNER["fix_words"])
+    expect(banner.locator("code, [data-action=copy]")).to_have_count(0)
+    color = "(el) => getComputedStyle(el).color"
+    dim = count.locator(".more").first.evaluate(color)
+    assert count.locator("[data-line=fix-words]").evaluate(color) == dim
+    assert banner.locator("[data-line=fix-words]").evaluate(color) != dim
+    # A fix given whole is drawn as it is, to copy.
+    shell = health.locator("[data-check='ui.shell']")
+    expect(shell.locator(".sum")).to_have_text(SHELL["problem"])
+    expect(shell.locator("[data-line=fix-words]")).to_have_count(0)
+    expect(shell.locator("code")).to_have_text(SHELL["fix"])
+    shell.locator("[data-action=copy]").click()
+    assert copied(page) == SHELL["fix"]
+    # A row that gives no sentence reads as before: its detail leads, its fix to copy.
+    record = health.locator("[data-check='moxi.terminal record']")
+    expect(record.locator(".sum")).to_have_text(RECORD["detail"])
+    expect(record.locator("[data-line=detail], [data-line=fix-words]")).to_have_count(0)
+    expect(record.locator("code")).to_have_text(RECORD["fix"])
+    # The opened row draws its checks the same way.
+    count.locator("a[data-line=module]").click()
+    checks = page.locator(f"{PAGE} .item[data-module=fixture] [data-line=Checks]")
+    mine = checks.locator("[data-check='fixture.count']")
+    expect(mine.locator(".l").first).to_contain_text(COUNT["problem"])
+    expect(mine.locator("[data-line=detail]")).to_have_text(COUNT["detail"])
+    expect(mine.locator("code")).to_have_text(COUNT["fix_command"])
+    expect(checks.locator("[data-check='fixture.banner'] [data-line=fix-words]")).to_have_text(BANNER["fix_words"])
+    expect(checks.locator("[data-check='fixture.banner'] [data-action=copy]")).to_have_count(0)
+
+
+def test_a_module_with_no_page_says_where_its_work_shows_and_shows_its_short_line(worded, ui_contexts):
+    page = ui_contexts(worded).pages[0]
+    page.goto("/m/ui/modules/plain")
+    row = page.locator(f"{PAGE} .item[data-module=plain]")
+    expect(row.locator("[data-line=summary]")).to_have_text("a module with no page")
+    # The table shows the short line, so the opened row says the whole summary.
+    expect(row.locator("[data-line='What it is']")).to_be_visible()
+    expect(row.locator("[data-line='What it is']")).to_contain_text("A module the UI's tests install, with no page of its own")
+    expect(row.locator("[data-part=foot] [data-line=foot]")).to_have_text(["No page of its own: its counts show on Fixture"])
+    # The fixture gives no short line: its summary stands in the table and not again.
+    fixture = page.locator(f"{PAGE} .item[data-module=fixture]")
+    expect(fixture.locator("[data-line=summary]")).to_have_text("A page module the UI's tests install")
+    _chevron(fixture).click()
+    expect(fixture.locator("[data-line='What it is']")).to_be_hidden()
+
+
+def test_a_small_install_says_what_each_install_brings_and_keeps_its_old_rows(ui_shells, ui_contexts):
+    shell = ui_shells(leave_out=[*_others(), "ui[gateway]"], kept=SMALL)
+    brings = {row["name"]: row["brings"] for row in _read(shell, "/m/ui/api/catalogue")["modules"]
+              if row["state"] == "absent"}
+    if not any(brings.values()):
+        pytest.skip("no module left out here requires another left out")
+    page = ui_contexts(shell).pages[0]
+    page.goto("/m/ui/modules/add")
+    add = page.locator(f"{PAGE} [data-group=add]")
+    for name, more in brings.items():
+        line = add.locator(f"[data-add='{name}'] [data-line=brings]")
+        if more:
+            expect(line).to_have_text(f"also installs {_joined(sorted(more))}")
+        else:
+            expect(line).to_have_count(0)
+    # ui's short line stands in the table; the run kept from before reads as it did.
+    view = page.locator(PAGE)
+    expect(view.locator(".item[data-module=ui] [data-line=summary]")).to_have_text("these pages, in your browser")
+    expect(view.locator("[data-group=health] [data-line=health] > span").first).to_have_text("All checks pass")
+
+
+# The page's words in a render test: each kind of problem, a module with no page opened,
+# and Could add with what each install brings.
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_problems_words_a_module_with_no_page_and_could_add_cut_off_no_text(
+        ui_shells, ui_contexts, ui_render, fixture_site, plain_site):
+    shell = ui_shells(site=[fixture_site, plain_site], leave_out=_others(), kept=WORDS)
+    page = ui_contexts(shell, viewport={"width": 1280, "height": 900}).pages[0]
+    page.goto("/m/ui/modules/plain")
+    expect(page.locator(f"{PAGE} .item[data-module=plain] [data-part=foot]")).to_be_visible()
+    settled(page)
+    ui_render(page, module="ui", route="modules/plain")
+    page.goto("/m/ui/modules/add")
+    expect(page.locator(f"{PAGE} [data-group=add] [data-add]").first).to_be_visible()
+    settled(page)
+    ui_render(page, module="ui", route="modules/add")

@@ -388,7 +388,8 @@ def test_a_kept_run_given_before_the_start_is_what_the_shell_answers(ui_shells, 
     shell = ui_shells(site=[fixture_site], kept={"rows": [row], "at": "2026-01-02T03:04:05Z"})
     status, kept = shell.session().get("/m/ui/api/checks")
     assert status == 200 and kept["at"] == "2026-01-02T03:04:05Z" and kept["error"] is None
-    assert kept["rows"] == [{**row, "fix": None, "needs": None}] and not kept["running"]
+    assert kept["rows"] == [{**row, "fix": None, "problem": None, "fix_words": None, "fix_command": None,
+                             "needs": None}] and not kept["running"]
     status, now = ui_shells(site=[fixture_site], kept={"rows": [], "error": "no doctor"}).session().get(
         "/m/ui/api/checks")
     assert status == 200 and now["error"] == "no doctor" and now["at"] is not None
