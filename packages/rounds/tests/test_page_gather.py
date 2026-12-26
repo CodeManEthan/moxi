@@ -995,6 +995,33 @@ def test_closed_and_dropped_rounds_count_in_the_usual_time(kit, capsys):
     assert {one["name"] for one in value["rounds"]} == {BUSY, QUIET, OTHER}
 
 
+def test_an_ended_round_has_its_bar_s_ends_and_its_landing_counts_in_the_usual_parts(
+        kit, capsys):
+    _ended(kit, "shut", "round.closed", 10)
+    _ended(kit, "gone", "round.dropped", 20)
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    ends = {one["name"]: (one["from_at"], one["to_at"]) for one in value["closed"]}
+    opened = {one["name"]: next(event["at"] for event in log.read(log.round_log(
+        kit / one["name"].partition("/")[2])) if event["type"] == "round.opened")
+        for one in value["closed"]}
+    # Its last landing, or its end where nothing landed.
+    assert ends == {"kestrel/shut": (opened["kestrel/shut"], _at(50)),
+                    "kestrel/gone": (opened["kestrel/gone"], _at(55))}
+    # Only the build that landed counts, and one is too few for a value.
+    usual = value["usual_parts"]
+    assert usual["all"]["builds"] == usual["by_project"]["kestrel"]["builds"] == 1
+    assert usual["all"]["took_s"] is None
+    for one in value["rounds"]:
+        assert one["spans"] and all(isinstance(line["times"], list) for line in one["lines"])
+    assert ph._empty(log.stamp(0))["usual_parts"] == {
+        "all": {"builds": 0, "needed": 5, "took_s": None,
+                "parts": [{"part": part, "s": None, "builds": 0}
+                          for part in ("building", "to-check", "checking", "fixing",
+                                       "merging")]},
+        "by_project": {}}
+
+
 def test_twenty_builds_give_the_range_and_an_unreadable_round_holds_up_nothing(
         kit, capsys):
     for k in range(20):

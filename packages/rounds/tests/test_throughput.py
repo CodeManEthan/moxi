@@ -144,6 +144,26 @@ def test_landed_and_check_to_land_count_each_landing_and_its_newest_passing_chec
     assert sorted(found.to_land_s) == [3600.0, 7200.0]
 
 
+def test_a_passing_check_is_one_rule_that_the_records_and_any_reader_share():
+    events = [{"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
+               "at": ago(9)},
+              {"type": "check.ran", "step": "check", "exit_code": 0, "commit": "a",
+               "at": ago(1)},
+              {"type": "check.ran", "step": "check", "exit_code": 1, "commit": "a",
+               "at": ago(4)},
+              {"type": "check.ran", "step": "render", "exit_code": 0, "commit": "a",
+               "at": ago(3)},
+              {"type": "check.ran", "step": "check", "exit_code": 0, "at": ago(3)}]
+    checks = throughput.passing_checks(events)
+    assert checks == {"a": [NOW - timedelta(hours=9), NOW - timedelta(hours=1)]}
+    found = Records(repo=REPO, now=NOW, events=[], checks=checks)
+    for at in (NOW - timedelta(hours=10), NOW - timedelta(hours=5), NOW):
+        assert found.check_before("a", at) == throughput.check_before(checks, "a", at)
+    assert throughput.check_before(checks, "a", NOW - timedelta(hours=5)) == (
+        NOW - timedelta(hours=9))
+    assert throughput.check_before(checks, "b", NOW) is None
+
+
 def test_a_member_waiting_counts_in_the_alerts_check_to_land_at_its_age_so_far():
     events = [join("a", 10), landed("a", 9), join("w", 8, stage="B2"),
               join("x", 7, stage="B3"), {"event": "left", "at": ago(6), write.ROUND: ROUND,

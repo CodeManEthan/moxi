@@ -91,7 +91,7 @@ from . import (answering, builds, checking, ci, closing, cloud_check, correction
                decisions, drift, findings, finish_actions, flows, holds, leads, log, needs, next_step, pointers,
                questions, report_block, showing, skips, stages, step_workers, steps, switches,
                timing, versions, waits, workers)
-from . import usual_time
+from . import build_times, stretches, usual_time
 from . import on_hold as held_marks
 from . import settings as own
 from . import state as states
@@ -190,6 +190,17 @@ class Part:
         """Each step's times, by `(step, stage)`, read once (`timing.of`)."""
         return timing.of(self.state, self.every, self.seen,
                          on_closed=self.found.on_closed)
+
+    @functools.cached_property
+    def histories(self) -> dict[int, stretches.BuildHistory]:
+        """Each build's records, by the line of its commission, read once
+        (`stretches.by_build`)."""
+        return stretches.by_build(self.state.history)
+
+    @functools.cached_property
+    def newest_times(self) -> dict[str, tuple[int, stretches.Stretches]]:
+        """Each stage's newest build's stretches, read once (`build_times.newest`)."""
+        return build_times.newest(self, self.histories)
 
     def step(self, column: str, stage: str | None) -> steps.Step | None:
         """The step of the column for the stage; None where the round has none."""
@@ -595,21 +606,24 @@ def lines(part_: Part, columns_: Sequence[Mapping], items: Items,
           known: workers.Workers | None = None,
           reader: needs.Reader | None = None) -> tuple[list[dict], dict]:
     """The round's lines, each `{kind, stage, branch, fold, phrase, cells, workers,
-    started_in, building}` and its stage's facts (`stage_facts`, reading needs with
+    started_in, building, times}` and its stage's facts (`stage_facts`, reading needs with
     `reader`), and its `folds`: the round line, a line for each other stage with an
     open build, then the rest of the stages folded (`more` with `FOLD_MORE` or fewer of
     them, else the finished ones `landed` and the others `not-started`). A line's
     `workers` and `started_in` are its stage's current build's (`staffed`), with
-    `known` as `staffed` takes it, and its `building` the span of its stage's open
-    build."""
+    `known` as `staffed` takes it, its `building` the span of its stage's open
+    build, and its `times` its stage's newest build's stretches (`build_times.served`),
+    empty with none."""
     found = cells(part_, items) if found is None else found
     known = known_workers([part_]) if known is None else known
     spans = usual_time.building(part_.state)
 
     def staff(stage: str | None) -> dict:
         listed, started = staffed(part_, stage, known)
+        newest = None if stage is None else part_.newest_times.get(stage)
         return {"workers": listed, "started_in": started,
                 "building": None if stage is None else spans.get(stage),
+                "times": [] if newest is None else build_times.served(newest[1]),
                 **stage_facts(part_, stage, reader)}
 
     state = part_.state
@@ -865,8 +879,9 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
     """The round as the board shows it: what its show says of it, its lead, `step` and
     `counts` as the rounds listing gives them, and its parked stages `on_hold`, each with
     what parks it in the words the list says it in (`said`), its group, phrase, lines and folds, where its
-    newest build was started (`started_in`), when it opened (`opened_at`) and its frozen
-    versions, each `{n, at}`, oldest first. `known` is as `staffed` takes it, and
+    newest build was started (`started_in`), when it opened (`opened_at`), its frozen
+    versions, each `{n, at}`, oldest first, and its design's and asks' spans
+    (`build_times.spans`). `known` is as `staffed` takes it, and
     `reader` as `stage_facts` does."""
     state = part_.state
     found = cells(part_, items)
@@ -884,7 +899,8 @@ def round_value(part_: Part, columns_: Sequence[Mapping], items: Items, *,
              "last_at": last_at(part_), "lines": made_lines, "folds": folds,
              "started_in": workers.round_started_in(state.history),
              "opened_at": opened_at(state),
-             "versions": [{"n": one.n, "at": one.at} for one in state.versions]}
+             "versions": [{"n": one.n, "at": one.at} for one in state.versions],
+             "spans": build_times.spans(state)}
     value["rev"] = rev(value)
     return value
 
