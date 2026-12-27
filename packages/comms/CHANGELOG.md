@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Comms page shows separate operator quotes and their question in plain text.
+  Quotes that repeat the message appear once.
+
 - `moxi comms help` accepts abbreviated help flags. When the send box confirms steering
   for an unchecked delivery, the check for a working recipient and the receipt explain
   steering alongside the cache warning.
