@@ -2560,7 +2560,7 @@ def test_on_the_scope_backend_the_doctor_shows_the_group_and_lists_an_orphan(tmp
     assert "memory_cap.tests_max_mib 12608 MiB, the slice reads 12608 MiB" in group.detail
     orphan = rows["memory cap scopes"]
     assert orphan.state == "warn"
-    assert orphan.problem == "Moxi found leftover process groups without a running launcher"
+    assert orphan.problem == "Moxi found leftover process groups whose starting process has ended"
     assert orphan.fix_words == "Stop the leftover processes"
     assert orphan.fix_command == "moxi doctor --fix"
     assert orphan.fix == "Stop the leftover processes. Run: moxi doctor --fix"

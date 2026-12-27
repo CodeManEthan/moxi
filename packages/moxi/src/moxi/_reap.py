@@ -118,7 +118,7 @@ def doctor_row(system: _cap.System, *, fix: bool):
     return Row("moxi", "memory cap scopes", "warn",
                f"{len(found)} outlived {'its' if len(found) == 1 else 'their'} waiter: "
                f"{named}",
-               problem="Moxi found leftover process groups without a running launcher",
+               problem="Moxi found leftover process groups whose starting process has ended",
                fix_words="Stop the leftover processes",
                fix_command=["moxi", "doctor", "--fix"])
 

@@ -568,7 +568,7 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
             except (OSError, ValueError) as exc:
                 state = "warn"
                 psi = f"pressure can't be read ({exc})"
-                problem = "Moxi could not read memory pressure, so it holds jobs that need a reading"
+                problem = "Moxi could not read memory pressure, so it starts no queued jobs"
         detail = (f"reserve {policy.reserve_mib} MiB, {psi}, a job's need "
                   f"{policy.job_need_mib} MiB")
         if not machine.linux:

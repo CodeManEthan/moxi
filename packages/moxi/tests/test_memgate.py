@@ -179,7 +179,7 @@ def test_a_gate_that_cannot_read_memory_holds_the_launch_and_says_why(host):
     assert "pressure can't be read" in found.words
     [row] = memgate.doctor_rows(machine=host.machine)
     assert row.state == "warn"
-    assert row.problem == "Moxi could not read memory pressure, so it holds jobs that need a reading"
+    assert row.problem == "Moxi could not read memory pressure, so it starts no queued jobs"
     assert row.fix_command is None
     host.set_pressure(0.0)
     host.meminfo.write_text("MemTotal: 1 kB\n")
