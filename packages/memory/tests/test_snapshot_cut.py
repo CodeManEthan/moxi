@@ -354,8 +354,13 @@ def test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_l
         ("kept", at - 1, at)]
     tables = {name for (name,) in template_conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table'")}
-    for table in tables - {"sessions", "first_setup"}:      # every table kept is named here
-        assert template_conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    # Every table that may hold a row is named here. sessions keeps the cut's
+    # sessions, first_setup is the schema's one setup row, and _moxi_store_owner
+    # is the claim the core writes when it migrates the copied store. Every other
+    # table, a later one too, is empty, and removal above all.
+    for table in tables - {"_moxi_store_owner", "first_setup", "sessions"}:
+        count = template_conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        assert count == 0, table
     template_conn.close()
     lines = (template / recalls.DIR_NAME / recalls.LOG / "kept.jsonl").read_text().splitlines()
     assert [json.loads(x)["fork"] for x in lines] == ["f1"]
