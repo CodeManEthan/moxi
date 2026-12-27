@@ -1989,7 +1989,13 @@ export class LauncherPrompt extends LitElement {
   }
 
   protected firstUpdated(): void {
-    this.#box()?.focus();
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    // At a narrow width the shell returns focus to Pages when its Home link closes the band.
+    if (focused === null || focused === document.body || focused.id === "moxi-pages-button"
+        || (focused instanceof HTMLAnchorElement && focused.href === location.href)) {
+      this.#box()?.focus();
+    }
     this.#intoView();
   }
 
