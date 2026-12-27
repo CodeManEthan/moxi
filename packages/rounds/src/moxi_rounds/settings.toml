@@ -523,7 +523,7 @@ line = "Off, the notice timer does its other jobs and no stall is found or shown
 [drive.per_tick]
 type = "int"
 default = 4
-doc = "How many rounds one call of the driver drives from its due set: each queue job's end, each pass of the round notice timer and each moxi rounds drive with no round named. The rounds over it stay due for the next call. A whole number, at least 1."
+doc = "How many rounds one call of the driver drives from its due set: each queue job's end, each pass of the round notice timer and each moxi rounds drive with no round named. The rounds over it stay due for the next call. It also caps how many builds that put-off items name one queue tick starts; the rest start at the next tick. A whole number, at least 1."
 read = "use"
 label = "Rounds the driver drives per call"
 line = "At least 1. The rest stay due."

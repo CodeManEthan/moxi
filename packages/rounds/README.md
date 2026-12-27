@@ -640,9 +640,27 @@ plan still waits, since it can be commissioned again. What code can't read ("onc
 test passes") goes in the item's words, with a date in `--until`: the day its owner is
 asked whether it has come; `later wait PROJECT D4 --until 3d` says not yet. Where the
 project's landings leave no install step in this environment, `add` says that
-`installed:` means no more than finished. `add` refuses words that only name a stage, a
-wait code can't read, a stage, round, switch or question that isn't there, a wait that has come or can
-never come, and the same words open already from the same round.
+`installed:` means no more than finished. `add` refuses a wait code can't read, a stage,
+round, switch or question that isn't there, a wait that has come or can never come, and
+the same words open already from the same round.
+
+**An item that starts a build.** A stage may stand in for the words: `later add ROUND B7`
+(or `later add PROJECT proj/x:B7`), with or without `--until`. The item is the leave to
+start that one stage, with `start_when_ready` off too. Once its waits came, the look asks
+whether the stage is all planned: the round is open, the stage is in its plan with no
+build, its `commission` reads ready, its builder's brief was given ahead (`mark ROUND B7
+--start-queued --brief FILE`), and a launcher is installed. Waiting only for what it
+comes after and needs, the item waits without a word; anything else missing is told to
+its owner once, with the command that gives it. Only the queue's tick (the launcher's
+call of `drive_due`) starts it, through the self-start's own steps, up to
+`drive.per_tick` a tick: a command, a landing or the notices pass that sees it all
+planned leaves the start to the next tick. A parked stage starts nothing and tells
+nobody, and the first tick after its release starts it. A stage started by hand ends the
+item as `started`; one that left the plan, or whose round ended, is told that it never
+will. Only the machine that wrote the item starts it: another one, after a day, tells
+its owner which machine it waits for, and `later wait PROJECT D4 --here` moves it. `add`
+refuses a stage that isn't in the plan, stands for a child round or has a build, and a
+second open item for one stage.
 
 **Who hears of it.** One name at a time, the first of: the owner named with `--owner`;
 its round's lead, while the round is open; the project's lead; comms' queue owner. Leads
@@ -676,6 +694,7 @@ so a command's output and its `--json` stay as they are.
 **How it ends.** `later done` with what shows it: a pointer, a commit, or the stage the
 work became, which must be in a plan. `later remove` with the reason; an item the user
 asked for (`add --record PTR`) goes only with a pointer to where they said it can.
+An item that starts a build ends as `started` once its stage has a build.
 `later wait` is no end: the item waits anew, and its messages count from there. When a
 round closes, its close line names the items that stay open.
 
