@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -75,6 +76,57 @@ def attributes(root: Path) -> str:
 
 
 # -- the questions ------------------------------------------------------------------------
+
+@posix
+def test_the_list_reads_agreement_and_commands_change_what_it_shows(tmp_path, monkeypatch):
+    from moxi import terminal
+
+    root = tmp_path / "my notes"
+    root.mkdir()
+    draft = root / "draft.md"
+    draft.write_bytes(b"Draft\n")
+    configure(root=str(root))
+
+    def listed():
+        code, out, err = moxi_cmd("modules", "--choices", "notes", "--json")
+        assert code == 0, err
+        return [row for row in json.loads(out)["choices"]
+                if row["key"] in (None, "snapshot.session_end")]
+
+    [leave] = listed()
+    assert (leave["state"], leave["words"], leave["change"]) == (
+        "yours", f"notes leaves {root} alone", "moxi notes setup")
+    assert list(root.iterdir()) == [draft]
+    assert draft.read_bytes() == b"Draft\n"
+
+    def change(*argv):
+        code, out, err = moxi_cmd(*argv)
+        assert code == 0, out + err
+
+    monkeypatch.setattr(terminal, "person", lambda: True)
+    monkeypatch.setattr("builtins.input", Keyboard("", "", "", "", "", ""))
+    change(*leave["change"].split()[1:])
+    snapshots, gates = listed()
+    assert snapshots["state"] == gates["state"] == "on"
+    assert "commit and push" in gates["words"]
+    change(*snapshots["change"].split()[1:])
+    assert listed()[0]["state"] == "off"
+    change(*listed()[0]["change"].split()[1:])
+    assert listed()[0]["state"] == "on"
+
+    disable = [["moxi", "repo", "git-hooks", "disable", str(root), gate]
+               for gate in spec.PIECES]
+    assert gates["change"] == ", then ".join(terminal.pasted_line(cmd) for cmd in disable)
+    change(*disable[0][1:])
+    _, push, commit = listed()
+    assert ("push" in push["words"] and push["state"] == "on"
+            and "commit" in commit["words"] and commit["state"] == "off")
+    change(*disable[1][1:])
+    _, gates = listed()
+    assert gates["state"] == "off" and "commit and push" in gates["words"]
+    change(*gates["change"].split()[1:])
+    assert listed()[1]["state"] == "on"
+
 
 @posix
 @pytest.mark.parametrize("exists", [False, True])

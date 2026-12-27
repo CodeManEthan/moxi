@@ -68,6 +68,50 @@ def test_setup_again_changes_nothing(loadout_dir):
     assert said == []
 
 
+def test_the_list_reads_the_mode_and_its_commands_change_it(loadout_dir):
+    from moxi.choices import listed
+
+    from moxi_loadout import cli, harness
+
+    kit.configure(loadout_dir)
+    loadout_dir.rmdir()
+    [line] = listed(["loadout"])
+    assert line.state == "off" and "is missing" in line.words
+    assert not line.change and not loadout_dir.exists()
+
+    loadout_dir.mkdir()
+    path = kit.manifest(loadout_dir, "")
+    before = path.read_bytes()
+    [line] = listed(["loadout"])
+    assert line.state == "off" and not line.change and "global.md" in line.label
+    assert path.read_bytes() == before
+
+    (loadout_dir / "global.md").write_text("Be brief.\n", encoding="utf-8")
+    [line] = listed(["loadout"])
+    assert line.state == "off" and line.change == "moxi loadout global mode if-absent"
+    assert path.read_bytes() == before
+    assert cli.main(line.change.split()[2:]) == 0
+    [line] = listed(["loadout"])
+    assert line.state == "on" and "if-absent" in line.words
+    assert harness.global_file("claude").is_file()
+    assert line.change == "moxi loadout global remove"
+    assert cli.main(line.change.split()[2:]) == 0
+    assert not harness.global_file("claude").exists()
+    assert listed(["loadout"])[0].state == "off"
+
+
+def test_the_list_reports_a_manifest_it_cannot_read(loadout_dir):
+    from moxi.choices import read
+
+    kit.configure(loadout_dir)
+    path = kit.manifest(loadout_dir, "[global\n")
+    lines, problems = read(["loadout"])
+    assert not lines
+    [problem] = problems
+    assert "can't be read" in problem and str(path) in problem
+    assert path.read_text(encoding="utf-8") == "[global\n"
+
+
 def test_the_example_reads_with_every_item_uncommented():
     text = "".join(line[1:] if re.match(r"#[^ \n]", line) else line
                    for line in example_text().splitlines(keepends=True))
