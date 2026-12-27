@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
+  account without a prompt or model request. Direct answers carry Claude Code's fetch
+  time and stay separate from session history.
+
 - Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
   mentions Grok's own questions, such as the folder trust prompt, when the dashboard
   does not get ready.
