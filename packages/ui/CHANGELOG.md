@@ -15,6 +15,16 @@
   rows gain `brings`. A module or a kept run that gives none of these reads as before. ui
   declares its own short line.
 
+- Panel keys leave typing to editors inside closed shadow roots when the host cannot
+  take focus itself. `P` finds the focused row's own pin, including through a slot.
+- Keys for Home's side panels: outside a text field, `[` opens or closes the left side,
+  `]` the right, and `\` closes both or brings back what was open; `P`, with or without
+  Shift, presses the focused row's `<moxi-ui-pin>`, or unpins a focused row of Pinned. A
+  held key acts once, and none acts in an open modal dialog. They match the typed
+  character, so AltGr and Option layouts work, and leave Ctrl (without AltGraph) and Meta
+  to the browser. The toggles' tooltips name them. The new `ui` setting
+  `panels.keys` (Panel keys, on) turns all four off; the document carries it as
+  `data-panel-keys`, and a save sets it in the tab at once.
 - A section announced while Home fills in joins the same wait. Once Home is filled, a new
   section takes its place when it reports, fails, or reaches the one-second limit.
 - Home's desk shows its sections from the top down as they fill in, each once those above it

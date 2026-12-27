@@ -22,6 +22,14 @@ label = "Light or dark"
 choices = { system = "follow the browser", light = "light", dark = "dark" }
 common = true
 
+[panels.keys]
+type = "bool"
+default = true
+doc = "The keys for Home's side panels: [ opens or closes the left side, ] the right, \\ closes both or brings back what was open, and P pins or unpins the focused row. Off, the four do nothing and no tooltip names them; every act keeps its button. Each page the shell opens reads it."
+read = "use"
+label = "Panel keys"
+line = "[ and ] open and close the sides, \\ both, P pins the focused row."
+
 [port]
 type = "int"
 default = 8460

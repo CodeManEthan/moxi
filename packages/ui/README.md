@@ -43,7 +43,8 @@ every logon. While the gateway is on, the shell also starts at login. The shell 
 each module's page server on the first request for its page.
 
 **Settings** (`moxi config ui`): `port` (8460), `idle_s` (900), `theme.mode` (`system`,
-`light` or `dark`), `theme.palette` (`plain` or `midnight-neon`), and the gateway's
+`light` or `dark`), `theme.palette` (`plain` or `midnight-neon`), `panels.keys` (on: the
+side panels' keys), and the gateway's
 `gateway.enabled` (off) and `gateway.port` (8461).
 A change to `port` takes effect once `moxi install ui` rewrites the unit.
 
@@ -223,9 +224,11 @@ Home can also hold a panel on the left, Pinned, and one on the right, Needs you.
 is drawn while a section fills it. With no section installed, Home keeps the layout it
 has today. With one, each side opens and closes to a 44 px strip, and the page's column
 centres in the room the sides leave. `panels` in `/m/ui/client.js` answers whether the
-right side is showing a section and opens it there.
+right side is showing a section and opens it there. Outside a text field, `[` opens or
+closes the left side, `]` the right, `\` closes both or brings back what was open, and
+`P` pins or unpins the focused row; `panels.keys` off turns the four off.
 [docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md)
-has the widths, what is kept, and the call.
+has the widths, what is kept, the keys, and the call.
 
 While a module announces a kind of pin, the left side is there with a Pinned section at
 its top: the pins in their order, `Pin` to find more, Alt+Up and Alt+Down or a drag to put

@@ -10,21 +10,12 @@ import type { ListKey, ListKeyHandlers, ListKeys } from "./client.ts";
 import { keyLine, keyMove } from "./keys-model.ts";
 import { isPopoverOpen } from "./popover.ts";
 import { isBandOpen } from "./shell.ts";
-
-const TEXT_INPUTS = new Set(["text", "search", "email", "url", "tel", "password", "number", "date",
-                             "datetime-local", "month", "time", "week"]);
-
-/** Whether `node` is a field the user types in. */
-function isField(node: Element): boolean {
-  if (node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) return true;
-  if (node instanceof HTMLInputElement) return TEXT_INPUTS.has(node.type);
-  return node instanceof HTMLElement && node.isContentEditable;
-}
+import { isTextField } from "./text-field.ts";
 
 /** Whether `node` is a control Enter presses of its own. */
 function isControl(node: Element): boolean {
   return node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement || node.localName === "summary"
-    || (node instanceof HTMLInputElement && !TEXT_INPUTS.has(node.type))
+    || (node instanceof HTMLInputElement && !isTextField(node))
     || node.getAttribute("role") === "button" || node.getAttribute("role") === "link";
 }
 
@@ -42,7 +33,7 @@ export function startKeys(on: ListKeyHandlers): ListKeys {
         || isPopoverOpen()) return;
     const target = event.composedPath()[0];
     const focus = target instanceof Element ? target : null;
-    const move = keyMove(event, { typing: focus !== null && isField(focus),
+    const move = keyMove(event, { typing: isTextField(focus),
                                   onControl: focus !== null && isControl(focus) });
     if (move === null) return;
     if (move === "leave") {
