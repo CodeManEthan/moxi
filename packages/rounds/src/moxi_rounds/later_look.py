@@ -70,6 +70,7 @@ from . import paths
 from . import places
 from . import reaching
 from . import settings as own
+from . import state as states
 from . import telling
 from . import write
 from .errors import RoundsError
@@ -120,7 +121,7 @@ class _Look:
     dropped: dict = field(default_factory=dict)  # (project, id) -> [(told, words)]
     tick: bool = False
     starts_left: int = 0
-    stage_owed: dict = field(default_factory=dict)  # (project, id) -> [(told, words)]
+    stage_owed: dict = field(default_factory=dict)  # (place, id) -> [(told, words)]
     _loaded: tuple[Any | None, int] | None = None
 
     def api(self) -> tuple[Any | None, int]:
@@ -132,6 +133,69 @@ class _Look:
             else:
                 self._loaded = (self.comms, telling.HEADS_UP_INTERFACE)
         return self._loaded
+
+
+@dataclass(frozen=True)
+class _Place:
+    """Where the items a look acts on stand: a project's own log, its put-off list; or
+    an open round's log (`slug`), for its done-when waits, which are no items but
+    whose due, tellings and how they ended are written there under their keys."""
+
+    home: folders.Home
+    slug: str | None = None
+
+    @property
+    def project(self) -> str:
+        return self.home.project
+
+    @property
+    def name(self) -> str:
+        """The project, or the round `<project>/<slug>`."""
+        return self.project if self.slug is None else f"{self.project}/{self.slug}"
+
+    @property
+    def log(self) -> str:
+        return write.PROJECT if self.slug is None else write.ROUND
+
+    def where(self) -> write.Where:
+        return write.Where(self.project, self.home.rounds_dir, self.slug)
+
+    def fold(self, view) -> later.Listing:
+        """The items as a write's `view` reads the log."""
+        if self.slug is None:
+            return later.fold(view.project_events)
+        return _waits_listing(self.name, view.state)
+
+    def read(self, ctx: _Look) -> later.Listing:
+        """The items as the log says now."""
+        if self.slug is None:
+            return later.read(self.project, settings=ctx.settings)[1]
+        return _waits_listing(self.name, needs.round_state(
+            needs.log_of(self.name, settings=ctx.settings)))
+
+
+def _waits_listing(name: str, folded: states.State) -> later.Listing:
+    """The done-when waits of the round `name` whose `until` code can read, as items
+    its log moves (`later.fold`'s seeds): each belongs to the machine its build was
+    made on. Empty once the round is not open."""
+    from . import builds, waits
+
+    if folded.status != states.OPEN:
+        return later.Listing()
+    seeds = []
+    for one in waits.open_of(folded):
+        until = waits.until_of(one, name)
+        if until is None:
+            continue
+        build = builds.current(folded, one.stage)
+        host = None if build is None else next(
+            (event.get("host") for event in folded.history if event.get("n") == build.n),
+            None)
+        seeds.append(later.Item(
+            id=one.key, text=one.text, until=(until,), round=name, owner=None,
+            by=str(one.by or ""), at=one.at, machine=str(host or ""), waits_at=one.at,
+            waits_n=one.raised))
+    return later.fold(folded.history, seeds=seeds)
 
 
 # -- the lock and the mark ---------------------------------------------------------------
@@ -263,6 +327,14 @@ def _pass(ctx: _Look) -> None:
             except Exception as exc:  # noqa: BLE001 -- one project never stops the rest
                 ctx.say(f"later: {project} can't be looked at now ({exc}); the next look "
                         "takes it up")
+        for project, slug in index.wait_rounds(env=ctx.env) or ():
+            try:
+                _round(ctx, project, slug)
+            except UnfencedTest:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- one round never stops the rest
+                ctx.say(f"later: {project}/{slug} can't be looked at now ({exc}); the "
+                        "next look takes it up")
     _save(ctx)
 
 
@@ -288,21 +360,43 @@ def _project(ctx: _Look, project: str, *, refresh: bool) -> None:
         _unreadable(ctx, project, exc.reason)
         return
     ctx.memory["faults"].pop(project, None)
+    _items(ctx, _Place(home), listing)
+
+
+def _round(ctx: _Look, project: str, slug: str) -> None:
+    """Look at the done-when waits of the open round `project/slug`."""
+    from . import index
+
+    try:
+        home = needs.home(project, ctx.settings)
+    except UnfencedTest:
+        raise
+    except RoundsError:
+        return
+    try:
+        index.refresh(home.project, home.rounds_dir, slug, env=ctx.env)
+    except (sqlite3.Error, OSError, store.StoreError):
+        pass  # The round's log can still answer.
+    place = _Place(home, slug)
+    _items(ctx, place, place.read(ctx))
+
+
+def _items(ctx: _Look, place: _Place, listing: later.Listing) -> None:
     if not listing.open():
         return
     for item in listing.open():
         try:
-            _item(ctx, home, item)
+            _item(ctx, place, item)
         except UnfencedTest:
             raise
         except Exception as exc:  # noqa: BLE001 -- the item is left to the next look
-            ctx.say(f"later: {project} {item.id} can't be looked at now ({exc}); the "
+            ctx.say(f"later: {place.name} {item.id} can't be looked at now ({exc}); the "
                     "next look takes it up")
-    _stages(ctx, home)
+    _stages(ctx, place)
     # A name that can't get mail passes the item on. Each name has one turn to hear
     # from this project in a look.
     for _name in range(len(later.FROM_WORDS)):
-        if not _send(ctx, home, later.read(project, settings=ctx.settings)[1]):
+        if not _send(ctx, place, place.read(ctx)):
             break
 
 
@@ -334,10 +428,10 @@ def _unreadable(ctx: _Look, project: str, reason: str) -> None:
 
 # -- an item -----------------------------------------------------------------------------
 
-def _record(ctx: _Look, home: folders.Home, entries: Callable[[later.Listing], list]):
-    return write.record(write.Where(home.project, home.rounds_dir), by=ACTOR,
-                        event=lambda view, _result: entries(
-                            later.fold(view.project_events)) or None, env=ctx.env)
+def _record(ctx: _Look, place: _Place, entries: Callable[[later.Listing], list]):
+    return write.record(place.where(), by=ACTOR,
+                        event=lambda view, _result: entries(place.fold(view)) or None,
+                        env=ctx.env)
 
 
 def _same(item: later.Item) -> Callable[[later.Listing], later.Item | None]:
@@ -350,10 +444,10 @@ def _same(item: later.Item) -> Callable[[later.Listing], later.Item | None]:
     return found
 
 
-def _reads(ctx: _Look, home: folders.Home, item: later.Item) -> list[reaching.Reach]:
+def _reads(ctx: _Look, place: _Place, item: later.Item) -> list[reaching.Reach]:
     found = []
     for wait in item.until:
-        mine = f"{home.project}/{item.id}/{item.waits_n}/{wait}"
+        mine = f"{place.name}/{item.id}/{item.waits_n}/{wait}"
         try:
             path = reaching.log_of(wait, settings=ctx.settings)
         except UnfencedTest:
@@ -389,17 +483,17 @@ def _unchanged(kept, path: Path, before: needs.Stamp) -> bool:
     return True
 
 
-def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
-    mine = f"{home.project}/{item.id}/{item.waits_n}"
+def _item(ctx: _Look, place: _Place, item: later.Item) -> None:
+    mine = f"{place.name}/{item.id}/{item.waits_n}"
     here = item.acting_machine == ctx.machine
     if item.state == later.DUE_STATE:
         ctx.memory["seen_due"].pop(mine, None)
         if not here and item.taken_by is None and not item.told \
                 and later.age_s(item.due_at or item.at, ctx.now_s) >= DAY_S \
                 and not _is_parked(ctx, item):
-            _take(ctx, home, item, due=None)
+            _take(ctx, place, item, due=None)
         return
-    reads = _reads(ctx, home, item)
+    reads = _reads(ctx, place, item)
     if item.round:
         whole = reaching.read(f"{reaching.ROUND_PREFIX}{item.round}",
                               settings=ctx.settings, now_s=ctx.now_s)
@@ -417,13 +511,13 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
             return
         seen = ctx.memory["seen_due"].setdefault(mine, ctx.now_s)
         if ctx.now_s - seen >= DAY_S:
-            _take(ctx, home, item, due=due, seen_s=seen)
+            _take(ctx, place, item, due=due, seen_s=seen)
         return
     for one in reads:
         for n in one.dropped:
             told = f"{later.DROPPED_PREFIX}{one.wait}:{n}"
             if not item.was_told(told):
-                ctx.dropped.setdefault((home.project, item.id), []).append((
+                ctx.dropped.setdefault((place.name, item.id), []).append((
                     told, f"a build of {reaching.said(one.wait)} was dropped (line {n}); "
                           "the stage is still in its plan, so the item goes on waiting"))
     unread = [(one.wait, one.reason, False) for one in reads
@@ -433,7 +527,7 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
     due, built = _stage_due(ctx, item, reads, _due(ctx, item, reads, logs_only=False),
                             logs_only=False)
     if built is not None:
-        _end_started(ctx, home, item, built)
+        _end_started(ctx, place, item, built)
         return
     if not unread and due is None:
         return
@@ -443,16 +537,16 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
         if now is None:
             return []
         made = [write.Entry(later.UNREAD, {"id": item.id, "wait": wait, "read": read,
-                                           "reason": reason}, log=write.PROJECT)
+                                           "reason": reason}, log=place.log)
                 for wait, reason, read in unread]
         if due is not None:
             made.append(write.Entry(later.DUE, {"id": item.id, "why": due[0],
-                                                "reason": due[1]}, log=write.PROJECT))
+                                                "reason": due[1]}, log=place.log))
         return made
 
-    _record(ctx, home, entries)
+    _record(ctx, place, entries)
     if due is not None:
-        ctx.say(f"later: {home.project} {item.id} is due: {due[1]}; {item.text}")
+        ctx.say(f"later: {place.name} {item.id} is due: {due[1]}; {item.text}")
 
 
 def _due(ctx: _Look, item: later.Item, reads: list[reaching.Reach], *,
@@ -472,6 +566,8 @@ def _due(ctx: _Look, item: later.Item, reads: list[reaching.Reach], *,
                                           f"for a day: {one.reason}")
     if reads and all(one.answer == reaching.COME and not (logs_only and one.carried)
                      for one in reads):
+        if item.landed_stage is not None and item.until == (f"{item.round}:{item.landed_stage}",):
+            return later.LANDED, f"{item.landed_stage} landed"
         return later.COME, "; ".join(one.reason for one in reads)
     return None
 
@@ -520,17 +616,17 @@ def _stage_due(ctx: _Look, item: later.Item, reads: list[reaching.Reach],
     return (later.COME, "; ".join([*(one.reason for one in reads), plan.reason])), None
 
 
-def _end_started(ctx: _Look, home: folders.Home, item: later.Item, reason: str) -> None:
+def _end_started(ctx: _Look, place: _Place, item: later.Item, reason: str) -> None:
     """End the item as `started`: its stage has a build."""
     def entries(listing: later.Listing) -> list:
         if _same(item)(listing) is None:
             return []
         return [write.Entry(later.ENDED, {"id": item.id, "how": later.STARTED,
                                           "record": item.stage, "reason": reason[:500]},
-                            log=write.PROJECT)]
+                            log=place.log)]
 
-    _record(ctx, home, entries)
-    ctx.say(f"later: {home.project} {item.id} ended: {item.stage} is started")
+    _record(ctx, place, entries)
+    ctx.say(f"later: {place.name} {item.id} ended: {item.stage} is started")
 
 
 #: What a message tells of an item whose stage is missing something: `missing:<code>`.
@@ -539,30 +635,29 @@ MISSING_PREFIX = "missing:"
 MACHINE_PREFIX = "machine:"
 
 
-def _stages(ctx: _Look, home: folders.Home) -> None:
+def _stages(ctx: _Look, place: _Place) -> None:
     """Start, at the queue's tick, the stages this machine's due items name that are all
     planned; note what a message owes of each that misses something; end each item
     whose stage has a build."""
-    project = home.project
-    for item in later.read(project, settings=ctx.settings)[1].open():
+    for item in place.read(ctx).open():
         if item.stage is None or item.state != later.DUE_STATE \
                 or item.why != later.COME or item.machine != ctx.machine:
             continue
         try:
-            _stage(ctx, home, item)
+            _stage(ctx, place, item)
         except UnfencedTest:
             raise
         except Exception as exc:  # noqa: BLE001 -- the item is left to the next look
-            ctx.say(f"later: {project} {item.id} can't start {item.stage} now ({exc}); "
+            ctx.say(f"later: {place.name} {item.id} can't start {item.stage} now ({exc}); "
                     "the next tick takes it up")
 
 
-def _stage(ctx: _Look, home: folders.Home, item: later.Item) -> None:
+def _stage(ctx: _Look, place: _Place, item: later.Item) -> None:
     starting = _starting()
     plan = _plan(ctx, item)
-    key = (home.project, item.id)
+    key = (place.name, item.id)
     if plan.how == starting.PLAN_BUILT:
-        _end_started(ctx, home, item, f"{plan.reason}: it was started")
+        _end_started(ctx, place, item, f"{plan.reason}: it was started")
         return
     if plan.how == starting.PLAN_NEVER:
         if item.taken_by is None:
@@ -577,7 +672,7 @@ def _stage(ctx: _Look, home: folders.Home, item: later.Item) -> None:
     if plan.how not in (starting.ALL_PLANNED, starting.PLAN_RESUME):
         return
     if not ctx.tick or ctx.starts_left <= 0:
-        ctx.say(f"later: {home.project} {item.id}: {item.stage} is all planned; the "
+        ctx.say(f"later: {place.name} {item.id}: {item.stage} is all planned; the "
                 "queue's next tick starts it")
         return
     ctx.starts_left -= 1
@@ -585,10 +680,10 @@ def _stage(ctx: _Look, home: folders.Home, item: later.Item) -> None:
     started = starting.start_named(name, stage, by=ACTOR, settings=ctx.settings,
                                    comms=ctx.api()[0], env=ctx.env, say=ctx.say)
     if started.outcome in (starting.QUEUED, starting.READY, starting.TAKEN):
-        _end_started(ctx, home, item, started.line)
+        _end_started(ctx, place, item, started.line)
 
 
-def _take(ctx: _Look, home: folders.Home, item: later.Item, *,
+def _take(ctx: _Look, place: _Place, item: later.Item, *,
           due: tuple[str, str] | None, seen_s: float | None = None) -> None:
     """Take the item over from its machine, due for a day with no message delivered."""
     def entries(listing: later.Listing) -> list:
@@ -598,21 +693,21 @@ def _take(ctx: _Look, home: folders.Home, item: later.Item, *,
         made = []
         if due is not None:
             made.append(write.Entry(later.DUE, {"id": item.id, "why": due[0],
-                                                "reason": due[1]}, log=write.PROJECT))
+                                                "reason": due[1]}, log=place.log))
         fields = {"id": item.id, "machine": ctx.machine}
         if seen_s is not None:
             fields["seen_at"] = log.stamp(seen_s)
-        made.append(write.Entry(later.TAKEN, fields, log=write.PROJECT))
+        made.append(write.Entry(later.TAKEN, fields, log=place.log))
         return made
 
-    _record(ctx, home, entries)
-    ctx.say(f"later: {home.project} {item.id} is taken over from {item.machine}, which "
+    _record(ctx, place, entries)
+    ctx.say(f"later: {place.name} {item.id} is taken over from {item.machine}, which "
             "sent no message about it for a day")
 
 
 # -- sending -----------------------------------------------------------------------------
 
-def _owed(ctx: _Look, project: str, item: later.Item) -> list[tuple[str, str]]:
+def _owed(ctx: _Look, place: _Place, item: later.Item) -> list[tuple[str, str]]:
     """What a message still owes of `item`: `(told, words)` pairs."""
     if item.state == later.DUE_STATE and item.stage is not None \
             and item.why == later.COME:
@@ -620,15 +715,15 @@ def _owed(ctx: _Look, project: str, item: later.Item) -> list[tuple[str, str]]:
             told = f"{MACHINE_PREFIX}{item.machine}"
             return [] if item.was_told(told) else [(told, (
                 f"{item.stage} waits for {item.machine} to start it, which has not been "
-                f"seen for a day; to start it here: moxi rounds later wait {project} "
+                f"seen for a day; to start it here: moxi rounds later wait {place.project} "
                 f"{item.id} --here"))]
-        return [one for one in ctx.stage_owed.get((project, item.id), ())
+        return [one for one in ctx.stage_owed.get((place.name, item.id), ())
                 if not item.was_told(one[0])]
     if item.state == later.DUE_STATE:
         return [] if item.was_told(later.TOLD_DUE) else [
             (later.TOLD_DUE, item.reason or item.why or "it is due")]
     if item.state == later.WAITING:
-        return [one for one in ctx.dropped.get((project, item.id), ())
+        return [one for one in ctx.dropped.get((place.name, item.id), ())
                 if not item.was_told(one[0])]
     return []
 
@@ -637,7 +732,7 @@ def _holds(item: later.Item, key: str) -> bool:
     return any(one.key == key and one.is_open for one in item.tellings)
 
 
-def _current(ctx: _Look, project: str, listing: later.Listing,
+def _current(ctx: _Look, place: _Place, listing: later.Listing,
              one: later.Telling) -> bool:
     """Every member still owes this telling under the wait and machine that wrote it."""
     for item_id, told in one.items:
@@ -647,18 +742,18 @@ def _current(ctx: _Look, project: str, listing: later.Listing,
         if item is None or item.acting_machine != one.machine or item.state != state \
                 or not _holds(item, one.key) or item.was_told(told):
             return False
-        if one.machine == ctx.machine and told not in dict(_owed(ctx, project, item)):
+        if one.machine == ctx.machine and told not in dict(_owed(ctx, place, item)):
             return False
     return bool(one.items)
 
 
-def _send(ctx: _Look, home: folders.Home, listing: later.Listing) -> bool:
+def _send(ctx: _Look, place: _Place, listing: later.Listing) -> bool:
     """Send what the project's items owe from this machine. Whether a name was passed
     over, so the next is told."""
-    project = home.project
+    project = place.project
     passed = False
     mine = [one for one in listing.open() if one.acting_machine == ctx.machine]
-    owed = {one.id: _owed(ctx, project, one) for one in mine}
+    owed = {one.id: _owed(ctx, place, one) for one in mine}
     busy: set[str] = set()
     opened: dict[str, later.Telling] = {}
     for item in listing.open():
@@ -666,11 +761,11 @@ def _send(ctx: _Look, home: folders.Home, listing: later.Listing) -> bool:
         if open_ is not None and ctx.machine in (open_.machine, item.acting_machine):
             opened.setdefault(open_.key, open_)
     for open_ in opened.values():
-        if not _current(ctx, project, listing, open_):
-            _close(ctx, home, open_)
+        if not _current(ctx, place, listing, open_):
+            _close(ctx, place, open_)
         elif open_.machine == ctx.machine:
             busy.update(item_id for item_id, _ in open_.items)
-            passed = _try(ctx, home, open_) or passed
+            passed = _try(ctx, place, open_) or passed
     groups: dict[str, list[tuple[later.Item, list[tuple[str, str]]]]] = {}
     for item in mine:
         if item.id in busy or not owed[item.id] or _waits_for_key(ctx, item):
@@ -680,19 +775,19 @@ def _send(ctx: _Look, home: folders.Home, listing: later.Listing) -> bool:
         if to is None:
             ctx.say(f"later: {project} {item.id} is due with nobody to tell: no owner, "
                     "lead or queue owner is named; it reads due in moxi rounds next and "
-                    f"moxi rounds later list {project}")
+                    f"{_listed(place)}")
             continue
         groups.setdefault(to, []).append((item, owed[item.id]))
     if not groups:
         return passed
     if ctx.api()[0] is None:
         for to, held in groups.items():
-            ctx.say(f"later: {project} {', '.join(one.id for one, _ in held)} for {to}: "
+            ctx.say(f"later: {place.name} {', '.join(one.id for one, _ in held)} for {to}: "
                     "comms is not installed, so no message goes")
         return passed
     for to, held in groups.items():
-        if (project, to) not in ctx.attempted:
-            passed = _new(ctx, home, to, held[:MOST]) or passed
+        if (place.name, to) not in ctx.attempted:
+            passed = _new(ctx, place, to, held[:MOST]) or passed
     return passed
 
 
@@ -710,10 +805,23 @@ def _waits_for_key(ctx: _Look, item: later.Item) -> bool:
     return ctx.now_s - last_s < every
 
 
+def _round_of(place: _Place) -> str | None:
+    return None if place.slug is None else place.name
+
+
+def _listed(place: _Place) -> str:
+    """The command that lists the place's items."""
+    if place.slug is None:
+        return later.LIST_COMMAND.format(project=place.project)
+    return f"moxi rounds show {place.name}"
+
+
 def text_of(project: str, to: str, held, *, again: bool, first: str | None,
-            preview: bool = False) -> str:
-    """The message of the items `held`, each with what it is told, for `to`."""
-    lines = [f"Put-off work of {project} for {to}:"]
+            preview: bool = False, round_name: str | None = None) -> str:
+    """The message of the items `held`, each with what it is told, for `to`: of the
+    project's put-off list, or with `round_name` of that round's done-when waits."""
+    lines = [f"Put-off work of {project} for {to}:" if round_name is None
+             else f"Done-when waits of {round_name} for {to}:"]
     for item, said in held:
         words = "; ".join(one for _, one in said)
         text = item.text
@@ -721,11 +829,22 @@ def text_of(project: str, to: str, held, *, again: bool, first: str | None,
             text, words = (_preview(value) for value in (text, words))
         lines.append(f"- {item.id} ({text}): {words}.")
     if preview:
-        lines.append(f"Full item and reason: moxi rounds later list {project}")
+        lines.append("Full item and reason: " + (
+            later.LIST_COMMAND.format(project=project) if round_name is None
+            else f"moxi rounds show {round_name}"))
     if first and first != to:
         lines.append(f"These were {first}'s, who can't get mail.")
     if again:
         lines.append("This may repeat an earlier message, which may have arrived.")
+    if any(later.is_landed(item) for item, _said in held):
+        lines.append(f"A small fault among what a landed build leaves goes on the "
+                     f"small-fix list, never on the put-off list: moxi rounds fix add "
+                     f"{project} NAME ...; so too where {project} keeps its small faults "
+                     "elsewhere or keeps no such list.")
+    if round_name is not None:
+        lines.append(f"Each holds the round's close until it is done: moxi rounds mark "
+                     f"{round_name} B<n>.W<k> --done --record PTR.")
+        return "\n".join(lines)
     lines.append(f"For each: end it with moxi rounds later done {project} D<n> --record "
                  f"PTR, wait again with moxi rounds later wait {project} D<n> --until "
                  f"WAIT, or take it off with moxi rounds later remove {project} D<n> "
@@ -737,7 +856,8 @@ def _preview(text: str) -> str:
     return text if len(text) <= PREVIEW_CHARS else text[:PREVIEW_CHARS].rstrip() + "..."
 
 
-def _batch(project: str, to: str, held) -> tuple[list, str, bool]:
+def _batch(project: str, to: str, held, *, round_name: str | None = None
+           ) -> tuple[list, str, bool]:
     """The largest leading batch that fits, or one item's preview with a list pointer."""
     batch, body, repeats = [], "", False
     for size in range(1, len(held) + 1):
@@ -745,18 +865,19 @@ def _batch(project: str, to: str, held) -> tuple[list, str, bool]:
         again = any(one.tellings and one.tellings[-1].outcome == "unknown"
                     for one, _ in candidate)
         first = next((one.passed[0] for one, _ in candidate if one.passed), None)
-        text = text_of(project, to, candidate, again=again, first=first)
+        text = text_of(project, to, candidate, again=again, first=first,
+                       round_name=round_name)
         if len(text) > BODY_MAX_CHARS:
             if batch:
                 break
             return candidate, text_of(project, to, candidate, again=again, first=first,
-                                      preview=True), again
+                                      preview=True, round_name=round_name), again
         batch, body, repeats = candidate, text, again
     return batch, body, repeats
 
 
-def _new(ctx: _Look, home: folders.Home, to: str, held) -> bool:
-    project = home.project
+def _new(ctx: _Look, place: _Place, to: str, held) -> bool:
+    project = place.project
     key = "/".join((KEY, project, uuid.uuid4().hex))
     written: list[later.Telling] = []
 
@@ -771,7 +892,7 @@ def _new(ctx: _Look, home: folders.Home, to: str, held) -> bool:
         kept = [one for one in kept if one[1]]
         if not kept:
             return []
-        batch, text, again = _batch(project, to, kept)
+        batch, text, again = _batch(project, to, kept, round_name=_round_of(place))
         pairs = tuple((item.id, told) for item, said in batch for told, _ in said)
         written.append(later.Telling(key=key, to=to, items=pairs, text=text,
                                      machine=ctx.machine, at="", n=0, again=again))
@@ -779,22 +900,22 @@ def _new(ctx: _Look, home: folders.Home, to: str, held) -> bool:
             "key": key, "to": to, "text": text, "again": again,
             "machine": ctx.machine,
             "items": [{"id": item_id, "told": told} for item_id, told in pairs],
-        }, log=write.PROJECT)]
+        }, log=place.log)]
 
-    _record(ctx, home, entries)
-    return bool(written) and _try(ctx, home, written[0])
+    _record(ctx, place, entries)
+    return bool(written) and _try(ctx, place, written[0])
 
 
-def _close(ctx: _Look, home: folders.Home, one: later.Telling) -> None:
+def _close(ctx: _Look, place: _Place, one: later.Telling) -> None:
     """End an open message whose items changed before it went: the rest go anew."""
     def entries(listing: later.Listing) -> list:
-        if _current(ctx, home.project, listing, one) or not any(
+        if _current(ctx, place, listing, one) or not any(
                 _holds(item, one.key) for item in listing.open()):
             return []
         return [write.Entry(later.TOLD, {"key": one.key, "outcome": later.CLOSED},
-                            log=write.PROJECT)]
+                            log=place.log)]
 
-    _record(ctx, home, entries)
+    _record(ctx, place, entries)
 
 
 def _tell(api, key: tuple[str, ...], to: list[str], text: str, **options):
@@ -808,39 +929,41 @@ def _tell(api, key: tuple[str, ...], to: list[str], text: str, **options):
     return told
 
 
-def _try(ctx: _Look, home: folders.Home, one: later.Telling) -> bool:
+def _try(ctx: _Look, place: _Place, one: later.Telling) -> bool:
     """Ask comms to send `one`, by its key, and write how that ended. Whether its
     recipient was passed over."""
     api, interface = ctx.api()
-    recipient = (home.project, one.to)
+    recipient = (place.name, one.to)
     if api is None or recipient in ctx.attempted:
         return False
-    listing = later.read(home.project, settings=ctx.settings)[1]
-    if not _current(ctx, home.project, listing, one):
-        _close(ctx, home, one)
+    listing = place.read(ctx)
+    if not _current(ctx, place, listing, one):
+        _close(ctx, place, one)
         return False
     ctx.attempted.add(recipient)
     key = tuple(one.key.split("/"))
     options = {}
     if interface >= telling.HEADS_UP_INTERFACE:
-        options["heads_up"] = f"put-off work of {home.project} is due"
+        options["heads_up"] = (f"put-off work of {place.project} is due"
+                               if place.slug is None
+                               else f"a done-when wait of {place.name} is due")
     try:
         told = _tell(api, key, [one.to], one.text, **options)
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- a send that raised is tried again
-        ctx.say(f"later: {home.project} {_ids(one)}: the message to {one.to} is still to "
+        ctx.say(f"later: {place.name} {_ids(one)}: the message to {one.to} is still to "
                 f"go ({type(exc).__name__}: {exc})")
         return False
     ended = _ended(api, told, one.to)
     if ended is None:
-        ctx.say(f"later: {home.project} {_ids(one)}: the message to {one.to} is still to "
+        ctx.say(f"later: {place.name} {_ids(one)}: the message to {one.to} is still to "
                 f"go: {told.why or 'comms tries again'}")
         return False
     outcome, passes = ended
-    _record(ctx, home, lambda listing: [write.Entry(
+    _record(ctx, place, lambda listing: [write.Entry(
         later.TOLD, {"key": one.key, "outcome": outcome, "passes": passes,
-                     "detail": str(told.why or "")[:500]}, log=write.PROJECT)])
+                     "detail": str(told.why or "")[:500]}, log=place.log)])
     return passes
 
 

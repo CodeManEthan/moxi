@@ -127,7 +127,7 @@ SESSIONS_INTERFACE = 12
 #: The notes interface the cut speaks: a notes folder as it stood at a moment.
 NOTES_INTERFACE = 3
 #: The tables of the state template that start empty.
-EMPTIED_TABLES = ("prompt_notes", "rebuild", "request", "unfinished", "waiting")
+EMPTIED_TABLES = ("prompt_notes", "rebuild", "removal", "request", "unfinished", "waiting")
 #: The packages whose versions the manifest records.
 PACKAGES = ("moxi", "moxi-memory", "moxi-notes", "moxi-sessions")
 #: How `listed` marks a snapshot cut under an index schema installed memory can't read.

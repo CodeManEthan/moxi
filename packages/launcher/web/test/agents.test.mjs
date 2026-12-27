@@ -186,7 +186,7 @@ test("a running agent opens its newest launch, a folder gone offers only Edit, t
   assert.deepEqual(actOf(agent("planner", { ...seat, folder_missing: true })), { kind: "edit", route: "box/name/planner" });
   assert.deepEqual(actOf(agent("planner", seat)), { kind: "start", route: "box/name/planner", title: null });
   // Start on a name that is no seat's says it fills only the box's comms name.
-  assert.deepEqual(actOf(agent("a b")), { kind: "start", route: "box/name/a%20b", title: NAME_ONLY });
+  assert.deepEqual(actOf(agent("a b")), { kind: "start", route: "box/name/a~20b", title: NAME_ONLY });
   assert.match(NAME_ONLY, /name only/);
   assert.equal(editable(agent("planner", { seat: "planner" })), true);
   assert.equal(editable(agent("planner")), false);

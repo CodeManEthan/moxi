@@ -125,7 +125,7 @@ export interface CantRun {
 
 /** `/api/recent`'s answer: the request and what it runs, or why it can't run. */
 export type RecentAnswer =
-  | { request: RecentRequest; shows: Shows; refused: null }
+  | { request: RecentRequest; shows: Shows; refused: null; resolution?: string }
   | { request: null; shows: null; refused: CantRun };
 
 function valueRow(row: unknown): RecentValue | null {
@@ -155,6 +155,7 @@ export function parseRecent(data: unknown, why = "the launcher's page server sen
       off_posture: texts(shows.off_posture), danger: texts(shows.danger), not_offered: texts(shows.not_offered),
     },
     refused: null,
+    ...(typeof data.resolution === "string" ? { resolution: data.resolution } : {}),
   };
 }
 
@@ -178,6 +179,19 @@ function placed<T extends Run>(run: T, request: RecentRequest): T | { target: "a
 export function againRun(run: Run, request: RecentRequest): Run {
   const at = placed(run, request);
   return at.target === "slot" && at.slot !== null ? { ...at, named: true } : at;
+}
+
+/** The button's words on an earlier launch's address, for where a press runs it (`againRun`):
+ * `Run again in slot 3`, `Run again in a new slot`, `Run again headless`, `Run again on the
+ * Sessions page`, or `Copy command` for the user's terminal. */
+export function againWords(run: Run): string {
+  return run.target === "terminal" ? "Copy command" : `${RUN_AGAIN} ${runWords(run)}`;
+}
+
+/** Whether two of `/api/recent`'s answers say the same: the same request, what it runs, or
+ * the same refusal. */
+export function sameAnswer(a: RecentAnswer, b: RecentAnswer): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 /** Whether two defaults are the same place. */
