@@ -6030,8 +6030,8 @@ The first line installs Moxi's core, which provides the `moxi` command. The seco
 adds the launcher. The list at the end names the optional links you can add. To add
 specific extras, pass `--with` with a comma-separated list, such as
 `moxi install launcher --with turns,comms`. Pass `--all` to add every extra.
-The repository's README covers the `moxi` command and lists the other modules.
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi)
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Upgrading
 

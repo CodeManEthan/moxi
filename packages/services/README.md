@@ -671,8 +671,8 @@ adds services. The list at the end names the extras you can add, including `comm
 for alert messages, `projects` for project keys on rows, `slots` for warnings about
 what stopping the slots server ends and `ui` for the page. Pass `--with ui` for the
 page or `--all` for every extra.
-The repository's README covers the `moxi` command and lists the other modules.
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi)
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Dependencies
 

@@ -654,8 +654,8 @@ The first line installs Moxi's core, which provides the `moxi` command. The seco
 adds projects. The list at the end names the extras you can add, including `notes` for
 `moxi projects promote`, `ui` for the page and `connector` for the chat apps' file tools.
 Pass `--with ui` for the page or `--all` for every extra.
-The repository's README covers the `moxi` command and lists the other modules.
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi)
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## License
 

@@ -285,8 +285,8 @@ The first line installs Moxi's core, which provides the `moxi` command. The seco
 adds machines. The list at the end names the extras you can add, including `turns` for
 the start line and `comms` for watch messages. Pass `--with turns` for the start line or
 `--all` for every extra.
-The repository's README covers the `moxi` command and lists the other modules.
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi)
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## License
 
