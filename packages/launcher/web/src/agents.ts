@@ -66,6 +66,7 @@ import {
 } from "./agents-model.ts";
 import type { Act, Agent, Agents, AgentsDir, Fact, Filter, Helper, ProjectChoice, Where } from "./agents-model.ts";
 import { go } from "./go.ts";
+import "./start-cost.ts";
 
 const TAG = "moxi-launcher-agents";
 /** The least time between two reads of `/api/agents`. */

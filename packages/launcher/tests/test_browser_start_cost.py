@@ -1,0 +1,234 @@
+"""The start-cost component, through the launcher bundle served on Home."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
+
+TEXTS = "**/m/launcher/api/start-texts"
+COUNT = "**/m/launcher/api/start-count"
+COMPONENT = "moxi-launcher-start-cost"
+LAUNCH = {"launch": {"values": {"identity": "planner"}}, "own_folder": True}
+
+
+def _name(key, label, fixed=None):
+    return {"name": key, "label": label, "fixed": fixed}
+
+
+NAMES = [
+    _name("memory", "Memory"),
+    _name("notes", "Notes"),
+    _name("launcher", "Launcher", "always there"),
+]
+
+
+def _texts(**values):
+    return {"state": "up", "why": None, "detail": None, "names": NAMES, "off": [], **values}
+
+
+def _row(key, label, tokens, **values):
+    return {
+        **_name(key, label), "key": key, "kind": "text", "tokens": tokens,
+        "is_off": False, "is_locked": False, "about": "", **values,
+    }
+
+
+def _count(total_tokens=830, **values):
+    return {
+        "state": "up", "why": None, "detail": None, "count": "first-count",
+        "harness_name": "Claude Code", "is_home": False, "reached": True,
+        "total_tokens": total_tokens, "at_least": False, "used_tokens": 640, "room_tokens": 2380,
+        "rows": [
+            _row("notes", "Notes", 42),
+            _row("memory", "Memory", 65, about="grows to about 250"),
+            _row("launcher", "Launcher", 100, fixed="always there"),
+            _row("comms/tools", "Comms' tools", 25, kind="tools", fixed="no switch here"),
+        ],
+        "unlisted": ["Directories", "Fleet"],
+        "own": {
+            "is_known": True, "total_tokens": 4100, "at_least": False,
+            "every_project_tokens": 3800, "this_folder_tokens": 300,
+            "reasons": ["some/very-long-" + "path" * 40 + ": once you allow it"],
+        },
+        "estimate": "Estimated from the text itself.",
+        "not_counted": "Not counted: Claude Code's own prompt.",
+        **values,
+    }
+
+
+def _mount(page):
+    page.goto("/m/ui/")
+    page.wait_for_function("() => Boolean(customElements.get('moxi-launcher-start-cost'))")
+    page.evaluate("""launch => {
+        const box = document.createElement("div");
+        box.style.cssText = "width: 100%; max-width: 860px; margin: auto";
+        const cost = document.createElement("moxi-launcher-start-cost");
+        cost.launch = launch;
+        cost.addEventListener("moxi-start-text-off", event => {
+          (window.switchLists ??= []).push(event.detail.off);
+        });
+        document.body.prepend(box);
+        box.append(cost);
+      }""", LAUNCH)
+    return page.get_by_role("group", name="At its start")
+
+
+def _opened(ui_contexts, *, names=None, answer=None):
+    page = ui_contexts().pages[0]
+    page.route(TEXTS, lambda route: route.fulfill(json=names if names is not None else _texts()))
+    if answer is not None:
+        page.route(COUNT, lambda route: route.fulfill(json=answer))
+    return page
+
+
+def test_start_cost_keeps_the_switch_and_announces_only_the_last_of_three_presses(ui_contexts):
+    page = _opened(ui_contexts)
+    held = []
+    page.route(COUNT, lambda route: held.append(route))
+    with page.expect_request(COUNT):
+        part = _mount(page)
+    status = part.get_by_role("status")
+    expect(status).to_have_text("counting")
+    assert len(held) == 1
+    held.pop().fulfill(json=_count())
+    expect(status).to_have_text("About 830 tokens from Moxi")
+    memory = part.get_by_role("switch", name="Memory")
+    expect(memory).to_have_accessible_description("about 65 tokens grows to about 250")
+    expect(part.get_by_role("meter")).to_have_count(0)
+    page.locator(COMPONENT).evaluate("""cost => {
+        const status = cost.shadowRoot.querySelector('[role=status]');
+        window.totals = [];
+        new MutationObserver(() => window.totals.push(status.textContent.trim()))
+          .observe(status, { childList: true, subtree: true, characterData: true });
+      }""")
+
+    memory.focus()
+    with page.expect_request(COUNT):
+        page.keyboard.press("Space")
+    expect(memory).not_to_be_checked()
+    expect(memory).to_be_focused()
+    figure = part.locator("[data-row=memory] .figure")
+    expect(figure).to_have_text("about 65 tokens", timeout=5000)
+    expect(figure).to_have_css("opacity", "0.6", timeout=5000)
+    expect(status).to_have_text("About 830 tokens from Moxi")
+    page.keyboard.press("Enter")
+    expect(memory).to_be_checked()
+    page.keyboard.press("Space")
+    expect(memory).not_to_be_checked()
+    assert page.evaluate("window.switchLists") == [["memory"], None, ["memory"]]
+    assert len(held) == 1
+    assert held[0].request.post_data_json == {**LAUNCH, "off": ["memory"], "count": "first-count"}
+
+    with page.expect_request(COUNT):
+        held.pop().fulfill(json=_count(800))
+    expect(status).to_have_text("About 830 tokens from Moxi")
+    assert len(held) == 1
+    held.pop().fulfill(json=_count(765, rows=[
+        _row("notes", "Notes", 42),
+        _row("memory", "Memory", None, is_off=True, about="it won't read your memory"),
+    ]))
+    expect(status).to_have_text("About 765 tokens from Moxi")
+    expect(memory).to_be_focused()
+    expect(memory).to_have_accessible_description("off it won't read your memory")
+    assert page.evaluate("window.totals") == ["About 765 tokens from Moxi"]
+
+
+def test_start_cost_moves_focus_to_the_next_switch_when_the_focused_row_goes(ui_contexts):
+    page = _opened(ui_contexts)
+    held = []
+    page.route(COUNT, lambda route: held.append(route))
+    with page.expect_request(COUNT):
+        part = _mount(page)
+    memory = part.get_by_role("switch", name="Memory")
+    expect(memory).to_be_visible()
+    memory.focus()
+    held.pop().fulfill(json=_count(rows=[_row("notes", "Notes", 42), _row("fleet", "Fleet", 50)]))
+    expect(memory).to_have_count(0)
+    expect(part.get_by_role("switch", name="Notes")).to_be_focused()
+    assert part.get_by_role("switch").evaluate_all("rows => rows.map(row => row.getAttribute('label'))") == [
+        "Notes", "Fleet",
+    ]
+
+
+def test_start_cost_retries_both_reads_and_exposes_refusal_words(ui_contexts):
+    page = ui_contexts().pages[0]
+    names = iter([_texts(state="error", why="failed"), _texts()])
+    counts = iter([_count(state="error", why="refused", detail="That project is gone."), _count()])
+    page.route(TEXTS, lambda route: route.fulfill(json=next(names)))
+    page.route(COUNT, lambda route: route.fulfill(json=next(counts)))
+    part = _mount(page)
+    retry = part.get_by_role("button", name="Try again")
+    expect(part.get_by_text("Moxi couldn't read what is added at its start. The agent takes your defaults.")).to_be_visible()
+    expect(part.get_by_role("switch")).to_have_count(0)
+    retry.click()
+    expect(part.get_by_text("Moxi couldn't count this. The switches still work.")).to_be_visible()
+    expect(part.get_by_text("That project is gone.")).to_be_visible()
+    expect(part.get_by_role("switch", name="Memory")).to_be_enabled()
+    expect(part.get_by_role("status")).not_to_be_visible()
+    retry.click()
+    expect(part.get_by_role("status")).to_have_text("About 830 tokens from Moxi")
+
+
+@pytest.mark.parametrize(("why", "message"), [
+    ("no-turns", "Nothing is counted here: turns isn't installed, and it does the counting."),
+    ("old-turns", "Update moxi-turns"),
+])
+def test_start_cost_has_no_switches_without_supported_turns(ui_contexts, why, message):
+    page = _opened(ui_contexts, names=_texts(state="error", why=why, names=[]))
+    part = _mount(page)
+    expect(part.get_by_text(message)).to_be_visible()
+    expect(part.get_by_role("switch")).to_have_count(0)
+    expect(part.get_by_role("button", name="Try again")).to_have_count(0)
+
+
+def test_start_cost_keeps_other_rows_when_start_text_does_not_reach(ui_contexts):
+    page = _opened(ui_contexts, answer=_count(
+        reached=False, is_home=True, at_least=True,
+        rows=[_row("notes", "Notes", None, is_locked=True),
+              _row("memory", "Memory", None, about="the cache was unavailable"),
+              _row("comms/tools", "Comms' tools", 25, kind="tools", fixed="no switch here")],
+    ))
+    part = _mount(page)
+    expect(part.get_by_text("Start text doesn't reach this launch")).to_be_visible()
+    expect(part.get_by_text("It has no set place, so this is counted in your home folder.")).to_be_visible()
+    expect(part.get_by_role("switch", name="Notes")).to_be_disabled()
+    expect(part.get_by_role("switch", name="Memory")).to_have_accessible_description(
+        "not known yet the cache was unavailable")
+    expect(part.get_by_text("about 25", exact=False)).to_be_visible()
+    expect(part.get_by_role("link", name="Change it in Settings")).to_have_count(0)
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_start_cost_layout_wraps_and_uses_both_narrow_breakpoints(ui_contexts, scheme):
+    page = _opened(ui_contexts, names=_texts(off=["notes"]), answer=_count(rows=[
+        _row("memory", "Memory" + "long" * 30, 65, about="grows to about 250"),
+        _row("notes", "Notes", None, is_off=True, about="it won't read your notes"),
+    ]))
+    part = _mount(page)
+    page.emulate_media(color_scheme=scheme)
+    expect(part.get_by_role("status")).to_have_text("About 830 tokens from Moxi")
+    expect(part.get_by_text("Your own instruction files: about 4,100, not in Moxi's total")).to_be_visible()
+    expect(part.get_by_text("for every project about 3,800, for this folder about 300")).to_be_visible()
+    expect(part.get_by_role("link", name="Change it in Settings")).to_have_attribute("href", "/m/ui/settings/turns")
+    memory = part.get_by_role("switch", name=re.compile("^Memory"))
+    meter = part.locator("moxi-ui-meter")
+    for width, container_px, narrow in [(1440, 860, False), (720, 860, True), (390, 860, True), (1440, 510, True)]:
+        page.set_viewport_size({"width": width, "height": 900})
+        page.locator(COMPONENT).evaluate("(cost, width) => cost.parentElement.style.maxWidth = width + 'px'", container_px)
+        if narrow:
+            expect(meter).to_be_hidden()
+            expect(part.get_by_text("Start text: 640 of", exact=False)).to_be_visible()
+            expect(part.get_by_text("there is room for", exact=False)).to_be_hidden()
+        else:
+            expect(meter).to_be_visible()
+            expect(part.get_by_text("there is room for", exact=False)).to_be_visible()
+        name = part.get_by_text(re.compile("^Memorylong"))
+        name_box = name.bounding_box()
+        switch_box = memory.bounding_box()
+        assert (switch_box["x"] > name_box["x"]) == narrow
+        assert part.evaluate("""group => [group, ...group.querySelectorAll(".row, .name, .note, .own-detail")]
+                                .every(el => el.scrollWidth <= el.clientWidth + 1)""")
