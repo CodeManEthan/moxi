@@ -12,7 +12,8 @@ from moxi_loadout import borrowed, globalfile
 from moxi_loadout import harness as hz
 from moxi_loadout.planner import ERROR, FINE, GLOBAL_KIND, OWNER, Plan, Row, Want
 
-_CODE_SPAN = re.compile(r"(?<![`\w\\])(`+)(?!`).*?(?<!`)\1(?![`\w])")
+# The first run as long as the opener either closes the span or invalidates it.
+_CODE_SPAN = re.compile(r"(?<![`\w\\])(`+)(?!`)(?:(?!(?<!`)\1(?!`)).)*(?<!`)\1(?![`\w])")
 _FENCE_CLOSE = re.compile(r" {0,3}(`{3,}|~{3,})\s*")
 _FENCE_OPEN = re.compile(r"^( {0,3})(`{3,}(?=[^`]*$)|~{3,})")
 _IMPORT = re.compile(r"""(?<![\w@\\])@((?:\\ |[^\s\\'"`])+)(?=\s|$)""")
