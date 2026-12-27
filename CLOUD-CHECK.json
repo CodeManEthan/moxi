@@ -1,0 +1,19 @@
+{
+  "tip": "b2c7e8363e3498efa2609b8139fd081d449c3099",
+  "base": "03d44d3c184642c99f790e8360ac6fcf38b2621c",
+  "command": "uv run --locked moxi-dev check --base 03d44d3c184642c99f790e8360ac6fcf38b2621c",
+  "exit": 0,
+  "packages": {
+    "repo": "passed",
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "repo": 41,
+    "projects": 7
+  },
+  "duration_s": 854,
+  "notes": "All static steps and both suites passed, browser tests included. git 2.43.0 (the git-core PPA was blocked), so repo ran in its fallback mode; Chromium 1243 was linked as 1248."
+}
