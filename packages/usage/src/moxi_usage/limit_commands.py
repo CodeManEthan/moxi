@@ -163,8 +163,9 @@ _GROK_REASONS = {
     "no-weekly": "Grok's usage screen shows no weekly limit",
     "not-finished": ("the last read of Grok's usage screen has not finished; Moxi tries "
                      "again at the next read"),
-    "not-ready": ("{program} dashboard did not show its dispatch box within 20 seconds; is "
-                  "Grok signed in, and is its dashboard on?"),
+    "not-ready": ("{program} dashboard did not show its dispatch box within 20 seconds, "
+                  "which can happen if Grok is signed out, its dashboard is off, or Grok "
+                  "is asking a question such as whether to trust the folder."),
     "not-signed-in": ("Grok isn't signed in (Moxi found no Grok sign-in file and no API "
                       "key), so Moxi did not start it; sign in with {program} login"),
     "not-started": "{program} dashboard could not be started",
@@ -186,7 +187,13 @@ GROK_READER = Reader(
     harness="grok", args=("dashboard",), min_version=(1, 0, 92),
     pull_after_key="limits.grok_pull_after_s", switch_key="limits.pull_grok",
     source="grok-screen", decode=_no_decode,
-    extra_env={"GROK_DISABLE_AUTOUPDATER": "1", "TERM": "xterm-256color"},
+    extra_env={
+        "GROK_DISABLE_AUTOUPDATER": "1",
+        # Grok trusts Moxi's own empty commands folder for this launch alone and
+        # writes no trust record.
+        "GROK_FOLDER_TRUST": "0",
+        "TERM": "xterm-256color",
+    },
     reasons=_GROK_REASONS, terminal=_grok_screen, signed_in=_grok_signed_in)
 
 #: The readers, one per harness. A harness reader adds its row here.

@@ -176,10 +176,12 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   dashboard, so its reader is not a quiet usage command. Once every
   `limits.grok_pull_after_s` seconds (3600, at least 900), usage starts Grok's whole
   interactive dashboard (`grok dashboard`) in the background, off-screen, on a private
-  terminal, with Grok's self-update turned off. It types `/usage`, reads the weekly
-  percent and reset, closes the window and quits Grok. It sends no prompt and starts no
-  session. A Grok that was never signed in opens a sign-in page when it starts, so usage
-  starts no Grok process until it finds a sign-in: Grok's sign-in file (`auth.json` in
+  terminal, with Grok's self-update turned off. Usage sets `GROK_FOLDER_TRUST=0` so Grok
+  trusts usage's own empty `commands/` folder for that launch alone, without saving a
+  trust record. It types `/usage`, reads the weekly percent and reset, closes the window
+  and quits Grok. It sends no prompt and starts no session. A Grok that was never signed
+  in opens a sign-in page when it starts, so usage starts no Grok process until it finds
+  a sign-in: Grok's sign-in file (`auth.json` in
   `GROK_HOME`, else `~/.grok`), or `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` set. It looks
   only at whether the file is there and never opens it, so a sign-in that has run out
   still counts as one. With none, the row keeps its stored figures and says Grok isn't
