@@ -130,9 +130,12 @@ def expire_probes_after(monkeypatch):
         start = doctor._start_reads
         began = time.monotonic()
         deadline_s = 1.0
-        monkeypatch.setattr(doctor, "time", types.SimpleNamespace(
+        clock = types.SimpleNamespace(
             monotonic=lambda: began + (deadline_s if expired.is_set() else 0),
-            time=time.time, perf_counter=time.perf_counter))
+            time=time.time, perf_counter=time.perf_counter)
+        # Codex's hook row reads the doctor's deadline too, so both share one clock.
+        monkeypatch.setattr(doctor, "time", clock)
+        monkeypatch.setattr(codex_user, "time", clock)
         monkeypatch.setattr(doctor, "PROBES_DEADLINE_S", deadline_s)
 
         def start_and_expire(settings, reads):
