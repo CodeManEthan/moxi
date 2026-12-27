@@ -99,8 +99,19 @@ ROW_PLAIN = {"id", "module", "name", "form", "kind", "project", "switch", "verdi
              "streak.since", "timing.every", "timing.at[]", "timing.days[]", "unit", "schedule",
              "stopped", "platform", "approval.state", "approval.reason",
              "approval.request", "approval.digest"}
-ROW_REDACT = {"doc", "verdict.reason", "verdict.fix", "detail", "last_run.text",
-              "checked.line", "argv[]", "health[]"}
+ROW_REDACT = {
+    "argv[]",
+    "checked.line",
+    "detail",
+    "doc",
+    "health[]",
+    "last_run.text",
+    "needed_by",
+    "purpose",
+    "title",
+    "verdict.fix",
+    "verdict.reason",
+}
 
 
 def test_every_string_leaf_is_plain_only_for_a_name_an_id_a_time_or_a_word():
@@ -108,6 +119,8 @@ def test_every_string_leaf_is_plain_only_for_a_name_an_id_a_time_or_a_word():
              for where, row in (("/api/rows", "rows[]"), ("/api/events", "rows.rows[]"),
                                 ("/api/row", "row"))
              for leaf in ROW_PLAIN}
+    plain |= {f"{route} adopted_schedule.{field}" for route in ("/api/row", "/api/unit")
+              for field in ("at[]", "days[]", "every")}
     plain |= {"/api/rows state", "/api/rows at", "/api/rows problems[].module",
               "/api/events rows.state", "/api/events rows.at",
               "/api/events rows.problems[].module",
@@ -130,6 +143,10 @@ def test_commands_are_redact_a_working_dir_path_and_every_sentence_redact():
               for where, row in (("/api/rows", "rows[]"), ("/api/events", "rows.rows[]"),
                                  ("/api/row", "row"))
               for leaf in ROW_REDACT}
+    redact |= {
+        "/api/row adopted_schedule.text",
+        "/api/unit adopted_schedule.text",
+    }
     redact |= {"/api/rows detail", "/api/rows problems[].reason",
                "/api/events rows.detail", "/api/events rows.problems[].reason",
                "/api/row log", "/api/unit refused", "/api/projects reason",

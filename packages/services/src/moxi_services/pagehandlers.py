@@ -333,6 +333,31 @@ def _timing(row) -> dict[str, Any] | None:
     return {"every": row.every, "at": _list(row.at), "days": _list(row.days)}
 
 
+def _adopted_schedule(ref: str, deadline: float, *,
+                      saved: UserRow | None = None) -> dict[str, Any] | None:
+    """Read the timer within the request's supervisor budget. Use the saved schedule
+    when a completed read gives no schedule in either form, or the core has no reader."""
+    read = getattr(state.units, "schedule", None)
+    if read is not None:
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            return None
+        try:
+            done, schedule = verdict.within(lambda: read(ref), remaining_s)
+        except Exception as exc:
+            _log_once(exc, "reading an adopted timer's schedule")
+            return None
+        if not done or (schedule is not None and schedule.problem):
+            return None
+        if schedule is not None and (schedule.every or schedule.at or schedule.text):
+            return {"every": schedule.every, "at": _list(schedule.at),
+                    "days": _list(schedule.days), "text": schedule.text}
+    if saved is not None and (saved.every or saved.at):
+        return {"every": saved.every, "at": _list(saved.at),
+                "days": _list(saved.days), "text": None}
+    return None
+
+
 #: True for slots' server, whose stop and restart end what runs in the slots.
 ends_slots = slotsuse.ends_slots
 
@@ -395,7 +420,9 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
     return {
         "id": row.id, "module": row.module, "name": row.name, "form": row.form,
         "kind": row.kind, "doc": row.doc or "",
+        "needed_by": row.needed_by if isinstance(row, ModuleRow) else None,
         "project": user.project if user else None,
+        "purpose": row.purpose if isinstance(row, ModuleRow) else None,
         "launches_session": bool(user and user.launches_session),
         "flag": view.flag, "switch": _switch(row),
         "has_switch": not (isinstance(row, ModuleRow) and row.switch is None),
@@ -416,6 +443,7 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
                                                      "at": checked_at},
         "streak": streak,
         "timing": _timing(row),
+        "title": row.title if isinstance(row, ModuleRow) else None,
         "ends_slots": ends_slots(row),
         "has_settings": user is None and row.module in settings,
         "argv": _list(user.argv) if user else None,
@@ -610,7 +638,8 @@ def count_today(lines: list[dict], *, limit: int = TODAY_LINES) -> dict[str, Any
 def row(call: Any) -> dict[str, Any]:
     """`GET /api/row?id=ID`: one row, with a timer's newest runs, the count of its runs
     today, the units the supervisor knows it by, its log hint and its switch's label
-    (`switch_label`); 422 for an id that names no row."""
+    (`switch_label`) and an adopted timer's schedule; 422 for an id that names no row."""
+    deadline = time.monotonic() + STATUS_SECONDS
     marked = page_person()
     try:
         def read() -> tuple[Any, verdict.Reading, store.Ledger]:
@@ -626,7 +655,12 @@ def row(call: Any) -> dict[str, Any]:
     except ServicesError as exc:
         raise _answer(exc) from None
     runs = lines[-RUNS_SHOWN:]
-    return {"row": row_value(view, settings=with_settings([found]),
+    schedule = None
+    if (isinstance(found, UserRow) and found.form == "adopted" and found.kind == "timer"
+            and found.here and found.unit):
+        schedule = _adopted_schedule(found.unit, deadline, saved=found)
+    return {"adopted_schedule": schedule,
+            "row": row_value(view, settings=with_settings([found]),
                              checked_at=_checked_at(view),
                              streak=_streaks_of([view], is_every_row=False)[found.id],
                              approval=held),
@@ -782,7 +816,7 @@ def unit(call: Any) -> dict[str, Any]:
     backend = state.units.backend()
     answer: dict[str, Any] = {"found": None, "kind": asked, "asks_kind": False,
                               "enabled": None, "active": None, "wraps": False,
-                              "refused": None}
+                              "refused": None, "adopted_schedule": None}
     try:
         # On systemd the suffix decides; a kind that disagrees gets the page's sentence
         # below, never the command line's words about `--timer`.
@@ -796,6 +830,7 @@ def unit(call: Any) -> dict[str, Any]:
     if asked is not None and kind != asked:
         answer["refused"] = f"{ref} is a {_KIND_WORDS[kind]}, not a {_KIND_WORDS[asked]}"
         return answer
+    deadline = time.monotonic() + STATUS_SECONDS
     done, st = verdict.within(lambda: state.read_foreign(ref, kind), STATUS_SECONDS)
     if not done or st is None or st.state in ("unknown", "nobackend"):
         return answer
@@ -803,6 +838,8 @@ def unit(call: Any) -> dict[str, Any]:
     if answer["found"]:
         answer.update(enabled=st.enabled, active=st.state == "active",
                       wraps=backend == "systemd" and kind == "timer")
+        if kind == "timer":
+            answer["adopted_schedule"] = _adopted_schedule(ref, deadline)
     return answer
 
 

@@ -10,6 +10,7 @@
 
 import { epochOf, whenWord } from "./facts.ts";
 import type { When } from "./facts.ts";
+import { serviceName } from "./feed.ts";
 import type { Failure, Row, Rows, Timing } from "./feed.ts";
 
 /** How a fact is drawn: heavy, in the text colour, or dim. */
@@ -194,7 +195,7 @@ export function rowFact(row: Row, when: When): RowFact {
 
 const RISE_ORDER: Record<Exclude<Rise, null>, number> = { fail: 0, "last-run": 1, unknown: 2 };
 
-const byName = (a: Row, b: Row): number => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+const byName = (a: Row, b: Row): number => serviceName(a).localeCompare(serviceName(b)) || a.id.localeCompare(b.id);
 
 /** The rows that rise, in order: every fail, the one that went down first first, those
  * with no time after them, ties by name; then `last-run`, the oldest last run first, ties
@@ -336,7 +337,7 @@ const UNITS: Record<string, [string, string]> = { m: ["minute", "minutes"], h: [
  * null for none. A schedule runs in the machine's zone, so its times say `machine time`
  * when `when` says times are shown in another. A value it can't word reads as declared
  * (`every 90s`). */
-export function timingWords(timing: Timing | null, when: When): string | null {
+export function timingWords(timing: Timing | null, when: Pick<When, "times" | "inMachineZone">): string | null {
   if (timing === null) return null;
   if (timing.every !== null) {
     const match = /^(\d+)([mh])$/.exec(timing.every);
@@ -496,7 +497,7 @@ export function rowView(row: Row, options: { projects: boolean; risen: boolean }
   const unknownEnablement = found.rise === "unknown" && row.kind === "timer" && row.flag === true
     && row.state === "active" && row.enabled === null && row.last_run?.failed !== true;
   return {
-    row, name: row.name, mark, need, what: whatOf(row, options), kind: kindOf(row, when),
+    row, name: serviceName(row), mark, need, what: whatOf(row, options), kind: kindOf(row, when),
     where: whereOf(row, options, when),
     fact: unknownEnablement ? withNextRun(found.fact, row, when) : found.fact, weight: found.weight,
     line: options.risen ? found.line : null,
@@ -767,13 +768,14 @@ export function matchesKind(row: Row, kind: KindFilter): boolean {
   return kind === "all" || row.kind === kind;
 }
 
-/** Whether `row` matches the toolbar's find query: name, id, project, module, description
+/** Whether `row` matches the toolbar's find query: title, name, id, project, module, description
  * or command, case-insensitive. */
 export function matchesFind(row: Row, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (q === "") return true;
   const fields: (string | null | undefined)[] = [
     row.name,
+    row.title,
     row.id,
     row.project,
     row.form === "module" ? row.module : null,
