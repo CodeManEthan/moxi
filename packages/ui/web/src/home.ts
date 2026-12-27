@@ -475,20 +475,28 @@ export class UiHome extends LitElement {
     this.toggleAttribute("desk", desk);
     this.#margin();
     const count = this.#count();
-    if (desk) return this.#desk(count);
-    const rows = this.rows.filter((row) => row.as === "row");
-    const shown = shownRows(rows);
+    const opened = desk
+      ? this.rows.find((row) => row.clicked && count.failing.some((fail) => fail.key === row.key && fail.opens))
+      : undefined;
     const phone = gateway();
+    // The spot keeps its place while the count and sections come and go around it.
     return html`
-      ${phone ? nothing : html`<section class="spot">${this.#spot}${this.main === null && !this.loading && !anyNeeds(this.rows)
+      ${desk ? this.#countLine(count, opened) : nothing}
+      ${phone ? nothing : html`<section class=${desk ? "spot desk" : "spot"}>${this.#spot}${
+        !desk && this.main === null && !this.loading && !anyNeeds(this.rows)
         ? html`<p class="quiet">Nothing needs you.</p>` : nothing}</section>`}
-      <nav class=${phone ? "rows phone" : "rows"} aria-label="Now" ?hidden=${shown.length === 0}>
+      ${desk ? this.#deskSections(opened) : this.#plainRows(phone)}
+      ${this.#factsHost}`;
+  }
+
+  #plainRows(phone: boolean) {
+    const rows = this.rows.filter((row) => row.as === "row");
+    return html`<nav class=${phone ? "rows phone" : "rows"} aria-label="Now" ?hidden=${shownRows(rows).length === 0}>
         ${repeat(inOrder(rows), (row) => row.key, (row) => html`<div
           class=${rowOpen(row.report, row.clicked) ? "entry open" : "entry"} data-row=${row.key}
           ?hidden=${row.report === null}>
           ${row.report === null || row.report.bare ? nothing : this.#line(row, row.report)}${row.host}</div>`)}
-      </nav><div class="held" hidden>${this.rows.filter((row) => row.as !== "row").map((row) => row.host)}</div>${
-      this.#factsHost}`;
+      </nav><div class="held" hidden>${this.rows.filter((row) => row.as !== "row").map((row) => row.host)}</div>`;
   }
 
   /** What the count line reads: every row and section, and every refused one. */
@@ -552,17 +560,18 @@ export class UiHome extends LitElement {
     return waiting;
   }
 
-  #desk(count: Count) {
-    const opened = this.rows.find((row) => row.clicked && count.failing.some((fail) => fail.key === row.key && fail.opens));
+  #countLine(count: Count, opened: Row | undefined) {
     const failing = (event: Event): void => {
       const row = this.rows.find((one) => one.key === (event as CustomEvent).detail?.key);
       if (row !== undefined) this.#toggle(row);
     };
-    const waiting = this.#waiting();
     return html`<moxi-ui-home-count .count=${count} .showing=${opened?.key ?? null} @moxi-home-failing=${failing}>${
-        opened?.host ?? nothing}</moxi-ui-home-count>
-      <section class="spot desk">${this.#spot}</section>
-      ${SECTIONS.map((word) => {
+        opened?.host ?? nothing}</moxi-ui-home-count>`;
+  }
+
+  #deskSections(opened: Row | undefined) {
+    const waiting = this.#waiting();
+    return html`${SECTIONS.map((word) => {
         const own = this.rows.filter((row) => row.as === word);
         if (this.#arrivalTimers.has(word) && own.every((row) => !row.host.hidden || row.heard || row.failed)) {
           this.#revealArrivals(word);
@@ -570,8 +579,7 @@ export class UiHome extends LitElement {
         return own.length === 0 ? nothing : html`<section class=${waiting.has(word) ? "section waiting" : "section"}
           data-section=${word}>${repeat(own, (row) => row.key, (row) => row.host)}</section>`;
       })}
-      <div class="held" hidden>${this.rows.filter((row) => row.as === "row" && row !== opened).map((row) => row.host)}</div>${
-      this.#factsHost}`;
+      <div class="held" hidden>${this.rows.filter((row) => row.as === "row" && row !== opened).map((row) => row.host)}</div>`;
   }
 
   #line(row: Row, report: RowReport) {

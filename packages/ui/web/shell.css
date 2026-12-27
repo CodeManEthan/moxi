@@ -263,6 +263,9 @@ a:focus-visible, button:focus-visible {
   flex-direction: column;
 }
 
+/* With no sides, the panel is a flex item of the shell itself. */
+#moxi-shell:not([data-panels]) :is(.moxi-body, .moxi-page-area) { display: contents; }
+
 #moxi-shell[data-panels] .moxi-panel {
   flex: 1;
   width: auto;
