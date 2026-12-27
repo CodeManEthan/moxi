@@ -601,7 +601,8 @@ def test_grok_names_a_real_import_in_the_shared_instructions(lo, global_mode, sp
     else:
         entry = target.as_posix() if spelling == "absolute" else target.name
     entry = entry.replace(" ", "\\ ")
-    (lo / "global.md").write_text(f"{TEXT}@{entry}\n", encoding="utf-8")
+    prefix = {"absolute": "", "relative": "See ", "home": "- "}[spelling]
+    (lo / "global.md").write_text(f"{TEXT}{prefix}@{entry}\n", encoding="utf-8")
     target.write_text("Imported text.\n", encoding="utf-8")
     for out in (install.install(), install.status()):
         row = _grok_global(out)
@@ -613,12 +614,13 @@ def test_grok_names_a_real_import_in_the_shared_instructions(lo, global_mode, sp
         assert f"@{entry}" in written and "Imported text." not in written
 
 
-def test_grok_ignores_a_missing_import_and_a_fenced_example(lo):
+def test_grok_ignores_missing_imports_addresses_and_code_examples(lo):
     kit.use_grok()
     mode(lo, "managed")
     (lo / "exists.md").write_text("Example text.\n", encoding="utf-8")
     (lo / "global.md").write_text(
-        f"{TEXT}@missing.md\n```markdown\n@exists.md\n```\n", encoding="utf-8"
+        f"{TEXT}@missing.md\na@exists.md\nSee `@exists.md` or ``@exists.md``.\n"
+        "```markdown\nSee @exists.md\n```\n", encoding="utf-8"
     )
     assert _grok_global(install.install()).state == "ok"
 
@@ -780,6 +782,7 @@ def test_grok_reports_borrowed_and_skipped_parts_with_the_persons_agents_file(lo
         assert row.state == "partly"
         assert "it also reads" in row.reason and "global.claude.md" in row.reason
         assert "it skips" in row.reason and "global.grok.md" in row.reason
+        assert not row.mendable
     assert grok.read_text(encoding="utf-8") == "The user's Grok text.\n"
 
 
@@ -810,6 +813,149 @@ def test_grok_reports_one_stale_row_when_borrowing_is_switched_back_on(lo, monke
     assert row.state == "stale" and "2 copies" in row.reason
     assert _grok_global(install.install()).state == "ok"
     assert not harness.global_file("grok").exists()
+
+
+@pytest.mark.parametrize("global_mode, form", [
+    ("managed", "block"), ("if-absent", "link"), ("if-absent", "copy"),
+])
+@pytest.mark.parametrize("borrows", [False, True])
+def test_edited_grok_global_keeps_its_refusal_and_replace_command(
+        lo, global_mode, form, borrows):
+    from moxi import config
+
+    kit.use_grok()
+    if form == "link":
+        need_symlinks()
+    if form == "copy":
+        config.set_value("moxi", "skills.form", "copy", by="test")
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    part = lo / "global.grok.md"
+    part.write_text("Old Grok part.\n", encoding="utf-8")
+    claude.parent.mkdir(parents=True)
+    claude.write_text("Personal Claude text.\n", encoding="utf-8")
+    mode(lo, global_mode)
+    assert _grok_global(install.install()).state == "ok"
+    edited = grok.read_text(encoding="utf-8").replace(TEXT, TEXT + "Hand edit.\n")
+    grok.write_text(edited, encoding="utf-8")
+    if borrows:
+        claude.write_text(TEXT, encoding="utf-8")
+    part.write_text("New Grok part.\n", encoding="utf-8")
+
+    report = install.status()
+    applied = install.install()
+    assert applied.code == 3
+    for out in (report, applied, install.status()):
+        row = _grok_global(out)
+        assert (row.state, row.code, row.target) == ("modified", 3, str(grok))
+        assert row.replaceable and row.needs_you and not row.mendable
+        assert "--replace" in row.reason
+        assert ("reads 2 copies" in row.reason) == borrows
+    assert grok.read_text(encoding="utf-8") == edited
+
+    out = install.install(replace=["global:global@grok"], accept_diff=True)
+    assert out.code == 0, out.text()
+    assert _grok_global(out).state == _grok_global(install.status()).state
+    if borrows:
+        assert _grok_global(out).state == "partly"
+        assert not grok.exists()
+    else:
+        assert _grok_global(out).state == "ok"
+        assert "New Grok part." in grok.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "invalid"])
+def test_grok_reports_the_text_it_can_read_in_claudes_file(lo, global_mode, encoding):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    data = TEXT.encode(encoding) if encoding != "invalid" else b"\xff" + TEXT.encode()
+    claude.write_bytes(data)
+    mode(lo, global_mode)
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        if encoding == "invalid":
+            assert row.state == "partly" and "can't read" in row.reason
+            assert str(claude) in row.reason
+        else:
+            assert row.state == "ok" and row.target == str(claude)
+            assert not grok.exists()
+    if global_mode == "managed":
+        # Claude's regular writer may append its own import. Its original bytes stay.
+        assert claude.read_bytes().startswith(data)
+    else:
+        assert claude.read_bytes() == data
+
+
+def test_replacing_claudes_global_places_it_before_groks_fallback(lo):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    claude.write_text("Personal Claude text.\n", encoding="utf-8")
+    (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+    (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    assert _grok_global(install.install()).state == "ok"
+    assert grok.exists()
+
+    applied = install.install(replace=["global:global@claude"], accept_diff=True)
+    assert applied.code == 0, applied.text()
+    for out in (applied, install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and row.target == str(claude)
+        assert "2 copies" not in row.reason
+    assert not grok.exists()
+    assert claude.read_text(encoding="utf-8").count(TEXT) == 1
+
+
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("content, expected, detail", [
+    ("none", "missing", "gets none of the shared text"),
+    ("whole", "ok", ""),
+    ("twice", "partly", "reads 2 copies"),
+    ("claude-part", "partly", "also reads"),
+    ("skipped-part", "partly", "it skips"),
+    ("import", "partly", "only Claude follows"),
+    ("unreadable", "partly", "can't read"),
+])
+def test_grok_global_placement_states_take_precedence_over_reading(
+        lo, global_mode, content, expected, detail):
+    from moxi_loadout import grok_global
+    from moxi_loadout.planner import STATE_CODES, Row
+
+    kit.use_grok()
+    mode(lo, global_mode)
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    import_dir = claude.parent if global_mode == "if-absent" else lo
+    shared = lo / "global.md"
+    if content == "import":
+        (import_dir / "extra.md").write_text("Imported.\n", encoding="utf-8")
+        shared.write_text(TEXT + "See @extra.md\n", encoding="utf-8")
+    if content == "unreadable":
+        claude.write_bytes(b"\xff")
+    if content == "claude-part":
+        (lo / "global.claude.md").write_text("Claude only.\n", encoding="utf-8")
+        claude.write_text(TEXT + "\nClaude only.\n", encoding="utf-8")
+    if content == "skipped-part":
+        (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+        claude.write_text(TEXT, encoding="utf-8")
+    if content == "twice":
+        claude.write_text(TEXT, encoding="utf-8")
+    if content in ("whole", "twice", "import", "unreadable"):
+        grok.write_text(shared.read_text(encoding="utf-8"), encoding="utf-8")
+
+    reading = grok_global.reading(shared)
+    args = {"import_dir": import_dir, "if_absent": global_mode == "if-absent"}
+    for state, code in {"ok": 0, **STATE_CODES}.items():
+        base = Row("user", "global", "global", "grok", state, "placement reason", str(grok),
+                   code, replaceable=state == "modified")
+        row = reading.row(base, **args)
+        assert row.state == (expected if state == "ok" else state)
+        assert "placement reason" in row.reason and detail in row.reason
+        if state != "ok":
+            assert row.reason.startswith(base.reason)
+            assert (row.target, row.code, row.replaceable) == (base.target, code, base.replaceable)
 
 
 @pytest.mark.parametrize("failure", ["git", "write"])

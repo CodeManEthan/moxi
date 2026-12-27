@@ -153,6 +153,8 @@ class Want:
     mendable: bool = False
     #: The Claude file that supplies Grok's shared text in if-absent mode.
     borrowed_global: Path | None = None
+    #: The placer still records Grok's global file, which was edited at its target.
+    edited_placement: bool = False
 
     @property
     def scope(self) -> str:
@@ -355,7 +357,8 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
 
     source = Path(manifest.global_file)
     names = [h for h in every if h in hz.HARNESSES]
-    mine = {place.target_key(p.path) for p in place.status(OWNER) if p.state != "modified"}
+    states = placed_states()
+    mine = {path for path, state in states.items() if state != "modified"}
     dests = {h: hz.global_file(h) for h in names}
     occupied = {h for h in names if os.path.lexists(dests[h])
                 and not _placed_here(dests[h], mine, source, globalfile.generated_path(h))}
@@ -382,6 +385,8 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
         if manifest.global_mode != "if-absent":
             out.pop()
             continue
+        if h == "grok":
+            want.edited_placement = edited(place.target_key(dest), "copy", states)
         if h in blocked:
             want.state, want.reason, want.code = "blocked", blocked[h], REFUSED
             want.carried = () if h in occupied else _global_items(plan, h, None, dest)
@@ -392,7 +397,7 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
             want.carried = _global_items(plan, h, None, dest)
             continue
         part = in_use.get(h)
-        if h in occupied or part is None:
+        if (h in occupied and not want.edited_placement) or part is None:
             want.item = Item(source, h, dest.name, "agent", dest=dest)
             continue
         try:
@@ -896,6 +901,9 @@ def state_of(want: Want) -> tuple[str, str, int]:
         return "ok", f"{want.module} placed it; install takes it over", 0
     if want.commit is not None:
         return "would-commit", want.commit, REFUSED
+    if want.edited_placement and step.action == "refuse":
+        return ("modified", f"{step.target} was edited by hand; run moxi loadout install "
+                "--replace global:global@grok to replace it", REFUSED)
     if want.kind == GLOBAL_KIND and step.action == "refuse" \
             and step.cause in ("occupant", "tracked"):
         return "ok", f"{step.target} is there already; if-absent leaves it", 0
@@ -966,6 +974,8 @@ def replaceable(want: Want) -> bool:
         return False
     if want.generated is not None and want.generated[2] == "modified":
         return True
+    if want.edited_placement:
+        return step.action == "refuse" and step.cause == "occupant"
     return want.kind != GLOBAL_KIND and step.action == "refuse" and step.cause == "occupant"
 
 

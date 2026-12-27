@@ -125,6 +125,7 @@ def test_doctor_names_the_parts_when_grok_reads_its_own_global_file(lo):
 
     row = by_name(doctor.rows())["global"]
     assert "grok partly (global.md, global.grok.md)" in row.detail
+    assert "only Claude follows @ imports" in row.detail
 
 
 def test_an_item_that_holds_partly_and_cannot_be_mended_is_no_fault_and_is_named(lo):

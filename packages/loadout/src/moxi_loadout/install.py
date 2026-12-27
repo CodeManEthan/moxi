@@ -244,17 +244,15 @@ def _grok_global_row(plan, sourced):
     reading = grok_global.reading(source)
     targets = {target_key(path) for path in (reading.claude, reading.grok) if path is not None}
     here = [(r, src) for r, src in sourced if r.kind == "global" and r.harness == "grok"
-            and (r.target is None or target_key(r.target) in targets)]
+            and (r.state == "bad-source" or r.target is None or target_key(r.target) in targets)]
     if not here and not reading.borrows:
         return sourced
     default = Row(USER, "global", "global", "grok", "ok")
-    base, origin = min(here, key=lambda pair: pair[0].state in FINE,
+    base, origin = min(here, key=lambda pair: (pair[0].state in FINE, _removal(pair[1])),
                        default=(default, ("entry", None)))
-    pending = next((r for r, src in here if r.state == "stale"
-                    and (_removal(src) or src[0] == "applied") and reading.borrows), None)
-    import_dir = hz.global_file("claude").parent if plan.manifest.global_mode == "if-absent" \
-        else Path(source).parent
-    row = reading.row(base, import_dir=import_dir, pending=pending)
+    if_absent = plan.manifest.global_mode == "if-absent"
+    import_dir = hz.global_file("claude").parent if if_absent else Path(source).parent
+    row = reading.row(base, import_dir=import_dir, if_absent=if_absent)
     return [(r, src) for r, src in sourced if (r, src) not in here] + [(row, origin)]
 
 
@@ -651,8 +649,12 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     for want in in_scope:
         if want is not grok:
             _write_generated(want, claims, say, keeper)
-    early, done, touched = _place_claude_for_grok(plan, in_scope, grok, data, rows, say)
-    grok_global.hold_placement(plan)
+    early, done, touched = _place_claude_for_grok(
+        plan, in_scope, grok, data, rows, say, claims, keeper, accept_diff=accept_diff, ask=ask,
+    )
+    grok_global.hold_placement(
+        plan, replace_edited=lambda want: _claimed(claims, want, target=want.item.dest),
+    )
     if grok is not None:
         _write_generated(grok, claims, say, keeper)
     planner.run(plan)
@@ -775,7 +777,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                    planner.exit_code(codes), global_lines=said, kept=keeper.kept)
 
 
-def _place_claude_for_grok(plan, wants, grok, data, rows, say) -> tuple:
+def _place_claude_for_grok(plan, wants, grok, data, rows, say, claims, keeper, *,
+                          accept_diff: bool, ask) -> tuple:
     """Try Claude's placement before deciding whether Grok needs its own fallback."""
     from moxi import place
 
@@ -787,19 +790,29 @@ def _place_claude_for_grok(plan, wants, grok, data, rows, say) -> tuple:
             reading.claude) != place.target_key(claude.item.dest):
         return None, {}, set()
     step = place.plan(planner.OWNER, [claude.item])[0]
-    if step.action not in ("add", "update") or (
-            claude.generated and claude.generated[2] == "modified"):
+    if claude.generated and claude.generated[2] == "modified":
         return None, {}, set()
     claude.step = step
-    plain = [step]
-    touched = _cover([claude], plain, [], [], place.status(planner.OWNER), data, rows, say)
-    done = {str(p.path): p for p in place.apply(plain, say=say)} if plain else {}
+    plain, forced = [], []
+    if step.action in ("add", "update"):
+        plain.append(step)
+    elif step.action == "refuse" and step.cause == "occupant" and _claimed(claims, claude):
+        forced.append(step)
+    else:
+        return None, {}, set()
+    touched = _cover([claude], plain, forced, [], place.status(planner.OWNER), data, rows, say)
+    result = place.apply(plain, say=say) if plain else []
+    if forced:
+        on_moved = _placer_moves(plan, forced, [], [], keeper)
+        result = place.apply(forced, replace=True, accept_diff=accept_diff, ask=ask,
+                             say=say, on_moved=on_moved)
+    done = {str(p.path): p for p in result}
     target = str(step.target)
     if target in done:
         verb = "updated" if step.action == "update" else "placed"
         say(f"{verb} {claude.label()} ({target})")
         rows.append(planner.placed_row(claude))
-    elif plain:
+    elif plain or forced:
         rows.append(planner.row(claude, "missing", f"not placed at {target}", ERROR))
     return claude, done, touched
 
@@ -891,12 +904,12 @@ def _is_path(text: str) -> bool:
     return "/" in text or "\\" in text or text[:1] in ("~", ".")
 
 
-def _claimed(claims: dict[str, bool], want) -> bool:
+def _claimed(claims: dict[str, bool], want, *, target=None) -> bool:
     """Whether a `--replace` value names `want`'s target or its id; marks it matched."""
     from moxi.place import target_key
 
     hit = False
-    target = planner.target_of(want)
+    target = planner.target_of(want) if target is None else target_key(target)
     for text in claims:
         if text.startswith("global:"):
             ok = want.kind == "global" and text.rsplit("@", 1)[-1] in ("*", want.harness)

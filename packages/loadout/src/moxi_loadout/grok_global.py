@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from moxi_loadout import borrowed, globalfile
 from moxi_loadout import harness as hz
-from moxi_loadout.planner import ERROR, FINE, GLOBAL_KIND, OWNER, Plan, Row, _global_items
+from moxi_loadout.planner import ERROR, FINE, GLOBAL_KIND, OWNER, Plan, Row, Want
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_IMPORT = re.compile(r"""^@((?:\\ |[^\s\\'"`])+)(?=\s|$)""")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_IMPORT = re.compile(r"""(?<![\w@\\])@((?:\\ |[^\s\\'"`])+)(?=\s|$)""")
 
 
 def claude_file() -> Path | None:
@@ -20,13 +22,16 @@ def claude_file() -> Path | None:
     return borrowed.source_file("grok", "global")
 
 
-def _read(path: Path | None) -> str:
+def _read(path: Path | None) -> str | None:
+    """Read the text without a BOM. None means an existing file couldn't be read."""
     if path is None:
         return ""
     try:
-        return globalfile.read(path)
-    except (OSError, UnicodeDecodeError):
+        return path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
         return ""
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _pattern(part: str) -> re.Pattern | None:
@@ -41,8 +46,9 @@ def _count(text: str, part: str) -> int:
 
 
 def _has_import(text: str, import_dir: Path) -> bool:
-    """Find a line that starts with a Claude import and points to a file."""
+    """Find a Claude import of an existing file outside Markdown code."""
     fence = ""
+    prose = []
     for line in text.splitlines():
         marker = _FENCE.match(line)
         if marker:
@@ -51,9 +57,11 @@ def _has_import(text: str, import_dir: Path) -> bool:
                 fence = start
             elif start.startswith(fence) and not rest.strip():
                 fence = ""
+                prose.append("")
             continue
-        if fence or (match := _IMPORT.match(line)) is None:
-            continue
+        if not fence:
+            prose.append(line)
+    for match in _IMPORT.finditer(_CODE_SPAN.sub(" ", "\n".join(prose))):
         spelling = match[1].replace("\\ ", " ")
         path = hz._home(None) / spelling[2:] if spelling.startswith("~/") else import_dir / spelling
         try:
@@ -70,96 +78,102 @@ class Reading:
 
     shared: str
     claude: Path | None
-    claude_text: str
+    claude_text: str | None
     grok: Path
-    grok_text: str
+    grok_text: str | None
     claude_part: Path
     grok_part: Path
 
     @property
     def borrows(self) -> bool:
-        return bool(_count(self.claude_text, self.shared))
+        return bool(_count(self.claude_text or "", self.shared))
 
-    def row(self, base: Row, *, import_dir: Path, pending: Row | None = None) -> Row:
-        """Describe what reaches Grok, keeping a write refusal or an outstanding removal."""
-        from moxi import place
-
-        if base.state in ("bad-source", "blocked", "would-commit"):
-            return base
-        copies = _count(self.claude_text, self.shared) + _count(self.grok_text, self.shared)
-        if self.shared.strip() and not copies:
-            reason = "Grok gets none of the shared text"
-            if base.reason:
-                reason += f". {base.reason}"
-            return replace(base, state="missing", reason=reason, code=ERROR)
-        reasons = []
+    def row(self, base: Row, *, import_dir: Path, if_absent: bool) -> Row:
+        """Keep placement problems and describe the instructions Grok actually reads."""
+        claude_text, grok_text = self.claude_text or "", self.grok_text or ""
+        in_claude = _count(claude_text, self.shared)
+        in_grok = _count(grok_text, self.shared)
+        copies = in_claude + in_grok
+        unreadable = [
+            f"loadout can't read {path} as UTF-8"
+            for path, body in ((self.claude, self.claude_text), (self.grok, self.grok_text))
+            if body is None
+        ]
+        missing = bool(self.shared.strip() and not copies and not unreadable)
+        if missing:
+            detail = ["Grok gets none of the shared text"]
+        elif in_claude:
+            detail = [f"reads the shared text in {self.claude}"]
+        else:
+            detail = []
+        reasons = list(unreadable)
         if copies > 1:
             reasons.append(f"Grok reads {copies} copies of the shared text")
         shared = _pattern(self.shared)
-        claude_extra = shared.sub("", self.claude_text, count=1) if shared else self.claude_text
-        if _count(claude_extra, _read(self.claude_part)):
+        claude_extra = shared.sub("", claude_text, count=1) if shared else claude_text
+        if _count(claude_extra, _read(self.claude_part) or ""):
             reasons.append(f"it also reads {self.claude_part}")
-        elif shared and self.claude and globalfile.generated_with(self.claude_text, self.claude_part) \
+        elif shared and self.claude and globalfile.generated_with(claude_text, self.claude_part) \
                 and globalfile.generated_state(self.claude) == "ok" \
-                and shared.sub("", self.claude_text.partition("\n")[2], count=1).strip():
+                and shared.sub("", claude_text.partition("\n")[2], count=1).strip():
             reasons.append(f"it also reads an earlier copy of {self.claude_part}")
-        if os.path.lexists(self.grok_part) and self.borrows:
-            part = _read(self.grok_part)
-            if not _count(self.claude_text, part) and not _count(self.grok_text, part):
-                reasons.append(f"it skips {self.grok_part}")
-        mendable = self.claude is not None and bool(reasons)
-        paths = [path for path in (self.claude, self.grok) if path is not None]
-        edited = {place.target_key(path) for path in paths
-                  if globalfile.is_generated(path)
-                  and globalfile.generated_state(path) == "modified"}
-        edited.update(str(p.path) for p in place.status(OWNER) if p.state == "modified")
-        for path in paths:
-            if place.target_key(path) in edited and _read(path):
-                reasons.append(f"{path} was edited by hand")
-                mendable = mendable or path == self.claude
-        if base.state == "modified" and base.reason and not reasons:
-            reasons.append(base.reason)
-        if pending is not None:
-            reasons.append(pending.reason or "install removes the old Grok placement")
-        if self.borrows:
-            reasons.insert(0, f"reads the shared text in {self.claude}")
-        if pending is not None:
-            return replace(pending, reason=". ".join(reasons))
-        if base.state not in FINE and not self.borrows and not reasons:
-            return base
+        part = _read(self.grok_part) or ""
+        own_part = bool(_count(grok_text, part))
+        if part.strip() and not own_part and not _count(claude_text, part):
+            reasons.append(f"it skips {self.grok_part}")
+        if claude_text and self.claude is not None and _edited(self.claude):
+            reasons.append(f"{self.claude} was edited by hand")
         has_import = _has_import(self.shared, import_dir)
         if has_import:
             reasons.append("only Claude follows @ imports in global.md")
-        state = "partly" if reasons and (not self.borrows or len(reasons) > 1) else "ok"
+        if base.state not in FINE:
+            if base.state == "modified" and base.replaceable and "global:global@grok" not in base.reason:
+                detail.append("run moxi loadout install --replace global:global@grok to replace the edit")
+            return replace(base, reason=". ".join(filter(None, [base.reason, *detail, *reasons])))
+        mendable = (
+            bool(reasons) and self.claude is not None and not missing and not has_import
+            and self.grok_text is not None and in_grok <= 1
+            and (not if_absent or not os.path.lexists(self.grok)
+                 or ((in_grok == 1 or not self.shared.strip()) and (own_part or not part.strip())))
+        )
+        state, code = ("missing", ERROR) if missing else ("partly", 0) if reasons else ("ok", 0)
         if mendable:
             reasons.append("To stop borrowing, set agents = false under [compat.claude] "
                            "in Grok's config.toml or set GROK_CLAUDE_AGENTS_ENABLED=false, "
                            "then run moxi loadout install")
-        return replace(base, state=state, reason=". ".join(reasons) or base.reason,
-                       target=str(self.claude if self.borrows else self.grok), code=0,
-                       mendable=mendable and not has_import)
+        reason = ". ".join(dict.fromkeys(filter(None, [*detail, *reasons, base.reason])))
+        return replace(base, state=state, reason=reason,
+                       target=str(self.claude if in_claude else self.grok), code=code,
+                       mendable=mendable)
+
+
+def _edited(path: Path) -> bool:
+    from moxi import place
+
+    if globalfile.is_generated(path) and globalfile.generated_state(path) == "modified":
+        return True
+    return any(str(p.path) == place.target_key(path) and p.state == "modified"
+               for p in place.status(OWNER))
 
 
 def reading(source: str | os.PathLike) -> Reading:
     claude, grok = claude_file(), hz.global_file("grok")
     same = claude is not None and os.path.normcase(os.path.realpath(claude)) == (
         os.path.normcase(os.path.realpath(grok)))
-    return Reading(_read(Path(source)), claude, _read(claude), grok, "" if same else _read(grok),
+    return Reading(_read(Path(source)) or "", claude, _read(claude), grok,
+                   "" if same else _read(grok),
                    globalfile.part_path(source, "claude"), globalfile.part_path(source, "grok"))
 
 
-def hold_placement(plan: Plan) -> None:
+def hold_placement(plan: Plan, *, replace_edited: Callable[[Want], bool] | None = None) -> None:
     """With the shared text already in Claude's file, Grok needs no new placement."""
-    from moxi import place
-
     want = next((w for w in plan.wants if w.kind == GLOBAL_KIND and w.harness == "grok"), None)
     if want is None or want.state is not None or want.item is None:
         return
     current = reading(plan.manifest.global_file)
     if not current.borrows or (want.generated and want.generated[2] == "modified"):
         return
-    target = place.target_key(current.grok)
-    if any(str(p.path) == target and p.state == "modified" for p in place.status(OWNER)):
-        want.carried = _global_items(plan, "grok", None, current.grok)
+    if want.edited_placement and not (replace_edited and replace_edited(want)):
+        return
     want.borrowed_global = current.claude
     want.item = want.generated = None

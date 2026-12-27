@@ -213,7 +213,9 @@ def _global(found, outcome) -> Row:
         row = placed[h]
         if h == "grok" and row.reason and row.target == str(grok_global.claude_file()):
             return f" ({row.reason})"
-        return " (" + ", ".join(p.name for p in globalfile.reads(found.global_file, h)) + ")"
+        parts = ", ".join(p.name for p in globalfile.reads(found.global_file, h))
+        reason = f". {row.reason}" if h == "grok" and row.reason else ""
+        return f" ({parts}){reason}"
 
     detail = f"mode {mode}" + (": " + ", ".join(
         f"{h} {row.state}{reads(h)}" for h, row in sorted(placed.items())) if placed else "")
