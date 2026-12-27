@@ -286,9 +286,23 @@ def test_a_failed_edit_leaves_the_file_and_the_ledger(loadout, monkeypatch):
     monkeypatch.setattr("moxi_loadout.tomldoc._settled", lambda old, new: new + "[x]\n")
     outcome = install.install()
     assert "can't be edited without changing the rest of it" in "\n".join(outcome.text())
+    assert _states(outcome)["mcp:docs"] == {"blocked"}
     assert outcome.code != 0
     assert _path().read_bytes() == before
     assert not [r for r in ledger.read()["entries"] if r["harness"] == "grok"]
+
+
+def test_uninstall_names_a_refused_toml_edit_without_suggesting_an_immediate_retry(
+        loadout, monkeypatch):
+    _write(MINE)
+    assert install.install().code == 0
+    installed = _path().read_bytes()
+    monkeypatch.setattr("moxi_loadout.tomldoc._settled", lambda old, new: new + "[x]\n")
+    problem = teardown.teardown()
+    assert "can't be edited without changing the rest of it" in problem
+    assert "resolve the file error above before" in problem
+    assert _path().read_bytes() == installed
+    assert [r for r in ledger.read()["entries"] if r["harness"] == "grok"]
 
 
 @pytest.mark.parametrize("bad", [

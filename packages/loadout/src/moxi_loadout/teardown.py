@@ -113,7 +113,10 @@ def _teardown(say) -> int | str:
     failed += _opencode_row(data, say)
     ledger.write(data)
     if failed:
-        return "\n".join(failed + [f"loadout: run {AGAIN} again to finish"])
+        refused_edit = any(a.op == "stand" and a.reason in run.lines for a in run.actions)
+        next_step = (f"resolve the file error above before running {AGAIN}" if refused_edit
+                     else f"run {AGAIN} again to finish")
+        return "\n".join([*failed, f"loadout: {next_step}"])
     return 0
 
 

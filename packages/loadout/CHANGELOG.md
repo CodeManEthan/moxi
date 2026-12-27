@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Loadout can add and remove rules and servers in Grok settings written with
+  dotted keys. Removing the rules also restores your original table layout.
 - Grok's global row keeps the state of an edited or out-of-date placement and
   explains which instructions Grok reads. Imports in prose and Claude files
   saved with a UTF-8 byte order mark are recognized.

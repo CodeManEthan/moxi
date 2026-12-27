@@ -1675,6 +1675,9 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
                                keep_copy=copy) if doc.changed else None
         except hz.Refused as exc:
             problem = str(exc)
+            if isinstance(doc, TomlDoc):
+                for a in actions:
+                    a.op, a.reason = "stand", problem
         if problem:
             run.lines.append(problem)
             continue

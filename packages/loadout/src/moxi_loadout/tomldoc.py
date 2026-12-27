@@ -18,6 +18,7 @@ a comment in the file wouldn't last: Grok drops them all when it writes.
 from __future__ import annotations
 
 import copy
+import re
 import tempfile
 import tomllib
 from collections import Counter
@@ -102,39 +103,86 @@ def _edited(text: str, before: dict, after: dict) -> tuple[str, dict]:
 
     with tempfile.TemporaryDirectory(prefix="moxi-loadout-") as scratch_dir:
         path = Path(scratch_dir) / "config.toml"
-        atomic_write(path, text.replace("\r\n", "\n").encode("utf-8"))
+        normalized = text.replace("\r\n", "\n")
+        atomic_write(path, normalized.encode("utf-8"))
         with edit_toml(path) as document:
-            want = _lay(document, before, after)
+            dotted = _dotted_additions(document, before, after)
+            if not dotted:
+                want = _lay(document, before, after)
+        if dotted:
+            prefix = _dotted_text(dotted)
+            atomic_write(path, (prefix + normalized).encode("utf-8"))
+            with edit_toml(path) as document:
+                want = _lay(document, tomllib.loads(prefix + normalized), after)
         new = path.read_bytes().decode("utf-8")
     return _settled(text, new.replace("\r\n", "\n")), want
 
 
-def _lay(node, before: dict, after: dict) -> dict:
-    """Make `node`, the editor's table that reads as `before`, hold `after`, touching only
-    what differs. Returns what it then reads as."""
+def _table(document, path: tuple[str, ...]):
+    node = document
+    for key in path:
+        node = node[key]
+    return node
+
+
+def _lay(document, before: dict, after: dict, path: tuple[str, ...] = ()) -> dict:
+    """Make the table at `path` hold `after`, touching only what differs."""
     out = {}
     for key in before:
         if key not in after:
-            _drop(node, key)
+            # Each dotted assignment can be a separate part of the same table.
+            # Removing a part invalidates the editor's view of its siblings.
+            _drop(_table(document, path), key)
     for key, value in after.items():
         old = before.get(key)
         out[key] = value
         if key not in before:
-            _put(node, key, value)
+            _put(_table(document, path), key, value)
         elif isinstance(old, dict) and isinstance(value, dict):
             if old != value:
-                table = node[key]
-                out[key] = _lay(table, old, value)
-                if not value and hasattr(table, "is_super_table") and table.is_super_table():
+                node = _table(document, path)
+                implicit = not value and getattr(node[key], "is_super_table", lambda: False)()
+                out[key] = _lay(document, old, value, (*path, key))
+                if implicit:
                     # An implicit table has no header and disappears without its children.
-                    _put(node, key, value)
+                    _put(_table(document, path), key, value)
         elif isinstance(old, list) and isinstance(value, list):
             if old != value:
-                out[key] = _relist(node[key], old, value)
+                out[key] = _relist(_table(document, path)[key], old, value)
         elif old != value or type(old) is not type(value):
-            _drop(node, key)
-            _put(node, key, value)
+            _drop(_table(document, path), key)
+            _put(_table(document, path), key, value)
     return out
+
+
+def _dotted_additions(document, before: dict, after: dict) -> dict[tuple[str, str], object]:
+    """Keep additions to dotted tables or an implicit permission parent headerless."""
+    additions = {}
+    for key, table in document.body:
+        if key is None:
+            continue
+        name = key.key
+        old, new = before.get(name), after.get(name)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            continue
+        implicit_rules = name == "permission" and "rules" in old \
+            and getattr(table, "is_super_table", lambda: False)()
+        if key.is_dotted() or implicit_rules:
+            additions.update({(name, child): value
+                              for child, value in new.items() if child not in old})
+    return additions
+
+
+def _dotted_text(additions: dict[tuple[str, str], object]) -> str:
+    """Render root assignments to put before the file's first section."""
+    from moxi.files import toml_item
+
+    lines = []
+    for path, value in additions.items():
+        key = ".".join(part if re.fullmatch(r"[a-zA-Z0-9_-]+", part)
+                       else toml_item(part).as_string() for part in path)
+        lines.append(f"{key} = {toml_item(value, inline=True).as_string()}\n")
+    return "".join(lines)
 
 
 def _put(node, key: str, value) -> None:

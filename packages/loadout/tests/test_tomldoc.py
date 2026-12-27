@@ -30,6 +30,10 @@ FILES = {
     "an empty section": "[permission]\n\n[mcp_servers]\n\n[ui]\nx = 1\n",
     "empty lists": "[permission]\nallow = []\ndeny = []\n",
     "dotted": "permission.allow = [\"Bash\"]\nx = 1\n",
+    "dotted rules and server": 'mcp_servers.own.command = "mine" # keep\n'
+                               'permission.allow = [ "Bash", ]\n',
+    "array of rules": '[ui]\nx = 1\n\n# keep\n[[permission.rules]]\naction = "deny"\n'
+                      'tool = ["bash"]\n',
     "inline": "permission = { allow = [\"Bash\"] }\nmcp_servers = {a = {command = 'x'}}\n",
     "a server": "[mcp_servers.a]\ncommand = 'x'\n\n[ui]\nx = 1\n",
     "servers apart": "[mcp_servers.a]\ncommand='x'\n[ui]\nx=1\n[mcp_servers.b]\ncommand='y'\n",
@@ -51,15 +55,15 @@ def _written(path, change) -> TomlDoc:
     return doc
 
 
-def _add(doc) -> None:
-    for key in RULES:
+def _add(doc, *, rules=RULES) -> None:
+    for key in rules:
         _edit(doc, Action(_entry(key, key[-1]), None, "add"))
     _edit(doc, Action(_entry(["mcp_servers", "new"], SERVER), None, "add"))
 
 
-def _take_out(made):
+def _take_out(made, *, rules=RULES):
     def change(doc) -> None:
-        for key in [*RULES, ["mcp_servers", "new"]]:
+        for key in [*rules, ["mcp_servers", "new"]]:
             kind = _entry(key).kind
             _edit(doc, Action(None, {"kind": kind, "key": key, "made": made}, "remove"))
     return change
@@ -77,15 +81,17 @@ def test_the_file_comes_back_as_it_was(tmp_path, name, ending):
     path = tmp_path / "config.toml"
     before = FILES[name].replace("\n", ending).encode()
     path.write_bytes(before)
-    made = _made(_written(path, _add))
+    rules = [*RULES, ["permission", "ask", "Bash(git commit:*)"]]
+    made = _made(_written(path, lambda doc: _add(doc, rules=rules)))
     there = path.read_bytes()
     data = tomllib.loads(there.decode())
     assert data["mcp_servers"]["new"] == SERVER
     assert {"Bash(git status:*)", "Read"} <= set(data["permission"]["allow"])
+    assert data["permission"]["ask"] == ["Bash(git commit:*)"]
     assert data["permission"]["deny"] == ["Bash(rm:*)"]
     if ending == "\r\n" and before:
         assert there.count(b"\n") == there.count(b"\r\n")
-    _written(path, _take_out(made))
+    _written(path, _take_out(made, rules=rules))
     assert path.read_bytes() == before
 
 
