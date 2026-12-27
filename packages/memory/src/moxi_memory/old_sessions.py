@@ -72,6 +72,8 @@ from . import index, rows, settings, state, table
 KEY = "ingest.old_sessions"
 #: The `meta` key of a generation from which a child left old lines out: the moment.
 LEFT_OUT_KEY = "left_out_before"
+#: When the last walk that left the first read open finished.
+FIRST_READ_PAUSE_KEY = "first_read_paused"
 #: Who the config's history names when setup, or `settle` for it, turns the switch off.
 BY = "moxi memory setup"
 #: The commands that turn the switch.
@@ -467,8 +469,9 @@ def is_marked(conn) -> bool:
 def take_in_again(conn) -> None:
     """Make the next walks read every source of a marked generation from its start: clear
     each source's cursor and reuse value (a compressed rollout, which is never read, keeps
-    its), each folder's last walk, the counts of what was listed and `first_read`, then
-    the mark, in one transaction. Does nothing to a generation with no mark."""
+    its), each folder's last walk, the counts of what was listed, the pause after an
+    unfinished walk, and `first_read`, then the mark, in one transaction. Does nothing
+    to a generation with no mark."""
     from moxi import store
 
     from . import roots
@@ -482,7 +485,8 @@ def take_in_again(conn) -> None:
         for harness, records in roots.read_all(conn).items():
             roots.write(conn, harness, roots.never_listed(records))
         conn.execute("DELETE FROM meta WHERE key GLOB 'last_walk.*' "
-                     "OR key GLOB 'listed.*' OR key = ?", (LEFT_OUT_KEY,))
+                     "OR key GLOB 'listed.*' OR key IN (?, ?)",
+                     (LEFT_OUT_KEY, FIRST_READ_PAUSE_KEY))
         index.meta_set(conn, "first_read", 0)
 
 

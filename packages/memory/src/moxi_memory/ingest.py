@@ -13,6 +13,12 @@ One child writes at a time, under the writer lock, and a child that finds it hel
 at once. Every read goes through `moxi_sessions.api`, and every row through
 `moxi_memory.rows`.
 
+**A first read goes on after a turn.** The child reads the turn's session first at
+normal priority, then lowers its priority and walks if the first read is open. Other
+children start at low priority. A walk that reaches its end with the first read still
+open pauses turn walks for an hour. A walk that gets cut off leaves no pause. The child
+that finishes the first read starts one more walk when no request waits.
+
 **Nothing asked for is lost to a held lock.** A turn's, a `gone`'s or a timer's walk
 that finds the lock held leaves nothing behind: a later walk reads every source that grew.
 Work someone asked for (`--walk --asked`, `--all`, `--rebuild`, `--relabel`) is a request
@@ -127,7 +133,8 @@ or not. Each folder's answer goes into the index's `meta` (`moxi_memory.roots`).
 A climb from a subagent to its main session asks only the folders that answered the run's
 start, so it waits on no archive folder. A turn's or `gone`'s read of one session asks
 every root but the archive folders. The first full read finishes once every live root
-has been listed whole (or isn't there), whatever the other folders do.
+has been listed whole, is empty, or is gone. A live root that can't be listed keeps it
+open. A root that was empty or gone after holding entries is listed whole on return.
 
 **The rebuild** makes a new generation, reads every source of every folder into it, keeps
 each session's label from the session table, tests the folders again and decides, takes
@@ -288,7 +295,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from . import roots, index, labels, links, old_sessions, rows, settings, state, table
+from . import index, labels, links, old_sessions, roots, rows, settings, state, table
 
 #: The most bytes one `records_since` call reads; a longer source is read in batches,
 #: each written with its cursor in one transaction.
@@ -337,6 +344,7 @@ class Report:
     removed_old: bool = False
     called_off: bool = False
     is_file_left: bool = False
+    finished_first_read: bool = False
 
     def line(self) -> str:
         if self.imported:
@@ -699,6 +707,7 @@ class Ingest:
         self.carried: set[tuple[str, str]] = set()
         self.fresh = fresh
         self.relabel = relabel
+        self.first_read_ready = False
         self._launcher = launcher
         self.labels: dict[tuple[str, str], str | None] = {}
         self.mains: dict[tuple[str, str], str] = {}
@@ -1598,8 +1607,9 @@ class Ingest:
             run[listing.root] = seen
             self._reading = seen
             if not listing.ok:
-                absent = listing.absent or (is_live
-                                            and not os.path.lexists(listing.root))
+                # OpenCode's database listing does not set `absent`.
+                absent = listing.absent or (
+                    is_live and harness == "opencode" and _top_now(listing.root)[0] == "absent")
                 if absent and is_live:
                     seen.absent = True
                     seen.empty = _lists_nothing(roots.held(self.prior, harness, listing.root),
@@ -1742,6 +1752,7 @@ class Ingest:
                     if reason is not None:
                         s.offline = f"couldn't be listed at the test before the decision: {reason}"
                         continue
+                    s.absent = top == "absent"
                 else:
                     continue
                 if top in ("absent", "empty"):
@@ -1760,12 +1771,14 @@ class Ingest:
 
     def _record(self) -> None:
         """Write each folder's answer to this run, its last walk and what failed, into
-        `meta`, and mark the first full read finished once every live root has been
-        listed whole."""
+        `meta`. An empty or missing live root doesn't hold the first read open, even
+        when its earlier contents mean it hasn't answered."""
+        first_read_ready = True
         for harness in self.harnesses:
             old = {r.path: r for r in self.records.get(harness, [])}
             recs: list[roots.Root] = []
             if harness in self.failed:
+                first_read_ready = False
                 paths = list(old)
                 if not paths:
                     try:
@@ -1780,18 +1793,25 @@ class Ingest:
                     recs.append(rec)
                 roots.write(self.conn, harness, recs)
                 continue
-            for path, s in self.run.get(harness, {}).items():
+            run = self.run.get(harness, {})
+            live_ready = []
+            for path, s in run.items():
                 prev = old.pop(path, None)
                 rec = self._carried(path, prev, held_in=s.held_in)
                 if s.held_entries:          # answered or not; the last walk is apart
                     rec.held_entries_at = self.began[harness]
                 failed = bool(s.errors) and s.offline is None and s.empty is None
-                if (s.answered or failed) and not s.absent:
-                    # a live root that isn't there keeps no last walk, so it is listed
-                    # whole once it is
+                if s.held_in == "live" and (s.absent or s.empty is not None):
+                    # A restored folder can have files older than its former last walk.
+                    rec.last_walk_at = None
+                    rec.listed_whole = False
+                elif s.answered or failed:
                     rec.last_walk_at = self.began[harness]
                     if s.whole:
                         rec.listed_whole = True
+                if s.held_in == "live":
+                    live_ready.append(s.offline is None and (
+                        s.absent or s.empty is not None or rec.listed_whole))
                 if s.answered:
                     rec.answered, rec.since_at = True, None
                     if self.rebuilding:
@@ -1805,6 +1825,7 @@ class Ingest:
                     rec.first_error = next(iter(s.errors.items()))
                     rec.retry = tuple(s.errors)
                 recs.append(rec)
+            first_read_ready &= bool(live_ready) and all(live_ready)
             if not self.rebuilding:
                 for prev in old.values():   # left until a rebuild leaves it out
                     prev.in_config = False
@@ -1813,18 +1834,7 @@ class Ingest:
             live = next((r for r in recs if r.held_in == "live"), None)
             if live is not None and live.last_walk_at is not None:
                 index.meta_set(self.conn, f"last_walk.{harness}", live.last_walk_at)
-        lives = []
-        for harness in self.harnesses:
-            recs = roots.read(self.conn, harness)
-            live_rec = next((r for r in recs if r.held_in == "live"), None)
-            live_seen = next((s for s in self.run.get(harness, {}).values()
-                              if s.held_in == "live"), None)
-            lives.append(harness not in self.failed and live_rec is not None
-                         and (live_rec.listed_whole
-                              or (live_seen is not None and live_seen.absent
-                                  and live_seen.answered)))
-        if all(lives):
-            index.meta_set(self.conn, "first_read", 1)
+        self.first_read_ready = first_read_ready
 
     def _carried(self, path: str, prev: roots.Root | None, *,
                  is_archive: bool | None = None,
@@ -2543,6 +2553,7 @@ def _session_of(harness: str, root: str, path: str) -> str | None:
 
 #: The modes a trigger starts: never recorded, and lost harmlessly to a held lock.
 TRIGGERS = ("turn", "gone", "walk")
+_FIRST_READ_PAUSE_S = 3600
 #: The mode of a child started to run the waiting request.
 WAITING = "waiting"
 
@@ -2655,6 +2666,8 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                                     else job.copy_kept())
                             waiting = job.rebuild_waiting()
                             job.stop_if_off()
+                            if job.first_read_ready:
+                                index.meta_set(conn, "first_read", 1)
                         held = job.held() if removing else set()
                     except SwitchedOff:
                         stopped = True
@@ -2714,7 +2727,7 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
 
 def _do(w, mode: str, harness: str | None, session_id: str | None, *, env, config,
         launcher, not_before: float | None, is_on: Callable[[], bool],
-        removing: bool = False) -> Report:
+        removing: bool = False, before_walk: Callable[[], object] | None = None) -> Report:
     """One mode's work under the held writer lock `w`. `not_before` is the time before
     which a line is old and left out, None when old lines are read; then the work stops
     once `is_on` says that they were turned off, and the report says so. `removing` makes
@@ -2735,16 +2748,46 @@ def _do(w, mode: str, harness: str | None, session_id: str | None, *, env, confi
         try:
             if mode in ("turn", "gone"):
                 job.read_session(harness, session_id)
-            if mode in ("gone", "walk"):
-                job.walk()
-            elif mode == "all":
-                job.walk(full=True)
+            first_read_open = index.meta_get(conn, "first_read") != "1"
+            if mode == "turn":
+                if not first_read_open or _first_read_paused(conn):
+                    return job.report
+                if before_walk is not None:
+                    before_walk()
+            if first_read_open:
+                # A walk that dies partway leaves no pause for the next turn.
+                conn.execute("DELETE FROM meta WHERE key = ?",
+                             (old_sessions.FIRST_READ_PAUSE_KEY,))
+            job.walk(full=mode == "all")
+            if first_read_open:
+                if job.first_read_ready:
+                    index.meta_set(conn, "first_read", 1)
+                    job.report.finished_first_read = True
+                else:
+                    index.meta_set(conn, old_sessions.FIRST_READ_PAUSE_KEY,
+                                   f"{time.time()} {time.monotonic()}")
         except SwitchedOff:
             job.report.switched_off = True
     finally:
         conn.close()
         sc.close()
     return job.report
+
+
+def _first_read_paused(conn) -> bool:
+    paused_at = index.meta_get(conn, old_sessions.FIRST_READ_PAUSE_KEY)
+    if paused_at is None:
+        return False
+    try:
+        wall_at, monotonic_at = map(float, paused_at.split())
+    except ValueError:
+        return False
+    # The wall clock survives a reboot. The monotonic clock bounds the pause when
+    # the wall clock moves back without crossing the time the walk ended.
+    wall_age_s = time.time() - wall_at
+    elapsed_s = time.monotonic() - monotonic_at
+    return (0 <= wall_age_s < _FIRST_READ_PAUSE_S
+            and 0 <= elapsed_s < _FIRST_READ_PAUSE_S)
 
 
 def _take(env) -> state.Request | None:
@@ -2820,7 +2863,8 @@ def _after(env, then, *, walk: bool, removal: Callable[[Any], bool]) -> None:
 
 def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
         asked: bool = False, env: Mapping[str, str] | None = None, config=None,
-        launcher: links.Link | None = None, then=None) -> Report:
+        launcher: links.Link | None = None, then=None,
+        before_walk: Callable[[], object] | None = None) -> Report:
     """Run one child's work: `turn`, `gone` or `walk` for a trigger; `walk` with `asked`,
     `all`, `rebuild` or `relabel` for a request; `waiting` to run the request waiting, or
     with none waiting to take old sessions out where that was asked for.
@@ -2833,8 +2877,9 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     the child starts the next child with `then(args)` (by default
     `moxi_memory.start.spawn`): the waiting request's, or the one that takes old sessions
     out unless this child tried to and didn't, or, with neither waiting, one walk after a
-    rebuild that finished and after a read or a rebuild that stopped because old sessions
-    were turned off or on meanwhile.
+    first read or rebuild that finished and after a read or a rebuild that stopped
+    because old sessions were turned off or on meanwhile. A turn calls `before_walk`
+    after reading its own session if it is going to continue the first read.
 
     Raises `old_sessions.IndexStays` when a rebuild with old sessions off left the index
     in use as it is; the request waits again unless a newer memory wrote that index, or it
@@ -2864,7 +2909,7 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
     if kind is not None:
         _ask(env, kind, joins=not_before is not None)
     given_on = {"env": env, "config": config, "launcher": launcher,
-                "not_before": not_before, "is_on": is_on}
+                "not_before": not_before, "is_on": is_on, "before_walk": before_walk}
     held, taken, tried = False, None, False
 
     def is_removal_next(sc) -> bool:
@@ -2908,8 +2953,9 @@ def run(mode: str, harness: str | None = None, session_id: str | None = None, *,
                 # Last, so this child starts none for it.
                 _ask(env, taken.kind, taken.asked, joins=True)
         raise
-    _after(env, then, removal=is_removal_next, walk=report.switched_off or (
-        report.mode in REBUILDS and not report.idle))
+    _after(env, then, removal=is_removal_next,
+           walk=report.switched_off or report.finished_first_read
+           or (report.mode in REBUILDS and not report.idle))
     return report
 
 
@@ -2955,10 +3001,14 @@ def main(argv: list[str] | None = None) -> int:
     else:
         mode = next(m for m in ("walk", "all", "rebuild", "relabel", WAITING)
                     if getattr(args, m))
-    from moxi import doctor
+    from moxi import doctor, proc
 
+    # With explicit arguments this entry point can also run in a calling process.
+    lower_priority = getattr(proc, "lower_priority", None) if argv is None else None
+    if mode != "turn" and lower_priority is not None:
+        lower_priority()
     try:
-        report = run(mode, harness, session_id, asked=args.asked)
+        report = run(mode, harness, session_id, asked=args.asked, before_walk=lower_priority)
     except Exception as exc:  # noqa: BLE001 - a failed child leaves a record and exits
         fix = (old_sessions.UPDATE_LINE if isinstance(exc, old_sessions.IndexStays)
                and exc.is_newer else "moxi memory ingest")

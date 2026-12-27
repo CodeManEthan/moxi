@@ -493,6 +493,145 @@ def first_read():
         return index.meta_get(reader.conn, "first_read")
 
 
+def test_a_turn_reads_its_session_at_normal_priority_then_finishes_the_first_read(
+        moment_past, monkeypatch, spawned):
+    from moxi import proc
+
+    turn = Chat("claude", moment_past + 60).say("turnword")
+    other = Chat("claude", moment_past - 60, serial=1).say("otherword")
+    events = []
+
+    def lower_priority():
+        events.append(held_words("turnword", "otherword"))
+        return False
+
+    monkeypatch.setattr(proc, "lower_priority", lower_priority)
+    monkeypatch.setattr(sys, "argv", ["moxi-memory-ingest", "--turn", "claude", turn.sid])
+    assert ingest.main() == 0
+    assert events == [{"turnword"}]
+    assert held_words("turnword", "otherword") == {"turnword", "otherword"}
+    assert first_read() == "1" and spawned == [["--walk"]]
+
+    # The follow-up catches a session changed while the first read held the lock.
+    other.say("lateword")
+    file_at = time.time() + 60
+    os.utime(other.made.path, (file_at, file_at))
+    monkeypatch.setattr(sys, "argv", ["moxi-memory-ingest", *spawned.pop()])
+    assert ingest.main() == 0
+    assert events == [{"turnword"}, {"turnword", "otherword"}]
+    assert held_words("lateword") == {"lateword"} and spawned == []
+
+
+@pytest.mark.parametrize("is_on", [True, False])
+def test_a_turn_with_the_first_read_done_only_reads_its_own_session(
+        is_on, moment_past, monkeypatch, spawned):
+    turn_switch(on=is_on)
+    run()
+    turn = Chat("claude", moment_past + 60).say("turnword")
+    Chat("claude", moment_past + 60, serial=1).say("otherword")
+
+    def no_walk(*args, **kwargs):
+        pytest.fail("a turn after the first read must skip the walk")
+
+    monkeypatch.setattr(ingest.Ingest, "walk", no_walk)
+    report = ingest.run("turn", "claude", turn.sid, before_walk=no_walk)
+    assert report.sources == 1 and spawned == []
+    assert held_words("turnword", "otherword") == {"turnword"}
+
+
+@pytest.fixture
+def root_offline(monkeypatch):
+    """A live root that can't be listed, even though no file is visible under its path."""
+    real = api.corpus
+    calls = []
+
+    def offline(harness, **kwargs):
+        if harness == "codex":
+            calls.append(harness)
+            return (api.Listing(harness, str(api.root(harness)), ok=False,
+                                reason="permission denied"),)
+        return real(harness, **kwargs)
+
+    monkeypatch.setattr(api, "corpus", offline)
+    return calls
+
+
+@pytest.mark.parametrize("wall_elapsed_s, elapsed_s, tries", [
+    (3599, 3599, 1), (3600, 3600, 2), (-1, 60, 2), (3300, 3600, 2),
+])
+def test_an_unfinished_walk_pauses_turn_walks_for_an_hour(
+        wall_elapsed_s, elapsed_s, tries, root_offline, moment_past, monkeypatch):
+    now = time.time()
+    ticks = time.monotonic()
+    monkeypatch.setattr(ingest, "time",
+                        SimpleNamespace(time=lambda: now, monotonic=lambda: ticks))
+    run()
+    assert first_read() == "0"
+    now += wall_elapsed_s
+    ticks += elapsed_s
+    turn = Chat("claude", moment_past + 60).say("turnword")
+    run("turn", "claude", turn.sid)
+    assert len(root_offline) == tries
+    assert held_words("turnword") == {"turnword"}
+
+
+@pytest.mark.parametrize("mode", ["gone", "walk", "all"])
+def test_only_turns_wait_for_the_pause(mode, root_offline, moment_past):
+    run()
+    run(mode, *(("claude", "session") if mode == "gone" else ()))
+    assert len(root_offline) == 2 and first_read() == "0"
+
+
+def test_a_killed_walk_leaves_no_pause_for_the_next_turn(
+        root_offline, moment_past, monkeypatch):
+    run()
+    with monkeypatch.context() as patch:
+        def killed(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        patch.setattr(ingest.Ingest, "walk", killed)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    run("turn", "claude", "session")
+    assert len(root_offline) == 2
+
+
+def test_a_walk_kept_out_by_the_writer_lock_leaves_no_pause(
+        root_offline, moment_past):
+    with index.writer():
+        assert finds_the_lock_held("--walk")
+    run("turn", "claude", "session")
+    assert len(root_offline) == 1
+
+
+@pytest.mark.parametrize("absent", [True, False])
+def test_a_missing_or_empty_live_root_finishes_the_read_but_is_listed_whole_on_return(
+        absent, moment_past, tmp_path):
+    turn_switch(on=False)
+    first = Chat("claude", moment_past + 60).say("earlierword")
+    run()
+    live = Path(api.root("claude"))
+    returned = Chat("claude", moment_past - 60, serial=1).say("restoredword")
+    file_at = moment_past - 60
+    os.utime(returned.made.path, (file_at, file_at))
+    moved = tmp_path / "away"
+    live.rename(moved)
+    if not absent:
+        live.mkdir()
+
+    turn_switch(on=True)
+    report = run()
+    assert report.finished_first_read
+    with index.open_read() as reader:
+        [rec] = [r for r in roots.read(reader.conn, "claude") if r.held_in == "live"]
+        assert not rec.answered and not rec.listed_whole and rec.last_walk_at is None
+    assert held_words("earlierword") == {"earlierword"} and first.sid in table_sessions()
+    if not absent:
+        live.rmdir()
+    moved.rename(live)
+    run()
+    assert held_words("restoredword") == {"restoredword"}
+
 def by_child_with(*args):
     return lambda old, new: ingest.main(list(args))
 
