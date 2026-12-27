@@ -140,6 +140,68 @@ def popover(panel):
     return panel.locator(".pop")
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+def test_closed_and_open_round_rows_fit_the_board(shell, times_page, width):
+    page = times_page(shell, viewport={"width": width, "height": 900})
+    page.goto(f"/m/rounds/round/{BUSY}")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    opened = panel.locator(f'[data-round-row="{BUSY}"]')
+    closed = panel.locator(f'[data-round-row="{page_kit.SMALL}"]')
+    expect(opened.locator(".rowbtn")).to_have_attribute("aria-expanded", "true")
+    expect(closed.locator(".rowbtn")).to_have_attribute("aria-expanded", "false")
+    fold = opened.get_by_role("button", name=re.compile("5 stages not started"))
+    expect(fold).to_be_visible()
+
+    assert panel.locator(".board").evaluate("""(board, [openName, closedName]) => {
+      const row = name => board.querySelector(`[data-round-row="${name}"]`);
+      const open = row(openName);
+      const closed = row(closedName);
+      const fits = (el, parent) => {
+        const rect = el.getBoundingClientRect();
+        const edge = parent.getBoundingClientRect();
+        return rect.left >= edge.left - 1 && rect.right <= edge.right + 1;
+      };
+      const box = getComputedStyle(open.querySelector(".box"));
+      const fold = open.querySelector(".fold");
+      const boxes = [...open.querySelectorAll(".bx")].map(el => el.getBoundingClientRect());
+      const phone = window.innerWidth === 390;
+      return {
+        rowsFit: fits(open, board) && fits(closed, board),
+        doorFits: fits(open.querySelector(".door"), open),
+        boardFits: !phone || board.scrollWidth <= board.clientWidth,
+        foldFits: !phone || fold.scrollWidth <= fold.clientWidth,
+        singleBorder: box.borderBottomWidth === "0px" && box.marginBottom === "0px",
+        sixOnOneLine: !phone || (boxes.length === 6 && boxes.every(
+          box => box.top === boxes[0].top && box.width >= 24 && box.width <= 56)),
+      };
+    }""", [BUSY, page_kit.SMALL]) == {
+        "rowsFit": True,
+        "doorFits": True,
+        "boardFits": True,
+        "foldFits": True,
+        "singleBorder": True,
+        "sixOnOneLine": True,
+    }
+
+
+def test_all_done_round_names_sit_apart_from_hide_them(ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        round_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        page_kit.seed_ruled_round(round_dir)
+    page = times_page(own)
+    page.goto("/m/rounds/")
+    line = page.locator("[data-all-done]")
+    show = line.get_by_role("button", name="Show them", exact=True)
+    expect(show).to_be_visible()
+    show.evaluate("el => el.click()")
+    hide = line.get_by_role("button", name="Hide them", exact=True)
+    tally = line.get_by_role("button", name="tally", exact=True)
+    expect(tally).to_be_visible()
+    button = hide.bounding_box()
+    assert tally.bounding_box()["y"] >= button["y"] + button["height"] + 4
+
+
 def test_the_page_keeps_the_contract(shell, ui_page, ui_component_check):
     # The page's accent is on answering, in a popover and the tray, so at rest it draws
     # from the waiting line's tint and the dim text.
@@ -653,12 +715,7 @@ def test_an_open_builds_words_show_under_its_line_and_widen_nothing(ui_shells,
     expect(row.locator(".usualin").nth(0)).to_have_text(USUAL_WORDS["B1"])
     expect(row.locator(".usualin").nth(3)).to_have_text(USUAL_WORDS["B4"])
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390
-    details = row.locator("[data-card-for]")
-    # Put the door in view before clicking. Firefox can scroll to it during a
-    # Playwright click without delivering the pointer event to the rounds page.
-    details.evaluate('(el) => el.scrollIntoView({ block: "center" })')
-    expect(details).to_be_in_viewport()
-    details.click()
+    row.locator("[data-card-for]").click()
     sheet = found.locator(".sheet")
     expect(sheet.locator(".usual")).to_have_count(4)
     expect(sheet.locator(".usual").nth(3)).to_have_text(USUAL_WORDS["B4"])
@@ -1023,11 +1080,11 @@ def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(install
     expect(pop).to_contain_text("Roles: L the lead, B the builder, C the checker")
 
 
-#: Each round box's edges and border, and the board grid's own edges.
-BOX_EDGES = """(boxes) => boxes.map((box) => {
-  const at = box.getBoundingClientRect(), style = getComputedStyle(box);
-  const grid = box.parentElement.getBoundingClientRect();
-  return { name: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
+#: Each round row's edges and border, and the board grid's own edges.
+ROW_EDGES = """(rows) => rows.map((row) => {
+  const at = row.getBoundingClientRect(), style = getComputedStyle(row);
+  const grid = row.parentElement.getBoundingClientRect();
+  return { name: row.dataset.roundRow, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
            gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
            radius: style.borderTopLeftRadius, sizing: style.boxSizing };
 })"""
@@ -1036,24 +1093,23 @@ BOX_EDGES = """(boxes) => boxes.map((box) => {
 def test_each_round_sits_in_one_box(install_page):
     panel = open_panel(install_page)
     panel.get_by_role("button", name=re.compile(r"stages not started")).click()
-    busy = panel.locator(f'.box[data-box="{BUSY}"]')
+    busy = panel.locator(f'[data-round-row="{BUSY}"]')
     expect(busy).to_have_count(1)
     # The round's every line and its fold are in its one box.
     rails = panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]')
     expect(rails).not_to_have_count(1)
     expect(busy.locator("moxi-ui-rail[data-round]")).to_have_count(rails.count())
     expect(busy.locator(".fold")).to_have_count(1)
-    boxes = panel.locator(".box").evaluate_all(BOX_EDGES)
-    # A round with no build left is a shared line, not a box, until its name is opened.
-    assert {box["name"] for box in boxes} >= {BUSY, page_kit.SMALL}
-    assert len(boxes) == len({box["name"] for box in boxes})
-    for box in boxes:
-        assert box["border"] == "1px" and box["radius"] == "6px", box
-        assert box["sizing"] == "border-box", box
-        # Each box spans the board's grid.
-        assert abs(box["left"] - box["gridLeft"]) < 0.5 and abs(box["right"] - box["gridRight"]) < 0.5, box
-    for upper, lower in zip(boxes, boxes[1:]):
-        assert lower["top"] - upper["bottom"] >= 6 - 0.5, (upper, lower)
+    rows = panel.locator(".roundrow").evaluate_all(ROW_EDGES)
+    assert {row["name"] for row in rows} >= {BUSY, page_kit.SMALL}
+    assert len(rows) == len({row["name"] for row in rows})
+    for row in rows:
+        assert row["border"] == "1px" and row["radius"] == "8px", row
+        assert row["sizing"] == "border-box", row
+        assert abs(row["left"] - row["gridLeft"]) < 0.5, row
+        assert abs(row["right"] - row["gridRight"]) < 0.5, row
+    for upper, lower in zip(rows, rows[1:]):
+        assert lower["top"] - upper["bottom"] >= 8 - 0.5, (upper, lower)
 
 
 def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(
@@ -1403,8 +1459,8 @@ def test_an_address_opened_during_the_first_reading_opens_when_the_board_is_whol
     expect(panel.locator('[data-line="reading"]')).to_have_count(0)
 
 
-def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_board(shell,
-                                                                               ui_page):
+@pytest.fixture
+def hold_first_rows(ui_page):
     held = {"on": True}
 
     def answer(route):
@@ -1420,6 +1476,15 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
                             "reading": {"done": 2, "of": 3}, "so_far": so_far})
 
     ui_page.route(BOARD_ROUTE, answer)
+
+    def release():
+        held["on"] = False
+
+    return release
+
+
+def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_board(
+        shell, ui_page, hold_first_rows):
     ui_page.goto("/m/rounds/")
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 2 of 3 rounds")
@@ -1436,16 +1501,36 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
     mark(panel, "docket").click()
     expect(popover(panel)).to_have_count(0)
     expect(ui_page).not_to_have_url(re.compile(r"/m/rounds/$"))
-    held["on"] = False
+    hold_first_rows()
     pop = popover(panel)
     expect(pop.locator(".question")).to_have_text("Which name does the export keep?",
                                                   timeout=10_000)
     expect(panel.locator('[data-line="reading"]')).to_have_count(0)
     expect(panel.locator("[data-so-far]")).to_have_count(0)
-    # Nest was not in the partial board, so the earlier Expand all did not open it.
-    # A click through the element leaves the open question where it is.
-    panel.get_by_role("button", name="Expand all").evaluate("el => el.click()")
     expect(mark(panel, "build|B1", round_=page_kit.SMALL)).to_have_count(1)
+
+
+@pytest.mark.parametrize("close", ["all", "one"])
+def test_closing_first_rows_after_expand_all_keeps_them_closed(
+        shell, ui_page, hold_first_rows, close):
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    read = panel.locator("[data-so-far]")
+    expand = read.get_by_role("button", name="Expand all")
+    billing = panel.locator(f'[data-round-btn="{BUSY}"]')
+    nest = panel.locator(f'[data-round-btn="{page_kit.SMALL}"]')
+    expect(expand).to_be_visible()
+    expand.evaluate("el => el.click()")
+    expect(billing).to_have_attribute("aria-expanded", "true")
+    if close == "all":
+        read.get_by_role("button", name="Collapse all").evaluate("el => el.click()")
+    else:
+        billing.evaluate("el => el.click()")
+    expect(billing).to_have_attribute("aria-expanded", "false")
+    hold_first_rows()
+    expect(read).to_have_count(0)
+    expect(billing).to_have_attribute("aria-expanded", "false")
+    expect(nest).to_have_attribute("aria-expanded", "false" if close == "all" else "true")
 
 
 @pytest.mark.parametrize("width", [390, 1440])

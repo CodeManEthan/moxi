@@ -127,7 +127,7 @@ export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult 
       ${view.doneCount ? html`<p class="shared span" data-all-done>${doneText}
         ${view.doneNames.length ? html`<button type="button" class="link" aria-expanded=${hands.showDone ? "true" : "false"}
           @click=${() => hands.onShowDone()}>${hands.showDone ? "Hide them" : "Show them"}</button>` : nothing}
-        ${hands.showDone ? html` ${names(view.doneNames, hands)}` : nothing}</p>` : nothing}
+        ${hands.showDone ? html`<span class="shared-names">${names(view.doneNames, hands)}</span>` : nothing}</p>` : nothing}
       ${repeat(view.doneRows, (row) => row.name, (row) => planRow(row, hands))}
       ${hands.closed}
     </div></div>`;
@@ -136,8 +136,9 @@ export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult 
 export const BOX_STYLES = css`
   .roundsbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; margin: 0 0 12px; }
   .roundsbar .sentence { margin: 0; flex: 1 1 16em; }
-  .roundrow { display: grid; grid-template-columns: subgrid; border: 1px solid var(--moxi-border);
-              border-radius: 8px; margin: 0 0 8px; }
+  .roundrow { display: grid; grid-template-columns: subgrid; box-sizing: border-box;
+              border: 1px solid var(--moxi-border); border-radius: 8px; margin: 0 0 8px;
+              --row-room: calc(var(--board-room, 100%) - 2px); }
   .roundrow.open { border-color: var(--moxi-border-strong); }
   .roundrow > .span, .door, .door > *, .shared { grid-column: 1 / -1; }
   /* A spanning block must not size the line columns: the open lines do that. */
@@ -146,7 +147,9 @@ export const BOX_STYLES = css`
    * stay in the shown width. A set width would size the grid, so this only caps it. */
   .roundrow > h3.span, .doorhead, .shared, .unrow { position: sticky; left: 0; min-width: 0;
     max-width: var(--board-room, 100%); box-sizing: border-box; }
+  .roundrow > h3.span, .doorhead, .unrow { max-width: var(--row-room); }
   .door { display: grid; grid-template-columns: subgrid; padding: 0 0 8px; }
+  .door .box { border: 0; margin: 0; }
   .door .onhold, .door .stall { margin: 0; flex-basis: 100%; }
   .rowbtn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; width: 100%;
             background: none; border: 0; padding: 8px 10px; cursor: pointer; text-align: left; color: inherit;
@@ -154,7 +157,7 @@ export const BOX_STYLES = css`
   .rname { min-width: 0; overflow-wrap: anywhere; }
   .rname .project { color: var(--moxi-text-dim); margin-left: 6px; }
   .bxrow { display: flex; flex-wrap: wrap; gap: 3px; flex: 1 1 120px; min-width: 0; }
-  .bx { box-sizing: border-box; flex: 1 1 56px; width: 56px; max-width: 56px; min-width: 24px; height: 14px;
+  .bx { box-sizing: border-box; flex: 1 0 24px; max-width: 56px; height: 14px;
         border: 1px solid var(--moxi-border-strong); border-radius: 3px; }
   .bx.done { background: var(--moxi-state-done); border-color: var(--moxi-state-done); color: var(--moxi-bg);
              display: flex; align-items: center; justify-content: center; font-size: 10px; line-height: 1; }
@@ -163,16 +166,16 @@ export const BOX_STYLES = css`
   .doorhead { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 0 10px 8px; }
   .stilloff, .beforeclose { flex-basis: 100%; margin: 0; }
   .shared { margin: 8px 0; overflow-wrap: anywhere; }
+  .shared-names { display: block; margin-top: 4px; }
   .unrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 8px 10px;
-           max-width: var(--board-room, 100%); box-sizing: border-box; }
+           box-sizing: border-box; }
   h3 { margin: 0; font: inherit; font-weight: inherit; }
   .phone .bxrow { flex-basis: 100%; order: 4; }
   .phone .leftw { margin-left: auto; }
-  /* The phone row has no line grid to stretch it, so the heading takes the shown width
-   * and "N left" sits at the right. */
-  .phone .roundrow > h3.span, .phone .doorhead, .phone .shared, .phone .unrow {
-    justify-self: start; width: var(--board-room, 100%); }
   /* The desk line grid cannot fit a phone without its marks sitting past the board.
    * The row keeps its door and its boxes; the steps are on the sheet. */
+  .phone .board .inner { grid-template-columns: minmax(0, 1fr); }
   .phone .board .line { display: none; }
+  .phone .board .foldin, .phone .board .usualin { grid-column: 1 / -1; padding-inline: 10px; }
+  .phone .door .foldin moxi-ui-rail { display: none; }
 `;

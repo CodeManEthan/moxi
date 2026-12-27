@@ -137,8 +137,7 @@ def test_a_mark_opens_its_step_and_closes_it_again(shell, ui_page, ui_component_
 
 def test_the_link_opens_the_round_on_the_rounds_page(shell, ui_page, ui_component_check):
     block = placed(ui_page, ui_component_check, {"round": BUSY})
-    link = block.get_by_role("link", name="Open on the Rounds page")
-    link.press("Enter")
+    block.get_by_role("link", name="Open on the Rounds page").click()
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/round/kestrel/billing-export$"))
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.locator(f'[data-round-btn="{BUSY}"]')).to_have_attribute("aria-expanded", "true")

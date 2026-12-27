@@ -303,6 +303,8 @@ export class RoundsPage extends LitElement {
   #project: string | null = null;
   /** Rounds open in place, by name, until a reload or until the round leaves the board. */
   #openNames = new Set<string>();
+  /** Expand all pressed before the first whole board, with any rows closed since. */
+  #expandWhenRead: { project: string | null; closed: Set<string> } | null = null;
   /** Row order while a round or a record is open; null sorts again. */
   #frozen: string[] | null = null;
   /** One element's distance from the window top, restored after a draw. */
@@ -535,6 +537,13 @@ export class RoundsPage extends LitElement {
       void this.#readRecord(this.#address);
     }
     if (value !== null) {
+      if (this.#expandWhenRead !== null && feed.reading === null && value.state === "up") {
+        const { project, closed } = this.#expandWhenRead;
+        this.#expandWhenRead = null;
+        for (const row of boxesOf(boardForProject(value, project), this.#openNames).rows) {
+          if (!closed.has(row.name)) this.#openNames.add(row.name);
+        }
+      }
       this.#openFromAddress(value);
       const round = this.#record && this.#address ? this.#roundOf(this.#address, value) : null;
       if (round && this.#record && this.#record.rev !== null && round.rev !== this.#record.rev) {
@@ -958,7 +967,7 @@ export class RoundsPage extends LitElement {
       <div data-so-far>
         ${this.#now(soFar, { reading: true })}
         ${this.#unresolved(soFar)}
-        ${soFar.rounds.length === 0 ? nothing : this.#board(soFar)}
+        ${soFar.rounds.length === 0 ? nothing : this.#board(soFar, { reading: true })}
       </div>`;
   }
 
@@ -1168,17 +1177,22 @@ export class RoundsPage extends LitElement {
     if (this.#openNames.has(name)) {
       if (this.#hangsFrom(name)) return;
       this.#openNames.delete(name);
+      this.#expandWhenRead?.closed.add(name);
       if (this.#address?.kind === "round" && this.#address.round === name) {
         this.#address = null;
         this.#roundShown = null;
         setAddress(MODULE, "");
       }
-    } else this.#openNames.add(name);
+    } else {
+      this.#openNames.add(name);
+      this.#expandWhenRead?.closed.delete(name);
+    }
     this.requestUpdate();
   }
 
   /** Closes every row except one whose open card or record needs it. */
   #collapseAll(): void {
+    this.#expandWhenRead = null;
     for (const name of [...this.#openNames]) if (!this.#hangsFrom(name)) this.#openNames.delete(name);
     if (this.#address?.kind === "round" && !this.#openNames.has(this.#address.round)) {
       this.#address = null;
@@ -1188,7 +1202,7 @@ export class RoundsPage extends LitElement {
     this.requestUpdate();
   }
 
-  #board(value: Board): TemplateResult {
+  #board(value: Board, { reading = false } = {}): TemplateResult {
     this.#pruneOpen(value);
     const shown = boardForProject(value, this.#project);
     const view = boxesOf(shown, this.#openNames);
@@ -1202,6 +1216,7 @@ export class RoundsPage extends LitElement {
       keyOpen: this.#address?.kind === "key",
       onToggle: (name) => this.#toggleRound(name),
       onExpand: () => {
+        if (reading) this.#expandWhenRead = { project: this.#project, closed: new Set() };
         for (const row of view.rows) this.#openNames.add(row.name);
         this.requestUpdate();
       },
