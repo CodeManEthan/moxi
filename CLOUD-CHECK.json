@@ -1,0 +1,22 @@
+{
+  "tip": "9d7b67d9dede728318d3fcf08838d604309bee3e",
+  "base": "81a6289784df23596a551ba0da1e7494f10b3ed6",
+  "command": "uv run --locked moxi-dev check --base 81a6289784df23596a551ba0da1e7494f10b3ed6",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1692,
+  "notes": "launcher: 14728 passed, 1 failed (browser title test; passed alone on rerun, so flaky), 9 skipped; the check exited 1 only for that test. git 2.43.0 (git-core PPA blocked); Chromium 1243 symlinked for Playwright's 1248; npm ci ok.",
+  "failure_text": {
+    "tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]": "            found.get_by_role(\"button\", name=\"Save template\").click()\n        expect(found).to_have_count(0)\n>       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261228-0413-fresh-24 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261228-0413-fresh-24\">\u2026</button>\nE              - unexpected value \"Title: 20261228-0413-fresh-24\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261228-0413-fresh-24\"': 20261228-0413-fresh-24\n\ntests/test_browser_home_title.py:151: AssertionError"
+  }
+}
