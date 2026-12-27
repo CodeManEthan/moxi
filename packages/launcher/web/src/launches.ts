@@ -9,7 +9,9 @@
 // effort, and its state in a word; a failed one has its reason under it in the problem
 // colour. The running and starting ones are the tool boxes'. An ended launch that can be
 // resumed has `Resume` at the end of its line, open or not, which opens Home's box on that
-// session without launching anything itself. A click on the line opens a launch: where it
+// session without launching anything itself. A launch known by a session id has ui's pin
+// control there too, `<moxi-ui-pin>` of kind `session`, shown while the row is hovered or
+// holds the focus; on the phone it draws nothing. A click on the line opens a launch: where it
 // ran and its comms name, its folder, `launch <request id>`, its reason, and for a live
 // launch the `state` component, red when the session needs a look. `All launches` shows
 // every launch read, running ones too, and reads the next older page of the log in place.
@@ -76,6 +78,7 @@ export class LauncherLaunches extends LitElement {
     ul { display: grid; grid-template-columns: max-content max-content minmax(0, 9em) minmax(0, 1fr) auto auto;
          margin: 0; padding: 0; list-style: none; }
     li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; border-bottom: 1px solid var(--moxi-border); }
+    li:hover, li:focus-within { --moxi-pin-shown: 1; }
     li:first-child { border-top: 1px solid var(--moxi-border); }
     .line { display: grid; grid-column: 1 / 6; grid-template-columns: subgrid; align-items: baseline;
             width: 100%; padding: 8px 2px; border: 0; background: none; color: var(--moxi-text); font: inherit;
@@ -88,7 +91,8 @@ export class LauncherLaunches extends LitElement {
     .word.problem, .problem { color: var(--moxi-error); }
     /* Resume at the end of the line, beside the button that opens it, so pressing it
        opens nothing. */
-    .act { grid-column: 6; align-self: center; padding-left: 12px; }
+    .act { grid-column: 6; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+           align-self: center; padding-left: 12px; }
     .act a { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border: 1px solid var(--moxi-border-strong);
              border-radius: 6px; font-size: 13px; color: var(--moxi-text); text-decoration: none; white-space: nowrap; }
     .act a:hover { background: var(--moxi-bg-raised); }
@@ -514,8 +518,10 @@ export class LauncherLaunches extends LitElement {
           model=${row.model ?? nothing}></moxi-ui-harness><span class="name" title=${row.title}>${row.name}</span><span
           class="how">${row.how}</span><span
           class=${row.failed ? "word problem" : "word"} data-field="state">${row.word}</span>
-      </button>${row.resume ? html`<span class="act"><a href=${boxPath("resume", row.resume)} data-act="resume"
-          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a></span>` : nothing}
+      </button>${row.resume || row.pin ? html`<span class="act">${row.resume ? html`<a
+          href=${boxPath("resume", row.resume)} data-act="resume"
+          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}${row.pin
+          ? html`<moxi-ui-pin kind="session" key=${row.pin} label=${row.name}></moxi-ui-pin>` : nothing}</span>` : nothing}
       ${row.failed && row.reason && !open ? html`<p class="reason problem" data-field="reason">${row.reason}</p>` : nothing}
       ${open ? html`<div class="open">
         ${row.where ? html`<p data-field="where">${row.where}</p>` : nothing}

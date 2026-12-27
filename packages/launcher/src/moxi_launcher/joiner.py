@@ -366,6 +366,50 @@ def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     return {"activity": fact}
 
 
+#: The most newest-turn reads `last_at` keeps, by launch and session id.
+LAST_AT_KEPT = 4096
+_last_ats: dict[tuple[str, str], tuple[tuple[str, int, int], str | None]] = {}
+_last_ats_lock = threading.Lock()
+
+
+def last_at(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
+            env: Mapping[str, str]) -> str | None:
+    """When the newest message of `session_id`'s transcript was written, as
+    `read_activity` reads it for a running launch: found in the same root, at most
+    `ACTIVITY_LIMIT` bytes from its end, read again only when the transcript's size or
+    modification time changed since the last read. None without sessions, for a
+    harness the activity read doesn't read (`reads_activity`), for a transcript that is
+    gone, and for one that can't be read. Never raises."""
+    if sessions is None or not session_id or not reads_activity(row.harness):
+        return None
+    try:
+        root = (transcripts_root(sessions, row, env, session_id=session_id)
+                if catalog.traits(row.harness).cache else None)
+        found = sessions.find(row.harness, session_id, root=root)
+        source = next((hit.source for hit in found.hits if not hit.compressed), None)
+        if source is None:
+            return None
+        seen = os.stat(source.path)
+        stamp = (str(source.path), seen.st_size, seen.st_mtime_ns)
+        key = (row.request_id, session_id)
+        with _last_ats_lock:
+            last = _last_ats.get(key)
+        if last is not None and last[0] == stamp:
+            return last[1]
+        window = sessions.window(source, turns=1, limit=ACTIVITY_LIMIT)
+        fact = activity_of(window.records)
+        at = None if fact is None else fact["at"]
+        with _last_ats_lock:
+            _last_ats.pop(key, None)
+            _last_ats[key] = (stamp, at)
+            while len(_last_ats) > LAST_AT_KEPT:
+                del _last_ats[next(iter(_last_ats))]
+        return at
+    except Exception as exc:
+        _log_once(exc, f"reading the last activity of session {session_id} failed")
+        return None
+
+
 def read_waits(each: Pass, launch: Launch) -> dict[str, Any]:
     """`waits` and `covered`, while the launch's own turn is closed: the
     session found as an act finds it but without asking slots, its facts, then its live
@@ -611,8 +655,8 @@ def _prepared() -> tuple[list[Launch], Any | None, Any | None, Any | None, Any |
 
 __all__ = ["ACTIVITY_HARNESSES", "ACTIVITY_LIMIT", "ACTIVITY_TEXT_CHARS", "CACHE_KINDS",
            "COMMS_TIMEOUT_S", "JOIN_BUDGET_S", "JOIN_EVERY", "JOIN_KEEP_S", "JOIN_MAX",
-           "JOIN_THREADS", "READS", "UNCOVERED", "UNTIL_SAME_S", "Joiner", "Kept", "Late",
+           "JOIN_THREADS", "LAST_AT_KEPT", "READS", "UNCOVERED", "UNTIL_SAME_S", "Joiner", "Kept", "Late",
            "Launch", "Pass", "activity_of", "cache_api", "cache_fact", "cache_tick_s",
-           "comms_api", "next_keep_alive", "proc_gone", "read_activity", "read_cache",
+           "comms_api", "last_at", "next_keep_alive", "proc_gone", "read_activity", "read_cache",
            "read_waits", "reads_activity", "sessions_api", "take", "transcripts_root",
            "work"]

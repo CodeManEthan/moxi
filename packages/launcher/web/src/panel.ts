@@ -1083,6 +1083,12 @@ export interface Past {
   held_by: string | null;
   resume_of: string | null;
   relaunch_of: string | null;
+  /** What the launch is called wherever it is listed; absent from an older page server. */
+  name?: string;
+  /** The title the user gave its session; null for none. */
+  title?: string | null;
+  /** When its session's transcript last had a message; null when that can't be read. */
+  last_at?: string | null;
 }
 
 export interface Pasts {

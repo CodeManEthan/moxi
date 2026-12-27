@@ -1572,15 +1572,34 @@ def _one_past_session(conn: sqlite3.Connection,
     return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
 
 
+def _with_last_at(conn: sqlite3.Connection,
+                  entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`entries` with each one's `last_at` (`joiner.last_at`), read for these entries
+    alone: one find and one stat each, the transcript's end read again only when it
+    changed."""
+    sessions = joiner.sessions_api()
+    env = dict(os.environ)
+    out = []
+    for entry in entries:
+        row = None if sessions is None or not entry.get("session_id") else store.get(
+            conn, entry["request_id"])
+        at = None if row is None else joiner.last_at(sessions, row, entry["session_id"], env)
+        out.append({**entry, "last_at": at})
+    return out
+
+
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. With `session` or `request`, each asked alone, the one entry that
-    session id or launch belongs to, or none when no launch holds it. A read of one entry
-    that fails marks only that entry."""
+    liveness and last activity read now. `actor` keeps that actor's launches alone, and
+    `with_session` those known by a session id. With `session` or `request`, each asked
+    alone, the one entry that session id or launch belongs to, or none when no launch
+    holds it. A read of one entry that fails marks only that entry."""
     query = call.query
     _alone(query, "session")
     _alone(query, "request")
     limit, before = _paging(query)
+    by = query.get("actor")
+    with_session = query.get("with_session") is True
     with call.busy("read"):
         try:
             with _store() as conn:
@@ -1597,8 +1616,9 @@ def read_sessions(call: Any) -> dict[str, Any]:
                     found = ([] if request_id == ""
                              else _one_past_session(conn, store.get(conn, request_id)))
                 else:
-                    found = past_sessions(limit=limit, before=before,
-                                          conn=conn).data["sessions"]
+                    found = past_sessions(limit=limit, before=before, conn=conn, by=by,
+                                          with_session=with_session).data["sessions"]
+                found = _with_last_at(conn, found) if conn is not None else found
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])

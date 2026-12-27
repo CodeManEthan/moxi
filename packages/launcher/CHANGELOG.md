@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Home's left side lists your recent launched sessions under Pinned: the launcher's new
+  `recent-sessions` component shows ten, by newest activity, each with its name, last
+  activity time, harness, folder and state, and `Resume` once ended. `Show all launches`
+  adds every other launch's session. The new `session-pin` component is the `session`
+  pin kind: a pinned session shows in Pinned and stays there, greyed, once it ends. Home's
+  Launches rows and the Recent rows carry the pin control.
+- `GET /api/sessions` and `moxi launcher sessions --json` give each entry's `name` and
+  `title`, and the route gives `last_at`, read from the transcript for the entries it
+  returns alone. The route takes `actor` and `with_session` to keep one actor's launches
+  and those known by a session id.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name

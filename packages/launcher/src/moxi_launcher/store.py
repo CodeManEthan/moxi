@@ -1768,15 +1768,26 @@ def session_ids(conn: sqlite3.Connection, request_id: str) -> list[tuple[str, st
 
 
 def log(conn: sqlite3.Connection, *, limit: int | None = None,
-        before: str | datetime | None = None) -> list[LaunchRow]:
+        before: str | datetime | None = None, by: str | None = None,
+        with_session: bool = False) -> list[LaunchRow]:
     """Launches newest first, at most `limit`, only those made before `before` when it is
     given (a time; one with no zone is UTC). Page on by passing the last row's
-    `created_at`."""
+    `created_at`. With `by`, only the launches whose `actor` it is; with `with_session`,
+    only those known by a session id, on the row or in `session_ids`."""
     sql, params = _SELECT, []
+    where: list[str] = []
     if before is not None:
         moment = before if isinstance(before, datetime) else parse_time(before)
-        sql += " WHERE created_at < ?"
+        where.append("created_at < ?")
         params.append(stamp(moment))
+    if by is not None:
+        where.append("actor = ?")
+        params.append(by)
+    if with_session:
+        where.append("(session_id IS NOT NULL OR EXISTS (SELECT 1 FROM session_ids "
+                     "WHERE session_ids.request_id = launches.request_id))")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY created_at DESC, rowid DESC"
     if limit is not None:
         sql += " LIMIT ?"
