@@ -83,6 +83,7 @@ class Reading:
             part = _read(self.grok_part)
             if not _count(self.claude_text, part) and not _count(self.grok_text, part):
                 reasons.append(f"it skips {self.grok_part}")
+        mendable = self.claude is not None and bool(reasons)
         paths = [path for path in (self.claude, self.grok) if path is not None]
         edited = {place.target_key(path) for path in paths
                   if globalfile.is_generated(path)
@@ -91,6 +92,7 @@ class Reading:
         for path in paths:
             if place.target_key(path) in edited and _read(path):
                 reasons.append(f"{path} was edited by hand")
+                mendable = mendable or path == self.claude
         if base.state == "modified" and base.reason and not reasons:
             reasons.append(base.reason)
         if pending is not None:
@@ -102,8 +104,13 @@ class Reading:
         if base.state not in FINE and not self.borrows and not reasons:
             return base
         state = "partly" if reasons and (not self.borrows or len(reasons) > 1) else "ok"
+        if mendable:
+            reasons.append("To stop borrowing, set agents = false under [compat.claude] "
+                           "in Grok's config.toml or set GROK_CLAUDE_AGENTS_ENABLED=false, "
+                           "then run moxi loadout install")
         return replace(base, state=state, reason=". ".join(reasons) or base.reason,
-                       target=str(self.claude if self.borrows else self.grok), code=0)
+                       target=str(self.claude if self.borrows else self.grok), code=0,
+                       mendable=mendable)
 
 
 def reading(source: str | os.PathLike) -> Reading:

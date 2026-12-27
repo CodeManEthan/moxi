@@ -615,9 +615,17 @@ def test_grok_reports_its_own_part_as_skipped_when_it_reads_the_claude_file(lo):
     kit.use_grok()
     (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
     mode(lo, "if-absent")
-    row = _grok_global(install.install())
-    assert row.state == "partly" and "it skips" in row.reason and "global.grok.md" in row.reason
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and "it skips" in row.reason and "global.grok.md" in row.reason
+        assert row.mendable
+        assert "agents = false under [compat.claude]" in row.reason
+        assert "GROK_CLAUDE_AGENTS_ENABLED=false" in row.reason
     assert not harness.global_file("grok").exists()
+    harness.settings_file("grok").write_text("[compat.claude]\nagents = false\n", encoding="utf-8")
+    row = _grok_global(install.install())
+    assert row.state == "ok" and not row.mendable
+    assert "Grok only." in harness.global_file("grok").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("mention", ["@dataclass", "@alice owns this."])
