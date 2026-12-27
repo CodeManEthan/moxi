@@ -109,7 +109,7 @@ def test_prompt_find_in_the_list(typed_shell, ui_contexts, ui_render, case):
         snippet = result.get_by_text(f"You typed: {MARKUP}", exact=True)
         expect(snippet.locator("b")).to_have_text("Écho")
         expect(snippet.locator("script")).to_have_count(0)
-        page.wait_for_function("document.documentElement.scrollWidth === innerWidth")
+        page.wait_for_function("() => document.documentElement.scrollWidth === innerWidth")
         snippet.click()
         expect(result).to_have_attribute("open", "")
         expect(result.get_by_role("link", name="Open", exact=True)).to_be_visible()
