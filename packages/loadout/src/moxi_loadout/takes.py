@@ -267,7 +267,8 @@ class Takes:
     itself, for a harness the core's table gives no folder; such a harness is one of
     loadout's whether or not the core's table has a row for it. `source_suffixes` gives,
     by kind, how a project's own item ends when it stands in this harness's project
-    folder and loadout reads it there as a source.
+    folder and loadout reads it there as a source. `scan_strays` includes the adapter's
+    own user and project folders in the stray scan.
 
     `presence_dirs` names the folders, from its home, that show whether the harness is
     here (`moxi_loadout.presence`): while none holds anything but loadout's own things, it
@@ -294,6 +295,7 @@ class Takes:
     agent_suffix: str = ".md"
     global_form: str = "block"
     place_dirs: Mapping[str, str] = field(default_factory=dict)
+    scan_strays: bool = False
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
     presence_dirs: tuple[str, ...] = ()
     tools: tuple[Tool, ...] = ()
@@ -353,6 +355,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           permissions=Kind("grok-lists", own_keys=("allow", "deny", "ask")),
           mcp=Kind("grok-servers"),
           place_dirs={"skill": "skills", "agent": "agents"},
+          scan_strays=True,
           presence_dirs=(".",),
           tools=GROK_TOOLS,
           borrows={"global": Borrows("claude", "~/.claude", "agents",

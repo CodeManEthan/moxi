@@ -568,7 +568,8 @@ def with_a_limited_agent(world) -> None:
     """An agent that may only read, placed for the user: what Codex can't take away from it
     and what a project can add to it in OpenCode are the longest reasons the page shows."""
     (world.dir / "agents" / "site-reader.md").write_text(
-        "---\nname: site-reader\ndescription: Reads the site.\ntools: Read, Grep, Glob\n---\n"
+        "---\nname: site-reader\ndescription: Reads the site.\ntools: Read, Grep, Glob\n"
+        "permissionMode: plan\n---\n"
         "You read.\n", encoding="utf-8")
     kit.moxi(world.shell, "loadout", "add", "agent", "site-reader", "--user", check=False)
     states = {row["harness"]: row["state"] for row in kit.status(world.shell)["rows"]
@@ -676,8 +677,7 @@ def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_ch
     expect(panel.locator(f'[data-unlisted*="{UNLISTED}"]')).to_have_count(1)
     expect(panel.locator('[data-group="placed"] .prob')).to_have_count(4)
     ui_clip_check(world.page)
-    # With the long skill open, at the desk's widths: in a phone's pane the kit's four
-    # `Read it as` tabs scroll sideways, as the kit's tabs do.
+    # Stay at desk widths so the shelf is still visible beside the pane.
     press(kit.chevron(kit.shelf_row(panel, LONG)))
     frame = panel.locator("moxi-ui-frame")
     expect(frame).to_have_attribute("open", "")
@@ -694,27 +694,47 @@ def test_the_long_reasons_of_a_limited_agent_are_shown_whole(world, ui_clip_chec
     with_a_limited_agent(world)
     panel = kit.open_page(world.page)
     ui_clip_check(world.page)
-    # With the agent open, at the desk's widths, since an agent has the tabs too.
     press(kit.chevron(kit.shelf_row(panel, "site-reader")))
     pane = panel.locator('[slot="pane"]')
     expect(pane).to_contain_text("nothing in codex takes")
-    ui_clip_check(world.page, widths=(1280, 1440, 1920))
+    ui_clip_check(world.page)
     expect(pane).to_contain_text("nothing in codex takes")
 
 
-# The Loadout page's render test: every section, with needs, the folder's lines, long names
-# and descriptions; then with an item open in the pane (a hook: no `Read it as` tabs, which
-# scroll sideways in a phone's pane).
+# The shelf and reading pane with long names and the reasons people need to act on.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
+    loadout_kit.agent(world.home / ".grok" / "agents" / "loose-agent.md", "loose-agent")
     with_a_limited_agent(world)
     with_long_names(world)
-    stray = world.home / ".claude" / "skills" / "loose-end"
-    stray.mkdir(parents=True)
-    (stray / "SKILL.md").write_text("---\nname: loose-end\ndescription: Loose.\n---\nBody.\n",
-                                    encoding="utf-8")
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
+    manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
+                        'matcher = "mcp__a-b__.*"\ncommand = "true"\n'
+                        'harnesses = ["codex"]\n', encoding="utf-8")
+    [hook] = [row for row in kit.status(world.shell)["rows"] if row["name"] == "guard-server"]
+    assert (hook["harness"], hook["state"], hook["mendable"]) == ("codex", "off", True)
+    assert "mcp__a[-_]b__.*" in hook["reason"]
+
     panel = kit.open_page(world.page)
-    expect(panel.locator('[data-shelf-section="strays"]')).to_contain_text("loose-end")
+    expect(panel.locator('[data-group="placed"]')).to_contain_text("guard-server")
+    stray = kit.shelf_row(panel.locator('[data-shelf-section="strays"]'), "loose-agent")
+    press(kit.chevron(stray))
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.get_by_text("It can't move into your loadout:", exact=False)).to_contain_text(
+        "its limits would be lost")
+    expect(pane.get_by_role("button", name="Move into your loadout…")).to_have_count(0)
+
+    press(kit.chevron(kit.shelf_row(panel, "site-reader")))
+    expect(pane.locator('[data-lane="grok"]')).to_contain_text("permissionMode: plan")
+    world.page.set_viewport_size({"width": 390, "height": 844})
+    picker = pane.get_by_role("combobox", name="Read it as")
+    picker.select_option("grok")
+    expect(world.page).to_have_url(re.compile(r"/item/user/agent/site-reader/as/grok$"))
+    expect(picker).to_have_value("grok")
     ui_render(world.page, module="loadout")
-    ui_render(world.page, module="loadout", route="item/user/hook/guard-rm")
+    ui_render(world.page, module="loadout", route="stray/grok/loose-agent")
+    ui_render(world.page, module="loadout", route="item/user/agent/site-reader")
+    ui_render(world.page, module="loadout", route="item/user/hook/guard-server")

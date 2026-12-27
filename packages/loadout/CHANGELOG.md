@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- If you use Grok, the next `moxi loadout install` gives it your skills, agents,
+  global instructions, permission rules and MCP servers. The Loadout page and
+  `moxi loadout status` show what reached Grok and which limits only hold in part.
+  Run `moxi loadout disable skill:NAME@grok` to keep a skill's loadout placement
+  out of Grok, or list the harnesses you want in the item's `harnesses` setting.
+  Grok can still read copies from other harnesses.
 - **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
   worse: loadout now says what a harness doesn't hold, where it only left a note before or
   said nothing. In Codex that is every agent with a `tools` list, and each
