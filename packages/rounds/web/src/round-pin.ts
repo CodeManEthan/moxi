@@ -29,7 +29,7 @@ const STYLES = `
   :host { display: block; color: var(--moxi-text); font-size: 14px; line-height: 20px; }
   .name { overflow-wrap: anywhere; }
   .waits { color: var(--moxi-state-yours); white-space: nowrap; }
-  .fact { display: block; color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
+  .fact { color: var(--moxi-text-dim); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
   moxi-ui-mark { margin-right: 6px; }
   :host([data-closed]) .name { color: var(--moxi-text-dim); }
 `;
@@ -168,7 +168,7 @@ export class RoundPin extends HTMLElement {
     const fact = document.createElement("span");
     fact.className = "fact";
     fact.textContent = row.fact;
-    parts.push(fact);
+    parts.push(document.createTextNode(" "), fact);
     root.replaceChildren(...parts);
   }
 

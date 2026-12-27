@@ -107,8 +107,12 @@ def test_a_board_with_no_round_shows_live_at_0_and_the_feed_s_empty_line(empty_s
 
 
 def test_the_side_shows_live_and_the_feed_s_questions_decisions_and_build_events(shell, ui_contexts):
-    status, board = shell.session().get("/m/rounds/api/rounds")
-    assert status == 200, board
+    def board():
+        status, value = shell.session().get("/m/rounds/api/rounds")
+        assert status == 200, value
+        return value if "rounds" in value else None
+
+    board = page_kit.wait_for(board, 60, what="rounds' first whole board")
     page = _home(shell, ui_contexts)
     sent = _last(page)
     live = sum(1 for one in board["rounds"] for line in one["lines"] if line.get("building"))

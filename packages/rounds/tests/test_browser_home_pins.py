@@ -3,21 +3,21 @@ rounds that starts rounds' real page server, over `page_kit`'s rounds. A round f
 the shell's finder pins; its row says its step, follows the step as the board's topic
 moves it with no reload, and is greyed with `closed` once the round closes. A round with
 questions waiting on the operator says how many, in amber. A round the board doesn't hold
-shows the label the shell stored. Five pins and the finder make one read of the board, as
-one pin does."""
+shows the label the shell stored. A short pin keeps its name and fact on one line and a
+long one wraps with nothing cut off. Five pins and the finder share one read of the board
+and one subscription, counted at the pin component's own client."""
 
 from __future__ import annotations
 
-import collections
+import json
 import re
-from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import freezing
+from moxi_rounds import freezing, opening
 from page_kit import BUSY, FRESH, SHUT, SMALL
 
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
@@ -28,8 +28,8 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 #: The modules the shell keeps: ui and rounds alone.
 ONLY = ("ui", "rounds")
 _FIRST_PAGE_MS = 60_000
-#: The board's route, which every pin and the finder share.
-ROUNDS = "/m/rounds/api/rounds"
+#: A round of a long name, as a real one may be.
+LONG = "kestrel/a-round-with-a-very-long-name-that-keeps-on-going-past-the-side"
 
 
 def _leave_out() -> list[str]:
@@ -75,12 +75,6 @@ def _fact(page, key: str):
 
 def _rounds_dir(shell):
     return page_kit.shell_home(shell) / "notes" / "rounds"
-
-
-def _reads(page) -> list[str]:
-    seen: list[str] = []
-    page.on("request", lambda request: seen.append(urlsplit(request.url).path))
-    return seen
 
 
 def test_a_round_found_in_the_finder_pins_follows_its_step_and_greys_once_closed(shell, ui_contexts):
@@ -161,24 +155,84 @@ def test_a_round_the_board_does_not_hold_shows_its_stored_label(shell, ui_contex
     expect(row).to_contain_text("not found")
 
 
-def test_five_pins_and_the_finder_make_the_reads_of_one_pin(shell, ui_contexts):
-    made = []
-    for keys in ((BUSY,), (BUSY, FRESH, SHUT, SMALL, "kestrel/never-was")):
-        session = shell.session()
-        for key in (BUSY, FRESH, SHUT, SMALL, "kestrel/never-was"):
-            session.post("/m/ui/api/pin", {"act": "remove", "kind": "round", "key": key})
-        _add(shell, *keys)
-        page = ui_contexts(shell).pages[0]
-        seen = _reads(page)
-        _home(page)
-        expect(page.locator("#moxi-side-left .moxi-pinned-row")).to_have_count(len(keys))
-        expect(_fact(page, BUSY)).not_to_have_text("")
-        press(page.get_by_role("button", name="Pin something", exact=True))
-        expect(page.get_by_role("dialog", name="Pin something").get_by_role(
-            "group", name="Rounds").get_by_role("option").first).to_be_visible()
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(1000)
-        made.append(collections.Counter(path for path in seen if path.startswith("/m/rounds/")))
-        page.close()
-    assert made[0][ROUNDS] >= 1 and made[0][ROUNDS] == made[1][ROUNDS], made
-    assert made[0] == made[1], made
+def _rects(page, key: str) -> dict:
+    return _block(page, key).evaluate("""(block) => {
+      const box = (one) => { const r = one.getBoundingClientRect();
+        return {top: r.top, bottom: r.bottom, left: r.left, right: r.right}; };
+      return {block: box(block), name: box(block.shadowRoot.querySelector(".name")),
+              fact: box(block.shadowRoot.querySelector(".fact"))};
+    }""")
+
+
+def test_a_short_pin_keeps_its_name_and_fact_on_one_line_and_a_long_one_wraps(shell, ui_contexts):
+    with page_kit.under(shell):
+        opening.open_round(LONG, description="a round of a long name", by="planner")
+    _add(shell, SMALL, LONG)
+    page = ui_contexts(shell).pages[0]
+    _home(page)
+    expect(_fact(page, SMALL)).not_to_have_text("")
+    expect(_fact(page, LONG)).not_to_have_text("")
+    short = _rects(page, SMALL)
+    assert abs(short["name"]["top"] - short["fact"]["top"]) <= 2, short
+    long = _rects(page, LONG)
+    assert long["fact"]["top"] > long["name"]["top"], long
+    assert long["fact"]["bottom"] <= long["block"]["bottom"] + 2, long
+    assert long["fact"]["right"] <= long["block"]["right"] + 2, long
+
+
+def test_five_pins_and_the_finder_share_one_read_and_one_subscription(shell, ui_contexts):
+    def board():
+        status, value = shell.session().get("/m/rounds/api/rounds")
+        assert status == 200, value
+        return value if "rounds" in value else None
+
+    board = page_kit.wait_for(board, 60, what="rounds' first whole board")
+    stub = f"""window.__pinProbe = {{reads: 0, subs: 0, unsubs: 0, topics: []}};
+const board = {json.dumps(board)};
+export async function api() {{ window.__pinProbe.reads += 1; return {{status: 200, data: board}}; }}
+export function gateway() {{ return false; }}
+export function subscribe(module, topic, cb) {{
+  window.__pinProbe.subs += 1; window.__pinProbe.topics.push(topic);
+  return () => {{ window.__pinProbe.unsubs += 1; }};
+}}
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const times = {{
+  clock: () => "", near: () => "", moment: () => "", day: () => "",
+  date: (at) => {{ const d = new Date(at); return `${{MONTHS[d.getUTCMonth()]}} ${{d.getUTCDate()}}`; }},
+  timeOfDay: (text) => text, parseTimeOfDay: (text) => text,
+}};"""
+    context = ui_contexts(shell)
+    page = context.new_page()
+    page.route("**/m/ui/client.js", lambda route: route.fulfill(
+        status=200, content_type="application/javascript", body=stub))
+    page.route("**/pin-probe", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body="<!doctype html><body><script type=\"module\">"
+             "window.__ready = import('/m/rounds/round-pin.js');</script>"))
+    page.goto("/pin-probe")
+    page.wait_for_function("() => window.__pinProbe !== undefined")
+    keys = [BUSY, FRESH, SHUT, SMALL, "kestrel/never-was"]
+    page.evaluate("""async (keys) => {
+      await window.__ready;
+      window.__options = null;
+      window.addEventListener("moxi-pin-options", (event) => { window.__options = event.detail; });
+      const pin = (key) => { const one = document.createElement("moxi-rounds-round-pin");
+        one.setAttribute("key", key); document.body.append(one); };
+      pin(keys[0]);
+    }""", keys)
+    page.wait_for_function("""() => window.__pinProbe.reads === 1 && window.__pinProbe.subs === 1
+                              && document.querySelector('moxi-rounds-round-pin')
+                                   .shadowRoot.querySelector('.fact')?.textContent !== ''""")
+    page.evaluate("""(keys) => {
+      for (const key of keys.slice(1)) { const one = document.createElement("moxi-rounds-round-pin");
+        one.setAttribute("key", key); document.body.append(one); }
+      const finder = document.createElement("moxi-rounds-round-pin");
+      finder.setAttribute("find", ""); document.body.append(finder);
+    }""", keys)
+    page.wait_for_function("""() => window.__options !== null && window.__options.items.length > 0
+                              && document.querySelectorAll('moxi-rounds-round-pin').length === 6""")
+    page.wait_for_timeout(200)
+    probe = page.evaluate("window.__pinProbe")
+    assert probe == {"reads": 1, "subs": 1, "unsubs": 0, "topics": ["rounds"]}, probe
+    page.evaluate("() => document.body.replaceChildren()")
+    page.wait_for_function("() => window.__pinProbe.unsubs === 1")

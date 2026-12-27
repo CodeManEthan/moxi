@@ -144,6 +144,24 @@ test("the finder offers the open rounds in the board's order, then the closed on
                    ["kestrel/archive", "kestrel/older"]);
 });
 
+test("the finder names a closed round with its project when its label matches another option's", () => {
+  const value = route();
+  value.rounds = ["one", "two", "three", "four", "five"].map((slug) => round(`kestrel/${slug}`));
+  value.closed = [
+    { name: "kestrel/archive", project: "kestrel", flow: "full", ended_at: "2026-12-20T08:00:00Z", how: "closed" },
+    { name: "osprey/archive", project: "osprey", flow: "full", ended_at: "2026-12-20T09:00:00Z", how: "closed" },
+  ];
+  const options = pinOptions(feed(value), UTC);
+  assert.deepEqual(options.items.slice(0, 5).map((one) => one.label),
+                   ["one", "two", "three", "four", "five"]);
+  assert.deepEqual(options.items.slice(5).map((one) => [one.key, one.label, one.words]), [
+    ["osprey/archive", "osprey/archive", "closed Dec 20"],
+    ["kestrel/archive", "kestrel/archive", "closed Dec 20"],
+  ]);
+  const readings = options.items.map((one) => `${one.label} ${one.words}`);
+  assert.equal(new Set(readings).size, readings.length, readings.join(" | "));
+});
+
 test("a failed read is said in the finder, never as an empty list", () => {
   assert.equal(pinOptions(feed(null), UTC), null);
   assert.deepEqual(pinOptions(feed(null, { failure: { why: "The page server didn't answer." } }), UTC),

@@ -17,9 +17,11 @@
 // - A round the board no longer holds is `gone`, and the shell shows the label it stored.
 //
 // A round is named by its slug while the open rounds are of one project, and as
-// `<project>/<slug>` once they are of more than one, as on the Rounds page. The finder
-// offers the open rounds first, in the board's order, then the closed ones, newest first.
-// A board that can't be read sends the finder its reason, never an empty list.
+// `<project>/<slug>` once they are of more than one, as on the Rounds page. In the
+// finder, a closed round whose label would match another option's label is named
+// with its project, so two options never read the same. The finder offers the open
+// rounds first, in the board's order, then the closed ones, newest first. A board
+// that can't be read sends the finder its reason, never an empty list.
 
 import type { Times } from "/m/ui/client.js";
 
@@ -179,9 +181,15 @@ export function pinOptions(feed: PinFeed, clock: Times): PinOptions | null {
   const option = ({ state }: Said, key: string): PinOption =>
     ({ key, label: state.label, words: state.words, mark: state.mark });
   const shut = [...board.closed].sort((a, b) => (b.ended_at ?? "").localeCompare(a.ended_at ?? ""));
+  const items = [...board.rounds.map((one) => ({ ...option(openSaid(board, one, many), one.name), closed: false })),
+                 ...shut.map((one) => ({ ...option(closedSaid(one, many, clock), one.name), closed: true }))];
+  const counts = new Map<string, number>();
+  for (const one of items) counts.set(one.label, (counts.get(one.label) ?? 0) + 1);
+  for (const one of items) {
+    if (one.closed && (counts.get(one.label) ?? 0) > 1) one.label = one.key;
+  }
   return {
-    items: [...board.rounds.map((one) => option(openSaid(board, one, many), one.name)),
-            ...shut.map((one) => option(closedSaid(one, many, clock), one.name))],
+    items: items.map((one) => ({ key: one.key, label: one.label, words: one.words, mark: one.mark })),
     error: "",
   };
 }
