@@ -131,12 +131,10 @@ def test_the_list_reads_agreement_and_commands_change_what_it_shows(tmp_path, mo
 @posix
 @pytest.mark.parametrize("exists", [False, True])
 def test_install_sets_up_a_missing_or_empty_root_without_asking(exists, monkeypatch):
-    from moxi import _install_person
-
     root = home() / "notes"
     if exists:
         root.mkdir()
-    monkeypatch.setattr(_install_person, "person", lambda: pytest.fail("asked"))
+    monkeypatch.setattr("moxi._install_person.person", lambda: pytest.fail("asked"))
     code, out = run()
     assert code == 0, out
     assert (root / ".git").is_dir()
@@ -182,9 +180,7 @@ def test_a_no_to_git_init_leaves_the_dir_alone_and_writes_nothing_in_it():
 
 @posix
 def test_git_init_runs_only_on_a_root_in_no_work_tree(no_terminal, monkeypatch):
-    from moxi import _install_person
-
-    monkeypatch.setattr(_install_person, "person", lambda: pytest.fail("asked"))
+    monkeypatch.setattr("moxi._install_person.person", lambda: pytest.fail("asked"))
     outer = repo(home() / "code", commit=True)
     inside = outer / "notes"
     write(inside, "plan.md", "my notes\n")
@@ -275,7 +271,7 @@ def _tree_bytes(root: Path) -> dict[Path, bytes | None]:
 @pytest.mark.parametrize("kind", ["plain", "git", "empty-git"])
 @pytest.mark.parametrize("answer", ["n", "eof", None])
 def test_unagreed_root_stays_untouched_through_later_commands(kind, answer, monkeypatch):
-    from moxi import _install_person, _settle, terminal
+    from moxi import modules, terminal
     from moxi_notes import doctor, listener, snapshot
 
     root = home() / "notes"
@@ -294,7 +290,7 @@ def test_unagreed_root_stays_untouched_through_later_commands(kind, answer, monk
             raise EOFError
         return answer
 
-    monkeypatch.setattr(_install_person, "person", lambda: answer is not None)
+    monkeypatch.setattr("moxi._install_person.person", lambda: answer is not None)
     monkeypatch.setattr(terminal, "person", lambda: False)
     monkeypatch.setattr("builtins.input", reply)
     code, out = run()
@@ -319,8 +315,8 @@ def test_unagreed_root_stays_untouched_through_later_commands(kind, answer, monk
     assert row.state == "off" and row.fix == "moxi notes setup"
     assert not (moxi.paths.Layout("notes").runtime_dir() / listener.FIRED).exists()
 
-    _settle.record_setup("notes", "0.0.1")
-    monkeypatch.setattr(_install_person, "person", lambda: pytest.fail("asked again"))
+    monkeypatch.setattr(modules, "setup_ran", lambda module: module == "notes")
+    monkeypatch.setattr("moxi._install_person.person", lambda: pytest.fail("asked again"))
     assert run()[0] == 0
     assert moxi_cmd("notes", "setup")[0] == 0
     assert _tree_bytes(root) == before
@@ -329,8 +325,6 @@ def test_unagreed_root_stays_untouched_through_later_commands(kind, answer, monk
 @posix
 @pytest.mark.parametrize("existing_git", [False, True])
 def test_install_enter_agrees_and_asks_only_one_question(existing_git, monkeypatch):
-    from moxi import _install_person
-
     root = home() / "notes"
     if existing_git:
         repo(root, commit=True)
@@ -338,7 +332,7 @@ def test_install_enter_agrees_and_asks_only_one_question(existing_git, monkeypat
         root.mkdir()
     write(root, "draft.md", "my notes\n")
     keys = Keyboard("")
-    monkeypatch.setattr(_install_person, "person", lambda: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     monkeypatch.setattr("builtins.input", keys)
     code, out = run()
     assert code == 0, out

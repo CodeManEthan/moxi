@@ -8,6 +8,8 @@ import io
 import json
 import logging
 import os
+import sys
+from types import SimpleNamespace
 
 import moxi.config
 import pytest
@@ -17,7 +19,7 @@ from moxi_notes import homeguard, setup
 from moxi_notes.guards import GUARDS
 
 from gate_kit import allow_line, notes_repo, private_names
-from notes_kit import configure, git_env, home
+from notes_kit import configure, git_env, home, moxi_cmd
 
 HOME = "/home/quillon"
 LOGIN = "quillon"
@@ -250,17 +252,25 @@ def install_mark(capsys):
     return next(row["install"] for row in rows if row["name"] == "guard.home_paths")
 
 
-def settle_guard(*, before=None):
-    from moxi import _settle, modules
-
-    step = _settle.Settle("notes", modules.load("notes"), before=before)
-    _settle.settle_choices(step)
-    assert step.chosen
-
-
-def test_setup_asks_with_yes_as_the_default_and_enter_records_a_persons_yes(capsys):
+def settle_guard(monkeypatch, *, update=False):
+    """Run install in this test environment with notes already available to settle."""
+    monkeypatch.delenv("MOXI_NOTES_HOME", raising=False)
     notes_repo("notes/secret-gate")
-    settle_guard()
+    code, out, err = moxi_cmd("modules", "--json")
+    assert code == 0, err
+    notes = next(row for row in json.loads(out)["modules"] if row["name"] == "notes")
+    monkeypatch.setattr("moxi.install.install_env",
+                        lambda: SimpleNamespace(python=sys.executable))
+    monkeypatch.setattr("moxi.install.snapshot", lambda python: {"modules": [notes]})
+    if update:
+        code, out, err = moxi_cmd("install", "notes", "--setup-only")
+        assert code == 0, out + err
+    code, out, err = moxi_cmd("install", "notes", "--none")
+    assert code == 0, out + err
+
+
+def test_setup_asks_with_yes_as_the_default_and_enter_records_a_persons_yes(capsys, monkeypatch):
+    settle_guard(monkeypatch)
     assert install_mark(capsys)["settled"] is True
     keys = Keyboard()
     out = io.StringIO()
@@ -293,10 +303,9 @@ def test_a_no_says_nothing_warns_and_is_the_next_default():
     assert setting("guard.home_paths") is True
 
 
-@pytest.mark.parametrize(("before", "expected"), [(None, True), ("0.1.0", False)])
-def test_install_settles_the_guard_and_setup_leaves_it_alone(before, expected, capsys):
-    notes_repo("notes/secret-gate")
-    settle_guard(before=before)
+@pytest.mark.parametrize(("update", "expected"), [(False, True), (True, False)])
+def test_install_settles_the_guard_and_setup_leaves_it_alone(update, expected, capsys, monkeypatch):
+    settle_guard(monkeypatch, update=update)
     assert setting("guard.home_paths") is expected
     mark = install_mark(capsys)
     assert mark["settled"] is True and mark["answered"] is False
