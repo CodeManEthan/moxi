@@ -480,9 +480,10 @@ def mail_state(call: Any) -> dict[str, Any]:
             rows += [(name, mid, "handed") for mid, name in _open_hands(store.conn, "1", [])]
             him = directory.operator_names(store.conn)
             held = {(name, str(mid)) for name, mid, _ in rows}
+            operator_replies = [e for _, who, e in items if who.is_operator]
             out["queued"] = _queued(store, rows, {e.id: who for _, who, e in items}, him)
-            out["owed"] = _owed(items, now, store.conn)
-            out["asks"] = _asks(items, now, held) + [
+            out["owed"] = _owed(items, now, store.conn, operator_replies)
+            out["asks"] = _asks(items, now, held, him, operator_replies) + [
                 {"asker": one["author"], "awaited": OPERATOR_NAME, "message_id": one["message_id"],
                  "at": one["at"], "read": False if (OPERATOR_NAME, one["message_id"]) in held else None}
                 for one in out["owed"]
@@ -519,17 +520,17 @@ def _queued(store: Store, rows, known: dict[str, Authored],
     return [out[name] for name in sorted(out)]
 
 
-def _owed(items, now: float, conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _owed(items, now: float, conn: sqlite3.Connection,
+          operator_replies: list[SentEntry]) -> list[dict[str, Any]]:
     # The asks to the operator, oldest first, that no message from the operator answers by
     # the shared rule, each with who keeps its questions when a module does (`kept_asks`).
-    his = [e for _, who, e in items if who.is_operator]
     out = []
     for r, who, ask in items:
         if who.is_operator or not replies.is_ask(ask, now):
             continue
         if not any(tag_matches(tag, OPERATOR_NAME) for tag in ask.tags):
             continue
-        if replies.answered(ask.id, ask.author, his):
+        if replies.answered(ask.id, ask.author, operator_replies):
             continue
         out.append({"message_id": ask.id, "author": ask.author, "at": float(ask.at),
                     "text": r.line.text})
@@ -539,9 +540,10 @@ def _owed(items, now: float, conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return out
 
 
-def _asks(items, now: float, held: set[tuple[str, str]]) -> list[dict[str, Any]]:
-    # Each agent's open asks to another agent, the newest per pair. `held` is every
-    # (name, message id) the books hold a row for.
+def _asks(items, now: float, held: set[tuple[str, str]], operator_names: frozenset[str],
+          operator_replies: list[SentEntry]) -> list[dict[str, Any]]:
+    # The newest open ask per pair. A verified operator can answer under any name.
+    # `held` is every (name, message id) the books hold a row for.
     by_author: dict[str, list[SentEntry]] = {}
     for _, _, e in items:
         by_author.setdefault(e.author, []).append(e)
@@ -553,7 +555,8 @@ def _asks(items, now: float, held: set[tuple[str, str]]) -> list[dict[str, Any]]
             awaited = identity_of(tag)
             if awaited in (ask.author, OPERATOR_NAME):
                 continue
-            if not replies.answered(ask.id, ask.author, by_author.get(awaited, ())):
+            answers = operator_replies if awaited in operator_names else by_author.get(awaited, ())
+            if not replies.answered(ask.id, ask.author, answers):
                 pairs[(ask.author, awaited)] = ask
     return [{"asker": asker, "awaited": awaited, "message_id": ask.id,
              "at": float(ask.at), "read": False if (awaited, ask.id) in held else None}

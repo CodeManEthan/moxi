@@ -226,6 +226,35 @@ def test_an_ask_to_the_operator_and_itself_has_one_recipient(rig, today):
     assert [(a["awaited"], a["message_id"]) for a in read()["asks"]] == [("operator", posted.id)]
 
 
+@pytest.mark.parametrize("to", [("desk-one",), ("desk-one", "operator")])
+def test_a_reply_under_another_operator_name_answers_every_operator_tag(rig, today, to):
+    rename_operator("desk-two")
+    conn = store.open_write()
+    try:
+        with transaction(conn):
+            conn.execute("INSERT INTO operators (user_id, name, created_at) VALUES (?, ?, ?)",
+                         ("another-operator-id", "desk-one", today.isoformat()))
+    finally:
+        conn.close()
+
+    asked = ask(rig, to=to, ago_s=30)
+    expected = dict.fromkeys(to, asked.id)
+    before = read()
+    assert before["operator_names"] == ["desk-one", "desk-two", "operator"]
+    assert {item["awaited"]: item["message_id"] for item in before["asks"]} == expected
+    assert owed_ids(before) == ([asked.id] if "operator" in to else [])
+
+    post(rig, "someone else's answer", to=(OTHER,), by=MAIN, reply_to=asked.id, posture="none")
+    after_agent = read()
+    assert {item["awaited"]: item["message_id"] for item in after_agent["asks"]} == expected
+    assert after_agent["owed"] == before["owed"]
+
+    his(rig, [OTHER], "answered", reply_to=asked.id, posture="none")
+    after_operator = read()
+    assert after_operator["owed"] == []
+    assert after_operator["asks"] == []
+
+
 def test_an_ask_tags_its_awaited_name_by_the_one_rule(rig, today):
     """A bare tag names the global name: `main` is not `main@proj-a`."""
     asked = ask(rig, to=("main",))

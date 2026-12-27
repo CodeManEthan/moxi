@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A reply under any configured operator name clears the answered ask from the next
+  Comms feed read.
+
 - Open asks to you appear in Home's right feed and link to their Comms threads.
   The Waiting on you tile names the agents and asks it counts.
 
