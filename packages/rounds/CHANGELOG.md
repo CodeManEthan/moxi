@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The merge queue waits for the desktop keyring before running GitHub CLI commands
+  that need it and resumes automatically after the unlock. The queue and doctor
+  show how to clear the wait.
+
 - Finish reports a landing reminder write error and carries on. A retry completes
   a partially written reminder under the same item ID.
 
