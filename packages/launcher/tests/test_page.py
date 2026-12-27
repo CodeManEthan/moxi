@@ -75,6 +75,8 @@ ROUTES = [
     "/api/running",
     "/api/runs",
     "/api/sessions",
+    "/api/start-count",
+    "/api/start-texts",
     "/api/state",
     "/api/targets",
     "/api/title",
@@ -224,6 +226,7 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/queue-remove",
         "/api/queue-tick",
         "/api/resume",
+        "/api/start-count",
         "/api/title",
         # keep-sorted end
     }
