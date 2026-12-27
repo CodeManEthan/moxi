@@ -185,8 +185,18 @@ def test_the_time_check_passes_a_drawn_pointer_and_fails_a_raw_time_beside_it(
 
 def test_a_parked_question_opens_from_the_foot_and_is_unparked(shell, ui_page, ui_press):
     panel = open_panel(ui_page)
-    ui_press(panel.get_by_role("button", name="1 parked question"))
-    ui_press(panel.get_by_role("list", name="Parked questions").get_by_role("button", name="Q4 When does the archive go?"))
+    parked = panel.get_by_role("button", name="1 parked question")
+    # Wheel down to the foot before clicking. Firefox can drop the click after
+    # Playwright's automatic scroll to this offscreen button.
+    expect(parked).to_be_visible()
+    viewport = ui_page.viewport_size
+    ui_page.mouse.move(viewport["width"] / 2, viewport["height"] / 2)
+    ui_page.mouse.wheel(0, viewport["height"])
+    expect(parked).to_be_in_viewport(ratio=1)
+    ui_press(parked)
+    expect(parked).to_have_attribute("aria-expanded", "true")
+    questions = panel.get_by_role("list", name="Parked questions")
+    ui_press(questions.get_by_role("button", name="Q4 When does the archive go?"))
     pop = panel.locator(".pop")
     expect(pop).to_contain_text("Parked by C")
     ui_press(pop.get_by_role("button", name="Unpark"))
