@@ -1,0 +1,22 @@
+{
+  "tip": "e440ae68b2318a96a07b1b364ac300eb9ce4bdd9",
+  "base": "2d71795e060f881eee30be609b0be9df4266873d",
+  "command": "uv run --locked moxi-dev check --base 2d71795e060f881eee30be609b0be9df4266873d",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1369.7,
+  "notes": "launcher: 1 failed, 14562 passed, 9 skipped; the one failure (launcher browser test) passed its rerun alone, so flaky. git 2.43.0 (PPA blocked by proxy); Chromium 1243 symlinked as 1248.",
+  "failure_text": {
+    "tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches": "        for harness in (\"claude\", \"codex\", \"grok\"):\n            box = _box(page, harness)\n>           running = int(box.locator(\"[data-line='sub']\").inner_text().split()[0])\n                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE           IndexError: list index out of range\n\ntests/test_browser_tools.py:237: IndexError"
+  }
+}
