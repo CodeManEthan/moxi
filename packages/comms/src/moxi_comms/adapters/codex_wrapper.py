@@ -346,7 +346,9 @@ class Launch(hosted_wrapper.HostedLaunch):
         where comms' daemon serves the tools the comms command layer one names
         (`MOXI_COMMS_COMMAND`, with its class), by which usage's stop knows it,
         `MOXI_COMMS_SHELL_REACH=off` when the agent's shell can't reach comms, and no
-        lifeline. The tools' token and URL are stamped at the fork (`start`)."""
+        lifeline. `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when the agent keeps its words files in
+        its working folder (`stamp_message_file_dir`). The tools' token and URL are stamped
+        at the fork (`start`)."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
@@ -355,6 +357,7 @@ class Launch(hosted_wrapper.HostedLaunch):
             stamp_command(env, self.comms_path, self.comms_path_class)
         if self.shell_reach_off:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
+        self.stamp_message_file_dir(env)
         env.pop(moxi_proc.LIFELINE_ENV, None)
         return env
 
@@ -482,7 +485,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     choice = _codex_comms(agent)
     comms_tools = bool(getattr(args, "comms_tools", False))
     answer = None
-    if tools_url is not None and not comms_tools:
+    if tools_url is None or not comms_tools:
         # Given goes by the settings as the host will run them, that default included.
         from . import shell_send
 

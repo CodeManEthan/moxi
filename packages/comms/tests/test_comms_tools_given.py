@@ -33,7 +33,9 @@ OFF_WHY = "comms' daemon isn't running"
 PAIR = ("MOXI_COMMS_MCP_TOKEN", "MOXI_COMMS_MCP_URL")
 FULL = "/opt/tools/bin/moxi"
 SPACED = "/opt/my tools/bin/moxi"
-MODE = ["--permission-mode", "acceptEdits"]
+ACCEPT = ["--permission-mode", "acceptEdits"]
+#: `acceptEdits` with the scratch folder, beside the project, among its folders.
+MODE = [*ACCEPT, "--add-dir=../scratch"]
 BYPASS = ["--permission-mode", "bypassPermissions"]
 
 
@@ -47,8 +49,11 @@ def not_served():
 
 @pytest.fixture
 def project(tmp_path, monkeypatch) -> Path:
+    """The working folder, with the launcher's scratch folder stamped beside it."""
     found = tmp_path / "project"
     (found / ".git").mkdir(parents=True)
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setenv("MOXI_LAUNCHER_SCRATCH", str(tmp_path / "scratch"))
     monkeypatch.chdir(found)
     return found
 
@@ -173,7 +178,6 @@ def test_comms_tools_gives_them_where_the_shell_sends(claude, capsys):
 @pytest.mark.parametrize("flags", [[], MODE, BYPASS], ids=["default", "accept", "bypass"])
 def test_not_served_a_launch_carries_no_tools_whatever_it_asks(claude, capsys, monkeypatch, own, flags):
     monkeypatch.setattr(tokens, "mint", lambda: pytest.fail("nothing is minted"))
-    monkeypatch.setattr(shell_send, "answer", lambda *a, **k: pytest.fail("not asked"))
     _code, seen, out = claude(*flags, own=own, endpoint=not_served(), capsys=capsys)
     assert not set(PAIR) & set(seen["env"])
     assert bash_rules(seen["cmd"]) == [] and comms_tool_words(seen["cmd"]) == []
@@ -274,9 +278,15 @@ def test_codex_keeps_tools_if_its_shell_overrides_the_claim_socket(project, tmp_
     assert "MOXI_COMMS_CLAIM_SOCKET" in launch.tools_lines()[0]
 
 
+def writable(*folders) -> list[str]:
+    return ["--option", "sandbox_workspace_write.writable_roots="
+            + json.dumps([str(f) for f in folders])]
+
+
 def test_a_codex_launch_with_the_network_on_sends_from_its_shell(project):
     launch = codex_plan("--sandbox", "workspace-write", "--option",
-                        "sandbox_workspace_write.network_access=true", cwd=project)
+                        "sandbox_workspace_write.network_access=true",
+                        *writable(project.parent / "scratch"), cwd=project)
     assert network(launch) is True and not launch.gives_tools
 
 
@@ -305,8 +315,7 @@ def test_codex_thread_settings_go_by_served_alone(project, argv):
             assert network(on) is False and network(off) is True
 
 
-def test_codex_not_served_is_as_without_tools(project, monkeypatch):
-    monkeypatch.setattr(shell_send, "answer", lambda *a, **k: pytest.fail("not asked"))
+def test_codex_not_served_is_as_without_tools(project):
     for asked in ([], [COMMS_TOOLS_FLAG]):
         launch = codex_plan(*asked, cwd=project, endpoint=not_served())
         assert not launch.gives_tools and launch.tools_lines() == []
@@ -339,20 +348,27 @@ def opencode_found(monkeypatch):
         FULL, context.POSIX, None))
 
 
+@pytest.fixture
+def opencode_outside():
+    """The person's own OpenCode settings let it write outside the project."""
+    write_json(Path(os.environ["HOME"]) / ".config/opencode/opencode.json",
+               {"permission": {"external_directory": "allow"}})
+
+
 def test_no_opencode_to_ask_about_its_shell_gives_the_tools(project, monkeypatch):
     monkeypatch.setattr(opencode_wrapper, "_binary", lambda env: None)
     launch = opencode_plan(cwd=project)
     assert launch.comms_path is None and launch.gives_tools
 
 
-@pytest.mark.usefixtures("opencode_found")
+@pytest.mark.usefixtures("opencode_found", "opencode_outside")
 def test_opencode_with_no_rule_sends_from_its_shell(project):
     launch = opencode_plan(cwd=project)
     assert not launch.gives_tools
     assert launch.tools_lines()[0].startswith("  tools      none: the agent sends from")
 
 
-@pytest.mark.usefixtures("opencode_found")
+@pytest.mark.usefixtures("opencode_found", "opencode_outside")
 def test_an_opencode_project_file_that_asks_gives_the_tools_there_only(project, tmp_path):
     write_json(project / "opencode.json", {"permission": {"bash": "ask"}})
     assert opencode_plan(cwd=project).gives_tools
@@ -361,7 +377,7 @@ def test_an_opencode_project_file_that_asks_gives_the_tools_there_only(project, 
     assert not opencode_plan(cwd=other).gives_tools
 
 
-@pytest.mark.usefixtures("opencode_found")
+@pytest.mark.usefixtures("opencode_found", "opencode_outside")
 def test_the_opencode_agent_the_launch_names_counts(project):
     write_json(project / "opencode.json",
                {"agent": {"careful": {"permission": {"bash": "ask"}}}})
@@ -492,7 +508,7 @@ def test_a_roster_launch_refuses_the_flag(wrapper, project):
 
 # ===================================================== one table over every launch
 
-CLAUDE_LAUNCHES = [[], MODE, BYPASS, ["--permission-mode", "plan"],
+CLAUDE_LAUNCHES = [[], MODE, ACCEPT, BYPASS, ["--permission-mode", "plan"],
                    ["--permission-mode", "dontAsk"], ["--dangerously-skip-permissions"],
                    [*MODE, "--settings", '{"sandbox": {"enabled": true}}'],
                    [*BYPASS, "--disallowedTools", "Bash"], [*MODE, "--tools", "Read"]]
@@ -513,25 +529,24 @@ def table(project, *, endpoint) -> dict:
     rows = {}
     url = endpoint()[0]
     for flags in CLAUDE_LAUNCHES:
-        answer = (None if url is None else shell_send.answer(
+        answer = shell_send.answer(
             "claude", cwd=str(project), env=dict(os.environ), command=f"{FULL} comms",
-            flags=flags))
+            flags=flags)
         given = session.tools_given(url, asked=False, answer=answer)
         rows["claude " + shlex.join(flags)] = ways(
-            tools=given, shell=None if given else (answer.sends if answer else True))
+            tools=given, shell=None if given else url is None or answer.sends)
     for argv in CODEX_LAUNCHES:
         launch = codex_plan(*argv, cwd=project, endpoint=endpoint)
         rows["codex " + shlex.join(argv)] = ways(
             tools=launch.gives_tools,
             shell=None if launch.gives_tools else (
-                launch.shell_answer.sends if launch.shell_answer else
-                not launch.shell_reach_off))
+                not launch.shell_reach_off if url is None else launch.shell_answer.sends))
     for argv in OPENCODE_LAUNCHES:
         launch = opencode_plan(*argv, cwd=project, endpoint=endpoint)
         rows["opencode " + shlex.join(argv)] = ways(
             tools=launch.gives_tools,
             shell=None if launch.gives_tools else (
-                launch.shell_answer.sends if launch.shell_answer else True))
+                url is None or launch.shell_answer.sends))
     acp = acp_plan(cwd=project, endpoint=endpoint)
     rows["acp"] = ways(tools=acp.gives_tools, shell=None if acp.gives_tools else True)
     return rows
@@ -550,7 +565,108 @@ def test_no_launch_goes_from_a_way_to_send_to_none(project):
     for row, got in now_not.items():
         assert "tools" not in got, row
     assert now_served["claude " + shlex.join(MODE)] == {"shell"}
+    assert now_served["claude " + shlex.join(ACCEPT)] == {"tools"}
     assert now_served["claude "] == {"tools"}
     assert now_served["codex "] == {"tools"}
     assert now_served["codex --sandbox danger-full-access"] == {"shell"}
     assert now_served["acp"] == {"tools"}
+
+
+# ============================================== where each launch writes its words files
+
+STAMP = "MOXI_COMMS_MESSAGE_FILE_DIR"
+#: What a launch's agent sends with: comms' tools; its shell, a words file in the folder
+#: comms names for it (`outside`) or in its working folder, as before (`cwd`).
+TOOLS, OUTSIDE, CWD = "tools", "outside", "cwd"
+OPEN = ["--sandbox", "workspace-write", "--option",
+        "sandbox_workspace_write.network_access=true"]
+FULL_ACCESS = ["--sandbox", "danger-full-access"]
+
+#: One row for each launch: the harness, its words, what it sent with before where the
+#: tools are served (`tools` or `shell`; not served it was the shell for all), then what it
+#: sends with now, served and not, with the launcher's folder, which the launcher adds to
+#: the launch where the harness has a row for it; with one inherited from another launch;
+#: and with none.
+PLACES = [
+    ("claude", [], "tools", (TOOLS, CWD), (TOOLS, CWD), (TOOLS, CWD)),
+    ("claude", ACCEPT, "shell", (OUTSIDE, OUTSIDE), (TOOLS, CWD), (TOOLS, CWD)),
+    ("claude", BYPASS, "shell", (OUTSIDE,) * 2, (OUTSIDE,) * 2, (OUTSIDE,) * 2),
+    ("codex", [], "tools", (TOOLS, OUTSIDE), (TOOLS, CWD), (TOOLS, CWD)),
+    ("codex", OPEN, "shell", (OUTSIDE, OUTSIDE), (TOOLS, CWD), (TOOLS, CWD)),
+    ("codex", ["--sandbox", "read-only"], "tools", (TOOLS, CWD), (TOOLS, CWD), (TOOLS, CWD)),
+    ("codex", FULL_ACCESS, "shell", (OUTSIDE,) * 2, (OUTSIDE,) * 2, (OUTSIDE,) * 2),
+    ("opencode", [], "shell", (TOOLS, CWD), (TOOLS, CWD), (TOOLS, CWD)),
+    ("opencode-allows", [], "shell", (OUTSIDE,) * 2, (OUTSIDE,) * 2, (OUTSIDE,) * 2),
+    ("pi", [], "shell", (OUTSIDE,) * 2, (OUTSIDE,) * 2, (OUTSIDE,) * 2),
+    ("acp", [], "tools", (TOOLS, CWD), (TOOLS, CWD), (TOOLS, CWD)),
+]
+
+
+@pytest.mark.usefixtures("judged_as_linux", "opencode_found")
+@pytest.mark.parametrize("is_served", [True, False], ids=["served", "not-served"])
+@pytest.mark.parametrize("folder", ["own", "inherited", "none"])
+@pytest.mark.parametrize("harness, words, before, own, inherited, none", PLACES,
+                         ids=[f"{r[0]}-{' '.join(r[1][:2]) or 'plain'}" for r in PLACES])
+def test_each_launch_is_told_a_folder_it_writes_in(
+        claude, pi, project, monkeypatch, capsys, request, harness, words, before, own,
+        inherited, none, folder, is_served):
+    scratch = project.parent / "scratch"
+    if folder == "none":
+        monkeypatch.delenv("MOXI_LAUNCHER_SCRATCH")
+    monkeypatch.setenv(STAMP, "cwd")    # another session's, which no launch takes over
+    given_folder = folder == "own"
+    endpoint = served() if is_served else not_served()
+    cmd = []
+    if harness == "claude":
+        added = [f"--add-dir={scratch}"] if given_folder else []
+        _code, seen, _out = claude(*words, *added, endpoint=endpoint, capsys=capsys)
+        env, cmd = seen["env"], seen["cmd"]
+    elif harness == "codex":
+        added = writable(scratch) if given_folder and "read-only" not in words else []
+        launch = codex_plan(*words, *added, cwd=project, endpoint=endpoint)
+    elif harness == "pi":
+        _code, asked, _out = pi(endpoint=endpoint, capsys=capsys)
+        env = asked[-1]
+    elif harness == "acp":
+        launch = acp_plan(cwd=project, endpoint=endpoint)
+    else:
+        if harness == "opencode-allows":
+            request.getfixturevalue("opencode_outside")
+        launch = opencode_plan(cwd=project, endpoint=endpoint)
+    if harness in ("claude", "pi"):
+        has_tools = "MOXI_COMMS_MCP_URL" in env
+    else:
+        env, has_tools = launch.env(), launch.gives_tools
+    now = TOOLS if has_tools else CWD if env.get(STAMP) == "cwd" else OUTSIDE
+    assert not (has_tools and STAMP in env)
+    wanted = {"own": own, "inherited": inherited, "none": none}[folder]
+    assert now == wanted[0 if is_served else 1]
+    # Nothing that sent before asks now: served, a launch has the tools or its shell; not
+    # served, its shell, with a folder it writes in or the working folder as before.
+    assert is_served or now != TOOLS
+    # `moxi comms send` typed in the shell runs unasked wherever it did.
+    ran_typed = is_served and before == "shell" and words == ACCEPT
+    assert bash_rules(cmd) == (seven(f"{FULL} comms") if ran_typed else [])
+
+
+@pytest.mark.usefixtures("judged_as_linux")
+def test_the_launch_print_says_why_the_tools_are_given(claude, project, capsys):
+    _code, _seen, out = claude(*ACCEPT, capsys=capsys)
+    (line,) = [ln for ln in out.out.splitlines() if ln.startswith("  tools")]
+    assert line.endswith(
+        f"(it can't write a message file in {project.parent / 'scratch'} unasked)")
+
+
+@pytest.mark.usefixtures("judged_as_linux")
+def test_asked_for_tools_bring_no_allow_rules_as_before(claude, capsys):
+    _code, seen, _out = claude(*ACCEPT, own=[COMMS_TOOLS_FLAG], capsys=capsys)
+    assert bash_rules(seen["cmd"]) == []
+
+
+def test_a_tool_in_its_own_terminal_keeps_the_working_folder(project):
+    args = acp_wrapper.terminal_args(
+        ["--harness", "antigravity", "--name", NAME, "--cwd", str(project), "--", "agy"])
+    launch = acp_wrapper.plan(args, check_profile=lambda _h, _m: None,
+                              endpoint=lambda *_a, **_k: pytest.fail("never asked"),
+                              host=acp_wrapper.TERMINAL)
+    assert launch.env()[STAMP] == "cwd"
