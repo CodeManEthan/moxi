@@ -1,0 +1,58 @@
+{
+  "name": "words-line-b1",
+  "commit": "2930dbcac5c30cabe3e7a2c8528d4afef372b597",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "chromium",
+      "limit_minutes": 40,
+      "steps": [
+        {
+          "node": [
+            "packages/comms/web/test/today-model.test.mjs"
+          ]
+        },
+        {
+          "package": "comms",
+          "files": [
+            "tests/test_page_words.py",
+            "tests/test_page_messages.py",
+            "tests/test_page_mail_state.py"
+          ],
+          "workers": 4
+        },
+        {
+          "package": "comms",
+          "files": [
+            "tests/test_browser_page.py"
+          ],
+          "engine": "chromium",
+          "workers": 0,
+          "only": "test_a_send_end_to_end_then_take_back"
+        },
+        {
+          "package": "comms",
+          "files": [
+            "tests/test_browser_words.py"
+          ],
+          "engine": "chromium",
+          "workers": 2
+        }
+      ]
+    },
+    {
+      "name": "firefox",
+      "limit_minutes": 40,
+      "steps": [
+        {
+          "package": "comms",
+          "files": [
+            "tests/test_browser_words.py"
+          ],
+          "engine": "firefox",
+          "workers": 2
+        }
+      ]
+    }
+  ]
+}
