@@ -50,6 +50,7 @@ from moxi_launcher import presets, store
 
 projects_store = pytest.importorskip("moxi_projects.store", reason="projects is not installed")
 WAIT_S = pytest.importorskip("moxi_ui.testing", reason="ui is not installed").WAIT_S
+ZONE = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed").ZONE
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -166,12 +167,11 @@ def record_terminal(shell: Any) -> None:
     terminal.write(dict(shell.env), path=paths.terminal_record(shell.env))
 
 
-def last(shell: Any, key: str, times: Any) -> str:
-    """The `Launch` line's clause for the newest launch in the project `key`, made today, in
-    the zone and clock of `times`, a `ui_times` arrangement."""
+def last(shell: Any, key: str, times: Any, page: Any) -> str:
+    """The `Launch` line's clause for the newest launch in the project `key`."""
     with kit.launch_log(shell) as conn:
         newest = next(row for row in store.log(conn, before=kit.AHEAD) if row.project_key == key)
-    return f"last launched today {kit.clock_text(newest.created_at, times)}"
+    return f"last launched {kit.near_text(newest.created_at, times, page, say_today=True)}"
 
 
 def made(shell: Any) -> dict[str, Any]:
@@ -183,7 +183,7 @@ def made(shell: Any) -> dict[str, Any]:
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
     """The full install: the four projects, kestrel-web's presets and name template, and a
-    launch there earlier today that has ended."""
+    launch there that has ended."""
     shell = ui_shells(**install(tmp_path_factory.mktemp("full-install"), "projects", "launcher"))
     add_projects(shell)
     file = presets.path(env=shell.env)
@@ -192,6 +192,7 @@ def full_shell(ui_shells, tmp_path_factory):
     status, answer = kit.session(shell).post(SAVE, {"module": "launcher", "key": "name.templates",
                                                     "value": TEMPLATES})
     assert status == 200, (status, answer)
+    kit.wait_for_day(ZONE)
     kit.seed(shell, "kestrel-earlier", target="terminal", cwd=root(shell, "kestrel-web"),
              project_key="kestrel-web", identity="builder-2", **made(shell))
     record_terminal(shell)
@@ -243,6 +244,7 @@ class Launches:
 
 @pytest.fixture
 def launches(full_shell):
+    kit.wait_for_day(ZONE)
     seeded = Launches(full_shell)
     try:
         yield seeded
@@ -356,7 +358,7 @@ def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_r
                            for line in section["lines"]] == [2, 2, 2, 1, 2, 2])
     atlas = report["projects"]["atlas-api"]
     launch = atlas["sections"][1]
-    assert launch["lines"][0]["parts"][1]["text"] == last(full_shell, "atlas-api", ui_times), launch
+    assert launch["lines"][0]["parts"][1]["text"] == last(full_shell, "atlas-api", ui_times, page), launch
     launch["lines"][0]["parts"][1]["text"] = "<last>"
     # Newest first: planner, then builder-1, each saying it runs. Nothing has a latest
     # message: no `at`, and no `last active` part.
@@ -400,7 +402,7 @@ def test_placed_alone_it_reports_what_runs_in_each_project_and_the_opened_ones_r
     }
     first, second = launch["lines"]
     assert [part["text"] for part in first["parts"]][0] == KESTREL_PRESETS
-    assert first["parts"][1]["text"] == last(full_shell, "kestrel-web", ui_times), first
+    assert first["parts"][1]["text"] == last(full_shell, "kestrel-web", ui_times, page), first
     assert second == {"parts": [{"text": f"names sessions like {OWN_NAME}, its own template"}]}
     ui_times.check(page)
 
@@ -440,7 +442,7 @@ def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sess
     expect(item.locator('[data-part="opened"] [data-label="Agents here"] a')).to_have_attribute(
         "href", "/m/ui/#agents?project=atlas-api")
     expect(lines(item, "Launch")).to_have_text(
-        [f"no preset · {last(full_shell, 'atlas-api', ui_times)}", EVERY])
+        [f"no preset · {last(full_shell, 'atlas-api', ui_times, page)}", EVERY])
     expect(lines(item, "Sessions")).to_have_text(["planner · headless", "builder-1 · slot 4"])
     ui_times.check(item)
     # The Sessions row has no link of the launcher's.
@@ -451,7 +453,7 @@ def test_the_opened_project_shows_who_runs_where_its_launch_and_its_running_sess
     expect(lines(item, "Agents")).to_have_text(["ops-watch leads · running now in your terminal"])
     expect(lines(item, "Agents here")).to_have_text(["ops-watch · running"])
     expect(lines(item, "Launch")).to_have_text(
-        [f"no preset · {last(full_shell, 'harbor-infra', ui_times)}", EVERY])
+        [f"no preset · {last(full_shell, 'harbor-infra', ui_times, page)}", EVERY])
     expect(lines(item, "Sessions")).to_have_text(["ops-watch · terminal"])
     ui_times.check(item)
 
@@ -463,7 +465,7 @@ def test_a_project_with_nothing_running_shows_its_presets_last_launch_and_templa
     expect_labels(page, item, ["Folder", "Agents", "Agents here", "Launch"])
     expect(lines(item, "Agents here")).to_have_text(["builder-2 · not running", "reviewer · not running"])
     expect(lines(item, "Launch")).to_have_text([
-        f"{KESTREL_PRESETS} · {last(full_shell, 'kestrel-web', ui_times)}",
+        f"{KESTREL_PRESETS} · {last(full_shell, 'kestrel-web', ui_times, page)}",
         f"names sessions like {OWN_NAME}, its own template"])
     ui_times.check(item)
     # Its lead has no launch running: the launcher says nothing of it.
@@ -504,7 +506,7 @@ def test_a_failed_presets_read_drops_the_preset_clause_and_nothing_else(full_she
     item = opened(page, "kestrel-web")
     expect_labels(page, item, ["Folder", "Agents", "Agents here", "Launch"])
     expect(lines(item, "Launch")).to_have_text([
-        last(full_shell, "kestrel-web", ui_times), f"names sessions like {OWN_NAME}, its own template"])
+        last(full_shell, "kestrel-web", ui_times, page), f"names sessions like {OWN_NAME}, its own template"])
     ui_times.check(item)
 
 
