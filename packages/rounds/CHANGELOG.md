@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A slow GitHub CLI login check gives its own doctor warning and lets the other
+  rounds checks report their results.
+
 - The doctor's leftovers scan starts after it reads the logs and checks candidates'
   Git state concurrently. A slow scan gives its own warning at the lanes' deadline.
 

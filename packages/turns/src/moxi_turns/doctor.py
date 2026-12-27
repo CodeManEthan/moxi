@@ -16,8 +16,9 @@ and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed 
 `endpoint.json` and the Claude Code version; Codex, with the guards hook in the user's
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
 plugin folder; Pi's extension file in the package, `pi` on PATH and turns' extension in
-Pi's global extensions folder; turns' hook in Grok's hooks folder, and its run). Harness probes run side by side, and a probe still unanswered at the deadline
-gives its own warning.
+Pi's global extensions folder; turns' hook in Grok's hooks folder, and its run). turns
+has no doctor command of its own. Harness probes run side by side, and a probe still
+unanswered at the deadline gives its own warning.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
 `sessions` function is asked with the doctor's own environment): `guards` names each guard
@@ -305,7 +306,6 @@ def _probe_process(argv, *, timeout_s: float, env, cwd=None, stdin_data=None):
         return value.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
     return subprocess.CompletedProcess(argv, done.returncode, text(done.stdout), text(done.stderr))
-
 
 
 def Row(name: str, *, ok: bool, detail: str, fix: str | None = None) -> moxi_doctor.Row:  # noqa: N802 -- the adapter row protocol uses this constructor name

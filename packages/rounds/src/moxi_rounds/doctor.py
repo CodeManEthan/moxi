@@ -26,6 +26,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   check --full` as the way through; else `ok`. A repo whose `ci.local` is `"none"` is
   named as meeting the check gate on CI alone, and a queue project whose builds are
   checked by CI (`check_by = "ci"`) as such, with the build workflows it reads.
+  Pending CI rows are read at the end. If they are still pending at the lanes'
+  deadline, the doctor ends the probe and gives a CI warning.
 - queues: for each queue project (`land = "queue"`), `warn` while its queue is paused,
   with the reason and `moxi rounds queue --repo KEY --resume`, and while a member waits
   with no lander running, read from the pid in the lander's lock file without taking
@@ -172,8 +174,8 @@ GIT_TIMEOUT_S = 5.0
 _REBUILD = "moxi rounds list"
 #: How long a lane has to answer to stand right after the check lock row.
 LANES_WAIT_S = 6.0
-#: When to stop waiting for lane answers and the leftovers scan, from the start of rounds' rows. The core
-#: gives the module 10 seconds in all.
+#: When to stop waiting for CI, lane answers and the leftovers scan, from the start
+#: of rounds' rows. The core gives the module 10 seconds in all.
 LANES_DEADLINE_S = 8.5
 #: How many logs one row names before it counts the rest.
 _NAMED = 10
@@ -197,27 +199,42 @@ def rows() -> Iterator[Row]:
     wait_until = min(deadline, time.monotonic() + LANES_WAIT_S)
     asked = _ask_lanes()
     # `gh` asks its server, which the rows before it needn't wait for.
-    ci = _Asked("ci", lambda: list(_ci()))
-    yield from _round_dirs(len(homes), unresolved)
-    readable: dict[Path, bool] = {}
-    yield from _logs(homes, readable)
-    scan = _Asked("leftovers", partial(_leftovers, readable, deadline=deadline))
-    yield _index(homes)
-    yield from ci.row()
-    yield from _queues()
-    yield from _notice_timer()
-    yield from _locks()
-    yield _check_lock()
-    late = []
-    for lane in asked:
-        if lane.answered(wait_until):
-            yield lane.row()
-        else:
-            late.append(lane)
-    yield from _legacy()
-    yield from _private_files()
-    yield from _small_fixes()
-    yield from _as_they_answer(late, scan, deadline)
+    auth = _CiAuth()
+    ci = _Asked("ci", lambda: list(_ci(auth)))
+    try:
+        yield from _round_dirs(len(homes), unresolved)
+        readable: dict[Path, bool] = {}
+        yield from _logs(homes, readable)
+        scan = _Asked("leftovers", partial(_leftovers, readable, deadline=deadline))
+        yield _index(homes)
+        ci_ready = ci.answered(time.monotonic())
+        if ci_ready:
+            yield from ci.row()
+        yield from _queues()
+        yield from _notice_timer()
+        yield from _locks()
+        yield _check_lock()
+        late = []
+        for lane in asked:
+            if lane.answered(wait_until):
+                yield lane.row()
+            else:
+                late.append(lane)
+        yield from _legacy()
+        yield from _private_files()
+        yield from _small_fixes()
+        yield from _as_they_answer(late, scan, deadline)
+        if not ci_ready:
+            if ci.answered(deadline):
+                yield from ci.row()
+            else:
+                auth.close()
+                problem = "The CI check had not finished when the doctor stopped waiting"
+                yield Row(MODULE, "ci", "warn", problem, problem=problem,
+                          fix_words="Try the rounds checks again. If this persists, check gh auth status",
+                          fix_command=["moxi", "doctor", MODULE])
+    finally:
+        auth.close()
 
 
 # -- queues ------------------------------------------------------------------------------
@@ -353,7 +370,7 @@ def _nobody_words(record, repo: str) -> str:
 AUTH_TIMEOUT_S = 10.0
 
 
-def _ci() -> Iterator[Row]:
+def _ci(auth: _CiAuth) -> Iterator[Row]:
     from . import checking, ci
     from . import settings as own
 
@@ -383,7 +400,7 @@ def _ci() -> Iterator[Row]:
             continue
         uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
                            or (found.reads_jobs and found.jobs is None))
-        if uses_default_gh and not _gh_logged_in():
+        if uses_default_gh and not auth.logged_in():
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
                       f"host, so CI can't be read.{about}", f"gh auth login, or {way}")
@@ -391,17 +408,44 @@ def _ci() -> Iterator[Row]:
         yield Row(MODULE, name, "ok", f"the commands that read CI are there.{about}")
 
 
-def _gh_logged_in() -> bool:
-    from .gitreads import git_env
+class _CiAuth:
+    """Own the active gh process while the CI rows are being read."""
 
-    # gh gets the caller's environment less every GIT_ variable, as every process
-    # rounds starts does.
-    try:
-        done = proc.run(["gh", "auth", "status"], timeout_s=AUTH_TIMEOUT_S, stdin_data="",
-                        env=git_env())
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return done.returncode == 0
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._closed = False
+        self._process: proc.ProcId | None = None
+
+    def logged_in(self) -> bool:
+        from .gitreads import git_env
+
+        def remember(process: proc.ProcId) -> None:
+            with self._lock:
+                if self._closed:
+                    # A refusal in this callback makes proc.run end the tree.
+                    raise OSError("the doctor stopped waiting for CI")
+                self._process = process
+
+        with self._lock:
+            if self._closed:
+                return False
+        try:
+            done = proc.run(["gh", "auth", "status"], timeout_s=AUTH_TIMEOUT_S,
+                            stdin_data="", env=git_env(), on_start=remember,
+                            end_leftovers=True, grace_s=0)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        finally:
+            with self._lock:
+                self._process = None
+        return done.returncode == 0
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            process, self._process = self._process, None
+        if process is not None:
+            proc.end_tree(process, grace_s=0, reap=False)
 
 
 # -- finish locks --------------------------------------------------------------------------
