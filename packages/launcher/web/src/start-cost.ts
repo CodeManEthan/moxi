@@ -184,14 +184,17 @@ export class LauncherStartCost extends LitElement {
   }
 
   #row(row: StartRow, position: number, { showFigures, total }: { showFigures: boolean; total: number | null }) {
-    const { figure, tokens, note } = rowWords(row);
+    const hasSwitch = row.fixed === null;
+    const isOn = this.#isOn(row);
+    const followsSwitch = hasSwitch || row.cost?.kind === "text";
+    const switchOff = this.counted?.state === "error" && followsSwitch ? !isOn : undefined;
+    const { figure, tokens, note } = rowWords(row, { switchOff });
     const hasFigure = showFigures && figure !== "";
     const hasMeter = hasFigure && tokens !== null && total !== null && total > 0;
-    const hasSwitch = row.fixed === null;
     const by = [hasFigure ? `figure-${position}` : "", note ? `note-${position}` : ""].filter(Boolean).join(" ");
     return html`<li class="row" data-row=${row.key}>
       ${hasSwitch ? html`<moxi-ui-toggle class="switch" data-row-switch=${row.key} label=${row.label}
-        aria-describedby=${by || nothing} ?on=${this.#isOn(row)} ?disabled=${this.disabled || this.#locked(row)}
+        aria-describedby=${by || nothing} ?on=${isOn} ?disabled=${this.disabled || this.#locked(row)}
         @moxi-toggle-change=${(event: CustomEvent<ToggleChange>) => this.#press(row, event)}></moxi-ui-toggle>` : nothing}
       <span class="name">${row.label}</span>
       ${hasMeter ? html`<moxi-ui-meter class="meter" aria-hidden="true" value=${tokens} max=${total}></moxi-ui-meter>` : nothing}

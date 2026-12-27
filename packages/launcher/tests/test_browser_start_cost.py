@@ -173,6 +173,42 @@ def test_start_cost_retries_both_reads_and_exposes_refusal_words(ui_contexts):
     expect(part.get_by_role("status")).to_have_text("About 830 tokens from Moxi")
 
 
+@pytest.mark.parametrize("was_off", [True, False], ids=["off-to-on", "on-to-off"])
+def test_failed_start_count_hides_the_note_for_the_previous_switch_position(ui_contexts, was_off):
+    page = _opened(ui_contexts, names=_texts(off=[] if was_off else ["memory"]))
+    note = "it won't read your memory" if was_off else "grows to about 250"
+    extra_note = "it won't read extra memory" if was_off else "more memory text"
+    counts = iter([
+        _count(rows=[_row("memory", "Memory", 65 if was_off else None, is_off=not was_off)]),
+        _count(765, rows=[
+            _row("memory", "Memory", None if was_off else 65, is_off=was_off, about=note),
+            _row("memory/text/launch", "Memory", None if was_off else 15,
+                 name="memory", is_off=was_off, about=extra_note, fixed="with the switch above"),
+            _row("notes", "Notes", 42, about="it reads your notes"),
+            _row("launcher", "Launcher", 100, fixed="always there"),
+        ]),
+        _count(state="error", why="failed"),
+    ])
+    page.route(COUNT, lambda route: route.fulfill(json=next(counts)))
+    part = _mount(page)
+    status = part.get_by_role("status")
+    memory = part.get_by_role("switch", name="Memory")
+    expect(status).to_have_text("About 830 tokens from Moxi")
+    memory.click()
+    expect(status).to_have_text("About 765 tokens from Moxi")
+    expect(memory).to_have_accessible_description(f"{'off' if was_off else 'about 65 tokens'} {note}")
+    expect(part.get_by_text(f"{extra_note}; with the switch above", exact=True)).to_be_visible()
+
+    memory.click()
+    expect(part.get_by_text("Moxi couldn't count this. The switches still work.")).to_be_visible()
+    expect(memory).to_have_attribute("aria-checked", "true" if was_off else "false")
+    expect(part.get_by_text(note, exact=True)).to_have_count(0, timeout=5000)
+    expect(memory).to_have_accessible_description("")
+    expect(part.get_by_role("switch", name="Notes")).to_have_accessible_description("it reads your notes")
+    expect(part.get_by_text("with the switch above", exact=True)).to_be_visible()
+    expect(part.get_by_text("always there", exact=True)).to_be_visible()
+
+
 @pytest.mark.parametrize(("why", "message"), [
     ("no-turns", "Nothing is counted here: turns isn't installed, and it does the counting."),
     ("old-turns", "Update moxi-turns"),

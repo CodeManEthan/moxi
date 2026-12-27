@@ -50,6 +50,15 @@ test("the label and note follow the row's count, including unknown and locked ro
     { figure: "", tokens: null, note: "" });
 });
 
+test("a failed count keeps a row's note only when its switch matches the last count", () => {
+  const note = "it won't read your memory";
+  const [memory] = countedRows([], [row("memory", { is_off: true, about: note })]);
+  assert.equal(rowWords(memory, { switchOff: true }).note, note);
+  assert.equal(rowWords(memory, { switchOff: false }).note, "");
+  assert.equal(rowWords({ ...memory, fixed: "with the switch above" }, { switchOff: false }).note,
+    "with the switch above");
+});
+
 test("the total, room, default exclusions and home line use the server's figures and flags", () => {
   assert.equal(totalWords(null, { newName: false }), "counting");
   assert.equal(totalWords(count(), { newName: false }), "About 830 tokens from Moxi");

@@ -165,14 +165,15 @@ export function unlistedWords(count: Count): string {
     ? `Off for every agent: ${count.unlisted.join(", ")}.` : "";
 }
 
-export function rowWords(row: StartRow) {
+export function rowWords(row: StartRow, { switchOff }: { switchOff?: boolean } = {}) {
   const cost = row.cost;
   const isOff = cost?.is_off === true;
   const isLocked = cost?.is_locked === true;
   const tokens = isOff || isLocked ? null : cost?.tokens ?? null;
   const figure = isLocked ? "" : isOff ? "off" : cost === null ? COUNTING
     : tokens === null ? "not known yet" : `about ${numberWords(tokens)}`;
-  const about = cost?.about || (isOff && !isLocked ? "it won't get this text" : "");
+  const showAbout = switchOff === undefined || switchOff === isOff;
+  const about = showAbout ? cost?.about || (isOff && !isLocked ? "it won't get this text" : "") : "";
   return { figure, tokens, note: [about, row.fixed].filter(Boolean).join("; ") };
 }
 
