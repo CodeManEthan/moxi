@@ -1020,7 +1020,11 @@ def _expect_poses(page, left: str, right: str) -> None:
 
 def _calm(page) -> None:
     """The focus on the page's body, out of every field and control."""
-    page.evaluate("() => { document.activeElement?.blur(); }")
+    page.evaluate("""() => {
+      let at = document.activeElement;
+      while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+      at?.blur();
+    }""")
 
 
 def test_the_brackets_open_and_close_each_side_and_the_backslash_both(ui_page):
