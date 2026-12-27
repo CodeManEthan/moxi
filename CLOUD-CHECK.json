@@ -1,0 +1,22 @@
+{
+  "tip": "2eb1535d3334fb689cac65679fd1cbb7afbfb512",
+  "base": "a8aae0a6208bdf0f3098d2aaf448eb359673a14e",
+  "command": "uv run --locked moxi-dev check --base a8aae0a6208bdf0f3098d2aaf448eb359673a14e",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1336.5,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches": "        for harness in (\"claude\", \"codex\", \"grok\"):\n            box = _box(page, harness)\n>           running = int(box.locator(\"[data-line='sub']\").inner_text().split()[0])\n                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nE           IndexError: list index out of range\n\ntests/test_browser_tools.py:237: IndexError\n=============================== warnings summary ==============================="
+  },
+  "notes": "launcher: 1 failed, 14500 passed, 9 skipped; the one failure (IndexError at test_browser_tools.py:237) passed its rerun alone, so flaky. git 2.43.0 (git-core PPA blocked by proxy); no old-git failures seen."
+}
