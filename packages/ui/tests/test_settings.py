@@ -401,10 +401,18 @@ ASKED = [_asked("guard.push", answered=False, suggested=True),
          _key("count", "int", 3, 1)]
 
 
+def _settled_choice():
+    item = _asked("guard.settled", answered=False, value=True)
+    item["install"]["settled"] = True
+    return item
+
+
 def test_an_install_question_carries_its_mark_and_every_other_key_none():
-    keys = _by_name(settings.descriptor("demo", item) for item in ASKED)
+    keys = _by_name(settings.descriptor("demo", item) for item in [*ASKED, _settled_choice()])
     assert keys["guard.push"]["install"] == {"question": "the guard.push question",
-                                             "answered": False, "suggested": True}
+                                             "answered": False, "settled": False, "suggested": True}
+    assert keys["guard.settled"]["install"] == {"question": "the guard.settled question",
+                                               "answered": False, "settled": True, "suggested": False}
     assert keys["guard.force"]["install"]["answered"] is True
     assert keys["count"]["install"] is None
     # An older core prints no mark; a mark of the wrong shape reads as none.
@@ -454,7 +462,7 @@ def test_an_answer_to_a_question_answered_since_the_read_is_a_conflict_and_write
     assert run.writes == []
 
 
-def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module():
+def test_the_review_counts_drawn_open_choices_and_names_the_first_module():
     listing = [{"name": "zeta", "state": "present", "settings": "s.toml",
                 "questions": {"a": "A?"}},
                {"name": "beta", "state": "present", "settings": "s.toml", "questions": {}},
@@ -467,7 +475,7 @@ def test_the_review_counts_drawn_unanswered_choices_and_names_the_first_module()
     def section(module, keys):
         return {"module": module, "keys": [settings.descriptor(module, k) for k in keys]}
     elsewhere = _asked("hidden", answered=False, elsewhere="Set on another page.")
-    sections = [section("alpha", [_asked("x", answered=True), elsewhere]),
+    sections = [section("alpha", [_asked("x", answered=True), _settled_choice(), elsewhere]),
                 section("zeta", ASKED)]
     assert settings.review_of(sections) == {"count": 2, "module": "zeta"}
     assert settings.review_of(sections[:1]) == {"count": 0, "module": None}

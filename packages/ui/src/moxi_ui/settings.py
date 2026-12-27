@@ -25,13 +25,13 @@ same spelling back. A switch table carries one toggle per entry, each named
 `elsewhere`), its value and its default as JSON text (`json`, `default_json`), and
 `changed`: true when the value is not the default (a switch table: when any entry is on).
 
-A key that is one of the module's install questions carries `install` as `show --json`
-gives it, `{question, answered, suggested}`; every other key has `install` null. An
+A key that is one of the module's install choices carries `install` as `show --json`
+gives it, `{question, answered, settled, suggested}`; every other key has `install` null. An
 unanswered one is answered with `POST /api/settings/answer`, which runs `moxi config
 answer` with `--by ui` after the same checks a write makes, and refuses a key the read
 doesn't mark as an install question, or one it marks answered already (a 409: someone
 answered it since the page read it). `GET /api/settings/review` counts the drawn install
-choices left unanswered across the listed modules that declare install questions, and
+choices without an answer or a settled value across the listed modules that declare them, and
 names the first such module in the list's order; it reads only those modules, all of them
 in one fresh process (`shows_argv`) that runs each one's `show --json` as the command
 would, side by side, and prints each answer as it ends. That process is the review's only
@@ -197,9 +197,10 @@ _ENTRY = Out("table", items={
     "locked": Out("bool"),
 })
 
-#: An install question's mark: its text, whether it is answered, whether it is suggested on.
+#: An install choice's text and whether it is answered, settled or suggested on.
 _INSTALL = Out("table", nullable=True, items={
-    "question": Out("string"), "answered": Out("bool"), "suggested": Out("bool"),
+    "question": Out("string"), "answered": Out("bool"), "settled": Out("bool"),
+    "suggested": Out("bool"),
 })
 
 #: One key's field descriptor: `moxi.config.Key`'s fields, its value and source, and
@@ -240,7 +241,7 @@ SETTINGS_SHAPE = {"sections": Out("list", items=SECTION_SHAPE), "listed": _STRIN
 
 CHANGE_SHAPE = {"ok": Out("bool"), "lines": _STRINGS, "warning": _STRING, "fix": _STRING}
 
-#: How many drawn install choices are unanswered, and the first module in the list's
+#: How many drawn install choices wait for review, and the first module in the list's
 #: order that holds one (null when none does).
 REVIEW_SHAPE = {"count": Out("int"), "module": _STRING}
 
@@ -575,13 +576,13 @@ def descriptor(module: str, item: Mapping[str, Any], *, switches: Iterable[str] 
 
 
 def install_of(item: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The key's `install` mark from `show --json`, in its declared shape; None for a key
-    that is no install question, and for a mark an older core doesn't print or one of the
-    wrong shape."""
+    """The key's `install` mark from `show --json`, or None without a readable mark.
+    Marks from an older core read as unsettled."""
     mark = item.get("install")
     if not isinstance(mark, Mapping) or not isinstance(mark.get("question"), str):
         return None
     return {"question": mark["question"], "answered": mark.get("answered") is True,
+            "settled": mark.get("settled") is True,
             "suggested": mark.get("suggested") is True}
 
 
@@ -1242,11 +1243,12 @@ def review_modules(listing: Iterable[Mapping[str, Any]]) -> list[str]:
 
 def review_of(sections: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     """The review answer from `sections`, in the list's order: how many drawn install
-    choices are unanswered, and the first module holding one."""
+    choices wait for review, and the first module holding one."""
     count, first = 0, None
     for section in sections:
         module = section["module"]
-        left = sum(1 for key in section["keys"] if is_unanswered(module, key))
+        left = sum(1 for key in section["keys"]
+                   if is_unanswered(module, key) and key["install"].get("settled") is not True)
         if left and first is None:
             first = module
         count += left
@@ -1267,7 +1269,7 @@ def review_sections(names: Sequence[str], *, cwd: str, env: Mapping[str, str] | 
 
 
 async def review(call: Any) -> dict[str, Any]:
-    """`GET /api/settings/review`: the unanswered install choices, read from the sections
+    """`GET /api/settings/review`: the install choices due for review, read from the sections
     of the listed modules that declare install questions, all in one process
     (`review_sections`)."""
     from moxi import aio
