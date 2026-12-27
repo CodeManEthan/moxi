@@ -74,20 +74,21 @@ export function isDay(text: string): boolean {
 
 /** Whether `group` may stand in `more`: the list's own group keys. */
 export const isMoreGroup = (group: string): boolean =>
-  group === "recent" || group === "found" || group === "earlier" || group === "undated" || isDay(group);
+  group === "recent" || group === "found" || group === "typed" || group === "earlier" || group === "undated" || isDay(group);
 
 /** Whether `group` may stand in `program`: a day, whose program line it names. The
  * sessions with no change time are a day too, `undated`, as the list's answers give it. */
 export const isProgramGroup = (group: string): boolean => group === "undated" || isDay(group);
 
-/** Where a group stands in the list, top to bottom: `recent` (or `found`), the days newest
- * first, `undated`, then `earlier`. */
+/** Where a group stands in the list: `recent`, the days newest first, `undated`, then
+ * `earlier`. In a find, `found` then `typed`. */
 function groupRank(group: string): number {
   if (group === "recent") return 0;
   if (group === "found") return 1;
-  if (group === "undated") return 3;
-  if (group === "earlier") return 4;
-  return 2;
+  if (group === "typed") return 2;
+  if (group === "undated") return 4;
+  if (group === "earlier") return 5;
+  return 3;
 }
 
 /** Orders two groups as the list shows them. */

@@ -147,13 +147,46 @@ export interface Job {
   at: string | null;
 }
 
+/** A switch that waits on the operator: a setting off by default, or a step owed after
+ * landing, with what it is, how it is done and the command that records it. */
+export interface Switch {
+  round: string;
+  id: string;
+  key: string | null;
+  what: string | null;
+  how: string | null;
+  needs: string | null;
+  stage: string | null;
+  at: string | null;
+  asks: string | null;
+  once_done: string | null;
+}
+
 export interface Waiting {
   questions: Entry[];
   /** The parked questions: not put to the operator, listed apart. */
   parked_questions?: Entry[];
   decisions: Entry[];
   waits: Job[];
+  /** The operator's switches; left out by an older board. */
+  switches: Switch[];
   parked: number;
+}
+
+/** Where a started build or an unfinished design stands, as the server works it out:
+ * `place` is `running`, `parked`, `ask` or `stuck`; `step` the stretch it is in now and
+ * `since_at` its start; `last_at` when something last happened to it; `failed` what
+ * last sent it back (`check` or `merge`) while it is to be fixed; `held_by` the ids of
+ * its round's questions that stop its step. `stage` is null for a design. */
+export interface Doing {
+  round: string;
+  stage: string | null;
+  place: string;
+  step: string;
+  since_at: string | null;
+  last_at: string | null;
+  failed: string | null;
+  held_by: string[];
 }
 
 /** One build of the strip. */
@@ -318,6 +351,9 @@ export interface Board {
   notices: UnresolvedNotice[];
   /** Each repo's usual building time, by its key as the projects list writes it. */
   usual: Record<string, Usual>;
+  /** Where each started build and unfinished design stands, oldest commission first;
+   * null until the server has worked it out (before the first whole board). */
+  doing: Doing[] | null;
 }
 
 /** One event of a record. */
@@ -481,7 +517,7 @@ export function parseReading(data: unknown): Reading | null {
 export function soFarData(data: unknown): Record<string, unknown> | null {
   if (!object(data)) return null;
   return { ...data, home: null, read_at: "", state: "up", detail: null, recent: [], unreadable: [],
-           work: [], usual: {} };
+           work: [], usual: {}, doing: null };
 }
 
 /** A mark's `<start>`, the word of one start of the server; null when there is none. */
@@ -521,6 +557,7 @@ export function parseBoard(data: unknown): Board | null {
       parked_questions: list<Entry>(waiting.parked_questions, kept),
       decisions: list<Entry>(waiting.decisions, kept),
       waits: list<Job>(waiting.waits, kept),
+      switches: list<Switch>(waiting.switches, (one) => kept(one) && typeof one.round === "string"),
       parked: typeof waiting.parked === "number" ? waiting.parked : 0,
     },
     recent: list<Recent>(recent, (one) => typeof one.round === "string" && Array.isArray(one.cells)),
@@ -533,6 +570,11 @@ export function parseBoard(data: unknown): Board | null {
     usual: object(data.usual) ? Object.fromEntries(Object.entries(data.usual).filter(
       ([, one]) => object(one) && typeof one.builds === "number" && typeof one.needed === "number")) as Record<string, Usual>
       : {},
+    doing: Array.isArray(data.doing)
+      ? list<Doing>(data.doing, (one) => typeof one.round === "string" && typeof one.place === "string"
+                                         && typeof one.step === "string")
+        .map((one) => ({ ...one, held_by: Array.isArray(one.held_by) ? one.held_by : [] }))
+      : null,
   };
 }
 

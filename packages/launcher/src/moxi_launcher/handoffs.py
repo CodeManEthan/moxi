@@ -162,22 +162,26 @@ class Handoff:
 # -- the key -----------------------------------------------------------------------------
 
 
-def check_key(key: str | None) -> str | None:
-    """`key` when it can be part of a file name, else None (and one log line)."""
+def check_key(key: str | None, *, warn: bool = True) -> str | None:
+    """`key` when it can be part of a file name, else None (and one log line, where `warn`
+    is true)."""
     if not key:
         return None
     if _KEY.fullmatch(key):
         return key
+    if not warn:
+        return None
     log.warning("handoff key %r can't be part of a file name; no handoff is kept for it",
                 key)
     return None
 
 
-def key_of_row(row) -> str | None:
+def key_of_row(row, *, warn: bool = True) -> str | None:
     """A launch's key: its identity without the `@scope`, else its seat's name, else its
-    project key."""
+    project key. A key that can't be part of a file name is None, logged where `warn` is
+    true (`check_key`)."""
     own = _own_name(row)
-    return check_key(row.project_key if own is None else own)
+    return check_key(row.project_key if own is None else own, warn=warn)
 
 
 def own_key_of_row(row) -> str | None:
@@ -517,12 +521,16 @@ def unpicked(where: str | Path, key: str, picked: Iterable[str]) -> list[Handoff
     return [h for h in handoffs(where, key) if newest is None or h.order > newest]
 
 
-def waiting(conn, where: str | Path, key: str) -> Handoff | None:
+def waiting(conn, where: str | Path, key: str, *,
+            given: Iterable[str] = ()) -> Handoff | None:
     """The newest handoff of `key` still waiting for its seat, or None. `conn` is the
-    launch log, or None when it was never made (nothing was picked)."""
+    launch log, or None when it was never made (nothing was picked). `given` names more
+    handoff paths that count as picked: the one given to a launch whose row isn't written
+    yet."""
     from . import store
 
-    left = unpicked(where, key, store.picked(conn, key) if conn is not None else [])
+    picked = store.picked(conn, key) if conn is not None else []
+    left = unpicked(where, key, [*picked, *given])
     return left[0] if left else None
 
 

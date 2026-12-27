@@ -6,6 +6,7 @@ previews."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -22,7 +23,7 @@ from moxi_dev.testing import timed_slack
 
 from moxi_comms import listener, start_preview
 from moxi_comms.adapters import acp, acp_wrapper, codex_wrapper, hosted_wrapper, session
-from moxi_comms.adapters import opencode_wrapper
+from moxi_comms.adapters import opencode_wrapper, shell_send
 from moxi_comms.context import POSIX
 from moxi_comms.daemon import Daemon
 from moxi_comms.mcp.additions import CLAUDE_RULES, SERVER
@@ -59,6 +60,13 @@ def serving(rig):
 def offline(rig):
     """No daemon at all: the rig's is stopped."""
     rig.daemon.stop()
+
+
+@pytest.fixture(autouse=True)
+def judged_as_linux(monkeypatch, pi_shell_available):
+    """Compare preview and wrapper under Linux policy with Pi's default shell present."""
+    monkeypatch.setattr(shell_send, "answer",
+                        functools.partial(shell_send.answer, platform="linux"))
 
 
 def daemon_for(request_, *, tools: bool):
@@ -106,9 +114,11 @@ def text_of(harness: str, **kw) -> str:
 
 # --------------------------------------------------------------------------- the starts
 
-def claude_start(*, scope=None, directors=(), use_policy=True, tools=False) -> str | None:
+def claude_start(*, scope=None, directors=(), use_policy=True, tools=False,
+                 given=None) -> str | None:
     """What comms' listener answers at the start of a Claude Code session as its wrapper
-    builds it (`session.main`), with the tools pair its dry run stamps."""
+    builds it (`session.main`), with the tools pair its dry run stamps where they are
+    `given` (served, `tools`, by default)."""
     from moxi_comms import config
     from moxi_comms import directors as directors_mod
     from moxi_comms.scoping import GLOBAL, qualify
@@ -125,7 +135,8 @@ def claude_start(*, scope=None, directors=(), use_policy=True, tools=False) -> s
     env = s.env()
     url, _why = session.tools_endpoint()
     assert (url is not None) == tools
-    session.stamp_tools(env, url, token=session.MINTED_AT_LAUNCH)
+    session.stamp_tools(env, url if (tools if given is None else given) else None,
+                        token=session.MINTED_AT_LAUNCH)
     return listener.answer(moxi_turns.SessionEvent(event="start", harness="claude",
                                                    session_id=SID, env=env))
 
@@ -181,10 +192,10 @@ def bound(bind_answered, harness: str, *, scope=None):
     ("codex", "terminal", {"text": "launch", "tools": "launch"}),
     ("codex", "headless", {"text": "launch", "tools": "launch"}),
     ("codex", "acp", {"text": "launch", "tools": "launch"}),
-    ("opencode", "slot", {"text": "launch", "tools": "launch"}),
+    ("opencode", "slot", {"text": "launch"}),
     ("opencode", "acp", {"text": "launch", "tools": "launch"}),
-    ("pi", "terminal", {"tools": "launch"}),
-    ("pi", "headless", {"tools": "launch"}),
+    ("pi", "terminal", {}),
+    ("pi", "headless", {}),
     ("copilot", "acp", {"text": "launch", "tools": "launch"}),
     ("antigravity", "acp", {"text": "launch", "tools": "launch"}),
     ("grok", "acp", {"text": "launch", "tools": "launch"}),
@@ -419,7 +430,8 @@ def test_a_wrappers_text_with_the_daemon_off(offline, lookups, monkeypatch, tmp_
 ])
 def test_the_tools_part_names_them_as_the_agents_tool_lists_them(serving, harness, names):
     target = "acp" if harness == "copilot" else "terminal"
-    (tools,) = [p for p in preview(harness, target=target) if p.kind == "tools"]
+    (tools,) = [p for p in preview(harness, target=target, comms_tools=True)
+                if p.kind == "tools"]
     assert (tools.route, tools.text) == ("launch", names)
     assert [json.loads(line) for line in tools.later_text.splitlines()] == definitions(
         "never")
@@ -710,3 +722,175 @@ def test_comms_off_the_start_list_still_counts_on_codex_and_is_unlisted_on_claud
     assert "comms" in claude.unlisted
     assert ("text", "start-list") not in comms_rows(claude)
     assert ("tools", "launch") in comms_rows(claude)
+
+
+# ================================================================ served and given
+
+def kinds(harness: str, **kw) -> set:
+    return {p.kind for p in preview(harness, **kw)}
+
+
+def claude_gives(mode: str | None) -> bool:
+    """Whether the Claude wrapper gives a served launch in `mode` the tools, by its own
+    test (`session.main`)."""
+    choice = session._claude_comms()
+    flags = [] if mode is None else ["--permission-mode", mode]
+    found = shell_send.answer("claude", cwd=os.getcwd(), env=dict(os.environ),
+                              command=None if choice is None else choice.command,
+                              flags=flags)
+    return session.tools_given("served", asked=False, answer=found)
+
+
+@pytest.mark.parametrize("mode, given", [(None, True), ("default", True), ("plan", True),
+                                         ("acceptEdits", False),
+                                         ("bypassPermissions", False)])
+def test_claude_codes_start_where_its_shell_sends_or_not_is_the_real_one(
+        serving, bind_answered, mode, given):
+    bound(bind_answered, "claude")
+    settings = {} if mode is None else {"permission_mode": mode}
+    assert claude_gives(mode) is given
+    assert text_of("claude", **settings) == claude_start(tools=True, given=given)
+    assert ("tools" in kinds("claude", **settings)) is given
+
+
+def test_claude_codes_launch_settings_rows_count(serving, tmp_path):
+    asks = {"permissions": {"ask": ["Bash"]}}
+    assert "tools" in kinds("claude", permission_mode="acceptEdits",
+                            settings=json.dumps(asks))
+    assert "tools" in kinds("claude", permission_mode="acceptEdits",
+                            disallowed_tools=["Bash"])
+    assert "tools" in kinds("claude", permission_mode="acceptEdits", tools=["Read"])
+    assert "tools" in kinds("claude", permission_mode="acceptEdits", agent="reviewer")
+    assert "tools" in kinds("claude", extra_flags=["--permission-mode", "default"])
+    assert "tools" not in kinds("claude", extra_flags=["--permission-mode", "acceptEdits"])
+
+
+def test_pis_rows_that_pick_its_tools_count(serving):
+    assert "tools" not in kinds("pi")
+    assert "tools" in kinds("pi", tools=["read"])
+    assert "tools" in kinds("pi", exclude_tools=["bash"])
+    assert "tools" in kinds("pi", extra_flags=["--no-builtin-tools"])
+
+
+@pytest.mark.parametrize("harness, settings", [
+    ("claude", {"permission_mode": "acceptEdits"}),
+    ("codex", {"sandbox": "danger-full-access"}),
+    ("opencode", {"target": "slot"}),
+    ("pi", {}),
+])
+def test_comms_tools_true_gives_them_where_the_shell_sends(serving, harness, settings):
+    assert "tools" not in kinds(harness, **settings)
+    assert "tools" in kinds(harness, comms_tools=True, **settings)
+
+
+def test_claude_codes_start_with_comms_tools_is_the_one_with_tools(serving, bind_answered):
+    bound(bind_answered, "claude")
+    assert text_of("claude", permission_mode="acceptEdits", comms_tools=True) == \
+        claude_start(tools=True)
+
+
+@pytest.mark.parametrize("sandbox", ["danger-full-access", "workspace-write"])
+def test_codexs_start_with_comms_tools_is_what_its_wrapper_writes(
+        serving, bind_answered, lookups, monkeypatch, tmp_path, sandbox):
+    bound(bind_answered, "codex")
+    written = wrapper_text("codex", monkeypatch, tmp_path, "--sandbox", sandbox,
+                           "--comms-tools")
+    lookups["armed"] = True
+    assert text_of("codex", sandbox=sandbox, comms_tools=True) == written
+    assert "tools" in kinds("codex", sandbox=sandbox, comms_tools=True)
+
+
+def test_an_opencode_project_rule_is_what_its_wrapper_reads(serving, bind_answered,
+                                                            lookups, monkeypatch, tmp_path):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "opencode.json").write_text(json.dumps({"permission": {"bash": "ask"}}),
+                                            encoding="utf-8")
+    bound(bind_answered, "opencode")
+    written = wrapper_text("opencode", monkeypatch, tmp_path)
+    lookups["armed"] = True
+    assert text_of("opencode", target="slot", cwd=str(tmp_path)) == written
+    assert "tools" in kinds("opencode", target="slot", cwd=str(tmp_path))
+
+
+@pytest.mark.parametrize(("settings", "given"), [
+    ({"config": ["formatter=false"]}, False),
+    ({"permission": ['bash."*"=deny', "bash.git=allow"]}, True),
+], ids=["ordinary-config-row", "nested-permission-patterns"])
+def test_opencode_preview_reads_the_options_the_wrapper_reads(
+        lookups, tmp_path, settings, given):
+    composer = pytest.importorskip("moxi_launcher.compose.opencode")
+    options_file = tmp_path / "options.json"
+    options_file.write_text(json.dumps(composer.config_object(settings, "host"), sort_keys=True),
+                            encoding="utf-8")
+    args = opencode_wrapper.build_parser().parse_args(
+        ["--name", NAME, "--options-file", str(options_file)])
+    def endpoint():
+        return "http://127.0.0.1:18450/mcp", ""
+
+    launch = opencode_wrapper.plan(args, cwd=str(tmp_path), endpoint=endpoint)
+    assert launch.gives_tools is given
+    lookups["armed"] = True
+    asked = request_of("opencode", cwd=str(tmp_path), target="slot", **settings)
+    assert start_preview.gives_tools("opencode", asked, served=True) is given
+
+
+@pytest.mark.parametrize("harness, settings", [
+    ("claude", {"permission_mode": "acceptEdits", "comms_tools": True}),
+    ("claude", {}),
+    ("codex", {"comms_tools": True}),
+    ("pi", {"comms_tools": True}),
+])
+def test_not_served_gives_no_tools_part_whatever_the_rows(rig, harness, settings):
+    assert session.tools_endpoint()[0] is None
+    assert "tools" not in kinds(harness, **settings)
+
+
+@pytest.mark.parametrize("settings, given", [
+    ({}, True), ({"permission_mode": "acceptEdits"}, False),
+    ({"permission_mode": "acceptEdits", "comms_tools": True}, True)])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_with_the_daemon_off_the_tools_part_needs_mcp_enabled_and_given(
+        offline, settings, given, enabled):
+    if not enabled:
+        write_config(None, "[mcp]\nenabled = false\n")
+    assert ("tools" in kinds("claude", **settings)) is (enabled and given)
+
+
+def test_a_preview_starts_no_process(serving, bind_answered, lookups, monkeypatch):
+    import subprocess
+
+    lookups["armed"] = True
+
+    def refused(*_a, **_k):
+        raise AssertionError("the preview started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    monkeypatch.setattr(os, "fork", refused, raising=False)
+    for harness, settings in (("claude", {"permission_mode": "acceptEdits"}),
+                              ("claude", {}), ("codex", {"sandbox": "danger-full-access"}),
+                              ("opencode", {"target": "slot"}), ("pi", {}),
+                              ("copilot", {"target": "acp"})):
+        assert preview(harness, **settings) is not None
+
+
+@pytest.mark.parametrize("lead, directors", [(None, ()), ("boss", ()), ("boss", ("chief",))],
+                         ids=["no-lead", "lead", "lead-beside-a-director"])
+def test_the_own_row_with_steering_is_the_one_the_daemon_gives(rig, bind_answered, lead,
+                                                                directors):
+    from moxi_comms.client import DaemonClient, steering
+
+    fields = ("steered_by", "lead", "takes_steer", "steering_told")
+    previewed = start_preview.with_own_row(
+        {"bindings": []}, qualified=NAME, name=NAME, scope="global", adapter="claude-shim",
+        steered_by="director", lead=lead, directors=directors)
+    (row,) = previewed["bindings"]
+    bind_answered(name=NAME, global_=True, adapter="claude-shim",
+                  steering=steering("director", lead, list(directors)))
+    client = DaemonClient(daemon_socket()).connect()
+    try:
+        (bound_row,) = [b for b in client.call("agents")["bindings"]
+                        if b.get("qualified") == NAME]
+    finally:
+        client.close()
+    assert {k: row[k] for k in fields} == {k: bound_row[k] for k in fields}
+    assert row["lead"] == (lead if not directors else None)

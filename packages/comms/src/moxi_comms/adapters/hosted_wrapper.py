@@ -40,8 +40,14 @@ class HostedLaunch:
     comms_path: str | None = None
     comms_path_class: str | None = None
     key: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    #: Where comms' daemon serves the tools (served), and why not where it doesn't.
     tools_url: str | None = None
     tools_why: str = ""
+    #: Whether the launch asked for the tools (`--comms-tools`).
+    tools_asked: bool = False
+    #: Whether the agent's shell sends (`shell_send.answer`), or None where it wasn't
+    #: asked: then a served launch gives the tools.
+    shell_answer: object = None
     resume: str | None = None
     exit_rule: headless_mod.ExitRule | None = None
     brief: str | None = None
@@ -68,6 +74,32 @@ class HostedLaunch:
         return gets_start_text(off=self.start_text_off,
                                harness=getattr(self.agent, "harness", None) or self.KIND,
                                writes_layer_one=self.writes_layer_one)
+
+    @property
+    def gives_tools(self) -> bool:
+        """Whether the agent gets comms' tools (given): served, and asked for or needed
+        by its shell (`session.tools_given`)."""
+        from .session import tools_given
+
+        return tools_given(self.tools_url, asked=self.tools_asked, answer=self.shell_answer)
+
+    @property
+    def given_url(self) -> str | None:
+        """The URL the launch stamps for comms' tools: the served one where they are
+        given, else None."""
+        return self.tools_url if self.gives_tools else None
+
+    def tools_lines(self) -> list[str]:
+        """The launch print's tools line: the tools given, the shell the agent sends
+        from where they are served and not given, nothing where they aren't served."""
+        from .session import shell_line, tools_line
+
+        if self.gives_tools:
+            return [tools_line(self.tools_url, asked=self.tools_asked,
+                               answer=self.shell_answer)]
+        if self.tools_url is not None:
+            return [shell_line(self.shell_answer)]
+        return []
 
     @property
     def headless(self) -> bool:

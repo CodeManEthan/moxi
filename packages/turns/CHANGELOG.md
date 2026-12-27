@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `moxi_turns.codex_hook_trust(file, event, group, handler=0, env=None)` says whether Codex
+  runs one hook of your own, from Codex's files alone: trusted, untrusted, changed since it
+  was trusted, switched off, every hook switched off, or not there. This is interface 17.
+- Live sessions retries the asks read on its minute timer while visible. A failed asks
+  read leaves already shown requests counted on Home, with their words and times hidden
+  until a good read. A queued read is dropped if all requests have since closed.
+
+- A Claude Code session that waits on a permission prompt or a question now shows on Home
+  and Live sessions as an ACP session does: Home counts it and names what it asks, its
+  Home fact says it waits on you, and its Live sessions row is in the waiting group with
+  the ask's time and words. Whether a session waits comes from its `asks`, and what it
+  asks from `/api/asks`, read when a list names an id the page holds no record of; until
+  that read is in, the session waits with no words, so a second ask never shows the
+  first one's. Where `asks` is null, as on a turns from before the field, the pages read
+  `/api/interactions` and the facts' count as before. The phone reads neither.
+
 - The Claude Code runner, 0.3.22, keeps only the real request when a permission wait
   gains one and formats its input after the guards and other hooks have decided.
   The desk keeps watch changes that arrived during an asks read, and a dropped
@@ -19,6 +35,8 @@
   Code. The guards judge every call as before, and the runner still loads on a Claude
   Code without the event, where nothing opens.
 
+- Start preview requests omit launch settings from their repr, keeping inline
+  instructions out of it.
 - The start count skips invalid Windows instruction paths. Claude Code's count strips
   comments in a single pass, handles inline backticks, and recognizes the same user
   instruction directory when the home and project paths differ in case.

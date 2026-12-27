@@ -78,7 +78,10 @@ COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch with its harness's composer: the general one for a plain
-    harness."""
+    harness. A launch under a comms wrapper that takes no `--steered-by` and set to
+    `steered_by = director` gets that row's warning (`common.steering_warning`); one that
+    chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
+    (`common.tools_warning`)."""
     harness = values.get("harness") or "claude"
     if values.get("target") == acp.TARGET:
         composition = acp.compose(values, ctx)
@@ -91,6 +94,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise ValueError(f"no composer for harness {harness!r}")
     else:
         composition = COMPOSERS[harness].compose(values, ctx)
+    for told in (common.steering_warning(values, ctx, composition.argv),
+                 common.tools_warning(values, ctx, composition.argv)):
+        if told is not None:
+            composition = dataclasses.replace(
+                composition, warnings=(*composition.warnings, told))
     if not ctx.compaction_enabled and not composition.compaction_controlled:
         warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
         composition = dataclasses.replace(
@@ -138,7 +146,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             replay: Mapping[str, object] | None = None,
             launch_scratch_dir: str | None = None,
             given: catalog.Settings | None = None,
-            seat: memory_seat.Seat | None = None, persons: bool = False) -> Context:
+            seat: memory_seat.Seat | None = None, persons: bool = False,
+            lead: str | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -161,7 +170,9 @@ def context(values: Mapping[str, object], *, request_id: str,
     launch (`seat_names.is_persons_launch`): an ACP launch whose values carry the
     `mode_from_defaults` mark then takes its mode row unchosen (`Context.acp_saved_mode`),
     and at the row's loosest value it skips the files check and tells the host
-    `--off-posture`, since no file can make the harness ask less."""
+    `--off-posture`, since no file can make the harness ask less. `lead` is the launch's
+    lead as the launch found it (`lead.find`), which a launch with a comms name passes
+    on (`Context.lead`); this looks for none."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
@@ -342,6 +353,11 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
+                   comms_steered_by=(presets.comms_steered_by(comms_api) if comms
+                                     else frozenset()),
+                   lead=lead if comms else None,
+                   comms_tools_wrappers=(presets.comms_tools_wrappers(comms_api) if comms
+                                         else frozenset()),
                    comms_acp=(presets.comms_acp_flags(comms_api)
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
@@ -419,11 +435,13 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
           modules: frozenset[str] | None = None, create: bool = False,
           fork_of_name: str | None = None,
-          seat: memory_seat.Seat | None = None) -> Composition:
+          seat: memory_seat.Seat | None = None,
+          lead: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
     (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
     fresh fork forks ran as (`identity.shown`'s form), read from that session's
-    launch row; a replay fork reads it from its own row.
+    launch row; a replay fork reads it from its own row. `lead` is the launch's lead
+    (`lead.find`), which `preview` and the launch find once and pass here alike.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
@@ -488,7 +506,8 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                      replay if replay is not None else _stamped(request), fork_of_name),
                  launch_scratch_dir=launch_scratch_dir,
                  given=getattr(resolved, "settings", None),
-                 persons=bool(getattr(resolved, "persons_launch", False)))
+                 persons=bool(getattr(resolved, "persons_launch", False)),
+                 lead=lead)
     ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
         composition = compose(values, ctx)

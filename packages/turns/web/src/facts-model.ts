@@ -18,11 +18,12 @@
 // `since`, when that state began: while idle the end of the last turn (the session's
 // `ended_at`), while working the open turn's start (the facts' `turn_started_at`). With
 // neither known the fact has no `since`: turns names no time it did not see. A session
-// with a request open `SHOW_AFTER_S` or more (`ask-words.ts`) keeps its mark, and its
-// fact says `waiting on you`, `since` the oldest such request opened, and `yours: true`.
+// with a request that has counted `SHOW_AFTER_S` or more (`waitsBySession` in
+// `ask-words.ts`) keeps its mark, and its fact says `waiting on you` and `yours: true`,
+// `since` the oldest such request opened once its requests are read.
 
-import { asksBySession, WAITING_ON_YOU } from "./ask-words.ts";
-import type { Interaction } from "./ask-words.ts";
+import { WAITING_ON_YOU, waitsBySession } from "./ask-words.ts";
+import type { Reads } from "./ask-words.ts";
 import type { Feed, Session, SessionList } from "./feed.ts";
 import { stateOf } from "./rows-model.ts";
 
@@ -120,7 +121,7 @@ export interface HomeFact {
   words: string;
   /** An ISO time: the oldest open request's while the session waits on the person, else
    * the last turn's end while idle, the open turn's start while working; absent when
-   * turns doesn't know it. */
+   * turns doesn't know it, or while the requests are not read. */
   since?: string;
   yours?: true;
 }
@@ -139,19 +140,23 @@ export function sinceOf(session: Session, inTurn: boolean): number | null {
 
 /** What the `session-facts` component reports to Home for the list: null when there is
  * none or its first scan hasn't finished, else a fact for each session in `liveOf`, in
- * its order. `records` are the open requests, null when they were not read; `now` the
- * server's time, by which a request has been open long enough to show. */
-export function homeFacts(list: SessionList | null, records: readonly Interaction[] | null = null,
+ * its order. `reads` are the requests as read (`ask-words.ts`), null when none waits;
+ * `now` the server's time, by which a request has counted long enough to show. */
+export function homeFacts(list: SessionList | null, reads: Reads | null = null,
                           now: number | null = null): HomeReport | null {
   if (list === null || !list.listed) return null;
   const byClaim = new Map(list.sessions.map((session) => [claimOf(session), session]));
-  const asks = records === null || now === null ? null : asksBySession(records, list.sessions, now);
+  const asks = reads === null || now === null ? null : waitsBySession(list.sessions, reads, now);
   const stamp = (at: number): string => new Date(at * 1000).toISOString(); // noqa: MX7 -- a machine stamp in Home's facts
   const facts = Object.entries(liveOf(list)).map(([key, live]): HomeFact => {
     const mark = live.in_turn ? "working" : "idle";
     const session = byClaim.get(key);
     const open = session === undefined ? undefined : asks?.get(session.key);
-    if (open !== undefined) return { key, mark, words: WAITING_ON_YOU, since: stamp(open[0].opened_at), yours: true };
+    if (open !== undefined) {
+      const waits: HomeFact = { key, mark, words: WAITING_ON_YOU, yours: true };
+      if (open.since !== null) waits.since = stamp(open.since);
+      return waits;
+    }
     const fact: HomeFact = { key, mark, words: live.state };
     const at = session === undefined ? null : sinceOf(session, live.in_turn);
     if (at !== null) fact.since = stamp(at);

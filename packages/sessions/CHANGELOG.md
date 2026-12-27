@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
+  When two endpoints share a Sessions route, their cards show the requests without
+  links or launcher locations, and the shared row carries no ask summary.
+- At the desk, Claude Code requests lead their Sessions rows and appear in Waiting
+  on you with the full request and where to answer it.
+- Sessions find clears old excerpts from paged name results when prompt search is unavailable.
+  Bold text follows the search's case matching for each word.
+- Sessions find includes matches from your typed prompts when they can be searched.
+  Matching rows show an excerpt with the matched words in bold.
 - Waiting on you cards omit the session link and show the subagent ID when two live
   sessions share an ID. Live chat also uses the subagent ID in that case.
 - Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request

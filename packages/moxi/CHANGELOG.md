@@ -2,9 +2,19 @@
 
 ## Unreleased
 
+- `moxi.owned` reads the files each process has mapped from its `maps` on Linux, in place
+  of the much slower `smaps`, and names the same files. `mount_table()`, new, reads the
+  mount points once, and `tree_problem` and `mount_points` take them as `mounts=`, so a
+  listing of thousands of folders reads the table once. `changed_since` walks a large
+  tree in less time, with the same answer.
 - `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
   one slow row at the end lost them all. The row that says the check did not finish still
   fails, and now says how many rows came and that the rest was not looked at.
+- `moxi.run.run_unit(env)`, new: which unit's run a process is in, as `<module>/<name>`,
+  or None. The gate gives its command `MOXI_RUN_UNIT` (`moxi.run.RUN_UNIT_ENV`), naming the
+  unit and the gate's own process, which counts only while that gate runs. For a wrapped
+  systemd timer, the lookup finds `INVOCATION_ID` in the asking process's Moxi home until
+  `--result` clears the start stamp. No unit file changes.
 - `moxi.paths.socket_path` and `moxi.ipc.address` take `make=False` to resolve a short
   Unix socket address without creating its directory or changing its permissions.
 - `moxi.owned.Processes.using` looks a folder up in the sorted paths of the processes it

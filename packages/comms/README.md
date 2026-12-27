@@ -25,7 +25,8 @@ your home directory, and the CLI and the adapters reach the daemon over a local 
 (a Unix socket on Linux and macOS, a named pipe on Windows).
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
-`[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
+`[mcp] enabled = false` in the config file and a daemon restart turn it off. A launch gets
+the tools only where its agent needs them (*Which sessions get comms' tools* below). Any account
 on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/security.md)
 before using comms on a machine other people log in to.
 
@@ -270,6 +271,40 @@ wait applies. These holds apply at every
 govern only comms handing mail to a session: a session that reads its own mail through
 the connector's `check_messages` gets every unread message whatever its wait or stuck
 mark, and that read clears the message's wait.
+
+### Which sessions get comms' tools
+
+With `[mcp] enabled` (the default) and the daemon serving the tools, a wrapper gives
+them to a session whose launch asks for them (`--comms-tools`), whose agent's shell
+can't send, or about which that can't be told. Every other session sends from its shell
+with `moxi comms`, and its start text is the shell form. A launch the daemon serves no
+tools to is as it would be with no tools at all, whatever it asks.
+
+Before each launch the wrapper reads the launch's own words and the harness's saved
+settings, as the launcher reads them (its interface 18), from the user's, the
+project's and the administrator's files; nothing is started, sent or written. It
+decides:
+
+| Launch | Sends from its shell | Gets the tools |
+| --- | --- | --- |
+| Claude Code (`moxi comms claude`) | mode `acceptEdits` or `bypassPermissions`, with no sandbox switched on, no ask or deny rule on the shell or a write, and a `--tools` list that keeps the shell and `Write` | any other mode; a sandbox; such a rule or list; an agent named for the session (`--agent`, or `agent` in its settings); `--bare`, `--restricted` or `--setting-sources`; `bypassPermissions` that stands only in a project's own settings, or that a settings file switches off; an administrator's settings file; on Windows any mode but `bypassPermissions`; in `acceptEdits`, a comms command that needs quotes |
+| Codex (`moxi comms codex`) | `danger-full-access`, or `workspace-write` with the network on, and no shell restriction in its options or config layers | a sandbox with the network off (the default where the tools are served), `read-only`, a permission profile, an administrator's `requirements.toml`, a command rule that asks or denies, the shell tool switched off, a `shell_environment_policy` that can filter or replace the environment needed to send |
+| OpenCode (`moxi comms opencode`) | the agent it runs (`build` unless named) with no ask or deny on `*`, `bash`, `edit` or `write` | such a rule; an agent the settings don't name, one described in a Markdown file, or OpenCode's own `plan`; OpenCode settings in the environment |
+| Pi (`moxi comms pi`) | with Pi's own tools and a known default shell | a launch flag that picks its tools (`--tools`, `--exclude-tools`, `--no-tools`, `--no-builtin-tools`), a saved `defaultTools` that does more than add some, a custom shell path or command prefix, or a default shell that can't be confirmed |
+| ACP host (`moxi comms acp`) | can't be told: its session can change its mode, and its host may ask a person at each call | always |
+| Terminal host (`moxi comms terminal`) | always | never: it takes no tools |
+
+Whatever the row, comms gives the tools when it can't tell: no launcher installed, one
+older than interface 18 or one whose reading fails, a reading that doesn't know the
+harness, a settings file it can't read, or no `moxi` script of this install to name.
+The launch print says which: a `tools` line with the URL and ` (asked for)` or why, or
+`tools      none: the agent sends from its shell (why); --comms-tools gives it them`. A
+Claude Code session in `acceptEdits` without the tools gets allow rules for the comms
+verbs it sends with (`Bash(<command> send:*)`, and the same for `reply`, `agents`,
+`whoami`, `history`, `remove` and `help`), naming the command its start text names.
+`--dry-run` says what the launch would do. To keep the tools for one launch, pass
+`--comms-tools` to `moxi comms claude`, `codex`, `opencode`, `pi` or `acp`; a roster
+launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 
 ## Features
 

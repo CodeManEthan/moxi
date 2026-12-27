@@ -45,6 +45,13 @@
 // Pinned section first (`pinned.ts`): the pins in order, a finder to pin more, and an item
 // on the left strip for `Pinned` and for each pin. With no kind, nothing of it is drawn
 // and nothing is asked for.
+//
+// The panel keys (`panelKey`): `[` opens or closes the left side, `]` the right, `\` closes
+// both or brings back what was open, and `P` presses the focused row's `<moxi-ui-pin>`, or
+// unpins a focused row of Pinned. They act outside text fields and modal dialogs only,
+// once for a key held down, and only while the root's `data-panel-keys` is not `off`
+// (`panels.keys`); then the toggles' tooltips name them. While the launch box's options panel is open, `]` does nothing and `\` takes the
+// left side alone.
 
 import { arrangeChildren } from "./child-order.ts";
 import type { ComponentInfo } from "./client.ts";
@@ -59,8 +66,8 @@ import type { Count } from "./home-count-model.ts";
 import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
   DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, canOpen, clampWidth, intent, isFilter, layout, nudge, readKept, readSections, stripCount, stripIndex, windowKind,
-  writeKept,
+  RIGHT_MIN, bothKey, canOpen, clampWidth, intent, isFilter, keysOn, layout, nudge, panelKey, readKept,
+  readSections, stripCount, stripIndex, toggleTip, windowKind, writeKept,
 } from "./panel-model.ts";
 import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
 import { bindOpen, setShowsState } from "./panels.ts";
@@ -71,6 +78,7 @@ import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
 import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
 import type { Review } from "./review-model.ts";
+import { isTextField } from "./text-field.ts";
 import type { PanelBlock, PinKind } from "./views.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
@@ -358,6 +366,62 @@ interface StripItem {
   opens?: () => void;
 }
 
+/** The rows `P` looks in for a pin: list items, table rows and the kit's rows. */
+const PIN_ROWS = "li, tr, [role=row], [role=listitem], moxi-ui-row";
+
+/** A `<moxi-ui-pin>`, as `P` presses it. */
+type PinControl = Element & { toggle?: () => Promise<void> };
+
+/** Whether a key event's composed `path` passes through an open modal dialog, which keeps
+ * the page behind it still. */
+function inModal(path: readonly EventTarget[]): boolean {
+  return path.some((node) => node instanceof HTMLDialogElement && node.matches(":modal"));
+}
+
+/** Whether focus is retargeted to a closed shadow host that cannot itself take focus. */
+function hasHiddenFocus(node: Element | null): boolean {
+  if (!(node instanceof HTMLElement) || node.shadowRoot !== null || node.hasAttribute("tabindex")
+      || node.tabIndex !== -1 || node === document.body || node === document.documentElement) return false;
+  const root = node.getRootNode();
+  if (!(root instanceof Document || root instanceof ShadowRoot) || root.activeElement !== node) return false;
+  // Browsers can focus a scroll area even though its tabIndex is -1.
+  const { overflowX, overflowY } = getComputedStyle(node);
+  const scrollsX = (overflowX === "auto" || overflowX === "scroll") && node.scrollWidth > node.clientWidth;
+  const scrollsY = (overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight;
+  return !scrollsX && !scrollsY;
+}
+
+/** Whether `node` starts a row. The kit row's internal table lines are part of the host row. */
+function isPinRow(node: Element): boolean {
+  if (!node.matches(PIN_ROWS)) return false;
+  const parent = node.parentNode;
+  return !(node.localName === "div" && node.getAttribute("role") === "row"
+    && parent instanceof ShadowRoot && parent.host.localName === "moxi-ui-row");
+}
+
+/** The first pin among `parent`'s displayed descendants, stopping at any other row. */
+function pinIn(parent: Element | ShadowRoot): PinControl | null {
+  const parts = parent instanceof HTMLSlotElement && parent.assignedNodes().length > 0
+    ? parent.assignedElements() : parent.children;
+  for (const part of parts) {
+    if (isPinRow(part)) continue;
+    if (part.localName === "moxi-ui-pin") return part;
+    const found = pinIn(part.shadowRoot ?? part);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+/** The focused pin control, or the pin in the nearest row on the key event's path. */
+function rowPin(path: readonly EventTarget[]): PinControl | null {
+  for (const node of path) {
+    if (!(node instanceof Element)) continue;
+    if (node.localName === "moxi-ui-pin") return node;
+    if (isPinRow(node)) return pinIn(node.shadowRoot ?? node);
+  }
+  return null;
+}
+
 /** The shell's side panels: the toggles, the strips, the open sides and the page area.
  * With no section on Home, it leaves the document as it found it. */
 function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement,
@@ -416,6 +480,19 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   rightCount.className = "moxi-panel-count";
   rightCount.hidden = true;
   rightButton.append(rightCount);
+  /** The sides `\` closed last, which it brings back. */
+  let brought: Side[] = [];
+
+  /** The toggles' tooltips, which name their keys while the root has them on. */
+  function titleToggles(): void {
+    const on = keysOn(document.documentElement.dataset.panelKeys);
+    leftButton.title = toggleTip("left", on);
+    rightButton.title = toggleTip("right", on);
+  }
+  titleToggles();
+  // The settings view sets the root's `data-panel-keys` after a save.
+  new MutationObserver(titleToggles).observe(document.documentElement,
+                                             { attributes: true, attributeFilter: ["data-panel-keys"] });
 
   function save(): void {
     try {
@@ -442,15 +519,39 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
 
   function onToggle(side: Side, forceOpen: boolean): void {
     if (side === "right" && optionsWidth > 0) return;
-    const windowPx = window.innerWidth;
-    const now = intent(windowPx, kept, session)[side];
-    const next = forceOpen ? true : !now;
+    const now = intent(window.innerWidth, kept, session)[side];
+    setOpen(side, forceOpen ? true : !now);
+    draw();
+  }
+
+  /** Opens or closes `side` for this visit, and keeps it in a docking window. */
+  function setOpen(side: Side, next: boolean): void {
     session[side] = next;
-    if (windowPx >= DOCK_FROM) {
+    if (window.innerWidth >= DOCK_FROM) {
       kept[side].open = next;
       save();
     }
+  }
+
+  /** `[`, `]` or `\`: true when a side there took it. The right side takes none while the
+   * options panel is over it. */
+  function onSideKey(key: Side | "both"): boolean {
+    const now = current;
+    if (now === null) return false;
+    const there = (["left", "right"] as const).filter((side) => now[side].pose !== "none"
+                                                             && !(side === "right" && optionsWidth > 0));
+    if (key !== "both") {
+      if (!there.includes(key)) return false;
+      onToggle(key, false);
+      return true;
+    }
+    if (there.length === 0) return false;
+    const open = there.filter((side) => now[side].pose === "docked" || now[side].pose === "over");
+    const next = bothKey(there, open, brought);
+    brought = next.kept;
+    for (const side of there) setOpen(side, next.open.includes(side));
     draw();
+    return true;
   }
 
   function glyph(name: string): HTMLElement {
@@ -969,6 +1070,24 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     // The Pinned finder takes Escape in its window handler.
     if (event.key !== "Escape" || event.defaultPrevented || optionsWidth > 0 || pinned.finderOpen) return;
     if (!closeOver()) return;
+    event.preventDefault();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    const path = event.composedPath();
+    const focus = path[0] instanceof Element ? path[0] : null;
+    const key = panelKey(event, { on: keysOn(document.documentElement.dataset.panelKeys),
+                                  typing: isTextField(focus) });
+    if (key === null || inModal(path) || hasHiddenFocus(focus)) return;
+    if (key === "pin") {
+      if (!pinned.pinKey(path)) {
+        const control = rowPin(path);
+        if (typeof control?.toggle !== "function") return;
+        void control.toggle();
+      }
+    } else if (!onSideKey(key)) {
+      return;
+    }
     event.preventDefault();
   });
   document.addEventListener("click", (event) => {

@@ -251,7 +251,8 @@ def test_interface_2_holds_its_names():
         "chat_link", "ChatLink", "operator_words", "OperatorWords",
         "keeps_person_mark", "end_replies", "keeps_marked_replies",
         "leaves_start_text_out",
-        "LEAD_ENV", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS"}
+        "LEAD_ENV", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS",
+        "COMMS_TOOLS_WRAPPERS"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
