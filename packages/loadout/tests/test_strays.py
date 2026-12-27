@@ -181,6 +181,21 @@ def test_groks_project_strays_are_scoped_and_its_placements_are_excluded(lo, tmp
     assert not paths_of(install.status(Scope(user=True)))
 
 
+def test_stray_scan_uses_the_custom_grok_skills_dir(lo, tmp_path):
+    from moxi import config
+
+    default_dir = kit.use_grok().parent / "skills"
+    hand_skill(default_dir, "in-default")
+    custom_dir = tmp_path / "custom-skills"
+    skill = hand_skill(custom_dir, "in-custom")
+    config.add_item("moxi", "harnesses", {"name": "grok", "skills": str(custom_dir)}, by="test")
+
+    found = install.status(Scope(user=True)).as_json()["strays"]
+    assert [stray for stray in found if stray["harness"] == "grok"] == [
+        {"path": os.fspath(skill), "harness": "grok", "kind": "skill"},
+    ]
+
+
 def test_take_refuses_a_path_that_is_no_stray_and_a_name_loadout_holds(lo, tmp_path):
     with pytest.raises(strays.Refused, match="no stray"):
         strays.take(kit.claude() / "review")

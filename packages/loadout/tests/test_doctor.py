@@ -105,10 +105,26 @@ def test_doctor_says_which_parts_grok_reads_from_claudes_global_file(lo):
     assert install.install().code == 0
 
     row = by_name(doctor.rows())["global"]
+    assert (row.state, row.fix) == ("warn", "moxi loadout global show --diff")
     assert "grok partly (reads the shared text in " in row.detail
     assert "CLAUDE.md" in row.detail
     assert "it also reads " in row.detail and "global.claude.md" in row.detail
     assert "it skips " in row.detail and "global.grok.md" in row.detail
+
+
+def test_doctor_names_the_parts_when_grok_reads_its_own_global_file(lo):
+    kit.use_grok()
+    kit.manifest(lo, '[global]\nmode = "if-absent"\n')
+    claude = kit.claude().parent
+    claude.mkdir(parents=True, exist_ok=True)
+    (claude / "CLAUDE.md").write_text("My Claude instructions.\n", encoding="utf-8")
+    (claude / "more.md").write_text("Imported instructions.\n", encoding="utf-8")
+    (lo / "global.md").write_text("Shared instructions.\n@more.md\n", encoding="utf-8")
+    (lo / "global.grok.md").write_text("Grok instructions.\n", encoding="utf-8")
+    assert install.install().code == 0
+
+    row = by_name(doctor.rows())["global"]
+    assert "grok partly (global.md, global.grok.md)" in row.detail
 
 
 def test_an_item_that_holds_partly_and_cannot_be_mended_is_no_fault_and_is_named(lo):

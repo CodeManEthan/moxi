@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import loadout_kit as kit
 import pytest
 from moxi.git import FAILED, OK, Answer
 
@@ -168,6 +169,27 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     assert forms["codex"]["text"] == "name = 'rev'\n"
     assert forms["claude"]["text"].endswith("Review.\n")
     assert (forms["opencode"]["state"], forms["opencode"]["text"]) == ("not-given", None)
+
+
+@pytest.mark.parametrize(("present", "recipient", "state"), [
+    (False, "grok", "missing"),
+    (True, "claude", "not-given"),
+])
+def test_a_grok_lane_shows_a_named_placement_or_a_present_home(loadout_dir, present,
+                                                              recipient, state):
+    kit.configure(loadout_dir)
+    kit.skill(loadout_dir / "skills", "review")
+    kit.manifest(loadout_dir, '[user]\nskills = ["review"]\n'
+                              f'[skill.review]\nharnesses = ["{recipient}"]\n')
+    if present:
+        kit.use_grok()
+
+    done = install.status_plan()
+    assert ("grok" not in done.plan.absent) == present
+    detail = itemfacts.detail(done, "user", "skill", "review", Git(b"", b""))
+    assert detail is not None
+    [lane] = [form for form in detail["forms"] if form["harness"] == "grok"]
+    assert lane["state"] == state
 
 
 def test_the_global_pane_gives_each_harness_its_parts_composed(monkeypatch, tmp_path):
