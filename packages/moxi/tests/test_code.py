@@ -94,6 +94,7 @@ class Install:
 
 @pytest.fixture
 def install(tmp_path, monkeypatch):
+    psutil_start(monkeypatch, time.time())
     before = list(sys.meta_path)
     found = Install(tmp_path / "site", monkeypatch)
     found.root.mkdir()

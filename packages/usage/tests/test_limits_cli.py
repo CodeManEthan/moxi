@@ -27,7 +27,7 @@ def turns(monkeypatch):
         state.calls.append(timeout_s)
         return None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", lambda: (pull, None))
     return state
 
@@ -121,11 +121,29 @@ def test_no_pull_and_one_harness(capsys, turns):
     assert turns.calls == []
 
 
-def test_turns_absent_says_so_on_claudes_line(capsys, turns):
+def test_claudes_lines_name_missing_turns_when_both_sources_are_off(capsys, turns):
     turns.available = False
     assert cli.main(["limits", "--harness", "claude"]) == 0
     out = capsys.readouterr().out
     assert out.count("unavailable (turns is not installed)") == 2
+
+
+def test_direct_answer_names_an_explicit_absence_and_shows_the_other_window(capsys):
+    now = time.time()
+    conn = readings.open_store()
+    try:
+        readings.keep_claude_answer(conn, "claude", [
+            Reading("claude", "plan", 300, "five_hour", None, None,
+                    now - 30, readings.CLAUDE_USAGE),
+            Reading("claude", "plan", 10080, "seven_day", 46.3, now + HOUR,
+                    now - 30, readings.CLAUDE_USAGE),
+        ])
+    finally:
+        conn.close()
+    assert cli.main(["limits", "--harness", "claude", "--no-pull"]) == 0
+    printed = capsys.readouterr().out
+    assert "5h Claude reports no such window for this account now" in printed
+    assert "7d 46% used, resets " in printed
 
 
 def test_limits_json_is_one_object(capsys):

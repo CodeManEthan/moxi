@@ -44,7 +44,7 @@ turn. `may_steer` is the whole rule: a launch's setting (`--steered-by`: `anyone
 no director; it steers and nothing more, so its messages stay information. Both are
 stamped beside the directors (`steer_stamp`). A session with no such stamp is steered by
 any sender. The session's adapter applies it, and tells the daemon its setting on `bind`;
-the daemon asks `may_steer` the same question to answer a sender's `--interrupt`, which is
+the daemon asks `may_steer` the same question to answer a sender's `--steer`, which is
 information for the sender and nothing the adapter relies on.
 
 Truth in labeling: this is authority CALIBRATION, not access control. A
@@ -290,6 +290,11 @@ def standing_of(author: dict, directors=(), *, policy=()) -> Standing:
 
 
 # ------------------------------------------------------------------------ the steering
+
+def launch_steered_by(steered_by: str | None) -> str:
+    """The steering setting to stamp at launch. An omitted setting defaults to director."""
+    return DIRECTOR if steered_by is None else steered_by
+
 
 def may_steer(author: dict, steered_by: str | None, *, directors=(), policy=(),
               lead: str | None = None, from_helper: bool = False,

@@ -140,11 +140,21 @@ DELIVERY = lb.Out("table", items={
     "takeable": lb.Out("bool"),
 })
 
+#: The body the page shows. `text` is the prose after taking off line zero and a
+#: valid closing words line. `said` and `asked` carry the separate quotes and question
+#: for the page to label after the prose. Both are null when the prose already says
+#: the same words and there is no question, or when there is no valid words line.
+_MESSAGE_BODY = {
+    "text": lb.Out("string", mark="redact"),
+    "said": lb.Out("list", mark="redact", nullable=True, items=lb.Out("string")),
+    "asked": lb.Out("string", mark="redact", nullable=True),
+}
+
 #: One message as every message read sends it. `message_id` and `reply_to` are strings
 #: of digits, which the browser never does arithmetic on; `at` is the record's time,
 #: epoch seconds. `author` is the attribution's qualified name and `author_tier` its tier
 #: (`operator` is the operator, whatever name the directory gives the operator). `to` is the
-#: recipient tags as line zero writes them; `text` the body with line zero removed.
+#: recipient tags as line zero writes them. The body uses the fields above.
 #: `withdrawn` says the record marks it withdrawn; `rows` are its rows in the books, by
 #: qualified name.
 MESSAGE = lb.Out("table", items={
@@ -155,7 +165,7 @@ MESSAGE = lb.Out("table", items={
     "to": lb.Out("list", items=lb.Out("string")),
     "posture": lb.Out("string", nullable=True),
     "reply_to": lb.Out("string", nullable=True),
-    "text": lb.Out("string", mark="redact"),
+    **_MESSAGE_BODY,
     "withdrawn": lb.Out("bool"),
     "rows": lb.Out("list", items=DELIVERY),
 })
@@ -189,7 +199,8 @@ MESSAGES = {
 #: or a name the directory gives the operator). `owed`: the verified `[reply-once]` asks
 #: to the operator that no later message from the operator answers, oldest first, each
 #: with `kept_by`, the module that keeps its questions (`kept_asks`), or null while comms
-#: alone counts it. `asks`: open asks between agents, the newest per pair, followed by
+#: alone counts it. The body fields are the same as in `MESSAGE`. `asks`: open asks
+#: between agents, the newest per pair, followed by
 #: the open asks to the operator, oldest first. `read` is false while the books hold the
 #: awaited name's row for it, else null. `last`: each address's newest message, by it or
 #: to it. `operator_names`: the names that are the operator, `operator` and each name the
@@ -213,7 +224,7 @@ MAIL_STATE = {
         "message_id": lb.Out("string"),
         "author": lb.Out("string"),
         "at": lb.Out("float"),
-        "text": lb.Out("string", mark="redact"),
+        **_MESSAGE_BODY,
         "kept_by": lb.Out("string", nullable=True),
     })),
     "asks": lb.Out("list", items=lb.Out("table", items={
@@ -331,14 +342,17 @@ NOTICES = {
 
 #: The body of `/api/check` and `/api/send`: `to` one address, `text` the message
 #: without its address line, at most the record's cap in characters, `posture` the reply
-#: it wants, `held` to hold it for the recipient's next turn, and `reply_to` the id (a
-#: string of digits) of the message it answers.
+#: it wants, `held` to hold it for the recipient's next turn, `reply_to` the id (a
+#: string of digits) of the message it answers, and `steer`, not required and false when
+#: left out, to ask for it to go into the recipient's running turn (`--steer`; refused
+#: beside `held`, as the verb refuses it).
 SEND_BODY = {
     "to": lb.Field("string", max=200),
     "text": lb.Field("string", max=MAX_CONTENT_LENGTH),
     "posture": lb.Field("enum", values=POSTURES),
     "held": lb.Field("bool"),
     "reply_to": lb.Field("string", required=False, max=19),
+    "steer": lb.Field("bool", required=False),
 }
 #: The acts' body cap in bytes: 16,000 characters can be 64,000 bytes of UTF-8, and
 #: 96,000 once JSON escapes them.
@@ -348,7 +362,10 @@ SEND_BODY_CAP_BYTES = 128 * 1024
 #: `refused`, `cache-unread`, `blocked`, `offline`, `failed` or `unknown`); the posted
 #: message's id, a string of digits, or null; each recipient's `delivery` (`live`,
 #: `unchecked`, `held-cold`, `held-flag`, `waiting`, `unbound` or `operator`), with
-#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null; and
+#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null, and
+#: `steers` (`api.Recipient.steers`) on a body with `steer` true: true where the daemon
+#: said the message may go into the recipient's running turn and it is delivered now,
+#: false where it said it can't, null where comms can't say and on every other body; and
 #: `refusal`, the code of why nothing was posted, or null. No answer carries the verb's
 #: text.
 SENT = {
@@ -358,6 +375,7 @@ SENT = {
         "qualified": lb.Out("string"),
         "delivery": lb.Out("string"),
         "cold_at": lb.Out("float", nullable=True),
+        "steers": lb.Out("bool", nullable=True),
     })),
     "refusal": lb.Out("table", nullable=True, items={"code": lb.Out("string")}),
 }

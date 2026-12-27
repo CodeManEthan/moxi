@@ -48,7 +48,9 @@ def test_the_kits_anchor_variable_is_named():
     assert got.state == "warn" and got.module == "moxi" and got.name == "terminal record"
     assert got.detail == (f"MOXI_ANCHOR_HOME is set, which only test kits set, so the record "
                           f"goes to {paths.terminal_record()}")
-    assert got.fix == "take it out of this terminal's environment"
+    assert got.problem == "A test setting redirects the terminal record to another location"
+    assert got.fix_words == "Take it out of this terminal's environment"
+    assert got.fix_command is None
 
 
 def test_a_record_of_this_env_is_ok(acct):
@@ -61,61 +63,73 @@ def test_a_record_of_this_env_is_ok(acct):
 def test_no_keyboard(acct):
     got = row(keyboard=False)
     assert got.state == "warn"
-    assert (got.detail, got.fix) == _lines.NO_KEYBOARD
+    assert got.detail == _lines.NO_KEYBOARD[0]
+    assert got.problem == "Moxi could not record this terminal because its input is not a terminal"
+    assert got.fix_words == "Type moxi modules in your own terminal without redirecting its input"
+    assert got.fix_command is None
     assert got.detail.startswith("moxi sees no terminal on its input here")
 
 
-@pytest.mark.parametrize("found, detail, fix", [
+@pytest.mark.parametrize("found, detail", [
     (Evidence("E1", 4121, "moxi-slots-server", "moxi-slots-server", "slots"),
      "this terminal was started by Moxi (moxi-slots-server, pid 4121), so nothing typed in "
-     "it records", "type the command in a terminal of your own"),
+     "it records"),
     (Evidence("E1", 77, "python3", "-m moxi_loadout.pagejob", "loadout"),
      "this terminal was started by Moxi (python3 -m moxi_loadout.pagejob, pid 77), so "
-     "nothing typed in it records", "type the command in a terminal of your own"),
+     "nothing typed in it records"),
     (Evidence("E3", 4121, "tmux", "moxi-slots-server.service", "slots"),
      "this terminal was started by Moxi (slots' tmux under moxi-slots-server.service, pid "
-     "4121), so nothing typed in it records", "type the command in a terminal of your own"),
+     "4121), so nothing typed in it records"),
     (Evidence("E4", 900, "bash", "moxi-launcher-job"),
      "this terminal was started by Moxi (bash, started by moxi-launcher-job, pid 900), so "
-     "nothing typed in it records", "type the command in a terminal of your own"),
+     "nothing typed in it records"),
     (Evidence("E2", 312, "claude", "claude"),
      "this command runs under Claude Code (pid 312), an agent, and nothing an agent runs "
-     "records", "type it in a terminal of your own"),
+     "records"),
     # A helper the harness names after itself is named as its harness.
     (Evidence("E2", 1, "codex-linux-sandbox", "codex"),
-     "this command runs under Codex (pid 1), an agent, and nothing an agent runs records",
-     "type it in a terminal of your own"),
+     "this command runs under Codex (pid 1), an agent, and nothing an agent runs records"),
     (Evidence("E2", 1, "3", "/proc/self/fd/3"),
      "this command runs under a program started from a file descriptor (pid 1), as an "
-     "agent's tool sandbox runs its commands, and nothing an agent runs records",
-     "type it in a terminal of your own"),
+     "agent's tool sandbox runs its commands, and nothing an agent runs records"),
     (Evidence("E2", 100, "moxi", "CLAUDECODE"),
      "this command runs in a Claude Code tool command (its environment carries "
-     "CLAUDECODE), and nothing an agent runs records", "type it in a terminal of your own"),
+     "CLAUDECODE), and nothing an agent runs records"),
 ])
-def test_each_walk_result_names_what_it_found_and_one_step(acct, monkeypatch, found, detail,
-                                                           fix):
+def test_each_walk_result_names_what_it_found_and_one_step(acct, monkeypatch, found, detail):
     _record.write(None)
     monkeypatch.setattr(_walk, "walk", lambda view=None, run=None: found)
     got = row()
-    assert (got.state, got.detail, got.fix) == ("warn", detail, fix)
+    assert (got.state, got.detail) == ("warn", detail)
+    assert got.problem == ("A command run by an agent cannot update the terminal record"
+                           if found.kind == "E2"
+                           else "A terminal started by Moxi cannot update the terminal record")
+    assert got.fix_words == "Type moxi modules in your own terminal"
+    assert got.fix_command is None
 
 
-@pytest.mark.parametrize("found", [
-    Undecided("N1", "ended", 55),
-    Undecided("N1", "unread", 55, "zsh", "Input/output error"),
-    Undecided("N1", "deep", 55, "sh"),
-    Undecided("N1", "loop", 55),
-    Undecided("N1", "cut", 55, "moxi"),
-    Undecided("N2", "tmux", 4121, "tmux"),
+@pytest.mark.parametrize("found, problem", [
+    (Undecided("N1", "ended", 55),
+     "Moxi could not check the terminal because a parent process ended"),
+    (Undecided("N1", "unread", 55, "zsh", "Input/output error"),
+     "Moxi could not tell whether it started this terminal"),
+    (Undecided("N1", "deep", 55, "sh"),
+     "Moxi could not tell whether it started this terminal"),
+    (Undecided("N1", "loop", 55),
+     "Moxi could not tell whether it started this terminal"),
+    (Undecided("N1", "cut", 55, "moxi"),
+     "The program that started this command ended, so Moxi cannot tell if a person typed it"),
+    (Undecided("N2", "tmux", 4121, "tmux"),
+     "Moxi could not tell whether it started this tmux session"),
 ])
-def test_an_undecided_walk_gives_the_record_steps_own_words(acct, monkeypatch, found):
+def test_an_undecided_walk_gives_the_record_steps_own_words(acct, monkeypatch, found, problem):
     monkeypatch.setattr(_walk, "walk", lambda view=None, run=None: found)
     got = row()
-    words = _record.row(_record.Outcome(_record.UNDECIDED, acct, found))
-    assert got.state == "warn"
-    assert f"{got.detail}; {got.fix}" == words
-    assert got.fix.startswith(("run the command again", "type the command in a terminal"))
+    detail, _, step = _record.row(_record.Outcome(_record.UNDECIDED, acct, found)).rpartition("; ")
+    assert (got.state, got.problem, got.detail) == ("warn", problem, detail)
+    assert got.fix_words == step[0].upper() + step[1:]
+    assert got.fix_command is None
+    assert got.fix_words.startswith(("Run the command again", "Type the command in a terminal"))
 
 
 def test_the_row_hands_its_view_and_run_to_the_walk(acct, monkeypatch):
@@ -133,7 +147,9 @@ def test_no_place_for_the_record(acct, monkeypatch):
     assert got.state == "warn"
     assert got.detail == ("Moxi can't find where it keeps the record: the account has no "
                           f"entry in the user database (uid {uid})")
-    assert got.fix == f"give uid {uid} an entry in the user database"
+    assert got.problem == "Moxi could not find where to keep the terminal record"
+    assert got.fix_words == f"Give uid {uid} an entry in the user database"
+    assert got.fix_command is None
 
 
 def test_an_unreadable_record_fails(acct, monkeypatch):
@@ -143,7 +159,9 @@ def test_an_unreadable_record_fails(acct, monkeypatch):
     got = row()
     assert got.state == "fail"
     assert got.detail == f"the record at {acct} can't be read (Permission denied)"
-    assert got.fix == "fix its permissions or remove it, then type moxi modules here"
+    assert got.problem == "Moxi could not read the terminal record"
+    assert got.fix_words == "Fix its permissions or remove it, then type moxi modules here"
+    assert got.fix_command is None
 
 
 def test_a_write_the_step_tried_and_failed_is_named(acct, monkeypatch):
@@ -152,7 +170,9 @@ def test_a_write_the_step_tried_and_failed_is_named(acct, monkeypatch):
     got = row()
     assert got.state == "fail"
     assert got.detail == f"the record at {acct} can't be written (No space left on device)"
-    assert got.fix == f"make {acct.parent} writable by you"
+    assert got.problem == "Moxi could not write the terminal record"
+    assert got.fix_words == f"Make {acct.parent} writable by you"
+    assert got.fix_command is None
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
@@ -167,7 +187,9 @@ def test_a_dir_that_cant_be_written_fails_with_no_step_run(acct):
         local_dir.chmod(0o700)
     assert got.state == "fail"
     assert got.detail.startswith(f"the record at {acct} can't be written ({local_dir}: ")
-    assert got.fix == f"make {acct.parent} writable by you"
+    assert got.problem == "Moxi cannot write the terminal record"
+    assert got.fix_words == f"Make {acct.parent} writable by you"
+    assert got.fix_command is None
 
 
 def test_a_differing_record_with_no_step_names_the_command(acct, monkeypatch):
@@ -175,7 +197,9 @@ def test_a_differing_record_with_no_step_names_the_command(acct, monkeypatch):
     got = row()
     assert got.state == "warn"
     assert "doesn't hold this terminal's environment" in got.detail
-    assert got.fix == "type moxi modules in this terminal"
+    assert got.problem == "This terminal's settings are missing from the terminal record"
+    assert got.fix_words == "Record your settings by typing the command in this terminal"
+    assert got.fix_command == "moxi modules"
 
 
 #: The row in a fresh interpreter with no module installed: every `moxi.modules` entry
@@ -250,7 +274,8 @@ def test_the_row_runs_with_no_module_installed(tmp_path):
     assert (unrecorded["module"], unrecorded["name"]) == ("moxi", "terminal record")
     assert unrecorded["state"] == "warn", unrecorded
     assert "doesn't hold this terminal's environment" in unrecorded["detail"], unrecorded
-    assert unrecorded["fix"] == "type moxi modules in this terminal"
+    assert unrecorded["problem"] == "This terminal's settings are missing from the terminal record"
+    assert unrecorded["fix_command"] == "moxi modules"
     assert recorded["state"] == "ok", recorded
     assert recorded["detail"].startswith("the record at "), recorded
 

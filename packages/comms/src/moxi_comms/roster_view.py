@@ -28,9 +28,9 @@ UNOWNED_ROW = "send-only, nothing holds it (kept from an older comms)"
 REGISTERED_ROW = "send-only, registered"
 
 #: What `--seats` adds to the row of a binding whose adapter told the daemon its session
-#: takes no message mid-turn (`takes_steer` false): mail sent `--interrupt` waits for
+#: takes no message mid-turn (`takes_steer` false): mail sent with `--steer` waits for
 #: idle there like any other.
-IDLE_INTERRUPT = "interrupt delivers at idle"
+IDLE_INTERRUPT = "takes no message mid-turn"
 
 #: What a row adds when its binding told who may steer it and that isn't nobody's
 #: setting: `steered by <value>`, and on `--seats` the lead where it counts.
@@ -61,7 +61,7 @@ def render_agents(info, *, seats: bool = False, now: float | None = None) -> str
     setting of who may steer it (`steering_told`, a `steered_by` that isn't null) says
     `steered by <value>`; on `--seats`, `director` names the lead where one counts
     (`steered by director (planner)`). On `--seats` a binding that told its session takes
-    no message mid-turn (`takes_steer` false) also says `interrupt delivers at idle`. A
+    no message mid-turn (`takes_steer` false) also says `takes no message mid-turn`. A
     row from an adapter that told neither reads as it always has. The snapshot never
     asks for `--seats`. `now` (default: the wall clock) ages the waiting rows.
     """

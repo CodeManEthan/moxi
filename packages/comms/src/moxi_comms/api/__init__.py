@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 14: the module other code reaches (`moxi_comms.api`).
+"""comms' interfaces 2 through 15: the module other code reaches (`moxi_comms.api`).
 Interface 3 is interface 2 plus scoped senders and rings, and interface 4 is interface 3
 plus granted senders and the teller (all below). Interfaces 5 through 7 add the queue
 owner route, alert heads-ups and the operator tell. Interface 8 adds the linked-chat
@@ -10,8 +10,10 @@ Interface 13 is interface 12 plus a send-only name's message that takes replies:
 `replies_until` on `send_as`, `send_under` and `tell`, `end_replies()`,
 `keeps_marked_replies()` and `replies_to`'s `person`. Interface 14 is interface 13 plus
 what a send that asks to steer is told: `Recipient.steers`, and `steered_by`, `lead` and
-`takes_steer` on `Agent` and `RosterRow`. A module for which comms is optional
-loads the interface it needs to tell an older comms without it.
+`takes_steer` on `Agent` and `RosterRow`.
+Interface 15 is interface 14 plus `steer=` on every call that takes `interrupt=`.
+A module for which comms is optional loads the interface it needs to tell an older
+comms without it.
 
 Everything named here is public and pinned by comms' own tests; anything else in
 `moxi_comms` is private. A Moxi module reaches only this module (the contract check
@@ -27,10 +29,10 @@ objects here; comms offers that module to memory in the extension group
   nothing (`moxi comms send --check`). Both take `ask`, `asks`, `see` and `on`, the
   questions the message puts to the user and their references (`moxi comms send --ask`,
   `--asks`, `--see`, `--on`).
-* `send_as(module, name, to, text, *, expires, interrupt)` sends under a send-only name
+* `send_as(module, name, to, text, *, expires, steer)` sends under a send-only name
   reserved for `module`, from that module's own code, outside every session. Given a
   name a program registered, it is refused `not-reserved`.
-* `send_under(name, to, text, *, expires, interrupt)` sends under a send-only name a
+* `send_under(name, to, text, *, expires, steer)` sends under a send-only name a
   program registered (`moxi comms send-only add`), outside every session, as `moxi
   comms send --as` does. Refused `not-registered` for a name no program registered,
   `module-reserved` for a module's, and `credential` when the token can't be read.
@@ -41,12 +43,13 @@ objects here; comms offers that module to memory in the extension group
   `message_id`, `recipients` (one `Recipient` per resolved name, its `delivery` one of
   `DELIVERIES`), `refusal` (a `Refusal`, `code` and `text`, when nothing was posted),
   `notes`, and `lines()`, the verb's text. Branch on the data, never on the text.
-* A send with `interrupt=True` asks whether it can steer each recipient. Where it can't
+* A send with `steer=True` (interface 15; `interrupt=True` is its older spelling, and
+  either one true is true) asks to steer each recipient. Where it can't
   (the recipient's setting doesn't let this sender in, or its session takes no message
   mid-turn), a NOTE says so and that `Recipient.steers` is False; where the daemon says
   it can and the message is delivered now, `steers` is True, which is no receipt: the
   recipient's adapter decides when the message comes. Every other `steers` is None, on
-  every send without `interrupt` too (interface 14).
+  every send that doesn't ask to steer too (interface 14).
 * `send`, `check`, `send_as`, `send_under`, `send_scoped` and `delete` each close the
   record they opened before they return, so no connection to it outlives the call.
 
@@ -58,7 +61,7 @@ Only the declaring module's code sends under it, from a process outside every se
 its parent alone; nobody mails it, no session binds it, no program registers it, and no
 roster lists it.
 
-* `send_scoped(module, parent, to, text, *, word, expires, interrupt)` sends under
+* `send_scoped(module, parent, to, text, *, word, expires, steer)` sends under
   `module`'s scoped sender for `parent`, to `to`, which must name the parent alone. The
   posture is always `[no reply]`. A refusal is the result's `outcome` and `refusal`:
   `scoped-undeclared` (the module declares no such word), `scoped-conflict` (the word is
@@ -175,7 +178,7 @@ key's first line. A sender exception recorded as `error` is retried under the sa
 every other refusal and comms' `unknown` end the send.
 
 * `tell(module, name, key, to, text, *, to_live_agents, to_directors, to_queue_owner, split, expires,
-  interrupt, bound_s, hold_s, retry_reserved, keep_days, fields, why_nobody, dry_run)`
+  steer, bound_s, hold_s, retry_reserved, keep_days, fields, why_nobody, dry_run)`
   tells `key` once and returns its `Told`; a key already recorded (and kept) sends
   nothing and returns its record with `already_told`. `key` is a tuple of one or more
   non-empty strings (a bare string is one segment), at most 512 characters together. The
@@ -192,6 +195,9 @@ every other refusal and comms' `unknown` end the send.
   for an argument it refuses and, before anything is written, `OSError` when the record
   can't be written and `moxi.files.LockTimeout` when another process holds it past 10
   s; once the key is recorded it raises nothing, and what comms said is in the record.
+* `check_tell_steering(name, routes, *, timeout_s)` reads which live recipients each
+  route's notice cannot steer. Callers check for the function before using it with an
+  older comms. It asks the daemon once and does not post or write a record.
 * `retry_told(module, *, prefix, recheck, hold_s)` tries again every send of `module`
   still owed a try, and ends those past their bound; `prefix`, a tuple of whole
   segments, selects the keys whose leading segments equal it. `recheck(told, fields)`
@@ -286,8 +292,8 @@ every other refusal and comms' `unknown` end the send.
   turn, and `--lead`. `acp` and `terminal` run many harnesses; on `terminal` the
   setting is kept and stamped, and no message goes into a running turn. `STEERED_BY`
   holds the values: `anyone`, `director`, `nobody`. A comms without them takes neither
-  flag, and there every sender steers. `STEERED_BY_ENV` and `LEAD_ENV` name the stamps
-  the wrappers set.
+  flag, and there every sender steers. New launches default to `director`.
+  `STEERED_BY_ENV` and `LEAD_ENV` name the stamps the wrappers set.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
   "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
@@ -353,6 +359,7 @@ from .. import words as _words
 from .. import words_rights as _words_rights
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
+from ..client import DaemonClient as _DaemonClient
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, COMMS_TOOLS_WRAPPERS,
                          DIRECTORS_ENV,
                          GLOBAL_ENV, LEAD_ENV, MESSAGE_FILE_DIR_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
@@ -370,8 +377,8 @@ from .operator import OperatorTell, tell_operator
 from ..sending import (DELIVERIES, EXIT_CODES, OUTCOMES, DeleteResult, Recipient, Refusal,
                        Sender, SendResult)
 
-#: The newest interface this module is (it offers 2 through 14).
-INTERFACE = 14
+#: The newest interface this module is (it offers 2 through 15).
+INTERFACE = 15
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
@@ -417,7 +424,7 @@ POSTURES = (_machine_line.POSTURE_NONE, _machine_line.POSTURE_OPTIONAL,
 def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
          audience=None, held: bool = False, cap=None, no_cap: bool = False,
          timeout_s: float = 30.0, standing: bool = False,
-         new_name: bool = False, interrupt: bool = False,
+         new_name: bool = False, steer: bool = False, interrupt: bool = False,
          expires=None, ask=(), asks=(), see=(), on=None, words=None,
          asked=None) -> SendResult:
     """Send `text` to `to` as `sender`, with every check `moxi comms send` makes.
@@ -427,8 +434,9 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     message's author (or, for your own message, to its recipients). With both, it is
     `send --reply-to`. `posture` is `none`, `optional`, `once` or `open`, or None (a
     reply, or the operator). `cap` is a whole number of replies. `standing` and
-    `new_name` are the verb's `--standing` and `--new-name`. `interrupt` is
-    `--interrupt`. `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
+    `new_name` are the verb's `--standing` and `--new-name`. `steer` is `--steer`
+    (`interrupt`, its older spelling, means the same; either one true asks to steer).
+    `expires` is `--expires`: a duration (`30m`, `6h`, `3d`), `never`, a
     whole number of seconds, or None for the config's default. `ask` (sentences), `asks`
     (refs of recorded questions), `see` (references for the new questions, each a
     pointer) and `on` (a round or a project) are `--ask`, `--asks`, `--see` and `--on`:
@@ -455,7 +463,7 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
     `TypeError`)."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
-                standing=standing, new_name=new_name, interrupt=interrupt,
+                standing=standing, new_name=new_name, interrupt=interrupt or steer,
                 expires=expires, ask=ask, asks=asks, see=see, on=on, words=words,
                 asked=asked, check=False)
 
@@ -463,28 +471,29 @@ def send(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = F
 def check(sender: Sender, to, text: str, *, posture, reply_to=None, new: bool = False,
           audience=None, held: bool = False, cap=None, no_cap: bool = False,
           timeout_s: float = 30.0, standing: bool = False,
-          new_name: bool = False, interrupt: bool = False,
+          new_name: bool = False, steer: bool = False, interrupt: bool = False,
           expires=None, ask=(), asks=(), see=(), on=None, words=None,
           asked=None) -> SendResult:
     """`send`'s every check, stopping before the post: outcome `would-send`, with the
     recipients and notes the post would have, or the refusal the send would give.
-    Posts, nudges and records nothing."""
+    Posts, nudges and records nothing. `steer` as for `send` (`interrupt` its older
+    spelling): it asks whether each recipient can be steered, and changes nothing else."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=new,
                 audience=audience, held=held, cap=cap, no_cap=no_cap, deadline=timeout_s,
-                standing=standing, new_name=new_name, interrupt=interrupt,
+                standing=standing, new_name=new_name, interrupt=interrupt or steer,
                 expires=expires, ask=ask, asks=asks, see=see, on=on, words=words,
                 asked=asked, check=True)
 
 
 def _page_send(sender: Sender, to, text: str, *, person: bool, posture, reply_to=None,
                held: bool = False, new_name: bool = False, timeout_s: float = 30.0,
-               words=None) -> SendResult:
+               words=None, steer: bool = False) -> SendResult:
     """`send` for comms' page server alone, whose acts read the page's own person mark
     (`person`, ui's mark on the request) and pass it with the operator's send. Every other
-    caller of `send` sends no mark."""
+    caller of `send` sends no mark. `steer` is the box's Steer, as for `send`."""
     return _run(sender, to, text, posture=posture, reply_to=reply_to, new=False,
                 audience=None, held=held, cap=None, no_cap=False, deadline=timeout_s,
-                standing=False, new_name=new_name, interrupt=False, expires=None,
+                standing=False, new_name=new_name, interrupt=steer is True, expires=None,
                 ask=(), asks=(), see=(), on=None, words=words, asked=None, check=False,
                 person=person is True)
 
@@ -544,8 +553,8 @@ def _texts(value, name: str) -> list:
 
 
 def send_as(module: str, name: str, to, text: str, *, expires=None,
-            interrupt: bool = False, replies_until: float | None = None,
-            timeout_s: float = 30.0) -> SendResult:
+            steer: bool = False, interrupt: bool = False,
+            replies_until: float | None = None, timeout_s: float = 30.0) -> SendResult:
     """Send `text` to `to` under `name`, a send-only name reserved for `module`, as that
     module's own code: its token is read through this process's credential chain and
     presented to the daemon, which refuses a sender inside a live session. The posture is
@@ -559,14 +568,16 @@ def send_as(module: str, name: str, to, text: str, *, expires=None,
     couldn't be, and that the message takes no replies. A refusal is the
     result's `outcome` and `refusal` (`credential` when the token can't be read: run
     `moxi doctor`; `not-reserved` for a name a program registered), as for `send`; it
-    raises only for arguments `send` would refuse."""
+    raises only for arguments `send` would refuse. `steer` asks to steer, as for `send`;
+    `interrupt` is its older spelling."""
     return _send_only("send_as", str(module), name, to, text, expires=expires,
-                      interrupt=interrupt, replies_until=replies_until,
+                      interrupt=interrupt or steer, replies_until=replies_until,
                       timeout_s=timeout_s)
 
 
-def send_under(name: str, to, text: str, *, expires=None, interrupt: bool = False,
-               replies_until: float | None = None, timeout_s: float = 30.0) -> SendResult:
+def send_under(name: str, to, text: str, *, expires=None, steer: bool = False,
+               interrupt: bool = False, replies_until: float | None = None,
+               timeout_s: float = 30.0) -> SendResult:
     """Send `text` to `to` under `name`, a send-only name a program registered with
     `moxi comms send-only add`: its token is read through this process's credential
     chain and presented to the daemon, which refuses a sender inside a live session (so
@@ -574,9 +585,10 @@ def send_under(name: str, to, text: str, *, expires=None, interrupt: bool = Fals
     `replies_until`, as for `send_as`. A refusal is the result's `outcome` and `refusal`: `not-registered` for a name no
     program registered, `module-reserved` for a module's name (`send_as` sends under
     those), `credential` when the token can't be read (`moxi comms send-only renew
-    NAME`, from this environment); it raises only for arguments `send` would refuse."""
+    NAME`, from this environment); it raises only for arguments `send` would refuse.
+    `steer` asks to steer, as for `send`; `interrupt` is its older spelling."""
     return _send_only("send_under", None, name, to, text, expires=expires,
-                      interrupt=interrupt, replies_until=replies_until,
+                      interrupt=interrupt or steer, replies_until=replies_until,
                       timeout_s=timeout_s)
 
 
@@ -687,7 +699,7 @@ Try = _teller.Try
 
 def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = False,
          to_directors: bool = False, to_queue_owner: bool = False,
-         split: bool = False, expires=None,
+         split: bool = False, expires=None, steer: bool = False,
          interrupt: bool = False, bound_s: float = TELL_BOUND_S, hold_s: float = 0.0,
          retry_reserved: bool = False, keep_days: float = TELL_KEEP_DAYS, fields=None,
          why_nobody: str = "", heads_up: str | None = None, dry_run: bool = False,
@@ -699,10 +711,13 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     `to` is a name, a comma-separated string or a sequence of names (may be empty with
     `to_live_agents`, `to_directors` or `to_queue_owner`). The queue owner gets a
     non-expiring send of its own; `split` gives each remaining name its own send.
-    `expires` and `interrupt` go to every try. `offline`, `cache-unread` and a sender
+    `expires` and `steer` go to every try (`interrupt` is the older spelling of `steer`;
+    either one true asks to steer, and the record keeps it as `interrupt`). `offline`, `cache-unread` and a sender
     exception recorded as `error` are tried again until `bound_s` after the key's first
-    line, `name-reserved` too with `retry_reserved`; `hold_s` (at most `bound_s`) is how
-    long this call keeps trying.
+    line, `name-reserved` too with `retry_reserved`. If a locked or unresponsive keyring
+    blocks the first try, that send's bound starts on the first try that can read the
+    keyring. A keyring refusal returns to the caller for a later retry. `hold_s` (at most
+    `bound_s`) is how long this call keeps trying other retryable failures.
     `keep_days` (at least 1, and at least `bound_s`) is how long the key is remembered
     after its last line. `fields` is a JSON object kept on the record; `why_nobody` the
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
@@ -727,7 +742,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     return _teller.tell(module, name, key, to, text, to_live_agents=to_live_agents,
                         to_directors=to_directors, to_queue_owner=to_queue_owner,
                         split=split, expires=expires,
-                        interrupt=interrupt, bound_s=bound_s, hold_s=hold_s,
+                        interrupt=interrupt or steer, bound_s=bound_s, hold_s=hold_s,
                         retry_reserved=retry_reserved, keep_days=keep_days,
                         fields=fields, why_nobody=why_nobody, heads_up=heads_up,
                         dry_run=dry_run, replies_until=replies_until)
@@ -736,6 +751,30 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
 def queue_owner() -> str:
     """The configured queue notice owner, qualified, or an empty string."""
     return _config.load().policy.queue_owner
+
+
+def check_tell_steering(name: str, routes, *, timeout_s: float = READ_DEADLINE
+                        ) -> tuple[tuple[str, ...], ...]:
+    """Read which live recipients each route's notice cannot steer under `name`.
+
+    Each route is a mapping of `tell`'s `to` (a sequence of names), `to_live_agents`,
+    `to_directors` and `to_queue_owner`. Omitted fields default to empty or false.
+    The result gives the names with a definite no for each route, in route order.
+    An empty result means comms could name no denial. `timeout_s` bounds each step
+    of the connection and the one daemon request. Nothing is posted or recorded.
+    """
+    client = _DaemonClient(_paths.daemon_socket(make=False), timeout=timeout_s,
+                           retry_busy=False)
+    try:
+        client.connect()
+        answer = client.call("steering", {"sender": name})
+    except (DaemonOffline, DaemonError):
+        return ()
+    finally:
+        client.close()
+    steers = answer.get("steers") or {}
+    barred = {recipient for recipient, verdict in steers.items() if verdict is False}
+    return _teller.barred_routes(routes, barred) if barred else ()
 
 
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
@@ -782,14 +821,15 @@ class ScopedSender:
 
 
 def send_scoped(module: str, parent: str, to, text: str, *, word: str | None = None,
-                expires=None, interrupt: bool = False,
+                expires=None, steer: bool = False, interrupt: bool = False,
                 timeout_s: float = 30.0) -> SendResult:
     """Send `text` under `module`'s scoped sender for `parent` (of `word`, or of the one
     word `module` declares), as that module's own code, to `to`, which must name the
     parent alone. comms forms the name; its token is read through this process's
     credential chain and presented to the daemon, which refuses a sender inside a live
     session. The posture is always `[no reply]`, and the message is delivered as any
-    message is (`interrupt`, `expires` as for `send`).
+    message is (`steer`, with its older spelling `interrupt`, and `expires` as for
+    `send`).
 
     A refusal is the result's `outcome` and `refusal`, posted nothing:
     `scoped-undeclared`, `scoped-conflict`, `scoped-unreadable`, `scoped-recipient`,
@@ -797,7 +837,8 @@ def send_scoped(module: str, parent: str, to, text: str, *, word: str | None = N
     Raises `ValueError` for a parent that is not a comms name, for a word that is not
     one, when `word` is None and `module` declares more than one word, and for arguments
     `send` would refuse."""
-    args, tags = _no_reply("send_scoped", to, text, expires=expires, interrupt=interrupt)
+    args, tags = _no_reply("send_scoped", to, text, expires=expires,
+                           interrupt=interrupt or steer)
     ctx = _sending.Context(env=dict(os.environ), deadline=timeout_s)
     try:
         return _sending.run_scoped(ctx, args, module=str(module), parent=str(parent),
@@ -1604,6 +1645,7 @@ __all__ = [
     "DeliveredMessage",
     "Ringing",
     "chat_link",
+    "check_tell_steering",
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",

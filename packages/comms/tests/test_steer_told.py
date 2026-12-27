@@ -29,6 +29,7 @@ from test_steered_acp import acp_launched, planned  # noqa: F401 -- `acp_launche
 from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are fixtures
     LEAD,
     OTHER,
+    SESSION,
     WORKER,
     _warm,
     after_the_turn,
@@ -37,7 +38,7 @@ from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are 
     launched,
     steered,
 )
-from test_steered_launch import _outside_any_session  # noqa: F401 -- a fixture
+from test_steered_launch import _outside_any_session, wrapped  # noqa: F401 -- fixtures
 from test_terminal_session import Played, Ticks, told  # noqa: F401 -- `told` is one
 
 from moxi_comms import api, cache, daemon as daemon_mod, delivered, machine_line, sending
@@ -123,6 +124,48 @@ def questions(monkeypatch) -> list:
 
 def bound(rig, qualified: str):
     return rig.daemon.bindings[qualified]
+
+
+def test_tell_steering_checks_all_routes_as_the_send_only_name(rig, monkeypatch, request):
+    from moxi_comms import reserved
+
+    reserved.register(TICKER, chain=secrets.from_config())
+    write_config(None, f'[policy]\ndirectors = ["{FLEET}"]\nqueue_owner = "{SQUAD}"\n')
+    stand(FLEET)
+    agent(rig, CHIEF, takes_steer=True, steered_by="director", lead=LEAD)
+    agent(rig, FLEET, takes_steer=True, steered_by="nobody")
+    agent(rig, CODER, takes_steer=True, steered_by="anyone")
+    agent(rig, MAKER, takes_steer=False)
+    agent(rig, SQUAD, takes_steer=False, steered_by="anyone")
+    agent(rig, WORKER, steered_by="anyone")
+    chat = DaemonClient(daemon_socket()).connect()
+    request.addfinalizer(chat.close)
+    chat.bind(name="console", scope="global", adapter="connector")
+
+    calls = []
+    call = DaemonClient.call
+
+    def read(self, method, params=None, **kw):
+        calls.append((method, params))
+        return call(self, method, params, **kw)
+
+    monkeypatch.setattr(DaemonClient, "call", read)
+    routes = [dict(to=["missing", "operator", FLEET + "@global", CODER, MAKER, "console"]),
+              dict(to_directors=True), dict(to_queue_owner=True),
+              dict(to_live_agents=True)]
+    assert api.check_tell_steering(TICKER, routes) == (
+        (FLEET,), (FLEET,), (SQUAD,), tuple(sorted((CHIEF, FLEET, SQUAD))))
+    assert calls == [("steering", {"sender": TICKER})]
+
+
+def test_tell_steering_is_quiet_with_an_older_daemon(rig, monkeypatch):
+    monkeypatch.delitem(rig.daemon._methods, "steering")
+    assert api.check_tell_steering(TICKER, [{"to": [BUILDER]}]) == ()
+
+
+def test_tell_steering_is_quiet_without_a_daemon(tmp_path, monkeypatch):
+    monkeypatch.setattr(api._paths, "daemon_socket", lambda **kw: tmp_path / "absent")
+    assert api.check_tell_steering(TICKER, [{"to": [BUILDER]}], timeout_s=0.25) == ()
 
 
 # =========================================================================== the bind
@@ -473,19 +516,41 @@ def test_the_daemons_answer_and_the_adapters_act_agree_for_each_sender(rig, laun
 
 # ---------------------------------------------------------- the whole way, in a turn
 
-def test_in_a_running_turn_the_note_and_the_adapter_agree(rig, launched):
-    at = launched("claude", steered_by="director", lead=LEAD)
+def test_in_a_running_turn_the_note_and_the_adapter_agree(
+        rig, launched, wrapped, mcp_planner):  # noqa: F811
+    at = launched("claude", of=wrapped("claude", f"--lead={LEAD}").of)
     assert wait_until(lambda: bound(rig, WORKER).takes_steer is True)
+    expected_note = DIRECTOR_NOTE.format(name=WORKER)
+    code, out = interrupt_out(rig, WORKER, "--check")
+    assert code == 0 and notes_of(out) == [expected_note]
+    tool = tool_send(rig, [WORKER], interrupt=True)
+    assert not tool.is_error
+    assert tool.structured_content["notes"] == [expected_note]
+    assert tool.structured_content["recipients"][0]["steers"] is False
     code, out = rig.send(WORKER, "from another agent", "--interrupt",
                          sender={"name": "herald", "scope": "proj-a"})
-    assert code == 0 and notes_of(out) == [DIRECTOR_NOTE.format(name=WORKER)]
-    assert is_waiting(at)
+    assert code == 0 and notes_of(out) == [expected_note]
+    assert is_waiting(at, 2)
     code, out = rig.send(WORKER, "from the lead", "--interrupt",
                          sender={"name": "lead", "scope": "proj-a"})
     assert code == 0 and notes_of(out) == []
     no_promise(out)
     steered(at, "from the lead")
-    after_the_turn(at, "from another agent", before=1)
+    after_the_turn(at, "look", "from another agent", before=1)
+
+
+def test_a_replaced_adapter_without_a_stamp_steers_and_gives_no_note(
+        rig, launched, wrapped):  # noqa: F811
+    from moxi_comms.adapters import respawn
+
+    env = wrapped("claude").env
+    assert env.pop(api.STEERED_BY_ENV) == "director"
+    old_session = respawn.session_of(SESSION, env)
+    assert old_session.steered_by is None
+    at = launched("claude", of=old_session)
+    code, out = interrupt_out(rig, WORKER, text="from another agent")
+    assert code == 0 and notes_of(out) == []
+    steered(at, "from another agent")
 
 
 def test_an_opencode_session_is_named_in_the_note(rig, monkeypatch, tmp_path):
@@ -689,9 +754,9 @@ def test_the_tools_say_the_notes_and_steers(rig, mcp_planner):
     assert reply.structured_content["recipients"][0]["steers"] is False
 
 
-def test_the_tools_descriptions_say_where_interrupt_reaches(rig):
+def test_the_tools_descriptions_say_where_steer_reaches(rig):
     text = mcp_tools.descriptions()["send"]
-    assert ("Set interrupt to reach a busy recipient between its tool calls where its "
+    assert ("Set steer to reach a busy recipient between its tool calls where its "
             "setup and harness allow; a NOTE says when not.") in text
     assert "OpenCode" not in text
 
@@ -875,8 +940,8 @@ def test_agents_says_each_setting_and_seats_the_lead(rig):
         assert row_of(out, "older@proj-a").endswith("adapter claude-shim")
         seats = agents_out(rig, "--seats")
         assert row_of(seats, BUILDER).endswith(f"steered by director ({LEAD})")
-        assert row_of(seats, MAKER).endswith("adapter claude-shim, interrupt delivers "
-                                             "at idle")
+        assert row_of(seats, MAKER).endswith("adapter claude-shim, takes no message "
+                                             "mid-turn")
         assert row_of(seats, "older@proj-a").endswith("adapter claude-shim")
         from moxi_comms.adapters import shim_roster
 
@@ -936,5 +1001,5 @@ def test_on_acp_without_start_text_a_leads_mail_is_information(rig, acp_launched
     steered(at, "from the lead")
     digest = at.ep.calls[0][3]
     lines = digest.splitlines()
-    first = next(i for i, line in enumerate(lines) if LEAD in line and "[interrupt]" in line)
+    first = next(i for i, line in enumerate(lines) if LEAD in line and "[steered]" in line)
     assert lines[first + 1] == delivered.INFO_LINE

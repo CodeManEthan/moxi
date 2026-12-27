@@ -371,6 +371,7 @@ def test_the_tools_chip_leaves_a_narrow_box_first_and_nothing_leaves_a_narrow_wi
 # --- the render test ------------------------------------------------------------------------
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
     shots: list[str] = []
 

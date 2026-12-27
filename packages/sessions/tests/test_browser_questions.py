@@ -35,6 +35,7 @@ are the walks through them.
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 import time
 from datetime import datetime
@@ -42,6 +43,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import pytest
+import test_browser_list
 from moxi import modules
 from playwright.sync_api import expect
 
@@ -49,6 +51,8 @@ from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb, to
 from test_browser_list import (ZONE, changed_at, clock_pattern, count_line, date_words, day_key, day_label, day_words,
                                env_of, filter_button, group, in_zone, keys, noon, open_list, row, sid, tid)
 from test_browser_opened import open_row, opened
+
+_ui_days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -276,6 +280,27 @@ def seed(env: dict[str, str], now: float) -> str:
     return s.id
 
 
+#: The day in `ZONE` the records were last written for, and the moment they were
+#: timed from. Both are taken again when a midnight has passed since.
+_SEEDED_DAY: list = []
+_SEED_MOMENT: list = []
+
+
+def seed_moment() -> float:
+    """The moment the records now in both installs were timed from."""
+    return _SEED_MOMENT[0]
+
+
+def clear_records(env: dict[str, str]) -> None:
+    """Take every seeded record out of the roots `env` names, for a fresh seed."""
+    shutil.rmtree(Path(env["CLAUDE_CONFIG_DIR"]) / "projects", ignore_errors=True)
+    shutil.rmtree(Path(env["CODEX_HOME"]) / "sessions", ignore_errors=True)
+    data = Path(env["XDG_DATA_HOME"]) / "opencode"
+    if data.exists():
+        for path in data.glob("opencode.db*"):
+            path.unlink()
+
+
 @pytest.fixture(scope="module")
 def moment() -> float:
     """The moment every record of both installs is timed from."""
@@ -294,7 +319,29 @@ def installs(ui_shells, tmp_path_factory, moment) -> dict:
         shell.opencode = seed(shell.env, moment)
         made[name] = shell
     assert made["small"].opencode == made["full"].opencode
+    _SEEDED_DAY[:] = [test_browser_list.DAYS.today()]
+    _SEED_MOMENT[:] = [moment]
     return made
+
+
+@pytest.fixture(autouse=True)
+def records_on_page_day(installs, ui_days):
+    """Keep the records and the page on one day: wait out a midnight that is close,
+    and when the day is no longer the seeded one, take the shared anchor anew and
+    write the records anew for it, so a day's name, its group and the counts all
+    count from the day the page reads now."""
+    type(ui_days)(zone=ZONE).wait_out_midnight()
+    today = datetime.now(ZoneInfo(ZONE)).date()
+    if _SEEDED_DAY and _SEEDED_DAY[0] == today:
+        return
+    test_browser_list.DAYS = _ui_days.Days(zone=ZONE)
+    test_browser_list.DAYS.today()
+    now = time.time()
+    for shell in installs.values():
+        clear_records(shell.env)
+        shell.opencode = seed(shell.env, now)
+    _SEEDED_DAY[:] = [today]
+    _SEED_MOMENT[:] = [now]
 
 
 @pytest.fixture
@@ -383,7 +430,7 @@ def test_the_small_install_holds_ui_and_sessions_and_the_full_one_all_but_projec
     assert len(held["full"]) > len(held["small"])
 
 
-def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_live_state(on_both, installs, moment,
+def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_live_state(on_both, installs,
                                                                                          ui_times):
     for shell in installs.values():
         ui_times.apply(shell)
@@ -408,7 +455,7 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         # An unnamed one is told by its folder and when it started.
         unnamed = row(view, "claude", sid(PARSER))
         expect(unnamed.locator(".name")).to_have_text(
-            re.compile(rf"^proj-b · started {day_word(moment - 2100)} {clock}$"))
+            re.compile(rf"^proj-b · started {day_word(seed_moment() - 2100)} {clock}$"))
         expect(unnamed).to_have_attribute("rest", PARSER_PROMPT)
         # One nobody typed in is its name alone: no reply stands in for a typed message.
         quiet = row(view, "claude", sid(SCRATCH))
@@ -420,7 +467,7 @@ def test_the_last_hours_work_is_under_active_recently_with_no_running_group_or_l
         # What a program started in the last hour is not this group's: it is counted
         # under its own day.
         expect(row(view, "claude", sid(NIGHTLY))).to_have_count(0)
-        today = group(view, shown_day(moment))
+        today = group(view, shown_day(seed_moment()))
         expect(today.locator('[data-line="program"] span')).to_have_text("1 started by a program")
 
         # Nothing says what runs now: no group but the last hour's, the days and
@@ -629,7 +676,7 @@ def test_a_session_is_found_by_the_name_typed_for_it_and_never_by_what_was_said_
 
 
 def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_with_no_resume_act(
-        on_both, installs, ui_browser, moment, ui_times):
+        on_both, installs, ui_browser, ui_times):
     settled = pytest.importorskip("moxi_ui.testing.browser").settled
     clipboard = ui_browser.browser_type.name == "chromium"
     for shell in installs.values():
@@ -666,7 +713,7 @@ def test_a_session_is_picked_up_by_its_copied_resume_command_or_read_in_full_wit
         expect(head.locator('[data-line="name"]')).to_have_text("fix-tooltips")
         expect(head.locator('[data-line="where"]')).to_have_text("proj-a")
         expect(head.locator('[data-line="session"]')).to_have_text(
-            re.compile(rf"^claude · [^·]+ · started {day_word(moment - 2400)} {clock_pattern(ui_times)} · 1 prompt$"))
+            re.compile(rf"^claude · [^·]+ · started {day_word(seed_moment() - 2400)} {clock_pattern(ui_times)} · 1 prompt$"))
         window = panel.locator('[data-part="window"]')
         expect(window).to_contain_text(TOOLTIPS_PROMPT)
         expect(window).to_contain_text(TOOLTIPS_REPLY)

@@ -48,11 +48,17 @@ import logging
 import os
 import re
 import sys
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+
+from moxi import terminal
 
 if os.name != "nt":
     import pwd
 
+from . import _keychain
 from .constants import SECRET_PREFIX_ENV
 from .record import RecordError
 
@@ -126,6 +132,49 @@ class SecretNotFound(SecretError):
 
 class SecretStepFailed(SecretError):
     """One step BROKE. Named, and never quietly treated as a miss."""
+
+
+KEYRING_CODES = ("keyring-locked", "keyring-timeout")
+
+
+class KeyringUnavailable(SecretStepFailed):
+    """The keyring could not answer. A later operation can try again."""
+
+    def __init__(self, message: str, code: str, problem: str, fix: str = ""):
+        super().__init__(message)
+        self.code = code
+        self.problem = problem
+        self.fix = fix
+
+    def doctor_row(self):
+        from moxi.doctor import Row
+
+        return Row("comms", "keyring", "warn", self.problem, problem=self.problem,
+                   fix_words=self.fix or None)
+
+
+# One check of the desktop per retry or doctor pass. Back-to-back tells also share
+# a short-lived refusal. A fresh retry starts with its own check.
+_keyring_pass: ContextVar[dict | None] = ContextVar("keyring_pass", default=None)
+_recent_failure: tuple | None = None
+_KEYRING_RETRY_S = 2.0
+
+
+@contextmanager
+def keyring_pass(*, reuse_recent: bool = False):
+    if _keyring_pass.get() is not None:
+        yield
+        return
+    failures = {}
+    recent = _recent_failure
+    if reuse_recent and recent is not None and time.monotonic() < recent[0]:
+        backend, failure = recent[1:]
+        failures[id(backend)] = (backend, failure)
+    token = _keyring_pass.set(failures)
+    try:
+        yield
+    finally:
+        _keyring_pass.reset(token)
 
 
 @dataclass(frozen=True)
@@ -205,43 +254,16 @@ class EnvResolver(Resolver):
         return {"value": value, "note": ""}
 
 
-#: macOS' `errSecInteractionNotAllowed`: the keychain is locked and can't ask to be
-#: unlocked, as in an SSH session.
-INTERACTION_NOT_ALLOWED = "-25308"
-
-
-def _unlock_hint(e: Exception, platform: str | None = None) -> str:
-    """How to unlock the keychain, after a step failure that says it is locked, or "".
-
-    A locked keychain is the usual failure over SSH on macOS, where the login keychain
-    opens with the desktop session; on Linux it is the desktop keyring that holds the
-    Secret Service collection. Windows' Credential Manager has no lock of its own.
-    """
-    platform = sys.platform if platform is None else platform
-    try:
-        locked = _is_locked(e, platform)
-    except Exception:                                            # noqa: BLE001
-        return ""
-    if not locked:
-        return ""
-    if platform == "darwin":
-        return " The login keychain is locked: run `security unlock-keychain`, then retry."
-    if platform.startswith("linux"):
-        return (" The keyring is locked: unlock the desktop keyring that holds the "
+#: The backend treats macOS' `errSecInteractionNotAllowed` as a locked keychain.
+def _unlock_hint() -> tuple[str, str]:
+    """How to unlock the login keychain or Secret Service collection."""
+    if sys.platform == "darwin":
+        return "The login keychain is locked", "run `security unlock-keychain`, then retry."
+    if sys.platform.startswith("linux"):
+        return ("The keyring is locked", "unlock the desktop keyring that holds the "
                 "Secret Service collection (log in to the desktop, or open it in your "
                 "keyring manager), then retry.")
-    return ""
-
-
-def _is_locked(e: Exception, platform: str) -> bool:
-    """Whether a keychain step's failure says the keychain is locked. Over SSH macOS
-    answers a write to a locked login keychain with `errSecInteractionNotAllowed`, which
-    `keyring` raises as a plain error carrying the code."""
-    from keyring.errors import KeyringLocked
-
-    if isinstance(e, KeyringLocked):
-        return True
-    return platform == "darwin" and INTERACTION_NOT_ALLOWED in str(e)
+    return "The keyring is locked", ""
 
 
 class KeychainResolver(Resolver):
@@ -261,65 +283,63 @@ class KeychainResolver(Resolver):
     def describe(self, secret_id: str) -> str:
         return "the keychain"
 
-    def backend(self):
-        """The keyring backend this step uses, or None when there is no usable one."""
-        backend = self._backend
-        if backend is None:
-            try:
-                import keyring
-
-                backend = keyring.get_keyring()
-            except Exception:                                    # noqa: BLE001
-                return None
-        try:
-            priority = backend.priority
-        except Exception:                                        # noqa: BLE001
-            return None
-        return backend if priority and priority > 0 else None
+    def available(self) -> bool:
+        """Whether this account has a usable backend."""
+        return bool(self._call("available", "access", "the keychain", owner=None))
 
     @staticmethod
     def _user(secret_id: str, owner) -> str:
         return f"{owner}:{secret_id}" if owner is not None else str(secret_id)
 
-    def _failed(self, what: str, secret_id: str, e: Exception) -> SecretStepFailed:
-        return SecretStepFailed(f"cannot {what} {secret_id}: the keychain step failed "
-                                f"({type(e).__name__}: {e}).{_unlock_hint(e)}")
+    def _call(self, act, what, secret_id, *, owner, value=None):
+        global _recent_failure
+
+        failures = _keyring_pass.get()
+        key = id(self._backend)
+        cached = failures.get(key) if failures is not None else None
+        if cached is not None:
+            status, detail = cached[1]
+        else:
+            status, detail = _keychain.request(
+                act, KEYCHAIN_SERVICE, self._user(secret_id, owner), value,
+                allow_prompt=(self._backend is None and failures is None
+                              and terminal.person()),
+                backend=self._backend)
+            if failures is not None and status in ("locked", "timeout"):
+                failures[key] = (self._backend, (status, detail))
+                _recent_failure = (time.monotonic() + _KEYRING_RETRY_S, *failures[key])
+            elif _recent_failure is not None and _recent_failure[1] is self._backend:
+                _recent_failure = None
+        if status == "unavailable":
+            return None
+        if status == "ok":
+            return detail
+        message = f"cannot {what} {secret_id}: the keychain step failed"
+        if status == "timeout":
+            problem = "The keyring program did not answer in time."
+            fix = "Check that it is running and retry."
+            raise KeyringUnavailable(f"{message}. {problem} {fix}",
+                                     "keyring-timeout", problem, fix)
+        message += f" ({detail})."
+        if status in ("locked", "item-locked"):
+            problem, fix = _unlock_hint()
+            if fix:
+                message += f" {problem}: {fix}"
+            raise KeyringUnavailable(message, "keyring-locked", f"{problem}.", fix)
+        raise SecretStepFailed(message)
 
     def get(self, secret_id: str, *, owner=None) -> dict | None:
-        backend = self.backend()
-        if backend is None:
-            return None
-        try:
-            value = backend.get_password(KEYCHAIN_SERVICE, self._user(secret_id, owner))
-        except Exception as exc:                                   # noqa: BLE001
-            raise self._failed("resolve", secret_id, exc) from None
+        value = self._call("get", "resolve", secret_id, owner=owner)
         if not value or not value.strip():
             return None
         log.info("secret %s: from the keychain", secret_id)     # never the value
         return {"value": value.strip(), "note": ""}
 
     def put(self, secret_id: str, value: str, *, owner) -> bool:
-        backend = self.backend()
-        if backend is None:
-            return False
-        try:
-            backend.set_password(KEYCHAIN_SERVICE, self._user(secret_id, owner), value)
-        except Exception as exc:                                   # noqa: BLE001
-            raise self._failed("write", secret_id, exc) from None
-        return True
+        return bool(self._call("put", "write", secret_id, owner=owner, value=value))
 
     def delete(self, secret_id: str, *, owner) -> bool:
-        backend = self.backend()
-        if backend is None:
-            return False
-        user = self._user(secret_id, owner)
-        try:
-            if backend.get_password(KEYCHAIN_SERVICE, user) is None:
-                return False
-            backend.delete_password(KEYCHAIN_SERVICE, user)
-        except Exception as exc:                                   # noqa: BLE001
-            raise self._failed("remove", secret_id, exc) from None
-        return True
+        return bool(self._call("delete", "remove", secret_id, owner=owner))
 
 
 class StoreResolver(Resolver):

@@ -152,16 +152,17 @@ def store_fds() -> int:
 
 # --- the shape ---------------------------------------------------------------------------
 
-def test_the_route_declares_its_query_and_marks_only_the_text():
+def test_the_route_declares_its_query_and_marks_the_body_fields():
     route = next(r for r in page.PAGE.routes if r.path == "/api/messages")
     assert route.kind == "read" and route.gateway is False
     assert set(route.query) == {"day", "before", "limit"}
     assert not any(field.required for field in route.query.values())
     assert route.query["limit"].max == 500
     assert list(page.MESSAGE.items) == ["message_id", "at", "author", "author_tier", "to",
-                                        "posture", "reply_to", "text", "withdrawn", "rows"]
-    marked = {key for key, out in page.MESSAGE.items.items() if out.mark}
-    assert marked == {"text"} and page.MESSAGE.items["text"].mark == "redact"
+                                        "posture", "reply_to", "text", "said", "asked",
+                                        "withdrawn", "rows"]
+    marked = {key: out.mark for key, out in page.MESSAGE.items.items() if out.mark}
+    assert marked == {"text": "redact", "said": "redact", "asked": "redact"}
 
 
 def test_todays_messages_newest_first_in_the_declared_shape(rig, today):

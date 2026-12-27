@@ -31,13 +31,14 @@ apart); each major decision of one not yet ruled (the operator's to rule only wh
 is put to the operator, `decisions.not_put`) and each minor one that is the operator's;
 each open build of its rounds that is idle, gone, empty or unclear, that shares
 commits with another, or that git could not read; and each switch of an open round that
-is the operator's (`switch_asks`). The question rows are the ones a project's questions
+is the operator's (`switch_asks`); and due put-off work that needs an answer. The
+question rows are the ones a project's questions
 export holds, from the same function, so the two never differ. A waiting item is no
 question, and is in no export.
 
 Its lines list the operator's own items first, under "Waiting on you": open questions
 not marked answered, decisions put to the operator, jobs (waiting items `B<n>.W<k>`
-not marked misfiled) and switches. Everything else is agents' work, under "Owed by
+not marked misfiled), switches and put-off work. Everything else is agents' work, under "Owed by
 agents, not you".
 **The summary** (`summary`) counts only the operator's items, by kind and by project,
 in one line.
@@ -71,7 +72,7 @@ from datetime import datetime
 from moxi import store, times
 from moxi.terminal import pasted_line
 
-from . import (builds, checking, decisions, export, flows, folders, index, leads, levels,
+from . import (builds, checking, decisions, export, flows, folders, index, later, leads, levels,
                log, notices, open_builds, parked, questions, small_fixes, steps,
                switches, waits)
 from . import numbers as counted
@@ -92,6 +93,7 @@ class Project:
     unreadable: Unreadable | None = None
     settings: object = None
     builds: tuple = ()
+    put_off: tuple[PutOff, ...] = ()
 
 
 # -- the rounds --------------------------------------------------------------------------
@@ -789,6 +791,37 @@ def _to_look_at(one) -> bool:
             or one.status.state in LOOK_AT)
 
 
+@dataclass(frozen=True)
+class PutOff:
+    holder: str
+    id: str
+    text: str
+
+    def actions(self) -> list[str]:
+        item = f"{self.holder} {self.id}"
+        return [f"moxi rounds later done {item} --record PTR",
+                f"moxi rounds later wait {item} --until WAIT",
+                f"moxi rounds later remove {item} --reason TEXT"]
+
+    def data(self) -> dict:
+        return {**dataclasses.asdict(self), "actions": self.actions()}
+
+
+def _put_off(project: Project, now_s: float) -> tuple[PutOff, ...]:
+    home = project.home
+    summary = index.read(home.project, home.rounds_dir)
+    if not any(one.body.get("state") == later.DUE_STATE for one in summary.of(later.KIND)):
+        return ()
+    _, listed = later.read(home.project, settings=project.settings)
+    return tuple(PutOff(home.project, item.id, item.text) for item in listed.open()
+                 if later.waits_on_operator(item, home, settings=project.settings, now_s=now_s))
+
+
+def _put_off_lines(entries: Sequence[PutOff], _now: str) -> list[str]:
+    return [line for one in entries for line in (
+        f"  {one.holder} {one.id}: {one.text}", *(f"    {action}" for action in one.actions()))]
+
+
 #: The kinds of row that wait on the operator, as data. The three kinds of question
 #: are the rows a project's questions export holds: `open` the ones put to the
 #: operator, `answered` the ones marked answered, an agent's to word.
@@ -796,6 +829,7 @@ WAITING: tuple[Kind, ...] = (
     Kind("open", _questions_in(questions.OPEN), _entries_data, _question_lines),
     Kind("answered", _answered, _entries_data, _question_lines),
     Kind("parked", _questions_in(questions.PARKED), _entries_data, _question_lines),
+    Kind("later", lambda project: project.put_off, _builds_data, _put_off_lines),
     Kind("waits", _waits, _builds_data, _wait_lines),
     Kind("misfiled", _misfiled, _builds_data, _wait_lines),
     Kind("decisions", _decisions, _entries_data, _decision_lines),
@@ -829,6 +863,7 @@ SECTIONS: tuple[tuple[str, tuple[tuple[str, str, Callable | None], ...]], ...] =
         ("open", "open questions", None),
         ("decisions", "decisions to rule", _put),
         ("waits", "jobs: waiting items only you can do", _job),
+        ("later", "put-off work that needs an answer", None),
         ("switches", "switches: your on or off, and steps only you can do", None))),
     (AGENTS, (
         ("answered", "questions you answered, to word and record", None),
@@ -880,14 +915,23 @@ def waiting(project: str | None = None, *, settings=None,
     if given is None:
         given = projects(project, settings=settings, now=now, refresh=refresh)
     found, unplaced = list(given.found), given.unplaced
-    readable = [one for one in found if one.unreadable is None]
+    readable = []
+    unreadable = [one.unreadable.reason for one in found if one.unreadable is not None]
+    now_s = times.read_local(now)
+    for one in found:
+        if one.unreadable is not None:
+            continue
+        try:
+            one = dataclasses.replace(one, put_off=_put_off(one, now_s))
+        except Unreadable as exc:
+            unreadable.append(exc.reason)
+        readable.append(one)
     if read_git:
         looked = open_builds.read(settings=settings, now=now)
         readable = [dataclasses.replace(one, builds=tuple(
             build for build in looked.builds
             if build.round.partition("/")[0] == one.home.project and _to_look_at(build)))
             for one in readable]
-    unreadable = [one.unreadable.reason for one in found if one.unreadable is not None]
     for one in readable:
         unreadable += [error.reason for error in one.rows.unreadable]
     with switches.one_show_per_module():
@@ -926,6 +970,7 @@ COUNTED: tuple[tuple[str, str, Callable | None, str, str], ...] = (
     ("questions", "open", None, "question", "questions"),
     ("decisions", "decisions", _put, "decision", "decisions"),
     ("jobs", "waits", _job, "job", "jobs"),
+    ("later", "later", None, "put-off item", "put-off items"),
     ("switches", "switches", None, "switch", "switches"))
 
 
@@ -968,7 +1013,7 @@ def counted_rows(listing: Waiting) -> tuple[tuple[str, tuple], ...]:
 
 def summary(listing: Waiting) -> Summary:
     """What waits on the operator in `listing`, counted: only the operator's own items,
-    questions not marked answered, decisions put to the operator, jobs and switches
+    questions not marked answered, decisions put to the operator, jobs, put-off work and switches
     (`counted_rows`). Agents' work is not counted."""
     kinds = {key: kind for key, kind, _keep, _one, _many in COUNTED}
     counts, by_project = [], {}

@@ -176,13 +176,14 @@ def main(argv=None, prog: str = PROG) -> int:
             use_policy=not args.no_policy_directors)
         from ..context import own_comms
 
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
         session = Session(session_id, name=args.name, scope=args.scope,
                           global_=args.global_, project=args.project,
                           directors=full, policy_directors=policy,
                           comms=own_comms(),
                           exit_rule=exit_rule, brief=brief, harness="pi",
-                          steered_by=args.steered_by,
-                          lead=lead_for(args.steered_by, args.lead, full, policy))
+                          steered_by=steered_by,
+                          lead=lead_for(steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
