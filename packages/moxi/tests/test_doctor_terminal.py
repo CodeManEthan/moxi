@@ -106,6 +106,7 @@ def test_each_walk_result_names_what_it_found_and_one_step(acct, monkeypatch, fo
     Undecided("N1", "unread", 55, "zsh", "Input/output error"),
     Undecided("N1", "deep", 55, "sh"),
     Undecided("N1", "loop", 55),
+    Undecided("N1", "cut", 55, "moxi"),
     Undecided("N2", "tmux", 4121, "tmux"),
 ])
 def test_an_undecided_walk_gives_the_record_steps_own_words(acct, monkeypatch, found):
@@ -221,6 +222,9 @@ CORE_ONLY = textwrap.dedent("""\
             if pid == 2:
                 return _view.Proc(2, 0, 1.0, ("tmux",), {})
             raise _view.Gone(pid)
+
+        def session(self, pid):
+            return 2
 
     run = _walk.Run(os.getpid(), sys.executable, "moxi", None)
     rows = [_run.terminal_row(keyboard=True, view=UnderTmux(), run=run)._asdict()]

@@ -9,8 +9,9 @@ The record (`moxi.terminal._record`):
   test kits set.
 - `read(path=None)` gives a `Record` (`.env`, `.moxi`, `.format`), or `NoRecord`,
   `Unreadable` (`.error`) or `NewerFormat` (`.format`, `.moxi`, `.reader`).
-- `write(env=None)` writes the record of an environment, mode 0600. Only the front
-  door's record step writes the real account's record, and test kits their test's.
+- `write(env=None)` writes the record of an environment, mode 0600, under a test kit's
+  anchor. It refuses the account's real record (`PermissionError`), which only the front
+  door's record step writes.
 - `keyboard(stdin=None)` is the positive half of the rule for who records: a terminal
   on the input.
 - `person(stdin=None, stdout=None, view=None, run=None)` says whether terminals are on
