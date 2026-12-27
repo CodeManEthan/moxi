@@ -25,9 +25,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
 @pytest.fixture(scope="module")
 def ui_shell_options(fixture_site):
-    """The shell without launcher's desk or rounds' right section. These tests look at
-    Home's column of rows and supply their own sections. `desk_shell` has the desk."""
-    return {"site": [fixture_site], "leave_out": ["launcher", "rounds"]}
+    """The shell without launcher's desk or rounds' and comms' right sections. These tests
+    look at Home's column of rows and supply their own sections. `desk_shell` has the desk."""
+    return {"site": [fixture_site], "leave_out": ["launcher", "rounds", "comms"]}
 
 _COLUMN = 680
 _DESK = 1120

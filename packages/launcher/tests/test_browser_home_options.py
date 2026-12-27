@@ -61,8 +61,9 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    """Use the launcher desk at full width so Options alone moves Home's column."""
-    return {**module_fake.options(), "leave_out": ["rounds"]}
+    """Use the launcher desk at full width so Options alone moves Home's column: without
+    rounds and comms, whose sections open Home's right side. `toy` has both."""
+    return {**module_fake.options(), "leave_out": ["rounds", "comms"]}
 
 
 @pytest.fixture
@@ -265,15 +266,15 @@ def drawn_rows(panel) -> list[str]:
     return panel.locator("[data-row]").evaluate_all("found => found.map((one) => one.dataset.row)")
 
 
-def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(fake, ui_page):
-    piece = home_at(ui_page, 1400)
+def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(toy_page):
+    piece = home_at(toy_page, 1400)
     chip = piece.locator(".chip")
     chip.click()
     # Antigravity carries none of comms' rows on any target (Grok and Muse carry them in
     # their own terminal or a slot, so a picked target would decide their panel).
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Antigravity").click()
     kit.expect_chip(chip, re.compile(r"^antigravity · "))
-    ui_page.keyboard.press("Escape")
+    toy_page.keyboard.press("Escape")
     drawn = drawn_rows(open_options(piece))
     assert "terminal_sandbox" in drawn, drawn
     assert not {"identity", "scope", "director", "posture", "instructions",
@@ -282,7 +283,7 @@ def test_a_plain_harness_picked_leaves_the_rows_it_cant_carry_out_of_the_panel(f
     chip.click()
     piece.locator('[data-menu="chip"] [data-list="harness"] .row', has_text="Claude Code").click()
     kit.expect_chip(chip, re.compile(r"^claude · "))
-    ui_page.keyboard.press("Escape")
+    toy_page.keyboard.press("Escape")
     assert {"instructions", "instructions_file"} <= set(drawn_rows(piece.get_by_role(
         "complementary", name="Options")))
 
