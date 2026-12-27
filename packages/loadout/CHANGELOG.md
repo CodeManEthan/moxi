@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The page checks whether Grok would read the same Claude files as in your terminal
+  before it applies a change.
 - `moxi loadout add --harness` now handles Grok and Pi. An item previously added
   for Claude alone can reach Grok on the next install if Grok is available and
   the item supports it. To keep it out, run

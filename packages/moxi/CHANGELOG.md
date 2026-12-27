@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The terminal record includes Grok's two switches for reading Claude's files.
 - `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
   one slow row at the end lost them all. The row that says the check did not finish still
   fails, and now says how many rows came and that the rest was not looked at.

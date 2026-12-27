@@ -518,6 +518,38 @@ def test_view_notes_a_difference_from_the_terminal_in_the_pages_words(
     assert body["note"] in body["notes"]
 
 
+@pytest.mark.parametrize(("variable", "read_from"), [
+    ("GROK_CLAUDE_AGENTS_ENABLED", "CLAUDE.md"),
+    ("GROK_CLAUDE_HOOKS_ENABLED", "settings.json"),
+])
+def test_a_page_install_checks_grok_borrowing_against_the_terminal(
+        lo, spawned, monkeypatch, terminal_record, variable, read_from):
+    grok_dir = kit.use_grok().parent
+    kit.manifest(lo, '[global]\nmode = "if-absent"\n')
+    (lo / "global.md").write_text("Shared instructions.\n", encoding="utf-8")
+    monkeypatch.setenv(variable, "off")
+    terminal_record()
+    assert install.install().code == 0
+    agents_file = grok_dir / "AGENTS.md"
+    if read_from == "CLAUDE.md":
+        assert agents_file.is_file()
+
+    monkeypatch.setenv(variable, "0")
+    assert read("/api/view")["note"] is None
+    monkeypatch.delenv(variable)
+    note = read("/api/view")["note"]
+    assert note and variable in note and read_from in note
+    assert read("/api/drift")["note"] == note
+
+    status, answer = post("/api/install", {})
+    assert status == 202
+    job = job_of(answer)
+    assert pagejob.run(job, verb_of(spawned[0])) == 3
+    assert variable in read("/api/job", f"job={job}")["lines"][0]
+    if read_from == "CLAUDE.md":
+        assert agents_file.read_text(encoding="utf-8") == "Shared instructions.\n"
+
+
 def test_view_notes_each_agent_while_codex_agents_are_off(lo):
     from moxi_loadout import harness
 

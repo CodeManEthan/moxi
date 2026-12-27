@@ -17,10 +17,7 @@ _IMPORT = re.compile(r"""^@((?:\\ |[^\s\\'"`])+)(?=\s|$)""")
 
 def claude_file() -> Path | None:
     """The account's Claude file Grok reads, independent of Claude's configured home."""
-    rule = borrowed.enabled("grok", "global")
-    if rule is None:
-        return None
-    return hz._home(None) / rule.owner_dir.removeprefix("~/") / "CLAUDE.md"
+    return borrowed.source_file("grok", "global")
 
 
 def _read(path: Path | None) -> str:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import tomllib
 from collections.abc import Mapping
+from pathlib import Path
 
 from moxi_loadout import takes
 from moxi_loadout import harness as hz
@@ -55,6 +56,18 @@ def enabled(harness: str, kind: str,
     return borrows if borrows is not None and _switched_on(harness, kind, borrows, env) else None
 
 
+def source_file(harness: str, kind: str, env: Mapping[str, str] | None = None) -> Path | None:
+    """Where `harness` reads a borrowed global or hook file while borrowing is enabled."""
+    from moxi.paths import home
+
+    rule = enabled(harness, kind, env)
+    if rule is None:
+        return None
+    owner = takes.ROWS[rule.owner]
+    name = owner.global_name if kind == "global" else owner.settings_name
+    return home(env) / rule.owner_dir.removeprefix("~/") / name
+
+
 def _switched_on(harness: str, kind: str, borrows: takes.Borrows,
                  env: Mapping[str, str]) -> bool:
     config = _config(harness, env)
@@ -80,4 +93,4 @@ def _table(config: Mapping, name: str) -> Mapping:
     return found if isinstance(found, Mapping) else {}
 
 
-__all__ = ["enabled", "read_by"]
+__all__ = ["enabled", "read_by", "source_file"]
