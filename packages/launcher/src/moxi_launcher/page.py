@@ -83,6 +83,8 @@
                         again, newest first, one for each request
     POST /api/resume    a past session resumed: a slot one as a detached job (202), a
                         terminal one answered with the command to copy
+    GET  /api/run-sessions
+                        sessions launched by units' runs in the last seven days
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
@@ -1071,6 +1073,10 @@ PAGE = lb.Page(
                        "brief_file": Field("string", required=False, max=PATH_MAX),
                        "plain": Field("bool", required=False)},
                  returns={**ACTED, "command": _text(nullable=True)}),
+        lb.Route("/api/run-sessions", "read", "moxi_launcher.run_sessions:read_run_sessions",
+                 returns={**STANDING, "sessions": Out("list", items=_table(
+                     run_unit=_text(), started_at=_text(), name=_text(),
+                     harness=_text(), session_id=_text(nullable=True)))}),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/runs", "read", _target("read_runs"),

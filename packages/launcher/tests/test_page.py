@@ -72,6 +72,7 @@ ROUTES = [
     "/api/recent",
     "/api/recents",
     "/api/resume",
+    "/api/run-sessions",
     "/api/running",
     "/api/runs",
     "/api/sessions",

@@ -26,6 +26,8 @@
   before the row was there takes what its preset or `[defaults]` says now. Beside a comms without that
   name it passes nothing; a tool in its own terminal takes no comms tools, with a warning
   where the launch, its seat or its project preset set the row.
+- Launcher records the unit that started a session during its run. The desk's
+  `/api/run-sessions` read gives those launches for the last seven days.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name
