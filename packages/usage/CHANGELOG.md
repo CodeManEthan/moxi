@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi doctor usage` names the live recipients of notices set to steer when comms
+  says those notices will wait for the turn to end.
+
 - Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
   mentions Grok's own questions, such as the folder trust prompt, when the dashboard
   does not get ready.

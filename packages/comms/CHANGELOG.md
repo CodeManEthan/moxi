@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- With the new `director` default, a message sent to steer by another agent waits for
+  the turn to end unless that agent leads or directs the recipient. Set
+  `steered_by = "anyone"` to let every verified sender steer again. Resumes and
+  relaunches keep their recorded lead, including when the launch record has none.
+  Launch anew from the lead's session to record it, or name a `director` in the preset
+  for a fresh launch. An already running session without a steering stamp keeps its
+  behavior until the next launch.
+
 - A message-file refusal names a fresh path and leaves drafts alone. Comms preserves
   replacement drafts during cleanup and skips automatic cleanup in the working folder.
   Codex keeps the comms tools when its shell policy can redirect the scratch stamp.

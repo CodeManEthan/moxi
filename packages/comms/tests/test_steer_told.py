@@ -126,6 +126,48 @@ def bound(rig, qualified: str):
     return rig.daemon.bindings[qualified]
 
 
+def test_tell_steering_checks_all_routes_as_the_send_only_name(rig, monkeypatch, request):
+    from moxi_comms import reserved
+
+    reserved.register(TICKER, chain=secrets.from_config())
+    write_config(None, f'[policy]\ndirectors = ["{FLEET}"]\nqueue_owner = "{SQUAD}"\n')
+    stand(FLEET)
+    agent(rig, CHIEF, takes_steer=True, steered_by="director", lead=LEAD)
+    agent(rig, FLEET, takes_steer=True, steered_by="nobody")
+    agent(rig, CODER, takes_steer=True, steered_by="anyone")
+    agent(rig, MAKER, takes_steer=False)
+    agent(rig, SQUAD, takes_steer=False, steered_by="anyone")
+    agent(rig, WORKER, steered_by="anyone")
+    chat = DaemonClient(daemon_socket()).connect()
+    request.addfinalizer(chat.close)
+    chat.bind(name="console", scope="global", adapter="connector")
+
+    calls = []
+    call = DaemonClient.call
+
+    def read(self, method, params=None, **kw):
+        calls.append((method, params))
+        return call(self, method, params, **kw)
+
+    monkeypatch.setattr(DaemonClient, "call", read)
+    routes = [dict(to=["missing", "operator", FLEET + "@global", CODER, MAKER, "console"]),
+              dict(to_directors=True), dict(to_queue_owner=True),
+              dict(to_live_agents=True)]
+    assert api.check_tell_steering(TICKER, routes) == (
+        (FLEET,), (FLEET,), (SQUAD,), tuple(sorted((CHIEF, FLEET, SQUAD))))
+    assert calls == [("steering", {"sender": TICKER})]
+
+
+def test_tell_steering_is_quiet_with_an_older_daemon(rig, monkeypatch):
+    monkeypatch.delitem(rig.daemon._methods, "steering")
+    assert api.check_tell_steering(TICKER, [{"to": [BUILDER]}]) == ()
+
+
+def test_tell_steering_is_quiet_without_a_daemon(tmp_path, monkeypatch):
+    monkeypatch.setattr(api._paths, "daemon_socket", lambda **kw: tmp_path / "absent")
+    assert api.check_tell_steering(TICKER, [{"to": [BUILDER]}], timeout_s=0.25) == ()
+
+
 # =========================================================================== the bind
 
 def test_a_shims_bind_carries_its_setting_and_its_session_once_found(rig):

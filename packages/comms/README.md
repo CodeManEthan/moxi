@@ -59,10 +59,10 @@ box's own comms config names for every session, `[policy] directors` (by default
 opts out with `--no-policy-directors`). Its verified messages are shown to that session
 as directives, and every other message as information from a peer.
 
-**Who may steer an agent.** A message sent with `--interrupt` goes into the recipient's
-running turn, between two tool calls, and every sender can send one. A launch can limit
-that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`,
-`pi`, `acp` and `terminal`, or `steered_by` on a `[codex]` or `[opencode]` roster row.
+**Who may steer an agent.** New launches default to `director`. The table shows whose
+message can go into the recipient's running turn when the sender asks to steer. Set
+`--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`, `pi`,
+`acp` and `terminal`, or set `steered_by` on a `[codex]` or `[opencode]` roster row.
 
 | whose message goes into the running turn | `anyone` | `director` | `nobody` |
 |---|---|---|---|
@@ -74,14 +74,21 @@ that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `op
 | any other sender comms verified | yes | no | no |
 | a sender comms can't verify | no | no | no |
 
-Any other message isn't refused: it waits for the turn's end, like mail sent without
-`--interrupt`. The **lead** is the name `--lead NAME` gives, written as `--director` names
+Every other message waits for the turn's end. The **lead** is the name `--lead NAME`
+gives, written as `--director` names
 are. Without `--lead`, it is the agent whose session ran the launch command, which that
 session's adapter proves; a launch from your own terminal has none, and `--lead ""` says
 there is none. A lead's messages stay information. The launch prints a `steered by` line
-with the value and the names it comes to. The setting holds for the session, `/clear`
-included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
-every sender steer.
+with the value and the names it comes to. The setting holds for the session, including
+across `/clear`. Sessions already running without a steering stamp keep their original
+behavior until the next launch, even if their adapter is replaced.
+
+A launcher resume or relaunch keeps the lead from its launch record. If the record has
+no lead, the default lets the operator and configured directors steer, along with the
+operator's words and the agent's own helper as shown above. Launch the agent anew from
+its lead's session to record that lead. For a fresh launch, you can also name a
+`director` in its preset or set `steered_by = "anyone"` to let every verified sender
+steer.
 
 The session's adapter tells comms its setting, so a send with `--interrupt` prints a
 `NOTE:` for each recipient whose setting keeps the sender out, or whose session takes no
@@ -96,8 +103,8 @@ setting is kept, stamped into the session's environment and printed, with `takes
 message mid-turn` on its line. That is so for OpenCode, for a tool in your own terminal
 (`moxi comms terminal`), and for an ACP session whose harness's ACP profile in turns
 offers no `steer`. On `moxi comms terminal` both flags go before the `--`; the words after
-it are the tool's own. A roster row's lead is its own `directors`; a row with `steered_by`
-and none of its own is led by the agent whose session ran the roster launch. An older
+it are the tool's own. A roster row uses its declared `directors`. For a row without
+declared directors, the lead is the agent whose session ran the roster launch, if any. An older
 comms refuses a roster row that carries `steered_by`, as it refuses any key it doesn't
 know.
 

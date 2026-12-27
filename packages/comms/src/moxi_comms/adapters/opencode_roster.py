@@ -48,8 +48,8 @@ token-shaped key is a hard stop. `[opencode.defaults]` holds the launch `model` 
 
 `steered_by` says whose message, sent with `--interrupt`, would go into the agent's
 running turn: `anyone`, `director` or `nobody`, as `--steered-by` says it on the `--name`
-form; any other value is refused. A row without it is steered by every sender. The row's
-`directors` lead it; a row with `steered_by` and no director of its own is led by the
+form. It defaults to `director`; any other value is refused. The row's
+`directors` lead it. A row with no director of its own is led by the
 agent in whose session the roster launch was typed (`roster_rows.row_lead`). turns'
 OpenCode host takes no message in the middle of a turn, so there every message waits for
 the turn's end, and the setting is kept, stamped and printed.
