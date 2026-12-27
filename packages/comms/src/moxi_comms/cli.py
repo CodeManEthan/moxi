@@ -1746,12 +1746,13 @@ def _keep_short_flags(parser) -> None:
 
 def _flag_as_term(parser) -> None:
     """Read `help`'s one word as the term when it is written as a flag (`--steer`): the
-    glossary names flags among its words. `--help` and `-h` stay the parser's own."""
+    glossary names flags among its words. The parser reads `-h`, `--help` and its
+    abbreviations as help flags."""
     known = parser.parse_known_args
 
     def parse_known_args(args=None, namespace=None):
         if (args is not None and len(args) == 1 and args[0].startswith("--")
-                and args[0] not in ("--", "--help")):
+                and not "--help".startswith(args[0])):
             args = ["--", args[0]]
         return known(args, namespace)
 

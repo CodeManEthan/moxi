@@ -305,6 +305,11 @@ test("a check that says the address can be steered adds what Steer does, only wh
                  "Delivered. planner is working; it reads this when its turn ends.", String(value));
   }
   assert.equal(checkWords(steers(true, "unchecked"), when, null, working).text,
+               "Delivered, unchecked: comms can't read planner's cache, so this may wake it from a cold cache. "
+               + "Steer hands it in between two steps.");
+  assert.equal(checkWords(steers(true, "unchecked"), when).text,
+               "Delivered, unchecked: comms can't read planner's cache, so this may wake it from a cold cache.");
+  assert.equal(checkWords(steers(false, "unchecked"), when, null, working).text,
                "Delivered, unchecked: comms can't read planner's cache, so this may wake it from a cold cache.");
 });
 
@@ -321,5 +326,9 @@ test("after Steer: a recipient that may be steered can read it between two steps
   for (const value of [true, false]) {
     assert.equal(sendWords(sent(value, "held-cold"), sentAt, when).text.startsWith("Held until planner's next turn."), true);
   }
-  assert.equal(sendWords(sent(true, "unchecked"), sentAt, when).text.startsWith("Delivered, unchecked:"), true);
+  assert.equal(sendWords(sent(true, "unchecked"), sentAt, when).text,
+               "Delivered, unchecked: comms can't read planner's cache, so this may wake it from a cold cache. "
+               + "planner can read it between two steps of its turn.");
+  assert.equal(sendWords(sent(false, "unchecked"), sentAt, when).text,
+               "Delivered, unchecked: comms can't read planner's cache, so this may wake it from a cold cache.");
 });
