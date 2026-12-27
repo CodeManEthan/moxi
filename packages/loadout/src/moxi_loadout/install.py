@@ -72,8 +72,8 @@ from pathlib import Path
 from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import (adoption, codex_skills, displaced, entries, homes, ignores, ledger,
-                          planner, presence, repo_link, stores, takes)
+from moxi_loadout import (adoption, codex_skills, displaced, entries, grok_global, homes,
+                          ignores, ledger, planner, presence, repo_link, stores, takes)
 from moxi_loadout import harness as hz
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
@@ -202,6 +202,8 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
     if gone:
         sourced = [(_left(r, plan.manifest.path) if _removal(src) else r, src)
                    for r, src in sourced]
+    if scope.covers(USER, "global", "global"):
+        sourced = _grok_global_row(plan, sourced)
     rows = [r for r, _ in sourced]
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
@@ -229,6 +231,29 @@ def _removal(src: tuple[str, object]) -> bool:
         return True
     return kind == "entry" and what is not None and what.entry is None \
         and what.op == "remove" and not what.done
+
+
+def _grok_global_row(plan, sourced):
+    """One global row for Grok's current files, including any pending removal there."""
+    from moxi.place import target_key
+
+    source = plan.manifest.global_file
+    if (source is None or plan.manifest.global_mode == "off"
+            or "grok" not in plan.harnesses or "grok" in plan.absent):
+        return sourced
+    reading = grok_global.reading(source)
+    targets = {target_key(path) for path in (reading.claude, reading.grok) if path is not None}
+    here = [(r, src) for r, src in sourced if r.kind == "global" and r.harness == "grok"
+            and (r.target is None or target_key(r.target) in targets)]
+    if not here and not reading.borrows:
+        return sourced
+    default = Row(USER, "global", "global", "grok", "ok")
+    base, origin = min(here, key=lambda pair: pair[0].state in FINE,
+                       default=(default, ("entry", None)))
+    pending = next((r for r, src in here if r.state == "stale"
+                    and (_removal(src) or src[0] == "applied") and reading.borrows), None)
+    row = reading.row(base, pending=pending)
+    return [(r, src) for r, src in sourced if (r, src) not in here] + [(row, origin)]
 
 
 def _left(r: Row, path) -> Row:
@@ -370,6 +395,7 @@ def _plan(loadout_dir, resolver, git_seconds=None,
     run = entries.plan(found, machine.source, data, scope=scope, absent=absent)
     plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
                          planned=_planned(run, scope))
+    grok_global.hold_placement(plan)
     return planner.run(plan, git_seconds=git_seconds), run
 
 
@@ -438,13 +464,16 @@ def global_preview_of(plan: planner.Plan, run: entries.Run) -> dict:
                     "diff": diff, "form": forms.get(path)})
     for w in plan.wants:
         if w.kind == planner.GLOBAL_KIND:
-            state, reason, _ = planner.state_of(w)
+            row = planner.row(w)
+            if w.harness == "grok":
+                row = _grok_global_row(plan, [(row, ("want", w))])[0][0]
+            state, reason = row.state, row.reason
             step = w.step
             left = step is not None and step.action == "refuse" \
                 and step.cause in ("occupant", "tracked")
             borrowed = w.borrowed_global is not None
             out.append({"file": (str(w.item.dest) if w.item else
-                                 planner.target_of(w) or w.harness),
+                                 row.target or w.harness),
                         "harness": w.harness, "parts": parts("claude" if borrowed else w.harness),
                         "changes": state not in ("ok", "partly"), "placed": True, "state": state,
                         "diff": reason, "form": "left" if left else "placed"})
@@ -615,17 +644,23 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
                          planned=planned)
     in_scope = [w for w in plan.wants if scope.covers(w.scope, w.kind, w.name)]
+    rows: list[Row] = []
+    grok = next((w for w in in_scope if w.kind == "global" and w.harness == "grok"), None)
     for want in in_scope:
-        _write_generated(want, claims, say, keeper)
+        if want is not grok:
+            _write_generated(want, claims, say, keeper)
+    early, done, touched = _place_claude_for_grok(plan, in_scope, grok, data, rows, say)
+    grok_global.hold_placement(plan)
+    if grok is not None:
+        _write_generated(grok, claims, say, keeper)
     planner.run(plan)
 
     mine = {str(p.path) for p in place.status(planner.OWNER)}
-    rows: list[Row] = []
     plain, forced, seeded = [], [], []
     replaced: set[int] = set()   # the seeded wants `--replace` places over an occupant
     for want in in_scope:
         step = want.step
-        if want.borrowed_global is not None:
+        if want is early or want.borrowed_global is not None:
             continue
         state, _, _ = planner.state_of(want)
         if want.state is not None or step is None:
@@ -648,11 +683,11 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
             forced.append(step)
         else:
             rows.append(planner.row(want))
-    touched = _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
-                     rows, say)
+    touched |= _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
+                      rows, say)
     removes = [s for s in plan.removals if _remove_in_scope(plan, s, scope)]
     on_moved = _placer_moves(plan, forced, seeded, removes, keeper)
-    done = {str(p.path): p for p in place.apply(plain + removes, say=say, on_moved=on_moved)}
+    done.update({str(p.path): p for p in place.apply(plain + removes, say=say, on_moved=on_moved)})
     done.update({str(p.path): p for p in place.apply(forced, replace=True,
                                                      accept_diff=accept_diff, ask=ask,
                                                      say=say, on_moved=on_moved)})
@@ -678,6 +713,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     for want in in_scope:
         step = want.step
+        if want is early:
+            continue
         if want.borrowed_global is not None:
             rows.append(planner.row(want))
             continue
@@ -709,6 +746,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     if found.global_mode == "managed":
         harness_entries()
     rows += written
+    if scope.covers(USER, "global", "global"):
+        rows = [r for r, _ in _grok_global_row(plan, [(r, ("applied", None)) for r in rows])]
     rows += [r for r in _ignore_rows(data) if _shown(scope, r)]
     unclaimed = [c for c in claims if not claims[c]]
     for text in unclaimed:
@@ -732,6 +771,35 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     repo_link.sync(machine.source, enabled=machine.reinstall_on_commit, say=say)
     return Outcome(rows, lines, list(dict.fromkeys(plan.notes + notes)),
                    planner.exit_code(codes), global_lines=said, kept=keeper.kept)
+
+
+def _place_claude_for_grok(plan, wants, grok, data, rows, say) -> tuple:
+    """Try Claude's placement before deciding whether Grok needs its own fallback."""
+    from moxi import place
+
+    claude = next((w for w in wants if w.kind == "global" and w.harness == "claude"), None)
+    if grok is None or claude is None or claude.item is None or claude.state is not None:
+        return None, {}, set()
+    reading = grok_global.reading(plan.manifest.global_file)
+    if reading.claude is None or reading.borrows or place.target_key(
+            reading.claude) != place.target_key(claude.item.dest):
+        return None, {}, set()
+    step = place.plan(planner.OWNER, [claude.item])[0]
+    if step.action not in ("add", "update") or (
+            claude.generated and claude.generated[2] == "modified"):
+        return None, {}, set()
+    claude.step = step
+    plain = [step]
+    touched = _cover([claude], plain, [], [], place.status(planner.OWNER), data, rows, say)
+    done = {str(p.path): p for p in place.apply(plain, say=say)} if plain else {}
+    target = str(step.target)
+    if target in done:
+        verb = "updated" if step.action == "update" else "placed"
+        say(f"{verb} {claude.label()} ({target})")
+        rows.append(planner.placed_row(claude))
+    elif plain:
+        rows.append(planner.row(claude, "missing", f"not placed at {target}", ERROR))
+    return claude, done, touched
 
 
 def _behind_servers(plan) -> list[str]:

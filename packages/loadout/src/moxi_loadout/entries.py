@@ -510,6 +510,11 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
     for h in every:
         if h in standing:
             continue
+        if h == "grok":
+            from moxi_loadout import grok_global
+
+            if grok_global.reading(path).borrows:
+                continue
         files, texts = [os.path.abspath(path)], [text]
         part = globalfile.part_path(path, h)
         if os.path.lexists(part):

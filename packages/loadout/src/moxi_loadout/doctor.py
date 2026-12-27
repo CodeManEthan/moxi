@@ -199,7 +199,7 @@ def _global(found, outcome) -> Row:
     if found.mode is None:
         return Row(MODULE, "global", "ok", "off: the manifest sets no [global] mode",
                    "moxi loadout global mode MODE")
-    from moxi_loadout import globalfile, takes
+    from moxi_loadout import globalfile, grok_global
     from moxi_loadout import harness as hz
 
     placed = {}
@@ -211,10 +211,7 @@ def _global(found, outcome) -> Row:
         if mode == "off" or found.global_file is None or h not in hz.HARNESSES:
             return ""
         row = placed[h]
-        borrows = takes.ROWS[h].borrows.get("global")
-        owner = placed.get(borrows.owner) if borrows else None
-        if mode == "if-absent" and owner is not None and row.target == owner.target \
-                and row.target and row.reason:
+        if h == "grok" and row.reason and row.target == str(grok_global.claude_file()):
             return f" ({row.reason})"
         return " (" + ", ".join(p.name for p in globalfile.reads(found.global_file, h)) + ")"
 

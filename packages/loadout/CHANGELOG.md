@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Loadout checks both files Grok reads for global instructions. It keeps Grok's own
+  copy when Claude's file cannot supply the text and reports extra or skipped text.
 - Loadout keeps your spacing, commas and line endings when it edits Grok's settings.
 - Loadout can remove its last Grok MCP server while keeping your empty server table.
 - Loadout reports malformed Grok permission rules without interrupting install or status.

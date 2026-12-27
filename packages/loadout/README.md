@@ -89,12 +89,12 @@ and `moxi loadout status` says what has drifted.
    is under `OPENCODE_CONFIG_DIR` when that is set, else `XDG_CONFIG_HOME/opencode` or
    `~/.config/opencode`; while it exists OpenCode doesn't read Claude's
    `~/.claude/CLAUDE.md`, so text for OpenCode goes in `global.md` or its part.
-   In `if-absent` mode, if Grok reads loadout's inline text from `~/.claude/CLAUDE.md`,
-   its row points there. The row reads `partly` if Grok also reads Claude's part or
-   skips `global.grok.md`. Set `agents = false` under `[compat.claude]` in Grok's
-   `config.toml`, or set `GROK_CLAUDE_AGENTS_ENABLED=false`, to give Grok its own
-   placement. Grok gets its own placement when Claude's file uses `@` imports or
-   `CLAUDE_CONFIG_DIR` puts it elsewhere. Use absolute paths for
+   If Grok reads the shared text inline from `~/.claude/CLAUDE.md`, loadout gives it
+   no second copy and its row points there. The row reads `partly` if Grok also reads
+   Claude's part or skips `global.grok.md`. Set `agents = false` under
+   `[compat.claude]` in Grok's `config.toml`, or set `GROK_CLAUDE_AGENTS_ENABLED=false`, to give Grok its own
+   placement. Grok gets its own placement when the file it reads from Claude only has
+   an `@` import for the shared text. Use absolute paths for
    `@` imports in the global text, since a relative one resolves against the file Claude
    reads. `global show --diff` previews the next install and names each harness's parts.
 6. No placement lands where git would commit it. In a project tree it writes a
