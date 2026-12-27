@@ -155,6 +155,8 @@ SETUP = "moxi_turns.harness_setup:setup"
 #: Takes the Codex guards hook and the OpenCode guards plugin out, installed or not, then
 #: removes the Claude Code marketplace SETUP added from turns' placed copy, and the copy.
 TEARDOWN = "moxi_turns.harness_setup:teardown"
+#: The harnesses with turns' hooks in place.
+CHOICES = "moxi_turns.install_choices:lines"
 SEGMENT = None
 #: turns' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_turns.page:PAGE"

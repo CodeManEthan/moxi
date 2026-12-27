@@ -17,6 +17,8 @@ CONFIG_CHECK = "moxi_statusline.settings:check"
 SETUP = "moxi_statusline.setup:setup"
 #: Before an uninstall: put back the line Moxi's replaced, or remove Moxi's line.
 TEARDOWN = "moxi_statusline.setup:teardown"
+#: Whose line Claude Code shows, read from its settings.
+CHOICES = "moxi_statusline.install_choices:lines"
 SEGMENT = None
 #: Its doctor rows: what `moxi doctor` adds for statusline.
 DOCTOR = "moxi_statusline.doctor:rows"

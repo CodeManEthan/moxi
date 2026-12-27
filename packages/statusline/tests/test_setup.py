@@ -14,9 +14,10 @@ import sys
 
 import pytest
 
-from moxi import _settle, config, paths
+from moxi import _settle, choices, config, paths
 from moxi import exit as codes
-from moxi_statusline import settings, setup, switch
+from moxi_statusline import install_choices, settings, setup, switch
+from moxi_statusline.cli import main
 
 OWN = {"type": "command", "command": "/home/u/.claude/line.sh"}
 OLD_RENDER = (r"C:\old\env\Scripts\moxi-statusline-render.exe" if os.name == "nt"
@@ -37,6 +38,57 @@ def write_settings(data) -> bytes:
 
 def line():
     return json.loads(settings_file().read_bytes()).get("statusLine")
+
+
+def test_the_list_has_no_status_line_entry_without_claude_code():
+    assert not settings_file().parent.exists()
+    assert install_choices.lines(os.environ) == []
+    assert not settings_file().parent.exists()
+
+
+def test_the_list_explains_unreadable_claude_code_settings():
+    raw = write_settings(b"[")
+    listed, problems = choices.read(["statusline"])
+    assert listed == []
+    assert len(problems) == 1
+    assert "statusline: its own entries can't be read" in problems[0]
+    assert "settings.json is not plain JSON" in problems[0]
+    assert settings_file().read_bytes() == raw
+
+
+@pytest.mark.parametrize("previous", [None, OWN])
+def test_the_list_names_the_commands_to_set_and_restore_the_line(previous, monkeypatch):
+    raw = write_settings({"theme": "dark"} if previous is None else {"statusLine": previous})
+    [entry] = install_choices.lines(os.environ)
+    assert entry.state == ("off" if previous is None else "yours")
+    assert entry.change == "moxi statusline use"
+    assert settings_file().read_bytes() == raw
+
+    monkeypatch.setattr(setup, "keyboard", lambda ask: True)
+    answers = iter(("",) if previous is None else ("n", "1"))
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    assert main(entry.change.split()[2:]) == codes.OK
+    assert switch.is_moxis(line())
+
+    [entry] = install_choices.lines(os.environ)
+    assert entry.state == "on"
+    assert entry.change == "moxi statusline restore"
+    assert main(entry.change.split()[2:]) == codes.OK
+    assert line() == previous
+
+
+@pytest.mark.parametrize("saved", [None, "{"])
+def test_the_list_offers_uninstall_when_a_moxi_line_cannot_be_restored(saved):
+    write_settings({"statusLine": {"type": "command", "command": OLD_RENDER}})
+    if saved is not None:
+        path = switch.previous_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(saved, encoding="utf-8")
+    [entry] = install_choices.lines(os.environ)
+    assert entry.state == "on"
+    assert entry.change is None
+    assert setup.teardown() == codes.OK
+    assert line() is None
 
 
 class Terminal:
