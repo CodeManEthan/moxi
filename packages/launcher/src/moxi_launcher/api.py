@@ -991,13 +991,17 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
         preset_name=resolved.preset_name, project_key=resolved.project_key))
+    recorded = _recorded(request, resolved, values, lead=found_lead)
+    if (remote is None and REQUEST_ENV not in caller and reuse_parent is None
+            and not getattr(request, "replay", False)):
+        if (unit := _asking_run_unit(caller)) is not None:
+            recorded = {**recorded, store.RUN_UNIT: unit}
     conn = store.connect(env=env)
     try:
         inserted = store.insert(
             conn, request_id=ids.request_id, by=_actor(ids, caller),
             harness=composition.harness, target=composition.target,
-            cwd=str(values["cwd"]), values=_with_remote(
-                _recorded(request, resolved, values, lead=found_lead), remote),
+            cwd=str(values["cwd"]), values=_with_remote(recorded, remote),
             argv=composition.argv,
             env=composition.env, posture=str(resolved.posture or ""),
             session_id=session_id, slot=_slot_named(values),
@@ -1320,6 +1324,16 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 
 
 # -- the parts ----------------------------------------------------------------------------
+
+
+def _asking_run_unit(caller: Mapping[str, str]) -> str | None:
+    """The caller's live unit run, if the core can read it."""
+    try:
+        from moxi import units
+
+        return units.run_unit(caller)
+    except Exception:  # noqa: BLE001 -- attribution is optional, even on an older core
+        return None
 
 
 def _extra_source(request, resolved) -> str:
@@ -1659,10 +1673,23 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: which a replay keeps or replaces but never draws, the record that a run billed the
 #: person's API key, which each launch works out from its own environment, and the
 #: launch's lead (`lead.LEAD`), which goes back on its own field (`Replayed.lead`) and a
-#: fork never takes.
-_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
-                 presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
-                 "round_step", NAME_SEQUENCE, own_key.RECORD, lead_mod.LEAD)
+#: fork never takes. The unit belongs to the original launch alone.
+_NOT_REPLAYED = (
+    "filled",
+    "mode",
+    "needs_guards",
+    "not_applied",
+    "off_posture",
+    "round_step",
+    "sources",
+    "stamps",
+    NAME_SEQUENCE,
+    lead_mod.LEAD,
+    own_key.RECORD,
+    presets.INBOX,
+    presets.MODE_FROM_DEFAULTS,
+    store.RUN_UNIT,
+)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork

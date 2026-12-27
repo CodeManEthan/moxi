@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `moxi.units` exports `run_unit` and `RUN_UNIT_ENV` for modules that read a unit's run.
 - `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
   one slow row at the end lost them all. The row that says the check did not finish still
   fails, and now says how many rows came and that the rest was not looked at.
