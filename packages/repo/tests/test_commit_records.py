@@ -184,6 +184,55 @@ def test_git_index_lock_held_five_passes_in_a_row_is_recorded(demo):
     assert is_open(key) == set() and "index_busy_passes" not in state(repo)
 
 
+def test_stale_lock_and_index_behind_texts_keep_their_sentences(demo):
+    """A stale index lock and an index left behind take the sentences for those texts.
+
+    The texts come from the committer's own builder. A pass result's line, which puts a
+    space after the spec name, still takes its sentence. A record stored without a
+    problem sentence still opens."""
+    repo = demo.repo()
+    where = committer._where(repo)
+    name = "demo/snap"
+    key = _records.commit_key(where.cgd, name)
+
+    stale_pass = committer._Pass(name, where)
+    stale_pass.end("index-busy")
+    stale = committer._commit_text(
+        stale_pass, {"index_busy_passes": committer.STALE_INDEX_PASSES}, stale=True)
+
+    behind_pass = committer._Pass(name, where)
+    behind_pass.end("committed")
+    behind_pass.sha = "abcdef1234567890"
+    behind_pass.files = ["notes/a.md"]
+    behind_pass.owed = "git's index lock was held"
+    behind_pass.hook_lines = ["index still owed"]
+    behind = committer._commit_text(behind_pass, {}, stale=False)
+
+    refused_pass = committer._Pass(name, where)
+    refused_pass.end("refused", "the hook stopped it")
+    refused = committer._commit_text(refused_pass, {}, stale=False)
+
+    def leave(text: str) -> str:
+        _records.open_record(key, cgd=where.cgd, kind="commit",
+                             subject={"spec": name}, text=text)
+        return doctor_records()[key]["problem"]
+
+    assert leave(stale) == ("A Git index lock has held up the automatic committer "
+                            "for several passes")
+    assert leave(behind) == "The automatic commit landed but the Git index has yet to catch up"
+    assert leave(refused) == "A Git hook or preparation step stopped the automatic commit"
+    [row] = problems(f"record {key}")
+    assert row.problem == "A Git hook or preparation step stopped the automatic commit"
+
+    path = paths.Layout("repo").state_dir() / doctor.RECORDS_FILE
+    held = doctor_records()
+    held[key].pop("problem")
+    path.write_text(json.dumps(held), encoding="utf-8")
+    [opened] = _records.open_of(where.cgd)
+    assert (opened["key"], opened["text"]) == (key, refused)
+    assert opened["fix"] == doctor_records()[key]["fix"]
+
+
 PREPARE = "demo_pieces.committing:prepare"
 
 

@@ -64,7 +64,7 @@ _HOOK_PROBLEMS = {
     "other-environment": "A Git hook points to a different Python executable or Moxi runner",
     "runner-missing": "A Git hook points to a Moxi runner script that is missing",
     "shim-missing": "The Moxi script that runs a Git hook is missing from the hook folder",
-    "shim-moved": "Another tool moved the Moxi hook script and the steps run only if that tool calls it",
+    "shim-moved": "Another tool moved the Moxi hook script aside under a name it does not call, so the hook steps no longer run",
 }
 _LEDGER_PROBLEMS = {
     _records.DISABLED: "A disabled Git hook step still has an open doctor record",

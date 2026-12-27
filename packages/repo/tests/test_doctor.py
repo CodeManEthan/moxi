@@ -195,7 +195,8 @@ def test_a_shim_a_manager_renamed_other_than_legacy_fails(demo):
     assert row.state == "fail" and "moved repo's shim to pre-commit.old" in row.detail
     assert "the pieces run only if that tool runs it" in row.detail
     assert row.problem == (
-        "Another tool moved the Moxi hook script and the steps run only if that tool calls it")
+        "Another tool moved the Moxi hook script aside under a name it does not call, "
+        "so the hook steps no longer run")
     assert row.fix_command is None
 
 

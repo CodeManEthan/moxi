@@ -140,7 +140,8 @@ def _store(where: str) -> _State:
                           f"{where} is at schema version {version}, newer than the "
                           f"{api._VERSION} this version of moxi-projects knows",
                           problem="This version of Projects is too old to read the database",
-                          fix_words="Install a newer version of Projects", fix_command=_INSTALL),
+                          fix_words="Install a newer version of Projects the same way "
+                                    "this copy was installed"),
                       None)
     if version not in api._READS:
         return _State(Row(MODULE, "store", "fail",

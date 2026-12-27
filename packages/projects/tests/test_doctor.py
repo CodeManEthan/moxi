@@ -88,9 +88,12 @@ def test_a_healthy_store_is_ok_on_every_row(golden_copy, store_path, tmp_path):
 def test_a_newer_store_fails_naming_the_upgrade(golden_copy, store_path):
     _sql(store_path, f"PRAGMA user_version = {api._VERSION + 1}")
     row = one(by_name(), "store")
-    assert row.state == "fail" and "moxi install projects" in row.fix
+    assert row.state == "fail"
     assert row.problem == "This version of Projects is too old to read the database"
-    assert row.fix_command == "moxi install projects"
+    assert row.fix_words == ("Install a newer version of Projects the same way "
+                             "this copy was installed")
+    assert row.fix == row.fix_words and row.fix_command is None
+    assert "moxi install" not in row.fix
 
 
 def test_a_store_older_than_the_code_reads_fails_naming_the_install(
