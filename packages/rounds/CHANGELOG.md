@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Build timing keeps readable landings and stretches when a passing check's time
+  cannot be read. The build clock starts at the first builder claim, or at commission
+  if there is no claim. Landing times with ISO offsets count by their UTC instant.
+  A question's spans split whenever the stages it blocks change.
+
+- `GET /api/rounds` carries each build's time. Each line has `times`: its stage's newest
+  build's stretches, each with its step or a name for what the log can tell, and its two
+  ends. The stretch going on now is the same one `doing` names. Each round has `spans`:
+  its design's, and each question's and decision's from when it was put to when it
+  closed, with the stages it holds up. Each ended round has `from_at` and `to_at`, its
+  opening and its last landing, and the board has `usual_parts`: the middle time of a
+  build and of each of its parts over the newest 40 landed builds, by project and for all
+  together. The new module `build_times` keeps a build's stretches in the index, so an
+  ended round's log isn't read again. Waiting to be merged starts at the newest passing
+  check of the landed commit, the same rule `moxi rounds throughput` uses, so its figures
+  stay the same. The page looks the same.
+
 - Rounds' doctor rows come in a few seconds with hundreds of long round logs. The
   leftovers row reads only the logs that name a folder still on this machine, and the
   queue file is parsed once. The index row holds every log against the bytes the index
