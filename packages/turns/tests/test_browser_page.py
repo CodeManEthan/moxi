@@ -15,15 +15,17 @@ The shells, the stand-in `claude` and the helpers are `panel_kit`'s.
 from __future__ import annotations
 
 import re
+import time
 from datetime import UTC, datetime
 
 import pytest
 from playwright.sync_api import expect
 
+from moxi_turns import claude_leg as leg
 from moxi_turns.results import Agent
-from panel_kit import (MARKS, address, cell, chevron, copied, count, full, group, harness, key_of, keys,
-                       launch, line, on, open_panel, own_panel, row, rows, shown, small, started,
-                       time_pattern)
+from panel_kit import (MARKS, address, cell, chevron, claude_ask, claude_asker, copied, count, full, group,
+                       harness, key_of, keys, launch, line, on, open_panel, own_panel, row, rows, shown, small,
+                       started, time_pattern)
 
 pytestmark = MARKS
 
@@ -33,6 +35,7 @@ SID = "aaaaaaaa-1111-4111-8111-111111111111"
 SID2 = "bbbbbbbb-2222-4222-8222-222222222222"
 SID3 = "cccccccc-3333-4333-8333-333333333333"
 SID4 = "eeeeeeee-5555-4555-8555-555555555555"
+SID5 = "ffffffff-6666-4666-8666-666666666666"
 #: The reach line for `start` with launcher left out.
 START_SMALL = ("Interactive Claude Code sessions show here from their start. Codex, OpenCode and Pi "
                "sessions started by hand don't.")
@@ -629,7 +632,8 @@ def test_a_name_with_its_start_stands_on_one_line_and_a_time_never_breaks(
 
 
 # The Live sessions page's render test: a row in every group and a problem line, on a
-# shell of its own.
+# shell of its own. Two sessions wait: an ACP one with one request, and a Claude Code one
+# with two asks, which says it has several requests.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_a_row_in_every_group_cuts_off_no_text_at_any_width(own_panel, make_endpoint, ui_contexts,
@@ -643,9 +647,14 @@ def test_a_row_in_every_group_cuts_off_no_text_at_any_width(own_panel, make_endp
     working, fake = make_endpoint(harness("/srv/work/kestrel-web", name="claude", entries=agents),
                                   session_id=SID3)
     idle, _ = make_endpoint(harness("/srv/work/quiet"), session_id=SID4)
-    panel.listed({key_of(trouble), key_of(asking), key_of(working), key_of(idle)})
-    fake.start_turn()
-    page, root = open_panel(panel, ui_contexts, viewport={"width": 1280, "height": 900})
-    expect(root.locator(".grp")).to_have_count(4)
-    expect(root.locator('[data-line="summary"]')).to_have_text("1 problem · 1 waiting · 1 idle · 1 working")
-    ui_render(page, module="turns")
+    with claude_asker(SID5) as (claude, runner):
+        now = time.time()
+        runner.report(leg.R_ASKS, asks=[claude_ask("L-1", "git push origin main", now - 90),
+                                        claude_ask("L-2", "npm publish --tag next", now - 30)])
+        panel.listed({key_of(trouble), key_of(asking), key_of(working), key_of(idle), key_of(claude)})
+        fake.start_turn()
+        page, root = open_panel(panel, ui_contexts, viewport={"width": 1280, "height": 900})
+        expect(root.locator(".grp")).to_have_count(4)
+        expect(root.locator('[data-line="summary"]')).to_have_text("1 problem · 2 waiting · 1 idle · 1 working")
+        expect(cell(row(root, key_of(claude)), "news")).to_have_text("has several requests")
+        ui_render(page, module="turns")

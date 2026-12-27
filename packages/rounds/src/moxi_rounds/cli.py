@@ -329,12 +329,14 @@ tickets of its own level and rank.
 command in it and exits with its exit code: for work as heavy as a check that rounds does
 not start itself.
 `render` runs the project's `render.command` for a build at its tip, in its worktree,
-under the machine's check lock, and records the run as `render.ran`: the screenshots of
-the pages the build changes go to rounds' `shots` store with an `index.json`, which it
-checks (the rounds README's "The render index") and copies into the round's folder. It
-runs only while the build owes the render step; open findings don't refuse it. `--at
-base` shoots the pages of the open render findings marked `before` at the build's merge
-base instead. It keeps the build's two newest sets; finish and drop remove them all.
+under a place of the machine's check lock, and records the run as `render.ran`. With
+`render.memory_mib` set it may start beside running checks, as a check may; without it,
+it runs only alone. The screenshots of the pages the build changes go to rounds' `shots`
+store with an `index.json`, which it checks (the rounds README's "The render index") and
+copies into the round's folder. It runs only while the build owes the render step; open
+findings don't refuse it. `--at base` shoots the pages of the open render findings
+marked `before` at the build's merge base instead. It keeps the build's two newest sets;
+finish and drop remove them all.
 `finish` finishes a build at its branch's tip once every gate of finish holds there:
 it takes the repo's finish lock (a ref, `refs/rounds/finishing/<into>` or the repo's
 `lock_ref`), reads the gates the target's moves can change again, runs the repo's
@@ -3191,6 +3193,8 @@ def _declare_render(verbs) -> None:
             "nothing uncommitted. Its output goes to render-<n>.log in the build's "
             "scratch folder. It keeps the build's two newest sets; the build's finish or "
             "drop removes them all, and the round's folder keeps each set's index copy. "
+            "It holds a place of the machine's check lock, beside running checks where "
+            "the project's render.memory_mib lets it, else alone. "
             "It exits non-zero when it took no set.")
     parser = verbs.add_parser("render", help=said, description=said)
     parser.add_argument("round", metavar="ROUND", nargs="?",
@@ -3239,6 +3243,9 @@ def _render(args, out) -> int:
               f"{ran.duration_s:g} s", file=out)
     else:
         how = ("was ended at its time limit" if code is None
+               else f"was ended for memory at its cap, {ran.cap['cap_mib']} MiB "
+                    "(render.memory_mib)"
+               if code != 0 and ran.cap.get("cap_end") == "memory"
                else f"failed: exit {code}" if code != 0
                else "wrote no index the judge can read")
         print(f"render {where}: no set, the command {how}, in {ran.duration_s:g} s",

@@ -101,8 +101,9 @@ def test_the_theme_palette_falls_back_to_the_default():
 # --- the document -----------------------------------------------------------------------
 
 
-#: The root's zone and clock under `time_settings("Asia/Kolkata", "12-hour")`.
-_TIMES = b' data-time-zone="Asia/Kolkata" data-clock="12-hour">'
+#: The root's zone and clock under `time_settings("Asia/Kolkata", "12-hour")`, then the
+#: panel keys at their default.
+_TIMES = b' data-time-zone="Asia/Kolkata" data-clock="12-hour" data-panel-keys="on">'
 
 
 def test_the_document_loads_the_theme_and_the_client_and_holds_no_inline_code():
@@ -113,7 +114,7 @@ def test_the_document_loads_the_theme_and_the_client_and_holds_no_inline_code():
     assert names[b"cache-control"] == b"no-store"
     text = body.decode()
     assert ('<html lang="en" data-theme="dark" data-theme-name="midnight-neon"'
-            ' data-time-zone="Asia/Kolkata" data-clock="12-hour">') in text
+            ' data-time-zone="Asia/Kolkata" data-clock="12-hour" data-panel-keys="on">') in text
     assert text.count("<html") == 1
     assert '<link rel="stylesheet" href="/m/ui/theme.css">' in text
     assert '<script type="module" src="/m/ui/client.js"></script>' in text
@@ -150,9 +151,20 @@ def test_the_document_takes_its_mode_and_its_theme_from_the_settings():
         document.body("dark", 'plain" onload="x')
 
 
+def test_the_document_carries_the_panel_keys_setting_each_time_it_is_served():
+    time_settings("Asia/Kolkata", "12-hour")
+    path = Layout("ui").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[panels]\nkeys = false\n")
+    assert b' data-clock="12-hour" data-panel-keys="off">' in document.answer()[2]
+    path.write_text("[panels]\nkeys = true\n")
+    assert b' data-clock="12-hour" data-panel-keys="on">' in document.answer()[2]
+    assert document.panel_attributes() == {"data-panel-keys": "on"}
+
+
 def test_the_document_follows_the_time_settings_each_time_it_is_served():
     time_settings("America/Chicago", "24-hour")
-    assert b' data-time-zone="America/Chicago" data-clock="24-hour">' in document.answer()[2]
+    assert b' data-time-zone="America/Chicago" data-clock="24-hour" data-panel-keys="on">' in document.answer()[2]
     time_settings("Asia/Kolkata", "12-hour")
     assert _TIMES in document.answer()[2]
 

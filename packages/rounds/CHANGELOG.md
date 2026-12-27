@@ -13,6 +13,22 @@
   its round's lead when it comes; one in other words gets the forms that can be read.
   `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
   decision's follow-up.
+- Build timing keeps readable landings and stretches when a passing check's time
+  cannot be read. The build clock starts at the first builder claim, or at commission
+  if there is no claim. Landing times with ISO offsets count by their UTC instant.
+  A question's spans split whenever the stages it blocks change.
+
+- `GET /api/rounds` carries each build's time. Each line has `times`: its stage's newest
+  build's stretches, each with its step or a name for what the log can tell, and its two
+  ends. The stretch going on now is the same one `doing` names. Each round has `spans`:
+  its design's, and each question's and decision's from when it was put to when it
+  closed, with the stages it holds up. Each ended round has `from_at` and `to_at`, its
+  opening and its last landing, and the board has `usual_parts`: the middle time of a
+  build and of each of its parts over the newest 40 landed builds, by project and for all
+  together. The new module `build_times` keeps a build's stretches in the index, so an
+  ended round's log isn't read again. Waiting to be merged starts at the newest passing
+  check of the landed commit, the same rule `moxi rounds throughput` uses, so its figures
+  stay the same. The page looks the same.
 
 - Rounds' doctor rows come in a few seconds with hundreds of long round logs. The
   leftovers row reads only the logs that name a folder still on this machine, and the
@@ -30,6 +46,13 @@
   is told once. `later wait PROJECT D4 --here` moves such an item to this machine. A
   question parked until a stage that left its plan, or until a round that was dropped,
   now reads as open.
+- `moxi rounds render` can run beside a check. `projects.<key>.render` takes `memory_mib`,
+  the most memory one run of the render command holds, and `workers`, how many test workers
+  it uses, checked as the same keys of `check` are. A run that declares `memory_mib` takes a
+  place of the machine's check lock by the rules a check is held to, and is capped at that
+  figure where `memory_cap.checks` is on. Both are read when a run starts, so builds
+  commissioned earlier take them too, and they fill `{memory_mib}` and `{workers}` in the
+  command. A run that declares no `memory_mib` still runs only alone.
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as

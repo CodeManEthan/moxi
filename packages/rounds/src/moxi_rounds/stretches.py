@@ -152,10 +152,11 @@ class Stretch:
 class Stretches:
     """A build's stretches, oldest first, with no gap and no overlap, and what last sent
     it back (`failed`, `BY_CHECK` or `BY_MERGE`) while it is to be fixed or being fixed,
-    else None."""
+    else None. `first_claim_at` is the first claim in the builder role, if recorded."""
 
     parts: tuple[Stretch, ...]
     failed: str | None = None
+    first_claim_at: str | None = None
 
     @property
     def now(self) -> Stretch | None:
@@ -252,7 +253,8 @@ def by_build(history: Iterable[Mapping]) -> dict[int, BuildHistory]:
 def of_build(history: BuildHistory, *, owed_now: Collection[str] | None = None) -> Stretches:
     """The stretches of a build as `by_build` gives it. `owed_now` names all the kinds
     that the board's steps say are owed now. With None, only the log is read. Raises
-    `ValueError` for an event whose time does not read."""
+    `ValueError` for an event whose time does not read, except that a passing check
+    with an unreadable time is left out."""
     walk = _Walk(history)
     return walk.stretches(owed_now)
 
@@ -272,6 +274,7 @@ class _Walk:
         #: The newest builder's claim, and the newest record that answered what sent the
         #: build back.
         self.claimed = self.answered = -1
+        self.first_claim_s: int | None = None
         self.readers: set[frozenset[str]] = set()
         self.going: set[int] = set()
         #: The newest report of each kind, `(place, whether it passed)`.
@@ -290,13 +293,19 @@ class _Walk:
     # -- the records, in order -----------------------------------------------------------
 
     def _read(self, events: Sequence[Mapping]) -> None:
-        from . import ci_times  # it imports the index
+        from . import ci_times, throughput  # they import the index
 
         at_s = 0
         records: list[tuple[int, int, Mapping]] = []
         begun: list[tuple[int, int]] = []
-        for place, event in enumerate(events):
-            read = int(ci_times.when(event.get("at")).timestamp())
+        for event in events:
+            try:
+                read = int(ci_times.when(event.get("at")).timestamp())
+            except ValueError:
+                if throughput.is_passing_check(event):
+                    continue
+                raise
+            place = len(records)
             at_s = read if place == 0 else max(at_s, read)
             records.append((at_s, place, event))
             took_s = event.get("duration_s")
@@ -375,6 +384,8 @@ class _Walk:
             self._move(self._stands(), at, _SKIPPED, name=name)
 
     def _builder_claimed(self, at: int, place: int) -> None:
+        if self.first_claim_s is None:
+            self.first_claim_s = at
         name = self._waited()
         failures = self._failures()
         sent = self._sent_back(failures)
@@ -579,7 +590,8 @@ class _Walk:
             failed = self._sent_back(self._failures())
         elif step == FIXING:
             failed = self._sent_back(self.fix_causes)
-        return Stretches(tuple(parts), failed)
+        first_claim_at = None if self.first_claim_s is None else log.stamp(self.first_claim_s)
+        return Stretches(tuple(parts), failed, first_claim_at)
 
 
 def _is_one(last: Sequence, step: str) -> bool:

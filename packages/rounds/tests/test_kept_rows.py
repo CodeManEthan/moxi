@@ -298,7 +298,8 @@ def test_a_worktree_made_dirty_gives_a_new_board_s_at_the_git_pass(built, made):
 def test_a_commit_only_git_knows_of_changes_what_a_kept_build_is_doing(
         round_dir, built, made):  # noqa: F811
     """Claimed again after its report passed, a build waits for a check once a commit
-    came after what was checked, which its log doesn't say."""
+    came after what was checked, which its log doesn't say; its line's times end in
+    the same step."""
     tree, boards, _real = built
     [commissioned] = [one for one in log.read(log.round_log(round_dir))
                       if one["type"] == "build.commissioned"]
@@ -311,8 +312,13 @@ def test_a_commit_only_git_knows_of_changes_what_a_kept_build_is_doing(
     clock = board_.clock
 
     def step() -> str:
-        [entry] = [one for one in _same_closed(board_, clock, made)["doing"]
-                   if one["stage"] == "B1"]
+        value = _same_closed(board_, clock, made)
+        [entry] = [one for one in value["doing"] if one["stage"] == "B1"]
+        [round_] = [one for one in value["rounds"] if one["name"] == trial_kit.ROUND]
+        lines = [one for one in round_["lines"] if one["stage"] == "B1"]
+        assert lines and all(one["times"][-1] == {"part": entry["step"],
+                                                  "from_at": entry["since_at"],
+                                                  "to_at": None} for one in lines)
         return entry["step"]
 
     assert step() == stretches.MERGING

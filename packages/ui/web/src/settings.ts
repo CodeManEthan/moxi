@@ -98,6 +98,9 @@ const READS_AT_ONCE = 4;
 const COPIED_MS = 2000;
 /** ui's keys the shell document's colours follow, applied at once when a save writes one. */
 const THEME_KEYS = ["theme.mode", "theme.palette"];
+/** ui's key that turns the side panels' keys on or off, set on the root at once when a
+ * save writes it. */
+const PANEL_KEYS = "panels.keys";
 /** The core's keys that decide the zone and clock every page shows times in. */
 const TIME_KEYS = ["time.zone", "time.clock"];
 const MODES: readonly string[] = ["system", "light", "dark"];
@@ -730,6 +733,9 @@ export class UiSettings extends LitElement {
     if (module === "ui" && results?.some((result) => saved(result) && THEME_KEYS.includes(result.key))) {
       this.#applyTheme();
     }
+    if (module === "ui" && results?.some((result) => saved(result) && result.key === PANEL_KEYS)) {
+      this.#applyPanelKeys();
+    }
     if (module === CORE && results?.some((result) => saved(result) && TIME_KEYS.includes(result.key))) {
       // The save line was worded before the root took the new zone and clock: word it again.
       if (await this.#applyTimes()) this.#held.said.set(module, answerWords(keys, results, clockOf(at, times)));
@@ -796,6 +802,15 @@ export class UiSettings extends LitElement {
     } catch {
       // A theme name setTheme refuses keeps the colours shown.
     }
+  }
+
+  /** The shell document's `data-panel-keys` from ui's `panels.keys` as the read now gives
+   * it, so this tab's keys and tooltips follow at once. Another tab follows when it next
+   * loads. */
+  #applyPanelKeys(): void {
+    const key = this.#held.sections.get("ui")?.keys.find((item) => item.name === PANEL_KEYS);
+    const value = key === undefined ? undefined : valueOf(key) ?? defaultOf(key);
+    if (typeof value === "boolean") document.documentElement.dataset.panelKeys = value ? "on" : "off";
   }
 
   /** The shell document's zone and clock as the shell resolves them now, so this tab's

@@ -317,6 +317,9 @@ class Question:
     #: What kind of thing it asks, as its `question.asked` said (`render.command:<key>`
     #: for a finish's question for a repo key's render command), or None.
     about: str | None = None
+    #: The dated state and blocking scope for the board's timeline, in log order.
+    scopes: tuple[tuple[str, str | None, str | tuple[str, ...] | None], ...] = field(
+        default=(), compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -706,8 +709,9 @@ def _corrected(state: State, event: dict) -> None:
             answers = [ruling.chose for ruling in state.rulings
                        if ruling.rules == question.id and ruling.replaced_by is None
                        and ruling.revoked_by is None]
-            state.questions[place] = replace(
+            changed = replace(
                 without(state, question), chose=answers[-1] if answers else None)
+            state.questions[place] = _with_question_scope(changed, event["at"])
             _let_go(state, state.questions[place])
 
 
@@ -881,7 +885,7 @@ def _references(value, had: tuple[str, ...] = ()) -> tuple[str, ...]:
 def _question_asked(state: State, event: dict) -> None:
     # An answered mark ends a replied one, as a mark written here does.
     answered = _carried_mark(event.get("answered"), by=event["actor"], at=event["at"])
-    state.questions.append(Question(
+    question = Question(
         id=event.get("id"), text=event.get("text"), origin=event.get("from"),
         # A question that does not say what it holds up holds up every stage.
         blocks=_blocks(event.get("blocks", _ALL)), state=event.get("state"),
@@ -899,7 +903,19 @@ def _question_asked(state: State, event: dict) -> None:
             event.get("replied"), by=event["actor"], at=event["at"]),
         put=_carried_pointers(event.get("put")),
         see=_references(event.get("see")), tags=tagging.of(event),
-        about=event.get("about")))
+        about=event.get("about"))
+    state.questions.append(_with_question_scope(question, question.at))
+
+
+def _with_question_scope(question: Question, at: str) -> Question:
+    """The question with its state and scope kept from `at`, when either changes."""
+    scopes = question.scopes
+    scope = (at, question.state, question.blocks)
+    if scopes and scope[1:] == scopes[-1][1:]:
+        return question
+    if scopes and at == scopes[-1][0]:
+        scopes = scopes[:-1]
+    return replace(question, scopes=(*scopes, scope))
 
 
 def _question_changed(state: State, event: dict) -> None:
@@ -959,7 +975,7 @@ def _change(state: State, event: dict, *, question_id: str | None,
                     prepared=_prepared(event.get("prepared"), by=event["actor"],
                                        at=event["at"]),
                     see=_references(event.get("see"), question.see))
-    state.questions[place] = replace(
+    changed = replace(
         question,
         state=question.state if change.state is None else change.state,
         blocks=question.blocks if change.blocks is None else change.blocks,
@@ -978,6 +994,7 @@ def _change(state: State, event: dict, *, question_id: str | None,
         prepared=question.prepared if change.prepared is None else (
             *question.prepared, change.prepared),
         see=(*question.see, *change.see))
+    state.questions[place] = _with_question_scope(changed, change.at)
     if change.blocks is not None:
         _let_go(state, state.questions[place])
 

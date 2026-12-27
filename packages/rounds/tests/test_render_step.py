@@ -12,13 +12,16 @@ import sys
 from pathlib import Path
 
 import pytest
+from moxi import config as core_config
+from moxi import proc
+from test_check_by_memory import hold_place
 
-from moxi_rounds import (checking, commissioning, dropping, finishing, log, next_step,
+from moxi_rounds import (check_line, checking, commissioning, dropping, finishing, log, next_step,
                          opening, paths, places, render_step, report_block, showing,
                          steps, verdicts)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
-from moxi_rounds.errors import Refused
+from moxi_rounds.errors import Refused, RoundsError
 
 ROUND = "proj-a/a-round"
 
@@ -35,6 +38,10 @@ if mode == "fail":
     sys.exit(3)
 if mode == "nothing":
     sys.exit(0)
+if mode == "grow":
+    import time
+    held = b"x" * (512 << 20)
+    time.sleep(60)
 asked = [page for page in pages.split(",") if page]
 index = {"version": 1, "round": round_, "stage": stage, "head": tip, "since": since,
          "at": at, "widths": [int(one) for one in widths.split(",") if one],
@@ -133,16 +140,17 @@ def command(stand_in, tmp_path) -> Mode:
     return Mode(tmp_path / "stand_in_mode.txt", stand_in)
 
 
-def config(mode: Mode, *, render: bool = True) -> str:
-    """proj-a's config: its check, and with `render` its render command, the stand-in."""
+def config(mode: Mode, *, render: bool = True, needs: str = "", lock: str = "") -> str:
+    """proj-a's config: its check, and with `render` its render command, the stand-in,
+    and the lines `needs` in its render table; `lock` is the `[check_lock]` table's."""
     check = shlex.join([sys.executable, "-c", "print('the check passed')"])
     text = f"[projects.proj-a]\ncheck = {{ command = {json.dumps(check)} }}\n"
     if render:
         words = [sys.executable, str(mode.stand_in), "{shots}",
                  "{round}", "{stage}", "{tip}", "{since}", "{pages}", "{widths}",
                  "{dark_widths}", "{shot_at}", str(mode.path)]
-        text += f"[projects.proj-a.render]\ncommand = {json.dumps(words)}\n"
-    return text
+        text += f"[projects.proj-a.render]\ncommand = {json.dumps(words)}\n{needs}"
+    return text + (f"[check_lock]\n{lock}" if lock else "")
 
 
 @pytest.fixture
@@ -423,6 +431,162 @@ def test_a_base_run_refused_for_a_busy_lock_leaves_the_base_set(opened, work, re
 
     assert sorted(one.name for one in base_dir.iterdir()) == before
     assert "render-base" not in repo.git("worktree", "list")
+
+
+# -- its place beside a running check ---------------------------------------------------
+
+@pytest.fixture
+def held_runs(monkeypatch) -> list:
+    """The place each run of the command held, with its holder record as the command
+    started: `(check_line.Taken, record)`."""
+    found = []
+    real = checking.run_held
+
+    def run_held(taken, *args, **kwargs):
+        found.append((taken, check_line.read_holder(taken.path)))
+        return real(taken, *args, **kwargs)
+
+    monkeypatch.setattr(checking, "run_held", run_held)
+    return found
+
+
+@pytest.mark.parametrize("at_base", [False, True], ids=["tip", "base"])
+def test_a_run_that_declares_its_memory_starts_beside_a_check(
+        opened, work, command, write_config, holder, monkeypatch, held_runs, at_base):
+    if at_base:
+        judged(opened, work.rev(), before=True, page="answers")
+    # Set after the build was commissioned: the run reads the settings as they stand.
+    write_config(config(command, needs="memory_mib = 100\nworkers = 1\n",
+                        lock="at_once = 2\nworkers_max = 9\n"))
+    hold_place(holder, 1, memory_mib=7168, workers=8)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 7268)
+
+    assert shoot(at_base=at_base, wait=False).has_set
+
+    [(taken, record)] = held_runs
+    assert (taken.k, taken.decision.reason, taken.decision.need_mib) == (2, "beside", 7268)
+    assert (record["step"], record["memory_mib"], record["workers"]) == ("render", 100, 1)
+
+
+@pytest.mark.parametrize(("needs", "available_mib", "said"), [
+    ("memory_mib = 100\nworkers = 1\n", 7267, "available"),
+    ("memory_mib = 100\nworkers = 2\n", 7268, "test workers 8 of 9 in use, yours 2"),
+    ("workers = 1\n", 7268, "this check declares no memory_mib, so it runs only alone"),
+], ids=["memory", "workers", "undeclared"])
+def test_a_run_the_line_holds_back_is_refused_with_its_reason(
+        opened, work, command, write_config, holder, monkeypatch, held_runs, needs,
+        available_mib, said):
+    write_config(config(command, needs=needs, lock="at_once = 2\nworkers_max = 9\n"))
+    hold_place(holder, 1, memory_mib=7168, workers=8)
+    monkeypatch.setattr(check_line, "available_mib", lambda: available_mib)
+
+    with pytest.raises(Refused, match=said):
+        shoot(wait=False)
+
+    assert held_runs == [] and ran(opened) == []
+
+
+def test_a_run_that_declares_no_memory_waits_for_the_check_to_end(
+        opened, work, command, write_config, holder, monkeypatch, held_runs):
+    write_config(config(command, lock="at_once = 2\n"))
+    check = hold_place(holder, 1, memory_mib=100)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 1 << 20)
+    said = []
+
+    def say(line):
+        said.append(line)
+        if not check.stdin.closed:
+            check.stdin.close()
+
+    assert shoot(say=say).has_set
+
+    assert "this check declares no memory_mib, so it runs only alone" in said[0]
+    [(taken, record)] = held_runs
+    assert (taken.k, taken.decision.reason) == (1, "alone")
+    assert "memory_mib" not in record and "workers" not in record
+
+
+@pytest.mark.parametrize("own_peaks", [0, 5], ids=["declared", "its-own-peaks"])
+def test_a_runs_need_by_package_is_never_the_checks_estimate(
+        opened, work, command, write_config, holder, monkeypatch, held_runs, own_peaks):
+    write_config(config(command, needs="memory_mib = 100\n",
+                        lock="at_once = 2\nneed_mib = 50000\nby_package = true\n"
+                             "reserve_growth = true\nreserve_mib = 10\ngrowth_mib = 20\n"))
+    path, measure = checking.lock_file(), check_line.system_measure()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(5):
+        check_line.remember_peak(path, "proj-a", "check", 40000, measure=measure)
+    for _ in range(own_peaks):
+        check_line.remember_peak(path, "proj-a", "render", 300, measure=measure)
+    figure = 300 if own_peaks else 100
+    hold_place(holder, 1, expect_mib=1000, use_mib=400)
+    monkeypatch.setattr(check_line, "available_mib", lambda: 600 + figure + 30)
+
+    assert shoot(wait=False).has_set
+
+    [(taken, record)] = held_runs
+    assert (taken.k, taken.decision.need_mib) == (2, figure + 30)
+    assert taken.decision.own_need.by_declared is (own_peaks == 0)
+    assert record["expect_mib"] == figure
+
+
+def test_the_declared_figures_fill_the_command(command, write_config):
+    write_config('[projects.proj-a.render]\ncommand = ["shoot", "{memory_mib}", '
+                 '"-n{workers}", "{shots}"]\nmemory_mib = 512\n')
+
+    assert render_step.command_of(own.load(), "proj-a") == [
+        "shoot", "512", "-n{workers}", "{shots}"]
+
+
+# -- its memory cap ---------------------------------------------------------------------
+
+def test_a_run_that_declares_its_memory_is_capped_as_a_check_is(
+        opened, work, command, write_config):
+    core_config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    write_config(config(command, needs="memory_mib = 512\n"))
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.cap == {"cap_mib": 512}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the watch backend is POSIX's")
+def test_a_run_its_cap_ends_says_so(opened, work, command, write_config, capsys):
+    from moxi import cli
+
+    core_config.set_value("moxi", "memory_cap.checks", value=True, by="test")
+    write_config(config(command, needs="memory_mib = 128\n"))
+    command["now"] = "grow"
+
+    assert cli.main(["rounds", "render", ROUND, "B1", "--as", "coder"]) == 1
+
+    assert ("no set, the command was ended for memory at its cap, 128 MiB "
+            "(render.memory_mib)") in capsys.readouterr().out
+    assert ran(opened)[-1]["pages"] is None
+
+
+def test_a_run_that_declares_no_memory_runs_where_caps_are_required(opened, work, command,
+                                                                    write_config):
+    write_config(config(command))
+    core_config.set_value("moxi", "memory_cap.required", value=True, by="test")
+
+    rendered = shoot()
+
+    assert rendered.has_set and rendered.cap == {}
+
+
+def test_a_run_whose_cap_is_refused_asks_for_no_place(opened, work, command, write_config,
+                                                      monkeypatch):
+    def refuse(memory_mib, *, env=None):
+        raise proc.CapError("no cap backend")
+
+    write_config(config(command, needs="memory_mib = 512\n"))
+    monkeypatch.setattr(checking, "check_cap", refuse)
+
+    with pytest.raises(RoundsError, match="no cap backend"):
+        shoot()
+
+    assert ran(opened) == [] and check_line.tickets(checking.lock_file()) == []
 
 
 def test_a_build_keeps_its_two_newest_sets(opened, work):

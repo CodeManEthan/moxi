@@ -261,6 +261,43 @@ def harness(cwd: str = "/srv/work/sample-project", **over) -> FakeHarness:
     return fake
 
 
+@contextlib.contextmanager
+def claude_asker(session_id: str) -> Iterator[tuple[Any, Any]]:
+    """A Claude Code endpoint in this process's runtime root (`on`), its stand-in runner
+    in session `session_id`: the endpoint and the runner, whose `R_ASKS` reports open
+    and close Claude Code's asks. The endpoint is ended when the block ends."""
+    from moxi_turns import protocol
+    from moxi_turns.claude_endpoint import ClaudeHarness
+    from moxi_turns.endpoint import Endpoint
+    from moxi_turns.listeners import Registry
+
+    from claude_runner import FakeRunner, pipe_pair
+    from conftest import end_endpoint
+
+    r, w = pipe_pair()
+    fake = ClaudeHarness(w, pid=os.getpid())
+    ep = Endpoint(fake, registry=Registry())
+    try:
+        ep.prepare()
+        fake.serve(str(ep.dir / protocol.MOD_SOCK))
+        runner = FakeRunner(r)
+        fake.first_line()
+        runner.wait_first()
+        runner.session(session_id)
+        ep.open()
+        yield ep, runner
+    finally:
+        end_endpoint(ep)
+        w.close()
+
+
+def claude_ask(ask_id: str, command: str, opened_at: float) -> dict:
+    """One ask of an `R_ASKS` report: a permission prompt for the shell command `command`."""
+    return {"ask": ask_id, "kind": "permission", "title": command,
+            "detail": {"kind": "Bash", "rawInput": {"command": command}},
+            "agent_id": None, "opened_at": opened_at}
+
+
 def key_of(ep) -> str:
     """The row's key: the endpoint's directory name."""
     return ep.dir.name
