@@ -248,6 +248,20 @@ def test_grok_gets_a_made_file_under_the_same_name(loadout):
     assert _row(install.status()).state == "ok"
 
 
+@pytest.mark.parametrize("denied", ["BashOutput", "KillShell", "TaskOutput", "TaskStop"])
+def test_grok_reports_which_denied_tool_still_comes_with_the_allowed_shell(loadout, denied):
+    kit.agent(loadout / "agents" / "helper.md", "helper",
+              f"tools: Bash\ndisallowedTools: {denied}\n")
+    for outcome in (install.install(), install.status()):
+        row = _row(outcome)
+        assert row.state == "partly" and not row.mendable
+        assert row.reason == f"nothing in grok takes {denied} away from it"
+    head, _, _ = _placed().read_text(encoding="utf-8").removeprefix("---\n").partition("\n---\n")
+    keys = yaml.safe_load(head)
+    assert keys["tools"] == ["run_terminal_cmd"]
+    assert keys["disallowedTools"] == MCP
+
+
 def test_an_agent_without_a_description_is_blocked_and_what_stands_stays(loadout):
     install.install()
     before = _placed().read_bytes()

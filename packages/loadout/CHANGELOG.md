@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An agent that allows Bash now shows which denied command tools Grok still
+  gives it with the shell.
 - Grok's global row reports when the shared text imports a file that only Claude reads.
 - When Grok reads extra text from Claude or misses its own part, loadout names
   Grok's switch for reading Claude's instructions.
