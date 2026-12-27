@@ -11,8 +11,8 @@ A request, a JSON file, says which commit, which system, and what one or two job
 
 `read_request` holds the request's rules, and every reader of a request goes through it.
 A `node` step names files from the repository's root; a `package` step names files from
-the package's folder, with pytest's worker count (`workers`), the text of its `-k`
-(`only`) and, for browser tests, the `engine`.
+the package's folder, with pytest's worker count (`workers`, 0 for no worker processes),
+the text of its `-k` (`only`) and, for browser tests, the `engine`.
 
 The verbs, the first three for the machine a run is asked for on, the last two for the
 workflow's own jobs:
@@ -32,12 +32,16 @@ workflow's own jobs:
 - `run --job NAME` runs in a job, at the root of the tested commit's checkout. It puts in
   what the job's steps need (the workspace, npm's packages, the browsers), then runs each
   step in order; a red step doesn't stop the next. It keeps the whole output (`LOG_NAME`),
-  each step's JUnit file and the browser tests' traces in the folder `--to`.
+  each step's JUnit file, a Node step's counts of each file and the browser tests' traces
+  in the folder `--to`.
 
 A job's log ends with `ended r=0` only when every step ran to its end and passed, else
 with `ended r=1`. A step is red when it failed, collected no test, skipped every test it
 collected, left no JUnit file that can be read, or didn't run because something it needs
-couldn't be put in; its reason is a line of its own that starts `red: `. The job's
+couldn't be put in. It is red too when one of the files it names ran no test, whatever the
+others did: a file with no test in it, with none that `only` or the `engine` leaves, or
+with every test skipped. The reason is a line of its own that starts `red: ` and names each
+file that ran no test. The job's
 `limit_minutes` counts from the first command `run` starts. Past it the step's process
 tree is ended, the log says `cut: <step> after <n> minutes`, and the steps after it don't
 run.
@@ -88,9 +92,9 @@ LIMIT_MINUTES = (5, 120)
 #: How much longer than the request's limit GitHub lets a job run, in minutes: room for
 #: the set-up before the program's clock starts, and for the upload after it.
 BACKSTOP_MINUTES = 15
-#: A pytest step's worker count, the least and the most, and the count of a step that
-#: names none.
-WORKERS = (1, 16)
+#: A pytest step's worker count, the least (no worker processes) and the most, and the
+#: count of a step that names none.
+WORKERS = (0, 16)
 DEFAULT_WORKERS = 2
 #: The most characters of a step's `only`.
 ONLY_CHARS = 200
@@ -843,13 +847,30 @@ def uv_run(program: str, *args: str) -> list[str]:
             *args]
 
 
+#: A reporter for Node, whose JUnit file doesn't say which file a test is in: one line of
+#: JSON for each file with a test or a group in it, its path from the working folder and
+#: Node's counts of its tests. Node takes it as an address, so it holds no `#` and no `%`.
+NODE_COUNTS = (
+    "data:text/javascript,import {realpathSync as real} from 'node:fs'; "
+    "import {relative} from 'node:path'; "
+    "export default async function* (events) { for await (const {type, data} of events) "
+    "if (type === 'test:summary' && data.file) "
+    "yield JSON.stringify([relative(real('.'), real(data.file)), data.counts]) + '\\n'; }")
+
+
+def node_counts_file(report: Path) -> Path:
+    """Where a Node step whose JUnit file is `report` puts its counts of each file."""
+    return report.with_suffix(".jsonl")
+
+
 def step_command(step: Step, report: Path, traces_dir: Path) -> list[str]:
-    """The command of `step`, which writes its JUnit file to `report`, and the traces of
-    failed browser tests into `traces_dir`."""
+    """The command of `step`, which writes its JUnit file to `report`, a Node step's counts
+    of each file beside it, and the traces of failed browser tests into `traces_dir`."""
     if step.package is None:
         return [tool("node"), "--test", "--test-reporter=spec",
                 "--test-reporter-destination=stdout", "--test-reporter=junit",
-                f"--test-reporter-destination={report}", *step.files]
+                f"--test-reporter-destination={report}", f"--test-reporter={NODE_COUNTS}",
+                f"--test-reporter-destination={node_counts_file(report)}", *step.files]
     browser = [] if step.engine is None else [
         "-m", "browser", "--ui-browser", step.engine, "--ui-traces", str(traces_dir)]
     return uv_run("pytest", *browser, "-v", "-rfEs", "-p", "no:cacheprovider",
@@ -857,40 +878,73 @@ def step_command(step: Step, report: Path, traces_dir: Path) -> list[str]:
                   *([] if step.only is None else [f"-k{step.only}"]), *step.files)
 
 
+def _node_files_run(counts_file: Path) -> set[str]:
+    """The files `counts_file` counts a test in that wasn't skipped."""
+    found = set()
+    for line in counts_file.read_text(encoding="utf-8").splitlines():
+        path, counts = json.loads(line)
+        if counts["passed"] or counts["failed"] or counts["cancelled"]:
+            found.add(path.replace("\\", "/"))
+    return found
+
+
+def _pytest_file(step: Step, case: ElementTree.Element) -> str | None:
+    """The file of `step` that pytest's `case` is in. Its class name is the file's path
+    with dots, then the test's classes; a file that couldn't be collected is a case with
+    that path as its name and no class name."""
+    place = case.get("classname") or case.get("name") or ""
+    found = [path for path in step.files
+             if f"{place}.".startswith(path.removesuffix(".py").replace("/", ".") + ".")]
+    # `tests/test_a/test_b.py` fits `tests/test_a.py` too, and is the longer.
+    return max(found, key=len, default=None)
+
+
 def judge(step: Step, status: int, report: Path) -> tuple[str, str | None]:
     """What the JUnit file `report` of an ended `step` counts, as text, and why the step
-    is red, or None when it is green."""
+    is red, with each of its files that ran no test, or None when it is green."""
     try:
         cases = list(ElementTree.parse(report).iter("testcase"))
     except (OSError, ElementTree.ParseError, LookupError, ValueError) as exc:
         return "no counts", f"exit {status}, and no JUnit file that can be read ({exc})"
+    try:
+        files_run = (_node_files_run(node_counts_file(report)) if step.package is None
+                     else set())
+    except (OSError, LookupError, TypeError, ValueError) as exc:
+        return "no counts", f"exit {status}, and no counts of each file ({exc})"
     passed = failed = skipped = 0
     for case in cases:
+        # Node names a file that holds no test, or that broke, as a test of its own.
+        path = ((case.get("name") or "").replace("\\", "/") if step.package is None
+                else _pytest_file(step, case))
         skip = case.find("skipped")
-        if skip is not None:
-            # An expected failure ran; pytest files it with the skips.
-            if skip.get("type") == "pytest.xfail":
-                passed += 1
-            else:
-                skipped += 1
-        elif case.find("failure") is not None or case.find("error") is not None:
+        if skip is not None and skip.get("type") != "pytest.xfail":
+            skipped += 1
+            continue
+        # An expected failure ran; pytest files it with the skips.
+        if skip is None and (case.find("failure") is not None
+                             or case.find("error") is not None):
             failed += 1
-        elif (step.package is None
-              and (case.get("name") or "").replace("\\", "/") in step.files):
+        elif step.package is None and path in step.files:
             # Node reports a file that holds no test as one passed test of its name.
             continue
         else:
             passed += 1
+        if path is not None:
+            files_run.add(path)
     counts = f"{passed} passed, {failed} failed, {skipped} skipped"
+    why = []
     if failed:
-        return counts, f"{failed} failed"
-    if not passed and not skipped:
-        return counts, f"collected no test (exit {status})"
-    if status != 0:
-        return counts, f"exit {status}"
-    if not passed:
-        return counts, f"skipped every test it collected ({skipped})"
-    return counts, None
+        why.append(f"{failed} failed")
+    elif not passed and not skipped:
+        why.append(f"collected no test (exit {status})")
+    elif status != 0:
+        why.append(f"exit {status}")
+    elif not passed:
+        why.append(f"skipped every test it collected ({skipped})")
+    idle = [path for path in dict.fromkeys(step.files) if path not in files_run]
+    if idle:
+        why.append(f"no test ran in {', '.join(idle)}")
+    return counts, "; ".join(why) or None
 
 
 @dataclass(frozen=True)

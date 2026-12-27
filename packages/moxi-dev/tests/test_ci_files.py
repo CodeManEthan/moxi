@@ -9,6 +9,7 @@ network. The program is the repository's, not the package's; an sdist has no `to
 from __future__ import annotations
 
 import copy
+import dataclasses
 import importlib.util
 import json
 import re
@@ -48,6 +49,14 @@ TREE = {
     "packages/one/tests/test_skipped.py": (
         "import pytest\n\npytestmark = pytest.mark.skip(reason='not here')\n\n\n"
         "def test_a():\n    pass\n"),
+    # Its name starts as test_none.py's does, and its only tests are a class's.
+    "packages/one/tests/test_none_but_a_class.py": (
+        "import pytest\n\n\nclass TestIn:\n"
+        "    @pytest.mark.parametrize('one', ['x', 'y.z/tests/test_none.py::v'])\n"
+        "    def test_c(self, one):\n        pass\n"),
+    "packages/one/tests/inner/test_deep.py": "def test_d():\n    pass\n",
+    "packages/one/tests/test_left_out.py": (
+        "import pytest\n\npytest.skip('not here', allow_module_level=True)\n"),
     "packages/one/web/test/clock.test.mjs": "\n",
     "packages/two/tests/test_two.py": "def test_two():\n    pass\n",
     "outside/tests/test_out.py": "def test_out():\n    pass\n",
@@ -99,7 +108,8 @@ def test_a_whole_request_is_read(shared):
         {"node": ["packages/one/web/test/clock.test.mjs"]},
         {"package": "one", "files": ["tests/test_green.py", "tests/test_red.py"],
          "workers": 4, "only": "a or b"},
-        {"package": "two", "files": ["tests/test_two.py"], "engine": "firefox"}])
+        {"package": "two", "files": ["tests/test_two.py"], "engine": "firefox"},
+        {"package": "two", "files": ["tests/test_two.py"], "workers": 0}])
     read = FILES.read_request(json.dumps(data), root)
     assert (read.name, read.commit, read.system, read.data) == ("words", commit, "windows",
                                                                 data)
@@ -110,7 +120,9 @@ def test_a_whole_request_is_read(shared):
         FILES.Step(files=("tests/test_green.py", "tests/test_red.py"), package="one",
                    package_dir="packages/one", only="a or b", workers=4),
         FILES.Step(files=("tests/test_two.py",), package="two", package_dir="packages/two",
-                   engine="firefox", workers=FILES.DEFAULT_WORKERS))
+                   engine="firefox", workers=FILES.DEFAULT_WORKERS),
+        FILES.Step(files=("tests/test_two.py",), package="two", package_dir="packages/two",
+                   workers=0))
 
 
 def put(path: str, value):
@@ -170,7 +182,8 @@ REFUSALS = [
      "jobs[0].steps[0].package: 'outside'"),
     ("package-list", put(f"{FIRST}.package", ["one"]), "jobs[0].steps[0].package: "),
     ("engine", put(f"{FIRST}.engine", "chrome"), "jobs[0].steps[0].engine: 'chrome'"),
-    ("workers", put(f"{FIRST}.workers", 0), "jobs[0].steps[0].workers: 0"),
+    ("workers-low", put(f"{FIRST}.workers", -1), "jobs[0].steps[0].workers: -1"),
+    ("workers-high", put(f"{FIRST}.workers", 17), "jobs[0].steps[0].workers: 17"),
     ("workers-auto", put(f"{FIRST}.workers", "auto"), "jobs[0].steps[0].workers: 'auto'"),
     ("only-empty", put(f"{FIRST}.only", " "), "jobs[0].steps[0].only: ' '"),
     ("only-lines", put(f"{FIRST}.only", "a\nb"), "jobs[0].steps[0].only: 'a\\nb'"),
@@ -348,16 +361,40 @@ def test_a_red_step_does_not_stop_the_next(run):
 
 
 @pytest.mark.parametrize(("step", "why"), [
-    pytest.param(pytest_step("test_none.py"), "collected no test (exit 5)", id="no-test"),
+    pytest.param(pytest_step("test_none.py"),
+                 "collected no test (exit 5); no test ran in tests/test_none.py",
+                 id="no-test"),
     pytest.param(pytest_step("test_green.py", only="nothing_like_it"),
-                 "collected no test (exit 5)", id="none-left"),
-    pytest.param(pytest_step("test_skipped.py"), "skipped every test it collected (1)",
+                 "collected no test (exit 5); no test ran in tests/test_green.py",
+                 id="none-left"),
+    pytest.param(pytest_step("test_skipped.py"),
+                 "skipped every test it collected (1); no test ran in tests/test_skipped.py",
                  id="all-skipped"),
 ])
 def test_a_step_that_proves_nothing_is_red(run, step, why):
     ran = run([step])
     assert (ran.status, ran.lines[-1]) == (1, "ended r=1")
     assert f"red: step 1 (one): {why}" in ran.lines
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_a_file_that_ran_no_test_makes_its_step_red_and_is_named(run, workers):
+    ran_files = ("test_none_but_a_class.py", "inner/test_deep.py", "test_green.py")
+    ran = run([
+        pytest_step(*ran_files, workers=workers),
+        pytest_step("test_none.py", *ran_files, "test_skipped.py", "test_left_out.py",
+                    workers=workers),
+        pytest_step(*ran_files, only="test_b or test_d", workers=workers),
+        pytest_step("test_red.py", "test_none.py", workers=workers)])
+    assert (ran.status, ran.lines[-1]) == (1, "ended r=1")
+    assert any(line.startswith("step 1 (one): 5 passed, 0 failed, 0 skipped in ")
+               for line in ran.lines), ran.text
+    assert any(line.startswith("step 2 (one): 5 passed, 0 failed, ") for line in ran.lines)
+    assert [line for line in ran.lines if line.startswith("red:")] == [
+        "red: step 2 (one): no test ran in tests/test_none.py, tests/test_skipped.py, "
+        "tests/test_left_out.py",
+        "red: step 3 (one): no test ran in tests/test_none_but_a_class.py",
+        "red: step 4 (one): 1 failed; no test ran in tests/test_none.py"]
 
 
 #: A process that starts another, names both in the file it is given, and stays.
@@ -533,6 +570,9 @@ def test_the_commands_are_the_ones_the_browser_and_node_jobs_run(tmp_path):
     assert after_program(FILES.step_command(plain, report, traces_dir)) == [
         *whole, "pytest", "-v", "-rfEs", "-p", "no:cacheprovider", "--tb=short", "-n",
         str(FILES.DEFAULT_WORKERS), f"--junitxml={report}", "tests/test_a.py"]
+    alone = after_program(FILES.step_command(
+        dataclasses.replace(plain, workers=0), report, traces_dir))
+    assert alone[alone.index("-n") + 1] == "0"
     node = FILES.Step(files=("packages/one/web/test/clock.test.mjs",))
     found = after_program(FILES.step_command(node, report, traces_dir))
     assert found[:2] == ["node", "--test"]
@@ -571,13 +611,16 @@ BACKSLASHED = NODE_FILE.replace("/", "\\")
     pytest.param(False, 0, '<testcase name="a"><skipped type="pytest.xfail"/></testcase>',
                  "1 passed, 0 failed, 0 skipped", None, id="an-expected-failure-ran"),
     pytest.param(True, 0, '<testcase name="a"><skipped type="todo"/></testcase>',
-                 "0 passed, 0 failed, 1 skipped", "skipped every test it collected (1)",
+                 "0 passed, 0 failed, 1 skipped",
+                 f"skipped every test it collected (1); no test ran in {NODE_FILE}",
                  id="node-todo"),
     pytest.param(True, 0, f'<testcase name="{NODE_FILE}"/>',
-                 "0 passed, 0 failed, 0 skipped", "collected no test (exit 0)",
+                 "0 passed, 0 failed, 0 skipped",
+                 f"collected no test (exit 0); no test ran in {NODE_FILE}",
                  id="node-file-with-no-test"),
     pytest.param(True, 0, f'<testcase name="{BACKSLASHED}"/>',
-                 "0 passed, 0 failed, 0 skipped", "collected no test (exit 0)",
+                 "0 passed, 0 failed, 0 skipped",
+                 f"collected no test (exit 0); no test ran in {NODE_FILE}",
                  id="node-file-with-no-test-on-windows"),
     pytest.param(True, 1, f'<testcase name="{NODE_FILE}"><failure/></testcase>',
                  "0 passed, 1 failed, 0 skipped", "1 failed", id="node-file-that-broke"),
@@ -586,6 +629,10 @@ def test_a_junit_file_is_counted(tmp_path, node, status, cases, counts, why):
     step = FILES.Step(files=(NODE_FILE,) if node else ("tests/test_a.py",),
                       package=None if node else "one")
     report = tmp_path / "step-1.xml"
+    if node:
+        FILES.node_counts_file(report).write_text("", encoding="utf-8")
+    else:
+        cases = cases.replace("<testcase ", '<testcase classname="tests.test_a" ')
     report.write_text(f"<testsuites><testsuite>{cases}</testsuite></testsuites>",
                       encoding="utf-8")
     assert FILES.judge(step, status, report) == (counts, why)
@@ -601,27 +648,89 @@ def test_a_junit_file_that_is_missing_or_broken_is_red(tmp_path, text):
     assert why.startswith("exit 0, and no JUnit file that can be read")
 
 
+@pytest.mark.parametrize(("place", "idle"), [
+    pytest.param('classname="tests.test_a"', "tests/test_ab.py, tests/test_a/test_b.py",
+                 id="a-function"),
+    pytest.param('classname="tests.test_a.TestIn.TestMore"',
+                 "tests/test_ab.py, tests/test_a/test_b.py", id="a-class-in-a-class"),
+    pytest.param('classname="tests.test_ab"', "tests/test_a.py, tests/test_a/test_b.py",
+                 id="names-that-start-alike"),
+    pytest.param('classname="tests.test_a.test_b"', "tests/test_a.py, tests/test_ab.py",
+                 id="a-folder-named-as-a-file"),
+    pytest.param('classname="tests.test_other"',
+                 "tests/test_a.py, tests/test_ab.py, tests/test_a/test_b.py",
+                 id="no-file-of-the-step"),
+])
+def test_a_test_counts_for_the_one_file_it_is_in(tmp_path, place, idle):
+    step = FILES.Step(files=("tests/test_a.py", "tests/test_ab.py", "tests/test_a/test_b.py"),
+                      package="one")
+    report = tmp_path / "step-1.xml"
+    report.write_text(f'<testsuites><testcase {place} name="test_x"/></testsuites>',
+                      encoding="utf-8")
+    assert FILES.judge(step, 0, report) == ("1 passed, 0 failed, 0 skipped",
+                                            f"no test ran in {idle}")
+
+
+@pytest.mark.parametrize("text", [None, "{", "[1]"])
+def test_a_node_step_without_its_counts_of_each_file_is_red(tmp_path, text):
+    report = tmp_path / "step-1.xml"
+    report.write_text('<testsuites><testcase name="a"/></testsuites>', encoding="utf-8")
+    if text is not None:
+        FILES.node_counts_file(report).write_text(text, encoding="utf-8")
+    counts, why = FILES.judge(FILES.Step(files=(NODE_FILE,)), 0, report)
+    assert counts == "no counts"
+    assert why.startswith("exit 0, and no counts of each file (")
+
+
+def judge_node(root: Path, sources: dict[str, str], *files: str) -> tuple[str, str | None]:
+    """`judge` of a real Node step of `files`, run at `root` with `sources` written there."""
+    for name, source in sources.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(source, encoding="utf-8")
+    report = root / "step-1.xml"
+    step = FILES.Step(files=files)
+    log = FILES.Log(root / "log.txt")
+    try:
+        status = FILES.run_command(log, FILES.step_command(step, report, root), root,
+                                   time.monotonic() + 90)
+    finally:
+        log.close()
+    return FILES.judge(step, status, report)
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 @pytest.mark.parametrize(("source", "counts", "why"), [
     ('import {test} from "node:test"; test("a", () => {});',
      "1 passed, 0 failed, 0 skipped", None),
-    ("", "0 passed, 0 failed, 0 skipped", "collected no test (exit 0)"),
+    ("", "0 passed, 0 failed, 0 skipped",
+     "collected no test (exit 0); no test ran in web/test/one.test.mjs"),
     ('import {test} from "node:test"; test("a", () => { throw new Error("no"); });',
      "0 passed, 1 failed, 0 skipped", "1 failed"),
 ])
 def test_a_node_step_s_own_report_is_read(tmp_path, source, counts, why):
     name = "web/test/one.test.mjs"
-    (tmp_path / "web/test").mkdir(parents=True)
-    (tmp_path / name).write_text(source, encoding="utf-8")
-    report = tmp_path / "step-1.xml"
-    step = FILES.Step(files=(name,))
-    log = FILES.Log(tmp_path / "log.txt")
-    try:
-        status = FILES.run_command(log, FILES.step_command(step, report, tmp_path),
-                                   tmp_path, time.monotonic() + 90)
-    finally:
-        log.close()
-    assert FILES.judge(step, status, report) == (counts, why)
+    assert judge_node(tmp_path, {name: source}, name) == (counts, why)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_each_node_file_that_ran_no_test_is_named(tmp_path):
+    uses = 'import {describe, it, test} from "node:test"; '
+    ran = {
+        "web/test/one.test.mjs": uses + 'test("a", () => {}); test.skip("b", () => {});',
+        "web/test/inner/group.test.mjs": uses + (
+            'describe("more", () => { it("c", () => {}); });'),
+        # The test is made in another file, and is still this one's.
+        "web/test/shared.test.mjs": (
+            'import {made} from "../made.mjs"; made("f");')}
+    idle = {
+        "web/test/one.test.more.mjs": "",
+        "web/test/skipped.test.mjs": uses + 'test.skip("d", () => {}); test.todo("e");',
+        "web/test/group.test.mjs": uses + 'describe("empty", () => {});'}
+    made = {"web/made.mjs": uses + "export const made = (name) => test(name, () => {});"}
+    assert judge_node(tmp_path, {**made, **ran, **idle}, *ran)[1] is None
+    counts, why = judge_node(tmp_path, {}, *ran, *idle)
+    assert why == f"no test ran in {', '.join(idle)}"
+    assert counts.endswith(" 0 failed, 3 skipped")
 
 
 # --- start and remove --------------------------------------------------------------------
