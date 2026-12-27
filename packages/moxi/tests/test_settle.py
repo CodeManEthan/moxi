@@ -306,7 +306,8 @@ def test_an_absolute_legacy_link_is_read_named_and_moved_as_the_link(w):
     new = w.home / "state" / "demo"
     assert moxi.paths.Layout("demo").state_dir() == link
     row = home_rows()["home state"]
-    assert (row.state, row.fix) == ("warn", "moxi install demo")
+    assert (row.state, row.fix_command) == ("warn", "moxi install demo")
+    assert row.problem == "The demo state folder still uses the old location"
     assert str(link) in row.detail
     stopped = home.move("demo", [])
     assert [s.unit for s in stopped] == [SERVICE]
@@ -332,7 +333,9 @@ def test_a_relative_legacy_link_refuses_the_move_before_any_stop(w):
         f"move the folder to {new} by hand, then run `moxi install demo` again")
     assert link.is_symlink() and (link / "data.txt").read_text() == "live"
     row = home_rows()["home state"]
-    assert row.fix == home.link_fix("demo", link, new)
+    assert row.problem == "The demo state folder still uses the old location"
+    assert row.fix_command is None
+    assert row.fix_words == home.link_fix("demo", link, new).replace("make ", "Make ", 1)
 
 
 def test_with_two_labels_whose_first_is_a_link_all_three_take_the_first(w, monkeypatch):
@@ -835,8 +838,12 @@ def test_a_new_timer_sharing_a_running_daemon_s_switch_leaves_both_and_is_held(
 
     row = {r.name: r for r in _run.run(["demo"])}["timer snapshot"]
     assert (row.state, row.detail) == ("warn", "not installed")
-    assert row.fix == ("moxi config set demo snapshot.enabled false, then: moxi install "
-                       "demo --units-only, then: moxi config set demo snapshot.enabled true")
+    assert row.problem == "The demo snapshot timer has not been installed"
+    assert row.fix_command is None
+    assert row.fix_words == (
+        "Turn off the shared setting, write the jobs, then turn it back on: "
+        "moxi config set demo snapshot.enabled false, then: moxi install "
+        "demo --units-only, then: moxi config set demo snapshot.enabled true")
 
 
 def test_with_the_shared_key_off_the_timer_is_installed_off_and_the_key_left(
