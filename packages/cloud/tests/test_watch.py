@@ -1975,7 +1975,9 @@ def test_the_last_pass_waits_for_a_look_that_counts(tmp_path, clock, monkeypatch
     assert "look_why" not in info and "notes/one.md" in on_remote(bare)
 
 
-def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
+def machine(tmp_path, monkeypatch):
+    """A notes repo with an export of one folder of it: that folder, the export's remote and
+    what lands there."""
     pytest.importorskip("moxi_notes")
     notes_export, exports, land = (importlib.import_module(f"moxi_notes.{name}")
                                    for name in ("export", "exports", "land"))
@@ -2003,6 +2005,11 @@ def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
                    check=True, capture_output=True)
     ran = notes_export.run(exports.find("api"))
     assert ran.state == "done", ran.reason
+    return notes_dir, bare, lambda: land.land(exports.find("api"))
+
+
+def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
+    notes_dir, bare, lands = machine(tmp_path, monkeypatch)
 
     # The session: two clones, one on a branch of its own that it leaves.
     clone = tmp_path / "work" / "api"
@@ -2020,10 +2027,97 @@ def test_the_watchers_branch_lands_in_the_machines_notes(tmp_path, monkeypatch):
     passes(clone)
     assert len(branches(bare)) == 2
 
-    landing = land.land(exports.find("api"))
+    landing = lands()
     assert landing.state == "done", landing.lines
     found = {path.name: path.read_text() for path in notes_dir.iterdir()}
     ideas = {name: found.pop(name) for name in list(found) if name.startswith("idea")}
     assert found == {"plan.md": "planned in the session\n", "kept.md": "the kept.md\n"}
     assert len(ideas) == 2 and "idea.md" in ideas
     assert set(ideas.values()) == {"an idea\n", "a helper's idea\n"}
+
+
+def test_a_note_deleted_in_an_aborted_rebase_is_not_deleted_by_the_landing(tmp_path, monkeypatch):
+    notes_dir, bare, lands = machine(tmp_path, monkeypatch)
+    clone, other = tmp_path / "work" / "api", tmp_path / "other"
+    clone.parent.mkdir()
+    for path in (clone, other):
+        git("clone", "-q", str(bare), str(path), cwd=tmp_path)
+    write(clone, "plan.md", "the session's plan\n")
+    commit(clone)
+    passes(clone)
+    write(other, "plan.md", "another plan\n")
+    commit(other)
+    git("push", "-q", "origin", "main", cwd=other)
+
+    def clashes(*pull):
+        with pytest.raises(subprocess.CalledProcessError):
+            git("pull", "-q", *pull, "origin", "main", cwd=clone)
+
+    clashes("--rebase")
+    passes(clone)
+    git("rm", "-q", "notes/log.md", cwd=clone)
+    passes(clone)
+    assert "notes/log.md" not in on_remote(bare)
+    git("rebase", "--abort", cwd=clone)
+    clashes("--no-rebase")
+    passes(clone)
+    assert "notes/log.md" in on_remote(bare)
+    write(clone, "plan.md", "both plans\n")
+    commit(clone, "settled")
+    passes(clone)
+
+    landing = lands()
+    assert landing.state == "done", landing.lines
+    assert {path.name: path.read_text() for path in notes_dir.iterdir()} == {
+        "plan.md": "both plans\n", "log.md": "the log.md\n", "kept.md": "the kept.md\n"}
+
+
+@pytest.mark.parametrize("who", ["the session", "origin"])
+def test_a_note_renamed_in_a_clash_left_open_still_lands(tmp_path, monkeypatch, who):
+    """The session ends for good while a clash waits in the note's new name."""
+    notes_dir, bare, lands = machine(tmp_path, monkeypatch)
+    log = "".join(f"line {number}\n" for number in range(9)) + "{}\n"
+    clone, other = tmp_path / "work" / "api", tmp_path / "other"
+    clone.parent.mkdir()
+    git("clone", "-q", str(bare), str(other), cwd=tmp_path)
+    write(other, "log.md", log.format("first"))
+    commit(other)
+    git("push", "-q", "origin", "main", cwd=other)
+    git("clone", "-q", str(bare), str(clone), cwd=tmp_path)
+
+    def renames(path, text):
+        git("mv", "notes/log.md", "notes/diary.md", cwd=path)
+        write(path, "diary.md", log.format(text))
+        commit(path, "renamed")
+
+    def clashes(*command):
+        with pytest.raises(subprocess.CalledProcessError):
+            git("-c", "core.editor=true", *command, cwd=clone)
+        return rows(passes(clone))[0]
+
+    write(clone, "log.md", log.format("mine"))
+    commit(clone)
+    passes(clone)
+    if who == "origin":
+        renames(other, "theirs")
+    else:
+        renames(clone, "my diary")
+        passes(clone)
+        write(other, "log.md", log.format("theirs"))
+        commit(other)
+    git("push", "-q", "origin", "main", cwd=other)
+    row = clashes("pull", "-q", "--rebase", "origin", "main")
+    if who == "the session":        # the first clash settled by hand, git's next step renames it
+        write(clone, "log.md", log.format("both"))
+        commit(clone, "settled")
+        passes(clone)
+        row = clashes("rebase", "--continue")
+    assert row["unmerged"] == ["notes/diary.md"]
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    assert watch.Said(f"{clone}: waiting until the conflict in it is settled: notes/diary.md",
+                      warns=True) in watch.report()
+
+    landing = lands()
+    assert landing.state == "done", landing.lines
+    texts = [path.read_text() for path in notes_dir.iterdir()]
+    assert log.format("mine" if who == "origin" else "my diary") in texts

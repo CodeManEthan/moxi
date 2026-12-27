@@ -25,10 +25,9 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from . import git, notesedits
-from .notesedits import NOTES_DIR
+from .notesedits import BRANCH_PREFIX, NOTES_DIR
 
 TREES_DIR = "notes-trees"
-BRANCH_PREFIX = "notes-cloud/"
 #: The file in a tree's git folder that says whose tree it is.
 ABOUT_FILE = "moxi-notes-tree.json"
 #: What the tree's top `.gitattributes` says: git converts nothing it adds here.

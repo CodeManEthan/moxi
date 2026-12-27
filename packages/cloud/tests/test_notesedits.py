@@ -118,7 +118,7 @@ class Session:
         shutil.copytree(made_export, tmp_path, dirs_exist_ok=True)
         # The copies' times aren't those the index has, and git hides no file it finds changed.
         git(self.path, "update-index", "-q", "--refresh", check=False)
-        self.unreadable = set()
+        self.unreadable, self.saved = set(), None
         self.begin()
 
     def begin(self):
@@ -136,7 +136,7 @@ class Session:
         for note, text in held:
             self.memory.seen.setdefault(note, []).append(text)
 
-    def look(self):
+    def look(self, *, is_saved=True):
         self.clone = notesedits.Clone(self.path)
         with pytest.MonkeyPatch.context() as patch:
             if self.unreadable:
@@ -151,6 +151,25 @@ class Session:
         memory, self.by_log = notesedits.judge(self.clone, self.seen, self.memory, self.home)
         # What is remembered goes through the state file.
         self.memory = notesedits.Memory(**json.loads(json.dumps(memory.__dict__)))
+        if is_saved:
+            self.save()
+
+    def save(self):
+        """Put home on the watcher's own branch in the clone, as each pass does."""
+        ref, home = f"refs/heads/{notesedits.BRANCH_PREFIX}own", dict(self.home.texts)
+        if home == self.saved:
+            return
+        env = {**os.environ, "GIT_INDEX_FILE": str(self.path.parent / "own-index")}
+
+        def own(*args, given=""):
+            return subprocess.run(["git", *args], cwd=self.path, env=env, check=True,
+                                  input=given.encode(), capture_output=True).stdout.decode().strip()
+
+        own("read-tree", "--empty")
+        own("update-index", "--index-info", given="".join(
+            f"100644 {text}\t{path}\n" for path, text in home.items()))
+        own("update-ref", ref, own("commit-tree", own("write-tree"), "-m", "saved"))
+        self.saved = home
 
     def note(self, name):
         return self.path / "notes" / name
@@ -259,6 +278,23 @@ HOME_EDIT = [MINE, "look", COMMIT, "look"]
 KEPT_ON = [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "write a.md both",
            "write n.md new", "git add -A"]
 RESCUED = {"a.md": "mine", "a.copy-2.md": "both", "n.md": "new"}
+KEEP, ABORT = ["git branch backup", "look"], "git rebase --abort"
+#: Two commits of one note and one of another, a rebase that stops at the first one, and that
+#: one settled; git's own next step is then made on top of it.
+NEXT_OVER = ["write a.md newa m1", COMMIT, "write a.md m2 m1", COMMIT, "write b.md minb", COMMIT,
+             "look", "upstream a=newa/u1", "upstream b=ub", "git fetch -q"]
+SETTLE_FIRST = ["look", "write a.md newa both", "write n.md new", "git add -A"]
+NEXT_KEPT = {"a.md": "m1/m2", "a.copy-2.md": "both/m2", "n.md": "new", "b.md": "minb"}
+#: Two texts of a note, both committed, then a rebase stopped at another note and settled.
+OLDER_THERE = ["write k.md one", COMMIT, "look", "git branch one", "write k.md two", COMMIT, "look",
+               "git branch two", MINE, COMMIT, "look", "upstream a=ua", REBASE, "look",
+               "write a.md both", "git add -A"]
+#: A note home has a committed edit of, a rebase stopped at another one and settled, and the
+#: first written anew on a branch that a checkout left the rebase for.
+LEFT = ["write k.md mk", COMMIT, "look", *KEPT_ON, "git commit -qm s", "look", TO_BARE, "look",
+        "write k.md fresh there", "look"]
+THERE, BACK = ["git add -A", "git commit -qm t", "look"], "git checkout -q -"
+BOTH_KEPT = {"a.md": "mine", "k.md": "mk", "k.copy-2.md": "there/fresh"}
 #: Two notes home has, and a change of origin's to each, in a commit of its own.
 TWO_CLASHES = ["upstream a=ua", "upstream b=ub", "git fetch -q", MINE, "write b.md minb",
                COMMIT, "look"]
@@ -2497,7 +2533,7 @@ NEAR_MISSES = [
          [MINE, "look", "write a.md more", STASH, "look", "git checkout -q -b topic",
           "write a.md topics", COMMIT, TO_MAIN, POP, COMMIT],
          {"a.md": "more", "a.copy-2.md": "topics"}),
-    # What a branch still has by a commit made since a command began isn't taken back.
+    # What an aborted command gave home and a branch still has stays, beside what comes back.
     *(case(f"work committed in a stopped rebase, {name}, the rebase aborted{when}",
            [*KEPT_ON, *steps, "git rebase --abort"], home)
       for when, look in ((" after a look", ["look"]), (" in that look", []))
@@ -2515,15 +2551,226 @@ NEAR_MISSES = [
           ("the branch backup made", ["git branch backup", "look"],
            {"a.copy-2.md": "mine", "b.md": "minb", "b.copy-2.md": "both"}),
           ("on no branch", [], {"b.md": "minb"}))),
-    case("a deletion committed in a stopped rebase stands on a branch, the rebase aborted",
+    case("a deletion committed in a stopped rebase and kept on a branch, the rebase aborted",
          [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "delete k.md", "look",
           "write a.md both", "git add -A", "git commit -qm s", "look", "git branch backup",
           "look", "git rebase --abort"],
-         {"a.md": "mine", "a.copy-2.md": "both", "k.md": None}),
-    case("git's own steps on a branch leave no second copy, the rebase aborted",
+         {"a.md": "mine", "a.copy-2.md": "both"}),
+    case("a note git merged in a rebase and kept on a branch, the rebase aborted",
          ["write k.md mink", COMMIT, MINE, COMMIT, "look", "upstream k=newk/top", "upstream a=ua",
           REBASE, "look", "git branch backup", "look", "git rebase --abort"],
-         {"a.md": "mine", "k.md": "mink"}),
+         {"a.md": "mine", "k.md": "mink", "k.copy-2.md": "top/mink"}),
+    *(case(f"git's next step over a settled clash{how}, a branch made, the rebase aborted{when}",
+           [*NEXT_OVER, f"git rebase -q {start} origin/main", *SETTLE_FIRST, GO_ON, *look,
+            "git branch backup", *look, ABORT], NEXT_KEPT)
+      for how, start in (("", "--merge"), (" by --apply", "--apply"))
+      for when, look in ((" after a look", ["look"]), (" in that look", []))),
+    case("git's next step over a settled clash, on no branch, the rebase aborted",
+         [*NEXT_OVER, "git rebase -q origin/main", *SETTLE_FIRST, GO_ON, "look", ABORT],
+         {"a.md": "m1/m2", "b.md": "minb"}),
+    *(case(f"a fixup over a settled clash, a branch made, the rebase aborted{when}",
+           [MINE, "git commit -qam one", "write k.md mink", "git commit -qam 'fixup! one'",
+            "write b.md minb", COMMIT, "look", "upstream a=ua", "upstream b=ub", "git fetch -q",
+            "git rebase -q -i --autosquash origin/main", "look", "write a.md both",
+            "write n.md new", "git add -A", GO_ON, *look, "git branch backup", *look, ABORT],
+           {**RESCUED, "b.md": "minb", "k.md": "mink"})
+      for when, look in ((" after a look", ["look"]), (" in that look", []))),
+    case("an older text put back in a stopped rebase and kept on a branch, the rebase aborted",
+         [*OLDER_THERE, "git checkout -q one -- notes/k.md", "look", "git commit -qm s", "look",
+          *KEEP, ABORT],
+         {"a.md": "mine", "a.copy-2.md": "both", "k.md": "two", "k.copy-2.md": "one"}),
+    case("a commit reverted in a stopped rebase and kept on a branch, the rebase aborted",
+         [*OLDER_THERE, "git commit -qm s", "look", "git revert --no-edit two", "look", *KEEP,
+          ABORT],
+         {"a.md": "mine", "a.copy-2.md": "both", "k.md": "two", "k.copy-2.md": "one"}),
+    case("a rebase stopped between two commits of a note, a branch made, the rebase aborted",
+         ["write k.md one", COMMIT, "look", MINE, COMMIT, "look", "write k.md two", COMMIT,
+          "look", "upstream a=ua", REBASE, "look", *KEEP, ABORT],
+         {"a.md": "mine", "k.md": "two", "k.copy-2.md": "one"}),
+    case("a rebase over old commits as they are, a branch at an older text, its command fails",
+         ["write k.md two", COMMIT, "look", "write k.md one", COMMIT, "git branch one", "look",
+          "write k.md two", COMMIT, "look", "write b.md minb", COMMIT, "look",
+          "git rebase -q -x 'git diff --quiet HEAD~1 -- notes/b.md' HEAD~4", "look", ABORT],
+         {"k.md": "two", "b.md": "minb"}),
+    case("a clash settled by origin's own text and kept on a branch, the rebase aborted",
+         [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look",
+          "git checkout -q origin/main -- notes/a.md", "write n.md new", "look", "git add -A",
+          "git commit -qm s", "look", *KEEP, ABORT], {"a.md": "mine", "n.md": "new"}),
+    case("a settled clash taken back by its file alone and kept on a branch, the rebase aborted",
+         [*KEPT_ON, "git commit -qm s", "look", "git checkout -q HEAD~1 -- notes/a.md", "look",
+          "git commit -qm t", "look", *KEEP, ABORT],
+         {"a.md": "mine", "a.copy-2.md": "ua", "n.md": "new"}),
+    case("an older text of origin's put back in a stopped rebase, kept on a branch, then aborted",
+         [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look",
+          "git checkout -q origin/main~1 -- notes/a.md", "look", "git add -A",
+          "git commit -qm s", "look", *KEEP, ABORT], {"a.md": "mine", "a.copy-2.md": "newa"}),
+    # What a branch keeps comes home too where the note's file looked as before already.
+    *(case(f"a new note kept on a branch, then deleted{how}, the rebase aborted{then}",
+           [*KEPT_ON, "git commit -qm s", "look", *KEEP, "git rm -q notes/n.md", *deleted, "look",
+            ABORT, *more], RESCUED)
+      for how, deleted in (("", []), (" and committed", ["git commit -qm d"]))
+      for then, more in (("", []), (" and begun again", [REBASE]))),
+    case("a settled clash committed and reverted in one look, a branch, the abort, then on to it",
+         [*KEPT_ON, "git commit -qm s", "git revert --no-edit HEAD", "look", *KEEP, ABORT, "look",
+          {"a.md": "mine", "a.copy-2.md": "ua"}, "git checkout -q backup"],
+         {"a.md": "mine", "a.copy-2.md": "ua"}),
+    case("a deletion reverted in a stopped rebase and kept on a branch, the rebase aborted",
+         ["write k.md one", COMMIT, "look", "git rm -q notes/k.md", "git commit -qm d", "look",
+          MINE, COMMIT, "look", "write k.md anew 9", "git add -A", COMMIT, "look",
+          "upstream a=ua", REBASE, "look", "write a.md both", "git add -A", "git commit -qm s",
+          "git checkout -q HEAD~2 -- notes/k.md", "git commit -qm r", "look", *KEEP, ABORT],
+         {"a.md": "mine", "a.copy-2.md": "both", "k.md": "9/anew", "k.copy-2.md": "one"}),
+    case("a text never committed, written again in a stopped rebase, a branch, then the abort",
+         ["write k.md one", "look", "write k.md two", COMMIT, "look", MINE, COMMIT, "look",
+          "write k.md three", COMMIT, "look", "upstream a=ua", REBASE, "look", "write a.md both",
+          "git add -A", "git commit -qm s", "look", "write k.md one", COMMIT, "look", *KEEP,
+          ABORT],
+         {"a.md": "mine", "a.copy-2.md": "both", "k.md": "three", "k.copy-2.md": "one"}),
+    case("a kept text edited on after the abort on its branch, then a checkout of the older one",
+         [*KEPT_ON, "git commit -qm s", "look", *KEEP, ABORT, "look", "git checkout -q backup",
+          "write a.md more", "look", COMMIT, "look", "git checkout -q HEAD~1"],
+         {"a.md": "mine", "a.copy-2.md": "more", "n.md": "new"}),
+    case("a kept text of git's own, the rebase aborted, begun again with an edit, and aborted",
+         ["write k.md one", COMMIT, "look", MINE, "write k.md two", COMMIT, "look",
+          "upstream k=newk/top", "upstream a=ua", REBASE, "look", *KEEP, ABORT, "look",
+          {"a.md": "mine", "k.md": "two", "k.copy-2.md": "top/one"}, REBASE,
+          "write k.md more top", "look", ABORT],
+         {"a.md": "mine", "k.md": "top/more", "k.copy-2.md": "top/one"}),
+    case("a settled note kept on a branch, then put back by hand, the rebase aborted",
+         [*KEPT_ON, "git commit -qm s", "look", *KEEP, "git checkout -q main -- notes/a.md",
+          "look", ABORT], RESCUED),
+    case("a new note kept on a branch, then deleted, the pick aborted",
+         [*TWO_CLASHES, "git cherry-pick origin/main~1 origin/main", "look", "write n.md new",
+          "write a.md both", "git add -A", "git -c core.editor=true cherry-pick --continue",
+          "look", *KEEP, "git rm -q notes/n.md", "look", "git cherry-pick --abort"],
+         {**RESCUED, "b.md": "minb"}),
+    case("a settled note kept on a branch, renamed by git's next step, the rebase aborted",
+         ["write k.md mink", COMMIT, "look", "git mv notes/k.md notes/m.md", "write m.md moved",
+          "git add -A", "git commit -qm r", "look", "upstream k=uk", REBASE, "look",
+          "write k.md both", "git add -A", "git commit -qm s", "look", GO_ON, "look", *KEEP,
+          ABORT], {"k.md": "both", "m.md": "moved"}),
+    case("an edit thrown away in a stopped am, which is then ended without going back",
+         [MINE, "git format-patch -q -1 --stdout HEAD > ../one.patch", "git checkout -q -- .",
+          "git am ../one.patch", "look", MINE, "look", HARD, "look", "git am --quit"],
+         {"a.md": "mine"}),
+    # An aborted rebase that no look saw settled.
+    case("a stop at another note, an edit, a branch and the abort in one look",
+         [MINE, COMMIT, "look", "write b.md minb", COMMIT, "look", "upstream b=ub", REBASE,
+          "look", "write b.md both", "write a.md more", "git add -A", "git commit -qm s",
+          "git branch backup", ABORT],
+         {"a.md": "mine", "a.copy-2.md": "more", "b.md": "minb", "b.copy-2.md": "both"}),
+    case("a note committed, deleted and aborted in one look, then a branch there by the log",
+         [*KEPT_ON, "git commit -qm s", "git rm -q notes/n.md", "git commit -qm d", ABORT, "look",
+          "git checkout -q -b rescue HEAD@{1}"], RESCUED),
+    case("a branch at another text of a note that a stopped rebase deletes, the rebase aborted",
+         ["write k.md one", COMMIT, "look", "git revert --no-edit HEAD", "look",
+          "git branch other", "git reset -q --hard HEAD~1", "look", MINE, COMMIT, "look",
+          "upstream a=ua", REBASE, "look", "git rm -q notes/k.md", "write a.md both",
+          "git add -A", "git commit -qm s", "look", ABORT], {"a.md": "mine"}),
+    # A rebase's own line tells its abort, also where the next command stands open already.
+    *(case(f"a note deleted in a stopped rebase, aborted and {name} in one look",
+           [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "git rm -q notes/k.md", "look",
+            {"a.md": "mine", "k.md": None}, ABORT, again, "look", {"a.md": "mine"},
+            "write a.md both", "git add -A", "git commit -qm s"], {"a.md": "both"})
+      for name, again in (("merged", MERGE), ("begun again", REBASE))),
+    *(case(f"a clash settled in a stopped rebase{kept}, aborted and {name} in one look",
+           [*KEPT_ON, *steps, "look", ABORT, again, "look", home, "write a.md again",
+            "git add -A", "git commit -qm t"], {**home, "a.md": "again"})
+      for name, again in (("merged", MERGE), ("begun again", REBASE))
+      for kept, steps, home in (
+          ("", [], {"a.md": "mine"}),
+          (" and kept on a branch", ["git commit -qm s", "git branch backup"], RESCUED))),
+    case("a clash settled in a stopped rebase, aborted and begun again, settled the same way",
+         [*KEPT_ON, "look", ABORT, REBASE, "look", {"a.md": "mine"}, "write a.md both",
+          "git add -A"], {"a.md": "both"}),
+    *(case(f"a note git joined in a rebase, aborted and begun again in one look{how}, and aborted",
+           [MINE, COMMIT, "look", "write k.md one", COMMIT, "look", "write k.md two", COMMIT,
+            "look", "upstream a=newa/top", "upstream k=uk", REBASE, "look",
+            {"a.md": "top/mine", "k.md": "two"}, ABORT, REBASE, *more, "look", ABORT],
+           {"a.md": "mine", "k.md": "two"})
+      for how, more in (("", []), (" and gone on", ["write k.md both", "git add -A", GO_ON]))),
+    case("a rebase aborted, a commit kept on a branch and a merge in one look, the merge aborted",
+         [MINE, COMMIT, "look", "upstream a=ua k=newk/top", REBASE, "look", ABORT,
+          "write k.md k2", COMMIT, "git branch backup", MERGE, "look", "git merge --abort"],
+         {"a.md": "mine", "k.md": "k2"}),
+    case("a rebase aborted, begun again and aborted again",
+         [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "git rm -q notes/k.md", "look",
+          ABORT, REBASE, "look", ABORT], {"a.md": "mine"}),
+    case("a rebase aborted and a merge that gives a note the same text, aborted a look later",
+         [MINE, "write b.md minb", COMMIT, "look", "upstream a=newa/top", "upstream b=ub",
+          REBASE, "look", {"a.md": "top/mine", "b.md": "minb"}, ABORT, MERGE, "look",
+          "git merge --abort"], {"a.md": "mine", "b.md": "minb"}),
+    case("a stopped rebase set back to the commit it began on by a reset, not aborted",
+         [*KEPT_ON, "git commit -qm s", "look", "git reset -q --hard main"],
+         {"a.md": "both", "n.md": "new"}),
+    # What is done after a checkout away from a stopped rebase is judged as outside one.
+    case("a note written on another branch while a rebase stands open", LEFT,
+         {**BOTH_KEPT, "a.md": "both", "n.md": "new"}),
+    case("the same, committed there, back and the rebase goes on",
+         [*LEFT, *THERE, BACK, "look", GO_ON], {**BOTH_KEPT, "a.md": "both", "n.md": "new"}),
+    case("the same, committed there, back and the rebase aborted",
+         [*LEFT, *THERE, BACK, "look", ABORT], BOTH_KEPT),
+    case("the same, committed there and the rebase aborted from there",
+         [*LEFT, *THERE, ABORT], {**BOTH_KEPT, "n.md": "new"}),
+    case("the same, committed there and the rebase goes on from there",
+         [*LEFT, *THERE, GO_ON], {**BOTH_KEPT, "a.md": "both", "n.md": "new"}),
+    case("the same, the rebase quit from there and the note edited on in one look",
+         [*LEFT, "git rebase --quit", "write k.md more there"],
+         {**BOTH_KEPT, "a.md": "both", "n.md": "new", "k.copy-2.md": "there/more"}),
+    case("the same, thrown away there, back and the rebase aborted",
+         [*LEFT, "delete k.md", BACK, "look", ABORT], BOTH_KEPT),
+    case("away, a note written and committed, and back in one look, the rebase goes on",
+         ["write k.md mk", COMMIT, "look", *KEPT_ON, "git commit -qm s", "look", TO_BARE,
+          "write k.md fresh there", "git add -A", "git commit -qm t", BACK, "look", GO_ON],
+         {**BOTH_KEPT, "a.md": "both", "n.md": "new"}),
+    *(case(f"the note a rebase settled, written on another branch{how}, the rebase aborted",
+           [*KEPT_ON, "git commit -qm s", "look", TO_BARE, "look", "write a.md fresh there",
+            "look", *steps, BACK, "look", ABORT], {"a.md": "mine", "a.copy-2.md": "there/fresh"})
+      for how, steps in ((" and committed", THERE), (" and thrown away", ["delete a.md"]))),
+    case("a note written on another branch while a rebase by --apply stands open, then aborted",
+         ["write k.md mk", COMMIT, MINE, COMMIT, "look", "upstream a=ua", "git fetch -q",
+          "git rebase -q --apply origin/main", "look", "write a.md both", "git add -A",
+          "git commit -qm s", "look", TO_BARE, "look", "write k.md fresh there", "look", *THERE,
+          BACK, "look", ABORT], BOTH_KEPT),
+    *(case(f"the branch being rebased checked out, a note edited on it{how}, the rebase aborted",
+           [*LEFT[:-4], TO_MAIN, "look", "write k.md more", *look, COMMIT, "look", *back, ABORT],
+           {"a.md": "mine", "k.md": "more", **new})
+      for how, look, back, new in (
+          ("", ["look"], [], {"a.md": "both", "n.md": "new"}),
+          (" and committed in one look", [], [], {"a.md": "both", "n.md": "new"}),
+          (" and left again", ["look"], [BACK, "look"], {}))),
+    case("a note deleted on the branch being rebased, which a reset on another one follows",
+         [*LEFT[:-4], TO_MAIN, "look", "git rm -q notes/k.md", "look", "git commit -qm d", "look",
+          TO_OLDER, HARD], {"a.md": "both", "n.md": "new", "k.md": None}),
+    case("away and back, the settled note written on there, the rebase aborted",
+         [*LEFT, *THERE, BACK, "look", "write a.md again", "look", ABORT], BOTH_KEPT),
+    case("a rebase that goes on from another branch, its next clash settled there",
+         [MINE, COMMIT, "write m.md new", "git add -A", COMMIT, "write b.md minb", COMMIT, "look",
+          "upstream a=ua", REBASE, "look", "write a.md both", "git add -A", "git commit -qm s",
+          "look", TO_OLDER, "look", GO_ON, "look", "write b.md both", "git add -A"],
+         {"a.md": "both", "b.md": "both", "m.md": "new"}),
+    # A reset inside a stopped rebase takes a step away; the abort brings all back.
+    *(case(f"the first of two clashes in a note settled, reset at the second{how}",
+           [MINE, COMMIT, "look", "write a.md more", COMMIT, "look", "upstream a=ua", REBASE,
+            "look", "write a.md both", "look", "git add -A", GO_ON, "look",
+            "git reset -q --hard HEAD~1", *more], home)
+      for how, more, home in (
+          ("", [], {"a.md": "more", "a.copy-2.md": "both"}),
+          (", the rebase aborted", ["look", ABORT], {"a.md": "more"}),
+          (" and edited, the rebase aborted", ["write a.md again", "look", ABORT],
+           {"a.md": "more"}))),
+    case("a text kept on a branch, an older one committed over it on the next, then the abort",
+         [*KEPT_ON, "git commit -qm s", "look", "write n.md newer", COMMIT, "git branch one",
+          "write n.md new", COMMIT, "git branch two", "look", ABORT],
+         {**RESCUED, "n.copy-2.md": "newer"}),
+    *(case(f"a note deleted in a stopped rebase, then a commit and the abort in one look{how}",
+           [MINE, COMMIT, "look", "upstream a=ua", REBASE, "look", "git rm -q notes/k.md", *look,
+            "write a.md both", "git add -A", "git commit -qm s", ABORT], {"a.md": "mine"})
+      for how, look in (("", ["look"]), (" with the deletion", []))),
+    case("a deletion committed, an am refused over a staged edit, then a reset to origin",
+         ["git rm -q notes/a.md", "git commit -qm d", "write b.md x", "git add -A", "look",
+          "git format-patch -q -1 -o ../p older", "git am -q -3 ../p/*", "look",
+          "git reset -q --hard origin/main"], {"b.md": "x"}),
     *(case(f"the first of two steps of a {what} settled, a branch made, the {what} aborted",
            [*before, "write a.md both", "write n.md new", "git add -A", f"git {what} --continue",
             "look", "git branch backup", "look", f"git {what} --abort"],
@@ -2614,7 +2861,7 @@ def test_a_look_changes_nothing_in_the_clone(session):
     write(session.note("n.md"), "new\n")
     index, log = session.clone.index.read_bytes(), session.clone.log.read_bytes()
     refs, config = said(session.path, "for-each-ref"), (session.path / ".git/config").read_bytes()
-    session.look()
+    session.look(is_saved=False)
     assert (session.clone.index.read_bytes(), session.clone.log.read_bytes()) == (index, log)
     assert said(session.path, "for-each-ref") == refs
     assert (session.path / ".git/config").read_bytes() == config
@@ -2986,6 +3233,28 @@ def test_an_older_text_is_named_only_while_home_lacks_it(session):
     assert sorted(session.memory.refused) == ["notes/a.md", "notes/b.md", "notes/k.md"]
     session.run([TO_MAIN, "look"])
     assert session.memory.refused == {}
+
+
+def test_what_an_aborted_rebase_left_is_not_named_once_the_next_command_stops(session):
+    session.look()
+    session.run([MINE, COMMIT, "write k.md mink", COMMIT, "look", "upstream a=ua",
+                 "upstream k=uk", "git fetch -q", "git rebase -q --apply origin/main", "look",
+                 ABORT, MERGE, "look"])
+    assert session.memory.refused == {}
+
+
+def test_a_kept_note_is_named_after_an_abort_and_the_next_rebase_in_one_look(session):
+    session.look()
+    session.run([*KEPT_ON, "git commit -qm s", *KEEP, ABORT, REBASE, "look"])
+    assert session.at_home() == expected(RESCUED)
+    assert session.memory.refused == {"notes/n.md": None}
+
+
+def test_a_settled_note_is_named_after_an_abort_from_another_branch_that_has_the_older_text(session):
+    session.look()
+    session.run([*KEPT_ON, "git commit -qm s", "look", TO_MAIN, "look", ABORT, "look"])
+    assert session.at_home()["a.md"] == "both"
+    assert "notes/a.md" in session.memory.refused
 
 
 def test_a_log_that_lost_the_last_line_read_is_another_clone(session):
