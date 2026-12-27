@@ -1441,6 +1441,9 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: The rows whose text a preset may write inline. The page is never sent that text, so
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
+#: The one row a preset may hold as an empty list, `[]`: there an empty list says that
+#: nothing is off, over a list `[defaults]` gives.
+EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
 UNSPELLED = object()
@@ -1594,9 +1597,10 @@ def save(kind: str, name: str, values: Mapping[str, object],
 
     A value given as text is read as its row's type, as the command line reads it; a list
     goes as it is. An empty value (None, "" or []) is refused: a row cleared is named in
-    `cleared`. `create` asks for a new preset, refused `preset-exists` when the name is
-    taken; it starts with no rows set, or with `start_from`'s own keys (`seat.NAME` or
-    `project.NAME`), copied as that table writes them. Without `create`, a preset the
+    `cleared`; the one exception is `[]` for `EMPTY_LIST_ROW`, written as it is. `create`
+    asks for a new preset, refused `preset-exists` when the name is taken; it starts
+    with no rows set, or with `start_from`'s own keys (`seat.NAME` or `project.NAME`),
+    copied as that table writes them. Without `create`, a preset the
     file lacks is made, as `moxi launcher presets set` does. `old_name` renames: the
     table is renamed in its place and changed in the same locked edit, refused
     `preset-exists` when the new name is taken.
@@ -2208,11 +2212,14 @@ def _known_kind(kind: str) -> None:
 
 
 def _given_ok(values: Mapping[str, object], cleared: Sequence[str]) -> None:
-    """Refuse a row both set and cleared, and an empty value."""
+    """Refuse a row both set and cleared, and an empty value, but for `[]` in
+    `EMPTY_LIST_ROW`."""
     for key in cleared:
         if key in values:
             raise BadValue(key, f"{key} is both set and cleared", "set it or clear it")
     for key, value in values.items():
+        if key == EMPTY_LIST_ROW and isinstance(value, list) and not value:
+            continue
         if value is None or value == "" or value == []:
             raise BadValue(key, f"{key} is empty, and a preset holds no empty value",
                            f"clear {key} to leave it to the layers under the preset")
@@ -4283,6 +4290,7 @@ __all__ = [
     "COMMS_INTERFACE",
     "ChildSaved",
     "ChildTable",
+    "EMPTY_LIST_ROW",
     "ERROR",
     "FILLED",
     "GuardMissed",
