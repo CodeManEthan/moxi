@@ -229,6 +229,20 @@ def _modules(member: _Member) -> list[str]:
     return list(group) if isinstance(group, dict) else []
 
 
+def _requires_line(project: dict) -> str:
+    """The catalogue's `requires` for a package: the Moxi modules its `[project]
+    dependencies` name, sorted, as a TOML list; the core and moxi-dev left out."""
+    found = set()
+    for text in project.get("dependencies", []):
+        try:
+            name = canonicalize_name(Requirement(text).name)
+        except (InvalidRequirement, TypeError):
+            continue
+        if name.startswith(f"{CORE}-") and name != f"{CORE}-dev":
+            found.add(name.removeprefix(f"{CORE}-"))
+    return "[" + ", ".join(f'"{n}"' for n in sorted(found)) + "]"
+
+
 def catalogue_problems(root: Path, members: list[_Member]) -> list[Problem]:
     """The catalogue against the members that declare a `moxi.modules` entry point."""
     declared = {name: member for member in members for name in _modules(member)}
@@ -260,8 +274,8 @@ def catalogue_problems(root: Path, members: list[_Member]) -> list[Problem]:
                 member.name, f'project.entry-points."{GROUP}"',
                 f"declares the module {name}, which the catalogue doesn't list",
                 f'add a [[module]] line to {where} with name = "{name}", distribution = '
-                f'"{member.project.get("name")}" and a one-line summary, and raise the '
-                f"catalogue's version"))
+                f'"{member.project.get("name")}", a one-line summary and requires = '
+                f"{_requires_line(member.project)}, and raise the catalogue's version"))
         elif listed[name] != member.dist:
             problems.append(Problem(
                 core.name, CATALOGUE.as_posix(),

@@ -2856,3 +2856,205 @@ def test_hand_in_counts_the_words_file_and_the_stamped_send(where, tmp_path):
     kinds = [(step.call_id, step.kind) for step in got.steps]
     assert kinds == [(wrote, "write"), (sent, "comms")]
     assert other not in [step.call_id for step in got.steps]
+
+
+# --- a words file in the folder comms names ---------------------------------------------
+
+@pytest.fixture()
+def messages(where):
+    """A launch whose message files go outside the project: `env`, its environment, `dir`,
+    its scratch folder, and `own`, the folder comms names without one."""
+    scratch = os.path.join(where.root, "scratch", "launch-1")
+    os.makedirs(scratch)
+    cache = os.path.join(where.root, "cache")
+    plain = {**comms_stamps(where, POSIX_STAMP), "MOXI_COMMS_CACHE_HOME": cache}
+    return SimpleNamespace(dir=scratch, plain=plain,
+                           env={**plain, "MOXI_LAUNCHER_SCRATCH": scratch},
+                           own=os.path.join(cache, "comms", "message-files"))
+
+
+def written(where, path, env, tool="Write"):
+    return stop.decide(call(where, tool, {"file_path": path, "content": "{}"}, env=env))
+
+
+def comms_answers(monkeypatch, api):
+    """Stand `api` in for comms' API, None for no comms; returns the calls to load it."""
+    loads, real = [], modules.load
+
+    def load(name, *args, **kwargs):
+        if name != "comms":
+            return real(name, *args, **kwargs)
+        loads.append(name)
+        return SimpleNamespace(ok=api is not None, api=api, reason="not installed")
+
+    monkeypatch.setattr(modules, "load", load)
+    return loads
+
+
+def test_a_words_file_goes_where_comms_names_it_and_is_sent_from_there(where, messages):
+    latch()
+    words = os.path.join(messages.dir, "words.json")
+    assert written(where, words, messages.env) is None
+    send = f"{POSIX_STAMP} send fleet-lead --message-file {shlex.quote(words)}"
+    assert stop.decide(bash(where, send, env=messages.env)) is None
+    assert not os.path.exists(messages.own)
+    assert written(where, os.path.join(messages.own, "words.json"), messages.plain) is None
+    assert not os.path.exists(messages.own), "asking makes nothing"
+
+
+def test_the_place_is_the_sessions_and_never_the_guards_own(where, messages, monkeypatch):
+    latch()
+    words = os.path.join(messages.dir, "words.json")
+    monkeypatch.setenv("MOXI_LAUNCHER_SCRATCH", messages.dir)
+    assert written(where, words, messages.plain) is not None
+    monkeypatch.delenv("MOXI_LAUNCHER_SCRATCH")
+    monkeypatch.setenv("MOXI_COMMS_MESSAGE_FILE_DIR", "cwd")
+    assert written(where, words, messages.env) is None
+
+
+@pytest.mark.parametrize("name", ["note.md", "words.txt", "below/words.json"])
+def test_nothing_else_is_written_in_the_place_comms_names(where, messages, name):
+    latch()
+    os.mkdir(os.path.join(messages.dir, "below"))
+    reason = written(where, os.path.join(messages.dir, name), messages.env)
+    assert reason is not None and reason.startswith(stopped(where))
+
+
+def test_no_words_file_is_edited_or_read_in_the_place_comms_names(where, messages):
+    latch()
+    words = os.path.join(messages.dir, "words.json")
+    Path(words).write_text("{}", encoding="utf-8")
+    assert "already exists" in written(where, words, messages.env)
+    for tool, more in (("Edit", {"old_string": "a", "new_string": "b"}), ("Read", {"limit": 5})):
+        assert stop.decide(call(where, tool, {"file_path": words, **more},
+                                env=messages.env)) is not None
+
+
+def test_a_session_that_keeps_the_working_place_gets_no_other(where, messages):
+    latch()
+    env = {**messages.env, "MOXI_COMMS_MESSAGE_FILE_DIR": "cwd"}
+    for place in (messages.dir, messages.own, where.work):
+        reason = written(where, os.path.join(place, "words.json"), env)
+        assert "outside the hand-off roots" in reason and "message-file folder" not in reason
+    assert written(where, os.path.join(where.handoffs, "words.json"), env) is None
+
+
+def test_codex_and_opencode_write_a_words_file_there_too(where, messages):
+    codex_latch()
+    oc_latch()
+    words = os.path.join(messages.dir, "words.json")
+    assert stop.decide(codex_call(where, "apply_patch", {"command": patch(words)},
+                                  env=messages.env)) is None
+    assert stop.decide(oc_call(where, "write", {"filePath": words, "content": "{}"},
+                               env=messages.env)) is None
+    assert stop.decide(oc_call(where, "apply_patch", {"patchText": patch(words)},
+                               env=messages.env)) is None
+    note = patch(os.path.join(messages.dir, "note.md"))
+    assert stop.decide(codex_call(where, "apply_patch", {"command": note},
+                                  env=messages.env)) is not None
+
+
+def raising(_env):
+    raise RuntimeError("comms broke")
+
+
+@pytest.mark.parametrize("api", [
+    None, SimpleNamespace(), SimpleNamespace(message_file_dir="/a/folder"),
+    *(SimpleNamespace(message_file_dir=ask) for ask in (
+        raising, lambda env: None, lambda env: "", lambda env: "messages",
+        lambda env: b"/a/folder", lambda env: 7, lambda env: ["/a/folder"]))],
+    ids=["absent", "older", "no-function", "raises", "none", "empty", "relative", "bytes",
+         "number", "list"])
+def test_a_comms_that_names_no_place_leaves_the_stop_as_it_was(where, messages,
+                                                               monkeypatch, api):
+    latch()
+    comms_answers(monkeypatch, api)
+    assert stop.message_file_dir(messages.env) is None
+    reason = written(where, os.path.join(messages.dir, "words.json"), messages.env)
+    assert reason is not None and "outside the hand-off roots" in reason
+    assert written(where, os.path.join(where.handoffs, "words.json"), messages.env) is None
+
+
+def test_a_comms_that_fails_is_logged_once(where, messages, monkeypatch, caplog):
+    latch()
+    comms_answers(monkeypatch, SimpleNamespace(message_file_dir=raising))
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            written(where, os.path.join(messages.dir, "words.json"), messages.env)
+    assert caplog.text.count("comms could not name the message-file folder") == 1
+
+
+def test_comms_is_asked_only_when_a_json_write_is_judged(where, messages, monkeypatch):
+    latch()
+    asked = []
+    api = SimpleNamespace(message_file_dir=lambda env: asked.append(env) or messages.dir)
+    loads = comms_answers(monkeypatch, api)
+    stop.decide(call(where, "Grep", {"pattern": "x"}, env=messages.env))
+    written(where, os.path.join(where.handoffs, "note.md"), messages.env)
+    written(where, os.path.join(messages.dir, "note.txt"), messages.env)
+    stop.decide(call(where, "Read", {"file_path": os.path.join(messages.dir, "w.json")},
+                     env=messages.env))
+    assert not loads and not asked
+    assert written(where, os.path.join(messages.dir, "w.json"), messages.env) is None
+    assert asked == [messages.env]
+
+
+def test_the_refusals_say_where_a_words_file_may_go(where, messages):
+    latch()
+    reason = written(where, os.path.join(where.work, "words.json"), messages.env)
+    assert repr(where.handoffs) in reason and repr(messages.dir) in reason
+    reason = written(where, os.path.join(where.work, "words.txt"), messages.env)
+    assert "directly in the folder comms names for message files" in reason
+
+
+@pytest.mark.parametrize("still_there", [True, False])
+def test_hand_in_counts_a_words_file_in_the_place_comms_names(where, messages, tmp_path,
+                                                              still_there):
+    run = Claude(tmp_path / "projects")
+    words = os.path.join(messages.dir, "words.json")
+    wrote = run.use("Write", {"file_path": words, "content": "{}"})
+    run.use("Write", {"file_path": os.path.join(messages.dir, "note.md"), "content": "x"})
+    run.use("Write", {"file_path": os.path.join(where.work, "words.json"), "content": "x"})
+    rollout = Rollout(tmp_path / "codex")
+    added = rollout.use("apply_patch", patch(words), kind="custom_tool_call")
+    beside = os.path.join(where.handoffs, "words.json")
+    also = rollout.use("apply_patch", patch(beside), kind="custom_tool_call")
+    if still_there:
+        for path in (words, beside):
+            Path(path).write_text("{}", encoding="utf-8")
+    for harness, record, ids in (("claude", run, [wrote]), ("codex", rollout, [added, also])):
+        got = stop.hand_in(SESSION, harness=harness, stamps=messages.env, cwd=where.work,
+                           record_path=record.path())
+        assert [(step.call_id, step.kind) for step in got.steps] == \
+            [(call_id, "write") for call_id in ids]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("why", ["wrapper-keeps-cwd", "already-exists", "no-result-yet"])
+def test_hand_in_uses_the_guards_words_file_outcome(where, messages, tmp_path, harness, why):
+    live = dict(messages.env)
+    draft = os.path.join(messages.dir, "words.json")
+    if why == "wrapper-keeps-cwd":
+        live["MOXI_COMMS_MESSAGE_FILE_DIR"] = "cwd"
+    else:
+        Path(draft).write_text("{}", encoding="utf-8")
+    if harness == "claude":
+        latch()
+        run = Claude(tmp_path / "projects")
+        reason = written(where, draft, live)
+        call_id = run.use("Write", {"file_path": draft, "content": "{}"}, result=False)
+        if why != "no-result-yet":
+            run.t.tool_result(call_id, reason, is_error=True)
+    else:
+        codex_latch()
+        run = Rollout(tmp_path / "codex")
+        reason = stop.decide(codex_call(where, "apply_patch", {"command": patch(draft)},
+                                       env=live))
+        call_id = run.use("apply_patch", patch(draft), kind="custom_tool_call", result=False)
+        if why != "no-result-yet":
+            run.r.tool_output(call_id, f"Tool call blocked by PreToolUse hook: {reason}")
+    assert reason and ("outside the hand-off roots" if why == "wrapper-keeps-cwd"
+                       else "already exists") in reason
+    got = stop.hand_in(SESSION, harness=harness, stamps=messages.env, cwd=where.work,
+                       record_path=run.path())
+    assert got.seen and got.steps == ()

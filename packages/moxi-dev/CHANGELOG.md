@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The contract check gains check 10, which refuses a failing or warning doctor row in
+  `src/` without `problem=` or with its words in a form they don't take, but in the
+  files a package's `tests/rows-pending.txt` lists, and check 11, which refuses a
+  catalogue row whose `requires` differs from the package's dependencies. Check 7
+  holds a `SHORT_SUMMARY` to 48 characters with no full stop. `moxi-dev new` and the
+  release step name `requires` in the catalogue line they ask for.
 - `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
   build's new CHANGELOG lines go back under `## Unreleased` where the target has released
   since the build left it, and the released sections stay as the target has them. A merge

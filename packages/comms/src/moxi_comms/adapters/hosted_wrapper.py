@@ -46,7 +46,8 @@ class HostedLaunch:
     #: Whether the launch asked for the tools (`--comms-tools`).
     tools_asked: bool = False
     #: Whether the agent's shell sends (`shell_send.answer`), or None where it wasn't
-    #: asked: then a served launch gives the tools.
+    #: asked: then a served launch gives the tools, and any other keeps its words files in
+    #: its working folder.
     shell_answer: object = None
     resume: str | None = None
     exit_rule: headless_mod.ExitRule | None = None
@@ -88,6 +89,13 @@ class HostedLaunch:
         """The URL the launch stamps for comms' tools: the served one where they are
         given, else None."""
         return self.tools_url if self.gives_tools else None
+
+    def stamp_message_file_dir(self, env: dict) -> None:
+        """Stamp `env` for an agent that keeps its words files in its working folder
+        (`session.stamp_message_file_dir`)."""
+        from .session import stamp_message_file_dir
+
+        stamp_message_file_dir(env, given=self.gives_tools, answer=self.shell_answer)
 
     def tools_lines(self) -> list[str]:
         """The launch print's tools line: the tools given, the shell the agent sends

@@ -195,13 +195,15 @@ class Launch(hosted_wrapper.HostedLaunch):
     def env(self, base=None) -> dict:
         """The host's environment: `base` with comms variables scrubbed, the identity
         and claim socket stamped, `MOXI_COMMS_SHELL_REACH=off` when the session is
-        taught the tools only (`shell_reach_off`), and no inherited lifeline."""
+        taught the tools only (`shell_reach_off`), `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when
+        it carries no tools (`stamp_message_file_dir`), and no inherited lifeline."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
         if self.shell_reach_off:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
+        self.stamp_message_file_dir(env)
         if self.comms_path:
             env[COMMAND_ENV] = self.comms_path
         if self.comms_path_class:
