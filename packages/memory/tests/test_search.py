@@ -289,7 +289,8 @@ def test_a_search_during_the_first_full_read_says_it_is_still_filling():
     with index.writer() as w:
         conn = w.connect()
         index.meta_set(conn, "listed.claude", 5)
-        conn.execute("INSERT INTO sources (harness, source) VALUES ('claude', 'one')")
+        conn.execute("INSERT INTO sources (harness, source, cursor) "
+                     "VALUES ('claude', 'one', '{}')")
         conn.close()
     result = api.search("anything")
     assert result.filling == search.Filling(1, 5)
