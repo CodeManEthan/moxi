@@ -1854,7 +1854,7 @@ def child_comms_name(row: store.LaunchRow,
     return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
-def _forked(request: ReplayRequest) -> Replayed:
+def _forked(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
     preset, start posture, brief or handoff. A fork made by hand takes a comms name of
@@ -1914,6 +1914,8 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
+    if identity_ is not None and _comms_tools_unrecorded(row, env):
+        values.setdefault(catalog.COMMS_TOOLS, True)
     own_settings = request.child is not None and "settings" in dict(request.child.rows)
     passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
         row.harness, mode, values, row.cwd, recorded_settings=not own_settings)
@@ -1950,7 +1952,7 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
     row's `mode_from_defaults` mark is kept, and asks again whether a person makes the
     replay (`_saved_mode_again`). A fork's are `_forked`'s."""
     if request.fork_of:
-        return _forked(request)
+        return _forked(request, env)
     row = request.row
     if request.relaunch_of and request.resume_of:
         raise ValueError("a replay is a relaunch or a resume, not both")
@@ -1976,6 +1978,8 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         warnings.append(f"identity {identity} is ignored: comms is not installed")
         identity = scope = None
         values["identity"], values["scope"] = "", ""
+    if identity and _comms_tools_unrecorded(row, env):
+        values[catalog.COMMS_TOOLS] = True
     for name in _OPTION_ROWS:
         dropped = _unoffered_option(harness, target, values, name)
         if dropped is not None:
@@ -2026,6 +2030,15 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         replacing_pane=row.pane_id if request.replacing else None,
         passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
+
+
+def _comms_tools_unrecorded(row: store.LaunchRow,
+                            env: Mapping[str, str] | None) -> bool:
+    """Whether a replay of `row` turns `comms_tools` on though the row doesn't hold it. A
+    launch with a comms name records it on or off, so one without was made before it was there:
+    its replay takes what a new launch of its preset would (`presets.comms_tools_now`)."""
+    return (catalog.COMMS_TOOLS not in row.values
+            and presets.comms_tools_now(row.preset_kind, row.preset_name, env=env))
 
 
 def _saved_mode_again(request: ReplayRequest, values: Mapping[str, object], *,

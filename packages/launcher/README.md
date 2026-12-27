@@ -1157,8 +1157,9 @@ defaults' `true` too, and the typed flag overrides both. With the row on, the la
 passes `--comms-tools` to a wrapper that supports it, after the director and steering
 flags and before the harness's own. The launcher doesn't judge whether a shell
 can send: comms does. A running agent takes a change only at its next launch. A resume,
-a relaunch and a fork keep the value its launch recorded; a launch recorded without it
-reads as off. An older comms without `COMMS_TOOLS_WRAPPERS` in its API uses its own
+a relaunch and a fork keep the value its launch recorded, also when `[defaults]` has
+changed since; one of a launch recorded before the row was there takes what its preset or
+`[defaults]` says now. An older comms without `COMMS_TOOLS_WRAPPERS` in its API uses its own
 tool rules. When comms is unavailable for the launch, the launcher ignores the row and
 warns once if set by a seat, project preset or typed flag. A tool in its own terminal
 (comms' terminal wrapper, which isn't in that set) takes no comms

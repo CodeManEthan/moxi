@@ -8,7 +8,8 @@
   seat, a project preset or `[defaults]`; off by default) gives the agent comms' message
   tools even where its shell can send: the launcher passes comms' wrapper `--comms-tools`
   after the steering flags where the wrapper takes it (`COMMS_TOOLS_WRAPPERS`). Off, comms
-  decides as before. A resume, a relaunch and a fork keep it. Beside a comms without that
+  decides as before. A resume, a relaunch and a fork keep it; one of a launch recorded
+  before the row was there takes what its preset or `[defaults]` says now. Beside a comms without that
   name it passes nothing; a tool in its own terminal takes no comms tools, with a warning
   where the launch, its seat or its project preset set the row.
 - The launcher's `session-titles` component gives Home saved titles by session claim

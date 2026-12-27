@@ -439,23 +439,72 @@ def test_a_resume_a_relaunch_and_a_second_relaunch_keep_it(work, harness, no_exe
     assert row("r2").values[ROW] is row("r3").values[ROW] is True
 
 
-def test_a_launch_recorded_without_it_reads_as_off(work, harness, no_exec, comms):
+def recorded_before(work: Path, rid: str, *, preset: str | None = None) -> None:
+    """A launch as a launcher without the row recorded it: its values don't name it."""
     conn = store.connect()
     try:
-        store.insert(conn, request_id="r1", by="ann", harness="claude", target="terminal",
+        store.insert(conn, request_id=rid, by="ann", harness="claude", target="terminal",
                      cwd=str(work), values={"harness": "claude", "target": "terminal",
                                             "cwd": str(work), "identity": "builder",
                                             "scope": "acme"},
                      argv=["claude"], env={}, posture="", session_id=SID,
-                     identity="builder", scope="acme")
+                     identity="builder", scope="acme",
+                     preset_kind="seat" if preset else None, preset_name=preset)
     finally:
         conn.close()
+
+
+def write_presets(text: str) -> None:
+    presets.path().parent.mkdir(parents=True, exist_ok=True)
+    presets.path().write_text(text, encoding="utf-8")
+
+
+SEAT = '[seat.b]\nidentity = "builder"\n'
+
+
+@pytest.mark.parametrize("text, preset, want", [
+    ("", None, False),
+    ("[defaults]\ncomms_tools = true\n", None, True),
+    (SEAT + "comms_tools = true\n", "b", True),
+    (SEAT + "comms_tools = true\n", None, False),
+    ("[defaults]\ncomms_tools = true\n" + SEAT + "comms_tools = false\n", "b", False),
+    ("[defaults]\ncomms_tools = true\n", "gone", True),
+    ('[defaults]\ncomms_tools = "yes"\n', None, False),
+    ("[defaults\n", None, False),
+], ids=["unset", "defaults", "seat", "another-seats", "seat-false-over-defaults",
+        "seat-gone", "no-bool", "unreadable-file"])
+def test_a_replay_of_a_launch_recorded_before_the_row_takes_what_the_presets_say_now(
+        work, harness, no_exec, comms, text, preset, want):
+    recorded_before(work, "r1", preset=preset)
+    write_presets(text)
+    resumed = api.preview(ReplayRequest(row("r1"), resume_of="r1", request_id="r4",
+                                        actor="other"))
     api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="other"))
     api.launch(ReplayRequest(row("r2"), relaunch_of="r2", request_id="r3", actor="other"))
-    for rid in ("r2", "r3"):
-        assert FLAG not in argv(rid)
-        assert _parsed("claude", argv(rid)).comms_tools is False
-        assert row(rid).values.get(ROW) in (None, False)
+    for words in (list(resumed.argv), argv("r2"), argv("r3")):
+        assert words.count(FLAG) == int(want)
+        assert _parsed("claude", words).comms_tools is want
+    assert row("r3").values.get(ROW, False) is want
+
+
+def test_a_fork_of_a_launch_recorded_before_the_row_takes_what_the_presets_say_now(
+        work, harness, no_exec, comms):
+    recorded_before(work, "r1")
+    write_presets("[defaults]\ncomms_tools = true\n")
+    fork.fork(SID, request_id="r2", caller_env=dict(os.environ))
+    assert argv("r2").count(FLAG) == 1
+    assert row("r2").values[ROW] is True
+
+
+@pytest.mark.parametrize("then, now", [(True, "false"), (False, "true")],
+                         ids=["on-then", "off-then"])
+def test_a_relaunch_keeps_the_recorded_value_when_the_defaults_have_changed(
+        work, harness, no_exec, comms, then, now):
+    launch(work, "r1", comms_tools=then)
+    write_presets(f"[defaults]\ncomms_tools = {now}\n")
+    api.launch(ReplayRequest(row("r1"), relaunch_of="r1", request_id="r2", actor="other"))
+    assert argv("r2").count(FLAG) == int(then)
+    assert row("r2").values[ROW] is then
 
 
 def test_a_fork_made_by_hand_keeps_it(work, harness, no_exec, comms):

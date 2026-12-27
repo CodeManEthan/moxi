@@ -3675,6 +3675,24 @@ def comms_steered_by(api: object | None) -> frozenset[str]:
     return _comms_wrappers(api, "STEERED_BY_WRAPPERS")
 
 
+def comms_tools_now(kind: str | None, name: str | None, *,
+                    env: Mapping[str, str] | None = None) -> bool:
+    """Whether a new launch of the preset `name` of `kind` (neither: of none) gets
+    `comms_tools` from the presets file: the preset's value, else that of `[defaults]`.
+    For a replay of a launch recorded before the row was there. A preset that is gone
+    leaves `[defaults]`; a file that can't be read, or a value that is no bool, is off,
+    so no replay fails on it."""
+    try:
+        found = read(env=env)
+    except (ConfigError, OSError):
+        return False
+    own = found.table(kind).get(name) if kind in KINDS and name else None
+    for layer in (own.values if own is not None else {}, found.defaults):
+        if catalog.COMMS_TOOLS in layer:
+            return layer[catalog.COMMS_TOOLS] is True
+    return False
+
+
 def comms_tools_wrappers(api: object | None) -> frozenset[str]:
     """The comms wrappers, by the word after `moxi comms`, that take `--comms-tools`:
     `COMMS_TOOLS_WRAPPERS` in comms' API. Empty with no comms, from a comms older than
@@ -4362,6 +4380,7 @@ __all__ = [
     "comms_has_policy",
     "comms_headless",
     "comms_steered_by",
+    "comms_tools_now",
     "comms_tools_wrappers",
     "comms_wrapper",
     "defaults_problems",
