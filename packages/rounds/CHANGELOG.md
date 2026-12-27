@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi rounds render` can run beside a check. `projects.<key>.render` takes `memory_mib`,
+  the most memory one run of the render command holds, and `workers`, how many test workers
+  it uses, checked as the same keys of `check` are. A run that declares `memory_mib` takes a
+  place of the machine's check lock by the rules a check is held to, and is capped at that
+  figure where `memory_cap.checks` is on. Both are read when a run starts, so builds
+  commissioned earlier take them too, and they fill `{memory_mib}` and `{workers}` in the
+  command. A run that declares no `memory_mib` still runs only alone.
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as
