@@ -28,7 +28,7 @@ dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
 # The first turn, readiness, Codex ids, the start listeners and the wake guard. The start
-# count `preview` prints needs turns' interface 17, which no released turns carries yet:
+# count `preview` prints needs turns' interface 18, which no released turns carries yet:
 # with an older one `preview` says so in one line, and the floor stays.
 turns = ["moxi-turns>=0.2.13,<0.3"]
 # Identities, scopes, directors, the with: posture and the console name.

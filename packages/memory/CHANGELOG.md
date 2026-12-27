@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A new install starts reading past sessions in the background without asking. To keep
+  them out from the start, use `moxi install memory --set ingest.old_sessions=false`.
+  Search, status and the doctor show how far the first read has got. A later turn can
+  pick up an interrupted read.
 - memory no longer removes its index when `index.current`, the small file naming the index
   in use, is lost: missing, cut off, or naming a file that is gone. It began an empty index
   then, and the sessions whose transcripts are gone couldn't be read again. With one index

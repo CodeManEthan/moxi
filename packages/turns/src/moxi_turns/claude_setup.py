@@ -443,6 +443,10 @@ def installed() -> bool:
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
+    from .doctor import _READS, _probe_process
+
+    if _READS.get() is not None:
+        return _probe_process(argv, timeout_s=CLAUDE_TIMEOUT_S, env=dict(os.environ))
     return subprocess.run(argv, capture_output=True, text=True, check=False,
                           timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL,
                           env=dict(os.environ))
@@ -607,7 +611,7 @@ def teardown() -> int:
 # -- doctor rows -------------------------------------------------------------------------
 
 
-def rows() -> list:
+def rows(*, read_entry=None, read_version=None) -> list:
     """`check()`'s Claude rows: each plugin's presence and version in the folders a launch
     would use, the placed copy against the package, whether the placed `endpoint.json`
     names the command the config and the environment give now, the leg of the runner
@@ -623,8 +627,11 @@ def rows() -> list:
     wording (`_not_installed_rows`), a copy left from before included."""
     from moxi.doctor import Row
 
+    from .doctor import _Late, _late_row
+
     if not installed():
         return [*_not_installed_rows(Row, MODULE), _version_row(Row, MODULE)]
+    late_entry = False
     out = []
     try:
         state, detail = placed_copy()
@@ -659,9 +666,20 @@ def rows() -> list:
             problem = ("missing" if written is None else
                        f"names {written.get('command')!r}, but the config and this "
                        f"environment give {want!r}")
-            out.append(_endpoint_file_row(Row, MODULE, problem))
-    out.extend(_installed_runner_rows(Row, MODULE))
-    out.append(_version_row(Row, MODULE))
+            try:
+                out.append(_endpoint_file_row(Row, MODULE, problem, read_entry=read_entry))
+            except _Late:
+                out.append(_late_row(ENDPOINT_ROW))
+                late_entry = True
+    if not late_entry:
+        try:
+            out.extend(_installed_runner_rows(Row, MODULE, read_entry=read_entry))
+        except _Late:
+            out.append(_late_row("claude installed runner"))
+    try:
+        out.append(_version_row(Row, MODULE, read_version=read_version))
+    except _Late:
+        out.append(_late_row("claude code"))
     if sys.platform == "win32":
         out.extend(_windows_rows(Row, MODULE))
     return out
@@ -879,13 +897,13 @@ def _user_scope_runner() -> bool | None:
 _LEG_LINE = re.compile(r"^const LEG = (\d+)\s*$", re.MULTILINE)
 
 
-def _installed_runner_rows(row_type, module) -> list:
+def _installed_runner_rows(row_type, module, *, read_entry=None) -> list:
     """The runner Claude Code runs at user scope is its cached copy, not the placed one:
     one row comparing that copy's leg with the endpoint's. No row when the runner is not
     installed at user scope or Claude Code cannot say."""
     from .claude_leg import LEG
 
-    entry = _user_scope_entry()
+    entry = _user_scope_entry() if read_entry is None else read_entry()
     if not entry:
         return []
     name = "claude installed runner"
@@ -913,8 +931,12 @@ def _installed_runner_rows(row_type, module) -> list:
                 "moxi install turns")]
 
 
-def _endpoint_file_row(row_type, module, problem: str):
-    installed = _user_scope_runner()
+def _endpoint_file_row(row_type, module, problem: str, *, read_entry=None):
+    if read_entry is None:
+        installed = _user_scope_runner()
+    else:
+        entry = read_entry()
+        installed = None if entry is None else bool(entry)
     if installed:
         return row_type(module, ENDPOINT_ROW, "fail",
                    f"{problem}: {RUNNER}@{MARKETPLACE} is installed at user scope, so "
@@ -928,12 +950,12 @@ def _endpoint_file_row(row_type, module, problem: str):
                f"in {ENDPOINT_ENV} and needs no file", "moxi install turns")
 
 
-def _version_row(row_type, module):
+def _version_row(row_type, module, *, read_version=None):
     claude = _claude()
     if claude is None:
         return row_type(module, "claude code", "off", "`claude` is not on PATH")
     try:
-        done = _run([claude, "--version"])
+        done = _run([claude, "--version"]) if read_version is None else read_version()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return row_type(module, "claude code", "fail", f"`claude --version` failed: {exc}")
     version = (done.stdout.split() or ["?"])[0]

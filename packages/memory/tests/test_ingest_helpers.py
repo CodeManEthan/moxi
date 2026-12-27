@@ -353,6 +353,7 @@ def test_every_read_files_a_grok_helper_under_its_parent(mode, sid):
 
 
 def test_a_read_of_a_grok_helpers_own_id_reads_nothing_with_subagents_off():
+    run()
     grok_pair()
     run("turn", "grok", CHILD, **{"index.include_subagents": False})
     assert held()["rows"] == [] and session_row("grok", CHILD) is None

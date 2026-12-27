@@ -403,16 +403,17 @@ class _Walk:
         return [found for _, found in every + more], bool(more)
 
 
-def _notes(conn, rebuild_at: float | None) -> list[str]:
+def _notes(conn, rebuild_at: float | None, scope: search.OldSessions) -> list[str]:
     notes = []
-    fill = search.filling(conn)
-    if fill is not None:
-        notes.append("memory's index is still filling: its first full read hasn't "
-                     "finished, so older sessions may be missing")
+    records = roots.read_all(conn)
+    fill = search.filling(conn, scope=scope, records=records)
+    note = scope.progress_note(fill)
+    if note:
+        notes.append(note)
     if rebuild_at is not None:
         notes.append("a rebuild of memory's index is running; this searched the index "
                      "from before it")
-    unread = roots.not_read_yet(roots.read_all(conn))
+    unread = roots.not_read_yet(records)
     if unread:
         notes.append(f"{len(unread)} archive folder{'s' if len(unread) != 1 else ''} "
                      "haven't been read whole yet; their sessions aren't searched")
@@ -421,6 +422,7 @@ def _notes(conn, rebuild_at: float | None) -> list[str]:
 
 def walk(query: Query, *, redact: Callable[[str], str], deadline: float, sessions: Any,
          env: Mapping[str, str] | None = None,
+         scope: search.OldSessions | None = None,
          clock: Callable[[], float] = time.monotonic) -> Walked:
     """Search memory's index for `query`, in one reader, redacting with `redact`;
     `deadline` is on `clock`'s scale. `sessions` is sessions' API at interface 7, and
@@ -431,6 +433,7 @@ def walk(query: Query, *, redact: Callable[[str], str], deadline: float, session
     and `StateUnreadable` when memory's state store can't be read."""
     hidden = _Hidden(sessions)
     rebuild_at = search.rebuilding(env)
+    scope = search.old_session_scope(env) if scope is None else scope
     with index.open_read(env) as reader:
         conn = reader.conn
         if not index.has_writer(conn):
@@ -448,7 +451,7 @@ def walk(query: Query, *, redact: Callable[[str], str], deadline: float, session
         out = Walked()
         try:
             out.rows = _count(conn, filters, hidden)
-            out.notes = _notes(conn, rebuild_at)
+            out.notes = _notes(conn, rebuild_at, scope)
             if query.tokens:
                 every, any_word = search.match_every(query.tokens), search.match(query.tokens)
                 probe = _Probe(every, any_word)

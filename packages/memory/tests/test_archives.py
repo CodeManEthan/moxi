@@ -672,7 +672,9 @@ def test_a_sessions_config_that_cant_be_read_drops_nothing(arch, tmp_path):
     assert rec.why == roots.FAILED and "can't list" in rec.first_error[1]
 
 
-def test_a_turn_read_asks_the_live_root_only(arch, hold):
+def test_a_turn_read_after_the_first_walk_asks_the_live_root_only(arch, hold):
+    run()
+    assert meta("first_read") == "1"
     spawned = []
     hold(on_test=spawned.append)
     t = claude(ONE)

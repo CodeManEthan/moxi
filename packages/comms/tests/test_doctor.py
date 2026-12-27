@@ -210,6 +210,31 @@ def test_on_windows_a_state_root_it_cannot_write_or_read_is_a_row(no_device, rig
 
 # --------------------------------------------------------------------------- send-only tokens
 
+def test_locked_keyring_is_one_doctor_warning_across_reserved_and_scoped(profile,
+                                                                       monkeypatch):
+    from types import SimpleNamespace
+
+    from test_secrets import LockedKeychain
+
+    from moxi_comms import reserved, secrets
+
+    declared = {"comms": ["ticker", "notices", "operator"]}
+    words = {"comms": {"digest": "a digest"}}
+    store = secrets.build(["store"], env={}, store=profile / "tokens")
+    reserved.register("program", chain=store)
+    reserved.reconcile(declared=declared, words=words, chain=store)
+    locked = secrets.build(["keychain", "store"], env={}, store=profile / "tokens",
+                           keychain=LockedKeychain())
+    monkeypatch.setattr(secrets, "sys", SimpleNamespace(platform="linux"))
+    rows = reserved.doctor_rows(declared=declared, words=words, chain=locked)
+    row, = [each for each in rows if each.name == "keyring"]
+    assert row.state == "warn"
+    assert row.detail == "The keyring is locked."
+    assert "unlock the desktop keyring" in row.fix and "renew" not in row.fix
+    conflict, = [each for each in rows if each.name != "keyring"]
+    assert "operator isn't reserved" in conflict.detail
+
+
 def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_sends(
         profile):
     from moxi_comms import reserved, secrets

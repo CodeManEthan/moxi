@@ -5,5 +5,4 @@ src/moxi/_cap.py
 src/moxi/_reap.py
 src/moxi/_settle.py
 src/moxi/dependents.py
-src/moxi/doctor/_run.py
 src/moxi/memgate.py

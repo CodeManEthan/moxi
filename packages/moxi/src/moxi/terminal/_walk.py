@@ -70,7 +70,13 @@ started it. Three signs show it, each asked only once the climb has found nothin
   its parent too. A terminal program, an SSH login and a tmux server each stand between
   the manager and the shells they open. Passed all the same: a shielded one (a console's
   `login`), and one that manager started itself, which systemd says in the process's
-  environment (`SYSTEMD_EXEC_PID` holds its own pid);
+  environment (`SYSTEMD_EXEC_PID` holds its own pid). Where the first process of the
+  session is the top of the climb and it is launchd, that process says nothing about the
+  run: the one right below it decides. A pid `launchctl list` names was started by
+  launchd and is passed; one it does not name was adopted, and the run is cut off. A
+  list that can't be read ends the walk unread, the same as a failed `launchctl list`
+  while a process is read. Any other top, a container's first process included, is
+  passed;
 - on Windows, no living process is above the run's entry chain. Only the first one above
   it is asked for: further up a parent that ended is common (Explorer's own has).
 
@@ -424,8 +430,15 @@ class _Walk:
             top, above = above, self.up(above)
             if above is None and (found := self.fd_top(top)) is not None:
                 return found
-        if above is None and self.cut_off(own):
-            return self.cut(own)
+        if above is None:
+            try:
+                cut = self.cut_off(own)
+            except Unread as exc:
+                found = next((proc for proc in self.climbed if proc.pid == exc.pid), None)
+                program = exc.name or (self.program(found) if found is not None else "")
+                return Undecided(N1, UNREAD, exc.pid, program, exc.error)
+            if cut:
+                return self.cut(own)
         return above
 
     def install_above(self) -> Run | None:
@@ -489,14 +502,36 @@ class _Walk:
         first = self.view.session(own.pid)
         if first is None:
             return False
-        at = next((i for i, proc in enumerate(self.climbed) if proc.pid == first), None)
-        if at is None:
+        position = next((i for i, proc in enumerate(self.climbed) if proc.pid == first),
+                        None)
+        if position is None:
             return not (self.hidden and self.gone(first))
-        if at + 1 >= len(self.climbed) or self.climbed[at].shielded:
+        if position + 1 >= len(self.climbed):
+            return self.adopted_under_launchd(position)
+        if self.climbed[position].shielded:
             return False
-        top, parent = self.climbed[at], self.climbed[at + 1]
+        top, parent = self.climbed[position], self.climbed[position + 1]
         return self.manager(parent) and (
             (top.env or {}).get(_SYSTEMD_PID_ENV) != str(top.pid))
+
+    def adopted_under_launchd(self, position: int) -> bool:
+        """The session's first process is the top of the climb. When that is launchd, the
+        process under it was adopted unless launchd started it. Any other top is not a
+        cut, and neither is a view that can't say whether launchd started it."""
+        top = self.climbed[position]
+        if position == 0 or not self.launchd(top):
+            return False
+        ask = getattr(self.view, "started_by_launchd", None)
+        if ask is None:
+            return False
+        return not ask(self.climbed[position - 1].pid)
+
+    def launchd(self, proc: Proc) -> bool:
+        """Whether `proc` is launchd, the first process of its own session."""
+        if proc.pid != 1:
+            return False
+        name = self.base(proc.argv[0]) if proc.argv else proc.name
+        return name == "launchd"
 
     def gone(self, pid: int) -> bool:
         try:

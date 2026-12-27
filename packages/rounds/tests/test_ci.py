@@ -16,10 +16,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from moxi import proc
+from moxi.cli import main as moxi_main
 from moxi.config import ConfigError
-from moxi_dev.testing import console_script
+from moxi.doctor import Row
+from moxi_dev.testing import PROC_WAIT_S, console_script, wait_for
 
-from moxi_rounds import (checking, ci, commissioning, doctor, log, opening, paths,
+from moxi_rounds import (checking, ci, commissioning, doctor, lander, log, opening, paths,
                          places, queue_ci, quiet, settings, showing, steps)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -458,7 +461,9 @@ OLD_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
             "browser (cache, firefox)", "browser-other (ui, macos-latest, webkit)"]
 NEW_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
             "browser (ui, firefox, 1 of 2)", "browser (ui, firefox, 2 of 2)",
-            "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
+            "browser (launcher, chromium, 1 of 3)",
+            "browser (launcher, chromium, 2 of 3)",
+            "browser (launcher, chromium, 3 of 3)",
             *_LAUNCHER_FIREFOX, "browser (cache, chromium)", "browser (cache, firefox)",
             "browser (every part)", "browser-other (ui, macos-latest, webkit)"]
 #: The full run's entry that reads the browser jobs by pattern, with no pick.
@@ -501,6 +506,30 @@ def test_two_parts_of_three_read_green_alone_and_red_beside_a_red_count_of_the_p
         picked=("launcher",))
     assert whole == ci.RED
     assert readings(flow)[-1] == ("browser (every part)", ci.RED)
+
+
+@pytest.mark.parametrize("parts", [2, 3], ids=["two-parts", "three-parts"])
+def test_a_candidate_reads_its_own_launcher_chromium_split(parts):
+    chromium = [f"browser (launcher, chromium, {part} of {parts})"
+                for part in range(1, parts + 1)]
+    count = "browser (every part)"
+    picks = {None: ["launcher"], "scoped (*)": ["launcher"],
+             "browser (*)": [*chromium, *_LAUNCHER_FIREFOX, count]}
+    fixed = [*(job(name) for name in AFTER.jobs), job("scoped (launcher)"),
+             *(job(name) for name in _LAUNCHER_FIREFOX)]
+
+    for seen, conclusion, expected in [
+        (chromium, "success", ci.GREEN),
+        (chromium[:-1], "failure", ci.RED),
+    ]:
+        jobs = [*fixed, *(job(name) for name in seen), job(count, conclusion=conclusion)]
+        (flow,), whole = ci.reading([AFTER], IDS, [run()], TIP, jobs_of=lambda one: jobs,
+                                    picked_of=lambda one: picks)
+        each = dict(readings(flow))
+        assert whole == expected
+        assert each[count] == expected
+        assert {name for name in each if name.startswith("browser (launcher, chromium, ")} \
+            == set(seen)
 
 
 def test_a_skipped_part_reads_skipped_and_the_red_count_of_the_parts_reads_red():
@@ -1969,6 +1998,65 @@ def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypat
     [row] = ci_rows()
 
     assert row.state == "warn" and "gh auth status does not exit 0" in row.detail
+
+
+def test_the_core_doctor_keeps_rounds_rows_when_gh_hangs(
+        repo, write_config, monkeypatch, tmp_path, capsys):
+    default_ci(write_config)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    hang, ready, release = (tmp_path / name for name in ("hang", "ready", "release"))
+    console_script(bin_dir, "gh", textwrap.dedent(f"""\
+        import os, sys, time
+        from pathlib import Path
+        assert sys.argv[1:] == ["auth", "status"]
+        if Path({str(hang)!r}).exists():
+            ready = Path({str(ready)!r})
+            staging = ready.with_suffix(".tmp")
+            staging.write_text(str(os.getpid()), encoding="utf-8")
+            staging.replace(ready)
+            until = time.monotonic() + 50
+            while not Path({str(release)!r}).exists() and time.monotonic() < until:
+                time.sleep(0.01)
+        """))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    lane = Row("rounds", "lane test", "ok", "the lane answered")
+    monkeypatch.setattr(doctor, "_ask_lanes", lambda: [doctor._Asked(lane.name, lambda: lane)])
+    real_index = doctor._index
+    children = []
+
+    def index_after_gh_starts(homes):
+        wait_for(ready.exists, timeout=PROC_WAIT_S)
+        child = proc.identity(int(ready.read_text(encoding="utf-8")))
+        assert child is not None and proc.alive(child)
+        children.append(child)
+        return real_index(homes)
+
+    def rows():
+        capsys.readouterr()
+        moxi_main(["doctor", "rounds", "--json"])
+        return [one for one in json.loads(capsys.readouterr().out) if one["module"] == "rounds"]
+
+    baseline = [one["name"] for one in rows()]
+    assert {"ci proj-a", "queue proj-a", "check lock", "lane test", "leftovers"} <= set(baseline)
+    baseline.remove("ci proj-a")
+    hang.touch()
+    monkeypatch.setattr(doctor, "_index", index_after_gh_starts)
+    monkeypatch.setattr(doctor, "AUTH_TIMEOUT_S", PROC_WAIT_S * 2)
+    monkeypatch.setattr(doctor, "LANES_DEADLINE_S", 0.0)
+    try:
+        *other, late = rows()
+        assert [one["name"] for one in other] == baseline
+        assert (late["name"], late["state"]) == ("ci", "warn")
+        assert late["problem"] and "gh auth status" in late["fix_words"]
+        assert late["fix_command"] == "moxi doctor rounds"
+        [child] = children
+        wait_for(lambda: not proc.alive(child), timeout=PROC_WAIT_S)
+    finally:
+        release.touch()
+        for child in children:
+            wait_for(lambda: not proc.alive(child), timeout=PROC_WAIT_S)
 
 
 def test_the_doctor_names_a_repo_that_meets_the_gate_on_ci_alone(repo, write_config,
