@@ -14,26 +14,44 @@ A `node` step names files from the repository's root; a `package` step names fil
 the package's folder, with pytest's worker count (`workers`), the text of its `-k`
 (`only`) and, for browser tests, the `engine`.
 
-The verb:
+The verbs:
 
 - `rows` runs in the workflow's first job, at the root of the request commit's checkout.
   It refuses a request whose commit isn't that commit's one parent, and writes the jobs'
   matrix rows to the step's output file.
+- `run --job NAME` runs in a job, at the root of the tested commit's checkout. It puts in
+  what the job's steps need (the workspace, npm's packages, the browsers), then runs each
+  step in order; a red step doesn't stop the next. It keeps the whole output (`LOG_NAME`),
+  each step's JUnit file and the browser tests' traces in the folder `--to`.
+
+A job's log ends with `ended r=0` only when every step ran to its end and passed, else
+with `ended r=1`. A step is red when it failed, collected no test, skipped every test it
+collected, or left no JUnit file that can be read; its reason is a line of its own that
+starts `red: `. The job's `limit_minutes` counts from the first command `run` starts. Past
+it the step's process tree is ended, the log says `cut: <step> after <n> minutes`, and
+the steps after it don't run.
 
 It uses only the standard library, runs from inside a checkout of the repository on
 Linux, macOS and Windows, and starts every process from a list, never through a shell.
-A refusal exits 1.
+A refusal or a red run exits 1.
 """
 
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
 import re
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 import tomllib
+import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -317,6 +335,289 @@ def write_rows(args: argparse.Namespace) -> int:
     return 0
 
 
+# --- run ---------------------------------------------------------------------------------
+
+#: The whole output of a job, in the folder it keeps.
+LOG_NAME = "log.txt"
+#: The last line of a job's log: every step ran to its end and passed, or not.
+ENDED_GREEN = "ended r=0"
+ENDED_RED = "ended r=1"
+#: How long Playwright's install may take, in seconds.
+BROWSERS_S = 600
+#: How long the output of a process that ended is still read, in seconds: a process it
+#: left behind can hold the pipe open.
+DRAIN_S = 10
+#: How long an ended process tree has to be gone, in seconds.
+END_S = 30
+
+
+class Log:
+    """A job's output, written to standard output and to the file `path` as it comes, as
+    UTF-8."""
+
+    def __init__(self, path: Path) -> None:
+        self._fh = open(path, "w", encoding="utf-8", errors="replace", newline="")
+        self._lock = threading.Lock()
+        self._fresh = True
+
+    def write(self, text: str, unless: threading.Event | None = None) -> None:
+        """`text` as it is, or nothing once `unless` is set."""
+        if not text:
+            return
+        with self._lock:
+            if unless is not None and unless.is_set():
+                return
+            for stream in (self._fh, sys.stdout):
+                stream.write(text)
+                stream.flush()
+            self._fresh = text.endswith("\n")
+
+    def say(self, line: str) -> None:
+        """`line` on a line of its own."""
+        self.write(("" if self._fresh else "\n") + line + "\n")
+
+    def close(self) -> None:
+        self._fh.close()
+
+
+def _end_tree(proc: subprocess.Popen[bytes]) -> None:
+    """End the process this program started and what it started: on Windows the tree
+    under its process id, elsewhere the process group made for it."""
+    if os.name == "nt":
+        taskkill = shutil.which("taskkill") or "taskkill"
+        try:
+            subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"], check=False,
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=END_S)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if proc.poll() is None:
+        proc.kill()
+    try:
+        proc.wait(timeout=END_S)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_command(log: Log, argv: Sequence[str], cwd: Path, until: float) -> int | None:
+    """Run `argv` in `cwd` with its output into `log`, and return its exit status, or
+    None when it was still going at `until` (a `time.monotonic` time) and was ended with
+    everything it started."""
+    log.say(f"$ {shlex.join(argv)}")
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                start_new_session=os.name != "nt")
+    except OSError as exc:
+        log.say(f"{argv[0]} can't be started ({exc})")
+        return 127
+    left = threading.Event()
+
+    def pump() -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        with proc.stdout as pipe:
+            while True:
+                data = os.read(pipe.fileno(), 65536)
+                log.write(decoder.decode(data, final=not data), unless=left)
+                if not data:
+                    return
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    try:
+        status = proc.wait(timeout=max(0.0, until - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        status = None
+    finally:
+        if proc.poll() is None:
+            _end_tree(proc)
+        reader.join(DRAIN_S)
+        left.set()
+    return status
+
+
+def tool(name: str) -> str:
+    """The program `name` as PATH finds it, so npm's `.cmd` file on Windows too."""
+    return shutil.which(name) or name
+
+
+def uv_run(program: str, *args: str) -> list[str]:
+    """The command that runs `program` in the whole workspace's environment."""
+    return [tool("uv"), "run", "--locked", "--all-packages", "--all-extras", program,
+            *args]
+
+
+def step_command(step: Step, report: Path, traces_dir: Path) -> list[str]:
+    """The command of `step`, which writes its JUnit file to `report`, and the traces of
+    failed browser tests into `traces_dir`."""
+    if step.package is None:
+        return [tool("node"), "--test", "--test-reporter=spec",
+                "--test-reporter-destination=stdout", "--test-reporter=junit",
+                f"--test-reporter-destination={report}", *step.files]
+    browser = [] if step.engine is None else [
+        "-m", "browser", "--ui-browser", step.engine, "--ui-traces", str(traces_dir)]
+    return uv_run("pytest", *browser, "-v", "-rfEs", "-p", "no:cacheprovider",
+                  "--tb=short", "-n", str(step.workers), f"--junitxml={report}",
+                  *([] if step.only is None else [f"-k{step.only}"]), *step.files)
+
+
+def judge(step: Step, status: int, report: Path) -> tuple[str, str | None]:
+    """What the JUnit file `report` of an ended `step` counts, as text, and why the step
+    is red, or None when it is green."""
+    try:
+        cases = list(ElementTree.parse(report).iter("testcase"))
+    except (OSError, ElementTree.ParseError, LookupError, ValueError) as exc:
+        return "no counts", f"exit {status}, and no JUnit file that can be read ({exc})"
+    passed = failed = skipped = 0
+    for case in cases:
+        skip = case.find("skipped")
+        if skip is not None:
+            # An expected failure ran; pytest files it with the skips.
+            if skip.get("type") == "pytest.xfail":
+                passed += 1
+            else:
+                skipped += 1
+        elif case.find("failure") is not None or case.find("error") is not None:
+            failed += 1
+        elif (step.package is None
+              and (case.get("name") or "").replace("\\", "/") in step.files):
+            # Node reports a file that holds no test as one passed test of its name.
+            continue
+        else:
+            passed += 1
+    counts = f"{passed} passed, {failed} failed, {skipped} skipped"
+    if failed:
+        return counts, f"{failed} failed"
+    if not passed and not skipped:
+        return counts, f"collected no test (exit {status})"
+    if status != 0:
+        return counts, f"exit {status}"
+    if not passed:
+        return counts, f"skipped every test it collected ({skipped})"
+    return counts, None
+
+
+@dataclass(frozen=True)
+class Need:
+    """Something put in before the steps: its command, and its own limit when it has
+    one."""
+
+    label: str
+    argv: list[str]
+    limit_s: float | None = None
+
+
+WORKSPACE = "the workspace"
+NODE_PACKAGES = "npm's packages"
+BROWSERS = "the browsers"
+
+
+def needs(job: Job) -> list[Need]:
+    """What `job`'s steps need put in, in order."""
+    found = [Need(WORKSPACE, [tool("uv"), "sync", "--locked", "--all-packages",
+                              "--all-extras"])]
+    if any(step.package is None for step in job.steps):
+        found.append(Need(NODE_PACKAGES, [tool("npm"), "ci", "--ignore-scripts",
+                                          "--no-audit", "--no-fund"]))
+    engines = [one for one in ENGINES if one in {step.engine for step in job.steps}]
+    if engines:
+        found.append(Need(BROWSERS, uv_run("playwright", "install", "--with-deps",
+                                           *engines), limit_s=BROWSERS_S))
+    return found
+
+
+def _label(number: int, step: Step) -> str:
+    kind = step.package or "node"
+    return f"step {number} ({kind if step.engine is None else f'{kind}, {step.engine}'})"
+
+
+def _needed(step: Step) -> tuple[str, ...]:
+    if step.package is None:
+        return (NODE_PACKAGES,)
+    return (WORKSPACE,) if step.engine is None else (WORKSPACE, BROWSERS)
+
+
+def run_job(root: Path, job: Job, kept_dir: Path, log: Log, *,
+            limit_s: float | None = None) -> bool:
+    """Put in what `job` needs and run its steps at `root`, the JUnit files and traces
+    into `kept_dir`. Returns whether every step ran to its end and passed. `limit_s` takes
+    the place of the job's own limit."""
+    began = time.monotonic()
+    ends = began + (job.limit_minutes * 60 if limit_s is None else limit_s)
+    green = True
+
+    def cut(label: str) -> bool:
+        log.say(f"cut: {label} after {round((time.monotonic() - began) / 60)} minutes")
+        return False
+
+    missing: list[str] = []
+    for need in needs(job):
+        until = ends if need.limit_s is None else min(ends,
+                                                      time.monotonic() + need.limit_s)
+        status = run_command(log, need.argv, root, until)
+        if status is None and time.monotonic() >= ends:
+            return cut(need.label)
+        if status != 0:
+            why = (f"exit {status}" if status is not None
+                   else f"not in after {round(need.limit_s / 60)} minutes")
+            log.say(f"red: {need.label}: {why}")
+            missing.append(need.label)
+            green = False
+    for number, step in enumerate(job.steps, 1):
+        label = _label(number, step)
+        lacks = [one for one in _needed(step) if one in missing]
+        if lacks:
+            log.say(f"red: {label}: not run, without {' and '.join(lacks)}")
+            continue
+        log.say(f"--- {label}: {' '.join(step.files)}")
+        report = kept_dir / f"step-{number}.xml"
+        step_began = time.monotonic()
+        status = run_command(log, step_command(step, report,
+                                               kept_dir / f"step-{number}-traces"),
+                             root / step.package_dir, ends)
+        if status is None:
+            return cut(label)
+        counts, why = judge(step, status, report)
+        log.say(f"{label}: {counts} in {round(time.monotonic() - step_began)} s")
+        if why is not None:
+            log.say(f"red: {label}: {why}")
+            green = False
+    return green
+
+
+def run(args: argparse.Namespace) -> int:
+    kept_dir = args.to.absolute()
+    if kept_dir.exists() and (not kept_dir.is_dir() or any(kept_dir.iterdir())):
+        raise Refused(f"--to {kept_dir}: not an empty folder")
+    kept_dir.mkdir(parents=True, exist_ok=True)
+    log = Log(kept_dir / LOG_NAME)
+    green = False
+    try:
+        root = repository_root()
+        request = read_request_file(args.request, root)
+        head = git_out(root, "rev-parse", "HEAD").decode("ascii").strip()
+        if head != request.commit:
+            raise Refused(f"commit: {request.commit} isn't checked out here, {head} is")
+        job = next((one for one in request.jobs if one.name == args.job), None)
+        if job is None:
+            raise Refused(f"--job {args.job}: the request has no such job")
+        log.say(f"{request.name}, job {job.name}: {request.commit} on {sys.platform}, "
+                f"{job.limit_minutes} minutes at most")
+        green = run_job(root, job, kept_dir, log)
+    except Refused as exc:
+        log.say(f"red: refused: {exc}")
+    except KeyboardInterrupt:
+        log.say("cut: interrupted")
+    finally:
+        log.say(ENDED_GREEN if green else ENDED_RED)
+        log.close()
+    return 0 if green else RED
+
+
 # --- the command line --------------------------------------------------------------------
 
 def parser() -> argparse.ArgumentParser:
@@ -330,15 +631,22 @@ def parser() -> argparse.ArgumentParser:
         return added
 
     verb("rows", write_rows, "in the workflow's first job: write the jobs' matrix rows")
+    added = verb("run", run, "in a job: run its steps and keep the log and JUnit files")
+    added.add_argument("--job", required=True, metavar="NAME", help="the job's name")
+    added.add_argument("--request", type=Path, default=Path(REQUEST_PATH), metavar="FILE",
+                       help=f"the request (default: {REQUEST_PATH})")
+    added.add_argument("--to", type=Path, required=True, metavar="DIR",
+                       help="the folder to keep the log, JUnit files and traces in")
     return found
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
-        # Test output and paths may hold any character, whatever the console's code page.
+        # Test output may hold any character, whatever the console's code page, and it
+        # brings its own line ends.
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            stream.reconfigure(encoding="utf-8", errors="replace", newline="\n")
     try:
         return args.does(args)
     except Refused as exc:
