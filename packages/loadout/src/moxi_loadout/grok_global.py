@@ -14,6 +14,9 @@ from moxi_loadout.planner import ERROR, FINE, GLOBAL_KIND, OWNER, Plan, Row, Wan
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
+_HEADING = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])\s")
+_QUOTE = re.compile(r"^ {0,3}>")
 _IMPORT = re.compile(r"""(?<![\w@\\])@((?:\\ |[^\s\\'"`])+)(?=\s|$)""")
 
 
@@ -45,23 +48,56 @@ def _count(text: str, part: str) -> int:
     return len(found.findall(text)) if found else 0
 
 
-def _has_import(text: str, import_dir: Path) -> bool:
-    """Find a Claude import of an existing file outside Markdown code."""
+def _prose_blocks(text: str) -> list[list[str]]:
+    """The prose of `text` outside fenced blocks, one list of lines per block. A blank
+    line ends a block, and so do a heading, a new list item, a quote and a fenced block."""
+    blocks: list[list[str]] = []
+    current: list[str] = []
     fence = ""
-    prose = []
+    quoted = False
+
+    def flush() -> None:
+        nonlocal current, quoted
+        if current:
+            blocks.append(current)
+        current, quoted = [], False
+
     for line in text.splitlines():
         marker = _FENCE.match(line)
         if marker:
             start, rest = marker.groups()
             if not fence:
                 fence = start
+                flush()
             elif start.startswith(fence) and not rest.strip():
                 fence = ""
-                prose.append("")
+                flush()
             continue
-        if not fence:
-            prose.append(line)
-    for match in _IMPORT.finditer(_CODE_SPAN.sub(" ", "\n".join(prose))):
+        if fence:
+            continue
+        if not line.strip():
+            flush()
+        elif _HEADING.match(line):
+            flush()
+            blocks.append([line])
+        elif _LIST_ITEM.match(line):
+            flush()
+            current = [line]
+        else:
+            is_quote = bool(_QUOTE.match(line))
+            if is_quote != quoted:
+                flush()
+                quoted = is_quote
+            current.append(line)
+    flush()
+    return blocks
+
+
+def _has_import(text: str, import_dir: Path) -> bool:
+    """Find a Claude import of an existing file outside Markdown code. A code span
+    hides only what stands in its own block, so a stray backtick hides nothing past it."""
+    prose = "\n".join(_CODE_SPAN.sub(" ", "\n".join(block)) for block in _prose_blocks(text))
+    for match in _IMPORT.finditer(prose):
         spelling = match[1].replace("\\ ", " ")
         path = hz._home(None) / spelling[2:] if spelling.startswith("~/") else import_dir / spelling
         try:

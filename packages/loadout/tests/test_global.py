@@ -625,6 +625,49 @@ def test_grok_ignores_missing_imports_addresses_and_code_examples(lo):
     assert _grok_global(install.install()).state == "ok"
 
 
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+def test_grok_sees_an_import_between_stray_backticks_in_separate_paragraphs(lo, global_mode):
+    kit.use_grok()
+    mode(lo, global_mode)
+    claude = harness.global_file("claude")
+    import_dir = lo if global_mode == "managed" else claude.parent
+    import_dir.mkdir(parents=True, exist_ok=True)
+    (import_dir / "extra.md").write_text("Imported text.\n", encoding="utf-8")
+    (lo / "global.md").write_text(
+        f"{TEXT}Press ` to quote.\n\n@extra.md\n\nThen ` again.\n", encoding="utf-8")
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and "only Claude follows" in row.reason
+
+
+@pytest.mark.parametrize("text", [
+    "Press ` to quote.\n# A heading\n@extra.md\nThen ` again.\n",
+    "Press ` to quote.\n- @extra.md\n- Then ` again.\n",
+    "Press ` to quote.\n> @extra.md\nThen ` again.\n",
+    "Press ` to quote.\n```\ncode\n```\n@extra.md\nThen ` again.\n",
+])
+def test_grok_sees_an_import_a_block_past_a_stray_backtick(lo, text):
+    kit.use_grok()
+    mode(lo, "managed")
+    (lo / "extra.md").write_text("Imported text.\n", encoding="utf-8")
+    (lo / "global.md").write_text(TEXT + text, encoding="utf-8")
+    row = _grok_global(install.install())
+    assert row.state == "partly" and "only Claude follows" in row.reason
+
+
+@pytest.mark.parametrize("text", [
+    "`See\n@extra.md` done.\n",
+    "``See\n@extra.md`` done.\n",
+    "See `@extra.md` done.\n",
+])
+def test_grok_ignores_an_import_in_a_code_span_of_one_paragraph(lo, text):
+    kit.use_grok()
+    mode(lo, "managed")
+    (lo / "extra.md").write_text("Imported text.\n", encoding="utf-8")
+    (lo / "global.md").write_text(TEXT + text, encoding="utf-8")
+    assert _grok_global(install.install()).state == "ok"
+
+
 def test_grok_places_its_text_when_claudes_home_is_elsewhere(lo, monkeypatch):
     kit.use_grok()
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(lo / "claude-elsewhere"))
