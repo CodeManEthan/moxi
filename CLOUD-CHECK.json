@@ -1,0 +1,17 @@
+{
+  "tip": "aeda405b7b78148f92bc697e525be1ee9329dd91",
+  "base": "c524fa4ab36b7a87da8e59fa0985c044bb7e2b5a",
+  "command": "uv run --locked moxi-dev check --base c524fa4ab36b7a87da8e59fa0985c044bb7e2b5a",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37
+  },
+  "duration_s": 870,
+  "notes": "All steps and the sessions suite passed (3633 passed, 37 skipped), browser tests included. Sandbox git is 2.43.0 (git-core PPA blocked), older than 2.54."
+}
