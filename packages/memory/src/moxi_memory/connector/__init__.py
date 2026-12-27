@@ -185,10 +185,12 @@ def search_row(env: Mapping[str, str] | None, *,
     if missing:
         return ("search", "fail", f"memory's redact.sets lacks {' and '.join(missing)}, "
                                   "so a stored cut could split a secret; the tool refuses")
+    scope = search.old_session_scope(env)
     try:
         reader = index.open_read(env)
     except index.IndexMissing:
-        return ("search", "warn", "no index yet; run moxi memory reindex")
+        reason, command = search.missing_index(scope, env)
+        return ("search", "warn", f"{reason} Run {command}.")
     except index.IndexUnreadable as exc:
         return ("search", "fail", f"memory's index can't be read: {exc}")
     with reader as r:
@@ -200,7 +202,7 @@ def search_row(env: Mapping[str, str] | None, *,
             unwritten = ingest.writerless(r.conn, alias)
             waiting = state.waiting_sessions(r.conn, alias) if alias else 0
             schema = index.schema_version(r.conn)
-            filling = search.filling(r.conn)
+            filling = search.filling(r.conn, scope=scope)
         except Exception as exc:  # noqa: BLE001 - the row reports it
             return ("search", "fail", f"memory's index or state store can't be read: {exc}")
         generation = r.generation
@@ -220,8 +222,9 @@ def search_row(env: Mapping[str, str] | None, *,
         said += (f"; {unwritten.compressed} rows of compressed Codex rollouts record no "
                  "writer and are never searched from the chat, since sessions can't "
                  "read them")
-    if filling is not None:
-        warns.append("the first read is still filling it")
+    note = scope.progress_note(filling)
+    if note:
+        warns.append(note)
     if warns:
         return ("search", "warn", f"{said}; " + "; ".join(warns))
     return ("search", "ok", said)

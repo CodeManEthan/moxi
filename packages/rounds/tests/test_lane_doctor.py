@@ -504,42 +504,51 @@ def one_ready_lane(two_lanes, monkeypatch):
     return asked, go
 
 
-def test_all_other_rows_come_while_the_leftovers_scan_is_blocked(one_ready_lane, monkeypatch):
-    started = threading.Event()
-    release = threading.Event()
-    caller = threading.current_thread()
+def test_the_core_doctor_keeps_rounds_rows_with_an_unanswered_leftovers_scan(
+    one_ready_lane, monkeypatch, capsys,
+):
+    started, release, finished = (threading.Event() for _ in range(3))
+    original_index = doctor._index
 
-    def scan(*, settings, readable):
-        assert threading.current_thread() is not caller
+    def scan(**kwargs):
         started.set()
-        assert release.wait(PROC_WAIT_S)
-        return Mock(clear=True)
+        try:
+            release.wait(PROC_WAIT_S)
+            return Mock(clear=True)
+        finally:
+            finished.set()
+
+    def index_after_scan_started(homes):
+        assert started.wait(PROC_WAIT_S), "the scan waits for the index row"
+        return original_index(homes)
 
     monkeypatch.setattr(sweeping, "account", scan)
+    monkeypatch.setattr(doctor, "_index", index_after_scan_started)
     monkeypatch.setattr(doctor, "_legacy", lambda: iter([Row("rounds", "bookkeeping", "ok", "")]))
     monkeypatch.setattr(doctor, "_small_fixes", lambda: iter([Row("rounds", "small fixes", "ok", "")]))
-    rows = doctor.rows()
+    capsys.readouterr()
     try:
-        while next(rows).name != "check lock":
-            pass
-        assert not started.is_set()
-
-        assert [next(rows).name for _ in range(4)] == [
-            "lane second", "bookkeeping", "private files", "small fixes"]
-        late = next(rows)
-        assert late.name == "lane first"
-        assert late.state == "warn" and "had not answered yet" in late.detail
-        assert started.wait(PROC_WAIT_S)
+        moxi_main(["doctor", "rounds", "--json"])
+        rows = [row for row in json.loads(capsys.readouterr().out) if row["module"] == "rounds"]
+        names = [row["name"] for row in rows]
+        assert "DOCTOR" not in names
+        assert names[names.index("check lock") + 1:] == [
+            "lane second", "bookkeeping", "private files", "small fixes", "lane first", "leftovers"]
+        [late] = [row for row in rows if row["name"] == "leftovers"]
+        assert late["state"] == "warn"
+        assert "scan had not finished" in late["problem"].lower()
+        assert late["fix_words"] and late["fix_command"] == "moxi doctor rounds"
     finally:
         release.set()
-
-    assert [row.name for row in rows] == ["leftovers"]
+        if started.is_set():
+            assert finished.wait(PROC_WAIT_S)
 
 
 @pytest.mark.parametrize("error", [ValueError, UnfencedTest])
 def test_the_leftovers_scan_error_comes_after_the_late_lane(one_ready_lane, monkeypatch, error):
     failure = error("scan broke")
-    monkeypatch.setattr(sweeping, "account", Mock(side_effect=failure))
+    monkeypatch.setattr(doctor, "_leftovers", Mock(side_effect=failure))
+    monkeypatch.setattr(doctor, "LANES_DEADLINE_S", 0.3)
     rows = doctor.rows()
     while next(rows).name != "check lock":
         pass

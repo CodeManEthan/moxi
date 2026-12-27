@@ -4,6 +4,8 @@
 
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
+- The launcher sends queue and allow-list notices after releasing the queue lock,
+  with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
 - Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
 - Home's preset addresses and Run again wait for another press if the launch changes.
   Run again shows its model on the card.
@@ -18,6 +20,12 @@
   `/m/ui/box/name/<name>` of a project of kind `agent` that is no seat's now puts the line
   on that project. Nothing links to the new addresses yet. They need the moxi-ui released
   with this launcher, whose shell shows them as Home.
+- New agent shows each package's estimated start cost, switches for start texts and a
+  total that updates when you use them. Your own instruction files have a separate
+  estimate. Saving the agent keeps your switch choices even while the count runs.
+- The doctor's scratch scan starts alongside the harness help checks. When it
+  misses its deadline, the other rows still come and the scratch row asks you to retry.
+
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.
@@ -74,11 +82,11 @@
   when no start-list text reaches the launch. If the estimate needs the log, a
   versioned log missing a required table makes the launcher's share unknown.
 - `moxi launcher preview` prints what a launch's agent would read at its start: turns'
-  count (interface 17) of every installed package's start preview, one row each, the
-  total in tokens at 4 characters a token, the start text's room, what is off for this
-  launch or every agent, and the person's own instruction files apart from the total;
-  `--json` adds `start_cost` and `start_cost_problem`. The launcher answers for its own
-  share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
+  count (interface 18) of every installed package's start preview, one row each, the
+  total at 3 characters a token on Claude Code and 4 on other tools, the start text's
+  room, what is off for this launch or every agent, and the person's own instruction files
+  apart from the total. `--json` adds `start_cost` and `start_cost_problem`. The launcher
+  answers for its own share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
   Codex or ACP session's start lines, the handoff lines read from the launch log opened
   read-only, its helpers' instructions and lines, and its `moxi-handoff` skill.
   `api.start_count` asks for the count; `api.preview`, `run`, the page and a relaunch

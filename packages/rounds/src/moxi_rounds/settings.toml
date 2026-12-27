@@ -335,6 +335,15 @@ label = "Most small fixes in a group"
 line = "At least 1."
 unit = "fixes"
 
+[defaults.later_again_days]
+type = "int"
+default = 7
+doc = "Days after the first message to remind the owner and project lead about due put-off work, and days after the reminder before it waits on you. At 0, send only the first message and list the item 7 days later. A whole number of at least 0."
+read = "use"
+label = "Days before a put-off work reminder"
+line = "0 sends only the first message and lists the item 7 days later."
+unit = "days"
+
 [defaults.stage_files]
 type = "int"
 default = 0

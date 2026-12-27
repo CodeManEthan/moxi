@@ -443,6 +443,7 @@ import os
 import shlex
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from moxi import exit as codes
 from moxi import times
@@ -2468,7 +2469,7 @@ def _declare_fold(verbs) -> None:
 
 
 def _fold(args, out) -> int:
-    from . import freezing, sizing, tracing
+    from . import freezing, later_words, sizing, tracing, versions
 
     frozen = freezing.freeze(args.round, by=_actor(args),
                              records_only=args.records_only, record=args.record)
@@ -2487,6 +2488,10 @@ def _fold(args, out) -> int:
     for one in frozen.over_cap:
         for line in sizing.over_cap_lines(one, frozen.caps):
             print(line, file=out)
+    previous = (versions.file(frozen.file.parent.parent, frozen.version - 1)
+                if frozen.version > 1 else None)
+    for line in later_words.notes(frozen.file, frozen.name.partition("/")[0], before=previous):
+        print(line, file=sys.stderr)
     _warn_of(frozen.failed, args.prog, args.verb)
     return codes.OK
 
@@ -2561,7 +2566,7 @@ def _declare_verdict(verbs) -> None:
 
 
 def _verdict(args, out) -> int:
-    from . import decisions, switches, verdicts, versions, waits
+    from . import decisions, later_words, switches, verdicts, versions, waits
 
     done = verdicts.record(args.round, args.report, by=_actor(args))
     one = done.verdict
@@ -2583,6 +2588,8 @@ def _verdict(args, out) -> int:
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
     print(f"report: {one.report}", file=out)
     print(f"sha256: {one.sha256}", file=out)
+    for line in later_words.notes(Path(args.report), done.name.partition("/")[0]):
+        print(line, file=sys.stderr)
     if one.flags:
         print(f"flags: {', '.join(one.flags)}", file=out)
     for decision in done.decisions:
@@ -4620,7 +4627,8 @@ def _declare_list(verbs) -> None:
             "step it is at and how many questions it has open and parked; with "
             "--closed, the rounds that have ended. With --waiting: what waits on you "
             "first, the open questions with the rulings made since each was asked, the "
-            "decisions put to you and the jobs; then agents' work, the questions you "
+            "decisions put to you, the jobs and put-off work that needs an answer; "
+            "then agents' work, the questions you "
             "answered that are to be worded, the owed fixes, the misfiled waiting "
             "items, the decisions not put to you, the parked questions and the builds "
             "to look at; with --summary, one line that counts what waits on you. "

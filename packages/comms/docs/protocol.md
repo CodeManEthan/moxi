@@ -286,8 +286,8 @@ Who may steer a session is the recipient's side's to say as well, at launch
 (`--steered-by` and `--lead` on `moxi comms claude`, `codex`, `opencode` and `pi`). The
 session's adapter decides, by `directors.may_steer`, when it would put the message into the
 running turn; its `bind` tells the daemon the setting, so a sender can be told beforehand
-(below). With no value every sender steers. With one,
-the operator does, and so does a verified message that carries the operator's exact words
+(below). New launches default to `director`. A session with no stamp keeps accepting
+every sender. With a stamp, the operator steers, and so does a verified message that carries the operator's exact words
 from one of the connector's names, or that a helper session of the agent's own setup sent
 under its grant. Past those, `anyone` lets every verified sender in, `director` the names
 whose messages render as directives and the launch's lead, and `nobody` none. An unverified
@@ -785,8 +785,8 @@ reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `a
 `endpoint` and `endpoint_since`).
 
 An adapter tells the daemon its session's steer setting on `bind`: `steering`, an object
-of `steered_by` (`anyone`, `director`, `nobody`, or null when the launch gave none, which
-lets anybody steer), `lead`, `directors` and `policy_directors` (the lists of names whose
+of `steered_by` (`anyone`, `director`, `nobody`, or null for a session launched without
+a stamp), `lead`, `directors` and `policy_directors` (the lists of names whose
 messages render as directives). Claude and hosted adapters (Codex, OpenCode, Pi, an
 ACP agent) report `takes_steer` once they find their session and can tell whether it
 takes a message mid-turn. Claude reports it beside `endpoint`, and hosted adapters
@@ -895,6 +895,12 @@ nothing and proves nothing: the session's adapter still decides when the message
 and doesn't rely on this answer. `moxi comms send --steer` asks it for each
 recipient and prints a `NOTE:` for each that answers false; a daemon that leaves `steers`
 out is older, and the sender says nothing.
+
+`steering` asks the same question for one sender across live sessions in one read.
+It takes `{"sender": <identity>}` and gives `steers`, a map of qualified names to true,
+false or null. It covers live agent sessions with a stamped setting. It leaves out
+chats, the operator and sessions without a stamp. Usage checks its notice routes
+against this answer without posting a message.
 
 `owner` asks `session`'s question the other way round: given a session id
 (`session_id`), which live binding owns it now, and whom that identity awaits.

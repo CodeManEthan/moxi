@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Give Projects doctor warnings plain problem sentences and separate the
+  instructions from the commands. Add a short module summary.
+
 - The Projects table gives short names and their pins room on one line in wider fonts.
 - The Projects table keeps short project names on one line beside the pin, including
   when the pin appears on hover or keyboard focus.

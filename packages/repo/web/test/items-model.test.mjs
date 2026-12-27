@@ -146,6 +146,14 @@ test("a record's fix that is a sentence around a command copies the command alon
   assert.equal(runnable("sh .git/moxi-repo/launcher pre-commit"), "sh .git/moxi-repo/launcher pre-commit");
 });
 
+test("Copy also takes just the command from a record's combined fix", () => {
+  const command = "moxi repo git-hooks disable '/my repo' lint/lint";
+  const fix = `Turn off the hook step. Run: ${command}`;
+  const item = one(repo({ project: "a", records: [record({ piece: "lint/lint", fix })] }));
+  assert.equal(item.fix.text, fix);
+  assert.equal(item.fix.copy, command);
+});
+
 const COMMIT = record({ kind: "commit", piece: null, spec: "notes/snapshot",
                         text: "refused: drafts/private/ is never committed (refused since 18:45)\n  hook line",
                         fix: "the spec's next pass that commits cleanly clears this", at: AT("18:50") });

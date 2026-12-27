@@ -708,7 +708,8 @@ builder says this is still owed: ... Its checker left ... for later.").
 writes no item and brings no message. A finish run again, or cut off and taken up,
 writes no second item. The item never refuses, holds or shrinks the finish: where it
 can't be made, `finish.done` is written without it and the finish says why, with the
-`later add` to write it by hand. Its message says that a small fault among what the
+`later add` to write it by hand. The first message goes to the round's lead. The
+message says that a small fault among what the
 build leaves goes on the small-fix list (`moxi rounds fix add PROJECT NAME ...`), never
 on this one, also where the project keeps its small faults elsewhere or keeps no such
 list. Today the finish's gate refuses a build with any open finding, so only `owed` is
@@ -732,9 +733,17 @@ project (`--json` as data). `moxi rounds show ROUND` shows the round's due and w
 items. `moxi rounds next ROUND` counts the round's waiting items and ends with a line for
 each due item of the round, and of its project where the item has no round or nobody to tell.
 
-**What is not caught.** Only what is written down is an item. A "later" said in a chat or
-written in a sentence of a report is not caught: write the item before you say it, and
-quote its id.
+If a due item still needs an answer `later_again_days` days after its first message,
+the item's owner and the project's lead get a reminder. After as many days again,
+`moxi rounds list --waiting` shows the item and the commands to mark it done, set a
+new wait or remove it. It also shows due items with nobody left to tell. Setting
+`later_again_days` to 0 skips the reminder and lists the item seven days after the
+first message.
+
+`fold` points out phrases such as “a later round” in new design paragraphs, and
+`verdict` does the same in the report. An item id in the paragraph is enough. The
+notice gives the line and the commands for put-off work and small fixes. Write the
+item down and quote its id when you put work off in chat.
 
 ## The design
 
@@ -4437,6 +4446,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
 | `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
+| `defaults.later_again_days` | `7` | days before a reminder about due put-off work, and days again before it waits on you. Set it for one project under `[projects.<key>]`. At 0, it waits on you seven days after the first message. |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |

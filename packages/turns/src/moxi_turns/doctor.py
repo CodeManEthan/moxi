@@ -17,7 +17,8 @@ and each harness adapter's rows (`ADAPTER_ROWS`: the Claude plugins, the placed 
 Codex config; the OpenCode host's binary and the guards plugin in the user's OpenCode
 plugin folder; Pi's extension file in the package, `pi` on PATH and turns' extension in
 Pi's global extensions folder; turns' hook in Grok's hooks folder, and its run). turns
-has no doctor command of its own.
+has no doctor command of its own. Harness probes run side by side, and a probe still
+unanswered at the deadline gives its own warning.
 
 The guard rows read the list as an endpoint would, in the doctor's own process (a guard's
 `sessions` function is asked with the doctor's own environment): `guards` names each guard
@@ -42,18 +43,26 @@ The doctor adds readings and denies nothing.
 
 from __future__ import annotations
 
+import atexit
 import importlib
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, wait
+from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
+from functools import partial
 
 from moxi import doctor as moxi_doctor
-from moxi import times
+from moxi import proc, times
 from moxi.config import ConfigError
 
 from . import adapters, client, config, held_copy, hooktimes, kept, listeners, protocol
@@ -92,6 +101,211 @@ GUARD_SETUPS: dict[str, str] = {"claude": "moxi_turns.claude_setup",
 IMPORT_WARN_MS = 10.0
 #: How long an ACP adapter's version command may run, in seconds.
 ACP_VERSION_WAIT_S = 5.0
+#: When turns stops waiting for probes, from the start of its rows.
+PROBES_DEADLINE_S = 8.5
+PROBES_AT_ONCE = 8
+
+
+class _Late(Exception):
+    """The doctor stopped waiting for this answer."""
+
+
+def _late_row(name: str) -> moxi_doctor.Row:
+    return moxi_doctor.Row(
+        MODULE, name, "warn", "the check had not finished when the doctor stopped waiting",
+        problem="The check had not finished when the doctor stopped waiting",
+        fix_words="Try the turns checks again", fix_command=["moxi", "doctor", MODULE])
+
+
+_READS: ContextVar[_Reads | None] = ContextVar("turns_doctor_reads", default=None)
+
+
+@dataclass(frozen=True)
+class _VersionRead:
+    argv: tuple[str, ...]
+    started: Future[float]
+    answer: Future[tuple[subprocess.CompletedProcess, float]]
+
+
+class _Reads:
+    """The commands of one doctor run, with a shared deadline and process cleanup."""
+
+    def __init__(self, deadline: float):
+        self.deadline = deadline
+        self.reader = threading.current_thread()
+        self._wanted: queue.SimpleQueue = queue.SimpleQueue()
+        self._count = 0
+        self._lock = threading.Lock()
+        self._closed = False
+        self._processes: set[proc.ProcId] = set()
+        self._lifelines = set()
+        self.acp = {}
+        self.codex = {}
+        self.opencode = {}
+        self._versions = {}
+        atexit.register(self.close)
+
+    def submit[T](self, work: Callable[[], T]) -> Future[T]:
+        answer: Future[T] = Future()
+        self._wanted.put((work, answer))
+        self._count += 1
+        return answer
+
+    def start(self) -> None:
+        def work() -> None:
+            _READS.set(self)
+            while not self._closed and time.monotonic() < self.deadline:
+                try:
+                    check, answer = self._wanted.get_nowait()
+                except queue.Empty:
+                    return
+                try:
+                    value = check()
+                    if time.monotonic() >= self.deadline:
+                        raise _Late
+                    answer.set_result(value)
+                except BaseException as exc:  # the row reader receives the same exception
+                    answer.set_exception(exc)
+
+        for number in range(min(self._count, PROBES_AT_ONCE, os.cpu_count() or 1)):
+            threading.Thread(target=work, daemon=True, name=f"turns-doctor {number}").start()
+
+    def result[T](self, answer: Future[T], *, deadline: float | None = None) -> T:
+        until = self.deadline if deadline is None else min(deadline, self.deadline)
+        done, _ = wait([answer], timeout=max(0.0, until - time.monotonic()))
+        if not done:
+            raise _Late
+        return answer.result()
+
+    def row(self, name: str, answer: Future[moxi_doctor.Row]) -> moxi_doctor.Row:
+        try:
+            return self.result(answer)
+        except _Late:
+            return _late_row(name)
+
+    def process(self, argv, *, timeout_s: float, **kwargs) -> subprocess.CompletedProcess:
+        if self._closed or time.monotonic() >= self.deadline:
+            raise _Late
+        started = []
+
+        def remember(process: proc.ProcId) -> None:
+            with self._lock:
+                if self._closed:
+                    # An exception in the start callback makes proc.run end its tree.
+                    raise _Late
+                self._processes.add(process)
+                started.append(process)
+
+        try:
+            return proc.run(argv, timeout_s=timeout_s, **kwargs,
+                            on_start=remember, end_tree=True, end_leftovers=(os.name == "nt"),
+                            grace_s=0)
+        finally:
+            with self._lock:
+                self._processes.difference_update(started)
+
+    def hold(self, lifeline) -> None:
+        with self._lock:
+            if self._closed:
+                lifeline.close()
+                raise _Late
+            self._lifelines.add(lifeline)
+
+    def drop(self, lifeline) -> None:
+        with self._lock:
+            self._lifelines.discard(lifeline)
+
+    def version(self, argv, env, *, timeout_s: float) -> _VersionRead:
+        key = tuple(argv), frozenset(env.items())
+        if key in self._versions:
+            return self._versions[key]
+        started: Future[float] = Future()
+
+        def run() -> tuple[subprocess.CompletedProcess, float]:
+            started.set_result(time.monotonic())
+            done = self.process(argv, timeout_s=timeout_s, env=env)
+            return done, time.monotonic()
+
+        reading = _VersionRead(tuple(argv), started, self.submit(run))
+        self._versions[key] = reading
+        return reading
+
+    def version_answer(self, read: _VersionRead, *, timeout_s: float | None = None
+                       ) -> subprocess.CompletedProcess:
+        if timeout_s is None:
+            return self.result(read.answer)[0]
+        until = self.result(read.started) + timeout_s
+        try:
+            done, ended = self.result(read.answer, deadline=until)
+        except _Late as exc:
+            if until < self.deadline:
+                raise subprocess.TimeoutExpired(read.argv, timeout_s) from exc
+            raise
+        if ended > until:
+            raise subprocess.TimeoutExpired(read.argv, timeout_s)
+        return done
+
+    def opencode_version(self, binary: str) -> str | None:
+        """The shared version answer, in the form the OpenCode host and plugin read."""
+        from . import opencode
+
+        answer = self.opencode.get(binary)
+        if answer is None:
+            return opencode.version_text(binary)
+        try:
+            done = self.version_answer(answer)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        lines = _process_text(done.stdout).splitlines()
+        return lines[0].strip() if done.returncode == 0 and lines else None
+
+    def windows_command(self, command: str, *, timeout_s: float, env,
+                        stdin: bytes | None) -> subprocess.CompletedProcess:
+        """Run a prequoted cmd line inside a job that closes with the doctor."""
+        with self._lock:
+            if self._closed or time.monotonic() >= self.deadline:
+                raise _Late
+            child = proc.tie(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, env=env,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+            job = child.lifeline
+            self._lifelines.add(job)
+        try:
+            stdout, stderr = child.communicate(stdin, timeout=timeout_s)
+            return subprocess.CompletedProcess(command, child.returncode, stdout, stderr)
+        finally:
+            with self._lock:
+                if job in self._lifelines:
+                    self._lifelines.remove(job)
+                    job.close()
+            with suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=0.1)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            active = tuple(self._processes)
+            while self._lifelines:
+                self._lifelines.pop().close()
+        for process in active:
+            proc.end_tree(process, grace_s=0, reap=False)
+        atexit.unregister(self.close)
+
+
+def _probe_process(argv, *, timeout_s: float, env, cwd=None, stdin_data=None):
+    """A subprocess owned by the doctor, with the text shape its harness readers use."""
+    reads = _READS.get()
+    stdin = None if stdin_data is None else stdin_data.encode("utf-8")
+    if isinstance(argv, str):
+        done = reads.windows_command(argv, timeout_s=timeout_s, env=env, stdin=stdin)
+    else:
+        done = reads.process(argv, timeout_s=timeout_s, env=env, cwd=cwd, stdin_data=stdin,
+                             no_window=True)
+
+    def text(value: bytes) -> str:
+        return value.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+    return subprocess.CompletedProcess(argv, done.returncode, text(done.stdout), text(done.stderr))
 
 
 def Row(name: str, *, ok: bool, detail: str, fix: str | None = None) -> moxi_doctor.Row:  # noqa: N802 -- the adapter row protocol uses this constructor name
@@ -100,16 +314,64 @@ def Row(name: str, *, ok: bool, detail: str, fix: str | None = None) -> moxi_doc
 
 
 def check() -> Iterator[moxi_doctor.Row]:
+    deadline = time.monotonic() + PROBES_DEADLINE_S
     settings, row = _config()
-    yield row
+    reads = _Reads(deadline)
+    try:
+        yield row
+        ahead = _start_reads(settings, reads)
+        yield from _check(settings, reads, ahead)
+    finally:
+        reads.close()
+
+
+def _start_reads(settings, reads: _Reads) -> dict:
+    from . import claude_setup, codex_user, grok_user, opencode, opencode_plugin
+    from .acp import profiles
+
+    binary = opencode.resolve_binary()
+    if binary:
+        reads.opencode[binary] = reads.version((binary, "--version"), dict(os.environ),
+                                              timeout_s=opencode.VERSION_TIMEOUT_S)
+    for name in profiles.names():
+        profile = profiles.get(name)
+        prepared = _prepare_acp(profile, settings)
+        command, version_cmd, _ = prepared
+        answer = None
+        if command and version_cmd:
+            answer = reads.version(version_cmd, {**os.environ, **profile.spawn_env},
+                                   timeout_s=ACP_VERSION_WAIT_S)
+        reads.acp[name] = prepared, answer
+
+    claude = claude_setup._claude()
+    ahead = {
+        "claude entry": reads.submit(claude_setup._user_scope_entry),
+        "claude version": reads.submit(partial(claude_setup._run, [claude, "--version"]))
+        if claude is not None else None,
+        "grok hook": reads.submit(grok_user.row),
+        "grok run": reads.submit(grok_user.run_row),
+        "opencode plugin": reads.submit(opencode_plugin.row),
+    }
+    reads.codex = {codex_user.ROW: reads.submit(codex_user.row),
+                   codex_user.RUN_ROW: reads.submit(codex_user.run_row)}
+    reads.start()
+    return ahead
+
+
+def _check(settings, reads: _Reads, ahead: dict) -> Iterator[moxi_doctor.Row]:
+    from . import grok_user, opencode, opencode_plugin
+
+    def claude_version():
+        return reads.result(ahead["claude version"])
+
     yield from _ready_wait_rows(settings)
     # A config that does not read leaves the start list at its default.
     registry = listeners.load()
     yield from _start_list(registry)
     yield from _listener_rows(registry)
-    yield from _guard_rows(settings)
+    yield from _guard_rows(settings, claude_version=claude_version)
     yield from _additions_rows()
-    yield from _endpoint_rows(settings)
+    yield from _endpoint_rows(settings, reads=reads)
     yield from _kept_rows()
     yield from _held_rows()
     yield _codex_limits_row()
@@ -118,7 +380,37 @@ def check() -> Iterator[moxi_doctor.Row]:
     for target in ADAPTER_ROWS:
         module_name, _, attr = target.partition(":")
         try:
-            yield from getattr(importlib.import_module(module_name), attr)()
+            adapter_rows = getattr(importlib.import_module(module_name), attr)
+            if target == "moxi_turns.claude_setup:rows":
+                yield from adapter_rows(
+                    read_entry=partial(reads.result, ahead["claude entry"]),
+                    read_version=claude_version)
+            elif target == "moxi_turns.codex:rows":
+                token = _READS.set(reads)
+                try:
+                    built = adapter_rows()
+                finally:
+                    _READS.reset(token)
+                yield from built
+            elif target == "moxi_turns.opencode:rows":
+                binary = next(iter(reads.opencode), None)
+                if binary is None:
+                    yield moxi_doctor.Row(
+                        MODULE, "OpenCode binary (experimental host)", "off",
+                        "opencode is not on PATH or in the installer's directory")
+                else:
+                    try:
+                        text = reads.opencode_version(binary)
+                    except _Late:
+                        yield _late_row("OpenCode binary (experimental host)")
+                    else:
+                        yield opencode._binary_row(binary, text=text)
+                yield reads.row(opencode_plugin.ROW, ahead["opencode plugin"])
+            elif target == "moxi_turns.grok_user:rows":
+                yield reads.row(grok_user.ROW, ahead["grok hook"])
+                yield reads.row(grok_user.RUN_ROW, ahead["grok run"])
+            else:
+                yield from adapter_rows()
         except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
             yield Row(target, ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}")
 
@@ -204,14 +496,14 @@ def _listener_rows(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
         yield moxi_doctor.Row(MODULE, f"listener {n.module}", "warn", n.reason)
 
 
-def _guard_rows(settings) -> list[moxi_doctor.Row]:
+def _guard_rows(settings, *, claude_version=None) -> list[moxi_doctor.Row]:
     try:
-        return list(_guards(settings))
+        return list(_guards(settings, claude_version=claude_version))
     except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
         return [Row("guards", ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}")]
 
 
-def _guards(settings) -> Iterator[moxi_doctor.Row]:
+def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
     from . import guards
     from .guards import removal, run
 
@@ -280,7 +572,7 @@ def _guards(settings) -> Iterator[moxi_doctor.Row]:
             else:
                 where.append(f"{harness} {GUARD_PLACES.get(harness, '')}".rstrip())
         if o.id == "turns.removal" and o.guard.patterns("claude"):
-            newer = _claude_newer_than(removal.CHECKED_CLAUDE)
+            newer = _claude_newer_than(removal.CHECKED_CLAUDE, read_version=claude_version)
             if newer:
                 warns.setdefault(o.id, []).append(
                     f"the installed Claude Code is {newer}, newer than "
@@ -420,7 +712,7 @@ def _version(text: str) -> tuple[int, ...] | None:
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def _claude_newer_than(checked: str) -> str | None:
+def _claude_newer_than(checked: str, *, read_version=None) -> str | None:
     """The installed Claude Code's version when it is newer than `checked`; None when it
     is not, or `claude --version` cannot say."""
     from . import claude_setup
@@ -429,7 +721,8 @@ def _claude_newer_than(checked: str) -> str | None:
     if claude is None:
         return None
     try:
-        done = claude_setup._run([claude, "--version"])
+        done = (claude_setup._run([claude, "--version"])
+                if read_version is None else read_version())
     except Exception:  # noqa: BLE001 - the Claude rows report a failing claude
         return None
     installed = (done.stdout.split() or ["?"])[0]
@@ -446,7 +739,7 @@ def _additions_rows() -> list[moxi_doctor.Row]:
         return [Row("additions", ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}")]
 
 
-def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
+def _endpoint_rows(settings=None, *, reads: _Reads | None = None) -> Iterator[moxi_doctor.Row]:
     agent_records = _acp_agent_records()
     live = client.sessions()
     newest_record = turns_code.newest_record_mtime()
@@ -478,7 +771,10 @@ def _endpoint_rows(settings=None) -> Iterator[moxi_doctor.Row]:
                 "tool_io_dropped and neither",
                 "a row whose listener needs every such result reads it another way, or "
                 "leaves that tool out of its tools option")
-    yield from _acp_rows(settings, agent_records)
+    if reads is None:
+        yield from _acp_rows(settings, agent_records)
+    else:
+        yield from _acp_rows(settings, agent_records, reads=reads)
     yield from _orphaned_acp_rows(agent_records, {s.dir for s in live})
     for endpoint_dir in protocol.v1_endpoint_dirs(client.runtime_dir()):
         yield moxi_doctor.Row(
@@ -561,11 +857,42 @@ def _acp_agent_records() -> list[tuple[object, dict, dict]]:
     return found
 
 
-def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
-        -> Iterator[moxi_doctor.Row]:
-    """One base row for each registered ACP profile."""
-    from moxi import proc
+def _prepare_acp(profile, settings):
+    """Resolve the command and the version call before the doctor starts its probes."""
+    from .acp import profiles
 
+    name = profile.name
+    values = {} if settings is None else settings
+    try:
+        argv = profile.argv(values, os.environ)
+    except profiles.NotInstalled as exc:
+        return None, None, moxi_doctor.Row(MODULE, f"ACP {name}", "off", str(exc))
+    except Exception as exc:  # noqa: BLE001 -- a doctor reports the profile fault
+        return None, None, Row(f"ACP {name}", ok=False,
+                               detail=f"its command could not be read: {type(exc).__name__}: {exc}")
+    command = _found_command(argv[0]) if argv else None
+    if command is None:
+        return None, None, argv[0] if argv else "an empty command"
+    version_cmd = profile.version_cmd
+    if version_cmd:
+        default_argv = profile.command(values, os.environ)
+        if profile.version_from_command:
+            version_cmd = (command, *version_cmd[1:])
+        elif version_cmd[:len(default_argv)] == default_argv:
+            version_cmd = (*argv, *version_cmd[len(default_argv):])
+        elif argv != default_argv:
+            version_cmd = (*argv, *version_cmd[1:])
+        if version_cmd[0] == argv[0] or (
+                argv == default_argv and _stem(version_cmd[0]) == _stem(argv[0])):
+            version_cmd = (command, *version_cmd[1:])
+    else:
+        version_cmd = argv
+    return command, version_cmd, None
+
+
+def _acp_rows(settings, records: list[tuple[object, dict, dict]], *,
+              reads: _Reads | None = None) -> Iterator[moxi_doctor.Row]:
+    """One base row for each registered ACP profile."""
     from .acp import profiles
 
     selected: dict[str, tuple[float, object, object]] = {}
@@ -587,48 +914,36 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]]) \
             selected[harness] = (order, record.get("protocol_version"),
                                  record.get("agent_version"))
             last_mcp[harness] = (order, record.get("mcp"))
-    values = {} if settings is None else settings
     installed = []
     versions: dict[str, str | None] = {}
     for name in profiles.names():
         profile = profiles.get(name)
-        try:
-            argv = profile.argv(values, os.environ)
-        except Exception as exc:  # noqa: BLE001 -- a doctor reports the profile fault
-            if isinstance(exc, profiles.NotInstalled):
-                yield moxi_doctor.Row(MODULE, f"ACP {name}", "off", str(exc))
-                continue
-            yield Row(f"ACP {name}", ok=False,
-                      detail=f"its command could not be read: {type(exc).__name__}: {exc}")
+        if reads is None:
+            prepared, answer = _prepare_acp(profile, settings), None
+        else:
+            prepared, answer = reads.acp[name]
+        command, version_cmd, asked = prepared
+        if isinstance(asked, moxi_doctor.Row):
+            yield asked
             continue
-        command = _found_command(argv[0]) if argv else None
         _, protocol_version, agent_version = selected.get(name, (0.0, None, None))
         protocol_text = f"ACP v{protocol_version}" if isinstance(protocol_version, int) \
             else "no protocol version recorded"
         if command is None:
-            asked = argv[0] if argv else "an empty command"
             yield moxi_doctor.Row(MODULE, f"ACP {name}", "off",
                                   f"{asked} was not found; {protocol_text}")
             continue
         installed.append(profile)
-        version_cmd = profile.version_cmd
-        if version_cmd:
-            default_argv = profile.command(values, os.environ)
-            if profile.version_from_command:
-                version_cmd = (command, *version_cmd[1:])
-            elif version_cmd[:len(default_argv)] == default_argv:
-                version_cmd = (*argv, *version_cmd[len(default_argv):])
-            elif argv != default_argv:
-                version_cmd = (*argv, *version_cmd[1:])
-            if version_cmd[0] == argv[0] or (
-                    argv == default_argv and _stem(version_cmd[0]) == _stem(argv[0])):
-                version_cmd = (command, *version_cmd[1:])
-        else:
-            version_cmd = argv
         try:
-            done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
-                            env={**os.environ, **profile.spawn_env}, end_tree=True)
+            if answer is None:
+                done = proc.run(version_cmd, timeout_s=ACP_VERSION_WAIT_S,
+                                env={**os.environ, **profile.spawn_env}, end_tree=True)
+            else:
+                done = reads.version_answer(answer, timeout_s=ACP_VERSION_WAIT_S)
             output = _process_text(done.stdout) or _process_text(done.stderr)
+        except _Late:
+            yield _late_row(f"ACP {name}")
+            continue
         except subprocess.TimeoutExpired:
             yield moxi_doctor.Row(
                 MODULE, f"ACP {name}", "warn",

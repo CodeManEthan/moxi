@@ -113,7 +113,7 @@ from dataclasses import dataclass
 
 from moxi import proc
 
-from . import builds, checking, gitreads
+from . import builds, checking, gh_auth, gitreads
 from . import settings as own
 from . import state as states
 
@@ -428,6 +428,7 @@ def ignore_words(words: Sequence[str], paths: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+@gh_auth.group()
 def run_reach(declared: Declared, *, cwd, base: str, ignore: Sequence[str] = ()) -> Reach:
     """Run the project's `reach` command at the commit checked out in `cwd`, `{base}`
     filled with `base` and `{ignore}` with the paths of `ignore` (`reach_ignores`). A run
@@ -451,7 +452,10 @@ def run_packages(words: Sequence[str], timeout_s: float, *, cwd,
     """Run a command that prints one JSON object holding a ``packages`` list at the
     commit checked out in ``cwd``, with ``{base}`` filled. The packages it printed, or
     None and why it failed."""
-    packages, error, _code = _packages_run(words, timeout_s, cwd=cwd, base=base)
+    try:
+        packages, error, _code = _packages_run(words, timeout_s, cwd=cwd, base=base)
+    except KeyringLocked as exc:
+        return None, exc.why
     return packages, error
 
 
@@ -460,8 +464,10 @@ def _packages_run(words: Sequence[str], timeout_s: float, *, cwd,
     """`run_packages`, with the run's exit code last: None when it ran past its limit or
     could not start."""
     argv = [word.replace("{base}", base) for word in words]
+    env = gitreads.git_env()
+    require_auth(argv, env=env, cwd=cwd)
     try:
-        done = proc.run(argv, timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd,
+        done = proc.run(argv, timeout_s=timeout_s, env=env, cwd=cwd,
                         stdin_data="")
     except subprocess.TimeoutExpired:
         return None, f"ran past its limit of {timeout_s:g} s", None
@@ -575,6 +581,15 @@ class ReadFailed(Exception):
         self.is_server_error = bool(SERVER_ERROR.search(why) or SERVER_ERROR.search(said))
 
 
+class KeyringLocked(ReadFailed):
+    """A GitHub CLI command put off until the keyring can supply its credentials."""
+
+
+def require_auth(argv: Sequence[str], *, env: Mapping[str, str], cwd) -> None:
+    if gh_auth.locked(argv, env=env, cwd=cwd):
+        raise KeyringLocked(argv, f"{gh_auth.LOCKED}. {gh_auth.UNLOCK}")
+
+
 @dataclass(frozen=True)
 class Reading:
     """What a read of CI found at `tip`: the argvs of `status` and `ids` that ran, each
@@ -591,8 +606,10 @@ class Reading:
 
 def _output(argv: Sequence[str], *, cwd, timeout_s: float) -> bytes:
     """What `argv` printed on its standard output. Raises `ReadFailed` when it fails."""
+    env = gitreads.git_env()
+    require_auth(argv, env=env, cwd=cwd)
     try:
-        done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(),
+        done = proc.run(list(argv), timeout_s=timeout_s, env=env,
                         cwd=cwd)
     except subprocess.TimeoutExpired:
         raise ReadFailed(argv, f"ran past its limit of {timeout_s:g} s") from None
@@ -800,6 +817,7 @@ def read(found: Declared, *, values: Mapping[str, str], cwd) -> Reading:
     return read_runs(found, values=values, cwd=cwd)[0]
 
 
+@gh_auth.group()
 def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
               is_candidate: bool = False,
               is_build: bool = False) -> tuple[Reading, tuple[dict, ...]]:
@@ -1044,6 +1062,7 @@ __all__ = [
     "IGNORE_OPTION",
     "JOB",
     "JOBS",
+    "KeyringLocked",
     "LOCAL",
     "LOCAL_JOB",
     "Move",
@@ -1083,6 +1102,7 @@ __all__ = [
     "reach_ignores",
     "read",
     "read_runs",
+    "require_auth",
     "reading",
     "ref_for",
     "ref_problem",
