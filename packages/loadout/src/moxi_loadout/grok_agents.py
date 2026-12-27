@@ -13,7 +13,8 @@ its own names. What runs of Grok 1.0.116 showed of them, each kept to here:
 - Grok doesn't start an agent that has `search_replace` and not `read_file`, nor one that
   has the shell and is denied what follows a command. Such a file is never written.
 - An agent's own `hooks` run, by Claude's events and tool names, and so does `isolation:
-  worktree`. A hook with no `timeout` is stopped after 5 seconds, and the call then goes
+  worktree`. Grok sends its own tool names in `tool_name`. A hook with no `timeout` is
+  stopped after 5 seconds, and the call then goes
   through, so Claude's own default is written. A hook with an `if` is left out.
 - `permissionMode` holds nothing back.
 
@@ -87,6 +88,7 @@ def keep(fields: Mapping, extra: Mapping, *, platform: str = sys.platform,
     if "hooks" in keys and "hooks" not in extra:
         keys["hooks"], gaps = _hooks(keys["hooks"], given)
         others += gaps
+    said += _tool_name_warnings(keys.get("hooks"), given)
     env = os.environ if env is None else env
     if platform == "win32" and env.get("GROK_SHELL") != "bash" and _has_command(keys.get("hooks")):
         said.append("Grok runs command hooks in PowerShell on Windows. Set GROK_SHELL=bash "
@@ -209,6 +211,38 @@ def _has_command(hooks: object) -> bool:
                for group in (groups if isinstance(groups, list) else [groups])
                if isinstance(group, Mapping) and isinstance(group.get("hooks"), list)
                for hook in group["hooks"])
+
+
+def _tool_name_warnings(hooks: object, given: Collection[takes.Tool]) -> list[str]:
+    """Name the tool names a guard can receive from Grok on each tool matcher."""
+    if not isinstance(hooks, Mapping):
+        return []
+    warnings = {}
+    for event, groups in hooks.items():
+        if event not in hook_reach.TOOL_EVENTS:
+            continue
+        for group in groups if isinstance(groups, list) else [groups]:
+            if not isinstance(group, Mapping) or not group.get("hooks"):
+                continue
+            matcher = str(group.get("matcher") or "")
+            names = _hook_tool_names(matcher, given)
+            guard = f"a guard on {matcher}" if matcher else "a guard on any tool"
+            hint = f" such as {', '.join(names)}" if names else ""
+            warnings[matcher] = (
+                f"Grok sends its own tool names in tool_name. Add Grok's names{hint} "
+                f"if {guard} checks that field"
+            )
+    return list(warnings.values())
+
+
+def _hook_tool_names(matcher: str, given: Collection[takes.Tool]) -> list[str]:
+    try:
+        means = matchers.meaning(matcher)
+        return sorted({name for tool in given
+                       if any(map(means, (*tool.names, *tool.hook_names)))
+                       for name in tool.names})
+    except (patterns.Unreadable, patterns.Unsure):
+        return []
 
 
 def _hooks(hooks: object, given: Collection[takes.Tool]) -> tuple[object, list[str]]:

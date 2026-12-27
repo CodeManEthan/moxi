@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- An agent's tool hooks show which Grok names to add if a guard checks `tool_name`.
 - An agent that allows Bash now shows which denied command tools Grok still
   gives it with the shell.
 - Grok's global row reports when the shared text imports a file that only Claude reads.

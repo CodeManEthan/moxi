@@ -225,10 +225,11 @@ follows is from runs of Grok 1.0.116, OpenCode 1.19.5 and Codex 0.172.0.
 - A Codex agent's own `.toml` file is Codex's already, and reads `ok`.
 - Grok's row describes the agent as a subagent. When you run `grok --agent NAME` as
   the main session, Grok also tells it about the available skills.
-- Grok sends its own tool name to a command hook. A hook that checks only
-  `tool_name == "Bash"` lets shell calls through. Check for `run_terminal_command`
-  in Grok. On Windows, agent command hooks run in PowerShell and read `partly` by
-  default. Set `GROK_SHELL=bash` to make Grok use Git Bash.
+- An agent with its own hook on a tool event reads `partly`. Grok sends its own
+  names in `tool_name`. If your guard checks that field, add the Grok names shown
+  for its matcher. For example, add `run_terminal_command` to a check for `Bash`.
+  On Windows, agent command hooks run in PowerShell and read `partly` by default.
+  Set `GROK_SHELL=bash` to make Grok use Git Bash.
 - With `GROK_HOME` set elsewhere, Grok can still run an old agent from
   `~/.grok/agents`.
 

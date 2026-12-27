@@ -6,7 +6,7 @@ import loadout_kit as kit
 import pytest
 import yaml
 
-from moxi_loadout import convert, grok_agents, harness, install, stores, takes
+from moxi_loadout import convert, grok_agents, harness, hook_reach, install, stores, takes
 
 MCP = ["search_tool", "use_tool"]
 
@@ -122,7 +122,8 @@ def test_a_worktree_holds_and_a_mode_doesnt():
 def test_an_agents_own_hooks_stay_with_the_time_claude_gives_them(event, monkeypatch):
     monkeypatch.setenv("GROK_SHELL", "bash")
     made, keys = grok(hooks=hook(event))
-    assert keys["hooks"] == hook(event, timeout=600) and made.partly == ""
+    assert keys["hooks"] == hook(event, timeout=600)
+    assert ("tool_name" in made.partly) == (event in hook_reach.TOOL_EVENTS)
     assert grok(hooks=hook(event, timeout=9))[1]["hooks"] == hook(event, timeout=9)
 
 
@@ -140,19 +141,21 @@ def test_an_agents_own_hooks_stay_with_the_time_claude_gives_them(event, monkeyp
 def test_a_hook_that_doesnt_hold_is_named(hooks, named, monkeypatch):
     monkeypatch.setenv("GROK_SHELL", "bash")
     made, keys = grok(hooks=hooks)
-    assert made.partly == f"{named} doesn't hold in grok" and "hooks" in keys
+    assert f"{named} doesn't hold in grok" in made.partly and "hooks" in keys
 
 
 @pytest.mark.parametrize("matcher", ["", "*", ".*", "Bash", "Bash|PowerShell", "Edit|Write",
                                      "mcp__docs__get", "Agent"])
 def test_a_matcher_that_finds_groks_tools_is_enough(matcher, monkeypatch):
     monkeypatch.setenv("GROK_SHELL", "bash")
-    assert grok(hooks=hook("PreToolUse", matcher))[0].partly == ""
+    made, _ = grok(hooks=hook("PreToolUse", matcher))
+    assert "tool_name" in made.partly and "doesn't hold" not in made.partly
 
 
 def test_a_hook_for_a_tool_the_agent_lacks_misses_nothing(monkeypatch):
     monkeypatch.setenv("GROK_SHELL", "bash")
-    assert grok(tools="Read", hooks=hook("PreToolUse", "Monitor"))[0].partly == ""
+    made, _ = grok(tools="Read", hooks=hook("PreToolUse", "Monitor"))
+    assert "tool_name" in made.partly and "Monitor calls" not in made.partly
 
 
 @pytest.mark.parametrize("platform, env, warns", [
@@ -166,6 +169,7 @@ def test_windows_command_hooks_name_the_shell_without_changing_the_file(platform
     fields = {"hooks": hook("PreToolUse")}
     kept = grok_agents.keep(fields, {}, platform=platform, env=env)
     assert kept.keys == grok_agents.keep(fields, {}, platform="linux", env={}).keys
+    assert "tool_name" in kept.partly
     assert ("PowerShell on Windows. Set GROK_SHELL=bash to use Git Bash" in kept.partly) == warns
     assert kept.mendable == warns
 
@@ -177,8 +181,33 @@ def test_windows_hook_shell_reason_keeps_the_event_if_and_matcher_reasons():
     }
     kept = grok_agents.keep({"hooks": hooks}, {}, platform="win32", env={})
     assert all(part in kept.partly for part in
-               ("PowerShell", "PostToolUseFailure", "its own if", "Monitor calls"))
+               ("PowerShell", "tool_name", "PostToolUseFailure", "its own if", "Monitor calls"))
     assert kept.mendable
+
+
+@pytest.mark.parametrize("event", hook_reach.TOOL_EVENTS)
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("own", [False, True], ids=["frontmatter", "grok-key"])
+def test_tool_hooks_report_groks_names(event, platform, own):
+    written = hook(event, "Bash|Read")
+    fields = {"hooks": written}
+    kept = grok_agents.keep({} if own else fields, fields if own else {},
+                            platform=platform, env={"GROK_SHELL": "bash"})
+    assert "Grok sends its own tool names in tool_name" in kept.partly
+    assert "read_file" in kept.partly and "run_terminal_command" in kept.partly
+    assert "grep" not in kept.partly
+    assert not kept.mendable
+    if own:
+        assert kept.keys["hooks"] == written
+
+
+def test_windows_finds_a_command_after_a_prompt_in_an_own_hook_group():
+    [group] = hook("Stop")["Stop"]
+    group["hooks"].insert(0, {"type": "prompt", "prompt": "Check the result."})
+    extra = {"hooks": {"Stop": group}}
+    kept = grok_agents.keep({}, extra, platform="win32", env={})
+    assert "PowerShell" in kept.partly and "tool_name" not in kept.partly
+    assert kept.mendable and kept.keys["hooks"] == extra["hooks"]
 
 
 def test_windows_shell_warning_needs_a_command_in_the_written_hooks():

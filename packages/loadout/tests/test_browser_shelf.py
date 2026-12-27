@@ -569,7 +569,8 @@ def with_a_limited_agent(world) -> None:
     and what a project can add to it in OpenCode are the longest reasons the page shows."""
     (world.dir / "agents" / "site-reader.md").write_text(
         "---\nname: site-reader\ndescription: Reads the site.\ntools: Read, Grep, Glob\n"
-        "permissionMode: plan\n---\n"
+        "permissionMode: plan\nhooks:\n  PreToolUse:\n    - matcher: Read\n"
+        "      hooks:\n        - type: command\n          command: 'true'\n---\n"
         "You read.\n", encoding="utf-8")
     kit.moxi(world.shell, "loadout", "add", "agent", "site-reader", "--user", check=False)
     states = {row["harness"]: row["state"] for row in kit.status(world.shell)["rows"]
@@ -728,7 +729,10 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     expect(pane.get_by_role("button", name="Move into your loadout…")).to_have_count(0)
 
     press(kit.chevron(kit.shelf_row(panel, "site-reader")))
-    expect(pane.locator('[data-lane="grok"]')).to_contain_text("permissionMode: plan")
+    grok_lane = pane.locator('[data-lane="grok"]')
+    expect(grok_lane).to_contain_text("permissionMode: plan")
+    expect(grok_lane).to_contain_text("Grok sends its own tool names in tool_name")
+    expect(grok_lane).to_contain_text("read_file")
     world.page.set_viewport_size({"width": 390, "height": 844})
     picker = pane.get_by_role("combobox", name="Read it as")
     picker.select_option("grok")
