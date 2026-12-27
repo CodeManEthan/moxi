@@ -2096,8 +2096,23 @@ def _mark_done_when(args, out) -> int:
         record=args.record, until=args.until, by=_actor(args))
     print(f"{marked.name} {marked.stage}: done-when {marked.answer} at "
           f"{marked.head[:12]}", file=out)
+    if args.until is not None:
+        from . import reaching
+
+        try:
+            reaching.parse(args.until, round_name=marked.name)
+        except BadArgument:
+            print(_until_unread(), file=out)
     _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _until_unread() -> str:
+    """The note for a done-when wait whose `until` code can't read."""
+    from . import reaching
+
+    return ("code can't read this wait, so no look tells the lead when it comes; one it "
+            f"reads is {reaching.FORMS}")
 
 
 def _mark_fixed(args, out) -> int:
@@ -2588,6 +2603,8 @@ def _verdict(args, out) -> int:
             print(f"waiting item {wait.key}, open: {wait.text}", file=out)
             print(f"  waits on the operator; once done: "
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
+            if wait.until and waits.until_of(wait, done.name) is None:
+                print(f"  {_until_unread()}", file=out)
         if done.event.get("waits"):
             print(waits.NOTE, file=out)
         for changed in done.hows:
@@ -3604,6 +3621,8 @@ def _finish(args, out) -> int:
         print(f"render: {done.owed}", file=out)
     if done.install is not None:
         print(done.install, file=out)
+    if done.later is not None:
+        print(f"later: {done.later}", file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)

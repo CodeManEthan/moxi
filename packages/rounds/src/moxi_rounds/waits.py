@@ -95,7 +95,8 @@ class Wait:
     `at` when that was recorded), its `state`, and once done the mark's pointer
     (`record`), who marked it (`done_by`), when (`done_at`) and its line
     (`set_by`). Once the lead marked it agents' work, `misfiled` is that mark's
-    pointer, with who marked it (`misfiled_by`) and when (`misfiled_at`)."""
+    pointer, with who marked it (`misfiled_by`) and when (`misfiled_at`). A done-when
+    wait holds what it waits for in words, `until`; None for any other."""
 
     stage: str
     id: str
@@ -112,6 +113,7 @@ class Wait:
     misfiled: str | None = None
     misfiled_by: str | None = None
     misfiled_at: str | None = None
+    until: str | None = None
 
     @property
     def key(self) -> str:
@@ -139,15 +141,19 @@ def of_round(state: states.State) -> tuple[Wait, ...]:
         if event.get("type") == "verdict.recorded":
             stage = event.get("stage")
             listed = event.get("waits")
+            said = event.get("done_when")
+            said = said if isinstance(said, dict) else {}
             for one in listed if isinstance(listed, list) else ():
                 if not (isinstance(stage, str) and isinstance(one, dict)
                         and isinstance(one.get("id"), str)):
                     continue
                 key = f"{stage}.{one['id']}"
+                until = said.get("until") if said.get("wait") == one["id"] else None
                 found.setdefault(key, Wait(
                     stage=stage, id=one["id"], text=str(one.get("text")),
                     report=event.get("report"), by=event.get("by"),
-                    raised=event["n"], at=event["at"]))
+                    raised=event["n"], at=event["at"],
+                    until=until if isinstance(until, str) else None))
         elif event.get("type") == "done_when.answered":
             stage = event.get("stage")
             wait = event.get("wait")
@@ -156,7 +162,7 @@ def of_round(state: states.State) -> tuple[Wait, ...]:
                 found.setdefault(key, Wait(
                     stage=stage, id=wait, text=str(event.get("until") or ""),
                     report=None, by=event.get("actor"), raised=event["n"],
-                    at=event["at"]))
+                    at=event["at"], until=str(event.get("until") or "")))
         elif event.get("type") == MARKED and event.get("id") in found:
             was = found[event["id"]]
             if was.open and event.get("state") == DONE:
@@ -202,15 +208,45 @@ def open_of(state: states.State) -> tuple[Wait, ...]:
     return tuple(one for one in of_round(state) if one.open)
 
 
+#: What `until_of` names a round with where none is given: the index keeps the wait's
+#: `until` as read with no round, a stage named alone of `{round}`.
+ANY_ROUND = "{round}"
+
+
+def until_of(one: Wait, round_name: str | None = None) -> str | None:
+    """What the done-when wait `one` waits for as a wait code can read
+    (`reaching.parse`), a span counted from when it was recorded and a stage named
+    alone of `round_name` (`ANY_ROUND` where None); None for a wait that is no
+    done-when wait, or one whose `until` code can't read."""
+    from . import reaching
+
+    if not one.until:
+        return None
+    try:
+        recorded_s = times.read_local(one.at)
+    except (TypeError, ValueError):
+        return None
+    try:
+        return reaching.parse(one.until, round_name=round_name or ANY_ROUND,
+                              now_s=recorded_s)
+    except BadArgument:
+        return None
+
+
 def items(state: states.State) -> Iterator[tuple[str, Mapping]]:
     """The open waiting items of `state`, each as `(key, body)` for the index: the
     stage, the sentence, the report that declared it, its author and when it was
-    recorded, and for one marked agents' work the pointer of that mark, `misfiled`."""
+    recorded, for one marked agents' work the pointer of that mark, `misfiled`, and
+    for a done-when wait whose `until` code can read, that wait, `until`
+    (`until_of`), so the look finds the rounds such waits stand in with one query."""
     for one in open_of(state):
         body = {"stage": one.stage, "text": one.text, "report": one.report,
                 "by": one.by, "at": one.at}
         if one.misfiled is not None:
             body["misfiled"] = one.misfiled
+        until = until_of(one)
+        if until is not None:
+            body["until"] = until
         yield one.key, body
 
 
@@ -425,5 +461,5 @@ def _commit(state: states.State, key: str, given: str) -> str | Unmet:
 
 
 __all__ = ["MARKED", "MISFILED", "NOTE", "AGENTS_WORK", "OPEN", "DONE", "COMMIT", "KEY",
-           "Wait", "of_round", "of_build", "open_of", "items", "is_misfiled",
-           "is_job", "origin_line", "mark_line", "Done", "done", "misfile"]
+           "ANY_ROUND", "Wait", "of_round", "of_build", "open_of", "items", "is_misfiled",
+           "is_job", "origin_line", "mark_line", "Done", "done", "misfile", "until_of"]

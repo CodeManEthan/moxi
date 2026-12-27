@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Finish reports a landing reminder write error and carries on. A retry completes
+  a partially written reminder under the same item ID.
+
+- A landed build that leaves something puts one item, due at once, on its project's
+  put-off list: what its hand-in says is still owed and the findings its checker left
+  for later. Its lead gets one message, which says that small faults go on the
+  small-fix list. A build that leaves nothing gets no item. A done-when wait whose
+  `until` is a build, a round, an install, a switch, a question or a date is told to
+  its round's lead when it comes; one in other words gets the forms that can be read.
+  `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
+  decision's follow-up.
 - Build timing keeps readable landings and stretches when a passing check's time
   cannot be read. The build clock starts at the first builder claim, or at commission
   if there is no claim. Landing times with ISO offsets count by their UTC instant.
