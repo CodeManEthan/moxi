@@ -23,6 +23,8 @@ person's choice.
 
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 
@@ -58,7 +60,8 @@ class Kept:
     mendable: bool = False
 
 
-def keep(fields: Mapping, extra: Mapping) -> Kept:
+def keep(fields: Mapping, extra: Mapping, *, platform: str = sys.platform,
+         env: Mapping[str, str] | None = None) -> Kept:
     """The keys that keep the limits of the source's frontmatter `fields` in Grok, with the
     item's own `extra` over them."""
     source = limits_mod.read(fields)
@@ -83,6 +86,11 @@ def keep(fields: Mapping, extra: Mapping) -> Kept:
     if "hooks" in keys and "hooks" not in extra:
         keys["hooks"], gaps = _hooks(keys["hooks"], given)
         others += gaps
+    env = os.environ if env is None else env
+    if platform == "win32" and env.get("GROK_SHELL") != "bash" and _has_command(keys.get("hooks")):
+        said.append("Grok runs command hooks in PowerShell on Windows. Set GROK_SHELL=bash "
+                    "to use Git Bash")
+        mendable = True
     # A name Grok doesn't know in the person's list is said by itself: it undoes every limit.
     beyond = [] if _gives_all(keys) else limits_mod.beyond("grok", source, held)
     short = limits_mod.shortfall("grok", beyond, others)
@@ -187,6 +195,16 @@ def _gives_all(keys: Mapping) -> bool:
     """Whether the `tools` of `keys` holds a name that makes Grok give the agent every tool,
     as far as loadout knows its names."""
     return not _TAKEN.issuperset(keys.get("tools", ()))
+
+
+def _has_command(hooks: object) -> bool:
+    if not isinstance(hooks, Mapping):
+        return False
+    return any(isinstance(hook, Mapping) and hook.get("type") == "command"
+               for groups in hooks.values()
+               for group in (groups if isinstance(groups, list) else [groups])
+               if isinstance(group, Mapping) and isinstance(group.get("hooks"), list)
+               for hook in group["hooks"])
 
 
 def _hooks(hooks: object, given: Collection[takes.Tool]) -> tuple[object, list[str]]:

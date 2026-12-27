@@ -6,7 +6,7 @@ import loadout_kit as kit
 import pytest
 import yaml
 
-from moxi_loadout import convert, harness, install, stores, takes
+from moxi_loadout import convert, grok_agents, harness, install, stores, takes
 
 MCP = ["search_tool", "use_tool"]
 
@@ -119,7 +119,8 @@ def test_a_worktree_holds_and_a_mode_doesnt():
 
 
 @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "Stop", "SubagentStop"])
-def test_an_agents_own_hooks_stay_with_the_time_claude_gives_them(event):
+def test_an_agents_own_hooks_stay_with_the_time_claude_gives_them(event, monkeypatch):
+    monkeypatch.setenv("GROK_SHELL", "bash")
     made, keys = grok(hooks=hook(event))
     assert keys["hooks"] == hook(event, timeout=600) and made.partly == ""
     assert grok(hooks=hook(event, timeout=9))[1]["hooks"] == hook(event, timeout=9)
@@ -136,19 +137,57 @@ def test_an_agents_own_hooks_stay_with_the_time_claude_gives_them(event):
     ({"PreToolUse": "guard"}, "hooks"),
     (["guard"], "hooks"),
 ])
-def test_a_hook_that_doesnt_hold_is_named(hooks, named):
+def test_a_hook_that_doesnt_hold_is_named(hooks, named, monkeypatch):
+    monkeypatch.setenv("GROK_SHELL", "bash")
     made, keys = grok(hooks=hooks)
     assert made.partly == f"{named} doesn't hold in grok" and "hooks" in keys
 
 
 @pytest.mark.parametrize("matcher", ["", "*", ".*", "Bash", "Bash|PowerShell", "Edit|Write",
                                      "mcp__docs__get", "Agent"])
-def test_a_matcher_that_finds_groks_tools_is_enough(matcher):
+def test_a_matcher_that_finds_groks_tools_is_enough(matcher, monkeypatch):
+    monkeypatch.setenv("GROK_SHELL", "bash")
     assert grok(hooks=hook("PreToolUse", matcher))[0].partly == ""
 
 
-def test_a_hook_for_a_tool_the_agent_lacks_misses_nothing():
+def test_a_hook_for_a_tool_the_agent_lacks_misses_nothing(monkeypatch):
+    monkeypatch.setenv("GROK_SHELL", "bash")
     assert grok(tools="Read", hooks=hook("PreToolUse", "Monitor"))[0].partly == ""
+
+
+@pytest.mark.parametrize("platform, env, warns", [
+    ("darwin", {}, False),
+    ("linux", {}, False),
+    ("win32", {}, True),
+    ("win32", {"GROK_SHELL": "powershell"}, True),
+    ("win32", {"GROK_SHELL": "bash"}, False),
+])
+def test_windows_command_hooks_name_the_shell_without_changing_the_file(platform, env, warns):
+    fields = {"hooks": hook("PreToolUse")}
+    kept = grok_agents.keep(fields, {}, platform=platform, env=env)
+    assert kept.keys == grok_agents.keep(fields, {}, platform="linux", env={}).keys
+    assert ("PowerShell on Windows. Set GROK_SHELL=bash to use Git Bash" in kept.partly) == warns
+    assert kept.mendable == warns
+
+
+def test_windows_hook_shell_reason_keeps_the_event_if_and_matcher_reasons():
+    hooks = {
+        **hook("PreToolUse", "Bash|Monitor", **{"if": "Bash(git:*)"}),
+        **hook("PostToolUseFailure"),
+    }
+    kept = grok_agents.keep({"hooks": hooks}, {}, platform="win32", env={})
+    assert all(part in kept.partly for part in
+               ("PowerShell", "PostToolUseFailure", "its own if", "Monitor calls"))
+    assert kept.mendable
+
+
+def test_windows_shell_warning_needs_a_command_in_the_written_hooks():
+    kept = grok_agents.keep({"hooks": hook("Stop", type="prompt")}, {}, platform="win32", env={})
+    assert "PowerShell" not in kept.partly and not kept.mendable
+    extra = {"hooks": hook("Stop")}
+    kept = grok_agents.keep({}, extra, platform="win32", env={})
+    assert "PowerShell" in kept.partly and kept.mendable
+    assert kept.keys["hooks"] == extra["hooks"]
 
 
 def test_the_items_own_keys_come_last_and_what_they_name_is_the_persons_choice():
