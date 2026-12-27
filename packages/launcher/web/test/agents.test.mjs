@@ -3,7 +3,7 @@ import test from "node:test";
 
 import {
   actOf, AGENTS_MAX, allLabel, bounded, NAME_ONLY, editable, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords, markOf,
-  nameProblem, newAgentBody, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
+  nameProblem, newAgentBody, newAgentOutcome, newAgentPost, newAgentStart, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
   pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord, twinLines,
   WHERE_LABELS, whereChoices, whereLine, whereWords, widerRead,
 } from "../src/agents-model.ts";
@@ -330,11 +330,31 @@ test("without projects at the interface, or a read that failed, the form is toda
 });
 
 test("its own folder posts the name to api/new-agent, every other choice a seat preset to api/preset", () => {
-  assert.deepEqual(newAgentPost("scout", "own", null), { route: "api/new-agent", body: { name: "scout" } });
-  assert.deepEqual(newAgentPost("scout", "none", null),
+  assert.deepEqual(newAgentPost("scout", "own", null, null), { route: "api/new-agent", body: { name: "scout" } });
+  assert.deepEqual(newAgentPost("scout", "none", null, null),
                    { route: "api/preset", body: { kind: "seat", name: "scout", values: { identity: "scout" } } });
-  assert.deepEqual(newAgentPost("scout", "project", "billing"),
+  assert.deepEqual(newAgentPost("scout", "project", "billing", null),
                    { route: "api/preset", body: { kind: "seat", name: "scout", values: { identity: "scout", project: "billing" } } });
+  assert.deepEqual(newAgentPost("scout", "own", null, []),
+                   { route: "api/new-agent", body: { name: "scout", start_text_off: [] } });
+  assert.deepEqual(newAgentPost("scout", "none", null, ["memory"]),
+                   { route: "api/preset", body: { kind: "seat", name: "scout", values: { identity: "scout", start_text_off: ["memory"] } } });
+  assert.deepEqual(newAgentPost("scout", "project", "billing", []),
+                   { route: "api/preset", body: { kind: "seat", name: "scout", values: { identity: "scout", project: "billing", start_text_off: [] } } });
+});
+
+test("New agent counts a launch in its chosen place and uses a temporary name while needed", () => {
+  for (const name of ["", "new agent", "-scout", "helper/one"]) {
+    assert.deepEqual(newAgentStart(name, "own", null), {
+      launch: { launch: { values: { identity: "new-agent" } }, own_folder: true }, newName: true,
+    });
+  }
+  assert.deepEqual(newAgentStart("  Scout-2.a_b  ", "project", "billing"), {
+    launch: { launch: { values: { identity: "Scout-2.a_b", project: "billing" } }, own_folder: false }, newName: false,
+  });
+  assert.deepEqual(newAgentStart("scout", "none", null), {
+    launch: { launch: { values: { identity: "scout" } }, own_folder: false }, newName: false,
+  });
 });
 
 test("a refusal says its problem, its hint and what stays; no answer says it isn't known; a save names the folder", () => {

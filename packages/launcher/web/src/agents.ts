@@ -53,6 +53,7 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { PropertyValues } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import { api, gateway, navigate, pin, pins, setAddress, subscribe, times } from "/m/ui/client.js";
 import type { Pin } from "/m/ui/client.js";
@@ -60,12 +61,14 @@ import type { Pin } from "/m/ui/client.js";
 import { parseAgentsAddress, worksInProject } from "./agents-address.ts";
 import {
   actOf, allLabel, bounded, editable, editOf, FILTERS, filtered, firstWhere, fitting, folderProblem, helpersOf, lateWords,
-  markOf, nameProblem, newAgentOutcome, newAgentPost, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
+  markOf, nameProblem, newAgentOutcome, newAgentPost, newAgentStart, ordered, parseAgents, parseAgentsDir, PIN_IT, PIN_KIND,
   pinFailedWords, placeWords, presetOutcome, projectChoices, rowOrder, rowReport, savingWords, stateWord, twinLines,
   WHERE_LABELS, whereChoices, whereLine, widerRead,
 } from "./agents-model.ts";
 import type { Act, Agent, Agents, AgentsDir, Fact, Filter, Helper, ProjectChoice, Where } from "./agents-model.ts";
 import { go } from "./go.ts";
+import type { OffList } from "./start-cost-model.ts";
+import type { StartTextOffChange } from "./start-cost.ts";
 import "./start-cost.ts";
 
 const TAG = "moxi-launcher-agents";
@@ -101,6 +104,7 @@ interface NewForm {
   name: string;
   where: Where;
   project: string | null;
+  off: OffList;
   /** `Pin it to Home`: the agent is pinned once it is saved. */
   pin: boolean;
   saving: boolean;
@@ -411,7 +415,7 @@ export class LauncherAgents extends LitElement {
     this.choices = null;
     this.folder = null;
     this.placesRead = false;
-    this.form = { name: "", where: "none", project: null, pin: true, saving: false, problem: null };
+    this.form = { name: "", where: "none", project: null, off: null, pin: true, saving: false, problem: null };
     const current = (): boolean => this.isConnected && opened === this.#opened;
     void bounded(api("launcher", "api/places"), this.readLimitMs).then((answer) => {
       if (!current()) return;
@@ -445,7 +449,7 @@ export class LauncherAgents extends LitElement {
     const opened = this.#opened;
     const pinIt = form.pin;
     this.form = { ...form, saving: true, problem: null };
-    const post = newAgentPost(name, form.where, form.project);
+    const post = newAgentPost(name, form.where, form.project, form.off);
     const answer = await api("launcher", post.route, post.body);
     if (!this.isConnected) return;
     const outcome = form.where === "own" ? newAgentOutcome(name, answer.status, answer.data)
@@ -526,8 +530,8 @@ export class LauncherAgents extends LitElement {
         </div>
       </div>
       ${value !== null && value.unread ? html`<p class="quiet">${value.unread}</p>` : nothing}
-      ${this.said ? html`<p class="quiet" role="status">${this.said}</p>` : nothing}
-      ${this.form === null ? nothing : this.#newForm(this.form)}
+      ${this.said ? html`<p class="quiet" data-save-status role="status">${this.said}</p>` : nothing}
+      ${this.form === null ? nothing : keyed(this.#opened, this.#newForm(this.form))}
       ${this.all && value !== null ? this.#allView(value, agents, facts) : nothing}`;
   }
 
@@ -547,6 +551,7 @@ export class LauncherAgents extends LitElement {
     const offered = ready ? whereChoices(folder, choices) : [];
     const pick = (where: Where): void => set({ where, project: where === "project" && choices !== null ? choices[0].key : null });
     const problem = ready ? folderProblem(folder) : null;
+    const start = newAgentStart(form.name, form.where, form.project);
     return html`<form aria-label="New agent" @submit=${(event: Event) => void this.#save(event)}>
       <h3>New agent</h3>
       <label class="field">Name <input type="text" name="name" .value=${form.name} autocomplete="off" spellcheck="false"
@@ -564,6 +569,10 @@ export class LauncherAgents extends LitElement {
         @click=${(event: MouseEvent) => this.#openSettings(event)}>Open Settings</a></p>`}
       ${form.problem === null ? nothing : html`<p class="problem" role="alert">${form.problem}</p>`}
       ${form.saving ? html`<p class="quiet" data-saving>${savingWords(form.name.trim())}</p>` : nothing}
+      ${ready ? html`<moxi-launcher-start-cost .launch=${start.launch} .own=${form.off}
+        .newName=${start.newName} .disabled=${form.saving}
+        @moxi-start-text-off=${(event: CustomEvent<StartTextOffChange>) => set({ off: event.detail.off })}
+      ></moxi-launcher-start-cost>` : nothing}
       <label class="pin-it"><input type="checkbox" name="pin" .checked=${form.pin} ?disabled=${form.saving}
         @change=${(event: Event) => set({ pin: (event.target as HTMLInputElement).checked })}> ${PIN_IT}</label>
       <div class="bar"><button type="submit" class="bt go" ?disabled=${form.saving || !ready}>Save agent</button>
