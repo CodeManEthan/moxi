@@ -17,6 +17,7 @@ import datetime
 import os
 import sys
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from dataclasses import dataclass, field
 from typing import TextIO
 
@@ -48,9 +49,6 @@ GUARD_QUESTION = ("Tell an agent when a note it writes spells your home folder o
 GUARD_OFF = ("notes: the home-paths guard is off, so nothing warns an agent whose note "
              "spells your home folder or your login; turn it on with: moxi config set "
              "notes guard.home_paths true")
-GUARD_ON = ("notes: the home-paths guard is on: turns tells an agent when a note it writes "
-            "spells your home folder or your login; turn it off with: moxi config set notes "
-            "guard.home_paths false")
 #: The hint the preview prints when files it found spell the home folder.
 HOME_HINT = ("notes: {count} of them spell your home folder's path. moxi notes home-paths "
              "writes those paths as ~ and session paths as their ids: read its dry run, then "
@@ -460,10 +458,7 @@ def _ask_push(remotes: list[str], ask) -> str:
     return ""
 
 
-def _ask_guard(*, current: bool, from_file: bool, ask, out) -> bool:
-    if ask is None:
-        print(GUARD_ON if current else GUARD_OFF, file=out)
-        return current
+def _ask_guard(*, current: bool, from_file: bool, ask) -> bool:
     default = current if from_file else True
     question = GUARD_QUESTION.format(choices="Y/n" if default else "y/N")
     answer = default
@@ -472,8 +467,6 @@ def _ask_guard(*, current: bool, from_file: bool, ask, out) -> bool:
         if typed is not None:
             answer = typed
             break
-    if not answer:
-        print(GUARD_OFF, file=out)
     return answer
 
 
@@ -629,17 +622,25 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
             if push:
                 changes["snapshot.push"] = push
 
-    # 4. the home-paths guard; an answer is written even when it equals the default, so
-    # the next setup asks with it as the default
-    from_file = current.source(GUARD_KEY) == "file"
-    guard = _ask_guard(current=current[GUARD_KEY], from_file=from_file, ask=ask, out=out)
-    if guard != current[GUARD_KEY] or (ask is not None and not from_file):
-        changes[GUARD_KEY] = guard
+    # 4. the typed answer for the home-paths guard
+    if ask is not None:
+        guard = _ask_guard(current=current[GUARD_KEY],
+                           from_file=current.source(GUARD_KEY) == "file", ask=ask)
 
     # 6a. the settings, so the preview and the spec read them
     ok = all([_set(key, value, out) for key, value in changes.items()])
     if not ok:
         return 1
+    if ask is not None:
+        from moxi.cli import main
+
+        with redirect_stdout(out):
+            code = main(["config", "answer", MODULE, GUARD_KEY, "on" if guard else "off",
+                         "--by", "moxi notes setup"])
+        if code:
+            return code
+        if not guard:
+            print(GUARD_OFF, file=out)
     if not found.is_top:
         if found.in_repo:
             print(f"notes: {_shown(root)} is inside the git repo "
@@ -704,6 +705,6 @@ def teardown(*, out: TextIO | None = None) -> int:
     return 0
 
 
-__all__ = ["ACTION_QUESTION", "GUARD_KEY", "GUARD_QUESTION", "GUARD_OFF", "GUARD_ON",
+__all__ = ["ACTION_QUESTION", "GUARD_KEY", "GUARD_QUESTION", "GUARD_OFF",
            "HOME_HINT", "PIECES", "Where", "where", "private_allowlist", "Preview",
            "preview", "allowance_lines", "print_preview", "setup", "teardown"]

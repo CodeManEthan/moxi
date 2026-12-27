@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
 import logging
 import os
 
@@ -241,8 +242,26 @@ def guard_questions(keys: Keyboard) -> list[str]:
     return [q for q in keys.asked if q.startswith("Tell an agent")]
 
 
-def test_setup_asks_with_yes_as_the_default_and_enter_turns_it_on():
+def install_mark(capsys):
+    from moxi.cli import main
+
+    assert main(["config", "notes", "show", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    return next(row["install"] for row in rows if row["name"] == "guard.home_paths")
+
+
+def settle_guard(*, before=None):
+    from moxi import _settle, modules
+
+    step = _settle.Settle("notes", modules.load("notes"), before=before)
+    _settle.settle_choices(step)
+    assert step.chosen
+
+
+def test_setup_asks_with_yes_as_the_default_and_enter_records_a_persons_yes(capsys):
     notes_repo("notes/secret-gate")
+    settle_guard()
+    assert install_mark(capsys)["settled"] is True
     keys = Keyboard()
     out = io.StringIO()
     assert setup.setup(ask=keys, out=out) == 0, out.getvalue()
@@ -250,9 +269,13 @@ def test_setup_asks_with_yes_as_the_default_and_enter_turns_it_on():
     assert question.endswith("[Y/n] ")
     assert "With it off, nothing warns when such a note is written." in question
     assert setting("guard.home_paths") is True
+    mark = install_mark(capsys)
+    assert mark["answered"] is True and mark["settled"] is False
 
 
 def test_a_no_says_nothing_warns_and_is_the_next_default():
+    from moxi.cli import main
+
     notes_repo("notes/secret-gate")
     keys = Keyboard("", "", "n")
     out = io.StringIO()
@@ -264,11 +287,21 @@ def test_a_no_says_nothing_warns_and_is_the_next_default():
     setup.setup(ask=keys, out=io.StringIO())
     assert guard_questions(keys)[0].endswith("[y/N] ")
     assert setting("guard.home_paths") is False
+    records = moxi.config.history("notes", "guard.home_paths")
+    assert records[-1]["by"] == "moxi notes setup"
+    assert main(setup.GUARD_OFF.split("moxi ", 1)[1].split()) == 0
+    assert setting("guard.home_paths") is True
 
 
-def test_with_nobody_at_the_keyboard_it_stays_off_and_says_nothing_warns():
+@pytest.mark.parametrize(("before", "expected"), [(None, True), ("0.1.0", False)])
+def test_install_settles_the_guard_and_setup_leaves_it_alone(before, expected, capsys):
     notes_repo("notes/secret-gate")
+    settle_guard(before=before)
+    assert setting("guard.home_paths") is expected
+    mark = install_mark(capsys)
+    assert mark["settled"] is True and mark["answered"] is False
     out = io.StringIO()
-    assert setup.setup(ask=None, out=out) == 0
-    assert setting("guard.home_paths") is False
-    assert setup.GUARD_OFF in out.getvalue()
+    assert setup.setup(out=out) == 0
+    assert setting("guard.home_paths") is expected
+    assert "home-paths guard" not in out.getvalue()
+    assert install_mark(capsys) == mark
