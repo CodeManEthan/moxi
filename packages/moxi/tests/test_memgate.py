@@ -166,6 +166,9 @@ def test_without_a_kernel_pressure_file_it_uses_room_and_the_doctor_warns(host):
     [row] = memgate.doctor_rows(machine=host.machine)
     assert row.state == "warn"
     assert "pressure unavailable on this kernel; the room check stays active" in row.detail
+    assert row.problem == (
+        "The system gives no memory pressure reading, so Moxi checks only for enough memory")
+    assert row.fix_command is None
 
 
 def test_a_gate_that_cannot_read_memory_holds_the_launch_and_says_why(host):
@@ -174,6 +177,10 @@ def test_a_gate_that_cannot_read_memory_holds_the_launch_and_says_why(host):
     found = memgate.admit(100, machine=host.machine)
     assert (found.admitted, found.reason) == (False, "unread")
     assert "pressure can't be read" in found.words
+    [row] = memgate.doctor_rows(machine=host.machine)
+    assert row.state == "warn"
+    assert row.problem == "Moxi could not read memory pressure, so it holds jobs that need a reading"
+    assert row.fix_command is None
     host.set_pressure(0.0)
     host.meminfo.write_text("MemTotal: 1 kB\n")
     found = memgate.admit(100, machine=host.machine)
@@ -677,6 +684,8 @@ def test_the_doctor_fails_a_gate_figure_it_cannot_use(host):
     config.set_value("moxi", "memory_gate.reserve_mib", -5, by="test")
     [row] = memgate.doctor_rows(machine=host.machine)
     assert (row.state, row.fix) == ("fail", "set it to 0 or more MiB")
+    assert row.problem == "Moxi could not use its settings for delaying jobs when memory is low"
+    assert row.fix_command is None
 
 
 def test_the_doctor_names_each_daemons_slice_or_that_its_system_ignores_it(host,

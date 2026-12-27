@@ -2493,6 +2493,8 @@ def test_a_memory_cap_figure_below_zero_fails_its_row():
     row = memory_rows(_run.run(["moxi"]))["memory cap"]
     assert row.state == "fail"
     assert "below 0" in row.detail and row.fix == "set it to 0 or more MiB"
+    assert row.problem == "Moxi could not use its memory cap settings"
+    assert row.fix_command is None
 
 
 def test_required_on_a_machine_with_no_job_scope_backend_warns():
@@ -2504,6 +2506,9 @@ def test_required_on_a_machine_with_no_job_scope_backend_warns():
     assert rows[0].state == "warn"
     assert "no job-scope backend" in rows[0].detail
     assert "every queue job, session and pane start is refused" in rows[0].detail
+    assert rows[0].problem == (
+        "The required memory cap is unavailable, so jobs, sessions and panes cannot start")
+    assert rows[0].fix_command is None
 
 
 def scope_host(tmp_path, units: dict[str, str]):
@@ -2554,7 +2559,11 @@ def test_on_the_scope_backend_the_doctor_shows_the_group_and_lists_an_orphan(tmp
     assert group.state == "ok"
     assert "memory_cap.tests_max_mib 12608 MiB, the slice reads 12608 MiB" in group.detail
     orphan = rows["memory cap scopes"]
-    assert (orphan.state, orphan.fix) == ("warn", "moxi doctor --fix")
+    assert orphan.state == "warn"
+    assert orphan.problem == "Moxi found leftover process groups without a running launcher"
+    assert orphan.fix_words == "Stop the leftover processes"
+    assert orphan.fix_command == "moxi doctor --fix"
+    assert orphan.fix == "Stop the leftover processes. Run: moxi doctor --fix"
     assert "moxi-test-aaaaaaaaaaaa.scope (waiter 4194305:1)" in orphan.detail
     assert acts == []
     fixed = {row.name: row for row in _cap.doctor_rows(system=system, fix=True)}

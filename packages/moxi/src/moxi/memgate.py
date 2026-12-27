@@ -547,13 +547,15 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
     except config.ConfigError as exc:
         policy = None
         rows.append(Row("moxi", "memory gate", "fail",
-                        exc.problem if exc.key else str(exc), exc.fix))
+                        exc.problem if exc.key else str(exc), exc.fix,
+                        problem="Moxi could not use its settings for delaying jobs when memory is low"))
     if policy is not None and policy.reserve_mib <= 0:
         rows.append(Row("moxi", "memory gate", "ok",
                         "off (memory_gate.reserve_mib 0): every queue launch starts as it "
                         "comes"))
     elif policy is not None:
         state = "ok"
+        problem = ""
         psi = (f"pressure at most {policy.psi_some_avg60_max:g}"
                if policy.psi_some_avg60_max > 0 else "no pressure figure")
         if machine.linux and policy.psi_some_avg60_max > 0:
@@ -562,9 +564,11 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
             except FileNotFoundError:
                 state = "warn"
                 psi = "pressure unavailable on this kernel; the room check stays active"
+                problem = "The system gives no memory pressure reading, so Moxi checks only for enough memory"
             except (OSError, ValueError) as exc:
                 state = "warn"
                 psi = f"pressure can't be read ({exc})"
+                problem = "Moxi could not read memory pressure, so it holds jobs that need a reading"
         detail = (f"reserve {policy.reserve_mib} MiB, {psi}, a job's need "
                   f"{policy.job_need_mib} MiB")
         if not machine.linux:
@@ -577,7 +581,7 @@ def doctor_rows(present=(), *, env: Mapping[str, str] | None = None,
             detail += f"; last reading {when}: {verdict}, {last.get('words', '')}"
         else:
             detail += "; no reading yet"
-        rows.append(Row("moxi", "memory gate", state, detail))
+        rows.append(Row("moxi", "memory gate", state, detail, problem=problem))
     sliced = []
     for found in present:
         for name, entry in sorted((getattr(found, "daemons", None) or {}).items()):
