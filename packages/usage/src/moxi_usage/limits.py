@@ -579,9 +579,10 @@ def window(harness: str, limit_id: str, minutes: int, *, now: float | None = Non
     it is: the row `limits()` would pick for it and the readings of the row's period.
 
     None when the store holds no reading of the window under the history cap: no store
-    yet, a store an older usage wrote, or Claude with turns absent, whose rows `limits()`
-    answers `unavailable`. Nothing is written: the store is not created, brought up to
-    date or pruned, no rollout is read and nothing is pulled. Raises ValueError for
+    yet, a store an older usage wrote, or Claude with turns absent and
+    `limits.pull_claude` off, whose rows `limits()` answers `unavailable`. Nothing is
+    written: the store is not created, brought up to date or pruned, no rollout is read
+    and nothing is pulled. Raises ValueError for
     another harness, `moxi.store.StoreTooNew` for a store a newer usage wrote, and
     `moxi.config.ConfigError` when usage's config cannot be read.
     """
@@ -2110,7 +2111,8 @@ def _reader_gap(harness: str, parsed: Rule) -> str | None:
 
 def _limit_rows(harness: str, *, now: float, pull: bool, env: Mapping[str, str] | None,
                 settings: Settings, usage_account_id: str) -> tuple[list[Row], bool]:
-    """The account's limits rows and whether Claude needs turns to be read."""
+    """The account's limits rows and, for Claude, whether it cannot be read: turns
+    absent and `limits.pull_claude` off."""
     if not windows(harness) or harness not in HARNESSES:
         return [], False
     rows = list(limits(harness=harness, now=now, pull=pull, env=env,
