@@ -191,9 +191,8 @@ CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: The install questions: the switch of each startup screen a slot launch may answer, each
-#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
-#: setting needs slots, so install asks them once slots is installed.
+#: The install choices for answering startup screens in slot launches. Each needs slots.
+#: Install records their current values with slots present and lists them at the end.
 QUESTIONS = {
     "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
                             "(mark the launch folder's git root trusted in Claude Code's "

@@ -440,7 +440,7 @@ def test_an_answer_is_refused_for_a_key_no_question_names_and_a_locked_key():
     for key in ("count", "nosuch"):
         with pytest.raises(Refused) as refused:
             settings.answer("demo", key, on=True, cwd="/rt", env=None, run=run)
-        assert refused.value.text == f"{key} is not one of demo's install questions"
+        assert refused.value.text == f"{key} is not one of demo's install choices"
     with pytest.raises(Refused) as refused:
         settings.answer("demo", "guard.push", on=True, cwd="/rt", env=None,
                         locked={"demo.guard"}, run=run)

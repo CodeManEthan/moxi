@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Installing the launcher with slots records the three startup screen choices at their
+  current values. Change them in Settings or with `moxi config set`.
 - Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
 - Home's preset addresses and Run again wait for another press if the launch changes.
   Run again shows its model on the card.

@@ -29,7 +29,7 @@ A key that is one of the module's install choices carries `install` as `show --j
 gives it, `{question, answered, settled, suggested}`; every other key has `install` null. An
 unanswered one is answered with `POST /api/settings/answer`, which runs `moxi config
 answer` with `--by ui` after the same checks a write makes, and refuses a key the read
-doesn't mark as an install question, or one it marks answered already (a 409: someone
+doesn't mark as an install choice, or one it marks answered already (a 409: someone
 answered it since the page read it). `GET /api/settings/review` counts the drawn install
 choices without an answer or a settled value across the listed modules that declare them, and
 names the first such module in the list's order; it reads only those modules, all of them
@@ -703,7 +703,7 @@ def change_argv(module: str, key: str, *, value: str | None = None, add: str | N
 
 
 def answer_argv(module: str, key: str, *, on: bool) -> list[str]:
-    """`moxi config answer` of one install question, by `ui`, in the spawn rule's form."""
+    """`moxi config answer` of one install choice, by `ui`, in the spawn rule's form."""
     return [str(python()), "-P", "-m", "moxi", "config", "answer", "--by", BY, "--", module,
             key, "on" if on else "off"]
 
@@ -973,7 +973,7 @@ def answer(module: str, key: str, *, on: bool, cwd: str, env: Mapping[str, str] 
            run: Callable[..., subprocess.CompletedProcess] = proc.run) -> dict[str, Any]:
     """One `moxi config answer` run in a fresh process: the change answer, or `Refused`
     (422) or `Conflict` (409), as `change` gives them. A locked key, one the module's
-    schema read doesn't mark as an install question, and one it changes at the terminal
+    schema read doesn't mark as an install choice, and one it changes at the terminal
     are refused before the write; one the read marks answered is a `Conflict`, so an
     answer given elsewhere since the page read it is never overwritten. The answer route
     calls this. Blocking."""
@@ -990,7 +990,7 @@ def answer(module: str, key: str, *, on: bool, cwd: str, env: Mapping[str, str] 
     item = next((item for item in schema.keys if item.get("name") == key), None)
     install = None if item is None else install_of(item)
     if install is None:
-        raise Refused(f"{key} is not one of {module}'s install questions")
+        raise Refused(f"{key} is not one of {module}'s install choices")
     if (terminal := _terminal(item)) is not None:
         raise Refused(f"{module} {key} {_terminal_problem(terminal, on)}")
     if install["answered"]:
@@ -1234,7 +1234,7 @@ async def answer_key(call: Any) -> dict[str, Any]:
 
 
 def review_modules(listing: Iterable[Mapping[str, Any]]) -> list[str]:
-    """The listed modules, in the list's order, that declare install questions."""
+    """The listed modules, in the list's order, that declare install choices."""
     by_name = {entry.get("name"): entry for entry in listing}
     return [name for name in section_modules(by_name.values())
             if isinstance((by_name.get(name) or {}).get("questions"), Mapping)
@@ -1270,7 +1270,7 @@ def review_sections(names: Sequence[str], *, cwd: str, env: Mapping[str, str] | 
 
 async def review(call: Any) -> dict[str, Any]:
     """`GET /api/settings/review`: the install choices due for review, read from the sections
-    of the listed modules that declare install questions, all in one process
+    of the listed modules that declare install choices, all in one process
     (`review_sections`)."""
     from moxi import aio
 

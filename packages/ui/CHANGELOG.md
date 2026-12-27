@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Settings shows settled install choices as switches you can change through Save. The
+  review count covers choices still open, and the removal guard shows `suggested on`
+  while it is settled off.
 - Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
   fresh load and reload. Malformed box addresses show "Nothing is here".
 - More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,

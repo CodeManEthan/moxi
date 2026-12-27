@@ -281,11 +281,12 @@ uv tool install moxi
 moxi install machines
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the second
-adds machines beside it and offers its optional extras, `turns` (the start line) and
-`comms` (the watch's tells to the queue owner). The
-repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers
-the `moxi` command and lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds machines. The list at the end names the extras you can add, including `turns` for
+the start line and `comms` for watch messages. Pass `--with turns` for the start line or
+`--all` for every extra.
+The repository's README covers the `moxi` command and lists the other modules.
+[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi)
 
 ## License
 
