@@ -7,7 +7,9 @@ so a reader that only wants the definitions loads neither. The output schemas, w
 tool sends to the model, stay with the tools.
 
 `definitions(expiry, taught=...)` gives each tool's name, description and input schema,
-in the order `tools/list` gives them, as the endpoint lists them.
+in the order `tools/list` gives them, as the endpoint lists them. `send` and `reply`
+publish `steer`; their functions also take `interrupt`, its older spelling, which no
+schema names (`mcp.tools`).
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
             "Send a message to agents or the operator by name. posture says what you "
             "want back: none (no reply), optional, once (one answer), or open (a "
             "back-and-forth). It waits in each recipient's inbox until they are idle. "
-            "Set interrupt to reach a busy recipient between its tool calls where its "
+            "Set steer to reach a busy recipient between its tool calls where its "
             "setup and harness allow; a NOTE says when not. "
                 f"{expires} Set new when a recipient owes you a "  # noqa: MX7 -- expires is a sentence
             "reply and this is something else. Set new_name to message a name that "
@@ -54,7 +56,7 @@ def descriptions(expiry: str = "24h", *, taught: bool = False) -> dict[str, str]
             "Reply to a message by its id. The reply goes to whoever sent it, or for "
             "your own message to its recipients. A reply to a once message asks nothing "
             "back unless you set a posture; in an open exchange it stays open. expires, "
-            f"interrupt, ask, asks, see and on work as in send.{relay}{teach}"),
+            f"steer, ask, asks, see and on work as in send.{relay}{teach}"),
         "agents": (
             "List the agents you can message: each name, whether its session is running "
             "now, and its harness."),
@@ -115,7 +117,7 @@ INPUTS: dict[str, dict] = {
         "text": _STR,
         "posture": {"type": "string", "enum": list(POSTURES)},
         "expires": _EXPIRES,
-        "interrupt": _BOOL,
+        "steer": _BOOL,
         "reply_to": _ID,
         "new": _BOOL,
         "new_name": _BOOL,
@@ -133,7 +135,7 @@ INPUTS: dict[str, dict] = {
                     "description": "unset: a reply to a once message asks nothing back; "
                                    "in an open exchange it stays open"},
         "expires": _EXPIRES,
-        "interrupt": _BOOL,
+        "steer": _BOOL,
         "ask": _STRS,
         "asks": _STRS,
         "see": _STRS,

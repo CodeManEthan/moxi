@@ -24,7 +24,7 @@ codes.
 
 `--steered-by anyone|director|nobody` and `--lead NAME` are comms' own options on both,
 as on the other wrappers (`session.add_steering_flags`): who may steer the session, whose
-message sent with `--interrupt` goes into its running turn (`directors.may_steer`), and
+message sent with `--steer` goes into its running turn (`directors.may_steer`), and
 who leads it where the launch declares no director. Without `--lead`, a launch with
 `--steered-by` typed in an agent's shell is led by that agent (`session.lead_for`),
 asked in `plan` before anything starts. Neither goes to the host. Both reach the

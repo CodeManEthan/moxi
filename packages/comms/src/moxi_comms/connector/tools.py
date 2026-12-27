@@ -15,9 +15,10 @@ result with a `refusal` code, never an exception.
   Its context notes open single-reply asks instead of refusing over them, and names
   cures in the connector's words (`sending.CURES_CONNECTOR`).
 * **When a message steers.** A `send` that carries the operator's `words` goes into each
-  recipient agent's running turn, between two of its tool calls, as `--interrupt` mail
-  does, while `[connector] steer_words` is on (read at each send) and the call's `steer`
-  is not false (`_steers`), where the recipient's setup and its session let it in. Every
+  recipient agent's running turn, between two of its tool calls, as mail sent with
+  `--steer` does, while `[connector] steer_words` is on (read at each send) and the
+  call's `steer` is not false (`_steers`), where the recipient's setup and its session
+  let it in. Every
   other message, `send_and_wait`'s included, waits until the turn ends. A `send` that
   asks to steer says so for each recipient that can't be steered, in a NOTE and as
   `steers` false (`sending.STEER_NOTES`); one that may is `steers` true, which is no

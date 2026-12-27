@@ -94,9 +94,9 @@ def test_the_parameters_are_the_designed_ones():
     got = {t["name"]: t["inputSchema"] for t in listed()}
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
-        "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
+        "send": {"to", "text", "posture", "expires", "steer", "reply_to", "new",
                  "new_name", "ask", "asks", "see", "on", "words", "asked"},
-        "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
+        "reply": {"message_id", "text", "posture", "expires", "steer", "ask", "asks",
                   "see", "on", "words", "asked"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
@@ -113,7 +113,7 @@ def test_the_parameters_are_the_designed_ones():
     assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, 200, 20)
     assert got["history"]["properties"]["skip"] == {"type": "integer", "minimum": 0,
                                                     "default": 0}
-    for name in ("interrupt", "new", "new_name"):
+    for name in ("steer", "new", "new_name"):
         assert got["send"]["properties"][name] == {"type": "boolean", "default": False}
     for tool in ("send", "reply"):
         props = got[tool]["properties"]
@@ -130,11 +130,14 @@ def test_the_parameters_are_the_designed_ones():
 
 
 def test_each_signature_takes_exactly_the_published_parameters():
-    """The functions validate what the schemas publish: no parameter on one side only."""
+    """The functions validate what the schemas publish: no parameter on one side only,
+    but `interrupt`, the older spelling of `steer`, which `send` and `reply` take and no
+    schema names."""
     functions = mcp_tools.Tools(daemon=None)._functions()
     for name, fn in functions.items():
+        older = {"interrupt"} if name in ("send", "reply") else set()
         assert set(inspect.signature(fn).parameters) == set(
-            mcp_tools.INPUTS[name]["properties"]), name
+            mcp_tools.INPUTS[name]["properties"]) | older, name
 
 
 def test_no_tool_names_a_sender():
@@ -354,7 +357,7 @@ def test_an_open_ask_names_the_reply_tool_and_new_goes_through(rig, planner, rev
     assert re.sub(r"\(\d+s ago\)", "(AGE)", text).splitlines() == [
         f"{reviewer.identity} asked you for a single reply in msg {ask} (AGE), and it is "
         "still open. If this message is that reply, send it with",
-        f"  the reply tool with message_id: {ask}, interrupt: true, posture: none",
+        f"  the reply tool with message_id: {ask}, steer: true, posture: none",
         "so it threads and closes the ask. If it is something else, set new: true and it "
         "goes as a new message. Nothing was sent."]
     passed = send(tools, ["reviewer"], "something else", new=True)
@@ -427,9 +430,9 @@ def test_the_cure_flags_in_the_tools_words():
     args = SimpleNamespace(held=True, standing=True, interrupt=True, expires="6h",
                            posture="once")
     assert sending._cure_flags(args, tool=True) == (
-        ", interrupt: true, expires: 6h, posture: once")
+        ", steer: true, expires: 6h, posture: once")
     assert sending._cure_flags(args) == (
-        " --held --interrupt --expires 6h --standing --posture once")
+        " --held --steer --expires 6h --standing --posture once")
 
 
 def test_a_context_takes_only_its_vocabularies():

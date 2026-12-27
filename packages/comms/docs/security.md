@@ -204,7 +204,7 @@ grant is the receiving side's: the session's launch (`--director`, a roster row'
 claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
 
-**Who may steer.** `--steered-by` and `--lead` limit interruptions: which senders' mail goes
+**Who may steer.** `--steered-by` and `--lead` limit steering: which senders' mail goes
 into an agent's running turn instead of waiting for its end. They are no wall between
 programs of one user. Any of them can still send the agent mail, which it reads at the
 turn's end, and one that can write that user's files or run its commands can reach the
@@ -216,7 +216,7 @@ the claim socket of the session that ran the launch answers only a process insid
 session, so a name set in the environment makes nobody the lead. A lead has the same limit
 as a declared director: once its session has ended, another session can bind the name.
 The adapter tells the daemon its setting, and the daemon tells a sender whose
-`--interrupt` won't steer a recipient; that answer is information for the sender, never a
+`--steer` won't steer a recipient; that answer is information for the sender, never a
 check: the adapter decides, and a sender told it would steer has no promise.
 
 **Policy directors and the provisioning guard.** `[policy] directors` (by default the

@@ -46,9 +46,9 @@ by `deliver` or `steer`, carries `by="comms"` and the names of its messages' sen
 `delivery_by` and `delivery_senders`. The brief of a headless launch is not mail and
 carries neither.
 
-**Interrupt mail.** A queued message whose sender asked to interrupt, while a turn runs
-on a session that offers `steer`, goes at once: one digest of the interrupt mail alone,
-its frame lines marked `[interrupt]`, by `steer` with `ref`. A steer refused `idle` (the
+**Mail sent to steer.** A queued message sent to steer, while a turn runs on a session
+that offers `steer`, goes at once: one digest of the mail sent to steer alone, its frame
+lines marked `[steered]`, by `steer` with `ref`. A steer refused `idle` (the
 turn ended between the check and the call) or `loading` falls back to `deliver` with the
 same text, ref and senders, once; turns runs the text once whichever way the race went.
 Where the launch says who may steer the agent (`steered_by`), any other sender's message
@@ -832,7 +832,7 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
 
     def flush(self) -> str | None:
         """Plain mail goes only at a boundary: no turn runs and no plain digest waits
-        for its turn. While a turn runs, interrupt mail goes into it by `steer` when the
+        for its turn. While a turn runs, mail sent to steer goes into it by `steer` when the
         session offers it (`flush_interrupt`); the rest waits for the turn's end. A steer
         holds, as the base's flush does, while catch-up is arriving or the adapter is
         offline (a new binding's client is not installed yet). Nothing goes while a
@@ -856,13 +856,13 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
 
     @staticmethod
     def _steerable(payload) -> bool:
-        """Interrupt mail for a running turn. Held mail never goes into one, and a message
-        `flush_interrupt` turned down is no longer interrupt mail."""
+        """Mail sent to steer, for a running turn. Held mail never goes into one, and a
+        message `flush_interrupt` turned down is no longer mail sent to steer."""
         return bool(payload.get("interrupt")) and not payload.get("held")
 
     def flush_interrupt(self) -> str | None:
-        """One digest of the queued interrupt mail whose sender may steer this agent
-        (`lower_barred_interrupts`), and only that, rendered with `[interrupt]` on its
+        """One digest of the queued mail sent to steer whose sender may steer this agent
+        (`lower_barred_interrupts`), and only that, rendered with `[steered]` on its
         frame lines and handed by `steer`. The rest of the queue waits for the turn's
         end. Returns the digest text, or None when nothing went. An agent with no
         `steered_by` lets every sender in."""

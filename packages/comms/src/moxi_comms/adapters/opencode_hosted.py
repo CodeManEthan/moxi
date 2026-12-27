@@ -14,8 +14,8 @@ What differs from Codex's adapter is data:
   * on Windows the host is found under its console-script launcher (`by_launcher`).
 
 A window's `/new` reaches the hosted body as turns' `Ready(clear)`, which adopts the
-new session and writes its record. turns' OpenCode host offers no `steer`, so interrupt
-mail waits for the turn's end.
+new session and writes its record. turns' OpenCode host offers no `steer`, so mail sent
+to steer waits for the turn's end.
 """
 
 from __future__ import annotations

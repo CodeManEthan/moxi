@@ -103,7 +103,7 @@ opts this session out; `MOXI_COMMS_POLICY_DIRECTORS` and the claim carry which t
 Authority is the recipient's grant -- its launch and its machine's config, never a
 sender's -- it is invisible on the wire, and it dies with the session.
 
-`--steered-by anyone|director|nobody` says whose message, sent with `--interrupt`, goes into
+`--steered-by anyone|director|nobody` says whose message, sent with `--steer`, goes into
 the session's running turn (`directors.may_steer`), and `--lead NAME` who leads a session
 whose launch declares no director. Without `--lead`, a wrapper typed in an agent's shell
 takes that agent (`lead_for`). Both go to the adapter and into the session's
@@ -760,7 +760,7 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
 def add_steering_flags(ap: argparse.ArgumentParser) -> None:
     """The two flags every wrapper in `STEERED_BY_WRAPPERS` takes."""
     ap.add_argument("--steered-by", choices=directors_mod.STEERED_BY,
-                    help="whose message, sent with --interrupt, goes into THIS session's "
+                    help="whose message, sent with --steer, goes into THIS session's "
                          "running turn: anyone (verified), director (its directors, or "
                          "its lead when the launch declares none) or nobody. The operator "
                          "always steers. Any other message waits for the turn's end. "

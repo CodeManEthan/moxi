@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `moxi comms help` accepts abbreviated help flags. When the send box confirms steering
+  for an unchecked delivery, the check for a working recipient and the receipt explain
+  steering alongside the cache warning.
+
+- A message that asks to go into a running turn is sent with `--steer` on `moxi comms
+  send` and `reply`, `steer` on the agent tools' `send` and `reply`, and `steer=` on
+  every comms API call that takes `interrupt=` (interface 15); the tools' answer carries
+  `steer` beside `interrupt`. `--interrupt`, a tool's `interrupt` and `interrupt=` work
+  as before. A recipient's frame line shows such a message as `[steered]`, `moxi comms
+  help steer` explains it, and `agents --seats` says `takes no message mid-turn`. Line
+  zero, the payload, the record and the wire keep `[interrupt]` and `interrupt`. The
+  page's send box adds a Steer button beside Send when the last check says the message
+  can go into the recipient's running turn, and the page's check and send routes take
+  `steer` and answer `steers` for each recipient.
 - A message-file refusal names a fresh path and leaves drafts alone. Comms preserves
   replacement drafts during cleanup and skips automatic cleanup in the working folder.
   Codex keeps the comms tools when its shell policy can redirect the scratch stamp.
