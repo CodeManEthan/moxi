@@ -240,6 +240,8 @@ follows is from runs of Grok 1.0.116, OpenCode 1.19.5 and Codex 0.172.0.
 - An agent with its own hook on a tool event reads `partly`. Grok sends its own
   names in `tool_name`. If your guard checks that field, add the Grok names shown
   for its matcher. For example, add `run_terminal_command` to a check for `Bash`.
+  MCP tools arrive as `server__tool`, so a check for `mcp__own__ping` needs
+  `own__ping` too.
   On Windows, agent command hooks run in PowerShell and read `partly` by default.
   Set `GROK_SHELL=bash` to make Grok use Git Bash.
 - With `GROK_HOME` set elsewhere, Grok can still run an old agent from

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.
 - Grok `Glob` denies and asks show as partial. Grok applies them to searches
   with `grep` and the rules leave directory listings open.
 - Uninstall keeps an empty Grok settings section if you removed its last

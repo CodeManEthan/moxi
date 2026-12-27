@@ -25,6 +25,7 @@ person's choice.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
@@ -44,6 +45,16 @@ _READ, _EDIT, _SHELL = "read_file", "search_replace", "run_terminal_command"
 #: What an agent with the shell can't be denied: Grok then doesn't start it.
 _WITH_SHELL = tuple(name for tool in takes.GROK_TOOLS if tool.part and tool.denied_by == _SHELL
                     for name in tool.names)
+_COMMAND_OUTPUT = "get_command_or_subagent_output"
+_COMMAND_STOP = "kill_command_or_subagent"
+_COMMAND_WAIT = "wait_commands_or_subagents"
+_COMMAND_HOOK_NAMES = {
+    "BashOutput": _COMMAND_OUTPUT,
+    "KillShell": _COMMAND_STOP,
+    "TaskOutput": _COMMAND_OUTPUT,
+    "TaskStop": _COMMAND_STOP,
+}
+_MCP_HOOK_NAME = re.compile(r"mcp__([A-Za-z0-9_-]+__[A-Za-z0-9_-]+)")
 _MCP_NAMES = tuple(tool.names[0] for tool in takes.GROK_TOOLS if takes.MCP in tool.claude)
 #: Every name a list of allowed tools may hold without giving the agent every tool.
 _TAKEN = frozenset(tool.allowed_by for tool in takes.GROK_TOOLS if tool.allowed_by)
@@ -221,24 +232,52 @@ def _tool_name_warnings(hooks: object, given: Collection[takes.Tool]) -> list[st
             if not isinstance(group, Mapping) or not group.get("hooks"):
                 continue
             matcher = str(group.get("matcher") or "")
-            names = _hook_tool_names(matcher, given)
+            names, details = _hook_tool_names(matcher, given)
             guard = f"a guard on {matcher}" if matcher else "a guard on any tool"
             hint = f" such as {', '.join(names)}" if names else ""
-            warnings[matcher] = (
+            warnings[matcher] = ". ".join([
                 f"Grok sends its own tool names in tool_name. Add Grok's names{hint} "
-                f"if {guard} checks that field"
-            )
+                f"if {guard} checks that field", *details,
+            ])
     return list(warnings.values())
 
 
-def _hook_tool_names(matcher: str, given: Collection[takes.Tool]) -> list[str]:
+def _hook_tool_names(matcher: str, given: Collection[takes.Tool]) -> tuple[list[str], list[str]]:
     try:
         means = matchers.meaning(matcher)
-        return sorted({name for tool in given
-                       if any(map(means, (*tool.names, *tool.hook_names)))
-                       for name in tool.names})
+        names = {name for tool in given if takes.MCP not in tool.claude
+                 if any(map(means, (*tool.names, *tool.hook_names)))
+                 for name in tool.names if name != _COMMAND_WAIT}
+        given_names = {name for tool in given for name in tool.names}
+        names.update(name for alias, name in _COMMAND_HOOK_NAMES.items()
+                     if name in given_names and means(alias))
     except (patterns.Unreadable, patterns.Unsure):
-        return []
+        return [], []
+    listed = matchers.listed(matcher) or []
+    details = []
+    if "BashOutput" in listed and _COMMAND_WAIT in given_names:
+        details.append("The BashOutput matcher did not start the hook for "
+                       "wait_commands_or_subagents")
+    for alias in ("KillShell", "TaskOutput"):
+        if alias in listed and _COMMAND_HOOK_NAMES[alias] in given_names:
+            details.append(f"The {alias} matcher is unverified in Grok")
+    if given_names.intersection(_MCP_NAMES):
+        mcp_names, broad = _mcp_hook_names(matcher, listed)
+        names.update(mcp_names)
+        if broad:
+            details.append("Grok sends MCP tools as server__tool in tool_name")
+    return sorted(names), details
+
+
+def _mcp_hook_names(matcher: str, listed: list[str]) -> tuple[list[str], bool]:
+    names = [match[1] for name in listed if (match := _MCP_HOOK_NAME.fullmatch(name))]
+    if listed:
+        return names, len(names) > 1
+    try:
+        calls = matchers.mcp_calls(matcher, matcher)
+        return [], bool(calls.arrives or calls.lost)
+    except (patterns.Unreadable, patterns.Unsure):
+        return [], False
 
 
 def _hooks(hooks: object, given: Collection[takes.Tool]) -> tuple[object, list[str]]:
@@ -275,7 +314,9 @@ def _missed(matcher: str, given: Collection[takes.Tool]) -> list[str]:
     try:
         means = matchers.meaning(matcher)
         found = [tool for tool in given if any(map(means, (*tool.names, *tool.hook_names)))]
-        reached = {takes.MCP, *(name for tool in found for name in hook_reach.claude_names(tool))}
+        # Command follow-ups have their own payload guidance in _tool_name_warnings.
+        reached = {takes.MCP, *_COMMAND_HOOK_NAMES,
+                   *(name for tool in found for name in hook_reach.claude_names(tool))}
         return [f"a hook for {name} calls" for tool in given if tool not in found
                 for name in hook_reach.claude_names(tool) if name not in reached and means(name)]
     except (patterns.Unreadable, patterns.Unsure):

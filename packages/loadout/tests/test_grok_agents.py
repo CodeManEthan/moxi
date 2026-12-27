@@ -201,6 +201,54 @@ def test_tool_hooks_report_groks_names(event, platform, own):
         assert kept.keys["hooks"] == written
 
 
+@pytest.mark.parametrize("matcher, payload_name", [
+    ("mcp__own__ping", "own__ping"),
+    ("Bash|mcp__own_docs-api__read_doc-file", "own_docs-api__read_doc-file"),
+])
+@pytest.mark.parametrize("own", [False, True], ids=["frontmatter", "grok-key"])
+def test_mcp_tool_hooks_name_the_tool_grok_sends(matcher, payload_name, own):
+    written = hook("PreToolUse", matcher)
+    fields = {"hooks": written}
+    kept = grok_agents.keep({} if own else fields, fields if own else {},
+                            platform="linux", env={})
+    assert f"Add Grok's names such as {payload_name}" in kept.partly
+    assert "doesn't hold" not in kept.partly
+    assert kept.keys["hooks"] == (written if own else hook("PreToolUse", matcher, timeout=600))
+
+
+@pytest.mark.parametrize("matcher", [None, "*", ".*", "mcp__own_docs-api__.*"])
+def test_mcp_tool_hooks_describe_the_payload_for_broad_matchers(matcher):
+    written = hook("PreToolUse", matcher or "")
+    if matcher is None:
+        del written["PreToolUse"][0]["matcher"]
+    kept = grok_agents.keep({"hooks": written}, {}, platform="linux", env={})
+    assert "Grok sends MCP tools as server__tool in tool_name" in kept.partly
+    assert not {"search_tool", "use_tool"} & set(kept.partly.replace(",", "").split())
+    assert "doesn't hold" not in kept.partly
+
+
+@pytest.mark.parametrize("matcher, payload_name, caveat", [
+    ("BashOutput", "get_command_or_subagent_output",
+     "The BashOutput matcher did not start the hook for wait_commands_or_subagents"),
+    ("TaskStop", "kill_command_or_subagent", ""),
+    ("TaskOutput", "get_command_or_subagent_output",
+     "The TaskOutput matcher is unverified in Grok"),
+    ("KillShell", "kill_command_or_subagent", "The KillShell matcher is unverified in Grok"),
+    ("BashOutput|TaskStop", "get_command_or_subagent_output, kill_command_or_subagent",
+     "The BashOutput matcher did not start the hook for wait_commands_or_subagents"),
+])
+def test_command_followup_hooks_name_observed_payloads(matcher, payload_name, caveat):
+    written = hook("PreToolUse", matcher)
+    kept = grok_agents.keep({"hooks": written}, {}, platform="linux", env={})
+    assert f"Add Grok's names such as {payload_name}" in kept.partly
+    assert "doesn't hold" not in kept.partly
+    if caveat:
+        assert caveat in kept.partly
+    else:
+        assert "wait_commands_or_subagents" not in kept.partly
+    assert kept.keys["hooks"] == hook("PreToolUse", matcher, timeout=600)
+
+
 def test_windows_finds_a_command_after_a_prompt_in_an_own_hook_group():
     [group] = hook("Stop")["Stop"]
     group["hooks"].insert(0, {"type": "prompt", "prompt": "Check the result."})
