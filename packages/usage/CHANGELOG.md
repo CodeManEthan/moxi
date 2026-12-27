@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- With a core that lists what an install chose, `moxi install usage` no longer asks about
+  the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
+  the notices stay off until you turn them on, and the list at the end of the install
+  gives the command for each.
 - Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
   mentions Grok's own questions, such as the folder trust prompt, when the dashboard
   does not get ready.
