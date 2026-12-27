@@ -45,12 +45,12 @@ its directory exists, setup leaves them alone.
   Enter keeps yours.
   1. Switch to Moxi's line, set up to show the same pieces in the same order and rows,
      plus the installed modules' segments yours lacked at the end of the first row.
-     Pieces Moxi has that yours didn't show stay off. When your line shows Claude's 5h
-     and 7d limits and usage isn't installed, it says `moxi install usage`. Your line is
-     kept for `restore`.
-  2. Keep your line. Nothing is written; it prints one command per piece of Moxi's line
-     (cache's timer first) to call from your script, with what each costs, measured just
-     then. `moxi statusline pieces` prints the same list later.
+     Pieces Moxi has that yours didn't show stay off. If your line shows Claude's 5h
+     and 7d limits, Moxi keeps their place in the layout. Run `moxi install usage` if
+     you need the module that renders them. Your line is kept for `restore`.
+  2. Keep your line. If an installed module adds a piece, setup prints its command and
+     measures what it costs. Cache's timer comes first. `moxi statusline pieces` prints
+     the same list later.
 
 If either question goes unanswered, setup leaves your setting in place and saves no
 answer. An update preserves your choice, including an empty setting. The install list

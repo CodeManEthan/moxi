@@ -209,7 +209,7 @@ def offer(doc: harnessfile.Doc, current, *, by: str, ask: Ask | None = None,
         return _keep_line(segments, say=say, env=env)
     show, _, needs_usage = offers.preset(found_now, segments, default)
     code = _switch(default if show is None else show, by=by, say=say, env=env, doc=doc)
-    if needs_usage:
+    if code == codes.OK and needs_usage:
         say(offers.INSTALL_USAGE)
     return code
 

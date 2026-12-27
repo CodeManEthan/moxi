@@ -3,10 +3,11 @@
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
-from moxi import _settle, choices, modules, paths
+from moxi import choices, modules, paths
 from moxi_dev.testing import console_script
 from moxi_turns import (claude_setup, codex_user, config, grok_user, install_choices,
                         opencode_plugin, pi_setup)
@@ -83,17 +84,22 @@ def test_the_list_reads_grok_opencode_and_pi_placements(hook_files):
     assert install_choices.lines(hook_files) == []
 
 
-@pytest.mark.parametrize("before", [None, "0.2.11"])
-def test_the_core_lists_each_guard_with_its_install_value(hook_files, before, monkeypatch):
-    def no_input(prompt):
-        pytest.fail(f"Settling turns asked {prompt!r}")
+@pytest.mark.parametrize("is_update", [False, True])
+def test_the_core_lists_each_guard_with_its_install_value(is_update, monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
 
-    monkeypatch.setattr("builtins.input", no_input)
-    found = modules.load("turns")
-    step = _settle.Settle("turns", found, before=before)
-    _settle.settle_choices(step)
-    removal_on = before is None
-    assert step.chosen and config.load()["guards.removal"] is removal_on
+    def run(*args):
+        done = subprocess.run([sys.executable, "-P", "-m", *args],
+                              stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=30, check=False)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    if is_update:
+        run("moxi", "install", "turns", "--setup-only")
+        assert modules.setup_ran("turns")
+    run("moxi._settle", "turns")
+    removal_on = not is_update
+    assert config.load()["guards.removal"] is removal_on
     listed, problems = choices.read(["turns"])
     assert problems == []
     assert len(listed) == 4

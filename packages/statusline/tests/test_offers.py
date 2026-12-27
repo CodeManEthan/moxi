@@ -98,8 +98,7 @@ def test_limits_without_usage_say_how_to_install_it(own, throwaway, segments, pe
     segments.remove("usage")
     term = person("", "yes")
     assert setup.setup(say=term.say) == 0
-    assert "usage" not in items()
-    assert items()[:6] == ["dir", "branch", "model", "effort", "context", "cache"]
+    assert items()[:7] == ["dir", "branch", "model", "effort", "context", "usage", "cache"]
     assert term.said[-1] == offers.INSTALL_USAGE
 
 

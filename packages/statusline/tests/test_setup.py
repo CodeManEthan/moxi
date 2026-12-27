@@ -14,7 +14,7 @@ import sys
 
 import pytest
 
-from moxi import _settle, choices, config, paths
+from moxi import choices, config, modules, paths
 from moxi import exit as codes
 from moxi_statusline import install_choices, settings, setup, switch
 from moxi_statusline.cli import main
@@ -162,9 +162,9 @@ def test_first_install_with_no_claude_code_leaves_claude_dir_absent(monkeypatch)
 
 
 @pytest.mark.parametrize("current", [None, OWN])
-def test_a_finished_setup_leaves_an_empty_setting_or_own_line_alone(person, current):
+def test_a_finished_setup_leaves_an_empty_setting_or_own_line_alone(person, current, monkeypatch):
     raw = write_settings({} if current is None else {"statusLine": current})
-    _settle.record_setup("statusline", "0.1.0")
+    monkeypatch.setattr(modules, "setup_ran", lambda module: module == "statusline")
     term = person()
     assert setup.setup(say=term.say) == 0
     assert term.asked == []
@@ -205,7 +205,8 @@ def test_a_real_unattended_install_setup_adds_moxis_line():
     assert switch.is_moxis(line())
 
 
-def test_an_unfinished_setup_asks_again_then_recognizes_its_own_line(person):
+def test_an_unfinished_setup_asks_again_then_recognizes_its_own_line(person, monkeypatch):
+    monkeypatch.setattr(setup, "_segments", lambda: [])
     write_settings({"statusLine": OWN})
     term = person()
     assert setup.setup(say=term.say) == 0
@@ -214,6 +215,7 @@ def test_an_unfinished_setup_asks_again_then_recognizes_its_own_line(person):
     term = person("no", "yes")
     assert setup.setup(say=term.say) == 0
     assert len(term.asked) == 2
+    assert "No installed module adds a piece to the status line." in term.asked[1]
     assert switch.is_moxis(line())
     term = person()
     assert setup.setup(say=term.say) == 0
