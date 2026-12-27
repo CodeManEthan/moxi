@@ -43,7 +43,7 @@ key here. A launch's `load` adds the box's `[policy] directors` after them
 (`roster_rows.take_policy`), from the box's own comms config even when `--config` names
 another file, unless the row says `takes_policy_directors = false`.
 
-`steered_by` says whose message, sent with `--interrupt`, goes into the agent's running
+`steered_by` says whose message, sent with `--steer`, goes into the agent's running
 turn (`directors.may_steer`): `anyone`, `director` or `nobody`, as `--steered-by` says it
 on the `--name` form; any other value is refused. A row without it is steered by every
 sender. The row's `directors` lead it; a row with `steered_by` and no director of its own

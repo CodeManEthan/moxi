@@ -5,7 +5,7 @@ launches, and it lives as long as the session's `pi` process. It is a turns call
 on the shared hosted skeleton (`HostedAdapter`): it finds the session's Pi endpoint
 through turns, becomes its stop handler, watches its turn events and hands each
 digest to it, named by the digest's id as its `ref`, as a `deliver`, or a `steer`
-for interrupt mail into a running turn, and settles it from the turn's outcome.
+for mail sent to steer into a running turn, and settles it from the turn's outcome.
 turns is the only thing that touches Pi.
 
 Its evidence for comms' cache clock is the Pi session id its wrapper minted, the

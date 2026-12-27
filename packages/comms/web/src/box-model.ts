@@ -1,14 +1,19 @@
 // The send box of an opened agent row, worked out with no DOM: what it holds, the check
-// that runs before Send, Send itself and `Take back`, and what each control and line says.
+// that runs before Send, Send and Steer, `Take back`, and what each control and line says.
 // The acts go through a `post` the page passes in, so the Node tests drive the box with a
 // stub. Every string here goes into the page as text.
 //
 // - The check runs when the box is made, again when the posture or `Deliver` changes, and on
 //   `Check again`. One runs at a time; a check asked for while one is out runs once more
-//   after it, and the last answer is kept. It carries the text as it stands.
+//   after it, and the last answer is kept. It carries the text as it stands, and asks
+//   `steer` too unless `Deliver` is set to the next turn, so one check serves both acts.
 // - Send takes the accent only while the box has text and the last check answered
 //   `would-send`, and is pressed once: it is out until its answer. `sent` empties the box
 //   and drops the message it answered; every other answer keeps the text.
+// - Steer is there only while the last check would send and says `steers` true for the
+//   address, and `Deliver` isn't set to the next turn. It can be pressed when Send can,
+//   and sends the message the same way, asking for it to go into the running turn. While
+//   either act is out, neither can be pressed.
 // - `Take back` is pressed once per message, and its answer's line stays until the next.
 
 import type { ApiResult } from "/m/ui/client.js";
@@ -33,6 +38,9 @@ export const DELIVER = "Deliver";
 export const NOW = "now";
 export const NEXT_TURN = "at its next turn";
 export const SEND = "Send";
+export const STEER = "Steer";
+/** Steer's accessible name: what pressing it does. */
+export const STEER_SAYS = "Steer: hand it in during the running turn";
 export const CHECK_AGAIN = "Check again";
 export const TAKE_BACK = "Take back";
 /** The two choices of `Deliver`, in the menu's order. */
@@ -50,10 +58,13 @@ export function parseSendAnswer(data: unknown): SendAnswer | null {
   const kept: Recipient[] = [];
   for (const one of recipients) {
     if (typeof one !== "object" || one === null) return null;
-    const { qualified, delivery, cold_at } = one as Record<string, unknown>;
+    const { qualified, delivery, cold_at, steers } = one as Record<string, unknown>;
     if (typeof qualified !== "string" || typeof delivery !== "string") return null;
     if (cold_at !== null && (typeof cold_at !== "number" || !Number.isFinite(cold_at))) return null;
-    kept.push({ qualified, delivery, cold_at });
+    // `steers` is read only as true or false; anything else, its absence from an older
+    // page server's answer included, is null: comms can't say.
+    if (steers === undefined) kept.push({ qualified, delivery, cold_at });
+    else kept.push({ qualified, delivery, cold_at, steers: typeof steers === "boolean" ? steers : null });
   }
   const code = parseRefusal(refusal);
   if (code === undefined) return null;
@@ -184,7 +195,10 @@ export interface BoxView {
   deliver: { word: string; menu: Choice<boolean>[] | null } | null;
   /** Send takes the accent; otherwise it is an outline. */
   ready: boolean;
-  /** Send is out, so it can't be pressed. */
+  /** Steer, left of Send, while the last check says the address can be steered; null
+   * draws no button. `ready`: it can be pressed, as Send can. */
+  steer: { ready: boolean } | null;
+  /** Send or Steer is out, so neither can be pressed. */
   sending: boolean;
   /** The line under the box: the last check's or Send's. */
   line: Said | null;
@@ -196,8 +210,8 @@ export interface BoxOptions {
   post: Post;
   /** Called after every change. */
   onChange: () => void;
-  /** Called after Send or `Take back` has an answer, of any kind, so the page reads the mail
-   * and the queue again. */
+  /** Called after Send, Steer or `Take back` has an answer, of any kind, so the page reads
+   * the mail and the queue again; Steer is a `send`. */
   onActed: (act: "send" | "take-back") => void;
   /** The server's time now, epoch seconds. */
   now: () => number;
@@ -254,11 +268,27 @@ export class SendBox {
     return this.text.trim() !== "" && this.checked?.answer?.outcome === "would-send" && !this.sending;
   }
 
-  /** What `check` and `send` post. */
-  body(): Record<string, unknown> {
+  /** Deliver is set to the next turn. */
+  get #heldNow(): boolean {
+    return this.#options.hasCache && this.held;
+  }
+
+  /** The last check says the address can be steered: it would send, its `steers` is true,
+   * and Deliver isn't set to the next turn. */
+  get steers(): boolean {
+    const answer = this.checked?.answer ?? null;
+    if (this.#heldNow || answer === null || answer.outcome !== "would-send") return false;
+    const recipient = answer.recipients.find((one) => one.qualified === this.to) ?? answer.recipients[0];
+    return recipient?.steers === true;
+  }
+
+  /** What `send` posts; with `steer`, what Steer posts, and what `check` posts while Deliver
+   * isn't set to the next turn: the check asks both acts' question at once. */
+  body({ steer = false }: { steer?: boolean } = {}): Record<string, unknown> {
     const body: Record<string, unknown> = { to: this.to, text: this.text, posture: this.posture,
-                                            held: this.#options.hasCache && this.held };
+                                            held: this.#heldNow };
     if (this.reply !== null) body.reply_to = this.reply.message_id;
+    if (steer) body.steer = true;
     return body;
   }
 
@@ -299,7 +329,7 @@ export class SendBox {
     try {
       do {
         this.#again = false;
-        const result = await this.#options.post("api/check", this.body());
+        const result = await this.#options.post("api/check", this.body({ steer: !this.#heldNow }));
         if (this.#closed) return;
         this.checked = { status: result.status, answer: result.status === 200 ? parseSendAnswer(result.data) : null };
         this.lineFrom = "check";
@@ -313,9 +343,19 @@ export class SendBox {
   /** Sends the box's message, once. */
   async send(queue: Queue | null): Promise<void> {
     if (!this.ready) return;
+    await this.#send(queue, false);
+  }
+
+  /** Sends the box's message once, asking for it to go into the address's running turn. */
+  async steer(queue: Queue | null): Promise<void> {
+    if (!this.ready || !this.steers) return;
+    await this.#send(queue, true);
+  }
+
+  async #send(queue: Queue | null, steer: boolean): Promise<void> {
     this.sending = true;
     this.#options.onChange();
-    const result = await this.#options.post("api/send", this.body());
+    const result = await this.#options.post("api/send", this.body({ steer }));
     if (this.#closed) return;
     this.sending = false;
     const answer = result.status === 200 ? parseSendAnswer(result.data) : null;
@@ -370,6 +410,7 @@ export class SendBox {
                                                       current: one.posture === this.posture })) },
       deliver,
       ready: this.ready,
+      steer: this.steers ? { ready: this.ready } : null,
       sending: this.sending,
       line,
       taken: this.taken === null ? null : takeLine(this.taken),

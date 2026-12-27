@@ -1047,7 +1047,7 @@ def _send_as(module: str, name: str, to: list, text: str, *, expires, interrupt:
     """One send under `module`'s reserved `name` (`api.send_as`)."""
     from . import api
 
-    return api.send_as(module, name, to, text, expires=expires, interrupt=interrupt,
+    return api.send_as(module, name, to, text, expires=expires, steer=interrupt,
                        replies_until=replies_until)
 
 

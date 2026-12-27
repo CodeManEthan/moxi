@@ -331,14 +331,17 @@ NOTICES = {
 
 #: The body of `/api/check` and `/api/send`: `to` one address, `text` the message
 #: without its address line, at most the record's cap in characters, `posture` the reply
-#: it wants, `held` to hold it for the recipient's next turn, and `reply_to` the id (a
-#: string of digits) of the message it answers.
+#: it wants, `held` to hold it for the recipient's next turn, `reply_to` the id (a
+#: string of digits) of the message it answers, and `steer`, not required and false when
+#: left out, to ask for it to go into the recipient's running turn (`--steer`; refused
+#: beside `held`, as the verb refuses it).
 SEND_BODY = {
     "to": lb.Field("string", max=200),
     "text": lb.Field("string", max=MAX_CONTENT_LENGTH),
     "posture": lb.Field("enum", values=POSTURES),
     "held": lb.Field("bool"),
     "reply_to": lb.Field("string", required=False, max=19),
+    "steer": lb.Field("bool", required=False),
 }
 #: The acts' body cap in bytes: 16,000 characters can be 64,000 bytes of UTF-8, and
 #: 96,000 once JSON escapes them.
@@ -348,7 +351,10 @@ SEND_BODY_CAP_BYTES = 128 * 1024
 #: `refused`, `cache-unread`, `blocked`, `offline`, `failed` or `unknown`); the posted
 #: message's id, a string of digits, or null; each recipient's `delivery` (`live`,
 #: `unchecked`, `held-cold`, `held-flag`, `waiting`, `unbound` or `operator`), with
-#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null; and
+#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null, and
+#: `steers` (`api.Recipient.steers`) on a body with `steer` true: true where the daemon
+#: said the message may go into the recipient's running turn and it is delivered now,
+#: false where it said it can't, null where comms can't say and on every other body; and
 #: `refusal`, the code of why nothing was posted, or null. No answer carries the verb's
 #: text.
 SENT = {
@@ -358,6 +364,7 @@ SENT = {
         "qualified": lb.Out("string"),
         "delivery": lb.Out("string"),
         "cold_at": lb.Out("float", nullable=True),
+        "steers": lb.Out("bool", nullable=True),
     })),
     "refusal": lb.Out("table", nullable=True, items={"code": lb.Out("string")}),
 }

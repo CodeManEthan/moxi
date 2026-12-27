@@ -134,7 +134,7 @@ person_answers = "require"            # require or off
 | `[connector] wait_default_s` | `45` | | how many seconds `send_and_wait` waits for a reply when the call names none; 1 to `wait_max_s` |
 | `[connector] wait_max_s` | `90` | | the longest a `send_and_wait` call waits, 1 to 99 seconds (Cloudflare ends an answer at 100); a call that asks longer waits this long |
 | `[connector] ring_chat` | `true` | | ring the chat's recorded address when a verified agent's mail reaches the identity: one `claude -p --cloud` run starts a turn in that chat with the mail, at most one every ten seconds (README, "Rings"). A ring is a turn of the chat, counted toward your usage. Off, nothing rings, `startup` shows no `[comms]` note, and the mail waits for `check_messages`. Read at the connector's start; `ring_chat` in comms' API reads it at each call. |
-| `[connector] steer_words` | `true` | | a message the connector's `send` sends with the operator's own words (its `words` input) goes into the recipient agent's running turn, between two of its tool calls, as `--interrupt` mail does (README, "The operator's words in a message"). Off, it waits until that turn ends, as everything else a chat writes does; `send`'s `steer: false` makes one message wait whatever this says. Read at each send. |
+| `[connector] steer_words` | `true` | | a message the connector's `send` sends with the operator's own words (its `words` input) goes into the recipient agent's running turn, between two of its tool calls, as mail sent with `--steer` does (README, "The operator's words in a message"). Off, it waits until that turn ends, as everything else a chat writes does; `send`'s `steer: false` makes one message wait whatever this says. Read at each send. |
 | `[connector] ring_text` | `true` | | a ring carries the messages' text in comms' frame, redacted and capped. Off, a ring carries only Moxi's fixed notice (how many messages wait and from whom), and the chat reads them with `check_messages`. Read at the connector's start. |
 | `[connector] claude` | `""` | | the `claude` command a ring runs, or its path. Empty: `claude` on PATH, searched at each look. Set it where the connector's service environment has no `claude` on PATH. Read at the connector's start. |
 | `[connector] ring_alert_to` | `[]` | | names told, besides `[policy] queue_owner`, when mail can no longer wake the chat: its session was refused as archived or not found, rings to it fail, or the `claude` command can't be found or started (README, "Rings"). One message each time, and never to `[connector] identity` itself. A bare name is global, `name@scope` names that scope. Read at each alert. |
@@ -198,7 +198,7 @@ A row's `takes_policy_directors = false` opts that agent out of `[policy] direct
 keeps its own `directors`. A roster launch takes `[policy] directors` from the box's own
 config even when `--config PATH` names another file.
 
-A row's `steered_by` says whose `--interrupt` mail goes into that agent's running turn:
+A row's `steered_by` says whose mail sent with `--steer` goes into that agent's running turn:
 `"anyone"`, `"director"` or `"nobody"`, as `--steered-by` does on a launch; a row
 without it lets every sender steer. Any other value (another word or case, an empty
 text, a list, `true`) is refused by `moxi config set` and `check`, and by a launch from a
@@ -252,7 +252,7 @@ nothing. You don't set these by hand, except to drive a test identity from a she
 | `MOXI_COMMS_GLOBAL` | `1` for a global identity |
 | `MOXI_COMMS_DIRECTORS` | the identity's directors, qualified, comma-separated: its launch's own, then the box's policy directors it takes |
 | `MOXI_COMMS_POLICY_DIRECTORS` | the part of `MOXI_COMMS_DIRECTORS` only `[policy] directors` gave |
-| `MOXI_COMMS_STEERED_BY` | whose `--interrupt` mail goes into the session's running turn, as the launch's `--steered-by` said: `anyone`, `director` or `nobody`. Unset when it said nothing, and then every sender's does |
+| `MOXI_COMMS_STEERED_BY` | whose mail sent with `--steer` goes into the session's running turn, as the launch's `--steered-by` said: `anyone`, `director` or `nobody`. Unset when it said nothing, and then every sender's does |
 | `MOXI_COMMS_LEAD` | the session's lead, qualified, from `--lead` or the agent whose session ran the launch command; unset when there is none, or when the launch declared a director. It counts for steering alone |
 | `MOXI_COMMS_PROJECT` | the project key the wrapper computed; also an override of it |
 
