@@ -146,13 +146,23 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   turns; when it can't, it keeps the stored reading and says why, and it waits
   `limits.codex_pull_after_s` again before the next try.
 - **Claude** readings come from Claude Code's own session report, which turns hands
-  usage after each turn. Without turns there are none, and Claude's rows say so. A
-  headless `claude -p` run has no turns endpoint, so it gives no Claude reading.
+  usage after each turn. Without turns there are none, and Claude's rows say so. When
+  an account's latest report is at least `limits.claude_pull_after_s` seconds old
+  (600 by default, 60 or more), usage asks Claude Code 2.1.353 or later for its plan
+  limits. It uses that account's sign-in and sends no prompt or model request. The
+  answer carries Claude Code's fetch time. Usage keeps it only if it was fetched no
+  more than five minutes before the command started.
+
+  Each start rewrites the account's `.claude.json`, may renew its sign-in, and keeps
+  one of the five most recent backups. If something asks for the limits all day, the
+  backups can all be from the last hour. To stop these reads, turn off "Read idle
+  Claude accounts" in Settings or set `limits.pull_claude = false`.
 - A harness with a usage-command reader is read by running that harness's own
   usage command (its reader says how often, and the switch that turns it off).
   Before each run the runner checks the program's version, runs the command in
-  an empty folder with a 10-second deadline, and ends only the process it
-  started if the deadline passes or the wait is interrupted. A failed read
+  an empty folder with a 10-second deadline. At the deadline the runner ends Claude
+  Code's process tree. For commands without input it ends the process it started.
+  A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
 - **Muse** readings come from `muse usage --json`, run when the newest Muse reading is
@@ -198,7 +208,9 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
-`reset` or `unavailable` with the reason. Claude's row takes the reading with the latest
+`reset` or `unavailable` with the reason. A direct Claude answer supplies a 5-hour or
+7-day row until a session reports that window again. A direct answer supplies no start,
+pace or projection. Among Claude session readings, the one with the latest
 future reset time, so an idle session's old number never passes for fresh; on a tie the
 newest reading, or the highest percent among readings observed within 15 minutes of it,
 so a counter cleared before its reset shows its new number. Codex's takes the newest
@@ -309,9 +321,7 @@ An entry with a floor waits while one of these holds on a window the floor appli
 unless it sets `when_usage_points_unknown = "go"` (reason `usage-points-unknown`; the
 marks' `when_unknown` never admits it):
 
-- The account's reading is stale or missing. The next reading of the account clears it.
-  A Claude account is read only through a live session there, so an idle one waits until
-  a session runs on it, even when its rate is known.
+- The reading is stale or missing. A reading that names this window clears it.
 - The harness has no profile for the work label: it ended no such job in the last 30
   days. One ended job clears it, from an entry with no floor or with `go`.
 - The profile holds a job on a model with no price. The model's price clears it at once,

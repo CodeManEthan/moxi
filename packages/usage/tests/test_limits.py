@@ -70,6 +70,21 @@ def row(result, harness, label):
     return found
 
 
+def test_a_session_report_at_the_answers_time_takes_precedence():
+    conn = readings.open_store()
+    try:
+        readings.keep_claude_answer(conn, "claude", [
+            claude(79, 300, NOW + 2 * HOUR, NOW - MIN),
+            claude(79, 10080, NOW + 2 * DAY, NOW - MIN),
+        ])
+    finally:
+        conn.close()
+    put(claude(42, 300, NOW + HOUR, NOW - MIN))
+    result = limits.limits(harness="claude", now=NOW, pull=False)
+    assert row(result, "claude", "5h").used_percent == 42
+    assert row(result, "claude", "7d").used_percent == 79
+
+
 # --- windows and labels ---------------------------------------------------------------
 
 @pytest.mark.parametrize("minutes, limit_id, slot, text", [

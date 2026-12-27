@@ -117,7 +117,7 @@ def test_a_stale_reading_with_a_known_rate_follows_when_usage_points_unknown():
     later = now + 3_600
     answer = ask(floor(10), now=later)
     assert answer.reason == "usage-points-unknown" and not answer.has_room
-    assert "The next reading of the account clears it" in answer.why
+    assert "A reading that names this window clears it" in answer.why
     assert ask(floor(10, when_usage_points_unknown="go"), now=later).has_room
 
 
