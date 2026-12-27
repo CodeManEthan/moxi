@@ -5,8 +5,8 @@ import { askWords as sessionsAskWords } from "../../../sessions/web/src/asks.ts"
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  askTitle, askWords, asksBySession, nextShowAt, parseInteractions, Records, SEVERAL, SHOW_AFTER_S,
-  TITLE_MAX_CHARS, WAITING_ON_YOU,
+  askKey, AskRecords, askTitle, askWords, nextShowAt, parseAsks, parseInteractions, Records, SEVERAL,
+  SHOW_AFTER_S, TITLE_MAX_CHARS, WAITING_ON_YOU, waitsBySession,
 } from "../src/ask-words.ts";
 import { asksRow, NEEDS } from "../src/asks-model.ts";
 import { homeFacts } from "../src/facts-model.ts";
@@ -32,8 +32,20 @@ const session = (key, id, extra = {}) => ({
            stale: false, ready: null, at: NOW, ended_at: null, live_error: null, interactions: 1 },
   agents: null, read_error: null, ended_at: null, has_box: false, unread_since: null, typed_name: null, ...extra });
 const list = (sessions) => ({ listed: true, detail: null, home: "/home/you", reach: null, sessions });
+/** The reads: `/api/interactions`'s records, `/api/asks`'s, and when each listed ask counts from. */
+const reads = (interactions, asks = null, countFrom = undefined) => ({ interactions, asks, countFrom });
+/** Home's row; `records` are `/api/interactions`'s, unless they are reads already. */
 const row = (sessions, records, facts = {}, now = NOW, hasSessions = false) =>
-  asksRow(list(sessions), records, facts, now, UTC, { hasSessions });
+  asksRow(list(sessions), Array.isArray(records) || records === null ? reads(records) : records, facts, now, UTC,
+          { hasSessions });
+/** A Claude Code session, which counts no requests in its facts and lists them in `asks`. */
+const claude = (key, id, asks, extra = {}) => {
+  const base = session(key, id, { harness: "claude", asks, ...extra });
+  return { ...base, facts: { ...base.facts, interactions: null } };
+};
+/** A Claude Code ask as `/api/asks` gives it: `Use a tool`, the command its own title. */
+const claudeAsk = (interaction, key, id, opened, own = "git push") => ({
+  ...ask(interaction, id, opened, own, "Use a tool"), session_key: key, options: [] });
 
 // -- the words -------------------------------------------------------------------------------
 
@@ -89,14 +101,123 @@ test("requests group by their endpoint, oldest first; with a time, only those op
   const records = [ask("i3", B, at("14:10")), ask("i2", A, at("14:05")), ask("i1", A, at("14:02")),
                    ask("i4", null, at("14:01"))];
   const sessions = [session("grok-a", A), session("grok-b", B)];
-  const all = asksBySession(records, sessions);
+  const all = waitsBySession(sessions, reads(records));
   assert.deepEqual([...all.keys()], ["grok-a", "grok-b"]);
-  assert.deepEqual(all.get("grok-a").map((one) => one.interaction), ["i1", "i2"]);
+  assert.deepEqual(all.get("grok-a").records.map((one) => one.interaction), ["i1", "i2"]);
+  assert.deepEqual([all.get("grok-a").since, all.get("grok-a").from], [at("14:02"), at("14:02")]);
   const fresh = at("14:10");
-  assert.deepEqual([...asksBySession(records, sessions, fresh + 0.5).keys()], ["grok-a"]);
-  assert.deepEqual([...asksBySession(records, sessions, fresh + 1).keys()], ["grok-a", "grok-b"]);
-  assert.equal(nextShowAt(records, fresh + 0.5), fresh + 1);
-  assert.equal(nextShowAt(records, fresh + 1), null);
+  assert.deepEqual([...waitsBySession(sessions, reads(records), fresh + 0.5).keys()], ["grok-a"]);
+  assert.deepEqual([...waitsBySession(sessions, reads(records), fresh + 1).keys()], ["grok-a", "grok-b"]);
+  assert.equal(nextShowAt(sessions, reads(records), fresh + 0.5), fresh + 1);
+  assert.equal(nextShowAt(sessions, reads(records), fresh + 1), null);
+});
+
+test("/api/asks parses its own value, and a closed or broken record is dropped", () => {
+  const good = claudeAsk("claude:t1", "claude-a", A, at("14:02"));
+  assert.deepEqual(parseAsks({ asks: [good, { ...good, interaction: "claude:t2", closed_at: 1 }, null] })
+    .map((one) => [one.interaction, one.session_key]), [["claude:t1", "claude-a"]]);
+  assert.equal(parseAsks({ interactions: [good] }), null);
+  assert.equal(parseAsks([good]), null);
+  assert.equal(parseAsks(null), null);
+});
+
+// -- the two ways to read --------------------------------------------------------------------
+
+test("a session whose asks list ids waits on them, joined to /api/asks by id and endpoint", () => {
+  const sessions = [claude("claude-a", A, ["claude:t1"])];
+  const one = claudeAsk("claude:t1", "claude-a", A, at("14:02"));
+  const found = waitsBySession(sessions, reads([], [one]));
+  assert.deepEqual(found.get("claude-a"), { records: [one], since: at("14:02"), from: at("14:02") });
+  // Another endpoint's ask of the same id is not this one's.
+  const theirs = { ...one, session_key: "claude-b" };
+  assert.deepEqual(waitsBySession(sessions, reads([], [theirs])).get("claude-a"), { records: [], since: null, from: null });
+  // /api/interactions doesn't speak for a session whose asks is a list.
+  assert.equal(waitsBySession([claude("claude-a", A, [])], reads([ask("i1", A, 1)], [one])).size, 0);
+});
+
+test("asks null is read as an older turns is: by /api/interactions; an empty list is not null", () => {
+  const acp = ask("i1", A, at("14:02"));
+  for (const asks of [null, undefined]) {
+    const one = session("grok-a", A, asks === null ? { asks } : {});
+    assert.deepEqual(waitsBySession([one], reads([acp], [])).get("grok-a").records, [acp]);
+    assert.equal(row([one], [acp]).items[0].words, "asks: git push");
+  }
+  const empty = session("grok-a", A, { asks: [] });
+  assert.equal(waitsBySession([empty], reads([acp], [])).size, 0);
+  assert.equal(row([empty], [acp]), null);
+});
+
+test("one ask in another's place: no words until its own record is read, then its own", () => {
+  const first = claudeAsk("claude:t1", "claude-a", A, at("14:02"), "git push");
+  const second = claudeAsk("claude:t2", "claude-a", A, at("14:10"), "rm -rf build");
+  const before = [claude("claude-a", A, ["claude:t1"])];
+  assert.equal(row(before, reads([], [first])).items[0].words, "asks: git push");
+  const after = [claude("claude-a", A, ["claude:t2"])];
+  const seen = new Map([[askKey("claude-a", "claude:t2"), at("14:10")]]);
+  const waiting = row(after, reads([], [first], seen));
+  assert.deepEqual(waiting.items, [{ key: `claude/${A}`, title: "claude-a · started today 08:20",
+                                     words: WAITING_ON_YOU, href: "/m/turns/session/claude-a" }]);
+  assert.deepEqual(waiting.parts, [{ text: "claude-a · started today 08:20", heavy: true }, { text: " · waiting on you" }]);
+  assert.equal("time" in waiting, false);
+  const fact = homeFacts(list(after), reads([], [first], seen), NOW).facts[0];
+  assert.deepEqual(fact, { key: `claude/${A}`, mark: "working", words: WAITING_ON_YOU, yours: true });
+  const read = row(after, reads([], [first, second], seen));
+  assert.deepEqual([read.items[0].words, read.items[0].detail, read.time], ["asks: rm -rf build", "since 14:10", "since 14:10"]);
+  assert.equal(homeFacts(list(after), reads([], [second], seen), NOW).facts[0].since, "2026-11-18T14:10:00.000Z");
+});
+
+test("a Claude Code session and an ACP one wait side by side, by when each asked", () => {
+  const sessions = [claude("claude-a", A, ["claude:t1", "claude:t2"]), session("grok-b", B)];
+  const asks = [claudeAsk("claude:t1", "claude-a", A, at("14:05"), "git push"),
+                claudeAsk("claude:t2", "claude-a", A, at("14:07"), "npm publish")];
+  const found = row(sessions, reads([ask("i1", B, at("14:01"))], asks));
+  assert.deepEqual(found.items.map((item) => [item.key, item.words, item.detail]), [
+    [`grok/${B}`, "asks: git push", "since 14:01"],
+    [`claude/${A}`, SEVERAL, "since 14:05"],
+  ]);
+  assert.equal(found.time, "since 14:01");
+  // While one of them isn't read, the row gives no time; the other item keeps its own.
+  const half = row(sessions, reads([ask("i1", B, at("14:01"))], asks.slice(0, 1),
+                                   new Map([[askKey("claude-a", "claude:t2"), at("14:08")]])));
+  assert.deepEqual(half.items.map((item) => [item.key, item.words, item.detail ?? null]), [
+    [`grok/${B}`, "asks: git push", "since 14:01"],
+    [`claude/${A}`, WAITING_ON_YOU, null],
+  ]);
+  assert.equal("time" in half, false);
+});
+
+test("a failed refresh keeps an already shown ask in Home's row and facts", async () => {
+  const sessions = [claude("claude-a", A, ["claude:t1"])];
+  const answers = [{ status: 200, data: { asks: [claudeAsk("claude:t1", "claude-a", A, NOW - 10)] } },
+                   { status: 503, data: null }];
+  const asks = new AskRecords(async () => answers.shift(), () => {});
+  asks.sessions(sessions, NOW);
+  await settle();
+  const snapshot = () => reads(null, asks.records, asks.countFrom);
+  assert.equal(row(sessions, snapshot()).items[0].words, "asks: git push");
+  assert.equal(homeFacts(list(sessions), snapshot(), NOW).facts[0].yours, true);
+
+  await asks.refresh();
+  const now = NOW + 0.2;
+  const found = row(sessions, snapshot(), {}, now);
+  assert.ok(found, "Home still counts the listed ask");
+  assert.deepEqual([found.items[0].words, found.items[0].detail, found.time],
+                   [WAITING_ON_YOU, undefined, undefined]);
+  assert.deepEqual(homeFacts(list(sessions), snapshot(), now).facts[0],
+                   { key: `claude/${A}`, mark: "working", words: WAITING_ON_YOU, yours: true });
+});
+
+test("Home waits a second from when an ask's id was first seen, until its record is read", () => {
+  const sessions = [claude("claude-a", A, ["claude:t1"])];
+  const seen = new Map([[askKey("claude-a", "claude:t1"), NOW - 0.5]]);
+  assert.equal(row(sessions, reads([], [], seen)), null);
+  assert.equal(nextShowAt(sessions, reads([], [], seen), NOW), NOW + 0.5);
+  assert.notEqual(row(sessions, reads([], [], seen), {}, NOW + 0.5), null);
+  // An id with no moment known shows on Live sessions, which gives no time, and not on Home.
+  assert.equal(row(sessions, reads([], [])), null);
+  assert.equal(waitsBySession(sessions, reads([], [])).size, 1);
+  // Once read, it counts from its own opened_at.
+  assert.notEqual(row(sessions, reads([], [claudeAsk("claude:t1", "claude-a", A, NOW - 5)], seen)), null);
 });
 
 // -- Home's row ------------------------------------------------------------------------------
@@ -151,7 +272,7 @@ test("a request younger than a second, none open, an unread list or unread reque
 
 test("a waiting session's fact keeps its mark, says waiting on you since its oldest ask, and is yours", () => {
   const records = [ask("i2", A, at("14:06")), ask("i1", A, at("14:02")), ask("i3", B, NOW - 0.2)];
-  const found = homeFacts(list([session("grok-a", A), session("grok-b", B)]), records, NOW);
+  const found = homeFacts(list([session("grok-a", A), session("grok-b", B)]), reads(records), NOW);
   assert.deepEqual(found.facts, [
     { key: `grok/${A}`, mark: "working", words: "waiting on you", since: "2026-11-18T14:02:00.000Z", yours: true },
     { key: `grok/${B}`, mark: "working", words: "working", since: "2026-11-18T14:00:00.000Z" },
@@ -164,11 +285,11 @@ test("the count and facts join only the endpoint that owns a shared session id",
   const owned = ask("i1", A, at("14:02"));
   const records = parseInteractions([owned]);
   assert.deepEqual(row(sessions, records).items.map((item) => item.key), [`grok/${A}`]);
-  assert.deepEqual(homeFacts(list(sessions), records, NOW).facts.filter((fact) => fact.yours)
+  assert.deepEqual(homeFacts(list(sessions), reads(records), NOW).facts.filter((fact) => fact.yours)
     .map((fact) => fact.key), [`grok/${A}`]);
   const unknown = parseInteractions([{ ...owned, session_key: undefined }, { ...owned, session_id: B }]);
   assert.equal(row(sessions, unknown), null);
-  assert.equal(homeFacts(list(sessions), unknown, NOW).facts.some((fact) => fact.yours), false);
+  assert.equal(homeFacts(list(sessions), reads(unknown), NOW).facts.some((fact) => fact.yours), false);
 });
 
 // -- the reader ------------------------------------------------------------------------------
@@ -205,3 +326,90 @@ for (const staleHasAsk of [true, false]) {
     assert.equal(changes, 1);
   });
 }
+
+// -- the asks reader -------------------------------------------------------------------------
+
+/** Lets every read already answered run to its end. */
+const settle = () => new Promise((done) => setImmediate(done));
+
+test("the asks reader reads nothing while no id is listed, and reads when a listed id isn't held", async () => {
+  const answers = [];
+  let reads_made = 0;
+  let changes = 0;
+  const asks = new AskRecords(async () => {
+    reads_made += 1;
+    return answers.shift();
+  }, () => { changes += 1; });
+  await asks.refresh();
+  asks.sessions([session("grok-a", A)], NOW);
+  asks.sessions([session("grok-a", A, { asks: [] })], NOW);
+  await asks.refresh();
+  assert.deepEqual([reads_made, asks.records], [0, null]);
+  answers.push({ status: 200, data: { asks: [claudeAsk("claude:t1", "claude-a", A, 1)] } });
+  asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW);
+  await settle();
+  assert.deepEqual([reads_made, changes, asks.records.map((one) => one.interaction)], [1, 1, ["claude:t1"]]);
+  assert.deepEqual([...asks.countFrom], [[askKey("claude-a", "claude:t1"), 1]]);
+  // Held, so the next list makes no read; the timer's refresh still reads while it is listed.
+  asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW + 1);
+  answers.push({ status: 503, data: null });
+  await asks.refresh();
+  assert.deepEqual([reads_made, changes, asks.records], [2, 2, null]);
+  asks.close();
+});
+
+test("the asks reader reads once for a set of ids a read came back without, and again for a new set", async () => {
+  const answers = [{ status: 200, data: { asks: [] } }, { status: 404, data: null }];
+  let reads_made = 0;
+  const asks = new AskRecords(async () => {
+    reads_made += 1;
+    return answers.shift();
+  }, () => {});
+  const t1 = [claude("claude-a", A, ["claude:t1"])];
+  asks.sessions(t1, NOW);
+  await settle();
+  assert.equal(reads_made, 1);
+  asks.sessions(t1, NOW + 1);
+  asks.sessions(t1, NOW + 2);
+  await settle();
+  assert.equal(reads_made, 1);
+  assert.deepEqual([...asks.countFrom.values()], [NOW]);
+  asks.sessions([claude("claude-a", A, ["claude:t2"])], NOW + 3);
+  await settle();
+  assert.equal(reads_made, 2);
+  // A 404, an older turns' answer, is no records at all.
+  assert.equal(asks.records, null);
+  assert.deepEqual([...asks.countFrom], [[askKey("claude-a", "claude:t2"), NOW + 3]]);
+  asks.close();
+});
+
+test("the asks reader takes a list that changes while its read is out, and a failed read is null", async () => {
+  const held = [Promise.withResolvers(), Promise.withResolvers()];
+  let reads_made = 0;
+  const asks = new AskRecords(() => held[reads_made++].promise, () => {});
+  asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW);
+  asks.sessions([claude("claude-a", A, ["claude:t2"])], NOW);
+  held[0].resolve({ status: 200, data: { asks: [claudeAsk("claude:t1", "claude-a", A, 1)] } });
+  await settle();
+  assert.equal(reads_made, 2);
+  held[1].reject(new Error("no answer"));
+  await settle();
+  assert.deepEqual([reads_made, asks.records], [2, null]);
+  asks.close();
+});
+
+test("a queued asks read makes no request if the list clears before it starts", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  let reads_made = 0;
+  const asks = new AskRecords(() => {
+    reads_made += 1;
+    return promise;
+  }, () => {});
+  asks.sessions([claude("claude-a", A, ["claude:t1"])], NOW);
+  asks.sessions([claude("claude-a", A, ["claude:t2"])], NOW);
+  asks.sessions([claude("claude-a", A, [])], NOW);
+  resolve({ status: 200, data: { asks: [claudeAsk("claude:t1", "claude-a", A, 1)] } });
+  await settle();
+  assert.equal(reads_made, 1);
+  asks.close();
+});
