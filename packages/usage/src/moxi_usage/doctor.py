@@ -39,10 +39,9 @@ at what usage's answers rest on:
   many it deleted and kept; `warn` when one could not be deleted, or when the worker
   ceiling runs (by `ceiling.enabled`, or by turns' `guards.run` as turns' guard loader reports
   it) while `ceiling.warn_tokens` or `ceiling.hard_tokens` is 0, so it allows every call.
-* `turns`: `off`, needing turns, when turns is not installed, saying what needs it; else
-  `ok`, naming
-  the events usage registers with turns and what each is for, and its two guards, the
-  worker ceiling's and the stop's.
+* `turns`: `off` when turns is absent, listing features that need it, including Claude
+  session limit reports. With turns installed it is `ok` and names usage's events and
+  guards, the worker ceiling and the stop.
 * `notices`: off; or warns when delivery is unavailable or unsafe, a send was refused,
   a firing has no outcome, a configured window is not among its reader's windows, or
   a notice asks to steer a live recipient that will read it at the turn's end.
@@ -704,7 +703,7 @@ TURNS_EVENTS = {
     "prompt": "the lines still waiting for the session",
     "turn": "a turn's end, for the crossing's reminder",
     "gone": "forgetting a session's fired marks",
-    "usage": "Claude limits",
+    "usage": "Claude session limit reports",
     "codex_limits": "Codex limits from the app-server",
 }
 

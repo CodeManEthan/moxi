@@ -76,7 +76,9 @@ _ENV_KEYS = (
 @pytest.fixture
 def stand_in(monkeypatch, tmp_path):
     state = SimpleNamespace(now=NOW, turns=True)
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.turns)
+    available = modules.available
+    monkeypatch.setattr(modules, "available",
+                        lambda name: state.turns if name == "turns" else available(name))
     clock = SimpleNamespace(time=lambda: state.now)
     monkeypatch.setattr(limit_commands, "time", clock)
     monkeypatch.setattr(limits, "time", clock)
@@ -195,12 +197,14 @@ def test_a_recent_repeat_keeps_a_busy_account_from_starting_claude(stand_in):
     assert not calls()
 
 
-@pytest.mark.parametrize("why", ("no-turns", "no-pull", "turned-off", "signed-out", "open-span"))
+@pytest.mark.parametrize("why", (
+    "no-turns-and-turned-off", "no-pull", "turned-off", "signed-out", "open-span",
+))
 def test_unavailable_accounts_start_nothing(stand_in, why):
     pull = why != "no-pull"
-    if why == "no-turns":
+    if why == "no-turns-and-turned-off":
         stand_in.turns = False
-    if why == "turned-off":
+    if why in ("no-turns-and-turned-off", "turned-off"):
         write_config("[limits]\npull_claude = false\n")
     if why == "signed-out":
         signin._store(signin.Result("claude", "claude", signin.SIGNED_OUT, NOW - 10),
@@ -211,8 +215,8 @@ def test_unavailable_accounts_start_nothing(stand_in, why):
                 "INSERT INTO signin_spans (usage_account_id, harness, started_at) "
                 "VALUES ('claude', 'claude', ?)", (NOW - 100,))
     expected = {
-        "no-turns": "turns is not installed",
-        "no-pull": "no Claude session has reported this window",
+        "no-turns-and-turned-off": "turns is not installed",
+        "no-pull": "Claude has not reported this window",
         "turned-off": "limits.pull_claude",
         "signed-out": "sign in with `claude auth login`",
         "open-span": "folder is signed in to another account",
@@ -367,11 +371,24 @@ def test_only_a_session_report_of_the_same_window_overrides_an_answer(stand_in):
     assert rows()["5h"].used_percent == 58
 
 
-def test_the_cli_names_an_explicit_absence_and_shows_the_other_window(stand_in, capsys):
+def test_the_cli_reads_claude_without_turns(stand_in, capsys):
+    stand_in.turns = False
+    assert not modules.available("turns")
     assert cli.main(["limits", "--harness", "claude"]) == 0
     printed = capsys.readouterr().out
     assert "5h Claude reports no such window for this account now" in printed
     assert "7d 46% used, resets " in printed and "as of 30s ago" in printed
+    assert "turns is not installed" not in printed
+    assert len(calls()) == 2
+
+    found = limits.window("claude", "plan", WEEK, now=NOW)
+    assert found.row.used_percent == 46.3
+    assert limits.readings("claude", "plan", WEEK, now=NOW) is None
+    mark = {"marks": [{"window": "7d", "percent": 80}]}
+    assert limits.room("claude", mark, now=NOW, pull=False).reason == "under"
+
+    session(("seven_day", 47), at=NOW - 10)
+    assert limits.readings("claude", "plan", WEEK, now=NOW).used_percent == 47
 
 
 def test_direct_answers_leave_plan_rates_job_boundaries_resets_and_projections_alone(

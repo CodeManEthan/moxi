@@ -38,7 +38,7 @@ def turns(monkeypatch):
             return None, state.why
         return pull, None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -354,7 +354,7 @@ def test_a_window_no_longer_reported_still_counts_as_reset_room():
 def test_a_window_with_no_reading_is_unread_and_names_the_history():
     five = ask("claude", {"marks": [percent("5h", 90)]})
     assert five.reason == "unread" and five.has_room is False and five.window == "5h"
-    assert "no Claude session has reported this window in the last 8 days" in five.why
+    assert "Claude has not reported this window in the last 8 days" in five.why
     short = ask("claude", {"marks": [percent("60m", 50)]})
     assert short.reason == "unread" and short.window == "60m"
     scoped = ask("claude", {"marks": [percent("7d opus", 80)]})
@@ -372,7 +372,7 @@ def test_a_scoped_window_that_has_been_read_is_judged():
     assert answer.used_percent == 30.0
 
 
-def test_no_percent_and_turns_absent_are_unavailable(turns):
+def test_unavailable_marks_say_whether_they_need_turns(turns):
     put(claude(None, 300, NOW + HOUR, NOW - MIN))
     missing = ask("claude", {"marks": [percent("5h", 90)]})
     assert missing.reason == "unavailable" and "has no percent" in missing.why

@@ -360,7 +360,7 @@ def test_a_window_with_no_fresh_row_is_refused_as_the_opened_window_is(clock, mo
     assert "no fresh reading" in refused("/api/readings", **query)
     put(week(40, "2026-10-08T07:00"))
     assert get("/api/readings", **query)["used_percent"] == 40.0
-    monkeypatch.setattr(limits, "_turns_available", lambda: False)       # Claude, no turns
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: False)
     assert "no fresh reading" in refused("/api/readings", **query)
     assert "1 or more" in refused("/api/readings", **{**query, "minutes": "0"})
 

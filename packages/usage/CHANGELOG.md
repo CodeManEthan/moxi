@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Usage can read an idle Claude account's 5-hour and weekly limits on installs without
+  turns.
+
 - With a core that lists what an install chose, `moxi install usage` no longer asks about
   the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
   the notices stay off until you turn them on, and the list at the end of the install
