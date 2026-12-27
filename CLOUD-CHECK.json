@@ -1,0 +1,17 @@
+{
+  "tip": "e19ca1614d1091311d60fea51c090d02d4925da5",
+  "base": "2d71795e060f881eee30be609b0be9df4266873d",
+  "command": "uv run --locked moxi-dev check --base 2d71795e060f881eee30be609b0be9df4266873d",
+  "exit": 0,
+  "packages": {
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1
+  },
+  "duration_s": 381,
+  "notes": "services: 2357 passed, 1 skipped. git 2.43.0 is older than 2.54 (git-core PPA blocked by proxy); Chromium linked from preinstalled build 1243 as 1248; memory not capped (no systemd user manager)."
+}
