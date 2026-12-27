@@ -1,0 +1,17 @@
+{
+  "tip": "ddd7372f50d89cd6ac203f41419009a15ed3a0f5",
+  "base": "6149eed019d956abf577d60056cf0b497c173163",
+  "command": "uv run --locked moxi-dev check --base 6149eed019d956abf577d60056cf0b497c173163",
+  "exit": 0,
+  "packages": {
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "memory": 4
+  },
+  "duration_s": 301,
+  "notes": "memory suite 2061 passed, 4 skipped, browser tests included (Chromium 1243 symlinked as 1248). git 2.43.0 (PPA blocked); memory not capped (no systemd user manager)."
+}
