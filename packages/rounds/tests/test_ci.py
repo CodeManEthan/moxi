@@ -458,7 +458,9 @@ OLD_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
             "browser (cache, firefox)", "browser-other (ui, macos-latest, webkit)"]
 NEW_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
             "browser (ui, firefox, 1 of 2)", "browser (ui, firefox, 2 of 2)",
-            "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
+            "browser (launcher, chromium, 1 of 3)",
+            "browser (launcher, chromium, 2 of 3)",
+            "browser (launcher, chromium, 3 of 3)",
             *_LAUNCHER_FIREFOX, "browser (cache, chromium)", "browser (cache, firefox)",
             "browser (every part)", "browser-other (ui, macos-latest, webkit)"]
 #: The full run's entry that reads the browser jobs by pattern, with no pick.
@@ -501,6 +503,30 @@ def test_two_parts_of_three_read_green_alone_and_red_beside_a_red_count_of_the_p
         picked=("launcher",))
     assert whole == ci.RED
     assert readings(flow)[-1] == ("browser (every part)", ci.RED)
+
+
+@pytest.mark.parametrize("parts", [2, 3], ids=["two-parts", "three-parts"])
+def test_a_candidate_reads_its_own_launcher_chromium_split(parts):
+    chromium = [f"browser (launcher, chromium, {part} of {parts})"
+                for part in range(1, parts + 1)]
+    count = "browser (every part)"
+    picks = {None: ["launcher"], "scoped (*)": ["launcher"],
+             "browser (*)": [*chromium, *_LAUNCHER_FIREFOX, count]}
+    fixed = [*(job(name) for name in AFTER.jobs), job("scoped (launcher)"),
+             *(job(name) for name in _LAUNCHER_FIREFOX)]
+
+    for seen, conclusion, expected in [
+        (chromium, "success", ci.GREEN),
+        (chromium[:-1], "failure", ci.RED),
+    ]:
+        jobs = [*fixed, *(job(name) for name in seen), job(count, conclusion=conclusion)]
+        (flow,), whole = ci.reading([AFTER], IDS, [run()], TIP, jobs_of=lambda one: jobs,
+                                    picked_of=lambda one: picks)
+        each = dict(readings(flow))
+        assert whole == expected
+        assert each[count] == expected
+        assert {name for name in each if name.startswith("browser (launcher, chromium, ")} \
+            == set(seen)
 
 
 def test_a_skipped_part_reads_skipped_and_the_red_count_of_the_parts_reads_red():

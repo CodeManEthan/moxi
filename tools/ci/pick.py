@@ -90,8 +90,7 @@ BROWSER_ENGINES = ("chromium", "firefox")
 #: `browser (<package>, <engine>)`; a part's job is `browser (<package>, <engine>, k of
 #: n)`.
 BROWSER_PARTS: dict[tuple[str, str | None], int] = {
-    ("launcher", "chromium"): 2,
-    ("launcher", "firefox"): 3,
+    ("launcher", None): 3,
     ("ui", "firefox"): 2,
 }
 
