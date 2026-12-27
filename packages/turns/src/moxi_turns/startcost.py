@@ -124,13 +124,13 @@ _TRUE = frozenset({"1", "true", "yes", "on"})
 class PreviewRequest:
     """What a preview is asked about: the launch about to start. `cwd` may not exist yet;
     `name` is the agent's name, or None; `settings` the launch's settings (`model` among
-    them); `env` the launch's environment, kept out of the `repr`. A preview gets its own
-    read-only copies of both."""
+    them); and `env` the launch's environment. A preview gets its own read-only copies
+    of `settings` and `env`, both kept out of the `repr`."""
 
     harness: str
     cwd: str
     name: str | None = None
-    settings: Mapping[str, object] = field(default_factory=dict)
+    settings: Mapping[str, object] = field(default_factory=dict, repr=False)
     env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 

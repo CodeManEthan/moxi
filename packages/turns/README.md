@@ -1100,7 +1100,9 @@ through the same Unix-socket link on Linux, macOS and Windows. The "Codex hook r
 row also runs the hook's command there. The row fails when the ping the hook names is
 gone, as after the environment that wrote it moved. If you turn turns' hook off in Codex's
 hook review, `moxi install turns` turns it back on; it leaves your own hooks' settings as
-they are. Code mode's `wait` reaches no hook.
+they are. Code mode's `wait` reaches no hook. Another module asks about any hook of yours
+with `moxi_turns.codex_hook_trust(file, event, group)`, which reads Codex's files and
+starts nothing.
 
 Text a Codex agent types into a program that is already running reaches no guard: Codex
 calls no hook for it. A Codex Moxi started keeps its live terminal, and with a

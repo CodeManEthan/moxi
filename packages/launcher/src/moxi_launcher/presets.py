@@ -33,6 +33,10 @@ seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a 
 other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
 notes' folder for it, made at launch.
 
+`steered_by`, who may steer a session in the middle of its turn, may stand in `[defaults]`
+as in a preset. comms' wrapper takes `director`, `scope` and `steered_by` only for a launch
+with an identity: one without that chose any of them is warned that it is ignored.
+
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
 most one preset, a seat or a project preset, and never draws values from a second. Where
@@ -3063,7 +3067,7 @@ def resolve(request, *, presets: Presets | None = None,
 
     if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
-        for name in ("director", "scope"):
+        for name in ("director", "scope", catalog.STEERED_BY):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
@@ -3650,6 +3654,17 @@ def comms_has_policy(api: object | None) -> bool:
     its API offers `policy_directors`. False with no comms, and from a comms older than
     that call, whose wrappers refuse the flag."""
     return api is not None and getattr(api, "policy_directors", None) is not None
+
+
+def comms_steered_by(api: object | None) -> frozenset[str]:
+    """The comms wrappers, by the word after `moxi comms`, that take `--steered-by` and
+    `--lead`: `STEERED_BY_WRAPPERS` in comms' API. Empty with no comms, from a comms older
+    than that name, and for a value of another kind, so a launch beside such a comms
+    passes neither flag."""
+    value = getattr(api, "STEERED_BY_WRAPPERS", None) if api is not None else None
+    if not isinstance(value, (frozenset, set, tuple, list)):
+        return frozenset()
+    return frozenset(name for name in value if isinstance(name, str))
 
 
 def codex_host() -> str | None:
@@ -4320,6 +4335,7 @@ __all__ = [
     "comms_ends_on_bind_timeout",
     "comms_has_policy",
     "comms_headless",
+    "comms_steered_by",
     "comms_wrapper",
     "defaults_problems",
     "harness_of",

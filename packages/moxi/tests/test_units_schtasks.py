@@ -2413,7 +2413,9 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
     3, each under `\\\\MoxiTest\\\\` with a name of its own, and reads them through the
     backend: the timer's next run and schedule, no next run once it is disabled, and the
     daemon's exit once it has ended. Both are deleted whatever happens. A task the
-    runner's account may not register skips with what Task Scheduler answered."""
+    runner's account may not register skips with what Task Scheduler answered. The first
+    PowerShell read on a busy runner can run past its limit, so a read that gave no answer
+    is asked again, twice at most, and a failure names every reason."""
     import secrets
     import time
 
@@ -2448,6 +2450,15 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
         if not ran.ok:
             pytest.skip(f"Task Scheduler refused to register {task} here: {ran.failure()}")
 
+    def read_timer(unit: UnitRef):
+        whys = []
+        for _ in range(3):
+            [state] = owner.status([unit], fence)
+            if state.enabled is not None:
+                return state
+            whys.append(state.detail)
+        pytest.fail("no read of the task said whether it is disabled: " + "; ".join(whys))
+
     try:
         register(timer_task, task_xml(
             source=f"moxi unit: {module}/probe",
@@ -2459,7 +2470,7 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
                                        command="cmd.exe", arguments="/c exit 3"))
         timer = UnitRef(module, "probe", "timer", (timer_task,))
         now = time.time()
-        [state] = owner.status([timer], fence)
+        state = read_timer(timer)
         assert state.state == "active" and state.next_run is not None, state
         assert now < state.next_run <= now + 25 * 3600, state
         # Task Scheduler fires in the machine's own zone.
@@ -2468,7 +2479,7 @@ def test_on_githubs_windows_the_reads_of_real_tasks_give_next_run_exit_and_sched
         assert (read.problem, read.every, read.at, read.days) == (None, None, ("03:15",), ())
 
         assert owner.act("disable", timer, fence).ok
-        [state] = owner.status([timer], fence)
+        state = read_timer(timer)
         assert (state.state, state.next_run) == ("inactive", None), state
 
         daemon = other.foreign(daemon_task, None, kind="daemon")

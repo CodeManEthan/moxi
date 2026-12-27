@@ -530,6 +530,164 @@ def _run(rounds: Iterable[tuple[str, showing.Shown]], *, by: str, settings, comm
     return done
 
 
+# -- a stage an item names ----------------------------------------------------------------
+
+#: How a stage named by a put-off item reads for its start, in `Planned.how`: all
+#: planned; waiting only for what it comes after and needs; something else missing;
+#: never to start; built already (started by hand or by an earlier start); a start that
+#: was cut off and is taken up again; parked; and a log that can't be read.
+ALL_PLANNED = "planned"
+PLAN_WAITING = "waiting"
+PLAN_MISSING = "missing"
+PLAN_NEVER = "never"
+PLAN_BUILT = "built"
+PLAN_RESUME = "resume"
+PLAN_PARKED = "parked"
+PLAN_UNREAD = "unread"
+#: The kinds of a commission's waits a named stage waits for without a word.
+SILENT_WAITS = (steps.AFTER, needs.WAIT_KIND)
+
+
+@dataclass(frozen=True)
+class Missing:
+    """What a named stage still needs before it can start: a `code` that stays the same
+    while the same thing is missing, the `reason` in words and the command that gives
+    it (`fix`)."""
+
+    code: str
+    reason: str
+    fix: str
+
+
+@dataclass(frozen=True)
+class Planned:
+    """How the stage `stage` of the round `name` reads for a start an item asked for:
+    `how` (`ALL_PLANNED` or one of the PLAN_ words), the `reason` in words, what is
+    `missing` for `PLAN_MISSING`, and the `hold` for `PLAN_PARKED`."""
+
+    name: str
+    stage: str
+    how: str
+    reason: str
+    missing: tuple[Missing, ...] = ()
+    hold: parked.Hold | None = None
+
+
+def _launcher_installed() -> bool:
+    from moxi import modules
+
+    return modules.available("launcher")
+
+
+def planned(name: str, stage_id: str, *, settings=None,
+            launcher: Callable[[], bool] | None = None) -> Planned:
+    """How the stage `stage_id` of the round `name` reads for a start: the round is open,
+    the stage is in its plan, is no child round and has no build; it is not parked; its
+    `commission` step reads ready; its builder's brief was given ahead; and a launcher is
+    installed (`launcher` answers that, `moxi.modules.available` when left out). A
+    commission that waits only for its `after` and `needs` reads `PLAN_WAITING`. The
+    switch `start_when_ready` is not read. Raises only `UnfencedTest`."""
+    settings = own.load() if settings is None else settings
+    try:
+        shown = showing.show(name, settings=settings, refresh=False)
+    except UnfencedTest:
+        raise
+    except RoundsError as exc:
+        return Planned(name, stage_id, PLAN_UNREAD, f"{name} can't be read: {exc.reason}")
+    state = shown.state
+    if state is None:
+        return Planned(name, stage_id, PLAN_UNREAD, f"{name}'s log can't be read")
+    if state.status != states.OPEN:
+        return Planned(name, stage_id, PLAN_NEVER,
+                       f"{name} has ended ({state.status}) without {stage_id}")
+    stage = stages.find(state, stage_id)
+    if stage is None or stages.state_of(state, stage_id) == stages.LEFT:
+        return Planned(name, stage_id, PLAN_NEVER,
+                       f"{stage_id} is not in the plan of {name}; "
+                       f"{questions.stages_said(state)}")
+    if stage.round is not None:
+        return Planned(name, stage_id, PLAN_NEVER,
+                       f"{stage_id} stands for the round {stage.round}, which has no build")
+    built = stages.build_of(state, stage_id)
+    if built is not None:
+        if built == stages.BUILDING and _cut_off(state, stage_id) is not None:
+            return Planned(name, stage_id, PLAN_RESUME,
+                           f"{stage_id}'s start was cut off and is taken up again")
+        return Planned(name, stage_id, PLAN_BUILT, f"{stage_id} of {name} has a build")
+    if shown.register_unreadable is not None:
+        unread = shown.register_unreadable
+        return Planned(name, stage_id, PLAN_UNREAD,
+                       f"{PROJECT_LOG} can't be read ({unread.file} line {unread.line} "
+                       f"{unread.problem})")
+    hold = parked.of(state, shown.register, stage_id)
+    if hold is not None:
+        return Planned(name, stage_id, PLAN_PARKED,
+                       f"{stage_id} is {parked.WORDS}: {parked.said(hold.data())}",
+                       hold=hold)
+    missing: list[Missing] = []
+    waiting: list[Unmet] = []
+    step = (steps.one(state, steps.COMMISSION, stage_id, name=name,
+                      register=shown.register)
+            if flows.has(state.steps, commissioning.BUILD) else None)
+    if step is None:
+        missing.append(Missing("flow", f"the flow {state.flow} of {name} has no build",
+                               f"moxi rounds mark {name} --flow NAME"))
+    for one in () if step is None else step.waits:
+        if one.kind in SILENT_WAITS:
+            waiting.append(one)
+            continue
+        code = f"{one.kind or code_of([one.reason])}" + (f":{one.subject}"
+                                                         if one.subject else "")
+        missing.append(Missing(code, one.reason, one.fix))
+    ahead = given(state, stage_id)
+    if ahead is None or not ahead.is_queued:
+        missing.append(Missing(BRIEF, f"no builder's brief was given ahead for {stage_id}",
+                               f"moxi rounds mark {name} {stage_id} --start-queued "
+                               "--brief FILE"))
+    if not (_launcher_installed if launcher is None else launcher)():
+        missing.append(Missing("launcher", "no launcher is installed to run the queue",
+                               "install Moxi's launcher module"))
+    if missing:
+        return Planned(name, stage_id, PLAN_MISSING,
+                       "; ".join(one.reason for one in missing), missing=tuple(missing))
+    if waiting:
+        return Planned(name, stage_id, PLAN_WAITING,
+                       "; ".join(one.reason for one in waiting))
+    return Planned(name, stage_id, ALL_PLANNED, f"{stage_id} of {name} is all planned")
+
+
+def start_named(name: str, stage_id: str, *, by: str, settings=None, comms=telling.LOAD,
+                env=None, say: Callable[[str], None] | None = None) -> Start:
+    """Start the one stage `stage_id` of the round `name` that a put-off item names, with
+    the self-start's own steps and with `start_when_ready` not read: a start cut off is
+    taken up again, a stage with a build is `TAKEN`, a parked one is `PASSED_OVER` and
+    tells nobody, and with the project's log unreadable nothing starts. The lead told is
+    the round's. Raises `RoundsError` for a round that can't be read, and
+    `UnfencedTest`."""
+    settings = own.load() if settings is None else settings
+    api = telling.comms_api() if comms is telling.LOAD else comms
+    shown = showing.show(name, settings=settings, refresh=False)
+    state = shown.state
+    if state is None:
+        raise shown.unreadable
+    lead = leads.of(state, shown.project_lead)
+    ctx = _Context(name=name, stage=stage_id, lead=None if lead is None else str(lead["name"]),
+                   by=by, settings=settings, api=api, env=env, say=say)
+    built = stages.build_of(state, stage_id)
+    if built is not None:
+        cut_off = _cut_off(state, stage_id) if built == stages.BUILDING else None
+        if cut_off is not None:
+            return _resume(ctx, cut_off)
+        return Start(name, stage_id, TAKEN, f"{name} {stage_id} has a build already",
+                     lead=ctx.lead)
+    hold = parked.of(state, shown.register, stage_id)
+    if hold is not None:
+        return _held(ctx, hold)
+    if shown.register_unreadable is not None:
+        return _unread(ctx, PROJECT_LOG, shown.register_unreadable)
+    return _start(ctx, given(state, stage_id))
+
+
 @dataclass(frozen=True)
 class _Context:
     name: str
@@ -902,4 +1060,7 @@ __all__ = ["EVENT", "SETTING", "STARTED", "REFUSED", "NEEDS_GONE", "PARKED_KEY",
            "MARK", "BLOCK_FILE", "BRIEF_FILE", "DONE_FILE", "QUEUED", "READY", "TAKEN", "NOT_STARTED",
            "GONE", "PARKED", "PASSED_OVER", "Given", "SetStart", "Start", "given", "set_start",
            "is_on",
-           "start_ready", "start_round", "after_finish", "code_of"]
+           "start_ready", "start_round", "after_finish", "code_of",
+           "ALL_PLANNED", "PLAN_WAITING", "PLAN_MISSING", "PLAN_NEVER", "PLAN_BUILT",
+           "PLAN_RESUME", "PLAN_PARKED", "PLAN_UNREAD", "SILENT_WAITS", "Missing",
+           "Planned", "planned", "start_named"]

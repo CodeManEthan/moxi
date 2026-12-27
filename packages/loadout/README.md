@@ -26,7 +26,8 @@ and `moxi loadout status` says what has drifted.
    rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
    copies are placed from where they are; Codex and OpenCode agent files are generated
    from the Markdown one, and a hand
-   edit to a generated file is kept and reported. An agent can instead be a Codex agent's
+   edit to a generated file is kept and reported. Where a limit of the agent's doesn't hold
+   there, its row reads `partly` (see "What holds in each harness"). An agent can instead be a Codex agent's
    own file, `agents/<name>.toml`, or a project's own `.codex/agents/<name>.toml`: Codex
    gets it as it is, and no other harness gets it, since none of them reads a `.toml`
    agent; its row for each other harness reads `off` and says so. An item's
@@ -47,11 +48,8 @@ and `moxi loadout status` says what has drifted.
    CLIs. Each file
    is read once and written once per run, backed up first. It removes only what it added:
    an entry you had first stays yours, and one you edited is left and reported until
-   `--replace` takes it. **Experimental:** Codex's `hooks.json` and rules file, and
-   everything loadout writes for OpenCode. No run has confirmed yet that Codex reads
-   `hooks.json` and the rules file as loadout writes them, or how Codex asks you to trust
-   a new hook; the OpenCode shapes follow its published schema, also unconfirmed by a
-   run. `status` notes both.
+   `--replace` takes it. A hook in Codex reads `partly` until you trust it there (see
+   "What holds in each harness").
 
    OpenCode obeys the last permission rule that matches. loadout places its rules so that
    of two rules for one command the stricter one holds, yours or loadout's: a deny over an
@@ -141,8 +139,10 @@ and `moxi loadout status` says what has drifted.
     [--user | --project P]` copies one into the folder as a source (`skills/<name>/`, or
     `agents/<name>.md`, or `agents/<name>.toml` for a Codex agent taken from a Codex
     agents folder), lists it in its own section unless you name one, and installs it,
-    keeping the original under `displaced/` first. A `.toml` agent in another harness's
-    agents folder is refused, since only Codex reads one; move it aside instead. `moxi loadout move-aside PATH`
+    keeping the original under `displaced/` first. An agent is taken from two places only,
+    a `.md` from Claude's agents folder and a `.toml` from Codex's. Any other is refused:
+    another harness's names for tools mean nothing to Claude, so the agent's limits would be
+    lost. It is still listed, and can be moved aside. `moxi loadout move-aside PATH`
     moves one under `displaced/` and prints the command that puts it back; a move across
     volumes that copies it whole but removes it only partly says so, naming the copy.
 13. Where an item is copied rather than linked (a machine that can't link, or the core's
@@ -168,6 +168,94 @@ and `moxi loadout status` says what has drifted.
     way.
 15. With repo and secrets installed, `moxi loadout push` commits the folder and pushes
     its branch, after secrets scans every line it would send (see "The push" below).
+
+## What holds in each harness
+
+Agents and hooks are written for Claude Code, and `ok` means that everything their source
+asks for holds in that harness too. What doesn't makes the row `partly`, and the reason
+names it; `status --json` says in `mendable` whether you can do something about it. What
+follows is from runs of OpenCode 1.19.5 and Codex 0.172.0.
+
+**An agent's limits**
+
+| The source has | OpenCode | Codex |
+|---|---|---|
+| `tools`, or `disallowedTools` with a tool the harness has | each tool the agent may not have is denied by its name; `partly` for what the next list names | `partly`: no key of an agent file takes a tool away, edits and the shell included |
+| `disallowedTools` with only tools the harness has nothing like, such as `Grep`, `Glob` or `TodoWrite` in Codex | `ok` | `ok` |
+| a denied name loadout doesn't know | `partly` | `partly` |
+| a list that leaves out MCP servers | each server you have is denied; `partly` for an agent of every project, whose projects may add servers | `partly` |
+| `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk` | `partly` | `partly` |
+| a `tools` list with nothing in it that the harness has | `off`, not placed | `off`, not placed |
+
+- Loadout writes only denies for OpenCode, never an allow, so an agent file lifts no limit of
+  yours. An entry such as `Bash(git:*)` can't be said there: in `tools` it is left out, and
+  in `disallowedTools` it takes the whole shell away. A note says so.
+- In OpenCode an agent also reads `partly` when it is denied `NotebookEdit`, `SendMessage` or
+  `ListSkills` and keeps `edit`, `task` or `skill`, which do that work too; when it has a
+  `tools` list and OpenCode a plugin that isn't Moxi's, which may add tools loadout can't
+  see; and when one of OpenCode's config files can't be read, and it shouldn't have every
+  MCP tool or its own keys allow something. Its own OpenCode keys can close each of these:
+  the row then says nothing of it.
+- In Codex `Skill` counts as a tool the agent has: Codex gives every agent the list of
+  skills. `PowerShell` is the shell in both harnesses.
+- An agent of every project that shouldn't have MCP tools reads `partly`, since loadout can't
+  see which servers a project adds. `"*_*" = "deny"` in `[agent.<name>.opencode.permission]`
+  closes that. It takes every MCP tool away, and OpenCode then refuses its file tools
+  outside the project's folder too; a shell command can still reach there. It leaves two
+  things open: a project's own plugin, and a tool file of a project's own whose name is one
+  word.
+- The item's own OpenCode keys come last. A limit of the source's that one lifts by its name
+  is your choice. One that lifts a deny or an ask in your `opencode.json` makes the row
+  `partly`, and the reason names both.
+- The denies name the MCP servers OpenCode has, so an agent's row reads `stale` when you add
+  one. `moxi loadout add mcp NAME` writes that server alone, and says which agents need a
+  whole `moxi loadout install`.
+- A Codex agent's own `.toml` file is Codex's already, and reads `ok`.
+
+**Hooks**
+
+OpenCode takes no hooks. Codex gets them as they are, and a hook there reads `ok` only when
+you have trusted it and every call it means reaches it:
+
+| The matcher means | In Codex |
+|---|---|
+| `Bash` | `partly`: text typed into a shell that is already running reaches no hook |
+| `Edit` or `Write` | `partly`: an edit arrives as one patch in `command`, with no `file_path` |
+| `Agent` | `partly`: it arrives as `spawn_agent`, with `agent_type` for `subagent_type` |
+| `Read`, `Grep` or `Glob` alone | `off`, not placed: Codex reads and searches files through its shell |
+| an MCP server's tools | holds, but for a name with a `-` (below) |
+| `WebSearch`, `WebFetch`, `Skill`, `AskUserQuestion` or `SendMessage` alone | `off`, not placed: no call of theirs reaches a hook |
+| everything, or no matcher | `partly`, for the reasons above |
+
+- Codex starts no hook on `Notification` or `PostToolUseFailure`, so such a hook reads `off`.
+- Claude Code takes a matcher of names with commas or spaces, such as `Edit, Write`, for a
+  list. Codex takes it for a pattern that finds none of them. Write `Edit|Write`.
+- Codex has `_` for each `-` in an MCP server's or tool's name. For a server `brave-search`
+  write `mcp__brave[-_]search__.*`, which finds its tools in both. A hook that misses calls
+  for either reason reads `partly`, or `off` when it would get none; the reason gives the
+  matcher to write, and the row counts among what needs you.
+- A pattern such as `mcp__[Gg]ithub__.*` is asked of every name an MCP tool can have, so its
+  row reads `ok` or `off` only when that is certain. Where it isn't, the hook is placed, and
+  the row reads `partly` and says that loadout can't tell which calls start it. That is so for
+  a pattern that is very large, and for a form Claude Code and Codex may read differently: a
+  flag such as `(?i)`, a named group, `\A` or `\Z`, `a++`, `[[:alpha:]]`. Write `[Bb]ash` for
+  `(?i)bash`, and `^` and `$` for `\A` and `\Z`. Look-arounds and back-references Codex
+  can't read at all, so a hook with one reads `off`.
+- It stops a `SessionEnd` hook after the seconds its `timeout` gives, 3 at most, and after 1
+  when it names none.
+- A `SubagentStart` or `SubagentStop` matcher that names an agent only Claude Code has, such
+  as `Explore`, reads `ok` once trusted, though no agent of that name ever starts in Codex.
+
+**Codex's trust.** Codex skips a hook you haven't trusted, without a word. Start `codex` in a
+terminal, type `/hooks` and trust it there; the row says when that is due, and counts among
+what needs you. Loadout never writes that trust for you. It reads it through turns: without
+turns, or while Codex's `config.toml` can't be read, the row stays `partly`, says that
+loadout can't tell, and isn't counted among what needs you.
+
+Codex keeps the trust by a hook's place in `hooks.json`. Loadout adds its hooks after yours
+and changes one where it stands, which moves none of yours. Taking one out moves each hook
+below it up, and Codex then asks for those again, your own included. The run that takes it
+out says how many that aren't loadout's lost their trust.
 
 ## The push
 
@@ -476,7 +564,8 @@ the row then stands open, and its chevron closes the pane.
   Esc closes a dialog first, then the pane.
 - Open an item to Turn off or Turn on per harness (Turn on for every harness when it is
   off through `@*`), Replace where something stands in the way, or Remove it from the
-  section while leaving its files in the folder. A stray offers Move into your loadout.
+  section while leaving its files in the folder. A stray offers Move into your loadout, or
+  says why it can't be moved in, as with an agent in OpenCode's folder.
   Add opens in the pane: the files in your folder that no section lists come first, each
   opening Add on it with the section picker, and the by-name form after them.
 - **Replace** says what it would do before it does it: what it moves

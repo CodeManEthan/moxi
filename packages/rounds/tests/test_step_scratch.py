@@ -207,6 +207,21 @@ def test_the_sweep_removes_an_ended_rounds_quiet_step_scratch_and_keeps_an_open_
     assert rows == []
 
 
+def test_a_readable_logs_step_scratch_is_named_once_its_round_has_ended(opened, monkeypatch):
+    api.make_step_scratch(ROUND, "verify-design")
+    monkeypatch.setattr(sweeping, "_now", lambda: time.time() + 3 * 3600)
+    path = log.round_log(opened)
+
+    def steps(*, ended: bool) -> list:
+        return [one.place for one in sweeping.account(
+            settings=own.load(), readable={path: ended}).leftovers
+            if one.candidate.kind == "step"]
+
+    assert steps(ended=False) == []
+    _end_round(opened)
+    assert steps(ended=True) == [place()]
+
+
 def test_the_sweep_keeps_a_foreign_and_a_fresh_step_scratch(opened, monkeypatch,
                                                            write_config):
     foreign = place("retro")

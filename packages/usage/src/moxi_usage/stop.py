@@ -63,8 +63,14 @@ With no latch it allows. Latched, it allows only:
   runs in;
 * comms' MCP tools (server `comms`, `mcp__comms__<tool>` on Claude and in Codex's
   hooks alike, and on OpenCode `comms_<tool>` for comms' tools `COMMS_VERBS`, the name
-  OpenCode gives an MCP server's tool), and `moxi comms <verb> ...` on the shell for the message verbs
-  `COMMS_VERBS`, written bare and passing the allowlist's lexer;
+  OpenCode gives an MCP server's tool), and on the shell `moxi comms <verb> ...` for the
+  message verbs `COMMS_VERBS`, written bare or as the exact command comms stamped for the
+  session (`MOXI_COMMS_COMMAND`, read from the session's own environment, never from
+  the command; its name from comms' API, so with no comms only the bare form passes),
+  one command passing the allowlist's lexer;
+* a words file for `moxi comms send --message-file`: `Write` of a `.json` file under a
+  hand-in root, and Codex's `apply_patch` adding one there (no `Edit` of one, no other
+  type, nothing in the project's own folders). A refused file write's reason names it;
 * the tools `WRAP_UP_TOOLS` (Claude's; Codex has neither): `Skill`, so a handoff skill
   can be loaded, and `ToolSearch`, so comms' MCP tools can be loaded where Claude Code
   holds them back. Neither acts on its
@@ -611,11 +617,11 @@ def decide(call, *, env=None) -> str | None:
     tool, tool_input = view(harness, tool, getattr(call, "input", None))
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
                       handoff_roots=hand_in_roots(session_env), work_roots=(),
-                      commands=commands(env, session_env), home=home)
+                      commands=commands(env, session_env), home=home, words_files=True)
     if ok:
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
-            tool_input.get("command"), home):
+            tool_input.get("command"), home, comms_command(session_env)):
         return None
     text = stop_text(session_env, env) + estimate_sentence(held)
     return f"{text} ({why})" if why else text
@@ -1178,15 +1184,22 @@ def _record_time(record) -> float:
     return time.time()
 
 
-def comms_verb(command: object, home: str | None = None) -> bool:
-    """Whether `command` is `moxi comms <verb> ...` for one of `COMMS_VERBS`, written bare
-    (no `cd <dir> &&`) and passing the allowlist's lexer."""
+def comms_verb(command: object, home: str | None = None, stamped: str | None = None) -> bool:
+    """Whether `command` is one of comms' message verbs `COMMS_VERBS` on the shell, with
+    no `cd <dir> &&` and no second command: `moxi comms <verb> ...` written bare and
+    passing the allowlist's lexer, or `stamped`, the exact command comms stamped for the
+    session (its `MOXI_COMMS_COMMAND`, in the shell's own form: `/path/moxi comms`,
+    `'/a b/moxi' comms`, `& 'C:\\...\\moxi.exe' comms`), compared as text, then
+    `<verb> ...` passing the lexer. Any other path to a `moxi` is refused."""
     from .allowlist import AND, Refused, lex
 
     if not isinstance(command, str):
         return False
     if not isinstance(home, str) or not os.path.isabs(home):
         home = os.path.expanduser("~")
+    prefix = stamped.strip() if isinstance(stamped, str) else ""
+    if prefix and command.startswith(prefix) and command[len(prefix):][:1] in (" ", "\t"):
+        return _verb_words(command[len(prefix):], home)
     try:
         words = lex(command, home)
     except Refused:
@@ -1194,6 +1207,44 @@ def comms_verb(command: object, home: str | None = None) -> bool:
     if any(word is AND for word in words):
         return False
     return words[:2] == ["moxi", "comms"] and len(words) >= 3 and words[2] in COMMS_VERBS
+
+
+def _verb_words(text: str, home: str) -> bool:
+    """Whether `text` lexes as words that start with a comms message verb, with no
+    `&&`."""
+    from .allowlist import AND, Refused, lex
+
+    try:
+        words = lex(text, home)
+    except Refused:
+        return False
+    return (not any(word is AND for word in words) and bool(words)
+            and words[0] in COMMS_VERBS)
+
+
+def comms_command(session_env) -> str | None:
+    """The comms command stamped for the session with the stamps `session_env`
+    (`MOXI_COMMS_COMMAND`, by the name comms' API gives it), or None: none stamped, or no
+    comms here to name the variable."""
+    from collections.abc import Mapping
+
+    if not isinstance(session_env, Mapping):
+        return None
+    name = _comms_command_env()
+    value = session_env.get(name) if name else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+#: The comms interface whose API names the stamped command's variable (`COMMAND_ENV`).
+COMMS_INTERFACE = 2
+
+
+def _comms_command_env() -> str | None:
+    from moxi import modules
+
+    found = modules.load("comms", interface=COMMS_INTERFACE)
+    name = getattr(found.api, "COMMAND_ENV", None) if found.ok else None
+    return name if isinstance(name, str) and name else None
 
 
 # --- skills -----------------------------------------------------------------------------
@@ -1572,10 +1623,10 @@ def check_limit(words) -> float | None:
     return CHECK_LIMIT_S
 
 
-def _step_kind(tool: str, tool_input, cwd, roots, listed, home) -> tuple[str, float | None] \
-        | None:
+def _step_kind(tool: str, tool_input, cwd, roots, listed, home,
+               stamped: str | None = None) -> tuple[str, float | None] | None:
     """(kind, limit) of a call the stop would let a stopped run make; None for one it
-    would refuse and for a `Read`."""
+    would refuse and for a `Read`. `stamped` is the run's stamped comms command."""
     from collections.abc import Mapping
 
     if tool == "comms":
@@ -1583,12 +1634,12 @@ def _step_kind(tool: str, tool_input, cwd, roots, listed, home) -> tuple[str, fl
     if tool == "Read":
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
-            tool_input.get("command"), home):
+            tool_input.get("command"), home, stamped):
         return "comms", None
     from .allowlist import AND, allowed, lex
 
     ok, _why = allowed(tool, tool_input, cwd, handoff_roots=roots, work_roots=(),
-                       commands=listed, home=home)
+                       commands=listed, home=home, words_files=True)
     if not ok:
         return None
     if tool != "Bash":
@@ -1629,6 +1680,7 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
     session_env = stamps
     home = session_env.get("HOME")
     roots, listed = hand_in_roots(session_env), commands(env, session_env)
+    stamped = comms_command(session_env)
     calls, ends, where = [], {}, None
     kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ()) \
         + (("message",) if harness == OPENCODE else ())
@@ -1664,7 +1716,7 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
         if here is None and view[0] != "comms":
             return HandIn(session_id, harness, seen=False, path=path,
                           reason="the record names no folder a call runs in")
-        found = _step_kind(view[0], view[1], here, roots, listed, home)
+        found = _step_kind(view[0], view[1], here, roots, listed, home, stamped)
         if found is None:
             continue
         start = _time(record.time)
@@ -1765,6 +1817,7 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "ALLOW_COMMANDS_KEY",
            "CHECK_LIMIT_S",
            "CODEX_SHELLS",
+           "COMMS_INTERFACE",
            "CommitWatch",
            "HEAD_READ_S",
            "HandIn",
@@ -1780,6 +1833,7 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "call_view",
            "check_limit",
            "commands",
+           "comms_command",
            "hand_in",
            "hand_in_roots",
            "has_commit_switch",

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi_turns.codex_hook_trust(file, event, group, handler=0, env=None)` says whether Codex
+  runs one hook of your own, from Codex's files alone: trusted, untrusted, changed since it
+  was trusted, switched off, every hook switched off, or not there. This is interface 17.
 - The Claude Code runner, 0.3.22, keeps only the real request when a permission wait
   gains one and formats its input after the guards and other hooks have decided.
   The desk keeps watch changes that arrived during an asks read, and a dropped
@@ -19,6 +22,8 @@
   Code. The guards judge every call as before, and the runner still loads on a Claude
   Code without the event, where nothing opens.
 
+- Start preview requests omit launch settings from their repr, keeping inline
+  instructions out of it.
 - The start count skips invalid Windows instruction paths. Claude Code's count strips
   comments in a single pass, handles inline backticks, and recognizes the same user
   instruction directory when the home and project paths differ in case.

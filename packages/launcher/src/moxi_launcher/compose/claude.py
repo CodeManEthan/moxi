@@ -16,8 +16,12 @@ Without comms (`print` adds `-p` after `claude`):
 With comms and an identity, comms' wrapper runs claude, with the claude argv after `--`:
 
     moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
-      --session-id <U> [--native-name L] -- [<opening prompt>]
+      [--steered-by WHO] [--lead=NAME] --session-id <U> [--native-name L]
+      -- [<opening prompt>]
       --append-system-prompt-file <F> ...
+
+`--steered-by` and `--lead` are who may steer the session and its lead, where comms'
+wrapper takes them (`common.director_words`).
 
 The claude argv then carries neither `-n` (the native name goes to `--native-name`) nor
 turns' launch additions, which the wrapper asks for itself. A headless launch (`print`)
@@ -25,7 +29,8 @@ gives the wrapper its headless flags and carries its opening prompt on `--brief`
 the claude argv, which then holds no `-p` either:
 
     moxi comms claude --name N [--scope S] [--director D ...] [--no-policy-directors]
-      --session-id <U> [--native-name L] --headless [--exit W ...]
+      [--steered-by WHO] [--lead=NAME] --session-id <U> [--native-name L]
+      --headless [--exit W ...]
       --brief <opening prompt> -- --append-system-prompt-file <F> ...
 
 **The display name** (`-n`, or the wrapper's `--native-name`) is the `native_name` row
@@ -267,7 +272,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
-        argv += common.director_words(values, ctx)
+        argv += common.director_words(values, ctx, wrapper=HARNESS)
         argv += ["--session-id", ctx.session_id]
         if shown_as:
             argv += ["--native-name", shown_as]

@@ -7,6 +7,7 @@ import importlib
 import json
 import logging
 import os
+import shlex
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -2725,3 +2726,133 @@ def test_through_turns_runner_a_stop_mark_on_a_model_with_no_price_gives_no_line
     assert got.deny is None and got.lines == () and got.broken == ()
     assert "usage.stop could not check a Grep call" in caplog.text
     assert "does not say its input tokens" in caplog.text
+
+
+# --- the stamped comms command and the words file ---------------------------------------
+
+POSIX_STAMP = "/opt/tools/bin/moxi comms"
+SPACED_STAMP = "'/opt/my tools/bin/moxi' comms"
+POWERSHELL_STAMP = "& 'C:\\Program Files\\moxi\\moxi.exe' comms"
+
+
+def comms_stamps(where, command):
+    return {**stamps(where), "MOXI_COMMS_COMMAND": command}
+
+
+def test_the_stamped_commands_variable_is_comms_own():
+    from moxi import modules
+
+    found = modules.load("comms", interface=stop.COMMS_INTERFACE)
+    assert found.ok, found.reason
+    assert stop._comms_command_env() == found.api.COMMAND_ENV == "MOXI_COMMS_COMMAND"
+
+
+@pytest.mark.parametrize("stamped", [POSIX_STAMP, SPACED_STAMP, POWERSHELL_STAMP],
+                         ids=["posix", "posix-spaced", "powershell"])
+@pytest.mark.parametrize("verb", stop.COMMS_VERBS)
+def test_the_exact_stamped_command_passes_for_each_verb(where, stamped, verb):
+    latch()
+    command = f"{stamped} {verb} fleet-lead 'done now'"
+    assert stop.comms_verb(command, where.home, stamped)
+    assert stop.decide(bash(where, command, env=comms_stamps(where, stamped))) is None
+
+
+@pytest.mark.parametrize("command", [
+    "/elsewhere/bin/moxi comms send fleet-lead done",
+    "/opt/tools/bin/moxi comms send fleet-lead done && rm notes.md",
+    "/opt/tools/bin/moxi comms exit-session x",
+    "/opt/tools/bin/moxi comms",
+    "/opt/tools/bin/moxi commsx send fleet-lead done",
+    "/opt/tools/bin/moxi comms send fleet-lead \"$(cat notes.md)\"",
+], ids=["other-path", "second-command", "verb-outside", "no-verb", "glued", "substitution"])
+def test_any_other_path_second_command_or_verb_is_refused(where, command):
+    latch()
+    assert not stop.comms_verb(command, where.home, POSIX_STAMP)
+    reason = stop.decide(bash(where, command, env=comms_stamps(where, POSIX_STAMP)))
+    assert reason is not None and reason.startswith(stopped(where))
+
+
+def test_the_guard_reads_the_stamp_from_its_own_env_not_the_command(where):
+    latch()
+    command = "MOXI_COMMS_COMMAND='/elsewhere/moxi comms' /elsewhere/moxi comms send x y"
+    assert stop.decide(bash(where, command, env=comms_stamps(where, POSIX_STAMP))) is not None
+    plain = "/opt/tools/bin/moxi comms send fleet-lead done"
+    assert stop.decide(bash(where, plain)) is not None, "no stamp, no full path"
+    assert stop.decide(bash(where, "moxi comms send fleet-lead done")) is None
+
+
+def test_a_words_file_beside_the_handoff_is_written_then_sent(where):
+    latch()
+    words = os.path.join(where.handoffs, "words.json")
+    env = comms_stamps(where, POSIX_STAMP)
+    assert stop.decide(call(where, "Write", {"file_path": words, "content": "{}"},
+                            env=env)) is None
+    typed = shlex.quote(words)
+    command = f"{POSIX_STAMP} send fleet-lead --message-file {typed}"
+    assert stop.decide(bash(where, command, env=env)) is None
+    assert stop.decide(bash(where, f"moxi comms send fleet-lead --message-file {typed}",
+                            env=env)) is None
+
+
+@pytest.mark.parametrize("tool, tool_input, why", [
+    ("Write", {"file_path": "{work}/words.json", "content": "x"}, "outside the hand-off"),
+    ("Write", {"file_path": "{handoffs}/words.txt", "content": "x"}, "words file"),
+    ("Edit", {"file_path": "{handoffs}/words.json", "old_string": "a", "new_string": "b"},
+     ""),
+])
+def test_a_words_file_elsewhere_of_another_type_or_edited_is_refused(where, tool,
+                                                                     tool_input, why):
+    latch()
+    filled = fill(tool, tool_input, work=where.work, handoffs=where.handoffs)
+    reason = stop.decide(call(where, tool, filled))
+    assert reason is not None and reason.startswith(stopped(where)) and why in reason
+
+
+def test_the_refusal_of_another_type_names_the_words_file(where):
+    latch()
+    reason = stop.decide(call(where, "Write", {"file_path": f"{where.handoffs}/a.txt",
+                                               "content": "x"}))
+    assert "a words file for `moxi comms send --message-file`" in reason
+    assert ".json" in reason
+
+
+def test_codex_may_add_a_words_file_by_patch_and_nothing_more(where):
+    codex_latch()
+    added = codex_call(where, "apply_patch",
+                       {"command": patch(f"{where.handoffs}/words.json")})
+    assert stop.decide(added) is None
+    changed = ("*** Begin Patch\n"
+               f"*** Update File: {where.handoffs}/words.json\n@@\n-a\n+b\n"
+               "*** End Patch\n")
+    assert stop.decide(codex_call(where, "apply_patch", {"command": changed})) is not None
+    elsewhere = codex_call(where, "apply_patch",
+                           {"command": patch(f"{where.work}/words.json")})
+    assert stop.decide(elsewhere) is not None
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["on-disk", "earlier-in-patch"])
+def test_codex_add_file_cannot_overwrite_words_on_the_host_filesystem(where, existing):
+    codex_latch()
+    words = Path(where.handoffs) / "words.json"
+    if existing:
+        words.write_text('"keep me"', encoding="utf-8")
+    first = Path(where.handoffs) / ("new.json" if existing else "words.json")
+    text = (f"*** Begin Patch\n*** Add File: {first}\n+{{}}\n"
+            f"*** Add File: {words}\n+{{}}\n*** End Patch\n")
+    reason = stop.decide(codex_call(where, "apply_patch", {"command": text}))
+    assert reason and "already exists" in reason
+
+
+def test_hand_in_counts_the_words_file_and_the_stamped_send(where, tmp_path):
+    run = Claude(tmp_path / "projects")
+    words = os.path.join(where.handoffs, "words.json")
+    wrote = run.use("Write", {"file_path": words, "content": "{}"})
+    sent = run.use("Bash", {
+        "command": f"{POSIX_STAMP} send lead --message-file {shlex.quote(words)}"})
+    other = run.use("Bash", {"command": "/elsewhere/moxi comms send lead x"})
+    env = comms_stamps(where, POSIX_STAMP)
+    got = stop.hand_in(SESSION, harness="claude", stamps=env, cwd=where.work,
+                       record_path=run.path())
+    kinds = [(step.call_id, step.kind) for step in got.steps]
+    assert kinds == [(wrote, "write"), (sent, "comms")]
+    assert other not in [step.call_id for step in got.steps]
