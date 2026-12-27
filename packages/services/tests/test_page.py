@@ -29,6 +29,7 @@ import pytest
 from moxi_dev.testing import time_settings
 
 import moxi.times
+from moxi.units import TimerSchedule
 from moxi_services import acts, approvals, jobs, page, pagehandlers, store
 
 from page_kit import LB, send, served
@@ -179,7 +180,7 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     assert nightly["verdict"]["state"] == "off"
 
 
-def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
+def test_rows_shows_an_adopted_timers_recorded_schedule_without_reading_the_supervisor_schedule(fake, monkeypatch):
     from fake_units import Unit
     from services_kit import add, adopted
 
@@ -187,10 +188,86 @@ def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
     add(**adopted("bare", unit="bare.timer", platform="linux"))
     fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
     fake.foreign["bare.timer"] = Unit("timer", enabled=True)
+    read_refs = []
+
+    def schedule(ref):
+        read_refs.append(ref)
+        return TimerSchedule(ref, "systemd", every="2h")
+
+    monkeypatch.setattr(fake, "schedule", schedule, raising=False)
     by_id = {r["id"]: r for r in read("/api/rows")["rows"]}
     pulse, bare = by_id["services/pulse"], by_id["services/bare"]
     assert (pulse["schedule"], pulse["timing"]) == ("every 5m", None)
     assert (bare["schedule"], bare["timing"]) == (None, None)
+    assert read_refs == []
+
+
+def test_the_opened_timer_prefers_the_supervisors_schedule_and_falls_back_to_the_saved_one(fake, monkeypatch):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    ref = "backup.timer"
+    add(**adopted("backup", unit=ref, every="5m", doc="Backs up the files."))
+    fake.foreign[ref] = Unit("timer", enabled=True)
+    read_refs = []
+    result = TimerSchedule(ref, "systemd", at=("15:30",), days=("mon", "fri"))
+
+    def schedule(name):
+        read_refs.append(name)
+        return result
+
+    monkeypatch.setattr(fake, "schedule", schedule, raising=False)
+    expected = {"at": ["15:30"], "days": ["mon", "fri"], "every": None, "text": None}
+    one = read("/api/row", "id=backup")
+    assert one["adopted_schedule"] == expected
+    assert one["row"]["doc"] == "Backs up the files."
+    assert unit_read("ref=backup.timer")["adopted_schedule"] == expected
+    assert read_refs == [ref, ref]
+
+    result = TimerSchedule(ref, "systemd", text="*-*-* 08..11:00:00")
+    assert read("/api/row", "id=backup")["adopted_schedule"]["text"] == result.text
+    assert unit_read("ref=backup.timer")["adopted_schedule"]["text"] == result.text
+
+    result = TimerSchedule(ref, "systemd")
+    assert unit_read("ref=backup.timer")["adopted_schedule"] is None
+    assert read("/api/row", "id=backup")["adopted_schedule"] == {
+        "at": None, "days": None, "every": "5m", "text": None}
+
+
+@pytest.mark.parametrize("failure", ["problem", "error", "timeout"])
+def test_a_failed_or_slow_schedule_read_leaves_the_other_facts(fake, monkeypatch, failure):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    ref = "backup.timer"
+    add(**adopted("backup", unit=ref, every="5m", doc="Backs up the files."))
+    fake.foreign[ref] = Unit("timer", enabled=True)
+
+    def schedule(name):
+        if failure == "error":
+            raise OSError("unreadable")
+        return TimerSchedule(name, "systemd", problem="unreadable")
+
+    monkeypatch.setattr(fake, "schedule", schedule, raising=False)
+    if failure == "timeout":
+        within = pagehandlers.verdict.within
+        calls = []
+
+        def timed(work, seconds):
+            calls.append(seconds)
+            return within(work, seconds) if len(calls) % 2 else (False, None)
+
+        monkeypatch.setattr(pagehandlers.verdict, "within", timed)
+
+    found = unit_read("ref=backup.timer")
+    assert (found["found"], found["enabled"], found["adopted_schedule"]) == (True, True, None)
+    one = read("/api/row", "id=backup")
+    assert one["adopted_schedule"] is None
+    assert one["row"]["doc"] == "Backs up the files."
+    if failure == "timeout":
+        assert len(calls) == 4
+        for status_s, schedule_s in zip(calls[::2], calls[1::2]):
+            assert 0 < schedule_s <= status_s
 
 
 def test_rows_carries_the_last_health_result_and_runs_no_check(monkeypatch):
@@ -222,6 +299,7 @@ def test_checked_at_is_when_the_health_pass_that_ran_the_check_began(monkeypatch
 # --- the row's fields beyond its verdict ----------------------------------------------
 
 CLOCK = '''
+ANNOUNCES = 5
 SUMMARY = "clock"
 SETTINGS = "settings.toml"
 DAEMONS = {"tick": {"command": "moxi-clock-tick"}}
@@ -279,10 +357,11 @@ def test_timing_is_a_written_or_module_timers_schedule_as_declared(site, fake):
     assert rows_now["clock/chime"]["timing"] == {"every": None, "at": ["09:00", "17:30"],
                                                  "days": ["mon", "fri"]}
     assert rows_now["clock/nudge"]["timing"] == {"every": "15m", "at": None, "days": None}
-    # An adopted timer's schedule is the supervisor's, which is not read; a daemon has none.
+    # The supervisor's schedule is read only by the detail routes.
     assert rows_now["services/backup"]["timing"] is None
     assert rows_now["services/web"]["timing"] is None
     assert rows_now["clock/tick"]["timing"] is None
+    assert [rows_now["clock/tick"][key] for key in ("title", "purpose", "needed_by")] == [None, None, None]
 
 
 def test_ends_slots_is_true_on_slots_server_only(site):
@@ -1185,7 +1264,7 @@ def test_unit_reads_a_found_timer_which_adopting_wraps(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     assert unit_read("ref=backup.timer") == {
         "found": True, "kind": "timer", "asks_kind": False, "enabled": True,
-        "active": True, "wraps": True, "refused": None}
+        "active": True, "wraps": True, "refused": None, "adopted_schedule": None}
 
 
 def test_unit_reads_a_found_service(fake):
@@ -1194,7 +1273,7 @@ def test_unit_reads_a_found_service(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=False, active=False)
     assert unit_read("ref=web.service") == {
         "found": True, "kind": "daemon", "asks_kind": False, "enabled": False,
-        "active": False, "wraps": False, "refused": None}
+        "active": False, "wraps": False, "refused": None, "adopted_schedule": None}
 
 
 def test_unit_says_a_missing_unit_is_not_found():

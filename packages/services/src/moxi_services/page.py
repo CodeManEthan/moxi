@@ -4,10 +4,10 @@
                         result, and the modules whose run-time declarations failed
     GET  /api/row       one row, by `id`, with a timer's newest runs and today's count,
                         the units the supervisor knows it by, the log hint and its
-                        switch's label
+                        switch's label and an adopted timer's schedule
     GET  /api/log       the last five or 200 lines of a row's log, by `id`; desk only
     GET  /api/unit      what the supervisor says of a unit not yet adopted, by `ref`
-                        and the `kind` it is read as; desk only
+                        and the `kind` it is read as, with a timer's schedule; desk only
     GET  /api/projects  every project, by key, for the add form's picker
     GET  /api/status    what the act `job` came to: running, done, failed, refused, or
                         unknown for a job this server holds no record of
@@ -54,8 +54,9 @@ mounts its acts; elsewhere the phone's sheet points to the desk.
 marked: a command line and a health command `redact` (either may carry a token), a
 working directory `path`, and `redact` on every text that passes the supervisor's or the
 core's words through (a verdict's reason and fix, the supervisor's detail, a timer's last
-run, a health check's line, an act's lines and fix, the log hint, lines and problem) and on a row's doc and
-its switch's label. The
+run, a health check's line, an act's lines and fix, the log hint, lines and problem, the
+system's schedule text) and on a row's doc, title, purpose, what needs it and its switch's
+label. The
 gateway acts on the marks; the desk gets every value. The one exception is the block a
 press approves (`APPROVE`), which goes out unmarked, whole, so a paired phone shows the
 whole command line it approves; it is filled only in `/api/row`'s answer to a request
@@ -158,10 +159,18 @@ STREAK = lb.Out("table", nullable=True, items={
 
 #: A timer's schedule as declared: `every` (`5m`, `1h`), or `at` (`HH:MM` times) limited
 #: to `days` (`mon` ... `sun`); each null when not declared.
-TIMING = lb.Out("table", nullable=True, items={
+_TIMING_FIELDS = {
     "every": _MAYBE,
     "at": _MAYBE_WORDS,
     "days": _MAYBE_WORDS,
+}
+TIMING = lb.Out("table", nullable=True, items=_TIMING_FIELDS)
+
+#: An adopted timer's schedule, either in the declaration's form or in the supervisor's
+#: own words. Null when there is no schedule to show.
+ADOPTED_SCHEDULE = lb.Out("table", nullable=True, items={
+    **_TIMING_FIELDS,
+    "text": _MAYBE_SAYS,
 })
 
 #: A row's approval: `state` one of `approvals.STATES`, `reason` the reason for an end or
@@ -253,10 +262,12 @@ ROW = lb.Out("table", items={
     "id": _TEXT,
     "module": _TEXT,
     "name": _TEXT,
+    "needed_by": _MAYBE_SAYS,
     "form": _TEXT,
     "kind": _TEXT,
     "doc": _SAYS,
     "project": _MAYBE,
+    "purpose": _MAYBE_SAYS,
     "launches_session": _FLAG,
     "flag": _MAYBE_FLAG,
     "switch": _MAYBE,
@@ -274,6 +285,7 @@ ROW = lb.Out("table", items={
     "checked": CHECKED,
     "streak": STREAK,
     "timing": TIMING,
+    "title": _MAYBE_SAYS,
     "ends_slots": _FLAG,
     "has_settings": _FLAG,
     "argv": _COMMAND,
@@ -336,7 +348,8 @@ TODAY = lb.Out("table", nullable=True, items={
 #: setting carries as its page `label` (`moxi.config`), null for a row with no switch and
 #: for a setting with no label; marked `redact`, so the phone gets null and its `Switch`
 #: line shows the key alone.
-ONE = {"row": ROW, "switch_label": _MAYBE_SAYS, "runs": lb.Out("list", items=RUN),
+ONE = {"adopted_schedule": ADOPTED_SCHEDULE,
+       "row": ROW, "switch_label": _MAYBE_SAYS, "runs": lb.Out("list", items=RUN),
        "log": _MAYBE_SAYS,
        "unit": _MAYBE, "units": lb.Out("list", items=_TEXT), "today": TODAY,
        "approve": APPROVE, "put_back": PUT_BACK, "restarted": RESTARTED}
@@ -364,6 +377,7 @@ ENDS = {
 #: `wraps` True for a systemd timer, which adopting wraps behind a switch; `refused` why
 #: it can't be adopted, or null.
 UNIT = {
+    "adopted_schedule": ADOPTED_SCHEDULE,
     "found": _MAYBE_FLAG,
     "kind": _MAYBE,
     "asks_kind": _FLAG,

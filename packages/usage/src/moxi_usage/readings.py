@@ -1,4 +1,4 @@
-"""The limits readings store, `STATE/usage/readings.db`, and its one write path.
+"""The limits readings store, `STATE/usage/readings.db`, and how it is written.
 
 Every limits reading usage sees is kept here for `limits.history_days` (8 by default: a
 7-day window plus a day), so `limits()` answers with no live session and a window's
@@ -67,6 +67,9 @@ percent, or an earlier one with no reset time, decides nothing, and so does an
 unattributed reading. Readings already stored are never checked again. The rows are
 pruned with the readings, and `unattribute_span` removes those observed inside the span
 it opens. `unscheduled_resets` and `stored_unscheduled_resets` read them.
+
+Claude Code's direct limits answers live in `claude_answers`. They update the
+displayed limits and room, and do not enter the session readings or their write path.
 """
 
 from __future__ import annotations
@@ -93,6 +96,7 @@ FILE = "readings.db"
 
 ROLLOUT = "rollout"
 APP_SERVER = "app-server"
+CLAUDE_USAGE = "claude-usage"
 SESSION_USAGE = "session-usage"
 GROK_LOG = "grok-log"
 
@@ -315,6 +319,16 @@ STEPS: Sequence[str] = (
       ON unscheduled_resets(usage_account_id, harness, limit_id,
                             coalesce(window_minutes, -1), observed_at);
     CREATE INDEX unscheduled_resets_time ON unscheduled_resets(observed_at);
+    """,
+    """
+    CREATE TABLE claude_answers (
+      usage_account_id TEXT NOT NULL,
+      window_minutes INTEGER NOT NULL,
+      slot TEXT NOT NULL,
+      used_percent REAL,
+      resets_at REAL,
+      fetched_at REAL NOT NULL,
+      PRIMARY KEY (usage_account_id, window_minutes));
     """,
 )
 
@@ -550,6 +564,46 @@ def store(conn: sqlite3.Connection, found: Iterable[Reading], *, now: float,
         return _insert(conn, kept)
 
 
+def keep_claude_answer(conn: sqlite3.Connection, usage_account_id: str,
+                       found: Iterable[Reading]) -> int | None:
+    """Replace the two windows together. None means the sign-in spans rule forbids
+    the write. Concurrent attempts cannot replace a newer answer with an older one."""
+    from moxi.store import transaction
+
+    with transaction(conn):
+        spans = spans_of(conn, [usage_account_id]).get(usage_account_id, ())
+        held = tuple(found)
+        if any(end is None for _, end in spans) or any(
+                inside_span(spans, reading.observed_at) for reading in held):
+            return None
+        return conn.executemany(
+            "INSERT INTO claude_answers (usage_account_id, window_minutes, slot, "
+            "used_percent, resets_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(usage_account_id, window_minutes) DO UPDATE SET "
+            "slot = excluded.slot, used_percent = excluded.used_percent, "
+            "resets_at = excluded.resets_at, fetched_at = excluded.fetched_at "
+            "WHERE excluded.fetched_at >= claude_answers.fetched_at",
+            ((usage_account_id, reading.window_minutes, reading.slot,
+              reading.used_percent, reading.resets_at, reading.observed_at)
+             for reading in held)).rowcount
+
+
+def claude_answers(conn: sqlite3.Connection, usage_account_id: str, *,
+                   oldest: float, source_root: str) -> list[Reading]:
+    """The direct answers in display form, under the history cap and outside all
+    known sign-in spans. An explicit absence has 0% used and no reset."""
+    spans = spans_of(conn, [usage_account_id]).get(usage_account_id, ())
+    return [
+        Reading(CLAUDE, PLAN_LIMIT, minutes, slot, used, resets_at, fetched_at,
+                CLAUDE_USAGE, source_root=source_root, usage_account_id=usage_account_id)
+        for minutes, slot, used, resets_at, fetched_at in conn.execute(
+            "SELECT window_minutes, slot, coalesce(used_percent, 0), resets_at, fetched_at "
+            "FROM claude_answers WHERE usage_account_id = ? "
+            "AND (fetched_at >= ? OR used_percent IS NULL)", (usage_account_id, oldest))
+        if not inside_span(spans, fetched_at)
+    ]
+
+
 def spans_of(conn: sqlite3.Connection, usage_account_ids: Iterable[str],
              ) -> dict[str, list[tuple[float, float | None]]]:
     """Each named account's sign-in spans in ``conn``, as ``(started_at, ended_at)``
@@ -661,10 +715,12 @@ def prune_store(conn: sqlite3.Connection, *, now: float, days: float) -> int:
     from moxi.store import transaction
 
     with transaction(conn):
-        deleted = conn.execute("DELETE FROM readings WHERE observed_at < ?",
-                               (cutoff(now, days),)).rowcount
+        oldest = cutoff(now, days)
+        deleted = conn.execute("DELETE FROM readings WHERE observed_at < ?", (oldest,)).rowcount
+        conn.execute("DELETE FROM claude_answers WHERE used_percent IS NOT NULL "
+                     "AND fetched_at < ?", (oldest,))
         conn.execute("DELETE FROM unscheduled_resets WHERE observed_at < ?",
-                     (cutoff(now, days),))
+                     (oldest,))
         conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                      (LAST_PRUNE, now))
     return deleted

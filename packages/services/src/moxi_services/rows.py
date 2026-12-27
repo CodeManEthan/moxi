@@ -405,11 +405,13 @@ class ModuleRow(_Record):
     """A daemon or timer an installed module declares. `switch` is its settings key, or
     None when it declares none; `platforms` the systems it is limited to, or None;
     `every`, `at` and `days` a timer's schedule as declared (`at` and `days` tuples), each
-    None when not declared."""
+    None when not declared. `title`, `purpose` and `needed_by` are optional display
+    words for the page."""
 
     __slots__ = _fields = ("module", "name", "kind", "switch", "doc", "platforms",
-                           "every", "at", "days")
-    _defaults = {"every": None, "at": None, "days": None}
+                           "every", "at", "days", "title", "purpose", "needed_by")
+    _defaults = {"every": None, "at": None, "days": None,
+                 "title": None, "purpose": None, "needed_by": None}
 
     form = "module"
 
@@ -419,6 +421,8 @@ class ModuleRow(_Record):
 
     def as_dict(self) -> dict[str, object]:
         out = super().as_dict()
+        for key in ("needed_by", "purpose", "title"):
+            del out[key]
         out["id"] = self.id
         out["form"] = self.form
         return out
@@ -453,6 +457,8 @@ def _entries(module: str, daemons: Mapping, timers: Mapping) -> list[ModuleRow]:
             rows.append(ModuleRow(module=module, name=name, kind=kind,
                                   switch=entry.get("switch"), doc=entry.get("doc", ""),
                                   platforms=tuple(platforms) if platforms else None,
+                                  title=entry.get("title"), purpose=entry.get("purpose"),
+                                  needed_by=entry.get("needed_by") if kind == "daemon" else None,
                                   every=entry.get("every") if kind == "timer" else None,
                                   at=tuple(at) if at and kind == "timer" else None,
                                   days=tuple(days) if days and kind == "timer" else None))

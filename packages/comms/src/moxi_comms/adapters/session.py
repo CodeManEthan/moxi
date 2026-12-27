@@ -103,12 +103,12 @@ opts this session out; `MOXI_COMMS_POLICY_DIRECTORS` and the claim carry which t
 Authority is the recipient's grant -- its launch and its machine's config, never a
 sender's -- it is invisible on the wire, and it dies with the session.
 
-`--steered-by anyone|director|nobody` says whose message, sent with `--interrupt`, goes into
+`--steered-by anyone|director|nobody` says whose message, sent with `--steer`, goes into
 the session's running turn (`directors.may_steer`), and `--lead NAME` who leads a session
 whose launch declares no director. Without `--lead`, a wrapper typed in an agent's shell
 takes that agent (`lead_for`). Both go to the adapter and into the session's
-environment, as `MOXI_COMMS_STEERED_BY` and `MOXI_COMMS_LEAD`. A launch with neither flag
-stamps neither, and every sender steers it.
+environment, as `MOXI_COMMS_STEERED_BY` and `MOXI_COMMS_LEAD`. The launch stamps
+`director` when `--steered-by` is absent.
 """
 
 from __future__ import annotations
@@ -760,15 +760,15 @@ def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | No
 def add_steering_flags(ap: argparse.ArgumentParser) -> None:
     """The two flags every wrapper in `STEERED_BY_WRAPPERS` takes."""
     ap.add_argument("--steered-by", choices=directors_mod.STEERED_BY,
-                    help="whose message, sent with --interrupt, goes into THIS session's "
+                    help="whose message, sent with --steer, goes into THIS session's "
                          "running turn: anyone (verified), director (its directors, or "
                          "its lead when the launch declares none) or nobody. The operator "
-                         "always steers. Any other message waits for the turn's end. "
-                         "Absent, every sender steers.")
+                         "may always steer. Messages that can't steer wait for the turn's end. "
+                         "Default: director.")
     ap.add_argument("--lead", metavar="NAME",
                     help="who leads THIS session when it declares no --director "
                          "(bare -> the global identity, name@scope explicit; \"\" for "
-                         "nobody). Absent, with --steered-by, it is the agent whose "
+                         "nobody). Absent, it is the agent whose "
                          "session this command runs in, if any.")
 
 
@@ -960,6 +960,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         full, policy = directors_mod.effective(
             args.director, cfg, own=own, use_policy=not args.no_policy_directors)
         choice = _claude_comms()
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
         session = Session(session_id, name=args.name,
                           scope=args.scope, global_=args.global_,
                           project=args.project,
@@ -968,8 +969,8 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
                           comms=None if choice is None else choice.command,
                           path_class=None if choice is None else choice.path_class,
                           exit_rule=exit_rule, brief=brief,
-                          steered_by=args.steered_by,
-                          lead=lead_for(args.steered_by, args.lead, full, policy))
+                          steered_by=steered_by,
+                          lead=lead_for(steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2

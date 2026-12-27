@@ -10,6 +10,7 @@
 
 import { boxRoute } from "./address-model.ts";
 import { addressOf } from "./launch-address.ts";
+import type { OffList, StartLaunch } from "./start-cost-model.ts";
 
 /** A project preset that starts the name, and its project (null: it names none). */
 export interface StartedBy {
@@ -370,9 +371,9 @@ export function whereWords(project: string | null): string {
 
 /** What New agent sends to `POST /api/preset`: a new seat preset under the name, with the
  * name as its comms name and its project when one is picked. */
-export function newAgentBody(name: string, project: string | null): Record<string, unknown> {
-  const values: Record<string, string> = { identity: name };
-  if (project !== null) values.project = project;
+export function newAgentBody(name: string, project: string | null, off: OffList = null): Record<string, unknown> {
+  const values = { identity: name, ...(project === null ? {} : { project }),
+                   ...(off === null ? {} : { start_text_off: off }) };
   return { kind: "seat", name, values };
 }
 
@@ -452,11 +453,22 @@ export function folderProblem(dir: AgentsDir | null): string | null {
   return [dir.problem, dir.hint].filter((part) => part).join(" ");
 }
 
+/** Counts a provisional launch with a valid stand-in until the typed name can name a preset. */
+export function newAgentStart(name: string, where: Where, project: string | null): { launch: StartLaunch; newName: boolean } {
+  const trimmed = name.trim();
+  const newName = !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(trimmed);
+  const identity = newName ? "new-agent" : trimmed;
+  const values = { identity, ...(where === "project" && project !== null ? { project } : {}) };
+  return { launch: { launch: { values }, own_folder: where === "own" }, newName };
+}
+
 /** Where New agent posts, and what: its own folder to `api/new-agent`, every other choice a
  * seat preset to `api/preset`. */
-export function newAgentPost(name: string, where: Where, project: string | null): { route: string; body: Record<string, unknown> } {
-  if (where === "own") return { route: "api/new-agent", body: { name } };
-  return { route: "api/preset", body: newAgentBody(name, where === "project" ? project : null) };
+export function newAgentPost(name: string, where: Where, project: string | null, off: OffList): { route: string; body: Record<string, unknown> } {
+  if (where === "own") {
+    return { route: "api/new-agent", body: { name, ...(off === null ? {} : { start_text_off: off }) } };
+  }
+  return { route: "api/preset", body: newAgentBody(name, where === "project" ? project : null, off) };
 }
 
 /** What a press on Save came to, from the status and answer of `/api/new-agent` or

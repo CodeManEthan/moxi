@@ -1571,7 +1571,8 @@ def test_show_json_marks_each_unanswered_and_suggested_off(capsys):
     items = shown(capsys)
     for key in KEYS:
         assert items[key]["install"] == {"question": module.QUESTIONS[key],
-                                         "answered": False, "suggested": False}
+                                         "answered": False, "suggested": False,
+                                         "settled": False}
     assert items["startup.wait_s"]["install"] is None
 
 

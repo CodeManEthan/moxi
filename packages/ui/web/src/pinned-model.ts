@@ -227,6 +227,45 @@ export function stepMove(ids: readonly string[], from: number, by: -1 | 1): Move
   return dropMove(ids, from, by < 0 ? to : to + 1);
 }
 
+/** One act for the drawn rows: unpin the row `id`, move it one place (`by` is `-1` or
+ * `1`), or drop it before the row `before` (null puts it last). */
+export type QueuedAct =
+  | { kind: "unpin"; id: string }
+  | { kind: "step"; id: string; by: -1 | 1 }
+  | { kind: "drop"; id: string; before: string | null };
+
+/** What an act sends once its turn comes: unpin, or a move whose `before` is the row
+ * that should then follow it (null puts it last). */
+export type DueAct =
+  | { kind: "unpin" }
+  | { kind: "move"; before: string | null };
+
+/** What `act` sends among the rows `ids`, in the order they stand when its turn comes.
+ * Null when it sends nothing: its pin is gone, a step would leave the row where it is,
+ * or the pin a drop was set down in front of is gone. */
+export function dueAct(ids: readonly string[], act: QueuedAct): DueAct | null {
+  const from = ids.indexOf(act.id);
+  if (from < 0) return null;
+  if (act.kind === "unpin") return { kind: "unpin" };
+  if (act.kind === "step") {
+    const move = stepMove(ids, from, act.by);
+    return move === null ? null : { kind: "move", before: move.before };
+  }
+  if (act.before !== null && ids.indexOf(act.before) < 0) return null;
+  if (act.before === act.id) return null;
+  const following = ids[from + 1] ?? null;
+  if (following === act.before) return null;
+  return { kind: "move", before: act.before };
+}
+
+/** Whether the rows `ids` show that `due` has happened to the row `id`: an unpin is
+ * gone, and a move is followed by `before` (by nothing, at the end). */
+export function actLanded(ids: readonly string[], id: string, due: DueAct): boolean {
+  const at = ids.indexOf(id);
+  if (due.kind === "unpin") return at < 0;
+  return at >= 0 && (ids[at + 1] ?? null) === due.before;
+}
+
 /** What the live region says of the row `name` at `at` (from 0) among `count`. */
 export function placeWords(name: string, at: number, count: number): string {
   return `${name}, ${at + 1} of ${count}`;

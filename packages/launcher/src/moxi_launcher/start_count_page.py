@@ -326,7 +326,7 @@ def _answer(kept: _Kept, off: Sequence[str] | None) -> dict[str, Any]:
     cost, problem = kept.asked.counted(off)
     if cost is None:
         return _counted(state="error", detail=problem, why=_why_of(problem or ""), **said)
-    tokens = start_count._tokens()
+    tokens = start_count._tokens(cost.harness)
     return _counted(
         reached=bool(cost.reached), total_tokens=cost.total_tokens,
         at_least=bool(cost.at_least), used_tokens=tokens(cost.used_chars),

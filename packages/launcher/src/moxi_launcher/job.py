@@ -1812,7 +1812,7 @@ def launch_request(request_id: str, data: Mapping[str, Any]):
                              off_posture=bool(data.get("off_posture")),
                              left_out=tuple(str(name) for name in left_out),
                              filled=tuple(str(name) for name in filled),
-                             request_id=request_id)
+                             request_id=request_id, resolution=text("resolution"))
 
 
 def resume_request(request_id: str, data: Mapping[str, Any], *,
@@ -1848,14 +1848,16 @@ def resume_request(request_id: str, data: Mapping[str, Any], *,
                          request_id=request_id, launch=in_slot, from_page=True)
 
 
-def placed(request, env: Mapping[str, str] | None = None, *, read_only_log: bool = False):
+def placed(request, env: Mapping[str, str] | None = None, *, preset_book=None,
+           read_only_log: bool = False):
     """`request`'s values resolved (`presets.resolve`), refused `no-cwd` when no layer of
     them names where the session starts, the rows left out counted as unnamed: a page
     launch has no caller's directory to fall back on. Passes `read_only_log` to the
     resolver and raises its own refusals too."""
     from . import presets
 
-    resolved = presets.resolve(request, env=env, read_only_log=read_only_log)
+    resolved = presets.resolve(request, env=env, read_only_log=read_only_log,
+                               presets=preset_book)
     if resolved.sources.get("cwd") in (presets.SHIPPED, presets.LEFT_OUT):
         raise NoPlace("cwd", "a launch from the page names no directory, project or scratch "
                              "to start in", "choose a directory, a project or scratch, or a "

@@ -59,10 +59,12 @@ box's own comms config names for every session, `[policy] directors` (by default
 opts out with `--no-policy-directors`). Its verified messages are shown to that session
 as directives, and every other message as information from a peer.
 
-**Who may steer an agent.** A message sent with `--interrupt` goes into the recipient's
-running turn, between two tool calls, and every sender can send one. A launch can limit
-that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`,
-`pi`, `acp` and `terminal`, or `steered_by` on a `[codex]` or `[opencode]` roster row.
+**Who may steer an agent.** A message sent with `--steer` asks to go into the recipient's
+running turn, between two tool calls, and every sender can send one. The recipient's
+frame line then shows `[steered]`. New launches default to `director`. The table shows
+whose message can go into the recipient's running turn when the sender asks to steer.
+Set `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`,
+`pi`, `acp` and `terminal`, or set `steered_by` on a `[codex]` or `[opencode]` roster row.
 
 | whose message goes into the running turn | `anyone` | `director` | `nobody` |
 |---|---|---|---|
@@ -75,29 +77,40 @@ that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `op
 | a sender comms can't verify | no | no | no |
 
 Any other message isn't refused: it waits for the turn's end, like mail sent without
-`--interrupt`. The **lead** is the name `--lead NAME` gives, written as `--director` names
+`--steer`. The **lead** is the name `--lead NAME` gives, written as `--director` names
 are. Without `--lead`, it is the agent whose session ran the launch command, which that
 session's adapter proves; a launch from your own terminal has none, and `--lead ""` says
 there is none. A lead's messages stay information. The launch prints a `steered by` line
-with the value and the names it comes to. The setting holds for the session, `/clear`
-included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
-every sender steer.
+with the value and the names it comes to. The setting holds for the session, including
+across `/clear`. Sessions already running without a steering stamp keep their original
+behavior until the next launch, even if their adapter is replaced.
 
-The session's adapter tells comms its setting, so a send with `--interrupt` prints a
+A launcher resume or relaunch keeps the lead from its launch record. If the record has
+no lead, the default lets the operator and configured directors steer, along with the
+operator's words and the agent's own helper as shown above. Launch the agent anew from
+its lead's session to record that lead. For a fresh launch, you can also name a
+`director` in its preset or set `steered_by = "anyone"` to let every verified sender
+steer.
+
+The session's adapter tells comms its setting, so a send with `--steer` prints a
 `NOTE:` for each recipient whose setting keeps the sender out, or whose session takes no
 message mid-turn: `NOTE: only its lead can steer builder; if it is in a turn, this waits
 until the turn ends.` The message is sent all the same. `moxi comms agents` ends such a
 name's row with `, steered by director` (or the setting's other value), and `--seats` adds
-the lead's name and says `interrupt delivers at idle` for a session that takes no message
+the lead's name and says `takes no message mid-turn` for a session that takes no message
 mid-turn. A session whose adapter tells nothing is told nothing about.
+
+An agent's `send` and `reply` tools ask the same with `steer: true`, and comms' API
+(interface 15) with `steer=` on every call that takes `interrupt=`, its older
+spelling, which works the same.
 
 Where a session takes no message mid-turn, every message waits for the turn's end, and the
 setting is kept, stamped into the session's environment and printed, with `takes no
 message mid-turn` on its line. That is so for OpenCode, for a tool in your own terminal
 (`moxi comms terminal`), and for an ACP session whose harness's ACP profile in turns
 offers no `steer`. On `moxi comms terminal` both flags go before the `--`; the words after
-it are the tool's own. A roster row's lead is its own `directors`; a row with `steered_by`
-and none of its own is led by the agent whose session ran the roster launch. An older
+it are the tool's own. A roster row uses its declared `directors`. For a row without
+declared directors, the lead is the agent whose session ran the roster launch, if any. An older
 comms refuses a roster row that carries `steered_by`, as it refuses any key it doesn't
 know.
 
@@ -335,7 +348,7 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 
 | command | what it does |
 |---|---|
-| `moxi comms send <name> --posture none\|optional\|once\|open "text"` | message one or more names (comma-separated) |
+| `moxi comms send <name> --posture none\|optional\|once\|open "text"` | message one or more names (comma-separated); `--steer` asks for it to go into a running turn |
 | `moxi comms reply <message-id> "text"` | answer a message |
 | `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--see PTR ...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps, with references for the new ones (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
@@ -490,7 +503,7 @@ thread closes after 8 replies (`[threads] reply_cap`, or `--cap N` / `--no-cap` 
 whoever opened it), after an hour with no message, or on a `--posture none` reply; after
 that, start a new send. A send as the operator needs no `--posture`. Other useful flags:
 `--held` (hold the message until the recipient's next turn, or until its session starts,
-is cleared or is compacted), `--interrupt` (go into the recipient's running turn where
+is cleared or is compacted), `--steer` (go into the recipient's running turn where
 its harness can take it there; a `NOTE:` says when one can't), `--expires 30m|6h|3d|never` (drop the message if it
 hasn't reached the recipient by then; the default is `[delivery] expiry`, 24 hours),
 `--new-name` (the recipient has not started yet), and
@@ -571,7 +584,7 @@ the detail.
 
 - **Codex**: `moxi comms codex --name <name>` launches one identity's thread through Moxi
   turns' Codex host, which runs the `codex app-server` and its hooks. comms mail goes
-  into the thread at turn boundaries, and `--interrupt` mail into the running turn, unless
+  into the thread at turn boundaries, and mail sent with `--steer` into the running turn, unless
   the launch's `--steered-by` keeps its sender out; a
   digest settles when its turn ends. `--resume THREAD_ID` continues an earlier
   thread instead of starting a new one. Mail goes to the thread this launch
@@ -643,7 +656,7 @@ A headless Claude Code session runs through Moxi turns' Claude host
 one `claude -p` run on the same session, so you can open the session later with `claude
 --resume <id>`. A background subagent or monitor a turn started runs on after the turn's
 answer and reports in a turn of its own, and mail that arrives meanwhile joins the same
-run. `--interrupt` mail is handed to the running turn too, but `claude -p` finishes that
+run. Mail sent with `--steer` is handed to the running turn too, but `claude -p` finishes that
 turn before it acts on it, so it is read at the next turn. `-- --resume <id>` continues an
 earlier session, and `-- --resume <id> --fork-session` forks one; a resume that names no
 id (`--continue`) is refused. The host refuses `-p`, `--bare`, `--worktree`, a
@@ -756,8 +769,9 @@ one session at a time.`
 **The send box** writes to one address as you. Its controls are on one line: `From
 operator`; `Reply wanted`, one of four (`no reply`, `only if it has something to add`,
 `one reply`, `back and forth`, the last by default and `no reply` when answering); with
-the cache module, `Deliver`, now or at its next turn; and `Send`. The box checks how the
-message would go when it opens and when you change `Reply wanted` or `Deliver`, and says
+the cache module, `Deliver`, now or at its next turn; and `Send`, with `Steer` beside it
+when the address can be steered. The box checks how the message would go when it opens and
+when you change `Reply wanted` or `Deliver`, and says
 so on one line, `If sent now` and then the words: `Delivered. planner reads it at its
 next turn boundary.`, `Held until planner's next turn. Its cache went cold at 18:35, …`,
 `planner isn't running. It waits until a session takes the name.`, or why it would be
@@ -767,7 +781,17 @@ turns at each check. Send stays an outline until there is text and the last chec
 said it would go; then it is the one control on the page in the accent colour. It is
 pressed once, and its answer is final: `Sent <time>`, how it was delivered, how many
 messages now wait, and that you can take it back until it has been read; a refusal keeps
-your text. `Reply` sets the box to answer the oldest message that asked you, quoted above
+your text. Send waits for the recipient's turn to end. `Steer`, an outline directly left
+of Send, is there only while the last check says the message would go and that the address
+can take it in the middle of its turn (its setting lets you in and its session takes
+messages mid-turn), and `Deliver` isn't at its next turn; it can be pressed when Send can,
+and asks for the message to go in between two steps of the running turn. Its accessible
+name is `Steer: hand it in during the running turn`. While the address is working, the
+check's line then adds `Steer hands it in between two steps.`, and Steer's receipt says
+`Delivered. planner can read it between two steps of its turn.` where comms said it may go
+in; whether it does is the recipient's adapter's call. An address that takes no message
+mid-turn, isn't running, or whose cache is cold, shows Send alone. `Reply` sets the box to
+answer the oldest message that asked you, quoted above
 the controls (`Answering planner's 14:02 message:`), and `Message` clears the quote.
 
 **A thread** opens in place under the newest message between its two names, or as its own
@@ -1278,7 +1302,8 @@ and the OpenCode adapter's server.
 
 The page's send box, and the `send` block another page places, act as you: `Check` asks
 whether a message would go and how it would be delivered, `Send` posts it under the
-operator's name, and `Take back` withdraws a message you sent. Each runs in comms' page server, which the shell starts for you.
+operator's name, `Steer` posts it the same way asking for it to go into the running turn,
+and `Take back` withdraws a message you sent. Each runs in comms' page server, which the shell starts for you.
 
 **The rule.** The three acts trust any process that holds the page server's runtime
 token. That token is no stronger than your own comms token: a process that can read one
@@ -1360,12 +1385,12 @@ Only structured inputs write the line, never a message's text:
 
 A message the connector's `send` sends with `words` goes into each recipient agent's
 running turn, between two of its tool calls, where the agent's harness can take one
-there, as `--interrupt` mail does: its first line carries `[interrupt]`, the chat's own
-text with it, whole. Everything else a chat writes, `send_and_wait` included, waits until
+there, as mail sent with `--steer` does: the recipient's frame line shows `[steered]`, the
+chat's own text with it, whole. Everything else a chat writes, `send_and_wait` included, waits until
 the turn ends. `[connector] steer_words` (on by default, read at each send) turns this
 off, and `send`'s optional `steer: false` makes one message wait; `steer: true` changes
 nothing. A message to you alone goes as an ordinary one. For a message that asked to go in
-mid-turn, the answer carries the same `NOTE:` as `--interrupt` for each recipient that
+mid-turn, the answer carries the same `NOTE:` as `--steer` for each recipient that
 won't take it there, and `steers` on a recipient comms could tell about; a message that
 didn't ask, `send_and_wait`'s included, is answered as any other.
 

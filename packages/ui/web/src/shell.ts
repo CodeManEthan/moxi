@@ -53,6 +53,7 @@
 // (`panels.keys`); then the toggles' tooltips name them. While the launch box's options panel is open, `]` does nothing and `\` takes the
 // left side alone.
 
+import { readBoxRoute } from "./box-address.ts";
 import { arrangeChildren } from "./child-order.ts";
 import type { ComponentInfo } from "./client.ts";
 import { FeedView, diamond } from "./feed.ts";
@@ -165,15 +166,9 @@ export function setWindowItem(item: string | null): void {
   windowDrawn?.();
 }
 
-/**
- * Whether `route` is Home, including an address that opens Home's box in one state
- * (`box/resume/<id>`, `box/name/<id>`, `box/project/<id>`). The launcher owns that
- * address and what the box does with it. The shell only has to treat the path as Home,
- * and does not import the launcher. One segment after the state, as the address is cut.
- */
+/** Whether `route` is Home or names a state of Home's box. */
 export function isHomeRoute(route: string): boolean {
-  const bare = route.replace(/\/+$/, "");
-  return bare === "" || /^box\/(resume|name|project)\/[^/]+$/.test(bare);
+  return /^\/*$/.test(route) || readBoxRoute(route) !== null;
 }
 
 /** Whether `route`, ui's own after `/m/ui/`, is the Modules page's: `modules` or a route
@@ -227,7 +222,7 @@ export function isCurrent(entry: { module: string; route: string }, at: { module
   if (at === null || at.module !== entry.module) return false;
   if (entry.module !== "ui") return true;
   const route = at.route.replace(/\/+$/, "");
-  if (entry.route === "" && isHomeRoute(route)) return true;
+  if (entry.route === "") return isHomeRoute(at.route);
   if (entry.route === "modules" && isModulesRoute(route)) return true;
   return route === entry.route;
 }
@@ -241,7 +236,7 @@ export function pageName(at: { module: string; route: string } | null, modules: 
   if (at === null) return null;
   if (at.module === "ui") {
     const route = at.route.replace(/\/+$/, "");
-    if (isHomeRoute(route)) return "Home";
+    if (isHomeRoute(at.route)) return "Home";
     if (isModulesRoute(route)) return "Modules";
     return route === "settings" || route.startsWith("settings/") ? "Settings" : null;
   }
