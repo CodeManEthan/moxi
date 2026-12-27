@@ -417,8 +417,8 @@ function rowPin(path: readonly EventTarget[]): PinControl | null {
   return null;
 }
 
-/** The shell's side panels: the toggles, the strips, the open sides and the page area.
- * With no section on Home, it leaves the document as it found it. */
+/** The shell's side panels: the toggles, the strips and the open sides. The page stays
+ * in its frame whether the sides are drawn or not. */
 function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, settings: HTMLElement,
                      deps: Pick<ShellDeps, "blocks" | "place" | "gateway" | "pinKinds" | "pinsValue" | "pin" | "unpin"
                                  | "move" | "toast" | "clock">): { draw: () => void; seat: () => void } {
@@ -447,14 +447,18 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   /** How much of the page area Home wants clear of the options panel before it moves. */
   let optionsClear = CLEAR_PX;
   let current: PageFrame | null = null;
-  let body: HTMLElement | null = null;
-  let area: HTMLElement | null = null;
+  const body = root.querySelector(".moxi-body") as HTMLElement;
+  const area = root.querySelector(".moxi-page-area") as HTMLElement;
+  const readScrollTop = (): number => root.hasAttribute("data-panels") ? panel.scrollTop : window.scrollY;
+  let lastScrollTop = readScrollTop();
+  let lastWidth = window.innerWidth;
+  const rememberScroll = (): void => { lastScrollTop = readScrollTop(); };
+  panel.addEventListener("scroll", rememberScroll, { passive: true });
+  window.addEventListener("scroll", rememberScroll, { passive: true });
   let leftAside: HTMLElement | null = null;
   let rightAside: HTMLElement | null = null;
   let backdrop: HTMLElement | null = null;
   let label: HTMLElement | null = null;
-  let parked: ParentNode | null = null;
-  let parkedNext: ChildNode | null = null;
   const leftButton = toggleButton("left");
   const rightButton = toggleButton("right");
   const feed = new FeedView({
@@ -640,7 +644,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       waits: seated.get(section.id)?.needs ?? false, filter: null,
     });
     if (side === "left") {
-      frameHeight = body?.clientHeight ?? 0;
+      frameHeight = body.clientHeight;
       return [...pinned.strip(frameHeight, mine.length), ...mine.map(plain)];
     }
     const waiting: StripItem = { id: "ui:needs", label: "Waiting on you", icon: "diamond", count: needs, waits: true,
@@ -731,20 +735,10 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     return aside;
   }
 
-  /** Runs `move`, which takes the page out of the document and back, and gives the focus
-   * it dropped to the element that held it. */
-  function keepFocus(move: () => void): void {
-    let held = document.activeElement;
-    while (held?.shadowRoot?.activeElement) held = held.shadowRoot.activeElement;
-    const inPage = panel.contains(document.activeElement);
-    move();
-    if (inPage && held instanceof HTMLElement && held.isConnected) held.focus({ preventScroll: true });
-  }
-
   let labelButton: HTMLElement | null = null;
   /** Shows a strip item's words beside the strip, or hides them with null. */
   function showLabel(side: Side, button: HTMLElement | null): void {
-    if (label === null || body === null) return;
+    if (label === null) return;
     labelButton = button;
     label.hidden = button === null;
     if (button === null) return;
@@ -765,24 +759,18 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   /** A side that lies over the page starts where the frame does. The frame gives way to a
    * line the shell shows above it at any time, so its size is watched. */
   const placeTop = (): void => {
-    if (body !== null) root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top + body.clientTop}px`);
+    root.style.setProperty("--moxi-side-top", `${body.getBoundingClientRect().top + body.clientTop}px`);
   };
   const watch = new ResizeObserver(() => {
     placeTop();
     // The strip fits its pins to the frame's height.
-    if (body !== null && hasKinds() && body.clientHeight !== frameHeight) draw();
+    if (hasKinds() && body.clientHeight !== frameHeight) draw();
   });
 
-  function ensureBody(): void {
-    if (body !== null) return;
-    parked = panel.parentNode;
-    parkedNext = panel.nextSibling;
-    body = el("div");
-    body.className = "moxi-body";
+  function ensureSides(): void {
+    if (leftAside !== null) return;
     leftAside = sideEl("left");
     rightAside = sideEl("right");
-    area = el("div");
-    area.className = "moxi-page-area";
     backdrop = el("div");
     backdrop.className = "moxi-panel-backdrop";
     backdrop.hidden = true;
@@ -791,35 +779,29 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     label.setAttribute("role", "tooltip");
     label.setAttribute("aria-hidden", "true");
     label.hidden = true;
-    body.append(leftAside, area, rightAside, backdrop, label);
-    const frame = body;
-    const inner = area;
-    watch.observe(frame);
-    keepFocus(() => {
-      parked?.insertBefore(frame, panel);
-      inner.append(panel);
-    });
+    area.before(leftAside);
+    body.append(rightAside, backdrop, label);
+    watch.observe(body);
     leftButton.setAttribute("aria-controls", leftAside.id);
     rightButton.setAttribute("aria-controls", rightAside.id);
   }
 
-  function releaseBody(): void {
-    if (body === null || parked === null) return;
-    for (const item of seated.values()) held.append(item.host);
-    if (pinned.started) held.append(pinned.element);
-    watch.disconnect();
-    root.style.removeProperty("--moxi-side-top");
-    const home = parked;
-    keepFocus(() => { home.insertBefore(panel, parkedNext); });
-    body.remove();
-    body = null;
-    area = null;
+  function releaseSides(): void {
+    if (leftAside === null) return;
+    // A block can report again as it moves to the holding area, drawing the sides again.
+    const parts = [leftAside, rightAside, backdrop, label];
     leftAside = null;
     rightAside = null;
     backdrop = null;
     label = null;
     labelButton = null;
-    panel.style.paddingRight = "";
+    watch.disconnect();
+    root.style.removeProperty("--moxi-side-top");
+    for (const item of seated.values()) {
+      if (item.host.parentNode !== held) held.append(item.host);
+    }
+    if (pinned.started && pinned.element.parentNode !== held) held.append(pinned.element);
+    for (const part of parts) part?.remove();
   }
 
   function placeToggle(button: HTMLButtonElement, side: Side, show: boolean): void {
@@ -902,7 +884,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       if (open.firstChild !== feed.element) open.replaceChildren(feed.element);
     } else if (aside.dataset.sections !== `${hasKinds()}${blocks}`) {
       aside.dataset.sections = `${hasKinds()}${blocks}`;
-      keepFocus(() => open.replaceChildren(...(hasKinds() ? [pinned.element] : []), ...mine.map(sectionBlock)));
+      open.replaceChildren(...(hasKinds() ? [pinned.element] : []), ...mine.map(sectionBlock));
       if (!hasKinds()) pinned.element.remove();
     }
     aside.hidden = pose === "none";
@@ -973,30 +955,36 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     const laid = layout(windowPx, kept, intent(windowPx, kept, session), fill);
     current = laid;
     const drawn = laid.left.pose !== "none" || laid.right.pose !== "none";
-    root.toggleAttribute("data-panels", drawn);
+    const withSides = root.hasAttribute("data-panels");
+    // At a breakpoint, the browser can lay out the new width before the resize event.
+    const scrollTop = withSides === drawn ? null : windowPx !== lastWidth ? lastScrollTop : readScrollTop();
+    lastWidth = windowPx;
+    if (withSides !== drawn) root.toggleAttribute("data-panels", drawn);
     if (!drawn) {
       pinned.setOpen(false);
-      releaseBody();
+      releaseSides();
       placeToggle(leftButton, "left", false);
       placeToggle(rightButton, "right", false);
-      applyReserve(laid, false);
-      publish(laid, home, fill.right);
-      window.dispatchEvent(new CustomEvent(FRAME_EVENT));
-      return;
+    } else {
+      ensureSides();
+      if (laid.left.pose !== "none" && hasKinds()) pinned.start();
+      pinned.setOpen(laid.left.pose === "docked" || laid.left.pose === "over");
+      paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
+      paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
+      if (backdrop !== null) backdrop.hidden = !laid.backdrop;
+      placeTop();
+      placeToggle(leftButton, "left", laid.left.pose !== "none");
+      placeToggle(rightButton, "right", laid.right.pose !== "none");
+      leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
+      rightButton.setAttribute("aria-expanded", String(laid.right.pose === "docked" || laid.right.pose === "over"));
+      showNeeds(needs);
     }
-    ensureBody();
-    if (laid.left.pose !== "none" && hasKinds()) pinned.start();
-    pinned.setOpen(laid.left.pose === "docked" || laid.left.pose === "over");
-    paintSide(leftAside as HTMLElement, "left", laid.left.pose, laid.left.width);
-    paintSide(rightAside as HTMLElement, "right", laid.right.pose, laid.right.width);
-    if (backdrop !== null) backdrop.hidden = !laid.backdrop;
-    placeTop();
-    placeToggle(leftButton, "left", laid.left.pose !== "none");
-    placeToggle(rightButton, "right", laid.right.pose !== "none");
-    leftButton.setAttribute("aria-expanded", String(laid.left.pose === "docked" || laid.left.pose === "over"));
-    rightButton.setAttribute("aria-expanded", String(laid.right.pose === "docked" || laid.right.pose === "over"));
-    showNeeds(needs);
-    applyReserve(laid, true);
+    applyReserve(laid, drawn);
+    if (scrollTop !== null) {
+      if (drawn) panel.scrollTop = scrollTop;
+      else window.scrollTo(window.scrollX, scrollTop);
+      rememberScroll();
+    }
     publish(laid, home, fill.right);
     window.dispatchEvent(new CustomEvent(FRAME_EVENT));
   }
@@ -1030,7 +1018,6 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
       left: false, right: false,
     }), home, sections.some((item) => item.side === "right"));
   });
-  addEventListener("resize", () => draw());
   addEventListener(SECTIONS_EVENT, (event) => {
     const read = readSections((event as CustomEvent).detail);
     if (read === null) return;
@@ -1298,7 +1285,16 @@ export function boot(deps: ShellDeps): void {
   const isOpenNarrow = (): boolean => isOpen() && narrow.matches;
   /** The band as the width and the person's choice leave it. */
   const settle = (): void => setOpen(bandStartsShown(chosen, narrow.matches, inWindowForm()));
-  narrow.addEventListener("change", settle);
+  let wasNarrow = narrow.matches;
+  addEventListener("resize", () => {
+    // The band takes room above the frame. Settle it before handing off the scroll.
+    if (wasNarrow === narrow.matches) {
+      sides.draw();
+    } else {
+      wasNarrow = narrow.matches;
+      settle();
+    }
+  });
 
   const go = (): void => {
     sides.seat();

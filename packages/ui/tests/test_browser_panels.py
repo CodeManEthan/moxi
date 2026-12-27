@@ -26,6 +26,7 @@ from moxi import modules
 from moxi_ui.testing import LANDING_PATH
 from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
+from test_browser_home import render_shell as render_shell
 from test_browser_pins import _ROUNDS, _others, _site
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
@@ -170,17 +171,12 @@ def _options(page, width: int) -> None:
 
 
 def _expect_plain(page) -> None:
-    """No side is drawn, and the panel is the shell's own child, as before."""
+    """The frame is still there, and no side is drawn."""
     expect(page.locator("#moxi-shell")).not_to_have_attribute("data-panels", "")
     expect(page.locator(".moxi-side")).to_have_count(0)
     expect(_pinned(page)).to_have_count(0)
     expect(_needs(page)).to_have_count(0)
-    parent = page.evaluate(
-        """() => {
-          const panel = document.querySelector("#moxi-panel");
-          return panel.parentElement && panel.parentElement.id;
-        }""")
-    assert parent == "moxi-shell"
+    expect(page.locator(".moxi-body > .moxi-page-area > #moxi-panel")).to_have_count(1)
     assert _shows(page) == {"needs": False, "live": False, "all": False, "other": False}
 
 
@@ -195,6 +191,121 @@ def test_with_no_section_home_is_unchanged_at_a_wide_window_and_a_narrow_one(ui_
     ui_page.set_viewport_size({"width": 390, "height": 900})
     _expect_plain(ui_page)
     expect(ui_page.locator("moxi-ui-home")).to_be_visible()
+
+
+# Control the fixture's tools, right feed and pin kind through the usual modules topic.
+_ANNOUNCE_PARTS = r"""(() => {
+  const fetchReal = window.fetch.bind(window);
+  const encoder = new TextEncoder();
+  let full, stream;
+  let names = [];
+  const shaped = () => ({...full, modules: full.modules.map((mod) => mod.name !== "fixture" ? mod : {
+    ...mod, components: mod.components.filter((comp) =>
+      !["tools", "feed", "pins"].includes(comp.name) || names.includes(comp.name)),
+  })});
+  const send = () => stream.enqueue(encoder.encode(`event: ui.modules\ndata: ${JSON.stringify(shaped())}\n\n`));
+  window.fetch = async (input, init) => {
+    const path = new URL(input, location.href).pathname;
+    if (path === "/m/ui/api/modules") {
+      full = await (await fetchReal(input, init)).json();
+      return Response.json(shaped());
+    }
+    if (path === "/m/ui/api/push") {
+      const body = new ReadableStream({start(controller) { stream = controller; send(); }});
+      return new Response(body, {headers: {"Content-Type": "text/event-stream"}});
+    }
+    return fetchReal(input, init);
+  };
+  window.announceParts = (parts) => { names = parts; if (stream) send(); };
+})()"""
+
+
+def _watch_spot(page):
+    """A part in the spot that counts connections and gives the page room to scroll."""
+    page.locator("moxi-ui-home .spot > div").evaluate("""(host) => {
+      customElements.define("moxi-spot-probe", class extends HTMLElement {
+        connectedCallback() { this.dataset.connections = String(Number(this.dataset.connections ?? 0) + 1); }
+      });
+      const part = document.createElement("moxi-spot-probe");
+      part.style.cssText = "display: block; height: 1800px; padding-top: 160px";
+      const input = document.createElement("input");
+      input.setAttribute("aria-label", "Launch draft");
+      part.append(input);
+      window.spotProbe = part;
+      host.append(part);
+    }""")
+    return page.locator("moxi-spot-probe")
+
+
+@pytest.mark.parametrize("change", ["resize", "right block", "pin kind", "band", "tools"])
+def test_home_keeps_the_piece_in_its_spot_through_layout_changes(render_shell, ui_contexts, change):
+    page = ui_contexts(render_shell).pages[0]
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(_ANNOUNCE_PARTS)
+    _open(page, 1280)
+    home = page.locator("moxi-ui-home")
+    if change in {"resize", "band"}:
+        page.evaluate("window.announceParts", ["feed"])
+        expect(_needs(page)).to_be_visible()
+    probe = _watch_spot(page)
+    field = probe.get_by_role("textbox", name="Launch draft")
+    field.fill("Keep this draft")
+    scroller = """() => document.getElementById("moxi-shell").hasAttribute("data-panels")
+      ? document.getElementById("moxi-panel") : document.scrollingElement"""
+    page.evaluate(f"""() => {{
+      const node = ({scroller})();
+      window.draftPageScrolled = node.scrollTop === 90;
+      const source = node === document.scrollingElement ? document : node;
+      source.addEventListener("scroll", () => {{ window.draftPageScrolled = true; }}, {{once: true}});
+      node.scrollTop = 90;
+    }}""")
+    page.wait_for_function("() => window.draftPageScrolled", timeout=5_000)
+
+    def kept(*, check_scroll=True):
+        expect(probe).to_have_attribute("data-connections", "1", timeout=5_000)
+        assert probe.evaluate("node => node === window.spotProbe")
+        expect(field).to_have_value("Keep this draft")
+        expect(field).to_be_focused()
+        if check_scroll:
+            assert page.evaluate(f"() => ({scroller})().scrollTop") == 90, page.viewport_size
+
+    if change == "resize":
+        for width in (700, 1280, 390, 1440):
+            page.set_viewport_size({"width": width, "height": 900})
+            if width > 720:
+                expect(_needs(page)).to_be_visible()
+            else:
+                expect(_needs(page)).to_have_count(0)
+            kept()
+    elif change == "right block":
+        page.evaluate("window.announceParts", ["feed"])
+        expect(_needs(page)).to_be_visible()
+        kept()
+        page.evaluate("window.announceParts", [])
+        expect(_needs(page)).to_have_count(0)
+        kept()
+    elif change == "pin kind":
+        page.evaluate("window.announceParts", ["pins"])
+        expect(_pinned(page)).to_be_visible()
+        kept()
+        page.evaluate("window.announceParts", [])
+        expect(_pinned(page)).to_have_count(0)
+        kept()
+    elif change == "band":
+        for state in ("false", "true"):
+            button = page.locator("#moxi-pages-button")
+            button.evaluate("node => node.click()")
+            expect(button).to_have_attribute("aria-expanded", state)
+            kept(check_scroll=False)
+    else:
+        page.evaluate("window.announceParts", ["tools"])
+        expect(home).to_have_attribute("desk", "")
+        kept(check_scroll=False)
+        page.evaluate("window.announceParts", [])
+        expect(home).not_to_have_attribute("desk", "")
+        kept(check_scroll=False)
+    assert errors == []
 
 
 def test_at_1440_each_toggle_closes_its_side_and_the_column_follows_the_page_area(ui_page):
@@ -608,7 +719,7 @@ def test_the_desk_layout_is_as_wide_as_its_room_between_the_sides(desk_shell, ui
     assert home is not None
     _near(home["width"], _DESK, "desk column")
     _near(home["x"] + home["width"] / 2, page.evaluate("document.documentElement.clientWidth") / 2, "centre")
-    # The frame takes the page in and keeps the focus where it was.
+    # Adding the sides keeps the focus in the page.
     act.focus()
     _seed(page, 0)
     expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Home's parts in place when the shell's side panels appear or disappear, and keep
+  the launch spot mounted when Home switches layouts.
+
 - Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
   fresh load and reload. Malformed box addresses show "Nothing is here".
 - More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
