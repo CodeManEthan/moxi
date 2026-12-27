@@ -43,7 +43,7 @@ from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
-from ..catalog import STEERED_BY, TAKES_POLICY
+from ..catalog import COMMS_TOOLS, STEERED_BY, TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
@@ -284,7 +284,9 @@ class Context:
     `--steered-by` and `--lead` (`presets.comms_steered_by`), read for a launch with a
     comms name, else empty. `lead` is the launch's lead, the agent that counts as its lead
     where it declares no director, qualified as it was found (`lead.find`); None for a
-    launch with none. `comms_acp` is the
+    launch with none. `comms_tools_wrappers` names the wrappers, by the word after
+    `moxi comms`, that take `--comms-tools` (`presets.comms_tools_wrappers`), read for a
+    launch with a comms name, else empty. `comms_acp` is the
     set of host options comms' ACP wrapper hands on (`presets.comms_acp_flags`), read for
     an ACP launch with a comms name, else None. `pi_leg` is
     turns' answer to whether it can serve a Pi run's endpoint here
@@ -373,6 +375,7 @@ class Context:
     comms_has_policy: bool = False
     comms_steered_by: frozenset[str] = frozenset()
     lead: str | None = None
+    comms_tools_wrappers: frozenset[str] = frozenset()
     comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
@@ -888,21 +891,33 @@ STEERED_BY_ANYONE = ("steered_by director is not applied: anyone can steer this 
                      "until moxi-comms is upgraded")
 
 
-def director_words(values: Mapping[str, object], ctx: Context, *,
-                   wrapper: str) -> list[str]:
-    """The director flags of comms' wrapper `wrapper` (the word after `moxi comms`): one
-    `--director` per `director` value, in order, then `--no-policy-directors` when the
-    launch's `takes_policy_directors` is false, then who may steer it. A comms whose
-    wrappers don't take that flag (`Context.comms_has_policy` false) has no policy
-    directors to opt out of, and such a launch is refused (`NotYet`) rather than composed
-    with a flag its wrapper refuses.
+#: The one warning of a launch that set `comms_tools` beside a comms wrapper that takes no
+#: comms tools at all (comms' terminal wrapper).
+COMMS_TOOLS_IGNORED = ("comms_tools is ignored: this session takes no comms tools and "
+                       "sends from its shell")
+
+
+def wrapper_words(values: Mapping[str, object], ctx: Context, *,
+                  wrapper: str) -> list[str]:
+    """The flags comms' wrapper `wrapper` (the word after `moxi comms`) takes from the
+    launch's comms rows, before the harness's own: one `--director` per `director` value,
+    in order, then `--no-policy-directors` when the launch's `takes_policy_directors` is
+    false, then who may steer it, then `--comms-tools`. A comms whose wrappers don't take
+    `--no-policy-directors` (`Context.comms_has_policy` false) has no policy directors to
+    opt out of, and such a launch is refused (`NotYet`) rather than composed with a flag
+    its wrapper refuses.
 
     Where `wrapper` takes the steering flags (`Context.comms_steered_by`): `--steered-by`
     with the `steered_by` row's value when it is set. A launch with no declared director
     gets `--lead=NAME` with its lead (`Context.lead`) in the same argument. An empty
     `--lead=` tells the wrapper to start with no lead. Beside a wrapper that takes neither,
     an unset row and `director` add nothing (`steering_warning` says what `director` means there),
-    and `anyone` or `nobody` is refused (`NotYet`)."""
+    and `anyone` or `nobody` is refused (`NotYet`).
+
+    `--comms-tools` comes with `comms_tools` true where `wrapper` takes it
+    (`Context.comms_tools_wrappers`). Off, or beside a wrapper that doesn't take it,
+    nothing is added and nothing refused: comms then decides whether the agent gets its
+    tools (`tools_warning` says where a wrapper takes none)."""
     words: list[str] = []
     for director in values.get("director") or ():
         words += ["--director", str(director)]
@@ -918,11 +933,13 @@ def director_words(values: Mapping[str, object], ctx: Context, *,
             raise NotYet(STEERED_BY, f"steered_by = {steered} needs comms' --steered-by: "
                          "this comms can't say who may steer a session it starts",
                          "upgrade moxi-comms, or leave steered_by out")
-        return words
-    if steered:
-        words += ["--steered-by", steered]
-    if not values.get("director"):
-        words.append(f"--lead={ctx.lead or ''}")
+    else:
+        if steered:
+            words += ["--steered-by", steered]
+        if not values.get("director"):
+            words.append(f"--lead={ctx.lead or ''}")
+    if values.get(COMMS_TOOLS) is True and wrapper in ctx.comms_tools_wrappers:
+        words.append("--comms-tools")
     return words
 
 
@@ -933,9 +950,37 @@ def steering_warning(values: Mapping[str, object], ctx: Context,
     `<moxi> comms` that starts `argv`; a launch not under comms' wrapper gets none."""
     if values.get(STEERED_BY) != "director":
         return None
+    wrapper = _wrapper_of(argv, ctx)
+    if wrapper is None:
+        return None
+    return None if wrapper in ctx.comms_steered_by else STEERED_BY_ANYONE
+
+
+def tools_warning(values: Mapping[str, object], ctx: Context,
+                  argv: Sequence[str]) -> str | None:
+    """The warning of a launch whose `comms_tools` is true and chosen for it (typed, or
+    from its seat or project preset: `Context.chosen`), under a comms wrapper that takes
+    no `--comms-tools` beside a comms that names the wrappers that do
+    (`COMMS_TOOLS_IGNORED`), else None. Such a wrapper takes no comms tools at all. A
+    value from `[defaults]` is quiet, and so is a comms that names no such wrappers, whose
+    wrappers give every agent the tools. The wrapper is the word after `<moxi> comms`
+    that starts `argv`; a launch not under comms' wrapper gets none."""
+    if values.get(COMMS_TOOLS) is not True or COMMS_TOOLS not in ctx.chosen:
+        return None
+    if not ctx.comms_tools_wrappers:
+        return None
+    wrapper = _wrapper_of(argv, ctx)
+    if wrapper is None or wrapper in ctx.comms_tools_wrappers:
+        return None
+    return COMMS_TOOLS_IGNORED
+
+
+def _wrapper_of(argv: Sequence[str], ctx: Context) -> str | None:
+    """The word after `<moxi> comms` that starts `argv`, or None for a launch not under
+    comms' wrapper."""
     if len(argv) < 3 or argv[0] != ctx.moxi or argv[1] != "comms":
         return None
-    return None if argv[2] in ctx.comms_steered_by else STEERED_BY_ANYONE
+    return str(argv[2])
 
 
 def commands(values: Mapping[str, object]) -> tuple[str, ...]:
@@ -1424,6 +1469,7 @@ def refuse_sandbox(harness: str, env: Mapping[str, str], *,
 
 
 __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "COMMANDS",
+           "COMMS_TOOLS_IGNORED",
            "CREDENTIAL", "ENV_CLASS", "HEADER", "KEEP_WARM_ENV", "KEEP_WARM_LINE",
            "PROFILE_ENVS", "PROVIDER_SWITCHES", "RECORDED", "RECORDED_PREFIXES",
            "RECYCLE_ON_EXPIRY_ENV",
@@ -1441,7 +1487,7 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "cache_row_problem",
            "cache_rows_set",
            "check_sizes", "commands",
-           "director_words", "encode",
+           "encode",
            "env_class", "child_env", "first_turn", "forked_from",
            "headless_words", "identity_block",
            "LAUNCH_HEADER", "launch_lines",
@@ -1455,5 +1501,6 @@ __all__ = ["BASE_NAMES", "BASE_PREFIXES", "CALLER_FIRST_NAMES", "CODEX_KEEP", "C
            "settings_arg",
            "settings_content", "settings_file", "settings_path",
            "short_env",
-           "skip_key_owed", "stamps", "steering_warning", "without_settings", "write_prompt",
-           "write_settings"]
+           "skip_key_owed", "stamps", "steering_warning", "tools_warning",
+           "without_settings", "wrapper_words",
+           "write_prompt", "write_settings"]
