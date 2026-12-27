@@ -12,7 +12,7 @@
 //   check, the description and whether its runs launch agent sessions.
 // - A unit already on this computer: `Unit`. 250 ms after the last key it reads
 //   `/api/unit` and says under the field what the system says of it: found and what it
-//   is, missing, or why it can't be adopted. Only the answer for what the field holds now
+//   is, a timer's schedule, missing, or why it can't be adopted. Only the answer for what the field holds now
 //   is drawn. Where the system can't tell a unit's kind, `It` asks it with none chosen, the
 //   unit is read again as the kind the user picks, and Adopt waits for it. `It is` on or off, which the user must say, with what the system
 //   says; `Project`; for a systemd timer the two sentences on the file adopting adds; and
@@ -28,6 +28,7 @@ import { api, readLater, times } from "/m/ui/client.js";
 import type { SwitchChange } from "/m/ui/client.js";
 
 import type { Projects } from "./feed.ts";
+import { timingWords } from "./list-model.ts";
 import {
   addBody, adoptKind, answerNow, atLabel, DAYS, emptyForm, fullPathHint, GO, KIND_WORDS, kindToAsk, moreLine, onOffSays,
   PANEL_TITLE, parseUnit, turnOnSays, UNIT_WAIT_MS, unitRoute, unitSays, WAYS, WRAPS_SAYS,
@@ -310,10 +311,14 @@ export class ServicesPanel extends LitElement {
   #adoptPart(form: AddForm) {
     const answer = answerNow(this.#asked, form);
     const says = answer === null ? null : unitSays(answer);
+    const schedule = answer?.adopted_schedule ?? null;
+    const timing = timingWords(schedule, { times, inMachineZone: this.inMachineZone });
     const asks = this.#asks;
     return html`${this.#input("unit", "Unit", form, true)}
       ${says !== null ? html`<p class="hint" data-line="found" data-refused=${says.refused ? "true" : "false"}>${says.line}</p>`
         : nothing}
+      ${schedule?.text ? html`<p class="hint">On schedule: <code>${schedule.text}</code></p>`
+        : timing !== null ? html`<p class="hint">On schedule: ${timing}</p>` : nothing}
       ${asks ? html`<p class="f">It</p>${this.#choice("kind", "It", KIND_WORDS.map(({ kind, label }) => ({ value: kind, label })),
         form.adoptAs, (kind) => this.#set({ adoptAs: kind as AddForm["adoptAs"] }))}` : nothing}
       ${this.#input("name", "Name", form)}
