@@ -471,9 +471,10 @@ def test_the_sweep_clears_an_unsaved_specs_keys_once_its_state_file_is_gone(demo
     [found] = _records.judge()
     assert found.key == key and "neither saved nor in the repo's state file" in found.reason
     [row] = problems("ledger ")
-    assert (row.name, row.state, row.fix) == (
+    assert (row.name, row.state, row.fix_command) == (
         f"ledger {key}", "warn", f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert "neither saved nor in the repo's state file" in row.detail
+    assert row.problem == "A missing commit spec still has an open doctor record"
     api.specs(repo)
     assert is_open(key) == set()
 

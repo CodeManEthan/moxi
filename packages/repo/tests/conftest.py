@@ -522,7 +522,8 @@ def doctor(name: str | None = None) -> list:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = moxi.cli.main(["doctor", "repo", "--json"])
-    rows = [Row(**row) for row in json.loads(out.getvalue())]
+    rows = [Row._make(row.get(field) for field in Row._fields)
+            for row in json.loads(out.getvalue())]
     assert code == (1 if any(r.state == "fail" for r in rows) else 0)
     return [r for r in rows if name is None or r.name.startswith(name)]
 
