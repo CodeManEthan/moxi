@@ -1148,6 +1148,27 @@ until moxi-comms is upgraded, and `anyone` or `nobody` is refused (`not-yet`) wi
 started. A launch with no identity that chose it gets a warning, as `director` and `scope`
 do.
 
+**Always gets comms' tools.** `comms_tools` (`--comms-tools` or
+`--no-comms-tools` for one launch, Home's `Always gets comms' tools` under Comms, after
+`Who may steer it`) asks for comms' message tools even where the agent's shell can send.
+Off, comms decides: it gives them only where the agent's shell can't send, or where it
+can't tell. A seat or project preset overrides `[defaults]`, a seat's `false` over the
+defaults' `true` too, and the typed flag overrides both. With the row on, the launcher
+passes `--comms-tools` to a wrapper that supports it, after the director and steering
+flags and before the harness's own. The launcher doesn't judge whether a shell
+can send: comms does. A running agent takes a change only at its next launch. A resume,
+a relaunch and a fork keep the value its launch recorded, also when `[defaults]` has
+changed since; one of a launch recorded before the row was there takes what its preset or
+`[defaults]` says now. An older comms without `COMMS_TOOLS_WRAPPERS` in its API uses its own
+tool rules. When comms is unavailable for the launch, the launcher ignores the row and
+warns once if set by a seat, project preset or typed flag. A tool in its own terminal
+(comms' terminal wrapper, which isn't in that set) takes no comms
+tools at all and sends from its shell: the row passes nothing there, with one warning
+where the launch, its seat or its project preset set it, none where `[defaults]` did. A
+launch with no identity that chose it gets a warning, as `steered_by` does.
+`comms_tools = true` in `[defaults]` requests tools for named launches that support
+them, when the comms daemon serves them.
+
 **Who leads it.** The lead is the agent that counts as a launch's lead where it declares no
 director, for steering only: nothing that reads a launch's directors (notices, relaunch
 rights, keep-warm, the watch) reads it. It is found, never claimed: an agent's name comes
@@ -2588,14 +2609,16 @@ What the fork takes from the launch it copies is each catalog row's fork class. 
 of the shipped catalogs carries one, and a row without one fails the catalog check:
 
 - `copy`: the rows that shape the request the harness sends (the directory, the model,
-  the effort, the tools, the permission rows, `extra_flags` and the rest) are taken as
+  the effort, the tools, comms' tools (`comms_tools`), the permission rows, `extra_flags`
+  and the rest) are taken as
   the session ran them, so the fork reads the session's prompt cache. A launch that names
   no model may run another (after `/model`, or a relaunch on the model its transcript
   last used); its fork runs the model the transcript last used, as a relaunch does, and
   the harness's default when none can be read;
 - `drop`: the rows about who the session is, what its first turn says and how it lives
   and ends (its name, comms identity, directors, who may steer it, posture,
-  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset;
+  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset; of the
+  comms rows, `comms_tools` alone is copied, as the tool lists are;
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 

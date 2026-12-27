@@ -33,9 +33,11 @@ seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a 
 other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
 notes' folder for it, made at launch.
 
-`steered_by`, who may steer a session in the middle of its turn, may stand in `[defaults]`
-as in a preset. comms' wrapper takes `director`, `scope` and `steered_by` only for a launch
-with an identity: one without that chose any of them is warned that it is ignored.
+`steered_by`, who may steer a session in the middle of its turn, and `comms_tools`, which
+gives it comms' message tools even where its shell can send, may stand in `[defaults]` as
+in a preset. comms' wrapper takes `director`, `scope`, `steered_by` and `comms_tools` only
+for a launch with an identity: one without that chose any of them is warned that it is
+ignored.
 
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
@@ -1246,16 +1248,18 @@ def _check_preset(preset: Preset, base_harness: str, avail,
 def _row_problem(where, key, row, value, avail, harness=None,
                  target=None) -> Problem | None:
     """A row's problem in a preset: retired, owned, not offered on `target` (on no
-    launch target of `harness` when `target` is None), or a bad value."""
+    launch target of `harness` when `target` is None), or a bad value.
+    `comms_tools` is checked even where a launch leaves it out."""
     if row.retired is not None:
         return Problem(where, key, f"{key} is retired", row.retired, "retired")
     if row.owned:
         return Problem(where, key, f"{key} is set by the launcher itself",
                        f"leave {key} out", "owned", ERROR, codes.REFUSED)
-    why = (row.untaken(avail, harness) if target is None
-           else row.unoffered(avail, harness, target))
-    if why is not None:
-        return Problem.of(where, key, NeedsModule(row, *why))
+    if key != catalog.COMMS_TOOLS:
+        why = (row.untaken(avail, harness) if target is None
+               else row.unoffered(avail, harness, target))
+        if why is not None:
+            return Problem.of(where, key, NeedsModule(row, *why))
     try:
         row.check(value)
     except BadValue as exc:
@@ -2808,8 +2812,10 @@ def layered(request, *, harness: str | None = None, target: object = None,
     before the rows are laid, as the harness is: typed, else the preset's, else
     `[defaults]`', else the shipped one. A typed row, or one the preset sets, that this
     target doesn't take is refused here, though the flags' parser took it for another
-    target. `target`, when given, is the target laid for in place of the one the layers
-    name; the `target` row still holds the layers' value. With `some_target`, for a
+    target. An unavailable `comms_tools` is checked and left out, with one warning
+    when typed or set by the preset. `target`, when given, is the target laid for in
+    place of the one the layers name; the `target` row still holds the layers' value.
+    With `some_target`, for a
     reader that launches nothing, the rows laid are those some launch target of the
     harness takes (`catalog.offered_somewhere`), and the preset is checked as `check`
     checks it.
@@ -2876,12 +2882,17 @@ def layered(request, *, harness: str | None = None, target: object = None,
 
     rows = (catalog.offered_somewhere(harness, avail) if some_target
             else catalog.offered(harness, avail, target))
+    if catalog.COMMS_TOOLS in typed:
+        catalog.launcher()[catalog.COMMS_TOOLS].check(typed[catalog.COMMS_TOOLS])
+    if (catalog.COMMS_TOOLS not in rows
+            and (catalog.COMMS_TOOLS in typed or catalog.COMMS_TOOLS in chosen_preset)):
+        warnings.append("comms_tools is ignored: comms is not available for this launch")
     for key, value in typed.items():
         row = catalog.row(harness, key)
         if row is not None and (row.retired is not None or (
                 isinstance(value, str) and value in row.retired_values)):
             row.check(value)  # raises `catalog.Retired`, with what to do instead
-        if key not in rows:
+        if key not in rows and key != catalog.COMMS_TOOLS:
             if row is not None and row.settable:
                 why = (row.untaken(avail, harness) if some_target
                        else row.unoffered(avail, harness, target))
@@ -3075,7 +3086,7 @@ def resolve(request, *, presets: Presets | None = None,
 
     if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
-        for name in ("director", "scope", catalog.STEERED_BY):
+        for name in ("director", "scope", catalog.STEERED_BY, catalog.COMMS_TOOLS):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
@@ -3671,10 +3682,43 @@ def comms_steered_by(api: object | None) -> frozenset[str]:
     `--lead`: `STEERED_BY_WRAPPERS` in comms' API. Empty with no comms, from a comms older
     than that name, and for a value of another kind, so a launch beside such a comms
     passes neither flag."""
-    value = getattr(api, "STEERED_BY_WRAPPERS", None) if api is not None else None
+    return _comms_wrappers(api, "STEERED_BY_WRAPPERS")
+
+
+def comms_tools_now(kind: str | None, name: str | None, *,
+                    env: Mapping[str, str] | None = None) -> bool:
+    """Whether a new launch of the preset `name` of `kind` (neither: of none) gets
+    `comms_tools` from the presets file: the preset's value, else that of `[defaults]`.
+    For a replay of a launch recorded before the row was there. A preset that is gone
+    leaves `[defaults]`; a file that can't be read, or a value that is no bool, is off,
+    so no replay fails on it."""
+    try:
+        found = read(env=env)
+    except (ConfigError, OSError):
+        return False
+    own = found.table(kind).get(name) if kind in KINDS and name else None
+    for layer in (own.values if own is not None else {}, found.defaults):
+        if catalog.COMMS_TOOLS in layer:
+            return layer[catalog.COMMS_TOOLS] is True
+    return False
+
+
+def comms_tools_wrappers(api: object | None) -> frozenset[str]:
+    """The comms wrappers, by the word after `moxi comms`, that take `--comms-tools`:
+    `COMMS_TOOLS_WRAPPERS` in comms' API. Empty with no comms, from a comms older than
+    that name, and for a value of another kind, so a launch beside such a comms passes
+    no `--comms-tools`."""
+    return _comms_wrappers(api, "COMMS_TOOLS_WRAPPERS")
+
+
+def _comms_wrappers(api: object | None, name: str) -> frozenset[str]:
+    """The set of wrapper names comms' API holds as `name`: empty with no comms, without
+    the name, and for a value that is no set, tuple or list; names that are no text are
+    left out."""
+    value = getattr(api, name, None) if api is not None else None
     if not isinstance(value, (frozenset, set, tuple, list)):
         return frozenset()
-    return frozenset(name for name in value if isinstance(name, str))
+    return frozenset(word for word in value if isinstance(word, str))
 
 
 def codex_host() -> str | None:
@@ -4347,6 +4391,8 @@ __all__ = [
     "comms_has_policy",
     "comms_headless",
     "comms_steered_by",
+    "comms_tools_now",
+    "comms_tools_wrappers",
     "comms_wrapper",
     "defaults_problems",
     "harness_of",

@@ -173,6 +173,17 @@ sub = "Comms"
 label = "Who may steer it"
 shown_with = "comms"
 
+[comms_tools]
+type = "bool"
+default = false
+requires = "comms"
+doc = "Give the agent comms' message tools even where its shell can send; off, comms gives them only where the shell can't send, or where it can't tell."
+fork = "copy"
+group = "seat"
+sub = "Comms"
+label = "Always gets comms' tools"
+shown_with = "comms"
+
 [instructions]
 type = "string"
 default = ""
