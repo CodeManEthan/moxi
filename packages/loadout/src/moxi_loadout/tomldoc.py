@@ -121,7 +121,11 @@ def _lay(node, before: dict, after: dict) -> dict:
             _put(node, key, value)
         elif isinstance(old, dict) and isinstance(value, dict):
             if old != value:
-                out[key] = _lay(node[key], old, value)
+                table = node[key]
+                out[key] = _lay(table, old, value)
+                if not value and hasattr(table, "is_super_table") and table.is_super_table():
+                    # An implicit table has no header and disappears without its children.
+                    _put(node, key, value)
         elif isinstance(old, list) and isinstance(value, list):
             if old != value:
                 out[key] = _relist(node[key], old, value)

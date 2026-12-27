@@ -154,6 +154,39 @@ def test_a_section_of_the_persons_stays_when_it_is_empty(loadout):
     assert _path().read_bytes() == before
 
 
+def test_last_server_can_be_uninstalled_with_an_old_ledger(loadout):
+    assert install.install().code == 0
+    saved = ledger.read()
+    for record in saved["entries"]:
+        record.pop("made", None)
+    ledger.write(saved)
+    assert teardown.teardown(say=lambda line: None) == 0
+    assert _data() == {"mcp_servers": {}, "permission": {"allow": [], "ask": [], "deny": []}}
+
+
+def test_last_replaced_server_can_be_uninstalled(loadout):
+    _write('[mcp_servers.docs]\ncommand = "mine"\n')
+    kit.manifest(loadout, '[user]\nmcp = ["docs"]\n' + ITEMS)
+    assert install.install(replace=["mcp:docs@grok"]).code == 0
+    assert teardown.teardown(say=lambda line: None) == 0
+    assert _data() == {"mcp_servers": {}}
+
+
+def test_removing_last_server_writes_a_new_deny_in_the_same_install(loadout):
+    original = '[mcp_servers.other]\ncommand = "mine"\n'
+    _write(original)
+    kit.manifest(loadout, '[user]\nmcp = ["docs"]\n' + ITEMS)
+    assert install.install().code == 0
+    current = _path().read_bytes()
+    assert original.encode() in current
+    _path().write_bytes(current.replace(original.encode(), b""))
+    kit.manifest(loadout, '[user]\npermissions = ["git"]\n' + ITEMS)
+    outcome = install.install()
+    assert outcome.code == 0, outcome.text()
+    assert _data()["mcp_servers"] == {}
+    assert _data()["permission"]["deny"] == ["Bash(rm -rf:*)"]
+
+
 def test_a_rule_the_person_had_first_stays(loadout):
     before = _write('[permission]\ndeny = ["Bash(rm -rf:*)"]\n')
     install.install()
