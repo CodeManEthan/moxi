@@ -11,6 +11,7 @@ import importlib.util
 import inspect
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -494,6 +495,12 @@ def test_the_count_gives_comms_tools_with_the_row_on_for_a_shell_that_can_send(
     monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
     work = tmp_path / "work"
     work.mkdir()
+    program_files = tmp_path / "Program Files"
+    if sys.platform == "win32":
+        bash = program_files / "Git/bin/bash.exe"
+        bash.parent.mkdir(parents=True)
+        bash.touch()
+        monkeypatch.setenv("ProgramFiles", str(program_files))
 
     def given(**typed) -> bool:
         # Pi asks before no command or write, so comms finds its shell can send.
@@ -504,6 +511,8 @@ def test_the_count_gives_comms_tools_with_the_row_on_for_a_shell_that_can_send(
         composition = api.preview(request)
         assert composition.argv.count(FLAG) == (1 if typed.get(ROW) else 0)
         asked = start_count.preview_request(turns, request, composition)
+        if sys.platform == "win32":
+            assert asked.env["PROGRAMFILES"] == str(program_files)
         assert asked.settings.get(ROW, False) is typed.get(ROW, False)
         return comms_preview.gives_tools("pi", asked, served=True)
 
