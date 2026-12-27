@@ -151,10 +151,10 @@ def test_a_launch_without_the_pair_gets_no_comms_entry(tmp_path):
 # ------------------------------------------------------------------- the env lists
 
 def test_the_stamps_are_comms_session_and_internal_variables():
-    """The tools' stamps, those for who may steer, and the operator's stamp beside them
-    are what a launcher scrubs (`SESSION_ENV`)."""
+    """The tools' stamps, those for who may steer, the message files' and the operator's
+    stamp beside them are what a launcher scrubs (`SESSION_ENV`)."""
     session_env = {*STAMPS, "MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD",
-                   "MOXI_COMMS_OPERATOR"}
+                   "MOXI_COMMS_MESSAGE_FILE_DIR", "MOXI_COMMS_OPERATOR"}
     assert set(announcement.SESSION_ENV) == session_env
     assert session_env <= set(announcement.INTERNAL_ENV)
     assert contributor.STAMPS == STAMPS

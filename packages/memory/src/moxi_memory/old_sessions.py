@@ -43,6 +43,11 @@ What the index already holds stays, through a rebuild too: one that can't read t
 use stops and leaves it, unless the file is damaged or holds no index (`why_it_stays`).
 Turned off while a child reads old sessions (`watch`), it stops that child within a batch.
 
+**Taking them out** is asked for by a note in the state store (`state.ask_removal`), and
+the next rebuild with the switch off does it (`moxi_memory.ingest`, "Old sessions taken
+out"). It reads the sessions since the moment again. Of a source it can't read it has only
+the stored rows, and `is_surely_new` says which of those stay.
+
 **The index's mark.** `meta` key `LEFT_OUT_KEY` holds the moment of a generation from which
 a child left old lines out; a child with the switch off writes it before it reads anything
 (`mark`). Under it a folder listed from the moment on counts as listed whole. A child that
@@ -53,12 +58,15 @@ folder was read (`take_in_again`), so the walks after it read everything from th
 from __future__ import annotations
 
 import json
+import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from enum import Enum
-from typing import NamedTuple
+from pathlib import Path
+from typing import Any, NamedTuple
 
-from . import index, settings, state
+from . import index, rows, settings, state, table
 
 #: The config key of the switch.
 KEY = "ingest.old_sessions"
@@ -69,6 +77,8 @@ BY = "moxi memory setup"
 #: The commands that turn the switch.
 ENABLE_LINE = "moxi memory old-sessions enable"
 DISABLE_LINE = "moxi memory old-sessions disable"
+#: The command that takes what was read of them out.
+REMOVE_LINE = "moxi memory old-sessions remove"
 #: The command that builds a new index.
 REINDEX_LINE = "moxi memory reindex"
 #: The command that updates memory.
@@ -204,21 +214,242 @@ def has_begun(env: Mapping[str, str] | None = None) -> bool:
         sc.close()
 
 
+class Taken(NamedTuple):
+    """What taking old sessions out takes from the index in use, each session as `(harness,
+    session id)`."""
+
+    #: Those that hold something from before the moment.
+    old: frozenset[tuple[str, str]]
+    #: The newer Codex ones that hold a line no file can give again and nothing tells from an
+    #: old one.
+    untold: frozenset[tuple[str, str]]
+    #: Those of the session table whose newest time is old and of which the index holds no
+    #: line: only their name and folder.
+    entries: frozenset[tuple[str, str]]
+
+
 def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
-    """How many sessions the index in use holds a line of from before `moment`: 0 with no
+    """How many sessions the index in use holds something of from before `moment`: 0 with no
     index. Raises `index.IndexUnreadable` when it can't be read now."""
+    return len(to_take_out(moment, env).old)
+
+
+def to_take_out(moment: float, env: Mapping[str, str] | None = None) -> Taken:
+    """What taking old sessions out would take now, by the rule for a stored row
+    (`is_surely_new`). A session whose rows only lack what tells their age counts where no
+    file gives it again, since a file does tell. With no index only the session table counts.
+    Raises `index.IndexUnreadable` when the index or that table can't be read now, or the
+    index is damaged where this looks."""
+    listed = _old_entries(moment, env)
     try:
         reader = index.open_read(env)
     except index.IndexMissing:
-        return 0
-    with reader:
-        return reader.conn.execute(
-            "SELECT count(*) FROM (SELECT harness, session_id FROM rows UNION "
-            "SELECT harness, session_id FROM tails) AS held WHERE EXISTS ("
-            "SELECT 1 FROM rows WHERE harness = held.harness "
-            "AND session_id = held.session_id AND +time < ?) OR EXISTS ("
-            "SELECT 1 FROM tails WHERE harness = held.harness "
-            "AND session_id = held.session_id AND +time < ?)", (moment, moment)).fetchone()[0]
+        return Taken(frozenset(), frozenset(), frozenset(listed))
+    with reader, _damage_named(env):
+        old, untold = _old_in(reader.conn, moment)
+        lost = without_file(untold, reader.conn, env)
+        held = set(reader.conn.execute("SELECT harness, session_id FROM rows UNION "
+                                       "SELECT harness, session_id FROM tails"))
+    codex = {key for key in lost if key[0] == "codex"}
+    return Taken(frozenset(old | lost - codex), frozenset(codex), frozenset(listed - held))
+
+
+@contextmanager
+def _damage_named(env) -> Iterator[None]:
+    """Raise `index.IndexUnreadable` for an SQLite error in the block that says the index is
+    damaged, in a file that still opens. A rebuild stops there too, so no command replaces
+    it."""
+    import sqlite3
+
+    try:
+        yield
+    except sqlite3.DatabaseError as exc:
+        if not _is_damage(exc):
+            raise
+        raise index.IndexUnreadable(
+            f"The index in use is damaged in part ({exc}), so what it holds can't be counted "
+            "or taken out. To build it anew from your session files, which leaves out what has "
+            f"no file: delete the folder {index.index_dir(env)}, then {REINDEX_LINE}"
+            ) from exc
+
+
+def _old_entries(moment: float, env) -> set[tuple[str, str]]:
+    """Each session of the table whose newest time is before `moment`."""
+    import sqlite3
+
+    from moxi.store import StoreError
+
+    if not state.path(env).exists():
+        return set()
+    try:
+        sc = state.connect(env, create=False)
+        try:
+            return table.older(sc, moment)
+        finally:
+            sc.close()
+    except (OSError, StoreError, sqlite3.Error, state.Late) as exc:
+        raise index.IndexUnreadable(f"memory's session table can't be read now: {exc}"
+                                    ) from None
+
+
+def holds_old(conn, moment: float) -> bool:
+    """Whether the index `conn` opens holds something from before `moment`."""
+    old, _ = _old_in(conn, moment)
+    return bool(old)
+
+
+def snapshot_holds_old(snapshot_dir: Path, moment: float) -> bool:
+    """Whether the memory snapshot in `snapshot_dir` holds something from before `moment`;
+    true for one that can't be read, which may."""
+    import sqlite3
+
+    from moxi import store
+
+    from .snapshot_index import copy_path
+
+    try:
+        conn = store.connect_read_only(copy_path(snapshot_dir))
+        try:
+            return holds_old(conn, moment)
+        finally:
+            conn.close()
+    except (store.StoreError, sqlite3.Error):
+        return True
+
+
+def export_holds_old(sessions_dir: str | os.PathLike, moment: float) -> bool:
+    """Whether a session file of an export (`sessions_dir` holds them) holds a line from
+    before `moment`, or can't be read. False where there is none."""
+    for path in sorted(Path(sessions_dir).glob("*.jsonl")):
+        try:
+            with path.open(encoding="utf-8") as fh:
+                if any(isinstance(at := json.loads(line).get("time"), int | float)
+                       and at < moment for line in fh if line.strip()):
+                    return True
+        except (OSError, ValueError, AttributeError):
+            return True
+    return False
+
+
+def _old_in(conn, moment: float) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """The sessions with a row or a tail surely from before `moment`, and those of the rest
+    with one whose age its row doesn't tell. An OpenCode call goes by an older message of
+    its session, which counts here itself."""
+    held = ("(SELECT harness, session_id FROM rows UNION "
+            "SELECT harness, session_id FROM tails) AS held")
+    of_it = "harness = held.harness AND session_id = held.session_id"
+    old = set(conn.execute(
+        f"SELECT harness, session_id FROM {held} WHERE "
+        f"EXISTS (SELECT 1 FROM rows WHERE {of_it} AND +time < ?) OR "
+        f"EXISTS (SELECT 1 FROM tails WHERE {of_it} AND +time < ?)", (moment, moment)))
+    untold = set(conn.execute("SELECT harness, session_id FROM rows WHERE time IS NULL UNION "
+                              "SELECT harness, session_id FROM tails WHERE time IS NULL"))
+    codex = set(conn.execute(f"SELECT harness, session_id FROM {held} "
+                             "WHERE harness = 'codex'"))
+    for key in codex - old:
+        begun = [turn_time(turn_id) for (turn_id,) in conn.execute(
+            "SELECT turn_id FROM rows WHERE harness = ? AND session_id = ? UNION "
+            "SELECT turn_id FROM tails WHERE harness = ? AND session_id = ?", (*key, *key))]
+        if any(at is not None and at < moment for at in begun):
+            old.add(key)
+        elif None in begun:
+            untold.add(key)
+    return old, untold - old
+
+
+def without_file(sessions: Iterable[tuple[str, str]], conn,
+                 env: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
+    """Those of `sessions` the index `conn` opens has rows of and no file memory can read
+    now gives again: each file is gone, compressed, or can't be read by a rebuild now
+    (`ingest.readable_now`). Raises `index.IndexUnreadable` when the index is damaged where
+    this looks."""
+    from moxi_sessions import api
+
+    from .ingest import COMPRESSED, readable_now, source_key
+
+    compressed = json.dumps(COMPRESSED)
+    is_readable = readable_now()
+
+    def has_file(harness: str, session_id: str) -> bool:
+        own = conn.execute("SELECT source, reuse FROM sources WHERE harness = ? "
+                           "AND session_id = ?", (harness, session_id)).fetchall()
+        if any(reuse != compressed and is_readable(harness, source) for source, reuse in own):
+            return True
+        found = api.find(harness, session_id, include_archives=True)
+        return any(not hit.compressed and (harness == "opencode" or is_readable(
+            harness, source_key(hit.source))) for hit in found.hits)
+
+    with _damage_named(env):
+        return {key for key in sessions if not has_file(*key)}
+
+
+def turn_time(turn_id: str | None) -> float | None:
+    """When a Codex turn began, by its id: Codex makes it a UUID of version 7, which opens
+    with the time in milliseconds. None for an id of another form. A line copied into a fork
+    is written with the time of the copy and keeps the id of its turn."""
+    import uuid
+
+    try:
+        parsed = uuid.UUID(turn_id or "")
+    except ValueError:
+        return None
+    return (parsed.int >> 80) / 1000 if parsed.version == 7 else None
+
+
+def is_surely_new(stored: Iterable[Mapping[str, Any]],
+                  moment: float) -> Callable[[Mapping[str, Any]], bool]:
+    """What tells, by the stored rows and tails of one session alone (`stored`, each its
+    columns by name), whether one of them was surely written at `moment` or later:
+
+    - its time is, and it has one;
+    - for Codex, so is its turn's (`turn_time`);
+    - for an OpenCode tool call or result, no message of its session, or of its subagent, is
+      older or has no time, since a fork gives a copied call the time of the copy."""
+    def agent(row: Mapping[str, Any]) -> str | None:
+        return row.get("agent_id")
+
+    def is_call(row: Mapping[str, Any]) -> bool:
+        return row.get("kind", rows.TOOL) == rows.TOOL      # a tail has no kind
+
+    def is_since(at: float | None) -> bool:
+        return at is not None and at >= moment
+
+    begun_before = {agent(row) for row in stored
+                    if not is_call(row) and not is_since(row["time"])}
+
+    def is_new(row: Mapping[str, Any]) -> bool:
+        if not is_since(row["time"]):
+            return False
+        if row["harness"] == "codex":
+            return is_since(turn_time(row["turn_id"]))
+        return not (row["harness"] == "opencode" and is_call(row)
+                    and agent(row) in begun_before)
+
+    return is_new
+
+
+def forget_removal(env: Mapping[str, str] | None = None, *,
+                   is_on: Callable[[], bool] | None = None) -> bool:
+    """Forget that old sessions are to be taken out (`state.ask_removal`); with `is_on`,
+    only if it says that they are on. It is asked while nobody else can write the store, so
+    a request made right after they were turned off is never the one forgotten. Returns
+    whether there was one to forget. Makes no store where there is none."""
+    from moxi import store
+
+    try:
+        sc = state.connect(env, create=False)
+    except store.StoreError:
+        return False
+    try:
+        if state.read_removal(sc) is None:
+            return False
+        with store.transaction(sc):
+            if is_on is not None and not is_on():
+                return False
+            state.clear_removal(sc)
+            return True
+    finally:
+        sc.close()
 
 
 def mark(conn, moment: float) -> None:
@@ -355,6 +586,8 @@ def _asked(sc) -> bool:
 
 
 __all__ = ["BY", "DISABLE_LINE", "ENABLE_LINE", "KEY", "LEFT_OUT_KEY", "REINDEX_LINE",
-           "UPDATE_LINE", "IndexStays", "count_kept", "has_begun", "is_busy", "is_marked",
-           "is_on", "mark", "read_moment", "settle", "settle_errors", "take_in_again",
-           "watch", "why_it_stays"]
+           "REMOVE_LINE", "UPDATE_LINE", "IndexStays", "Taken", "count_kept",
+           "forget_removal", "has_begun", "holds_old", "is_busy", "is_marked", "is_on",
+           "is_surely_new", "mark", "read_moment", "settle", "settle_errors",
+           "take_in_again", "to_take_out", "turn_time", "watch", "why_it_stays",
+           "without_file"]

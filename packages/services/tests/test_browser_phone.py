@@ -226,6 +226,22 @@ def test_with_the_phones_acts_off_no_row_offers_an_act_open_or_command(gw, phone
     assert set(seen) <= REACHED, seen
 
 
+def test_the_phone_cannot_read_the_log_route(gw, phone):
+    shell, bridge, _ = gw
+    acts_on(phone)
+    seen = reached(phone)
+    panel = services_on(phone)
+    part = opened(panel, WEB, "web")
+    expect(part.get_by_role("link", name="Open the full log")).to_have_count(0)
+    expect(part.locator('[data-line="Log"]')).to_have_count(0)
+    phone.goto(f"{ORIGIN}/m/services/log/web")
+    expect(phone.get_by_text("The log is read at the desk.", exact=True)).to_be_visible()
+    expect(phone.get_by_role("region", name="Log lines")).to_have_count(0)
+    assert "/api/log" not in seen
+    status, _, _ = bridge.pair(shell).request("GET", "/m/services/api/log?id=services%2Fweb&lines=5")
+    assert status == 404
+
+
 def test_his_daemons_foot_acts_go_through_the_sheet_and_stop_is_followed_to_its_end(gw, phone):
     shell, _, _ = gw
     acts_on(phone)

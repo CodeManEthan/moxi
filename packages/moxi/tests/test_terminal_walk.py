@@ -41,14 +41,17 @@ PROGRAMS = [(program, name) for name, row in harnesses.built_in().items()
 class Table:
     """A process view over a table: `read` answers each listed pid, raises `Gone` for an
     unlisted one and what `errors` names for a listed one; `parent` re-reads a pid's
-    parent, from `reparented` first."""
+    parent, from `reparented` first. `session` answers `first`, the pid of the first
+    process of the run's session (None: nothing to see)."""
 
-    def __init__(self, procs, *, is_windows=False, loose=False, errors=None, reparented=None):
+    def __init__(self, procs, *, is_windows=False, loose=False, errors=None, reparented=None,
+                 first=None):
         self.procs = {p.pid: p for p in procs}
         self.windows = is_windows
         self.loose = loose
         self.errors = errors or {}
         self.reparented = reparented or {}
+        self.first = first
         self.reads: list[int] = []
         self.asked_slots = 0
 
@@ -65,6 +68,10 @@ class Table:
             return self.reparented[pid]
         found = self.procs.get(pid)
         return None if found is None else found.parent
+
+    def session(self, pid):
+        assert pid == RUN
+        return self.first
 
     def slots_loose(self):
         self.asked_slots += 1
@@ -751,6 +758,141 @@ def test_a_parent_the_system_hides_ends_the_walk():
     procs = chain(ME, SHELL, TERMINAL, INIT)
     view = Table([q for q in procs if q.pid != RUN + 2])
     assert walk(view, run()) is None
+
+
+# -- a run whose starter has ended ---------------------------------------------------------
+
+CUT = Undecided("N1", "cut", RUN, "moxi")
+SYSTEMD = "/usr/lib/systemd/systemd"
+#: Each manager that adopts a process, as its processes' chain above the adopted one.
+ADOPTERS = {
+    "systemd-user": [p([SYSTEMD, "--user"], shielded=True), INIT],
+    "systemd": [INIT],
+    "init": [p(["/sbin/init"], shielded=True)],
+    "launchd": [p(None, shielded=True, name="launchd")],
+}
+
+
+def cut_chain(*procs):
+    """`procs` from the run up, the last one the first process (pid 1)."""
+    out = chain(*procs)
+    top = out[-1]
+    out[-1] = Proc(**{**top.__dict__, "pid": 1})
+    out[-2] = Proc(**{**out[-2].__dict__, "parent": 1})
+    return out
+
+
+@pytest.mark.parametrize("adopter", ADOPTERS)
+def test_a_run_whose_sessions_first_process_is_not_above_it_is_cut_off(adopter):
+    assert walk(Table(cut_chain(ME, *ADOPTERS[adopter]), first=77), run()) == CUT
+
+
+@pytest.mark.parametrize("adopter", ADOPTERS)
+@pytest.mark.parametrize("below", [(ME,), (ME, SHELL)], ids=["the-run", "a-shell"])
+def test_a_session_a_manager_adopted_is_cut_off(adopter, below):
+    procs = cut_chain(*below, *ADOPTERS[adopter])
+    assert walk(Table(procs, first=RUN + len(below) - 1), run()) == CUT
+
+
+@pytest.mark.parametrize("host", [
+    ["/usr/libexec/gnome-terminal-server"], ["tmux: server (/tmp/tmux-1/default)"],
+    ["mosh-server", "new"], ["/init"]], ids=["terminal", "tmux", "mosh", "wsl-relay"])
+def test_a_shell_under_what_opened_its_terminal_records(host):
+    for adopter in ADOPTERS.values():
+        procs = cut_chain(ME, SHELL, p(host), *adopter)
+        assert walk(Table(procs, first=RUN + 1), run()) is None
+
+
+def test_a_console_login_that_systemd_started_records():
+    procs = cut_chain(ME, SHELL, p(["login", "-p", "--"], shielded=True), INIT)
+    assert walk(Table(procs, first=RUN + 2), run()) is None
+
+
+@pytest.mark.parametrize(("own", "expected"), [(True, None), (False, CUT)])
+def test_a_shell_systemd_started_records_and_one_that_inherited_the_variable_not(
+        own, expected):
+    env = {"SYSTEMD_EXEC_PID": str(RUN + 1 if own else 4242)}
+    procs = cut_chain(ME, p(["-bash"], env=env), INIT)
+    assert walk(Table(procs, first=RUN + 1), run()) == expected
+
+
+@pytest.mark.parametrize("host", [["ttyd", "bash"], ["/usr/bin/tini", "--", "bash"],
+                                  ["/usr/bin/python3", "/usr/local/bin/jupyter-lab"]])
+def test_a_containers_first_process_that_opened_the_terminal_records(host):
+    assert walk(Table(cut_chain(ME, SHELL, p(host)), first=RUN + 1), run()) is None
+
+
+def test_a_session_begun_outside_the_namespace_records():
+    assert walk(Table(cut_chain(ME, SHELL, p(["bash"])), first=None), run()) is None
+
+
+@pytest.mark.parametrize(("seen", "expected"), [(False, None), (True, CUT)])
+def test_below_a_hidden_parent_only_a_first_process_in_sight_shows_a_cut(seen, expected):
+    procs = chain(ME, SHELL, top_parent=999)
+    if seen:
+        procs.append(Proc(pid=77, parent=1, started=1.0, argv=("bash",), env={}))
+    assert walk(Table(procs, first=77), run()) == expected
+
+
+def test_what_the_climb_finds_wins_over_a_cut():
+    view = Table(cut_chain(ME, p(["claude"]), *ADOPTERS["systemd-user"]), first=77)
+    assert walk(view, run()) == Evidence("E2", RUN + 1, "claude", "claude")
+
+
+@pytest.mark.parametrize("how", ["gone", "started-later"])
+@pytest.mark.parametrize("launched", [False, True], ids=["bare", "under-its-launcher"])
+def test_on_windows_a_run_with_no_living_starter_is_cut_off(how, launched):
+    me = p([WIN_EXE, WIN_MOXI, "modules"], image=WIN_EXE)
+    entry = [me] + [p([WIN_MOXI, "modules"], image=WIN_MOXI)] * launched
+    if how == "gone":
+        procs = chain(*entry, top_parent=999)
+    else:
+        procs = chain(*entry, PWSH)
+        procs[-1] = Proc(**{**procs[-1].__dict__, "started": 5000.0})
+    assert walk(Table(procs, is_windows=True),
+                run(executable=WIN_EXE, argv0=WIN_MOXI)) == Undecided(
+                    "N1", "cut", RUN, "moxi")
+
+
+#: Starts the code it is given, in a session of its own when told so, and ends at once.
+_STARTER = textwrap.dedent("""\
+    import os, subprocess, sys
+    subprocess.Popen([sys.executable, "-c", sys.argv[1], str(os.getpid())],
+                     start_new_session=sys.argv[2] == "own")
+""")
+#: Waits until the process it is given, its starter, has ended, then walks.
+_CUT_OFF = textwrap.dedent("""\
+    import dataclasses, json, os, sys, time
+    import psutil
+    import moxi.terminal as t
+    starter, end = int(sys.argv[1]), time.monotonic() + 30
+    while (psutil.pid_exists(starter) if sys.platform == "win32"
+           else os.getppid() == starter):
+        assert time.monotonic() < end, "the starter never ended"
+        time.sleep(0.02)
+    found = t.walk()
+    print(json.dumps([os.getpid(), found and dataclasses.asdict(found)]), flush=True)
+""")
+
+
+@pytest.mark.parametrize("session", ["shared", "own"])
+def test_live_a_run_whose_starter_ended_is_not_a_persons(session):
+    """The run's environment holds no mark, yet the walk doesn't let it record: its
+    starter has ended. What adopts such a run can itself be an agent, as where Claude
+    Code is the first process of a container; the climb then finds it, which wins."""
+    import json
+
+    marks = {mark for row in harnesses.built_in().values() for mark in row.tool_marks}
+    env = {k: v for k, v in os.environ.items() if k not in {*marks, _mark.STARTED_BY_ENV}}
+    done = subprocess.run([sys.executable, "-c", _STARTER, _CUT_OFF, session], env=env,
+                          capture_output=True, text=True, timeout=90)
+    assert done.stdout.strip(), done.stderr
+    pid, got = json.loads(done.stdout.strip().splitlines()[-1])
+    assert got is not None, done.stderr
+    if "reason" in got:
+        assert (got["reason"], got["pid"]) == ("cut", pid), (got, done.stderr)
+    else:
+        assert got["pid"] != pid, (got, done.stderr)
 
 
 def test_an_unreadable_process_that_is_not_shielded_is_n1():

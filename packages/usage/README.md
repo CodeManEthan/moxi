@@ -1071,7 +1071,12 @@ compared as text, in the session shell's own form: `/path/moxi comms send ...`,
 `moxi` by any other path is refused; a `.json` words file for `moxi comms send
 --message-file` written with `Write` under the handoff or round folder, and on Codex
 added by `apply_patch` (no other file type, no `Edit` of one, and nothing in the project
-folders); `moxi launcher handoff dir`;
+folders); a new `.json` words file, written the same ways, directly in the folder comms
+names for the session's message files (`moxi comms send --help` prints it), and nothing
+else there: no other file type, no `Edit` or `Read`, no file that is there already, no
+link and no folder below (with no comms, with one that names no such folder, or in a
+session whose message files go in its working folder, a words file goes only under the
+handoff or round folder); `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
 folder; and Claude's `Skill` and `ToolSearch`, which load a skill (the handoff skill) or a
 held-back tool (comms' own) and act on nothing themselves. A tool `ToolSearch` loads is

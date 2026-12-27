@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An agent's run no longer writes the record of your terminal's environment by two ways
+  that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
+  real record (`PermissionError`), where a program with a cleared environment used to
+  reach it; under `MOXI_ANCHOR_HOME`, or with another `path`, it writes as before. And
+  the terminal walk gives a run whose starter has ended as `Undecided`, `N1` with the new
+  `reason` `cut`, where it found nothing before: such a run doesn't record, says so in
+  one line, and fails the person test (`moxi.terminal.person`). A process view handed to
+  the walk needs a `session(pid)` method.
 - `moxi.owned` reads the files each process has mapped from its `maps` on Linux, in place
   of the much slower `smaps`, and names the same files. `mount_table()`, new, reads the
   mount points once, and `tree_problem` and `mount_points` take them as `mounts=`, so a
