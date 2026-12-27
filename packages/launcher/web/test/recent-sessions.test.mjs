@@ -7,6 +7,7 @@ import {
   askingNames, parseKey, pinKey, pinnedKeys, pinOptions, pinState, recentRow, recentRows, sectionReport,
   sessionRows, sessionsPath, SHOWN,
 } from "../src/recent-sessions-model.ts";
+import { stateOf } from "../src/tools-model.ts";
 
 import { timesFor } from "../../../ui/web/src/times.ts";
 
@@ -79,7 +80,7 @@ test("a live row reads working, then idle, and a row whose liveness isn't read h
 });
 
 test("without comms no row says it waits on you; with an ask to the operator it does", () => {
-  const entry = past("a", { live: true, identity: "builder" });
+  const entry = past("a", { live: true, identity: "builder", scope: "kestrel" });
   assert.equal(recentRow(entry, TIMES, NOW).mark, "idle");
   assert.deepEqual([...askingNames(null)], []);
   assert.deepEqual([...askingNames({ state: "error" })], []);
@@ -92,13 +93,20 @@ test("without comms no row says it waits on you; with an ask to the operator it 
   const waiting = recentRow(entry, TIMES, NOW, asking);
   assert.deepEqual([waiting.mark, waiting.words], ["yours", "waiting on you"]);
   assert.deepEqual(sectionReport([waiting, recentRow(past("b"), TIMES, NOW)]), { count: 2, needs: 1 });
+  assert.equal(recentRow({ ...entry, scope: "orchard" }, TIMES, NOW, asking).mark, "idle");
+  assert.equal(recentRow({ ...entry, scope: "" }, TIMES, NOW, asking).mark, "idle");
+  const global = new Set(["builder"]);
+  assert.equal(recentRow({ ...entry, scope: "global" }, TIMES, NOW, global).mark, "yours");
+  assert.equal(recentRow(entry, TIMES, NOW, global).mark, "idle");
   // An ended session asks no one.
   assert.equal(recentRow(past("b", { identity: "builder" }), TIMES, NOW, asking).mark, "off");
 });
 
-test("a row is named by its title, then its name, and says where it ran", () => {
-  const row = recentRow(past("a", { title: "Login rework", slot: "4" }), TIMES, NOW);
+test("a row takes its saved title, harness name or launch name in order", () => {
+  const entry = past("a", { title: "Login rework", typed_name: "Typed in Claude", slot: "4" });
+  const row = recentRow(entry, TIMES, NOW);
   assert.equal(row.name, "Login rework");
+  assert.equal(recentRow({ ...entry, title: null }, TIMES, NOW).name, "Typed in Claude");
   assert.equal(row.title, "name a · launch a");
   assert.equal(row.facts, "kestrel · slot 4 · ended");
   const plain = recentRow(past("b", { project_key: null, target: "headless", slot: null }), TIMES, NOW);
@@ -106,6 +114,23 @@ test("a row is named by its title, then its name, and says where it ran", () => 
   // A live row opens the session on the Sessions page, else its row in Home's Launches.
   assert.deepEqual(recentRow(past("c"), TIMES, NOW, new Set(), true).opens, { module: "sessions", route: "claude/s-c" });
   assert.deepEqual(recentRow(past("c"), TIMES, NOW).opens, { module: "ui", route: "#launch-c" });
+});
+
+test("a live row uses the box's cold and waiting words for its current session", () => {
+  const entry = past("a", { live: true, identity: "builder" });
+  const running = { session_id: entry.session_id, cache: { state: "warm", until: at(26, 12, 5) },
+                    waits: { kind: "agents", count: 2 }, covered: false };
+  const show = (facts, asking = new Set()) => recentRow(entry, TIMES, NOW, asking, false, facts);
+  for (const facts of [running, { ...running, covered: true }]) {
+    const row = show(facts);
+    const line = stateOf(facts, { named: {}, claim: {}, joined: {} }, TIMES);
+    assert.deepEqual([row.mark, row.words], [line.mark, line.words]);
+    assert.deepEqual(sectionReport([row]), { count: 1, needs: 0 });
+    assert.equal(pinState(row, false).waits, false);
+  }
+  assert.equal(show(running).words, "goes cold 12:05");
+  assert.equal(show(running, new Set(["builder"])).words, "waiting on you");
+  assert.equal(show({ ...running, session_id: "previous" }).words, "idle");
 });
 
 test("a pin's key is the harness and the session id, and reads back", () => {
@@ -131,10 +156,14 @@ test("the finder's options hold every word typed, whatever the case", () => {
     { key: "claude/s-b", label: "name b", words: "orchard · slot 3 · ended", mark: "off", harness: "claude" }]);
 });
 
-test("the section reads the actor's launches with a session, or every one", () => {
-  assert.equal(sessionsPath("ann", false), "api/sessions?limit=50&with_session=true&actor=ann");
-  assert.equal(sessionsPath("ann b", true), "api/sessions?limit=50&with_session=true");
-  assert.equal(sessionsPath(null, false), "api/sessions?limit=50&with_session=true");
+test("the section asks the server to rank recent sessions in both modes and skip its pins", () => {
+  const pins = new Set(["claude/pinned", "pi/pin+&name"]);
+  const query = (actor, all) => new URL(sessionsPath(actor, all, pins), "http://localhost/").searchParams;
+  assert.equal(query("ann b", false).get("actor"), "ann b");
+  assert.equal(query("ann b", true).has("actor"), false);
+  assert.equal(query(null, false).has("actor"), false);
+  assert.equal(query("ann", false).get("recent"), "true");
+  assert.deepEqual(JSON.parse(query("ann", false).get("exclude")), [...pins]);
 });
 
 test("a Launches row known by a session id carries its pin key, one with none carries none", () => {

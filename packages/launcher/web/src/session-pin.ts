@@ -12,8 +12,8 @@
 //
 // Every block of the page shares one read: the newest `SHARED_LIMIT` launches with a session
 // from `/api/sessions`, and, with comms installed, comms' `/api/mail-state`; a pinned
-// session that read doesn't hold is read once more by its id alone. The read starts with
-// the first block, runs again a second after the topics `launches` or `sessions` change, and
+// session that page doesn't hold is read by its id at every refresh. The read starts with
+// the first block, runs again after launch, running or Comms roster changes, and
 // stops with the last block. Through the gateway, which doesn't reach the past sessions, a
 // row draws its stored label, which the shell shows, and reports nothing.
 
@@ -23,8 +23,11 @@ import { api, gateway, installed, navigate, subscribe, times } from "/m/ui/clien
 import { boxPath, boxRoute } from "./address-model.ts";
 import { parsePasts } from "./panel.ts";
 import type { Past } from "./panel.ts";
-import { askingNames, parseKey, pinOptions, pinState, recentRow, sessionRows } from "./recent-sessions-model.ts";
+import {
+  askingNames, parseKey, pinKey, pinOptions, pinState, recentRow, runningRows, sessionRows,
+} from "./recent-sessions-model.ts";
 import type { RecentRow } from "./recent-sessions-model.ts";
+import type { RunningEntry } from "./running-model.ts";
 
 const TAG = "moxi-launcher-session-pin";
 /** The launches with a session the shared read asks for. */
@@ -40,29 +43,33 @@ class Shared {
   gone: Set<string> = new Set();
   error = "";
   asking: ReadonlySet<string> = new Set();
-  #blocks: Set<() => void> = new Set();
-  #wanted: Set<string> = new Set();
+  #running: ReadonlyMap<string, RunningEntry> = new Map();
+  #blocks = new Map<() => void, string | null>();
   #asked = 0;
   #stops: Array<() => void> = [];
   #again: ReturnType<typeof setTimeout> | null = null;
 
   join(block: () => void, key: string | null): void {
-    this.#blocks.add(block);
-    if (key !== null) this.#wanted.add(key);
+    this.#blocks.set(block, key);
     if (this.#stops.length === 0) {
       const soon = (): void => this.#soon();
       this.#stops.push(subscribe("launcher", "launches", soon), subscribe("launcher", "sessions", soon));
+      this.#stops.push(subscribe("launcher", "running", (data) => {
+        this.#running = runningRows(data);
+        this.#soon();
+      }));
+      if (installed("comms")) this.#stops.push(subscribe("comms", "roster", soon));
       void this.read();
-    } else if (this.rows !== null) {
-      if (key !== null && !this.rows.has(key)) void this.#readOne(key);
+    } else {
+      if (key !== null && !this.rows?.has(key)) this.#soon();
       block();
     }
   }
 
-  leave(block: () => void, key: string | null): void {
+  leave(block: () => void): void {
     this.#blocks.delete(block);
-    if (key !== null) this.#wanted.delete(key);
     if (this.#blocks.size > 0) return;
+    this.#asked += 1;
     for (const stop of this.#stops) stop();
     this.#stops = [];
     if (this.#again !== null) clearTimeout(this.#again);
@@ -78,7 +85,7 @@ class Shared {
   }
 
   #tell(): void {
-    for (const block of this.#blocks) block();
+    for (const block of this.#blocks.keys()) block();
   }
 
   async read(): Promise<void> {
@@ -98,42 +105,49 @@ class Shared {
     const rows = new Map<string, Past>();
     for (const past of parsed.sessions) {
       if (past.held_by || !past.session_id) continue;
-      const key = `${past.harness}/${past.session_id}`;
+      const key = pinKey(past.harness, past.session_id);
       if (!rows.has(key)) rows.set(key, past);
     }
-    for (const [key, past] of this.rows ?? []) {
-      if (!rows.has(key) && this.#wanted.has(key)) rows.set(key, past);
+    const wanted = [...new Set(this.#blocks.values())].filter(
+      (key): key is string => key !== null && !rows.has(key));
+    const outside = await Promise.all(wanted.map((key) => this.#readOne(key)));
+    if (mine !== this.#asked) return;
+    const gone = new Set<string>();
+    for (const [index, key] of wanted.entries()) {
+      const found = outside[index];
+      if (found === null) gone.add(key);
+      else if (found !== undefined) rows.set(key, found);
+      else {
+        const kept = this.rows?.get(key);
+        if (kept !== undefined) rows.set(key, kept);
+        if (this.gone.has(key)) gone.add(key);
+      }
     }
     this.rows = rows;
+    this.gone = gone;
     this.error = "";
     this.#tell();
-    for (const key of this.#wanted) if (!rows.has(key) && !this.gone.has(key)) void this.#readOne(key);
   }
 
-  /** Reads one pinned session the shared read doesn't hold, by its id. */
-  async #readOne(key: string): Promise<void> {
+  /** By-id read of a pin outside the page. Null means absent, undefined a failed read. */
+  async #readOne(key: string): Promise<Past | null | undefined> {
     const parts = parseKey(key);
-    if (parts === null) {
-      this.gone.add(key);
-      this.#tell();
-      return;
-    }
+    if (parts === null) return null;
     const answer = await api("launcher", `api/sessions?session=${encodeURIComponent(parts.session)}`);
     const parsed = answer.status === 200 ? parsePasts(answer.data) : null;
-    if (parsed?.state !== "up") return;
-    const found = parsed.sessions.find((past) => past.harness === parts.harness);
-    if (found === undefined) this.gone.add(key);
-    else this.rows?.set(key, found);
-    this.#tell();
+    if (parsed?.state !== "up") return undefined;
+    return parsed.sessions.find((past) => past.harness === parts.harness) ?? null;
   }
 
   row(key: string): RecentRow | null {
     const past = this.rows?.get(key);
-    return past === undefined ? null : recentRow(past, times, Date.now() / 1000, this.asking, installed("sessions"));
+    return past === undefined ? null
+      : recentRow(past, times, Date.now() / 1000, this.asking, installed("sessions"), this.#running.get(past.request_id));
   }
 
   all(): RecentRow[] {
-    return this.rows === null ? [] : sessionRows([...this.rows.values()], times, Date.now() / 1000, this.asking);
+    return this.rows === null ? []
+      : sessionRows([...this.rows.values()], times, Date.now() / 1000, this.asking, false, this.#running);
   }
 }
 
@@ -143,15 +157,17 @@ export class LauncherSessionPin extends LitElement {
   static styles = css`
     :host { display: block; min-width: 0; font-size: 13px; color: var(--moxi-text); }
     * { box-sizing: border-box; }
-    .row { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; align-items: center; }
+    .row { display: flex; gap: 4px; align-items: center; }
     .row.ended .name, .row.ended .fact { color: var(--moxi-text-dim); }
     .row.ended moxi-ui-mark, .row.ended moxi-ui-harness { opacity: 0.6; }
     .name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; line-height: 18px; }
-    .second { grid-column: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-    .fact { min-width: 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); line-height: 17px; }
-    a { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid var(--moxi-border-strong);
-        border-radius: 6px; color: var(--moxi-text); text-decoration: none; font-size: 12px; }
-    a:hover { background: var(--moxi-bg-raised); }
+    moxi-ui-mark, moxi-ui-harness, .mark-space, a { flex: none; }
+    .mark-space { width: 10px; }
+    .fact { min-width: 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); line-height: 17px; font-size: 12px; }
+    a { color: var(--moxi-text); font-size: 12px; }
+    @media (pointer: coarse) {
+      a { display: inline-flex; align-items: center; min-height: var(--moxi-control-height); }
+    }
     :focus-visible { outline: 2px solid var(--moxi-accent); outline-offset: 1px; }
   `;
 
@@ -179,14 +195,14 @@ export class LauncherSessionPin extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    if (this.#joined !== undefined) shared.leave(this.#heard, this.#joined);
+    if (this.#joined !== undefined) shared.leave(this.#heard);
     this.#joined = undefined;
   }
 
   #join(): void {
     const key = this.key || null;
     if (this.#joined === key) return;
-    if (this.#joined !== undefined) shared.leave(this.#heard, this.#joined);
+    if (this.#joined !== undefined) shared.leave(this.#heard);
     this.#joined = key;
     shared.join(this.#heard, key);
   }
@@ -226,11 +242,11 @@ export class LauncherSessionPin extends LitElement {
     if (row === null) return nothing;
     const fact = [row.time, row.words || "state not read"].filter((part) => part).join(" · ");
     return html`<div class=${row.ended ? "row ended" : "row"} data-key=${row.key} data-ended=${String(row.ended)}>
-      ${row.mark ? html`<moxi-ui-mark plain state=${row.mark}></moxi-ui-mark>` : html`<span></span>`}
+      ${row.mark ? html`<moxi-ui-mark plain state=${row.mark}></moxi-ui-mark>` : html`<span class="mark-space"></span>`}
       <span class="name" title=${row.title} data-field="name">${row.name}</span>
-      <span class="second"><moxi-ui-harness name=${row.harness}></moxi-ui-harness><span class="fact"
+      <moxi-ui-harness size="small" name=${row.harness}></moxi-ui-harness><span class="fact"
         data-field="fact">${fact}</span>${row.resume ? html`<a href=${boxPath("resume", row.resume)} data-act="resume"
-          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}</span>
+          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}
     </div>`;
   }
 }

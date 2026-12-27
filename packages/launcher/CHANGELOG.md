@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recent sessions ranks launches across history before filling its ten unpinned rows.
+  Older pins refresh as sessions end, and both lists follow running activity and Comms
+  asks, show harness-typed names, and use the tool boxes' going-cold state.
+
 - Home's left side lists your recent launched sessions under Pinned: the launcher's new
   `recent-sessions` component shows ten, by newest activity, each with its name, last
   activity time, harness, folder and state, and `Resume` once ended. `Show all launches`

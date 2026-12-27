@@ -14,8 +14,8 @@
 //
 // It reads `/api/places` once, then `/api/sessions` and, with comms installed, comms'
 // `/api/mail-state` each time it is connected and each time the document is shown again,
-// and again a second after the topics `launches` or `sessions` change or comms' `roster`
-// does. It reports `moxi-panel-section` with `{count, needs}`, `needs` the rows that wait on
+// and again after launch, running, Comms roster or pin changes. It reports
+// `moxi-panel-section` with `{count, needs}`, `needs` the rows that wait on
 // the operator. Through the gateway, which doesn't reach the past sessions, it draws and
 // reports nothing.
 
@@ -29,11 +29,11 @@ import { LIST_ADDRESS } from "./launch-address.ts";
 import { parsePasts } from "./panel.ts";
 import type { Past } from "./panel.ts";
 import {
-  askingNames, KIND, pinnedKeys, recentRows, sectionReport, sessionsPath,
+  askingNames, KIND, pinnedKeys, recentRows, runningRows, sectionReport, sessionsPath,
 } from "./recent-sessions-model.ts";
 import type { RecentRow } from "./recent-sessions-model.ts";
 import { hrefOf } from "./running-model.ts";
-import type { Place } from "./running-model.ts";
+import type { Place, RunningEntry } from "./running-model.ts";
 
 const TAG = "moxi-launcher-recent-sessions";
 /** Milliseconds after a topic's change before the section reads again. */
@@ -59,13 +59,15 @@ export class LauncherRecentSessions extends LitElement {
             text-decoration: none; }
     a.name:hover { text-decoration: underline; }
     .time { color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 18px; }
-    .second { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-    .facts { min-width: 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); line-height: 17px; }
-    .why { grid-column: 2 / -1; margin: 0; color: var(--moxi-text-dim); font-size: 12px; overflow-wrap: anywhere; }
-    .acts { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; }
-    .acts a { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border: 1px solid var(--moxi-border-strong);
-              border-radius: 6px; color: var(--moxi-text); text-decoration: none; font-size: 12px; }
-    .acts a:hover { background: var(--moxi-bg-raised); }
+    .first-acts, .second { display: flex; align-items: center; gap: 4px; }
+    .first-acts { align-self: start; }
+    .second { grid-column: 2 / -1; min-width: 0; }
+    .facts { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); line-height: 17px; }
+    .why { font-size: 12px; }
+    .resume { flex: none; color: var(--moxi-text); font-size: 12px; }
+    @media (pointer: coarse) {
+      .resume { display: inline-flex; align-items: center; min-height: var(--moxi-control-height); }
+    }
     .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 4px 2px; }
     .foot button, .foot a { font: inherit; color: var(--moxi-text-dim); background: none; border: 0; padding: 0;
                             cursor: pointer; text-decoration: none; }
@@ -81,6 +83,7 @@ export class LauncherRecentSessions extends LitElement {
     failed: { state: true },
     pinned: { state: true },
     asking: { state: true },
+    running: { state: true },
   };
 
   /** `Show all launches` was pressed. */
@@ -93,6 +96,7 @@ export class LauncherRecentSessions extends LitElement {
   pinned: ReadonlySet<string> = new Set();
   /** The comms names that wait on the operator. */
   asking: ReadonlySet<string> = new Set();
+  running: ReadonlyMap<string, RunningEntry> = new Map();
   #actor: string | null = null;
   #actorRead = false;
   #asked = 0;
@@ -109,8 +113,17 @@ export class LauncherRecentSessions extends LitElement {
     void this.#read();
     const soon = (): void => this.#soon();
     this.#stops.push(subscribe("launcher", "launches", soon), subscribe("launcher", "sessions", soon));
+    this.#stops.push(subscribe("launcher", "running", (data) => {
+      this.running = runningRows(data);
+      this.#soon();
+    }));
     if (installed("comms")) this.#stops.push(subscribe("comms", "roster", soon));
-    this.#stops.push(pins((list) => { this.pinned = pinnedKeys(list); }));
+    this.#stops.push(pins((list) => {
+      const next = pinnedKeys(list);
+      if (next.size === this.pinned.size && [...next].every((key) => this.pinned.has(key))) return;
+      this.pinned = next;
+      this.#soon();
+    }));
     document.addEventListener("visibilitychange", this.#shown);
   }
 
@@ -141,7 +154,7 @@ export class LauncherRecentSessions extends LitElement {
       this.#actorRead = places.status === 200;
     }
     const [answer, mail] = await Promise.all([
-      api("launcher", sessionsPath(this.#actor, this.all)),
+      api("launcher", sessionsPath(this.#actor, this.all, this.pinned)),
       installed("comms") ? api("comms", "api/mail-state") : Promise.resolve(null),
     ]);
     if (!this.isConnected || mine !== this.#asked) return;
@@ -174,7 +187,7 @@ export class LauncherRecentSessions extends LitElement {
 
   #rows(): RecentRow[] {
     return this.pasts === null ? []
-      : recentRows(this.pasts, this.pinned, times, Date.now() / 1000, this.asking, installed("sessions"));
+      : recentRows(this.pasts, this.pinned, times, Date.now() / 1000, this.asking, installed("sessions"), this.running);
   }
 
   protected updated(): void {
@@ -214,13 +227,12 @@ export class LauncherRecentSessions extends LitElement {
         ? html`<a class="name" href=${hrefOf(row.opens)} title=${row.title} data-field="name"
             @click=${(event: MouseEvent) => this.#open(event, row.opens)}>${row.name}</a>`
         : html`<span class="name" title=${row.title} data-field="name">${row.name}</span>`}
-      <span class="time" data-field="time">${row.time}</span>
+      <span class="first-acts"><span class="time" data-field="time">${row.time}</span><moxi-ui-pin
+        kind=${KIND} key=${row.key} label=${row.name}></moxi-ui-pin></span>
       <span class="second"><moxi-ui-harness name=${row.harness}></moxi-ui-harness><span class="facts"
-        data-field="facts">${row.facts}</span></span>
-      ${row.why ? html`<p class="why" data-field="why">${row.why}</p>` : nothing}
-      <span class="acts">${row.resume ? html`<a href=${boxPath("resume", row.resume)} data-act="resume"
-          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}<moxi-ui-pin
-          kind=${KIND} key=${row.key} label=${row.name}></moxi-ui-pin></span>
+        data-field="facts">${row.facts}${row.why ? html` <span class="why" data-field="why">${row.why}</span>` : nothing}</span>
+        ${row.resume ? html`<a class="resume" href=${boxPath("resume", row.resume)} data-act="resume"
+          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}</span>
     </li>`;
   }
 }

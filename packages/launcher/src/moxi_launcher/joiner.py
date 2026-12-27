@@ -69,7 +69,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 from moxi import aio, config, modules
 
@@ -339,6 +339,21 @@ def reads_activity(harness: object) -> bool:
     return catalog.traits(harness).cache or harness in ACTIVITY_HARNESSES
 
 
+def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _transcript_stamp(path: str, harness: str) -> tuple:
+    """The transcript's file stamp, including OpenCode's uncheckpointed writes."""
+    wal = None
+    if harness == "opencode":
+        try:
+            wal = _file_stamp(os.stat(f"{path}-wal"))
+        except FileNotFoundError:
+            pass
+    return (path, _file_stamp(os.stat(path)), wal)
+
+
 def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     """`activity`, from the newest turn of the session's transcript: under the root a
     cached harness's cache reads (`transcripts_root`), else in sessions' own roots.
@@ -354,8 +369,7 @@ def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     source = next((hit.source for hit in found.hits if not hit.compressed), None)
     if source is None:
         return {"activity": None}
-    seen = each.call(os.stat, source.path)
-    stamp = (source.path, seen.st_size, seen.st_mtime_ns)
+    stamp = each.call(_transcript_stamp, str(source.path), harness)
     key = (launch.request_id, launch.session_id)
     last = each.joiner.windows.get(key)
     if last is not None and last[0] == stamp:
@@ -366,31 +380,34 @@ def read_activity(each: Pass, launch: Launch) -> dict[str, Any]:
     return {"activity": fact}
 
 
-#: The most newest-turn reads `last_at` keeps, by launch and session id.
+class TranscriptFacts(NamedTuple):
+    """The time of the newest message and any title typed in the last turn."""
+
+    last_at: str | None = None
+    typed_name: str | None = None
+
+
+#: The most newest-turn facts kept, by launch and session id.
 LAST_AT_KEPT = 4096
-_last_ats: dict[tuple[str, str], tuple[tuple[str, int, int], str | None]] = {}
+_last_ats: dict[tuple[str, str], tuple[tuple, TranscriptFacts]] = {}
 _last_ats_lock = threading.Lock()
 
 
-def last_at(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
-            env: Mapping[str, str]) -> str | None:
-    """When the newest message of `session_id`'s transcript was written, as
-    `read_activity` reads it for a running launch: found in the same root, at most
-    `ACTIVITY_LIMIT` bytes from its end, read again only when the transcript's size or
-    modification time changed since the last read. None without sessions, for a
-    harness the activity read doesn't read (`reads_activity`), for a transcript that is
-    gone, and for one that can't be read. Never raises."""
+def transcript_facts(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
+                     env: Mapping[str, str]) -> TranscriptFacts:
+    """The last turn as `read_activity` finds it, with any custom title in those same
+    records. Reads at most `ACTIVITY_LIMIT` bytes of a file and one turn of SQLite,
+    and reuses the facts while the transcript stamp stands. Never raises."""
     if sessions is None or not session_id or not reads_activity(row.harness):
-        return None
+        return TranscriptFacts()
     try:
         root = (transcripts_root(sessions, row, env, session_id=session_id)
                 if catalog.traits(row.harness).cache else None)
         found = sessions.find(row.harness, session_id, root=root)
         source = next((hit.source for hit in found.hits if not hit.compressed), None)
         if source is None:
-            return None
-        seen = os.stat(source.path)
-        stamp = (str(source.path), seen.st_size, seen.st_mtime_ns)
+            return TranscriptFacts()
+        stamp = _transcript_stamp(str(source.path), row.harness)
         key = (row.request_id, session_id)
         with _last_ats_lock:
             last = _last_ats.get(key)
@@ -398,16 +415,29 @@ def last_at(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
             return last[1]
         window = sessions.window(source, turns=1, limit=ACTIVITY_LIMIT)
         fact = activity_of(window.records)
-        at = None if fact is None else fact["at"]
+        name = None
+        for record in reversed(window.records):
+            if getattr(record, "marker", None) == "title" and record.fields.get("source") == "custom":
+                title = record.fields.get("title")
+                if isinstance(title, str) and title:
+                    name = title
+                    break
+        latest = TranscriptFacts(None if fact is None else fact["at"], name)
         with _last_ats_lock:
             _last_ats.pop(key, None)
-            _last_ats[key] = (stamp, at)
+            _last_ats[key] = (stamp, latest)
             while len(_last_ats) > LAST_AT_KEPT:
                 del _last_ats[next(iter(_last_ats))]
-        return at
+        return latest
     except Exception as exc:
         _log_once(exc, f"reading the last activity of session {session_id} failed")
-        return None
+        return TranscriptFacts()
+
+
+def last_at(sessions: Any | None, row: store.LaunchRow, session_id: str | None,
+            env: Mapping[str, str]) -> str | None:
+    """The latest message time as `transcript_facts` reads it."""
+    return transcript_facts(sessions, row, session_id, env).last_at
 
 
 def read_waits(each: Pass, launch: Launch) -> dict[str, Any]:

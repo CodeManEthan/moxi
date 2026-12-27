@@ -14,14 +14,17 @@ from __future__ import annotations
 import getpass
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from playwright.sync_api import Page, expect
 
 import launcher_page_kit as kit
+from moxi_launcher import store
 
 pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
-press = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").press
+browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+press, settled = browser.press, browser.settled
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
@@ -32,6 +35,62 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
 _BOTH_OPEN = """(() => {
   if (!localStorage.getItem("moxi-ui-panels")) localStorage.setItem("moxi-ui-panels",
     JSON.stringify({left: {open: true, width: 280}, right: {open: true, width: 340}}));
+})();"""
+
+#: Let a test publish a Comms roster change on the browser's real push stream while
+#: its controlled mail-state answer changes. Launcher topics still come from the shell.
+_COMMS_PUSH = r"""(() => {
+  const fetchNow = window.fetch.bind(window);
+  const encode = new TextEncoder();
+  let revision = 0;
+  let publish = null;
+  window.publishRecentRoster = (next) => {
+    revision = next;
+    publish?.();
+  };
+  window.recentRosterOpen = false;
+  window.fetch = async (input, init) => {
+    const response = await fetchNow(input, init);
+    const path = new URL(input instanceof Request ? input.url : input, location.href);
+    if (path.pathname !== "/m/ui/api/push" || !response.ok || !response.body ||
+        !path.searchParams.get("topics")?.split(",").includes("comms.roster")) return response;
+    const reader = response.body.getReader();
+    let send;
+    const close = () => {
+      if (publish === send) {
+        publish = null;
+        window.recentRosterOpen = false;
+      }
+    };
+    const body = new ReadableStream({
+      start(controller) {
+        send = () => {
+          controller.enqueue(encode.encode(
+            `event: comms.roster\ndata: ${JSON.stringify({state: "up", rows: [], revision})}\n\n`));
+        };
+        publish = send;
+        window.recentRosterOpen = true;
+        if (revision > 0) send();
+      },
+      async pull(controller) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) {
+            close();
+            controller.close();
+          } else controller.enqueue(value);
+        } catch (error) {
+          close();
+          controller.error(error);
+        }
+      },
+      cancel() {
+        close();
+        return reader.cancel();
+      },
+    });
+    return new Response(body, {status: response.status, headers: response.headers});
+  };
 })();"""
 
 #: The render's sessions, newest first: (name, live, minutes since its newest message,
@@ -104,8 +163,14 @@ def _assert_rendered_side(page) -> None:
     # Pinned keeps the order they were pinned in, the oldest launch's first.
     expect(side.locator("moxi-launcher-session-pin [data-field='name']")).to_have_text(
         [name for name, _, _, pinned in reversed(_RENDER) if pinned])
-    expect(side.locator("moxi-launcher-recent-sessions [data-field='name']").filter(
-        has_text="quarterly-billing")).to_have_count(1)
+    long_name = side.locator("moxi-launcher-recent-sessions [data-field='name']").filter(
+        has_text="quarterly-billing")
+    expect(long_name).to_be_visible()
+    assert long_name.evaluate("""el => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getClientRects().length > 1;
+    }""")
 
 
 @pytest.mark.render
@@ -138,6 +203,12 @@ def _pinned(page, key: str):
 
 def _unpin(shell, key: str) -> None:
     status, _ = shell.session().post("/m/ui/api/pin", {"act": "remove", "kind": "session", "key": key})
+    assert status == 200
+
+
+def _pin(shell, key: str, label: str) -> None:
+    status, _ = shell.session().post("/m/ui/api/pin", {
+        "act": "add", "kind": "session", "key": key, "label": label})
     assert status == 200
 
 
@@ -183,3 +254,173 @@ def test_a_session_pinned_from_its_launches_row_shows_in_pinned_and_stays_once_i
     finally:
         kit.end(ui_shell, request_id)
         _unpin(ui_shell, key)
+
+
+def test_pins_on_both_sides_of_the_shared_page_follow_ends_and_removal(ui_shells, ui_contexts):
+    shell = ui_shells()
+    actor = getpass.getuser()
+    older = kit.seed(shell, "older", live=True, by=actor, values={"name": "Older"})
+    with kit.launch_log(shell) as conn:
+        start = datetime.now(timezone.utc) + timedelta(seconds=10)
+        for n in range(200):
+            store.insert(conn, request_id=f"worker-{n}", by="worker", harness="claude", target="terminal",
+                         cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                         at=store.stamp(start + timedelta(milliseconds=n)), session_id=str(uuid.uuid4()))
+    newer = kit.seed(shell, "newer", live=True, by=actor, values={"name": "Newer"})
+    with kit.launch_log(shell) as conn:
+        conn.execute("UPDATE launches SET created_at = ? WHERE request_id = 'newer'",
+                     (store.stamp(start + timedelta(seconds=1)),))
+
+    keys = [f"claude/{sid}" for sid in (older, newer)]
+    for key, label in zip(keys, ("Older", "Newer"), strict=True):
+        _pin(shell, key, label)
+    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    try:
+        page.goto("/m/ui/")
+        for key in keys:
+            expect(_pinned(page, key).locator(".row")).to_have_attribute("data-ended", "false")
+
+        kit.end(shell, "older", "newer")
+        for key in keys:
+            pin = _pinned(page, key)
+            expect(pin.locator(".row")).to_have_attribute("data-ended", "true", timeout=15000)
+            expect(pin.get_by_role("link", name="Resume")).to_be_visible()
+
+        with kit.launch_log(shell) as conn:
+            for request in ("older", "newer"):
+                conn.execute("DELETE FROM session_ids WHERE request_id = ?", (request,))
+                conn.execute("DELETE FROM launches WHERE request_id = ?", (request,))
+            # Change the shared page too, so it publishes a refresh after the removals.
+            store.set_title(conn, "worker-199", "New title")
+        for key in keys:
+            expect(_pinned(page, key)).to_have_attribute("data-gone", "", timeout=15000)
+            expect(_pinned(page, key)).to_contain_text("not found")
+    finally:
+        kit.end(shell, "older", "newer")
+        for key in keys:
+            _unpin(shell, key)
+
+
+def test_an_append_updates_recent_activity_and_typed_name_while_home_stays_open(
+        ui_shells, ui_contexts, tmp_path):
+    shell = ui_shells()
+    sid = kit.seed(shell, "writing", live=True, config_dir=tmp_path, by=getpass.getuser(),
+                   values={"name": "Launch name"})
+    written = kit.transcript(tmp_path, sid, ago_s=3600)
+    key = f"claude/{sid}"
+    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    try:
+        kit.published(shell, "running",
+                      lambda data: any(row["activity"] for row in data["sessions"]))
+        page.goto("/m/ui/")
+        recent = _recent(page, key)
+        expect(recent.locator("[data-field='name']")).to_have_text("Launch name")
+        clock = recent.locator("[data-field='time']")
+        expect(clock).not_to_be_empty()
+        before = clock.inner_text()
+
+        written.clock += 3600
+        written.user("An update while Home is open.")
+        written.assistant("The new activity arrives.")
+        written.title("Name typed in Claude")
+        written.flush()
+        expect(clock).not_to_have_text(before, timeout=30000)
+        expect(recent.locator("[data-field='name']")).to_have_text("Name typed in Claude")
+
+        _pin(shell, key, "Launch name")
+        expect(_pinned(page, key).locator("[data-field='name']")).to_have_text("Name typed in Claude")
+    finally:
+        kit.end(shell, "writing")
+        _unpin(shell, key)
+
+
+def test_short_rows_keep_their_lines_and_the_controls_take_focus(ui_shells, ui_contexts):
+    shell = ui_shells()
+    sid = kit.seed(shell, "short", live=True, by=getpass.getuser(), values={"name": "Short"}, cwd="/work/a")
+    key = f"claude/{sid}"
+    page = ui_contexts(shell, viewport={"width": 1440, "height": 900}).pages[0]
+    try:
+        page.goto("/m/ui/")
+        row = _recent(page, key)
+        link = row.get_by_role("link", name="Short")
+        expect(link).to_be_visible()
+        settled(page)
+        pin = row.get_by_role("button", name="Pin Short")
+        expect(pin).to_have_css("opacity", "0")
+        # Two text lines and the row's padding, even with the hidden button.
+        assert row.bounding_box()["height"] <= 62
+        page.bring_to_front()
+        page.wait_for_function("() => document.hasFocus()")
+        link.press("Tab")
+        expect(pin).to_be_focused()
+        expect(pin).to_have_css("opacity", "1")
+        pin.press("Enter")
+
+        pinned = _pinned(page, key)
+        expect(pinned.locator("[data-field='name']")).to_have_text("Short")
+        assert pinned.locator(".row").bounding_box()["height"] <= 22
+        kit.end(shell, "short")
+        resume = pinned.get_by_role("link", name="Resume")
+        expect(resume).to_be_visible(timeout=15000)
+        expect(pinned.locator(".moxi-pinned-new")).to_be_hidden(timeout=10000)
+        assert pinned.locator(".row").bounding_box()["height"] <= 22
+        resume.press("Tab")
+        expect(pinned.get_by_role("button", name="Unpin Short")).to_be_focused()
+    finally:
+        kit.end(shell, "short")
+        _unpin(shell, key)
+
+
+def test_touch_can_pin_and_remove_a_session(ui_shells, ui_contexts):
+    shell = ui_shells()
+    sid = kit.seed(shell, "touch", live=True, by=getpass.getuser(),
+                   values={"name": "Touch"}, cwd="/work/a")
+    key = f"claude/{sid}"
+    page = ui_contexts(shell, has_touch=True, viewport={"width": 1440, "height": 900}).pages[0]
+    try:
+        page.goto("/m/ui/")
+        pin = _recent(page, key).get_by_role("button", name="Pin Touch")
+        pin.tap()
+        pinned = _pinned(page, key)
+        expect(pinned.locator("[data-field='name']")).to_have_text("Touch")
+        pinned.get_by_role("button", name="Unpin Touch").tap()
+        expect(pinned).to_have_count(0)
+        expect(_recent(page, key)).to_be_visible()
+    finally:
+        kit.end(shell, "touch")
+        _unpin(shell, key)
+
+
+def test_a_comms_only_change_updates_recent_and_pinned_waiting_marks(ui_shells, ui_contexts):
+    pytest.importorskip("moxi_comms")
+    shell = ui_shells()
+    pin_sid = kit.seed(shell, "writer", live=True, by=getpass.getuser(), identity="writer")
+    recent_sid = kit.seed(shell, "editor", live=True, by=getpass.getuser(), identity="editor")
+    key = f"claude/{pin_sid}"
+    _pin(shell, key, "writer")
+    context = ui_contexts(shell, viewport={"width": 1440, "height": 900})
+    context.add_init_script(_COMMS_PUSH)
+    page = context.pages[0]
+    owed = []
+    page.route("**/m/comms/api/mail-state", lambda route: route.fulfill(
+        json={"state": "up", "owed": owed, "asks": [], "operator_names": ["operator"]}))
+    try:
+        page.goto("/m/ui/")
+        pin_fact = _pinned(page, key).locator("[data-field='fact']")
+        recent_fact = _recent(page, f"claude/{recent_sid}").locator("[data-field='facts']")
+        expect(pin_fact).to_contain_text("idle")
+        expect(recent_fact).to_contain_text("idle")
+        page.wait_for_function("() => window.recentRosterOpen")
+
+        owed.extend([{"author": "writer"}, {"author": "editor"}])
+        page.evaluate("() => window.publishRecentRoster(1)")
+        expect(pin_fact).to_contain_text("waiting on you")
+        expect(recent_fact).to_contain_text("waiting on you")
+
+        owed.clear()
+        page.evaluate("() => window.publishRecentRoster(2)")
+        expect(pin_fact).to_contain_text("idle")
+        expect(recent_fact).to_contain_text("idle")
+    finally:
+        kit.end(shell, "writer", "editor")
+        _unpin(shell, key)

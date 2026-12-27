@@ -7,22 +7,26 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import stat
 import sys
 import threading
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
-from moxi import proc
+from moxi import modules, proc
 from test_page import get, post
 from test_page_launch import Spawned, requested, row
 
 import launcher_fake_slots as fake
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, catalog, first, job, pagehandlers, presets, resume, slots,
-                           store, targets)
+from moxi_launcher import (api, catalog, first, job, joiner, pagehandlers, presets, resume,
+                           slots, store, targets)
 
 TESTS = Path(__file__).resolve().parent
 SID = "5f6e7d8c-9b0a-4c1d-8e2f-3a4b5c6d7e8f"
@@ -685,9 +689,11 @@ class Transcripts:
 
     def __init__(self, found, records, failing=()):
         self.found, self.records, self.failing = found, records, set(failing)
+        self.looks = []
         self.windows = 0
 
     def find(self, harness, session_id, *, root=None):
+        self.looks.append(session_id)
         if session_id in self.failing:
             raise OSError("the transcripts folder can't be read")
         path = self.found.get(session_id)
@@ -709,8 +715,6 @@ def said_message(at_s: float, role="assistant") -> SimpleNamespace:
 def transcripts(monkeypatch, tmp_path):
     """A transcript for `SID` whose newest message was written at 2026-01-03 10:00 UTC,
     none for `OTHER`, and the newest-turn reads of earlier tests forgotten."""
-    from moxi_launcher import joiner
-
     path = tmp_path / f"{SID}.jsonl"
     path.write_text("{}\n")
     found = Transcripts({SID: path}, [said_message(1767434400.0, role="user"),
@@ -728,6 +732,20 @@ def test_the_pages_past_sessions_name_each_launch_and_carry_its_title():
     by_request = {e["request_id"]: e for e in said["sessions"]}
     assert (by_request["r1"]["name"], by_request["r1"]["title"]) == ("builder", "Login rework")
     assert by_request["r2"]["name"].startswith("work ") and by_request["r2"]["title"] is None
+
+
+def test_the_pages_past_sessions_return_the_typed_name_and_recorded_scope(transcripts):
+    seed("r1", identity="builder")
+    with_store(lambda conn: conn.execute("UPDATE launches SET scope = 'alpha' WHERE request_id = 'r1'"))
+    transcripts.records.extend([
+        SimpleNamespace(kind="marker", marker="title", fields={"source": "custom", "title": "Typed"}),
+        SimpleNamespace(kind="marker", marker="title", fields={"source": "ai", "title": "Generated"}),
+    ])
+    _, said, _ = get("/api/sessions", "session=" + SID)
+    entry = said["sessions"][0]
+    assert (entry["scope"], entry["title"], entry["typed_name"], entry["name"]) == (
+        "alpha", None, "Typed", "builder")
+    assert transcripts.windows == 1
 
 
 def test_the_pages_past_sessions_keep_one_actors_launches_with_a_session():
@@ -754,6 +772,50 @@ def test_the_pages_past_sessions_keep_one_actors_launches_with_a_session():
     assert listed("actor=nobody") == []
 
 
+@pytest.mark.parametrize("by", ["ann", None], ids=["mine", "all"])
+def test_recent_ranks_an_old_live_launch_and_fills_the_list_past_exclusions(by, transcripts):
+    seed("old-live", live=True, at="2025-12-01T00:00:00.000000Z")
+    pinned = {f"claude/session-{n}" for n in range(12, 72)}
+
+    def history(conn):
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        store.insert(conn, request_id="old-holder", by="ann", harness="claude", target="terminal",
+                     cwd="/work", values={}, argv=["claude"], env={}, posture="operator",
+                     at=store.stamp(start - timedelta(days=1)), session_id="session-10")
+        for n in range(72):
+            at = store.stamp(start + timedelta(minutes=n))
+            request = f"launch-{n}"
+            store.insert(conn, request_id=request, by="sam" if n == 11 else "ann",
+                         harness="claude", target="terminal", cwd="/work", values={},
+                         argv=["claude"], env={}, posture="operator", at=at,
+                         session_id=f"session-{n}", resume_of="old-holder" if n == 10 else None)
+            store.add_event(conn, "ended", request_id=request, at=at)
+
+    with_store(history)
+    query = {"recent": "true", **({"actor": by} if by is not None else {})}
+    status, said, _ = get("/api/sessions", urlencode(query))
+    assert status == 200 and said["state"] == "up", said
+    assert [entry["request_id"] for entry in said["sessions"]][:2] == ["old-live", "launch-71"]
+    assert len(transcripts.looks) == 10
+
+    transcripts.looks.clear()
+    status, said, _ = get("/api/sessions", urlencode({**query, "exclude": json.dumps(sorted(pinned))}))
+    assert status == 200 and said["state"] == "up", said
+    top = 10 if by is not None else 11
+    assert [entry["request_id"] for entry in said["sessions"]] == [
+        "old-live", *(f"launch-{n}" for n in range(top, top - 9, -1))]
+    assert len(transcripts.looks) == 10
+    assert not pinned.intersection(f"claude/{sid}" for sid in transcripts.looks)
+    assert transcripts.looks.count("session-10") == 1
+
+    # Overlapping upper bounds can leave candidates after the transcript budget.
+    with_store(lambda conn: conn.execute("UPDATE events SET at = '2026-01-04T00:00:00.000000Z'"))
+    transcripts.looks.clear()
+    status, said, _ = get("/api/sessions", urlencode(query))
+    assert status == 200 and len(said["sessions"]) == 10
+    assert len(transcripts.looks) == 50
+
+
 def test_the_pages_past_sessions_read_each_sessions_newest_message_once(transcripts):
     seed("r1", at="2026-01-01T00:00:00.000000Z")
     seed("r2", session_id=OTHER, at="2026-01-02T00:00:00.000000Z")
@@ -777,6 +839,46 @@ def test_a_past_sessions_newest_message_is_read_again_once_its_transcript_change
     assert transcripts.windows == 2
 
 
+def test_the_past_sessions_and_running_joiner_see_a_commit_still_in_the_opencode_wal(
+        monkeypatch, tmp_path):
+    found = modules.load("sessions", interface=2)
+    if not found.ok:
+        pytest.skip("sessions is not installed")
+    sessions = found.api
+    db = sessions.testing.OpenCodeDb(tmp_path)
+    monkeypatch.setattr(db, "_later", lambda: None)
+    session = db.session()
+    session.user("first", at=1767434400.0)
+    path = db.write()
+    seed("opencode", harness="opencode", target_name="terminal")
+    with_store(lambda conn: store.learn_session(conn, "opencode", session.id, "sender"))
+    row = with_store(lambda conn: store.get(conn, "opencode"))
+    monkeypatch.setattr(joiner, "sessions_api", lambda: sessions)
+    monkeypatch.setattr(joiner, "transcripts_root", lambda *a, **kw: path)
+    running = SimpleNamespace(row=row, session_id=session.id, request_id=row.request_id)
+    kept = joiner.Joiner()
+
+    def newest():
+        status, said, _ = get("/api/sessions", "request=opencode")
+        assert status == 200 and said["state"] == "up", said
+        return said["sessions"][0]["last_at"]
+
+    def joined():
+        each = joiner.Pass(kept, deadline=kept.clock() + 10.0, cache=None, env={}, sessions=sessions)
+        return joiner.read_activity(each, running)["activity"]["at"]
+
+    with closing(sqlite3.connect(path)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM message").fetchall()
+        assert newest() == joined() == "2026-01-03T10:00:00.000Z"
+        before = path.stat()
+        session.user("second", at=1767438000.0)
+        db.write()
+        after = path.stat()
+        assert (before.st_mtime_ns, before.st_size) == (after.st_mtime_ns, after.st_size)
+        assert newest() == joined() == "2026-01-03T11:00:00.000Z"
+
+
 def test_a_past_session_whose_transcript_is_gone_or_unreadable_has_no_last_activity(
         transcripts):
     seed("r1", at="2026-01-01T00:00:00.000000Z")
@@ -789,8 +891,6 @@ def test_a_past_session_whose_transcript_is_gone_or_unreadable_has_no_last_activ
 
 
 def test_without_sessions_no_past_session_has_a_last_activity(monkeypatch):
-    from moxi_launcher import joiner
-
     monkeypatch.setattr(joiner, "sessions_api", lambda: None)
     seed("r1", at="2026-01-01T00:00:00.000000Z")
     _, said, _ = get("/api/sessions")

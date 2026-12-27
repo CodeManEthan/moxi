@@ -118,7 +118,8 @@ class Past:
     in, None for a launch in a folder alone, and `actor` who made it. `parked` is the
     slot an open park entry keeps for the session, None when none does. `name` is what
     the launch is called wherever it is listed (`names.shown`), and `title` the title
-    the user gave its session, None when none was given."""
+    the user gave its session, None when none was given. `scope` is the recorded
+    scope of its Comms identity."""
 
     request_id: str
     created_at: str
@@ -142,6 +143,7 @@ class Past:
     parked: int | None = None
     name: str = ""
     title: str | None = None
+    scope: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -198,7 +200,8 @@ def entry(conn: sqlite3.Connection, row: store.LaunchRow, turns: Any | None, *,
         why=None if refused is None else refused.problem,
         hint=None if refused is None else refused.hint, unread=unread, held_by=held_by,
         resume_of=row.resume_of, relaunch_of=row.relaunch_of,
-        parked=parked[0].slot if parked else None, name=names.shown(row), title=row.title)
+        parked=parked[0].slot if parked else None, name=names.shown(row), title=row.title,
+        scope=row.scope)
 
 
 def session_line(past: Past) -> str:

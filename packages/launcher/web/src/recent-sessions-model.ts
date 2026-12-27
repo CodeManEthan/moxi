@@ -10,7 +10,8 @@
 // launch, so it is left out.
 //
 // A row's mark and words: `waiting on you` while comms' mail state holds an ask from its
-// comms name to the operator, `working` while it is live and wrote in the last
+// comms name to the operator, the tool box's words while it waits or is going cold,
+// `working` while it is live and wrote in the last
 // `WORKING_S`, `idle` while it is live, `ended` once it is not, and no mark while its
 // liveness can't be read. An ended row that can be resumed carries `resume`, the session
 // id Home's box opens on; one that can't carries the launcher's `why`.
@@ -20,9 +21,10 @@
 // Every string here goes into the page as text.
 
 import type { Past } from "./panel.ts";
-import { folderOf, titledName } from "./running-model.ts";
-import type { Place } from "./running-model.ts";
 import { addressOf } from "./launch-address.ts";
+import { folderOf, parseRunning, titledName } from "./running-model.ts";
+import type { Place, RunningEntry } from "./running-model.ts";
+import { stateOf } from "./tools-model.ts";
 import type { TimeAt, Times } from "/m/ui/client.js";
 
 /** The rows the section shows. */
@@ -31,8 +33,6 @@ export const SHOWN = 10;
 export const KIND = "session";
 /** Seconds since its newest message within which a live session reads as working. */
 export const WORKING_S = 120;
-/** The rows one read of `/api/sessions` asks for. */
-export const READ_LIMIT = 50;
 
 /** A mark's state, as `<moxi-ui-mark>` takes it, or "" for none. */
 export type MarkState = "running" | "yours" | "idle" | "off" | "";
@@ -84,10 +84,17 @@ export function parseKey(key: string): { harness: string; session: string } | nu
 
 /** The `/api/sessions` path the section reads: the actor's launches with a session, or with
  * `all` every launch with one. */
-export function sessionsPath(actor: string | null, all: boolean): string {
-  const query = [`limit=${READ_LIMIT}`, "with_session=true"];
-  if (!all && actor) query.push(`actor=${encodeURIComponent(actor)}`);
-  return `api/sessions?${query.join("&")}`;
+export function sessionsPath(actor: string | null, all: boolean, pinned: ReadonlySet<string>): string {
+  const query = new URLSearchParams({ recent: "true" });
+  if (!all && actor) query.set("actor", actor);
+  if (pinned.size > 0) query.set("exclude", JSON.stringify([...pinned]));
+  return `api/sessions?${query}`;
+}
+
+/** The running topic's rows, by launch request. */
+export function runningRows(data: unknown): ReadonlyMap<string, RunningEntry> {
+  const parsed = parseRunning(data);
+  return new Map(parsed?.state === "up" ? parsed.sessions.map((row) => [row.request_id, row]) : []);
 }
 
 /** The comms names that wait on the operator in a `/api/mail-state` answer: the authors of
@@ -113,13 +120,10 @@ export function askingNames(data: unknown): Set<string> {
   return names;
 }
 
-/** Whether `identity` is among the names asking: the name itself, or that name qualified
- * (`<name>@<where>`). */
-function asks(identity: string | null, asking: ReadonlySet<string>): boolean {
-  if (!identity) return false;
-  if (asking.has(identity)) return true;
-  for (const name of asking) if (name.split("@")[0] === identity) return true;
-  return false;
+/** The Comms address actually held by the launch. Global names are bare. */
+function commsAddress(past: Past): string {
+  if (!past.identity) return "";
+  return past.scope && past.scope !== "global" ? `${past.identity}@${past.scope}` : past.identity;
 }
 
 /** When a time is today in the shown zone, its time of day, else its date; "" for none. */
@@ -140,7 +144,7 @@ function whereOf(past: Past): string {
 /** One past session as a row; null for an entry with no session id. `sessions` is whether
  * the Sessions page is installed, which a live row opens on. */
 export function recentRow(past: Past, times: Times, now: TimeAt, asking: ReadonlySet<string> = new Set(),
-                          sessions = false): RecentRow | null {
+                          sessions = false, running?: RunningEntry): RecentRow | null {
   const session = past.session_id;
   if (!session) return null;
   const lastAt = text(past.last_at);
@@ -149,9 +153,13 @@ export function recentRow(past: Past, times: Times, now: TimeAt, asking: Readonl
   const ended = past.live === false;
   let mark: MarkState = "";
   let words = "";
-  if (live && asks(past.identity, asking)) {
+  if (live && asking.has(commsAddress(past))) {
     mark = "yours";
     words = "waiting on you";
+  } else if (live && running?.session_id === session && running.waits !== null) {
+    const state = stateOf(running, { claim: {}, named: {}, joined: {} }, times);
+    mark = state.mark === "scheduled" ? "" : state.mark;
+    words = state.words;
   } else if (live) {
     const since = lastAt === null ? Infinity : (nowMs(now) - Date.parse(lastAt)) / 1000;
     mark = since <= WORKING_S ? "running" : "idle";
@@ -165,7 +173,7 @@ export function recentRow(past: Past, times: Times, now: TimeAt, asking: Readonl
     key: pinKey(past.harness, session),
     request: past.request_id,
     session,
-    name: titledName(text(past.title), undefined,
+    name: titledName(text(past.title), text(past.typed_name) ?? undefined,
                      { name, identity: past.identity, folder: folderOf(past.cwd), started_at: past.created_at },
                      times),
     title: name ? `${name} · launch ${past.request_id}` : `launch ${past.request_id}`,
@@ -198,12 +206,13 @@ function newerFirst(a: string, b: string): number {
 /** Every session of `pasts` as a row, newest activity first, one per pin key: none whose
  * session a later launch holds, and none with no session id. */
 export function sessionRows(pasts: readonly Past[], times: Times, now: TimeAt,
-                            asking: ReadonlySet<string> = new Set(), sessions = false): RecentRow[] {
+                            asking: ReadonlySet<string> = new Set(), sessions = false,
+                            running?: ReadonlyMap<string, RunningEntry>): RecentRow[] {
   const rows: RecentRow[] = [];
   const keys = new Set<string>();
   for (const past of pasts) {
     if (past.held_by) continue;
-    const row = recentRow(past, times, now, asking, sessions);
+    const row = recentRow(past, times, now, asking, sessions, running?.get(past.request_id));
     if (row === null || keys.has(row.key)) continue;
     keys.add(row.key);
     rows.push(row);
@@ -213,8 +222,10 @@ export function sessionRows(pasts: readonly Past[], times: Times, now: TimeAt,
 
 /** The section's rows: the first `SHOWN` of `sessionRows` that aren't pinned. */
 export function recentRows(pasts: readonly Past[], pinned: ReadonlySet<string>, times: Times, now: TimeAt,
-                           asking: ReadonlySet<string> = new Set(), sessions = false): RecentRow[] {
-  return sessionRows(pasts, times, now, asking, sessions).filter((row) => !pinned.has(row.key)).slice(0, SHOWN);
+                           asking: ReadonlySet<string> = new Set(), sessions = false,
+                           running?: ReadonlyMap<string, RunningEntry>): RecentRow[] {
+  return sessionRows(pasts, times, now, asking, sessions, running)
+    .filter((row) => !pinned.has(row.key)).slice(0, SHOWN);
 }
 
 /** The pin keys of kind `session` among `pins`. */
@@ -224,7 +235,7 @@ export function pinnedKeys(pins: readonly { kind: string; key: string }[]): Set<
 
 /** The section's report for its strip item: the rows that wait on the operator. */
 export function sectionReport(rows: readonly RecentRow[]): { count: number; needs: number } {
-  const needs = rows.filter((row) => row.mark === "yours").length;
+  const needs = rows.filter((row) => row.words === "waiting on you").length;
   return { count: rows.length, needs };
 }
 
@@ -233,7 +244,7 @@ export function pinState(row: RecentRow | null, gone: boolean): {
   label?: string; mark: string; count: number; waits: boolean; words: string; gone: boolean;
 } {
   if (row === null) return { mark: "", count: 0, waits: false, words: "", gone };
-  const waits = row.mark === "yours";
+  const waits = row.words === "waiting on you";
   return { label: row.name, mark: row.mark, count: waits ? 1 : 0, waits, words: row.words, gone: false };
 }
 
