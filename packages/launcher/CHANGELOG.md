@@ -4,6 +4,7 @@
 
 - The launcher sends queue and allow-list notices after releasing the queue lock,
   with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
+- Home's launch box keeps focus on the control you're using when the box appears.
 - Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
 - Home's preset addresses and Run again wait for another press if the launch changes.
   Run again shows its model on the card.

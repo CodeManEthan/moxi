@@ -54,6 +54,45 @@ def test_home_with_nothing_open_puts_the_caret_in_the_box(ui_page):
     expect(ui_page.locator("#moxi-pages")).to_be_visible()
 
 
+@pytest.mark.parametrize("width", [1440, 700])
+def test_the_home_link_puts_the_caret_in_the_box(ui_page, width):
+    ui_page.set_viewport_size({"width": width, "height": 800})
+    ui_page.goto("/m/ui/modules")
+    band = ui_page.locator("#moxi-pages")
+    pages = ui_page.locator("#moxi-pages-button")
+    if width == 700:
+        pages.click()
+
+    home = band.get_by_role("link", name="Home", exact=True)
+    script = "**/m/launcher/prompt.js*"
+    held = []
+    ui_page.route(script, lambda route: held.append(route), times=1)
+    with ui_page.expect_request(script):
+        home.click()
+    expect(pages if width == 700 else home).to_be_focused(timeout=5000)
+    held.pop().fallback()
+    expect(kit.home_prompt(ui_page).locator("textarea")).to_be_focused(timeout=5000)
+
+
+def test_the_box_put_back_on_home_leaves_focus_on_settings(ui_page):
+    box = kit.open_home(ui_page).locator("textarea")
+    settings = ui_page.get_by_role("link", name="Settings", exact=True)
+    settings.focus()
+    expect(settings).to_be_focused(timeout=5000)
+
+    home = ui_page.locator("moxi-ui-home")
+    modules = home.evaluate_handle("home => home.modules")
+    home.evaluate("""(home, modules) => {
+        home.modules = modules.filter(module => module.name !== "launcher");
+    }""", modules)
+    expect(box).to_have_count(0)
+    expect(settings).to_be_focused(timeout=5000)
+
+    home.evaluate("(home, modules) => { home.modules = modules; }", modules)
+    expect(box).to_be_visible()
+    expect(settings).to_be_focused(timeout=5000)
+
+
 def test_a_band_opened_before_the_piece_arrives_stays_open_as_the_box_takes_the_caret(ui_page):
     held, released = [], []
 
