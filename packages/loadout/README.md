@@ -98,9 +98,11 @@ and `moxi loadout status` says what has drifted.
    If Grok reads the shared text inline from `~/.claude/CLAUDE.md`, loadout gives it
    no second copy and its row points there. The row reads `partly` if Grok also reads
    Claude's part or skips `global.grok.md`. Set `agents = false` under
-   `[compat.claude]` in Grok's `config.toml`, or set `GROK_CLAUDE_AGENTS_ENABLED=false`, to give Grok its own
-   placement. Grok gets its own placement when the file it reads from Claude only has
-   an `@` import for the shared text. Only Claude follows `@` imports in the global text.
+   `[compat.claude]` in Grok's `config.toml`, or set `GROK_CLAUDE_AGENTS_ENABLED=false`,
+   to give Grok its own placement. Either setting also stops Grok from reading a
+   project's `.claude/CLAUDE.md`. Grok gets its own placement when the file it reads
+   from Claude only has an `@` import for the shared text. Only Claude follows `@`
+   imports in the global text.
    Grok and Codex receive the import line as written. Use absolute paths for these
    imports, since a relative path resolves against the file Claude reads.
    `global show --diff` previews the next install and names each harness's parts.
