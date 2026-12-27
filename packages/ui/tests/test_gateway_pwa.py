@@ -168,7 +168,7 @@ def test_the_desktops_document_neither_links_the_manifest_nor_marks_the_gateway(
 
 def test_the_gateways_document_carries_the_mode_the_theme_and_the_times_before_its_own_marks() -> None:
     time_settings("Asia/Kolkata", "12-hour")
-    times = b' data-time-zone="Asia/Kolkata" data-clock="12-hour"'
+    times = b' data-time-zone="Asia/Kolkata" data-clock="12-hour" data-panel-keys="on"'
     _status, _headers, body = document(Mount(mounted=True, reason=None), "dark", "midnight-neon")
     assert (b'<html lang="en" data-theme="dark" data-theme-name="midnight-neon"' + times
             + b' data-gateway="on" data-gateway-acts="on">') in body
@@ -184,3 +184,7 @@ def test_the_gateways_document_carries_the_mode_the_theme_and_the_times_before_i
     path.write_text("this is not toml = = =\n")
     _status, _headers, body = document(Mount(mounted=True, reason=None))
     assert b'<html lang="en" data-theme="system" data-theme-name="plain"' + times + b' data-gateway="on"' in body
+    # The phone's document carries the panel keys as the settings stand when it is served.
+    path.write_text("[panels]\nkeys = false\n")
+    _status, _headers, body = document(Mount(mounted=True, reason=None))
+    assert b' data-clock="12-hour" data-panel-keys="off" data-gateway="on"' in body

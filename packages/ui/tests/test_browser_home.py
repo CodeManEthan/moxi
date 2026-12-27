@@ -22,8 +22,8 @@ import pytest
 from moxi import modules
 from moxi_dev.testing import wait_for
 from moxi_ui.checks import CHECKS_FILE
-from moxi_ui.testing import WAIT_S
-from moxi_ui.testing.browser import tab
+from moxi_ui.testing import WAIT_S, browser
+from moxi_ui.testing.browser import copied, ready_copying, tab
 from playwright.sync_api import expect
 
 import fixture_kit
@@ -598,6 +598,68 @@ def test_copy_puts_a_checks_fix_on_the_clipboard(kept_shell, ui_contexts, ui_tim
     copy.click()
     expect(copy).to_have_text("Copied")
     assert page.evaluate("navigator.clipboard.readText()") == FAIL["fix"]
+
+
+#: A failing check that says what is wrong in a sentence, with its fix in words and a command.
+WORDED = {"module": "turns", "name": "guard", "state": "fail",
+          "detail": "guard.py: check_call raised TimeoutError",
+          "problem": "A guard couldn't check a call, so the call ran unchecked.",
+          "fix_words": "Turn strict guards off:", "fix_command": "moxi config set turns guard.strict false",
+          "fix": "Turn strict guards off: moxi config set turns guard.strict false"}
+
+
+def test_health_leads_with_a_checks_sentence_and_copy_takes_its_command_alone(ui_shells, ui_contexts, fixture_site):
+    shell = ui_shells(kept={"at": _now(), "rows": [PASS, WORDED]}, site=[fixture_site], leave_out=_others())
+    context = ui_contexts(shell)
+    ready_copying(context)
+    page = context.pages[0]
+    home = _home(page)
+    row = home.get_by_role("button", name=re.compile("Health"))
+    expect(row.locator(".fact")).to_have_text(f"1 check failing · {WORDED['problem']}")
+    row.click()
+    check = home.locator("moxi-ui-health .check")
+    expect(check).to_have_count(1)
+    expect(check.locator(".line").nth(0)).to_have_text(re.compile(re.escape(WORDED["problem"]) + r"\s*failing$"))
+    expect(check.locator(".line").nth(1)).to_have_text(f"turns · guard · {WORDED['detail']}")
+    expect(check.locator("[data-line=fix-words]")).to_have_text(WORDED["fix_words"])
+    expect(check.locator("code")).to_have_text(WORDED["fix_command"])
+    copy = check.get_by_role("button", name=re.compile("Copy"))
+    copy.click()
+    expect(copy).to_have_text("Copied")
+    assert copied(page) == WORDED["fix_command"]
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_home_renders_open_health_with_worded_and_legacy_fixes(
+        ui_shells, ui_contexts, ui_render, fixture_site, monkeypatch):
+    legacy = {**FAIL, "name": "worker guard"}
+    shell = ui_shells(kept={"at": _now(), "rows": [PASS, WORDED, legacy]},
+                      site=[fixture_site], leave_out=_others())
+    page = ui_contexts(shell).pages[0]
+    open_page = browser._open_page
+
+    def open_health(page, module, route):
+        assert route == "#health"
+        open_page(page, module, "")
+        home = _home(page)
+        row = home.get_by_role("button", name=re.compile("Health"))
+        expect(row.locator(".fact")).to_have_text(f"2 checks failing · {WORDED['problem']}")
+        row.click()
+        health = home.locator("moxi-ui-health")
+        worded = health.locator("[data-check='turns.guard']")
+        expect(worded.get_by_text(WORDED["problem"], exact=True)).to_be_visible()
+        expect(worded.get_by_text(WORDED["fix_words"], exact=True)).to_be_visible()
+        expect(worded.locator("code")).to_have_text(WORDED["fix_command"])
+        expect(worded.get_by_role("button", name="Copy the fix for guard")).to_be_visible()
+        old = health.locator("[data-check='turns.worker guard']")
+        expect(old.get_by_text(legacy["detail"], exact=True)).to_be_visible()
+        expect(old.locator("code")).to_have_text(legacy["fix"])
+        expect(old.get_by_role("button", name="Copy the fix for worker guard")).to_be_visible()
+
+    # Each shot opens a fresh Home. Give this view its own shot name and open Health in each one.
+    monkeypatch.setattr(browser, "_open_page", open_health)
+    ui_render(page, module="ui", route="#health")
 
 
 @pytest.mark.timeout(210, method="thread")    # two runs of the doctor

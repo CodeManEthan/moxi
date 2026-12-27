@@ -516,7 +516,9 @@ def test_preview_names_the_first_turn_owed_and_the_rows_not_applied(work, monkey
         first="Brief from launcher\n\nGo.", not_applied=("effort",), warnings=("a warning",)))
     code, out, err = run(["preview"], capsys)
     assert code == codes.OK and err == "warning: a warning\n"
-    assert out.splitlines()[-5:] == ["not applied in this mode: effort",
+    # The start count's line stands between them; this test's count is the stand-in's.
+    shown = [line for line in out.splitlines() if not line.startswith("at its start")]
+    assert shown[-5:] == ["not applied in this mode: effort",
                                      "first turn, sent once the session is ready:",
                                      "  Brief from launcher", "", "  Go."]
 

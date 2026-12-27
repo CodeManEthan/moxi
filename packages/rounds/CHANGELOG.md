@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- Build timing keeps readable landings and stretches when a passing check's time
+  cannot be read. The build clock starts at the first builder claim, or at commission
+  if there is no claim. Landing times with ISO offsets count by their UTC instant.
+  A question's spans split whenever the stages it blocks change.
+
+- `GET /api/rounds` carries each build's time. Each line has `times`: its stage's newest
+  build's stretches, each with its step or a name for what the log can tell, and its two
+  ends. The stretch going on now is the same one `doing` names. Each round has `spans`:
+  its design's, and each question's and decision's from when it was put to when it
+  closed, with the stages it holds up. Each ended round has `from_at` and `to_at`, its
+  opening and its last landing, and the board has `usual_parts`: the middle time of a
+  build and of each of its parts over the newest 40 landed builds, by project and for all
+  together. The new module `build_times` keeps a build's stretches in the index, so an
+  ended round's log isn't read again. Waiting to be merged starts at the newest passing
+  check of the landed commit, the same rule `moxi rounds throughput` uses, so its figures
+  stay the same. The page looks the same.
+
+- Rounds' doctor rows come in a few seconds with hundreds of long round logs. The
+  leftovers row reads only the logs that name a folder still on this machine, and the
+  queue file is parsed once. The index row holds every log against the bytes the index
+  was made from, works out the 50 logs written last again, and says so. A lane's
+  preflight that a check got through there in the last 12 hours is not run again: the
+  row says when it passed.
+- Put-off builds still start on the writing machine after another machine sends the
+  notice. The start limit applies across repeated looks in one queue tick, and adding
+  a second open item for the same stage identifies the existing item across projects.
+- `moxi rounds later add ROUND B7` puts off a build: once its waits came and the stage
+  is all planned, its brief given ahead, the queue's next tick starts it with the
+  self-start's own steps, also with `start_when_ready` off. Only the tick starts it, up to
+  `drive.per_tick`; a parked stage starts nothing until its release, and what is missing
+  is told once. `later wait PROJECT D4 --here` moves such an item to this machine. A
+  question parked until a stage that left its plan, or until a round that was dropped,
+  now reads as open.
+- `moxi rounds render` can run beside a check. `projects.<key>.render` takes `memory_mib`,
+  the most memory one run of the render command holds, and `workers`, how many test workers
+  it uses, checked as the same keys of `check` are. A run that declares `memory_mib` takes a
+  place of the machine's check lock by the rules a check is held to, and is capped at that
+  figure where `memory_cap.checks` is on. Both are read when a run starts, so builds
+  commissioned earlier take them too, and they fill `{memory_mib}` and `{workers}` in the
+  command. A run that declares no `memory_mib` still runs only alone.
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as
@@ -18,6 +58,16 @@
 - Put-off work can wait for a switch to be turned on or for a question to be ruled,
   including after a move. `show` lists the round's due and waiting items, `next`
   counts its waiting items, and its close names the items that stay open.
+- Rounds' doctor passes test fence refusals from lane and leftovers threads to the
+  reader of the affected row.
+- Rounds' doctor starts the leftovers scan after the check lock row and gives local
+  checks and lane answers while the scan runs. After the lane wait ends, an answer
+  already present still gives its lane's result.
+- `moxi doctor` asks the lanes of whole checks side by side, from the start of rounds'
+  rows on. Lanes that answer within 6 seconds of being asked stand after the check lock
+  row. Slower lanes stand after rounds' other rows. If a lane has yet to answer 8.5
+  seconds into rounds' checks, it gets its own warning. The doctor ends any probe still
+  open when it exits, even if the grace wait is interrupted.
 - Put-off work can be delivered after a machine takes over a pending send. Batches fit
   in a Comms message and carry excess items to the next look. The all-project list
   includes items written on other machines, unreadable-log alerts retry until delivery,

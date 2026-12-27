@@ -75,8 +75,9 @@ OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
              "seat gets its instructions in start context and a seat's waiting handoff is "
-             "pointed to at its start, and the line a handoff holds about its session is "
-             "kept at a turn's end. Without it the brief is the harness's opening prompt.",
+             "pointed to at its start, the line a handoff holds about its session is "
+             "kept at a turn's end, and preview counts what a launch's agent reads at its "
+             "start. Without it the brief is the harness's opening prompt.",
     "comms": "Identities and notices: a launch may take a comms name, a scope, directors and the "
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved; stuck-session "

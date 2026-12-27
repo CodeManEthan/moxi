@@ -33,6 +33,10 @@ seat's) `home`. A `home` holding `/` or `\\`, or starting with `~` or `.`, is a 
 other is a project key. `inbox` is a new notes inbox one-off's slug: the launch starts in
 notes' folder for it, made at launch.
 
+`steered_by`, who may steer a session in the middle of its turn, may stand in `[defaults]`
+as in a preset. comms' wrapper takes `director`, `scope` and `steered_by` only for a launch
+with an identity: one without that chose any of them is warned that it is ignored.
+
 Resolving one launch. Each row's value is, each later one winning: the catalog's shipped
 default; `[defaults]`; the one preset named, if any; the flags typed. A launch names at
 most one preset, a seat or a project preset, and never draws values from a second. Where
@@ -1437,6 +1441,9 @@ def _codex_start_size(values, defaults, root, text, avail, env) -> int:
 #: The rows whose text a preset may write inline. The page is never sent that text, so
 #: a save keeps it byte for byte unless the save sets or clears the row.
 INLINE_TEXT = ("brief", "instructions")
+#: The one row a preset may hold as an empty list, `[]`: there an empty list says that
+#: nothing is off, over a list `[defaults]` gives.
+EMPTY_LIST_ROW = "start_text_off"
 #: A value in a save's `was` that says only that the row was there: the page reads
 #: some rows' names but can't send their values back.
 UNSPELLED = object()
@@ -1590,9 +1597,10 @@ def save(kind: str, name: str, values: Mapping[str, object],
 
     A value given as text is read as its row's type, as the command line reads it; a list
     goes as it is. An empty value (None, "" or []) is refused: a row cleared is named in
-    `cleared`. `create` asks for a new preset, refused `preset-exists` when the name is
-    taken; it starts with no rows set, or with `start_from`'s own keys (`seat.NAME` or
-    `project.NAME`), copied as that table writes them. Without `create`, a preset the
+    `cleared`; the one exception is `[]` for `EMPTY_LIST_ROW`, written as it is. `create`
+    asks for a new preset, refused `preset-exists` when the name is taken; it starts
+    with no rows set, or with `start_from`'s own keys (`seat.NAME` or `project.NAME`),
+    copied as that table writes them. Without `create`, a preset the
     file lacks is made, as `moxi launcher presets set` does. `old_name` renames: the
     table is renamed in its place and changed in the same locked edit, refused
     `preset-exists` when the new name is taken.
@@ -2204,11 +2212,14 @@ def _known_kind(kind: str) -> None:
 
 
 def _given_ok(values: Mapping[str, object], cleared: Sequence[str]) -> None:
-    """Refuse a row both set and cleared, and an empty value."""
+    """Refuse a row both set and cleared, and an empty value, but for `[]` in
+    `EMPTY_LIST_ROW`."""
     for key in cleared:
         if key in values:
             raise BadValue(key, f"{key} is both set and cleared", "set it or clear it")
     for key, value in values.items():
+        if key == EMPTY_LIST_ROW and isinstance(value, list) and not value:
+            continue
         if value is None or value == "" or value == []:
             raise BadValue(key, f"{key} is empty, and a preset holds no empty value",
                            f"clear {key} to leave it to the layers under the preset")
@@ -2960,7 +2971,7 @@ def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[st
 def resolve(request, *, presets: Presets | None = None,
             env: Mapping[str, str] | None = None,
             available: Callable[[str], bool] | None = None,
-            draw_name: bool = True) -> Resolved:
+            draw_name: bool = True, read_only_log: bool = False) -> Resolved:
     """Resolve one launch's values: shipped defaults, then `[defaults]`, then the one
     preset named, then the flags typed (`layered`), each row the request leaves out
     holding its shipped default, except that a seat or Codex launch that sets no
@@ -2974,7 +2985,8 @@ def resolve(request, *, presets: Presets | None = None,
     the launch itself, and still records the sequence's key. It resolves as that launch
     will all the same: with no `sequence_identity` it fills no name, but every decision
     that turns on a comms name (the mode, the posture brief, the headless rows, the
-    children's parent name, the links) sees one (`_STAND_IN`).
+    children's parent name, the links) sees one (`_STAND_IN`). With `read_only_log`,
+    the sequence's name lookup reads the launch log without migrating it.
     Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
@@ -3052,7 +3064,7 @@ def resolve(request, *, presets: Presets | None = None,
         harness, target, identity, preset=preset, project=project, values=values,
         sources=sources, warnings=warnings, env=env, available=avail,
         sequence_identity=getattr(request, "sequence_identity", None),
-        draw_name=draw_name)
+        draw_name=draw_name, read_only_log=read_only_log)
     warnings += more
     identity = values.get("identity") or None
     # The name every decision below sees; the stand-in is never recorded or launched.
@@ -3063,7 +3075,7 @@ def resolve(request, *, presets: Presets | None = None,
 
     if named is None:
         # Only comms' wrapper takes these, and it runs only for a launch with an identity.
-        for name in ("director", "scope"):
+        for name in ("director", "scope", catalog.STEERED_BY):
             if name in chosen and catalog.is_set(values.get(name)):
                 warnings.append(f"{name} is ignored: the launch has no identity, and only "
                                 "comms' wrapper takes it")
@@ -3142,6 +3154,7 @@ def _settle_identity_and_mode(
         env: Mapping[str, str] | None, available: Callable[[str], bool],
         sequence_identity: str | None = None,
         draw_name: bool = True,
+        read_only_log: bool = False,
 ) -> tuple[str, bool, list[str], str | None, bool]:
     """Fill a comms name for a fresh project preset launch that sets none: the request's
     already-drawn `sequence_identity`, else the next free name, checked in the scope the
@@ -3171,7 +3184,8 @@ def _settle_identity_and_mode(
         candidate = sequence_identity
         if candidate is None and draw_name:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
-                                                 available=available, scope=scope)
+                                                 available=available, scope=scope,
+                                                 read_only_log=read_only_log)
         if candidate is not None or not draw_name:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate or _STAND_IN,
@@ -3650,6 +3664,17 @@ def comms_has_policy(api: object | None) -> bool:
     its API offers `policy_directors`. False with no comms, and from a comms older than
     that call, whose wrappers refuse the flag."""
     return api is not None and getattr(api, "policy_directors", None) is not None
+
+
+def comms_steered_by(api: object | None) -> frozenset[str]:
+    """The comms wrappers, by the word after `moxi comms`, that take `--steered-by` and
+    `--lead`: `STEERED_BY_WRAPPERS` in comms' API. Empty with no comms, from a comms older
+    than that name, and for a value of another kind, so a launch beside such a comms
+    passes neither flag."""
+    value = getattr(api, "STEERED_BY_WRAPPERS", None) if api is not None else None
+    if not isinstance(value, (frozenset, set, tuple, list)):
+        return frozenset()
+    return frozenset(name for name in value if isinstance(name, str))
 
 
 def codex_host() -> str | None:
@@ -4268,6 +4293,7 @@ __all__ = [
     "COMMS_INTERFACE",
     "ChildSaved",
     "ChildTable",
+    "EMPTY_LIST_ROW",
     "ERROR",
     "FILLED",
     "GuardMissed",
@@ -4320,6 +4346,7 @@ __all__ = [
     "comms_ends_on_bind_timeout",
     "comms_has_policy",
     "comms_headless",
+    "comms_steered_by",
     "comms_wrapper",
     "defaults_problems",
     "harness_of",

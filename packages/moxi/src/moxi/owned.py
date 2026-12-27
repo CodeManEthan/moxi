@@ -81,6 +81,17 @@ class Processes:
     def _at_or_under(self, at_dir: str) -> Iterator[tuple[int, int]]:
         """Where in the table each path stands that is `at_dir` or starts with it and a
         separator: its process's index, and its own among that process's paths."""
+        yield from self._path_indices(at_dir)
+        if "\n" in at_dir and _MAPS_NEWLINE in at_dir:
+            # A name can mix literal escapes and newlines. Match the maps spelling
+            # of the query without listing every possible spelling of each mapping.
+            table = self._read()
+            encoded = at_dir.replace("\n", _MAPS_NEWLINE)
+            for process_i, path_i in self._path_indices(encoded):
+                if isinstance(table[process_i][2][path_i], _AmbiguousMapsPath):
+                    yield process_i, path_i
+
+    def _path_indices(self, at_dir: str) -> Iterator[tuple[int, int]]:
         if self._sorted is None:
             self._sorted = sorted(
                 (_folded(path), process_i, path_i)
@@ -162,8 +173,47 @@ def open_files(process) -> list[str]:
 
 
 def mapped_files(process) -> list[str]:
-    """The field read of a process's mapped files, which takes about a second."""
+    """The field read of a process's mapped files. On Linux they are read from the
+    process's `maps`: it names the same files as the table psutil reads, which counts
+    each mapping's memory too and takes many times as long."""
+    if sys.platform.startswith("linux"):
+        return _mapped_in(Path(f"/proc/{process.pid}/maps").read_bytes())
     return [one.path for one in process.memory_maps()]
+
+
+#: What the system adds to the name of a mapped file that has been deleted.
+_GONE = " (deleted)"
+_MAPS_NEWLINE = r"\012"
+
+
+class _AmbiguousMapsPath(str):
+    """The maps spelling of a path with multiple possible newline escapes."""
+
+
+def _mapped_in(maps: bytes) -> list[str]:
+    """Paths in a process's `maps`, each once, with both readings of a newline escape.
+    A deleted file is named as it was, unless a file is there under the longer name."""
+    named: dict[str, None] = {}
+    for line in maps.split(b"\n"):
+        fields = line.split(None, 5)
+        if len(fields) == 6:
+            named[os.fsdecode(fields[5])] = None
+    paths: dict[str, None] = {}
+    for path in named:
+        spelling = _without_deleted_suffix(path)
+        escapes = path.count(_MAPS_NEWLINE)
+        if escapes > 1:
+            spelling = _AmbiguousMapsPath(spelling)
+        paths[spelling] = None
+        if escapes:
+            paths[_without_deleted_suffix(path.replace(_MAPS_NEWLINE, "\n"))] = None
+    return list(paths)
+
+
+def _without_deleted_suffix(path: str) -> str:
+    if path.endswith(_GONE) and not os.path.lexists(path):
+        return path.removesuffix(_GONE)
+    return path
 
 
 def argument_words(process) -> list[str]:
@@ -373,21 +423,22 @@ def changed_since(place: Path, since_s: float) -> str | None:
     """The first entry at or under `place`, read without following a link, that changed
     after `since_s` (seconds since the epoch), or one that can't be read; None when
     nothing did."""
-    left = [Path(place)]
+    # Paths as text: a tree of thousands of entries takes three times as long with `Path`.
+    left = [str(place)]
     while left:
         at = left.pop()
         try:
             found = os.lstat(at)
         except OSError:
-            return str(at)
+            return at
         if _latest(found) > since_s:
-            return str(at)
+            return at
         if stat.S_ISDIR(found.st_mode) and not stat.S_ISLNK(found.st_mode):
             try:
                 with os.scandir(at) as entries:
-                    left += [Path(entry.path) for entry in entries]
+                    left += [entry.path for entry in entries]
             except OSError:
-                return str(at)
+                return at
     return None
 
 
@@ -467,11 +518,14 @@ def is_reparse_point(found: os.stat_result) -> bool:
     return sys.platform == "win32" and bool((attributes or 0) & _REPARSE_POINT)
 
 
-def tree_problem(place: Path, device: int) -> str | None:
+def tree_problem(place: Path, device: int, *,
+                 mounts: Iterable[str] | None = None) -> str | None:
     """The first reason the tree at `place` is unsafe to remove: a nested mount, an
     unreadable entry, an entry on another device than `device`, or a directory reparse
-    point. None means the full tree passed."""
-    mounted = mount_points(place)
+    point. None means the full tree passed. `mounts` is the mount table where the caller
+    has read it (`mount_table`), as one that only lists many folders does; a caller about
+    to remove the folder leaves it out, so the table is read then."""
+    mounted = mount_points(place, mounts=mounts)
     if mounted:
         return f"another filesystem is mounted inside it ({mounted[0]})"
     dirs_left = [Path(place)]
@@ -496,10 +550,18 @@ def tree_problem(place: Path, device: int) -> str | None:
     return None
 
 
-def mount_points(place: Path) -> list[str]:
-    """Mount points listed by the system strictly inside `place`."""
+def mount_points(place: Path, *, mounts: Iterable[str] | None = None) -> list[str]:
+    """Mount points listed by the system strictly inside `place`, from the mount table
+    `mounts` where the caller has read it."""
     inside = str(place).rstrip(os.sep) + os.sep
-    return sorted(one for one in _mount_table() if one.startswith(inside))
+    return sorted(one for one in (mount_table() if mounts is None else mounts)
+                  if one.startswith(inside))
+
+
+def mount_table() -> tuple[str, ...]:
+    """Every mount point the system lists now, for a caller that asks about many
+    folders at one moment."""
+    return tuple(_mount_table())
 
 
 def _mount_table() -> list[str]:
@@ -523,6 +585,8 @@ def _mount_table() -> list[str]:
 
 def _unescape_mount(field: str) -> str:
     """A mount point with the mount table's octal escapes read back."""
+    if "\\" not in field:
+        return field
     out, at = [], 0
     while at < len(field):
         if field[at] == "\\" and field[at + 1:at + 4].isdigit():

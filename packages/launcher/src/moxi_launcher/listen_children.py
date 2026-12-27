@@ -95,9 +95,14 @@ _calls_lock = threading.Lock()
 
 def _children(row) -> list[dict]:
     try:
-        found = row.values.get("children") or []
+        return children_on(row.values)
     except (ValueError, AttributeError):
         return []
+
+
+def children_on(values: Mapping[str, Any]) -> list[dict]:
+    """The children on for a launch of `values` (its `children` row), each a dict."""
+    found = values.get("children") or []
     return [c for c in found if isinstance(c, dict)]
 
 
@@ -363,14 +368,21 @@ def start(event) -> str | list | None:
         conn.close()
     if row is None:
         return None
-    instructions = children.parent_instructions(_children(row))
-    lines = "\n".join(start_line(c) for c in _children(row)
-                      if c.get("trigger") == NO_TRIGGER) or None
+    instructions, lines = start_texts(_children(row))
     api = children.kept_api() if instructions else None
     if api is None:
         return "\n".join(t for t in (instructions, lines) if t) or None
     kept = api.KeptText(instructions)
     return [kept] if lines is None else [kept, lines]
+
+
+def start_texts(kids: list[dict]) -> tuple[str, str | None]:
+    """The `start` row's two texts for a launch whose children on are `kids`: their
+    `parent_instructions` (`children.parent_instructions`, empty when none sets any), and
+    a line for each that starts only when asked (`start_line`), or None for none."""
+    instructions = children.parent_instructions(kids)
+    lines = "\n".join(start_line(c) for c in kids if c.get("trigger") == NO_TRIGGER) or None
+    return instructions, lines
 
 
 def _claim_feed(job, event) -> None:
@@ -626,7 +638,8 @@ def gone(event) -> None:
     return None
 
 
-__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "after_tool", "gone",
-           "granted_names", "invocation", "prompt", "recent_turns_wanted",
+__all__ = ["NO_TRIGGER", "PROMPT_SUBMIT", "UNTIL_REPORT", "admits", "after_tool",
+           "children_on", "gone", "granted_names", "invocation", "prompt",
+           "recent_turns_wanted",
            "remind_after_tool", "remind_floor", "reminders", "reply_text_wanted", "start",
-           "start_line", "trigger_problem", "turn", "wait_ms"]
+           "start_line", "start_texts", "trigger_problem", "turn", "wait_ms"]

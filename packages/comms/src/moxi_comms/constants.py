@@ -51,6 +51,16 @@ ACP_WRAPPER_FLAGS = frozenset({
     "--resume",
 })
 
+# The wrappers that take `--comms-tools`, which gives an agent comms' tools although its
+# shell can send, each by the word after `moxi comms`.
+COMMS_TOOLS_WRAPPERS = frozenset({
+    "acp",
+    "claude",
+    "codex",
+    "opencode",
+    "pi",
+})
+
 # Who may steer a session in the middle of its turn: the values of `--steered-by`, and the
 # wrappers that take it, and `--lead` beside it, each by the word after `moxi comms`
 # (a wrapper's name, not a harness's: `acp` and `terminal` run many harnesses).

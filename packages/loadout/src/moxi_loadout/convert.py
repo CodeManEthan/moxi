@@ -3,7 +3,7 @@
 Claude Code reads the agent file as it is. Codex reads a TOML file and OpenCode a Markdown
 file of its own form, so loadout writes each into `STATE/loadout/generated/<harness>/` and
 the placer places that file. Each conversion returns what it lost or derived ("dropped
-tools", say), shown as notes.
+model", say), shown as notes, and which of the source's limits don't hold (`Made`).
 
 An agent's source is either form loadout's folder holds (`SOURCE_FORMS`): the Markdown
 file, or a Codex agent's own `.toml` file. A `.toml` source is Codex's alone: it is
@@ -28,8 +28,9 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import NamedTuple
 
-from moxi_loadout import takes
+from moxi_loadout import limits, opencode_agents, takes
 
 #: The suffix of the agent file Claude reads, and loadout's source form.
 SOURCE_SUFFIX = ".md"
@@ -122,54 +123,69 @@ def codex_overlay(data: bytes, extra: Mapping) -> str:
 
 # -- the converters ------------------------------------------------------------------------
 
-def codex(name: str, fields: Mapping, body: str, extra: Mapping | None) -> tuple[str, list[str]]:
+class Made(NamedTuple):
+    """An agent file made for a harness: its `text`, `notes` on what the conversion lost or
+    derived, what of the source's limits doesn't hold there (`partly`) and whether the
+    person can mend that, and why the agent isn't placed there at all (`off`)."""
+
+    text: str
+    notes: list[str]
+    partly: str = ""
+    mendable: bool = False
+    off: str = ""
+
+
+def codex(name: str, fields: Mapping, body: str, extra: Mapping | None,
+          there: object = None) -> Made:
     """The Codex agent TOML for agent `name`, its frontmatter `fields` and `body`, with the
-    manifest's extra Codex keys `extra`; and what the conversion lost or derived."""
+    manifest's extra Codex keys `extra`; and what the conversion lost or derived. No key of
+    the file takes a tool away from the agent, `sandbox_mode` included (`takes.CODEX_TOOLS`),
+    so each limit of the source is one that doesn't hold."""
     fields, extra = dict(fields), dict(extra or {})
     notes = []
-    denied = set(_tools(fields.pop("disallowedTools", None)))
-    if "tools" in fields:
-        allowed = set(_tools(fields.pop("tools")))
-        denied |= {t for t in (*_WRITES, "Bash") if t not in allowed}
-        notes.append("dropped tools")
-    covered: set[str] = set()
-    if all(t in denied for t in _WRITES) and "sandbox_mode" not in extra:
+    source = limits.read(fields)
+    if all(limits.lacks(source, tool) for tool in _WRITES) and "sandbox_mode" not in extra:
         extra["sandbox_mode"] = "read-only"
         notes.append("derived sandbox_mode = read-only")
-    if extra.get("sandbox_mode") == "read-only":
-        covered = set(_WRITES)
-    notes += [f"widened tool {t}" for t in sorted(denied - covered)]
-    if "isolation" in fields:
-        notes.append(f"widened isolation: {fields.pop('isolation')}")
     description = fields.pop("description", "")
     fields.pop("name", None)
-    notes += [f"dropped {k}" for k in fields]
+    notes += _dropped(fields, source)
+    if source.allowed and not limits.anything_left("codex", source):
+        off = (f"codex has no tool for its tools list ({', '.join(source.allowed)}), and "
+               "would give it every other one instead")
+        return Made("", notes, off=off)
+    partly = limits.shortfall("codex", limits.beyond("codex", source), source.others)
     lines = [f"name = {_toml(name)}", f"description = {_toml(description)}"]
     lines += [f"{json.dumps(k)} = {_toml(v)}" for k, v in extra.items()]
     lines.append(f"developer_instructions = {_body(body)}")
-    return "\n".join(lines) + "\n", notes
+    return Made("\n".join(lines) + "\n", notes, partly)
 
 
-def opencode(name: str, fields: Mapping, body: str,
-             extra: Mapping | None) -> tuple[str, list[str]]:
+def opencode(name: str, fields: Mapping, body: str, extra: Mapping | None,
+             there: opencode_agents.Added = opencode_agents.Added()) -> Made:
     """The OpenCode agent Markdown for agent `name`: `description` kept, `mode: subagent`
     unless the manifest's extra OpenCode keys `extra` say otherwise, those keys added; and
-    what the conversion lost. Claude's tool names and model aliases don't carry over."""
+    `permission` with a deny for each tool the source doesn't let it have, of OpenCode's
+    own and of what the person added there (`there`, see `moxi_loadout.opencode_agents`).
+    Model aliases don't carry over."""
     import yaml
 
     fields, extra = dict(fields), dict(extra or {})
     notes = []
     out = {"description": fields.pop("description", "")}
     fields.pop("name", None)
-    if "tools" in fields or "disallowedTools" in fields:
-        fields.pop("tools", None)
-        fields.pop("disallowedTools", None)
-        notes.append("dropped tools")
-    notes += [f"dropped {k}" for k in fields]
+    source = limits.read(fields)
+    kept = opencode_agents.keep(name, source, extra, there)
+    notes += kept.notes
+    notes += _dropped(fields, source)
     out["mode"] = "subagent"
     out.update(extra)
+    if kept.permission is not None:
+        out.pop("tools", None)
+        out.pop("permission", None)
+        out["permission"] = kept.permission
     head = yaml.safe_dump(out, sort_keys=False, allow_unicode=True)
-    return f"---\n{head}---\n\n{body}", notes
+    return Made(f"---\n{head}---\n\n{body}", notes, kept.partly, kept.mendable, kept.off)
 
 
 #: The converter that makes each form of agent file but the source's own, by the form's
@@ -232,10 +248,11 @@ def state_of(data: bytes) -> str:
 
 # -- helpers -------------------------------------------------------------------------------
 
-def _tools(value) -> list[str]:
-    if isinstance(value, str):
-        return [t.strip() for t in value.split(",") if t.strip()]
-    return [str(t) for t in value or []]
+def _dropped(fields: Mapping, source: limits.Limits) -> list[str]:
+    """A note for each of a source's `fields` the made file leaves out. Its limits, `source`,
+    get none: whether they hold is the row's state."""
+    held = {"tools", "disallowedTools", *(other.partition(":")[0] for other in source.others)}
+    return [f"dropped {key}" for key in fields if key not in held]
 
 
 def _toml(v) -> str:
@@ -263,5 +280,5 @@ def _first_line(exc) -> str:
 
 
 __all__ = ["SOURCE_SUFFIX", "TOML_SUFFIX", "SOURCE_FORMS", "CONVERTERS", "converter",
-           "suffix", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
+           "suffix", "Made", "FrontmatterError", "read", "is_toml", "read_codex", "codex_overlay",
            "codex", "opencode", "with_header", "state", "state_of"]

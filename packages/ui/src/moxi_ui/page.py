@@ -143,7 +143,8 @@ _COMPONENT = Out("table", items={
     "attributes": Out("list", items=_ATTRIBUTE)})
 _MODULE = Out("table", items={
     "name": Out("string"), "state": Out("string"),
-    "reason": Out("string", nullable=True, mark="redact"), "version": Out("string"), "summary": Out("string"), "page": Out("bool"),
+    "reason": Out("string", nullable=True, mark="redact"), "version": Out("string"), "summary": Out("string"),
+    "short_summary": Out("string"), "shown_on": Out("table", items=Out("string")), "page": Out("bool"),
     "mounted": Out("bool"), "export_error": Out("string", nullable=True, mark="redact"),
     "gateway_error": _STRING, "budget": _BUDGET,
     "confirmed": Out("list", items=Out("string")),
@@ -159,33 +160,39 @@ _MODULE = Out("table", items={
 
 #: The Modules page's value: `/m/ui/api/modules` and the topic `ui.modules`.
 MODULES_SHAPE = {"at": _STRING, "error": Out("string", nullable=True, mark="redact"), "contracts": Out("list", items=Out("int")),
-                 "core": Out("table", nullable=True, items={"version": Out("string")}),
+                 "core": Out("table", nullable=True, items={"version": Out("string"),
+                                                            "short_summary": Out("string")}),
                  "modules": Out("list", items=_MODULE)}
 
 #: The catalogue: `/m/ui/api/catalogue`, the desk's only. `at` is when its rows were read,
 #: None before any run read them; `error` why the last run failed, the rows then the last
-#: good ones. Each row's `state` is `present`, `broken` or `absent` as that run read it.
+#: good ones. Each row's `state` is `present`, `broken` or `absent` as that run read it, and
+#: `brings` the modules its install would add here, null when that is unknown.
 CATALOGUE_SHAPE = {"at": _STRING, "error": _STRING, "modules": Out("list", items=Out(
     "table", items={"name": Out("string"), "summary": Out("string"),
-                    "install": Out("string"), "state": Out("string")}))}
+                    "install": Out("string"), "state": Out("string"),
+                    "brings": Out("list", nullable=True, items=Out("string"))}))}
 
 #: A doctor row. `needs` names the part an `off` row is about while it is not installed (a
-#: module, or `<module>[<extra>]`), else null.
+#: module, or `<module>[<extra>]`), else null. `problem` is the plain sentence of what is
+#: wrong, `fix_words` the fix in words and `fix_command` the one command to copy, each null
+#: when the row gives none; `fix` is the whole remedy as one text.
+_ROW_WORDS = ("fix", "problem", "fix_words", "fix_command")
 _ROW = Out("table", items={"module": Out("string"), "name": Out("string"),
-                           "state": Out("string"), "detail": Out("string"), "fix": _STRING,
-                           "needs": _STRING})
+                           "state": Out("string"), "detail": Out("string"),
+                           **dict.fromkeys(_ROW_WORDS, _STRING), "needs": _STRING})
 DOCTOR_SHAPE = {"rows": Out("list", items=_ROW), "error": _STRING}
 
 _REDACTED = Out("string", nullable=True, mark="redact")
 _KEPT_ROW = Out("table", items={"module": Out("string"), "name": Out("string", mark="scrub"),
                                 "state": Out("string"), "detail": _REDACTED,
-                                "fix": _REDACTED, "needs": _STRING})
+                                **dict.fromkeys(_ROW_WORDS, _REDACTED), "needs": _STRING})
 #: The kept doctor run: `/m/ui/api/checks`, its run act and the topic `ui.checks`. `at` is
-#: when the kept run ended, None while none is kept. A row's `detail` and `fix` and the
-#: run's `error` may hold a path, so the gateway sends each as null; a row's `name` may
-#: name one too, so the gateway sends it with each path cut to its last folder name. A
-#: row's `needs` is kept only in the core's form (a module name, or `<module>[<extra>]`),
-#: so it holds no path and goes as sent.
+#: when the kept run ended, None while none is kept. A row's `detail`, `fix`, `problem`,
+#: `fix_words` and `fix_command` and the run's `error` may hold a path, so the gateway
+#: sends each as null; a row's `name` may name one too, so the gateway sends it with each
+#: path cut to its last folder name. A row's `needs` is kept only in the core's form (a
+#: module name, or `<module>[<extra>]`), so it holds no path and goes as sent.
 CHECKS_SHAPE = {"at": _STRING, "running": Out("bool"), "rows": Out("list", items=_KEPT_ROW),
                 "error": _REDACTED}
 
@@ -356,7 +363,8 @@ async def doctor(call: Any) -> dict[str, Any]:
 async def doctor_answer(shell: Any, module: str | None = None) -> dict[str, Any]:
     """`shell`'s `moxi doctor [module] --json` run to its end, as the doctor route
     answers: `{"rows": [...], "error": <why there are none, or None>}`. A row's `needs` is
-    kept only in the core's form (`moxi.doctor.is_needs_value`), else None. It waits its turn
+    kept only in the core's form (`moxi.doctor.is_needs_value`), else None; its `fix`,
+    `problem`, `fix_words` and `fix_command` are each None when the doctor gave no text. It waits its turn
     among `DOCTOR_AT_ONCE` and is killed past `DOCTOR_TIMEOUT`."""
     async with _turn():
         try:
@@ -379,10 +387,11 @@ async def doctor_answer(shell: Any, module: str | None = None) -> dict[str, Any]
     for item in listed:
         if isinstance(item, dict) and all(isinstance(item.get(key), str)
                                           for key in ("module", "name", "state", "detail")):
-            fix, needs = item.get("fix"), item.get("needs")
+            needs = item.get("needs")
             rows.append({"module": item["module"], "name": item["name"],
                          "state": item["state"], "detail": item["detail"],
-                         "fix": fix if isinstance(fix, str) else None,
+                         **{key: item[key] if isinstance(item.get(key), str) else None
+                            for key in _ROW_WORDS},
                          "needs": needs if is_needs_value(needs) else None})
     return {"rows": rows, "error": None}
 

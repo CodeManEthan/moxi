@@ -145,7 +145,7 @@ from typing import Any
 from moxi import aio, modules, times
 
 from . import at_once, board, by_name, checking, corrections, folders, gitreads, index
-from . import kept_rows
+from . import build_times, kept_rows
 from . import listing, log, needs, notices, queue_file, telling
 from . import open_builds, pageacts, paths, questions, showing, waits, workers
 from . import usual_time
@@ -944,7 +944,7 @@ class Board:
             # those with no open build.
             self._kept_queues(settings, set(lander.queue_repos(settings)), queues)
             shared = {"today": value["today"], "waiting": waiting,
-                      "counted": _counted(waited), "closed": _closed(ended),
+                      "counted": _counted(waited), "closed": _closed(ended, given),
                       "notices": _notices(queues)}
             self.first = _FirstRows(shared)
         by_round: dict[str, dict[str, open_builds.OpenBuild]] = {}
@@ -1063,9 +1063,9 @@ class Board:
             recent=board.strip_of([entry for one in [*rows.values(), *closed.values()]
                                    for entry in one.acts], known),
             acts=board.day_of([one.day for one in [*rows.values(), *closed.values()]], since),
-            rounds=board.ordered(rounds), closed=_closed(ended), unreadable=unreadable,
-            notices=_notices(queues),
-            usual=_usual(given, by_round))
+            rounds=board.ordered(rounds), closed=_closed(ended, given),
+            unreadable=unreadable, notices=_notices(queues),
+            usual=_usual(given, by_round), usual_parts=_usual_parts(given))
         self.rows = rows
         self.closed = closed
         self.cited.keep_only({key for one in rows.values() for kind, key, _value
@@ -1396,7 +1396,17 @@ def _empty(now: str) -> dict:
             "work": [],
             "doing": [],
             "usual": {},
+            "usual_parts": build_times.usual(()),
             "acts": [], "recent": [], "rounds": [], "closed": [], "unreadable": []}
+
+
+def _usual_parts(given: listing.Projects) -> dict:
+    """How long a build and each of its parts usually take, by project and for all
+    together, from the time items of every round of the listing `given`."""
+    return build_times.usual(
+        (summary.project, kept) for project in given.found for summary in project.rounds
+        for item in summary.of(index.TIMES)
+        if (kept := build_times.from_item(item.id, item.body)) is not None)
 
 
 def _usual(given: listing.Projects,
@@ -1497,10 +1507,22 @@ def _counted(waited: listing.Waiting) -> dict:
             "jobs": len(found["jobs"]), "switches": len(found["switches"])}
 
 
-def _closed(ended: listing.Rounds) -> list[dict]:
-    made = [{"name": one.name, "project": one.project, "flow": one.flow,
-             "ended_at": (one.ended or {}).get("at"), "how": one.status}
-            for one in ended.rounds if one.unreadable is None]
+def _closed(ended: listing.Rounds, given: listing.Projects) -> list[dict]:
+    """Each ended round of `ended`, newest first, with when it opened and its last
+    landing, or its end where nothing landed (`from_at`, `to_at`), from the time items
+    of its summary in `given`, so no log is read."""
+    summaries = {summary.name: summary for project in given.found
+                 for summary in project.rounds}
+    made = []
+    for one in ended.rounds:
+        if one.unreadable is not None:
+            continue
+        ended_at = (one.ended or {}).get("at")
+        summary = summaries.get(one.name)
+        found = () if summary is None else summary.of(index.TIMES)
+        made.append({"name": one.name, "project": one.project, "flow": one.flow,
+                     "ended_at": ended_at, "how": one.status,
+                     **build_times.ends(((item.id, item.body) for item in found), ended_at)})
     return sorted(made, key=lambda one: one["ended_at"] or "", reverse=True)
 
 

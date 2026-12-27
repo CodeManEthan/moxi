@@ -243,9 +243,9 @@ export function sessionPath(harness: string, session: string): string {
 
 /** One read of `/api/more`, and how many reads follow it. */
 export interface MoreRequest {
-  /** `recent`, `found`, `earlier`, `undated` or a day's key. */
+  /** `recent`, `found`, `typed`, `earlier`, `undated` or a day's key. */
   group: string;
-  /** `main` or `program` for `recent` and a day; null for `found` and `earlier`, whose
+  /** `main` or `program` for `recent` and a day; null for `found`, `typed` and `earlier`, whose
    * sessions are of both kinds. */
   kind: "main" | "program" | null;
   /** The place to read from; null for a day's program sessions from their start. */
@@ -310,6 +310,7 @@ export interface ListState {
   all: number;
   total: number;
   unreadable: number | null;
+  findsTyped: boolean;
   roots: Root[];
   harnesses: { harness: string; count: number }[];
   groups: GroupState[];
@@ -322,7 +323,8 @@ export interface ListState {
 /** A row's key: its harness and its session id. */
 export const keyOf = (row: { harness: string; session: string }): string => `${row.harness}/${row.session}`;
 
-const kindOf = (group: string): "main" | null => (group === "found" || group === "earlier" ? null : "main");
+const kindOf = (group: string): "main" | null =>
+  group === "found" || group === "typed" || group === "earlier" ? null : "main";
 
 /** The same session, unchanged since. */
 const sameRow = (a: ListRow | undefined, b: ListRow | undefined): boolean =>
@@ -376,8 +378,9 @@ export interface Refreshed {
  * answer's rows replace the kept ones and sit where the answer puts them. Rows a group
  * read past the answer's own stand only while the group's count and first row are the
  * answer's; when either changed they are dropped and the group is read again to the same
- * depth (`reads`). The same holds for the days `earlier` opened, by its count and the
- * place it starts at. A day's opened program sessions are not in a list answer: when
+ * depth (`reads`). Kept find rows lose their excerpts when the answer has no prompt search.
+ * Kept days stand while `earlier` has the same count and starts at the same place.
+ * A day's opened program sessions are not in a list answer: when
  * their count changed they are dropped and read again, and otherwise they stand while a
  * read from their start checks their first row. Rows opened in place stay open, and an
  * opened program line stays open.
@@ -386,9 +389,11 @@ export interface Refreshed {
  * to the kept one's), keeps nothing but the opened rows' keys.
  */
 export function refresh(kept: ListState | null, answer: ListAnswer, query: Query,
-                        { restart = false }: { restart?: boolean } = {}): Refreshed {
+                        { restart = false, rereadFindPages = false }:
+                        { restart?: boolean; rereadFindPages?: boolean } = {}): Refreshed {
   const old = !restart && kept !== null && sameQuery(kept.query, query) ? kept : null;
   const now = answer.now;
+  const findsTyped = answer.finds_typed === true;
   const reads: MoreRequest[] = [];
   const fresh = new Set<string>();
   for (const group of answer.groups) for (const row of group.rows ?? []) fresh.add(keyOf(row));
@@ -398,8 +403,10 @@ export function refresh(kept: ListState | null, answer: ListAnswer, query: Query
     const before = old?.groups.find((one) => one.key === group.key);
     if (before === undefined || group.key === "earlier") return next;
     if (before.pages > 0) {
-      if (before.count === next.count && sameRow(before.rows[0], next.rows[0])) {
-        next.rows = [...next.rows, ...before.rows.filter((row) => !fresh.has(keyOf(row)))];
+      if (!rereadFindPages && before.count === next.count && sameRow(before.rows[0], next.rows[0])) {
+        const keptRows = before.rows.filter((row) => !fresh.has(keyOf(row)));
+        const rows = findsTyped ? keptRows : keptRows.map((row) => row.typed ? { ...row, typed: null } : row);
+        next.rows = [...next.rows, ...rows];
         next.before = before.before;
         next.pages = before.pages;
       } else if (next.before !== null) {
@@ -445,6 +452,7 @@ export function refresh(kept: ListState | null, answer: ListAnswer, query: Query
       all: answer.all,
       total: answer.total,
       unreadable: answer.unreadable ?? null,
+      findsTyped,
       roots: answer.roots,
       harnesses: answer.harnesses,
       groups,
@@ -696,6 +704,8 @@ export interface RowView {
   rest: string | null;
   /** The row's message whole, for the opened row; null for none. */
   said: RowSaid | null;
+  /** The search snippet, with the matching parts marked for bold. */
+  typed: TypedPiece[] | null;
   /** The problem line under the row: turns' trouble and comms' held mail; null for none. */
   note: string | null;
   /** Whether the row opens in place: it has the chevron. */
@@ -724,6 +734,58 @@ export const NOT_RUNNING_NOTE = "ended, or started outside Moxi";
 export const RUNNING_NOTE = "launched by Moxi";
 /** A launch's own text in its State cell is led by this where it was typed. */
 export const YOU_SAID = "You:";
+export const YOU_TYPED = "You typed:";
+
+export interface TypedPiece {
+  text: string;
+  match: boolean;
+}
+
+/** Fold one character, allowing folds that grow, such as sharp S and ligatures. */
+function foldChar(char: string): string {
+  if (char === "ı") return char;
+  if (char === "ẞ") return "ss";
+  return char.toUpperCase().toLowerCase();
+}
+
+const isAscii = (word: string): boolean => /^[\x00-\x7f]+$/u.test(word);
+const foldAscii = (char: string): string => /[A-Z]/u.test(char) ? char.toLowerCase() : char;
+
+/** Mark each occurrence of each find word, including overlaps and parts of words.
+ * ASCII words use ASCII folding, as in the search. Other words use Unicode folding.
+ * The folded offsets point back to the original characters, which are shown as sent. */
+export function typedPieces(text: string, find: string): TypedPiece[] {
+  const chars = Array.from(text);
+  const words = find.split(/[\p{White_Space}\u001c-\u001f]+/u).filter(Boolean);
+  const matches = new Set<number>();
+  const mark = (words: string[], fold: (char: string) => string): void => {
+    if (words.length === 0) return;
+    const folded = chars.map(fold);
+    const owners = folded.flatMap((part, index) => Array<number>(part.length).fill(index));
+    const haystack = folded.join("");
+    for (const word of words) {
+      const needle = Array.from(word, fold).join("");
+      for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+        for (let index = owners[at]; index <= owners[at + needle.length - 1]; index += 1) matches.add(index);
+      }
+    }
+  };
+  mark(words.filter(isAscii), foldAscii);
+  mark(words.filter((word) => !isAscii(word)), foldChar);
+  const pieces: TypedPiece[] = [];
+  for (const [index, char] of chars.entries()) {
+    const match = matches.has(index);
+    const last = pieces.at(-1);
+    if (last?.match === match) last.text += char;
+    else pieces.push({ text: char, match });
+  }
+  return pieces;
+}
+
+function typedLine(row: ListRow | null, find: string | null): TypedPiece[] | null {
+  const text = row?.typed?.text;
+  return typeof text === "string" && text !== "" ? typedPieces(text, find ?? "") : null;
+}
 
 /** The problem line: each part that is set, joined with a middle dot; null with none. */
 export function problemLine(...parts: (string | null)[]): string | null {
@@ -739,7 +801,8 @@ export function problemLine(...parts: (string | null)[]): string | null {
  * a session a program started never has them. Its state is the dashed ring and `not
  * running in Moxi`, then `n subagents` when there are any. Every such row opens in place.
  */
-export function rowView(row: ListRow, on: string, today: string, open: boolean, times: Times): RowView {
+export function rowView(row: ListRow, on: string, today: string, open: boolean, times: Times,
+                        find: string | null = null): RowView {
   const { name, where } = rowName(row, today, times);
   const prompt = row.by_program === true ? null : row.prompt;
   const text = typeof prompt?.text === "string" ? prompt.text.replace(/\s+/g, " ").trim() : "";
@@ -764,6 +827,7 @@ export function rowView(row: ListRow, on: string, today: string, open: boolean, 
     saidBy: said ? "you" : null,
     rest: said ? cutAt(text, REST_MAX) : null,
     said: said ? { you: true, text, at: promptAt } : null,
+    typed: typedLine(row, find),
     note: null,
     opens: true,
     open,
@@ -815,8 +879,8 @@ export interface ProgramView {
  * rows, `N more`, the program line with its rows; `Earlier` is its heading and one line. */
 export interface GroupView {
   key: string;
-  /** `Active recently`, `Today`, `Yesterday`, `Fri Nov 6`, `Earlier`; null for the find
-   * field's results, which have no heading. */
+  /** `Active recently`, `Today`, `Yesterday`, `Fri Nov 6`, `Earlier`, `In your prompts`;
+   * null for matches by name, id or folder. */
   label: string | null;
   /** The heading's count: the sessions the group holds, of both kinds, less those the
    * running group draws. */
@@ -900,6 +964,8 @@ export interface ListView {
   running: RunningGroupView | null;
   groups: GroupView[];
   empty: EmptyView | null;
+  findHint: string;
+  findScope: string | null;
   notices: Notice[];
   /** The line for Codex sessions left out because their files are compressed; null when
    * there is none, or they were not counted. */
@@ -949,6 +1015,7 @@ export function groupLabel(key: string, today: string, times: Times): string | n
   if (key === "recent") return ACTIVE_RECENTLY;
   if (key === "earlier") return EARLIER;
   if (key === "found") return null;
+  if (key === "typed") return "In your prompts";
   if (key === "undated") return UNDATED;
   return dayLabel(key, today, times);
 }
@@ -1099,6 +1166,7 @@ export function runningRowView(entry: RunningEntry, state: ListState,
     saidBy,
     rest,
     said: text !== "" ? { you: saidBy === "you", text, at: activity !== null ? stampOf(activity.at) : null } : null,
+    typed: state.query.find !== null ? typedLine(shownRow(state, key), state.query.find) : null,
     note: problemLine(said?.trouble ?? null, opens && held !== null ? held(entry.session_id as string) : null),
     opens,
     open,
@@ -1132,9 +1200,9 @@ function turnsPartOf(entries: readonly RunningEntry[], turnsRead: LiveRead | nul
  * The running group, and the sessions it holds, which no other group then draws: each
  * session shows once, in the running group while it runs.
  *
- * Nothing is drawn of it while the find field is set (its results replace every group),
- * nor before a read of launcher came. A read that failed draws `Running` and the line
- * that says so. A list with a filter set holds only the launches whose session the
+ * A find keeps matching launches when prompts can be searched. A find draws nothing
+ * from a failed launcher read, and an ordinary list draws `Running` and the failure.
+ * A list with a filter set holds only the launches whose session the
  * filtered list holds; without one, every launch running. With no launch to draw there is
  * no group at all. `turnsRead` is turns' read, where turns is read: each row then carries what
  * turns says of its session. `cache` is cache's records, where the list reads them, and
@@ -1146,7 +1214,8 @@ export function runningGroup(state: ListState, read: RunningRead | null,
                                held?: HeldOf | null; asks?: ReadonlyMap<string, WaitingAsk> | null })
   : { group: RunningGroupView | null; taken: Set<string> } {
   const taken = new Set<string>();
-  if (read === null || state.query.find !== null) return { group: null, taken };
+  const finding = state.query.find !== null;
+  if (read === null || (finding && (!state.findsTyped || read.value === null))) return { group: null, taken };
   if (read.value === null) {
     return { group: { label: RUNNING, count: 0, note: RUNNING_NOTE, rows: [], line: RUNNING_UNREAD, reason: read.failure },
              taken };
@@ -1187,7 +1256,8 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
     ? recentAsks?.get(keyOf(row)) : undefined;
   const when = cacheWhen(today, times);
   const view = (row: ListRow): RowView => {
-    const drawn = withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), times), clocks, today, times);
+    const drawn = withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), times, state.query.find),
+                            clocks, today, times);
     const mail = held !== null ? held(row.session) : null;
     return withAsk(mail !== null ? { ...drawn, note: mail } : drawn, askOf(row), when);
   };
@@ -1232,7 +1302,7 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
  * `held`, comms' held mail where the list reads comms, a row whose session holds mail
  * says so on its problem line.
  *
- * The first group with a heading carries the note that its rows are not running in Moxi
+ * The first time group with a heading carries the note that its rows are not running in Moxi
  * (`ended, or started outside Moxi`). The summary counts the running rows, those working,
  * and the list.
  */
@@ -1245,12 +1315,15 @@ export function listView(state: ListState, { times, launcher = false, running = 
                              { times, turnsRead: readsTurns ? turnsRead : null, cache, held, asks });
   const groups = state.groups.map((group) => groupView(group, state, times, shown.taken, cache, held, asks))
     .filter((group): group is GroupView => group !== null);
-  const first = groups.findIndex((group) => group.label !== null);
+  const first = groups.findIndex((group) => group.label !== null && group.key !== "typed");
   if (first >= 0) groups[first] = { ...groups[first], note: NOT_RUNNING_NOTE };
   const notices = state.roots.map(noticeOf);
   let empty: EmptyView | null = null;
   let group = shown.group;
-  if (state.all === 0 && state.roots.length === 0) {
+  const findsPrompts = state.findsTyped && state.query.find !== null;
+  if (findsPrompts && groups.length === 0 && group === null) {
+    empty = { line: NO_MATCH, sentence: null, start: null };
+  } else if (state.all === 0 && state.roots.length === 0) {
     // With no session on the machine, the running group stands in the empty state's place
     // only while a launch runs.
     if (group === null || group.rows.length === 0) {
@@ -1264,12 +1337,15 @@ export function listView(state: ListState, { times, launcher = false, running = 
   }
   const count = countLine(state);
   return { count, summary: summaryOf(group, count), running: group, groups: empty === null ? groups : [], empty, notices,
-           unlisted: unlistedLine(state) };
+           unlisted: unlistedLine(state), findHint: state.findsTyped ? TYPED_FIND_PLACEHOLDER : FIND_PLACEHOLDER,
+           findScope: findsPrompts ? TYPED_FIND_SCOPE : null };
 }
 
 // -- the find field and the filter line -----------------------------------------------------
 
 export const FIND_PLACEHOLDER = "Find a session by its name, id or folder";
+export const TYPED_FIND_PLACEHOLDER = "Find by name, id, folder or your prompts";
+export const TYPED_FIND_SCOPE = "Searches the sessions in this list, not archived ones";
 export const FIND_LABEL = "Find a session";
 export const CLEAR = "Clear";
 export const RANGE_FROM = "From";

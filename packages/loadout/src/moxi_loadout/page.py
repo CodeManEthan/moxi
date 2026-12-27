@@ -107,8 +107,9 @@ _PROBLEM = _MAYBE_SAYS
 #: `scope` is `user` or a project section's name, null for a placement whose record
 #: names none; `name` can be a path (an ignore file's row). `replaceable` says that
 #: `install --replace` places over what stands in the row's way: an occupant, one git
-#: tracks among them, or a file edited by hand. `mendable` says that the person can make a
-#: `partly` row hold in full.
+#: tracks among them, or a file edited by hand. `mendable` says that the person can mend
+#: some of what a `partly` row doesn't hold, or bring calls to a hook that is `off` for the
+#: way its matcher is written.
 ROW = lb.Out("table", items={
     "scope": _MAYBE_SAYS,
     "kind": _MAYBE,
@@ -263,10 +264,9 @@ VIEW_ITEM = lb.Out("table", items={
         "deny": _MAYBE_TEXTS}),
 })
 
-#: A note on one item for one harness: `code` one of `trust` (Codex runs a new hook only
-#: once trusted), `agents-off` (Codex's agents switch is off), `unconfirmed` (no run has
-#: confirmed the harness reads it as loadout writes it), `writes-nothing`
-#: (loadout writes nothing for that harness, one of the user's own).
+#: A note on one item for one harness: `code` one of `agents-off` (Codex's agents
+#: switch is off) and `writes-nothing` (loadout writes nothing for that harness, one of the
+#: user's own).
 ITEM_NOTE = lb.Out("table", items={"kind": _TEXT, "name": _TEXT, "harness": _TEXT,
                                    "code": _TEXT})
 
@@ -277,9 +277,11 @@ ITEM_SUMMARY = lb.Out("table", items={
     "description_chars": lb.Out("int"), "changed_at": _MAYBE,
     "uncommitted": lb.Out("bool"),
 })
+#: `not_taken` says why `take` refuses the stray, null when it doesn't.
 STRAY_SUMMARY = lb.Out("table", items={
     "harness": _TEXT, "kind": _TEXT, "name": _TEXT, "path": _PATH,
     "description": _MAYBE_SAYS, "description_chars": lb.Out("int"),
+    "not_taken": _MAYBE_SAYS,
 })
 ITEMS = {"problem": _PROBLEM, "items": lb.Out("list", items=ITEM_SUMMARY),
          "strays": lb.Out("list", items=STRAY_SUMMARY)}

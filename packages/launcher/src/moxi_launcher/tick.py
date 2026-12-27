@@ -3181,7 +3181,8 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
     `queue.BUILD_ROWS` row the entry's harness doesn't offer is left out. Every headless
     run, marked or not, carries its job id (`queue_job`), which stamps its session for the
     queue-foreground guard, and every run on any target is marked as the queue's
-    (`queued`). A
+    (`queued`) and carries the name its job notifies (`notify`), its lead where it
+    declares no director (`lead.find`). A
     round step job with no model of its own runs on its tier's model for the entry's
     harness, and its row records its mark. A round job on a harness whose catalog
     names a `reach` row also carries its scratch folder (`queue_dirs`): its stage's
@@ -3251,6 +3252,7 @@ def launch_request(job: queue_store.Job, item: rotation.Entry, request_id: str, 
         queue_job=job.job_id if typed["target"] == "headless" else None,
         scratch_job=scratch.JobOwner(job.seq, job.job_id, job.created_at),
         queued=True,
+        notify=job.notify or None,
         stamps=stamps,
         round_step=found.get(round_step.ROUND_STEP),
         rotation_account=item.usage_account, selected_account=selected,

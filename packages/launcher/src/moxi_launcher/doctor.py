@@ -129,13 +129,17 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import queue
 import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Hashable, Iterator, Mapping, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +171,8 @@ from . import usage_client
 MODULE = "launcher"
 #: How many flags a row's detail names before it says how many more.
 SHOWN = 8
+#: How many harness `--help` commands run side by side, at most.
+HELPS_AT_ONCE = 8
 #: The keep-warm row's name.
 KEEP_WARM = "keep-warm.timer"
 #: What the keep-warm row adds while it times a launched Codex session.
@@ -432,9 +438,10 @@ def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
 
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     """Every row the launcher adds to `moxi doctor`. `read` stands in for running the
-    harness in tests."""
+    harness in tests. The harnesses' helps are read side by side."""
+    helps = _helps_ahead(catalog.HARNESSES, read=read)
     for harness in catalog.HARNESSES:
-        yield from catalog_rows(catalog.diff(harness, read=read))
+        yield from catalog_rows(catalog.diff(harness, read=helps[harness]))
     for saved in SAVED:
         yield asking_row(saved)
     yield queue_row()
@@ -460,6 +467,50 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
             yield clock_row
     yield from child_rows()
     yield from old_code_rows()
+
+
+def _helps_ahead(harnesses: Sequence[str], *,
+                 read: catalog.Reader | None = None) -> dict[str, catalog.Reader]:
+    """A reader for `catalog.diff` for each of `harnesses`, over commands already running:
+    every `--help` and `--version` the diffs ask for, started now, no more than
+    `HELPS_AT_ONCE` or the machine's processors at once. A reader waits for its command
+    and gives its output or raises what it raised, as `read` does (`diff`'s own by
+    default). The threads are daemons: a harness that hangs holds back nobody who has
+    stopped waiting."""
+    wanted: queue.SimpleQueue = queue.SimpleQueue()
+    readers: dict[str, catalog.Reader] = {}
+    count = 0
+    for harness in harnesses:
+        found = catalog.load(harness)
+        run = read or partial(catalog._run_help, remove=found.env_remove)
+        answers: dict[tuple[str, ...], Future] = {}
+        for help_ in found.helps:
+            for argv in (tuple(help_.command), (help_.command[0], "--version")):
+                if argv not in answers:
+                    answers[argv] = Future()
+                    wanted.put((run, argv, answers[argv]))
+                    count += 1
+        readers[harness] = partial(_answered, answers)
+
+    def work() -> None:
+        while True:
+            try:
+                run, argv, answer = wanted.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                answer.set_result(run(list(argv)))
+            except BaseException as exc:  # noqa: BLE001 -- raised again where it is read
+                answer.set_exception(exc)
+
+    for number in range(min(count, HELPS_AT_ONCE, os.cpu_count() or 1)):
+        threading.Thread(target=work, daemon=True,
+                         name=f"launcher-doctor-help-{number}").start()
+    return readers
+
+
+def _answered(answers: Mapping[tuple[str, ...], Future], argv: Sequence[str]) -> str | None:
+    return answers[tuple(argv)].result()
 
 
 def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:

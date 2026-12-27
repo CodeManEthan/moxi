@@ -73,11 +73,10 @@ add`), each run for the account whose file it is and read back from the file the
 wrote; then each harness file is read once, every kind's entries planned together, and
 written once (`moxi_loadout.harness.write`).
 
-Not yet confirmed by a run: that Codex reads `hooks.json` and `rules/loadout.rules` as
-written here, how Codex asks for a new hook's trust, and OpenCode's `opencode.json` shapes
-(taken from its published schema). `status` notes each (its row's `unconfirmed`) while loadout
-writes into that file. Where OpenCode reads its `AGENTS.md` is confirmed by a run
-(`moxi_loadout.harness`).
+Codex skips a hook the person hasn't trusted there, and keeps that trust by the hook's
+place in `hooks.json`. The hook's row says so (`_mark_hooks`), from what turns reads in
+Codex's files. Taking a hook out moves those below it up, so the run that does it says how
+many that aren't loadout's lose their trust (`_moved_line`). loadout writes no trust.
 """
 
 from __future__ import annotations
@@ -93,7 +92,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import globalfile
 from moxi_loadout import harness as hz
-from moxi_loadout import opencode_rules, takes
+from moxi_loadout import hook_reach, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -134,6 +133,8 @@ class Entry:
     sent: object = None
     by: tuple = ()   # the items' names behind a whole-file entry (the Codex rules file)
     was: list | None = None   # the key an older loadout wrote this entry under
+    partly: str = ""   # what of it doesn't hold in its harness however well it stands
+    mendable: bool = False   # and whether the person can mend some of that in their source
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -201,7 +202,8 @@ class Run:
     #: `(file, line)`, for the runs whose rows don't say it (`shortfall_notes`).
     shortfalls: list[tuple[str, str]] = field(default_factory=list)
     #: The notes on one item for one harness, for the page: `{kind, name, harness,
-    #: code}`, `code` one of `NOTE_CODES`. Each stands beside a sentence in `notes`.
+    #: code}`, `code` `writes-nothing` (loadout writes nothing for that harness, one of the
+    #: user's own). Each stands beside a sentence in `notes`.
     item_notes: list = field(default_factory=list)
     #: Pi server names registered through turns, read at most once per plan. None means
     #: turns has not been asked yet; an empty dict means turns is not installed.
@@ -212,13 +214,6 @@ class Run:
         found = {"kind": kind, "name": name, "harness": harness, "code": code}
         if found not in self.item_notes:
             self.item_notes.append(found)
-
-
-#: The codes of an item's notes: Codex runs a new hook only once trusted (`trust`),
-#: no run has confirmed the harness reads the entry as loadout writes it
-#: (`unconfirmed`), and loadout writes nothing for that harness, one of the user's own
-#: (`writes-nothing`).
-NOTE_CODES = ("trust", "unconfirmed", "writes-nothing")
 
 
 # -- what the manifest wants ---------------------------------------------------------------
@@ -256,6 +251,10 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                     run.rows.append(Row(USER, kind, name, h, "off", how.off,
                                         unsupported=True))
                     continue
+                if kind == "hook" and (found := hook_reach.reach(h, table)).off:
+                    run.rows.append(Row(USER, kind, name, h, "off", found.off,
+                                        mendable=found.mendable, unsupported=True))
+                    continue
                 try:
                     out += _build(kind, name, table, h, loadout_dir, run)
                 except (_Carry, _Reject) as exc:
@@ -271,15 +270,6 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
         out.append(Entry("permissions:*", "codex", str(hz.rules_file()), "rules", [], text,
                          by=tuple(sorted({e.ident()[1] for e in rules}))))
     out += _global(manifest, rows, every, run, carried, records)
-    # What each harness's `unconfirmed` line names, per entry: its item, or each item a
-    # whole file holds (the Codex rules file).
-    unconfirmed = [e for e in out if e.ident()[0] != "global"
-                   and not takes.ROWS[e.harness].kind(e.ident()[0]).confirmed]
-    run.notes += [row.unconfirmed for row in takes.ROWS.values()
-                  if any(e.harness == row.name for e in unconfirmed)]
-    for e in unconfirmed:
-        for item in [f"permissions:{name}" for name in e.by] or [e.item]:
-            run.note_item(item, e.harness, "unconfirmed")
     return out, carried
 
 
@@ -292,15 +282,9 @@ class _Reject(Exception):
 
 
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
-    """The entries of one item for harness `h`, by the writer its row names, and the row's
-    note."""
-    item = f"{kind}:{name}"
-    how = takes.ROWS[h].kind(kind)
-    out = WRITERS[how.form](item, name, table, h, loadout_dir, run)
-    if how.note:
-        run.notes.append(how.note.format(name=name))
-        run.note_item(item, h, how.code)
-    return out
+    """The entries of one item for harness `h`, by the writer its row names."""
+    write = WRITERS[takes.ROWS[h].kind(kind).form]
+    return write(f"{kind}:{name}", name, table, h, loadout_dir, run)
 
 
 def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -309,8 +293,10 @@ def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
     if table.get("timeout") is not None:
         handler["timeout"] = table["timeout"]
     group = ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
+    found = hook_reach.reach(h, table)
     return [Entry(item, h, str(hz.settings_file(h)), "hook",
-                  [table["event"], matcher or "", handler["command"]], group)]
+                  [table["event"], matcher or "", handler["command"]], group,
+                  partly=found.partly, mendable=found.mendable)]
 
 
 def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -863,6 +849,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
             )
         )
     run.actions += [Action(None, r, "stand") for r in left]
+    _mark_hooks(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
 
@@ -1346,6 +1333,111 @@ def _mark_partly(run: Run, doc, file: str, done: set[int]) -> None:
         a.mendable = bool(a.partly)
 
 
+def _mark_hooks(run: Run, file: str | None = None) -> None:
+    """Say on each hook that stands, in `file` or in any, what doesn't hold: its harness
+    skips it until the person trusts it, which they can mend where loadout can tell, and
+    what of its calls doesn't reach it, which they can where its matcher is why."""
+    for a in run.actions:
+        e = a.entry
+        if e is None or e.kind != "hook" or file not in (None, e.file):
+            continue
+        groups = _groups(run.docs[e.file], e.key) if e.file in run.docs else []
+        untrusted, mendable = _untrusted(e, groups.index(e.value)) \
+            if takes.ROWS[e.harness].hook_trust and e.value in groups else ("", False)
+        a.partly = "; ".join(filter(None, (untrusted, e.partly)))
+        a.mendable = mendable or e.mendable
+
+
+#: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.
+_UNTRUSTED = {
+    "untrusted": "{0} skips it until you trust it: start {0} in a terminal, type /hooks and "
+                 "trust it there",
+    "modified": "{0} skips it, since what you trusted at its place was another hook or this "
+                "one before a change: start {0} in a terminal, type /hooks and trust it there",
+    "disabled": "it is switched off in {0}: start {0} in a terminal, type /hooks and switch "
+                "it on there",
+    "hooks-off": "every hook is off in {0}: hooks = false stands under [features] in its "
+                 "config.toml",
+}
+
+
+#: The same where nothing says whether the person trusts the hook.
+_TRUST_UNKNOWN = ("{0} skips it until you trust it (start {0} in a terminal, type /hooks and "
+                  "trust it there), and loadout can't tell whether you have{1}")
+
+
+def _untrusted(e: Entry, index: int) -> tuple[str, bool]:
+    """Why `e.harness` skips the hook `e`, group number `index` of its event, and whether
+    the person can mend that; `("", False)` when it is trusted. Where loadout can't tell,
+    nothing they do there would clear the row, so it isn't theirs to mend."""
+    state, unknown = _trust_state(e.file, e.key[0], index)
+    if state == "trusted":
+        return "", False
+    if said := _UNTRUSTED.get(state):
+        return said.format(e.harness), True
+    return _TRUST_UNKNOWN.format(e.harness, unknown), False
+
+
+def _trust_state(file: str, event: str, index: int, handler: int = 0) -> tuple[str, str]:
+    """What turns says of one hook of `file` (`moxi_turns.codex_hook_trust`), and `""`; or
+    `""` and why nothing can be said, as `_TRUST_UNKNOWN` ends. The rule is turns', an
+    optional dependency loaded only here. Nothing is started for it, and what can't be read
+    is said and never raised."""
+    from moxi import modules
+
+    found = modules.load("turns")
+    ask = getattr(found.api, "codex_hook_trust", None) if found.ok else None
+    if ask is None:
+        return "", " without " + ("a newer version of Moxi's turns module" if found.ok
+                                  else "Moxi's turns module")
+    try:
+        return ask(file, event, index, handler), ""
+    except (LookupError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        return "", f" ({exc})"
+
+
+def _others(run: Run, doc, file: str) -> list[tuple[str, int, dict, list[str]]]:
+    """The hook groups in `doc` that aren't loadout's: each one's event, place and value,
+    and what `_trust_state` says of each of its hooks as `file` stands."""
+    ours = [a.entry.value for a in run.actions
+            if a.entry is not None and (a.entry.kind, a.entry.file) == ("hook", file)]
+    ours += [a.record.get("written") for a in run.actions if a.record is not None
+             and (a.record.get("kind"), a.record.get("file")) == ("hook", file)]
+    if not ours:
+        return []
+    hooks = doc.data.get("hooks") if isinstance(doc.data, dict) else None
+    return [(event, at, group, [_trust_state(file, event, at, n)[0]
+                                for n in range(len(group["hooks"]))])
+            for event in (hooks if isinstance(hooks, dict) else ())
+            for at, group in enumerate(_groups(doc, [event]))
+            if group not in ours and isinstance(group, dict)
+            and isinstance(group.get("hooks"), list)]
+
+
+def _moved_line(harness: str, doc, file: str, others: list) -> str:
+    """How many hooks of `others` (`_others`, before `file` was written) stand in another
+    place now and lost their trust by it; empty for none. Where trust can't be told, how
+    many moved."""
+    lost = maybe = 0
+    for event, was, group, states in others:
+        at = next((i for i, g in enumerate(_groups(doc, [event])) if g is group), was)
+        for n, state in enumerate(states if at != was else ()):
+            if not state:
+                maybe += 1
+            elif state == "trusted" and _trust_state(file, event, at, n)[0] != state:
+                lost += 1
+    count = lost or maybe
+    if not count:
+        return ""
+    one = count == 1
+    them = ("it" if one else "them") if lost else \
+        "it, if you had trusted it," if one else "any of them you had trusted"
+    return (f"{count} hook{'' if one else 's'} in {file} that {'is' if one else 'are'}n't "
+            f"loadout's moved up as loadout's went, and {harness} keeps trust by a hook's "
+            f"place: it skips {them} until you trust {'it' if one or not lost else 'them'} there again "
+            f"(start {harness} in a terminal, type /hooks)")
+
+
 def shortfall_notes(run: Run, scope) -> list[str]:
     """A note for each rule that doesn't hold in full and that no `partly` row of a run in
     `scope` names: its item is out of the scope, or its row reads another state."""
@@ -1457,13 +1549,14 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     done = {id(a) for a in todo} | {id(a) for a, _ in followers}
     for file, actions in by_file.items():
         doc = run.docs[file]
+        first = actions[0].where if actions else None
+        harness = "opencode" if first is None else first.harness \
+            if isinstance(first, Entry) else first.get("harness")
+        others = _others(run, doc, file) if takes.ROWS[harness].hook_trust else []
         _edit_all(doc, actions)
         moved = _put_in_order(run, doc, file, done) if file in rule_files else set()
         if not actions and not moved:
             continue
-        first = actions[0].where if actions else None
-        harness = "opencode" if first is None else first.harness \
-            if isinstance(first, Entry) else first.get("harness")
         empty = doc.kind == "text" and any(
             (a.entry.kind if a.entry else a.record.get("kind")) in ("global-block", "rules",
                                                                     "global-line")
@@ -1479,9 +1572,12 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             continue
         if file in rule_files:
             _mark_partly(run, doc, file, done)
+        _mark_hooks(run, file)
         for a in actions:
             a.done = True
             say(_said(a))
+        if line := _moved_line(harness, doc, file, others):
+            say(line)
         if moved - {tuple(a.entry.key) for a in actions if a.entry is not None}:
             say(f"put loadout's permission rules for opencode in order ({file})")
     for a, lead in followers:
@@ -1783,7 +1879,7 @@ def named_by(text: str, a: Action) -> bool:
     return _claimed({text: False}, (kind, name), harness)
 
 
-__all__ = ["NOTE_CODES", "Entry", "Action", "Run", "wanted", "plan", "rows", "sourced_rows", "row",
+__all__ = ["Entry", "Action", "Run", "wanted", "plan", "rows", "sourced_rows", "row",
            "covers", "apply",
            "shortfall_notes",
            "preview", "server_entry", "named_by", "GLOBAL_KINDS", "CLI_SECONDS"]

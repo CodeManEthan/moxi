@@ -3,7 +3,8 @@ the handoffs given or shown to it.
 
 The store lives at `STATE/launcher.db`. It is opened with `moxi.store.connect`, built and
 moved forward with `moxi.store.migrate`, and every write runs in one
-`moxi.store.transaction`. Schema version 1 has four tables:
+`moxi.store.transaction`. A read-only open uses `moxi.store.connect_read_only` and reads
+the log's existing schema. Schema version 1 has four tables:
 
 - `launches`, a row per launch, keyed by its request id;
 - `session_ids`, every session id a launch is known by (the one minted for it, and those a
@@ -1037,7 +1038,8 @@ class NoLaunchLog(store.StoreError):
 
 
 def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = None,
-            create: bool = True, timeout: float = 5.0) -> sqlite3.Connection:
+            create: bool = True, read_only: bool = False,
+            timeout: float = 5.0) -> sqlite3.Connection:
     """Open the launch log and bring its schema up to date.
 
     `db` defaults to `path(env)`. With `create=False` nothing is created: a missing store
@@ -1047,11 +1049,17 @@ def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = Non
     code may not upgrade it (`moxi.store.StoreUpgradeRefused`, a `StoreTooNew` with its
     own words). A store written by a newer launcher raises `moxi.store.StoreTooNew`, and
     any other failure to open one (a lock held past `timeout`, a corrupt file, a
-    permission error) its own error.
+    permission error) its own error. With `read_only`, the connection reads the schema
+    as it is and never creates or migrates the log.
     """
     where = path(env) if db is None else db
+    if read_only:
+        create = False
     try:
-        conn = store.connect(where, create=create, timeout_s=timeout)
+        if read_only:
+            conn = store.connect_read_only(where, timeout_s=timeout)
+        else:
+            conn = store.connect(where, create=create, timeout_s=timeout)
     except store.StoreError as exc:
         if not create and not isinstance(exc, store.StoreTooNew) \
                 and not os.path.exists(where):
@@ -1063,7 +1071,8 @@ def connect(db: str | Path | None = None, *, env: Mapping[str, str] | None = Non
             raise NoLaunchLog(f"{where} holds no launch log yet")
         if version > len(STEPS):  # refused before any lock is asked for
             raise store.StoreTooNew(str(where), version, len(STEPS))
-        _migrate(conn)
+        if not read_only:
+            _migrate(conn)
     except BaseException:
         conn.close()
         raise
@@ -1891,13 +1900,16 @@ class Candidate(NamedTuple):
 IDS_PER_READ = 500
 
 
-def candidates(conn: sqlite3.Connection) -> list[Candidate]:
+def candidates(conn: sqlite3.Connection, *, include_child: bool = True) -> list[Candidate]:
     """Agent launches that may still run, newest first: every non-command row not
     `failed` that records a process or endpoint to look at, each as a `Candidate`, its
-    other columns not read. Whether that process runs is the caller's look. Queue command
-    rows are read through the queue store instead."""
+    other columns not read. Whether that process runs is the caller's look. With
+    `include_child` false, `child_of` is always None, including on logs without that
+    column. Queue command rows are read through the queue store instead."""
+    columns = ", ".join(
+        field if include_child or field != "child_of" else "NULL" for field in Candidate._fields)
     return [Candidate(*values) for values in conn.execute(
-        f"SELECT {', '.join(Candidate._fields)} FROM launches "
+        f"SELECT {columns} FROM launches "
         "WHERE harness != 'command' AND state != 'failed' "
         "AND (pid IS NOT NULL OR endpoint IS NOT NULL) "
         "ORDER BY created_at DESC, rowid DESC")]
@@ -1907,6 +1919,19 @@ def _chunks(request_ids: Iterable[str]) -> Iterator[list[str]]:
     ids = list(dict.fromkeys(request_ids))
     for start in range(0, len(ids), IDS_PER_READ):
         yield ids[start:start + IDS_PER_READ]
+
+
+def launch_names(conn: sqlite3.Connection, request_ids: Iterable[str]) -> frozenset[str]:
+    """The names set on launches `request_ids`, as stored in `values_json`."""
+    names: set[str] = set()
+    for chunk in _chunks(request_ids):
+        placeholders = ", ".join("?" * len(chunk))
+        for (values,) in conn.execute(
+                f"SELECT values_json FROM launches WHERE request_id IN ({placeholders})", chunk):
+            name = json.loads(values).get("name")
+            if name:
+                names.add(str(name))
+    return frozenset(names)
 
 
 def rows_of(conn: sqlite3.Connection, request_ids: Iterable[str]) -> list[LaunchRow]:

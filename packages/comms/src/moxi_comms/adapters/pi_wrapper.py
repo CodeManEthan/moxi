@@ -6,7 +6,11 @@ directory, forks the session's adapter (`pi_adapter`, a comms process per sessio
 and execs `pi`. The adapter binds the name with the daemon before `pi` starts, then
 finds the session's turns endpoint and delivers through it: turns is the one way
 into a Pi session, and comms' tools reach it through turns' launch additions for
-Pi, which this wrapper is the one caller of on this launch path. A launch with
+Pi, which this wrapper is the one caller of on this launch path. They are given where
+comms' daemon serves them and the launch passes `--comms-tools`, or its agent's shell
+can't be shown to send (`shell_send.answer`: Pi asks before no command or write, so its
+shell sends unless the launch or a saved `defaultTools` picks its tools, or the launcher
+can't be asked); served and not given, the agent sends from its shell. A launch with
 `--no-mcp` among its words gets no comms tools and is refused when it has a comms
 name. A headless launch (`--headless`) keeps `pi` running: its adapter hands the
 brief to the session once as its first turn and ends the session by its exit
@@ -33,9 +37,10 @@ from ..scoping import GLOBAL, NAME_RE, qualify
 from . import headless as headless_mod
 from . import hosted_wrapper
 from .pi_adapter import PiAdapter, PiAgent
-from .session import (MINTED_AT_LAUNCH, Session, add_steering_flags, additions_for,
-                      directors_line, harness_steers, lead_for, split_passthrough,
-                      stamp_tools, steering_line, tools_endpoint, tools_off)
+from .session import (MINTED_AT_LAUNCH, Session, add_comms_tools_flag, add_steering_flags,
+                      additions_for, directors_line, harness_steers, lead_for, shell_line,
+                      split_passthrough, stamp_tools, steering_line, tools_endpoint,
+                      tools_given, tools_line, tools_off)
 from .word import FAILED, teller
 
 PROG = "moxi-comms-pi"
@@ -57,6 +62,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for this session")
     add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--session-id", help="the session id this launch names to pi")
     ap.add_argument("--pi", default="pi", help="the pi binary")
     ap.add_argument("--dry-run", action="store_true",
@@ -183,7 +189,15 @@ def main(argv=None, prog: str = PROG) -> int:
     session.stated_id = session_id
     env = session.env()
     tools_url, tools_why = tools_endpoint()
-    stamp_tools(env, tools_url, token=MINTED_AT_LAUNCH if args.dry_run else None)
+    answer = None
+    if tools_url is not None and not args.comms_tools:
+        from . import shell_send
+
+        answer = shell_send.answer("pi", cwd=os.getcwd(), env=env, command=session.comms,
+                                   flags=passthrough)
+    given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
+    stamp_tools(env, tools_url if given else None,
+                token=MINTED_AT_LAUNCH if args.dry_run else None)
     import moxi_turns
 
     try:
@@ -214,6 +228,10 @@ def main(argv=None, prog: str = PROG) -> int:
                 if session.steered_by else None)
     if steering:
         print(f"  steered by {steering}")
+    if given:
+        print(tools_line(tools_url, asked=args.comms_tools, answer=answer))
+    elif tools_url is not None:
+        print(shell_line(answer))
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
     print("  launch     " + " ".join(cmd))
