@@ -11,8 +11,10 @@
   leaves the stored readings in place, and each Codex row older than the threshold says
   why no newer reading came. A failed pull's time is kept in the store's `meta`, and no
   pull is tried again until `limits.codex_pull_after_s` has passed since it.
-* **Claude** readings come only from turns' `usage` event (`moxi_usage.listeners`), so
-  with turns absent Claude's rows are `unavailable`, "turns is not installed".
+* **Claude** readings come from turns' `usage` event (`moxi_usage.listeners`). When
+  the account's latest report is old, Claude Code can answer for its two main windows
+  without a prompt. Each answer takes precedence until a session reports that window
+  again. With turns absent Claude's rows are `unavailable`, "turns is not installed".
 
 Then one row per window, a window being `(harness, limit_id, window_minutes)`:
 
@@ -96,6 +98,7 @@ from typing import TYPE_CHECKING, Any
 
 from moxi_sessions.api import UNKNOWN
 
+from . import claude_limits
 from . import harnesses
 from . import readings as store
 from .readings import CLAUDE, CODEX, FIVE_HOUR, GROK, SEVEN_DAY, Reading
@@ -416,7 +419,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     days = float(settings["limits.history_days"])
     projection_minutes = float(settings["limits.projection_minutes"])
     targets = _account_targets(harness, usage_account, settings, env)
-    wanted = tuple(dict.fromkeys(account.harness for account in targets))
+    turns = _turns_available()
+    oldest = store.cutoff(now, days)
     notes: list[str] = []
     pulled: Pull | None = None
     command_outcomes: dict[tuple[str, str], Any] = {}
@@ -443,15 +447,19 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                                         usage_account_id=account.id,
                                         include_legacy=not account.configured))
         if pull:
+            command_targets = [account for account in targets
+                               if turns or account.harness != CLAUDE]
             command_outcomes, notes = _run_command_readers(
-                conn, targets, now=now, days=days, settings=settings, env=env,
+                conn, command_targets, now=now, days=days, settings=settings, env=env,
                 notes=notes)
-        found = _stored(conn, targets, store.cutoff(now, days))
-        resets = store.unscheduled_resets(conn, since=store.cutoff(now, days),
+        found = _stored(conn, targets, oldest)
+        answers = {account.id: store.claude_answers(
+            conn, account.id, oldest=oldest, source_root=account.source_root)
+            for account in targets if turns and account.harness == CLAUDE}
+        resets = store.unscheduled_resets(conn, since=oldest,
                                           usage_account_ids=[a.id for a in targets])
     finally:
         conn.close()
-    turns = _turns_available()
     rows: list[Row] = []
     for account in targets:
         name = account.harness
@@ -466,6 +474,24 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
             name, found.get(account.id, []), now=now, days=days,
             usage_account_id=account.id, source_root=account.source_root,
             projection_minutes=projection_minutes)
+        if name == CLAUDE:
+            reports = _window_reports(found.get(account.id, []))
+            newer = {answer.window: _claude_answer_row(answer, now=now)
+                     for answer in answers[account.id]
+                     if answer.observed_at > reports.get(answer.window, float("-inf"))}
+            account_rows = [newer.get(row.window, row) for row in account_rows]
+            outcome = command_outcomes.pop((account.id, name), None)
+            if outcome is not None and not outcome.ok:
+                after_s = float(settings["limits.claude_pull_after_s"])
+                account_rows = [
+                    _with_command_note(row, outcome)
+                    if row.limit_id == MAIN_LIMIT[CLAUDE]
+                    and row.window_minutes in (FIVE_HOUR, SEVEN_DAY)
+                    and now - max(reports.get(row.window, float("-inf")),
+                                  float("-inf") if row.seen_at is UNKNOWN else row.seen_at)
+                    >= after_s
+                    else row
+                    for row in account_rows]
         rows.extend(replace(row, usage_account_id=account.id,
                             usage_account_name=account.name,
                             source_root=row.source_root or account.source_root)
@@ -512,7 +538,7 @@ def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset],
                             found: list[Reading], *, now: float) -> Row:
     """``row`` with the newest of ``resets`` that is of its period (module doc); ``found``
     is the stored readings of the row's account."""
-    if row.observed_at is UNKNOWN:
+    if row.observed_at is UNKNOWN or row.source == store.CLAUDE_USAGE:
         return row
     minutes = None if row.window_minutes is UNKNOWN else row.window_minutes
     seen = [reset for reset in resets
@@ -558,11 +584,14 @@ def window(harness: str, limit_id: str, minutes: int, *, now: float | None = Non
     `moxi.config.ConfigError` when usage's config cannot be read.
     """
     now = time.time() if now is None else float(now)
-    loaded = _window_readings(harness, limit_id, minutes, now=now, env=env,
-                              usage_account=usage_account)
+    loaded = _load_window(harness, limit_id, minutes, now=now, env=env,
+                          usage_account=usage_account, include_answer=True)
     if loaded is None:
         return None
-    found, settings, account = loaded
+    found, settings, account, answer = loaded
+    if answer is not None:
+        row = replace(_claude_answer_row(answer, now=now), usage_account_name=account.name)
+        return Window(now=now, row=row, last=answer, first=None, count=0)
     row = replace(window_row(
         harness, found, now=now,
         projection_minutes=float(settings["limits.projection_minutes"])),
@@ -577,9 +606,21 @@ def window(harness: str, limit_id: str, minutes: int, *, now: float | None = Non
 def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
                      env: Mapping[str, str] | None, usage_account: str | None = None,
                      ) -> tuple[list[Reading], Mapping[str, Any], Any] | None:
-    """The stored readings of one window under the history cap, with usage's settings;
-    None where `window()` answers None. Opens the store only when it exists and writes
-    nothing."""
+    """Only stored evidence of one window under the history cap, with its settings."""
+    loaded = _load_window(harness, limit_id, minutes, now=now, env=env,
+                          usage_account=usage_account, include_answer=False)
+    if loaded is None:
+        return None
+    found, settings, account, _ = loaded
+    return found, settings, account
+
+
+def _load_window(harness: str, limit_id: str, minutes: int, *, now: float,
+                 env: Mapping[str, str] | None, usage_account: str | None,
+                 include_answer: bool,
+                 ) -> tuple[list[Reading], Mapping[str, Any], Any, Reading | None] | None:
+    """Open an existing store without writing. A direct answer is returned only
+    when requested and newer than every session report of this window."""
     if harness not in HARNESSES:
         raise ValueError(f"{harness!r} is not a harness with limits; use {' or '.join(HARNESSES)}")
     from moxi.store import StoreError, StoreTooNew, connect
@@ -607,29 +648,38 @@ def _window_readings(harness: str, limit_id: str, minutes: int, *, now: float,
             return None
         ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
                      if not account.configured else "usage_account_id = ?")
+        oldest = store.cutoff(now, float(settings["limits.history_days"]))
         found = [Reading(*row) for row in conn.execute(
             f"SELECT {', '.join(Reading._fields)} FROM readings WHERE {ownership} "
             "AND harness = ? AND limit_id = ? AND window_minutes = ? "
             "AND observed_at >= ?",
-            (account.id, harness, limit_id, minutes,
-             store.cutoff(now, float(settings["limits.history_days"]))))]
+            (account.id, harness, limit_id, minutes, oldest))]
+        answer = None
+        if include_answer and harness == CLAUDE and limit_id == MAIN_LIMIT[CLAUDE]:
+            newest = _window_reports(found).get((harness, limit_id, minutes), float("-inf"))
+            answer = next((item for item in store.claude_answers(
+                conn, account.id, oldest=oldest, source_root=account.source_root)
+                if item.window_minutes == minutes and item.observed_at > newest), None)
     finally:
         conn.close()
-    return (found, settings, account) if found else None
+    return (found, settings, account, answer) if found or answer is not None else None
 
 
 def current(harness: str, limit_id: str, minutes: int, *, now: float | None = None,
             env: Mapping[str, str] | None = None,
             usage_account: str | None = None) -> Current | None:
     """One window's `fresh` row at `now` and the readings it is read from, as `window()`
-    reads them; None where `window()` answers None and when the row is not `fresh`.
+    reads them; None where `window()` answers None, the row is from a direct Claude
+    answer or the row is not `fresh`.
     Raises as `window()` does."""
     now = time.time() if now is None else float(now)
-    loaded = _window_readings(harness, limit_id, minutes, now=now, env=env,
-                              usage_account=usage_account)
+    loaded = _load_window(harness, limit_id, minutes, now=now, env=env,
+                          usage_account=usage_account, include_answer=True)
     if loaded is None:
         return None
-    found, settings, account = loaded
+    found, settings, account, answer = loaded
+    if answer is not None:
+        return None
     recent_minutes = int(settings["limits.projection_minutes"])
     row = replace(window_row(harness, found, now=now,
                              projection_minutes=recent_minutes),
@@ -823,6 +873,28 @@ def window_row(harness: str, found: list[Reading], *, now: float,
 def _reported_at(reading: Reading) -> float:
     """When this reading's figures were last reported: `seen_at`, else `observed_at`."""
     return reading.observed_at if reading.seen_at is None else reading.seen_at
+
+
+def _window_reports(found: list[Reading]) -> dict[tuple[str, str, int | None], float]:
+    reports: dict[tuple[str, str, int | None], float] = {}
+    for reading in found:
+        reports[reading.window] = max(reports.get(reading.window, float("-inf")),
+                                      reading.observed_at, _reported_at(reading))
+    return reports
+
+
+def _claude_answer_row(answer: Reading, *, now: float) -> Row:
+    state, reason = row_state(answer.used_percent, answer.resets_at, now)
+    if answer.resets_at is None:
+        reason = claude_limits.NO_WINDOW
+    return Row(harness=answer.harness, limit_id=answer.limit_id,
+               window_minutes=answer.window_minutes,
+               label=label(answer.window_minutes, answer.limit_id, answer.slot),
+               state=state, reason=reason, slot=answer.slot,
+               used_percent=answer.used_percent, resets_at=_said(answer.resets_at),
+               observed_at=answer.observed_at, seen_at=answer.observed_at,
+               age_s=now - answer.observed_at, source=answer.source,
+               usage_account_id=answer.usage_account_id, source_root=answer.source_root)
 
 
 def _last_report_at(found: list[Reading], winner: Reading) -> float:
@@ -1098,11 +1170,11 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
                                                  env=env))
             continue
         try:
-            is_root = _is_process_root(account, env)
+            can_select = reader.account_env is not None or _is_process_root(account, env)
         except Exception:  # noqa: BLE001 - limits() never raises for a reader
             outcomes[key] = store_failed(reader)
             continue
-        if not is_root:
+        if not can_select:
             outcomes[key] = limit_commands.CommandRead(
                 harness=reader.harness, outcome=limit_commands.OTHER_ACCOUNT,
                 reason=limit_commands.reason_for(reader, limit_commands.OTHER_ACCOUNT,
@@ -1111,12 +1183,28 @@ def _run_command_readers(conn: sqlite3.Connection, targets: list[Any], *, now: f
         after = limit_commands.pull_after_s(reader, settings)
         ownership = ("(usage_account_id = ? OR usage_account_id IS NULL)"
                      if not account.configured else "usage_account_id = ?")
+        reported = ("max(observed_at, coalesce(seen_at, observed_at))"
+                    if account.harness == CLAUDE else "observed_at")
         newest = conn.execute(
-            f"SELECT max(observed_at) FROM readings WHERE {ownership} AND harness = ?",
+            f"SELECT max({reported}) FROM readings WHERE {ownership} AND harness = ?",
             (account.id, account.harness)).fetchone()[0]
+        if account.harness == CLAUDE:
+            answers = store.claude_answers(conn, account.id, oldest=store.cutoff(now, days),
+                                           source_root=account.source_root)
+            times = [answer.observed_at for answer in answers]
+            if newest is not None:
+                times.append(newest)
+            newest = max(times, default=None)
         if newest is not None and now - newest < after:
             continue
         try:
+            if account.harness == CLAUDE:
+                refusal = claude_limits.refusal(conn, account.id, now=now, env=env)
+                if refusal is not None:
+                    outcomes[key] = limit_commands.CommandRead(
+                        harness=reader.harness, outcome=refusal,
+                        reason=limit_commands.reason_for(reader, refusal, env=env))
+                    continue
             last = store.command_read(conn, usage_account_id=account.id,
                                       harness=account.harness)
         except Exception:  # noqa: BLE001 - limits() never raises for a reader

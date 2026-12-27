@@ -225,14 +225,15 @@ def _named_agent(args, cwd: str) -> opencode_roster.OpenCodeAgent:
         cfg = load()
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
-        lead = lead_for(args.steered_by, args.lead, directors, policy)
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
+        lead = lead_for(steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return opencode_roster.OpenCodeAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         session_file=opencode_roster.session_path(qualified), models=[],
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes, steered_by=args.steered_by, lead=lead)
+        takes_policy_directors=takes, steered_by=steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -297,6 +298,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.steered_by = directors_mod.launch_steered_by(agent.steered_by)
         agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, not args.no_window, []
         cwd = str(agent.cwd)

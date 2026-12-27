@@ -101,9 +101,9 @@ takes mail into it. Claude Code's headless host is that
    `--config PATH --dry-run` before it replaces the box's); every other setting still
    comes from the box's file. A register never starts a process. A row's `steered_by`
    (`anyone`, `director` or `nobody`) says who may steer that agent, as `--steered-by`
-   does on the `--name` form; any other value refuses the row, and `[codex.defaults]`
-   and `[opencode.defaults]` refuse the key. The row's `directors` lead it; a row with
-   `steered_by` and none of its own is led by the agent whose session ran the roster
+   does on the `--name` form. It defaults to `director`. Any other value refuses the
+   row, and `[codex.defaults]` and `[opencode.defaults]` refuse the key. The row's
+   `directors` lead it. A row with none of its own is led by the agent whose session ran the roster
    launch, asked for the one row launched, never when a roster is read or config text
    checked. An older comms refuses a row that carries `steered_by`, as any key it
    doesn't know.
@@ -276,7 +276,8 @@ about each message, by its launch's `--steered-by`, directors and lead
 (`claude_shim.lower_barred_interrupts`, which every port shares). A message that may not
 steer loses its stored mark in the queue: it is delivered at the turn's end with the
 rest, in order, once, and its frame line has no `[steered]`. The adapter's log says so in
-one line. A launch with no `--steered-by` asks nothing.
+one line. A new launch with no `--steered-by` stamps `director`. An older session
+without a stamp keeps the steering behavior it launched with.
 
 The adapter also tells the daemon that setting on `bind` (`steering`), and, once it has
 found its session, whether the session takes a message mid-turn (`takes_steer`, in its
@@ -491,8 +492,8 @@ its report comes as a turn of its own. While a run holds such work the host list
 (`agents`), and `done`, `cold`, `idle=` and a failed brief wait for it as for a Codex
 session's background terminals. Mail that arrives meanwhile goes into the same run as its
 next turn. Mail sent with `--steer` is handed to the running turn, by `steer`, but `claude -p`
-finishes that turn before it acts on it, so the session reads it at its next turn; a launch
-with `--steered-by` says `read at the next turn`.
+finishes that turn before it acts on it, so the session reads it at its next turn. The
+launch prints `read at the next turn`.
 
 Refused with exit 2 before anything starts: what the Codex wrapper refuses of `--exit`,
 `--brief` and `--brief-file`; a resume that names no id (`--continue`, `-c`, `--resume`

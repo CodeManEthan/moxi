@@ -23,6 +23,7 @@ from test_api_operator_words import APP, held, stand
 from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are fixtures
     LEAD,
     OTHER,
+    STEERED,
     WORKER,
     _warm,
     after_the_turn,
@@ -33,17 +34,18 @@ from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are 
     launched,
     steered,
 )
-from test_steered_launch import (  # noqa: F401 -- both are fixtures
+from test_steered_launch import (  # noqa: F401 -- `_outside_any_session`, `asked` and `wrapped` are fixtures
     _outside_any_session,
     asked,
     interrupt_as_operator,
+    wrapped,
 )
 from test_terminal_session import Played, Ticks, hand_of, told  # noqa: F401 -- `told`
 from turns_endpoint import CODEX, OPENCODE
 
 import moxi_turns
 import test_steered_adapters
-from moxi_comms import api, attribution, claimhold, directors
+from moxi_comms import api, attribution, claimhold, directors, machine_line, reserved, secrets
 from moxi_comms.adapters import acp_wrapper, respawn
 from moxi_comms.adapters.acp import AcpAdapter
 from moxi_comms.adapters.terminal_session import TerminalAdapter
@@ -128,7 +130,7 @@ def unverified(monkeypatch):
     ("planner", "planner"), ("planner@proj-b", "planner@proj-b"),
     ("planner@global", "planner")])
 def test_both_values_reach_the_agent_the_env_and_no_host_word(terminal, given, qualified):
-    at = planned("--steered-by", "director", "--lead", given, terminal=terminal)
+    at = planned(f"--lead={given}", terminal=terminal)
     assert (at.agent.steered_by, at.agent.lead) == ("director", qualified)
     assert stamps(at.env) == ("director", qualified)
     head = at.argv[:at.argv.index("--")] if terminal else at.argv
@@ -161,8 +163,8 @@ def test_a_value_that_isnt_one_is_refused(terminal, capsys):
 def test_after_the_dashes_they_are_the_tools_own_words_and_set_nothing():
     at = planned(terminal=True)
     assert at.argv[at.argv.index("--") + 1:] == list(TOOL)
-    assert (at.agent.steered_by, at.agent.lead) == (None, None)
-    assert stamps(at.env) == (None, None) and steering(at) == []
+    assert (at.agent.steered_by, at.agent.lead) == ("director", None)
+    assert stamps(at.env) == ("director", None)
 
 
 def test_before_the_dashes_they_are_comms_and_the_tools_words_stay_whole():
@@ -175,7 +177,8 @@ def test_a_resume_keeps_what_its_own_line_names():
     at = planned("--steered-by", "director", "--lead", LEAD, "--resume", "ses-1")
     assert at.item.resume == "ses-1"
     assert (at.agent.steered_by, at.agent.lead) == ("director", LEAD)
-    assert planned("--resume", "ses-1").agent.steered_by is None
+    resumed = planned("--resume", "ses-1", "--lead=")
+    assert stamps(resumed.env) == ("director", None)
 
 
 # --------------------------------------------------------------------------- the lead
@@ -187,13 +190,13 @@ def test_typed_in_an_agents_shell_that_agent_leads(rig, monkeypatch, terminal, s
                                                    qualified):
     with rig.session_holding(SenderIdentity.for_agent("planner", scope)) as path:
         monkeypatch.setenv(claimhold.CLAIM_SOCKET_ENV, str(path))
-        at = planned("--steered-by", "director", terminal=terminal)
+        at = planned(terminal=terminal)
     assert at.agent.lead == qualified and stamps(at.env) == ("director", qualified)
 
 
 @pytest.mark.parametrize("terminal", [False, True], ids=["acp", "terminal"])
 def test_from_a_persons_terminal_nobody_leads(terminal):
-    at = planned("--steered-by", "director", terminal=terminal)
+    at = planned(terminal=terminal)
     assert at.agent.lead is None and stamps(at.env) == ("director", None)
 
 
@@ -209,10 +212,9 @@ def test_an_answer_that_doesnt_come_gives_no_lead_and_the_launch_goes_on(
 
 @pytest.mark.parametrize("terminal", [False, True], ids=["acp", "terminal"])
 @pytest.mark.parametrize("flags, lead", [
-    (("--steered-by", "director", "--lead", ""), None),
-    (("--steered-by", "director", "--lead", "herald"), "herald"),
-    (("--steered-by", "director", "--director", "main"), None),
-    ((), None)], ids=["an-empty-lead", "a-lead", "a-director", "no-flags"])
+    (("--lead=",), None),
+    (("--lead=herald",), "herald"),
+    (("--director", "main"), None)], ids=["an-empty-lead", "a-lead", "a-director"])
 def test_nobody_is_asked_who_runs_it(asked, terminal, flags, lead):  # noqa: F811
     assert planned(*flags, terminal=terminal).agent.lead == lead
     assert asked == []
@@ -223,7 +225,7 @@ def test_only_machine_wide_directors_ask_once_before_anything_starts(
         asked, monkeypatch, terminal):  # noqa: F811
     started = []
     monkeypatch.setattr(acp_wrapper, "_run", lambda item, *_: started.append(len(asked)))
-    argv = ["--harness", STEERS, *CLAIM, "--steered-by", "director"]
+    argv = ["--harness", STEERS, *CLAIM]
     main = acp_wrapper.terminal_main if terminal else acp_wrapper.main
     if terminal:
         monkeypatch.setattr(acp_wrapper, "_check_terminal", lambda *_: None)
@@ -264,10 +266,11 @@ def test_the_windows_spec_carries_both(terminal):
 
 
 @pytest.mark.parametrize("terminal", [False, True], ids=["acp", "terminal"])
-def test_a_spec_without_them_reads_and_a_launch_without_them_writes_none(terminal):
+def test_an_old_spec_without_them_keeps_no_setting(terminal):
     at = planned(terminal=terminal)
     spec = json.loads(json.dumps(acp_wrapper.adapter_spec(at.agent, at.item, 1, 2.0)))
-    assert not {"steered_by", "lead"} & set(spec["agent"])
+    assert spec["agent"].pop("steered_by") == "director"
+    assert "lead" not in spec["agent"]
     back = acp_wrapper.agent_of_spec(spec, at.env)
     assert (back.steered_by, back.lead) == (None, None)
 
@@ -294,6 +297,7 @@ MID_TURN = "; takes no message mid-turn"
 def test_the_launch_says_who_may_steer_after_the_directors(flags, says, harness,
                                                            terminal, adds):
     at = planned(*flags, harness=harness, terminal=terminal)
+    assert at.agent.steered_by == at.env[api.STEERED_BY_ENV] == flags[1]
     assert steering(at) == [f"  steered by {says}{adds}"]
     above = at.lines[at.lines.index(steering(at)[0]) - 1]
     assert above.startswith(("  directors", "  acp", "  terminal")), at.lines
@@ -321,22 +325,18 @@ def test_a_turns_whose_profiles_lack_both_fields_adds_nothing(monkeypatch):
 # --------------------------------------------------------------------------- neither flag
 
 @pytest.mark.parametrize("terminal", [False, True], ids=["acp", "terminal"])
-@pytest.mark.parametrize("flags", [(), ("--director", "main")],
-                         ids=["no-director", "a-director"])
-def test_a_launch_with_neither_flag_says_stamps_and_asks_nothing(
-        asked, monkeypatch, terminal, flags):  # noqa: F811
-    looked = []
-    monkeypatch.setattr(acp_wrapper, "acp_steers", lambda h: looked.append(h))
-    at = planned(*flags, terminal=terminal)
-    assert (at.agent.steered_by, at.agent.lead) == (None, None)
-    assert not [var for var in at.env if var in STAMPS]
-    assert steering(at) == [] and asked == [] and looked == []
+def test_a_launch_with_neither_flag_stamps_and_prints_the_default(terminal):
+    at = planned("--no-policy-directors", terminal=terminal)
+    assert (at.agent.steered_by, at.agent.lead) == ("director", None)
+    assert stamps(at.env) == ("director", None)
+    adds = MID_TURN if terminal else ""
+    assert steering(at) == [f"  steered by director: nobody but the operator{adds}"]
 
 
 # --------------------------------------------------------------------------- to a running turn
 
 def director_led(acp_launched, **kw):
-    return acp_launched(planned("--steered-by", "director", "--lead", LEAD).agent, **kw)
+    return acp_launched(planned(f"--lead={LEAD}").agent, **kw)
 
 
 def test_with_director_the_lead_steers_and_another_agent_waits_once(rig, acp_launched):
@@ -391,15 +391,25 @@ def test_with_anyone_a_message_comms_cant_verify_waits(rig, acp_launched, unveri
     after_the_turn(at, "from a stranger", before=1)
 
 
-def test_with_no_setting_a_message_comms_cant_verify_steers(rig, acp_launched,
-                                                            unverified):
-    at = acp_launched(planned().agent)
+@pytest.mark.parametrize("harness", [*STEERED, "acp"])
+def test_with_the_default_unverified_and_send_only_messages_wait(
+        rig, launched, wrapped, acp_launched, unverified, harness):  # noqa: F811
+    reserved.register("ticker", chain=secrets.from_config())
+    if harness == "acp":
+        at = director_led(acp_launched)
+    else:
+        at = launched(harness, of=wrapped(harness, f"--lead={LEAD}").of)
     interrupt(rig, STRANGER, "from a stranger")
-    steered(at, "from a stranger")
+    assert is_waiting(at)
+    body = machine_line.compose([WORKER], "a notice", posture=machine_line.POSTURE_NONE,
+                                interrupt=True)
+    rig.record.post_as_reserved("ticker", rig.names_channel, body)
+    assert is_waiting(at, 2)
+    after_the_turn(at, "from a stranger", "a notice")
 
 
 def test_a_session_without_steer_takes_each_at_the_turns_end(rig, acp_launched):
-    at = planned("--steered-by", "director", "--lead", LEAD, harness=WAITS)
+    at = planned(f"--lead={LEAD}", harness=WAITS)
     assert steering(at)[0].endswith(MID_TURN)
     at = acp_launched(at.agent, offers=OPENCODE)
     interrupt(rig, LEAD, "from the lead")
@@ -444,14 +454,16 @@ def terminal_adapter(rig, tmp_path):
         adapter.host.gone("the test ended")
 
 
-@pytest.mark.parametrize("steered_by", ["nobody", "director"])
+@pytest.mark.parametrize("steered_by", ["nobody", None])
 def test_a_terminal_takes_a_message_sent_to_steer_as_any_other(
         rig, terminal_adapter, steered_by):
-    at = planned("--steered-by", steered_by, "--lead", LEAD, terminal=True)
-    assert stamps(at.env) == (steered_by, LEAD)
+    flags = ("--steered-by", steered_by) if steered_by else ()
+    at = planned(*flags, f"--lead={LEAD}", terminal=True)
+    effective = steered_by or "director"
+    assert stamps(at.env) == (effective, LEAD)
     assert steering(at)[0].endswith(MID_TURN)
     adapter = terminal_adapter(at.agent)
-    assert (adapter.agent.steered_by, adapter.agent.lead) == (steered_by, LEAD)
+    assert (adapter.agent.steered_by, adapter.agent.lead) == (effective, LEAD)
     interrupt(rig, OTHER, "from another agent")
     hand_of(adapter)
     put = adapter.host.put[0]

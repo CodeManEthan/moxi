@@ -195,6 +195,9 @@ every other refusal and comms' `unknown` end the send.
   for an argument it refuses and, before anything is written, `OSError` when the record
   can't be written and `moxi.files.LockTimeout` when another process holds it past 10
   s; once the key is recorded it raises nothing, and what comms said is in the record.
+* `check_tell_steering(name, routes, *, timeout_s)` reads which live recipients each
+  route's notice cannot steer. Callers check for the function before using it with an
+  older comms. It asks the daemon once and does not post or write a record.
 * `retry_told(module, *, prefix, recheck, hold_s)` tries again every send of `module`
   still owed a try, and ends those past their bound; `prefix`, a tuple of whole
   segments, selects the keys whose leading segments equal it. `recheck(told, fields)`
@@ -289,8 +292,8 @@ every other refusal and comms' `unknown` end the send.
   turn, and `--lead`. `acp` and `terminal` run many harnesses; on `terminal` the
   setting is kept and stamped, and no message goes into a running turn. `STEERED_BY`
   holds the values: `anyone`, `director`, `nobody`. A comms without them takes neither
-  flag, and there every sender steers. `STEERED_BY_ENV` and `LEAD_ENV` name the stamps
-  the wrappers set.
+  flag, and there every sender steers. New launches default to `director`.
+  `STEERED_BY_ENV` and `LEAD_ENV` name the stamps the wrappers set.
 * `ENDS_ON_BIND_TIMEOUT`: a frozenset of harness names, `{"claude", "codex",
   "opencode", "pi"}`: the
   harnesses whose comms wrapper ends the launch with exit 75 (`moxi.exit.TEMPFAIL`) when
@@ -356,6 +359,7 @@ from .. import words as _words
 from .. import words_rights as _words_rights
 from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
+from ..client import DaemonClient as _DaemonClient
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, COMMS_TOOLS_WRAPPERS,
                          DIRECTORS_ENV,
                          GLOBAL_ENV, LEAD_ENV, MESSAGE_FILE_DIR_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
@@ -747,6 +751,30 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
 def queue_owner() -> str:
     """The configured queue notice owner, qualified, or an empty string."""
     return _config.load().policy.queue_owner
+
+
+def check_tell_steering(name: str, routes, *, timeout_s: float = READ_DEADLINE
+                        ) -> tuple[tuple[str, ...], ...]:
+    """Read which live recipients each route's notice cannot steer under `name`.
+
+    Each route is a mapping of `tell`'s `to` (a sequence of names), `to_live_agents`,
+    `to_directors` and `to_queue_owner`. Omitted fields default to empty or false.
+    The result gives the names with a definite no for each route, in route order.
+    An empty result means comms could name no denial. `timeout_s` bounds each step
+    of the connection and the one daemon request. Nothing is posted or recorded.
+    """
+    client = _DaemonClient(_paths.daemon_socket(make=False), timeout=timeout_s,
+                           retry_busy=False)
+    try:
+        client.connect()
+        answer = client.call("steering", {"sender": name})
+    except (DaemonOffline, DaemonError):
+        return ()
+    finally:
+        client.close()
+    steers = answer.get("steers") or {}
+    barred = {recipient for recipient, verdict in steers.items() if verdict is False}
+    return _teller.barred_routes(routes, barred) if barred else ()
 
 
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
@@ -1617,6 +1645,7 @@ __all__ = [
     "DeliveredMessage",
     "Ringing",
     "chat_link",
+    "check_tell_steering",
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",
