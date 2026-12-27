@@ -226,19 +226,19 @@ DOESNT_CHANGE_IT = "and this install doesn't change that"
 
 
 @pytest.mark.parametrize("before", [setup_ran, store_from_before, damaged_index])
-def test_setup_that_turns_old_sessions_off_says_that_the_update_did(before):
+def test_setup_that_turns_old_sessions_off_says_that_the_update_did(before, spawned):
     before()
     said = said_by_setup()
     assert switch() == (False, config.FILE)
     assert (f"{setup.TURNED_OFF}, since no read of them had begun: memory doesn't read "
             f"sessions from before {clock.show(moment())}. New ones are read. To read the old "
             f"ones too: {old_sessions.ENABLE_LINE}") in said
-    assert DOESNT_CHANGE_IT not in said
+    assert DOESNT_CHANGE_IT not in said and spawned == []
     again = said_by_setup()
     assert DOESNT_CHANGE_IT in again and setup.TURNED_OFF not in again
 
 
-def test_setup_after_a_child_turned_old_sessions_off_says_it_changes_nothing():
+def test_setup_after_a_child_turned_old_sessions_off_says_it_changes_nothing(spawned):
     setup_ran()
     by_child()
     assert switch() == (False, config.FILE)
@@ -247,7 +247,7 @@ def test_setup_after_a_child_turned_old_sessions_off_says_it_changes_nothing():
     assert setup.TURNED_OFF not in said
 
 
-def test_setup_doesnt_say_it_turned_off_what_the_person_did():
+def test_setup_doesnt_say_it_turned_off_what_the_person_did(spawned):
     setup_ran()
     config.set_value("memory", old_sessions.KEY, value=False, by="test")
     said = said_by_setup()
@@ -674,6 +674,7 @@ PATHS = {
     ("child", "relabel"): by_child_with("--relabel"),
     ("child", "waiting"): waiting_request("walk"),
     ("child", "waiting", "for a removal"): waiting_removal,
+    ("setup", "first_ingest"): lambda old, new: said_by_setup(),
     ("start", "spawn"): lambda old, new: start.spawn(["--walk", "--asked"]),
     ("start", "start_turn"): each_session(start.start_turn),
     ("start", "start_gone"): each_session(start.start_gone),
@@ -691,6 +692,7 @@ def test_every_way_a_read_starts_has_its_test():
     modes = set(re.findall(r"--([a-z]+)", ingest._parser().format_usage())) - {"asked"}
     started = {name for name in start.__all__ if inspect.isfunction(getattr(start, name))}
     assert {path[:2] for path in PATHS} == ({("child", mode) for mode in modes}
+                          | {("setup", "first_ingest")}
                           | {("start", name) for name in started}
                           | {("kind", kind) for kind in state.KINDS})
 
