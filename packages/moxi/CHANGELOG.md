@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The install list describes the result of the last question about a module's own
+  items. An unanswered question or a failed setup no longer leaves an earlier yes
+  saying that your settings changed.
+
 - `moxi install` no longer asks about a module's switches, its timers, its skills or its
   optional extras, and it comes out the same whoever runs it, you or an agent. A new
   install takes what Enter gave at each question: turns' removal guard goes on, every

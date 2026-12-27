@@ -184,6 +184,18 @@ def test_a_new_install_prints_the_whole_list(machine, released, monkeypatch, cap
     assert all(row["new"] for row in json.loads(capsys.readouterr().out)["choices"])
 
 
+def test_a_failed_setup_does_not_say_it_changed_your_setting(
+        machine, released, monkeypatch, capsys):
+    memory(machine, auto="on")
+    before = child(monkeypatch, capsys, do="begin")
+    _choice_list.note("own", "memory", "yes")
+    said = child(monkeypatch, capsys, do="end", module="memory", whole=True,
+                 before=before["lines"],
+                 failed=[{"module": "memory", "command": "moxi install memory"}])
+    assert f"Yours. See the setup result above\n{STILL_ON}" in said["text"]
+    assert "changed as you said" not in said["text"]
+
+
 def test_an_update_leaves_out_a_module_whose_setup_never_finished(machine, released, site,
                                                                   monkeypatch, capsys):
     memory(machine)
@@ -561,6 +573,15 @@ def test_ask_own_asks_nobody_and_never_twice(asked, monkeypatch, capsys):
     _settle.record_setup("demo", "0.1.0")
     assert choices.ask_own("demo", "Change it?", suggest=True) is None
     assert len(shown) == 1 and capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("answers", [[], ["a", "b", "c"]])
+def test_an_unanswered_question_does_not_inherit_a_yes(asked, answers):
+    _choice_list._begin()
+    asked(["y", *answers])
+    assert choices.ask_own("demo", "Run it once?", suggest=True) is True
+    assert choices.ask_own("demo", "Replace it?", suggest=False) is None
+    assert _choice_list._notes()["own"] == {}
 
 
 def test_a_person_changes_what_an_install_settled(machine):

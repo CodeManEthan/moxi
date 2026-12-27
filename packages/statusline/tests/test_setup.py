@@ -9,16 +9,18 @@ import io
 import json
 import os
 import stat
+import subprocess
 import sys
 
 import pytest
 
-from moxi import config, paths
+from moxi import _settle, config, paths
 from moxi import exit as codes
 from moxi_statusline import settings, setup, switch
 
 OWN = {"type": "command", "command": "/home/u/.claude/line.sh"}
-OLD_RENDER = "/old/env/bin/moxi-statusline-render"
+OLD_RENDER = (r"C:\old\env\Scripts\moxi-statusline-render.exe" if os.name == "nt"
+              else "/old/env/bin/moxi-statusline-render")
 
 
 def settings_file():
@@ -67,88 +69,119 @@ def nobody(monkeypatch):
 
 # -- setup ------------------------------------------------------------------------------
 
-def test_no_line_answered_yes_switches_with_the_default_items_and_records_it():
-    write_settings({})
-    term = Terminal("")
-    assert setup.setup(ask=term.ask, say=term.say) == 0
-    assert term.asked == [setup.QUESTION]
-    assert term.said == [switch.SWITCHED]
+@pytest.fixture
+def person(monkeypatch):
+    """Answers from a person who typed the install."""
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
+
+    def terminal(*answers):
+        term = Terminal(*answers)
+        monkeypatch.setattr("builtins.input", term.ask)
+        return term
+
+    return terminal
+
+
+@pytest.mark.parametrize("there", [True, False])
+@pytest.mark.parametrize("has_settings", [True, False])
+def test_first_install_without_a_line_sets_moxis_without_asking(monkeypatch, there, has_settings):
+    if has_settings:
+        write_settings({"theme": "dark"})
+    else:
+        settings_file().parent.mkdir(exist_ok=True, parents=True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: there)
+    monkeypatch.setattr("builtins.input", never)
+    said = []
+    assert setup.setup(say=said.append) == 0
+    assert said == [switch.SWITCHED]
     assert switch.is_moxis(line())
-    assert setup.recorded()["answer"] == "switch"
+    assert setup.recorded() is None
     assert settings.load()["show"] == setup.default_show()
 
 
-def test_no_line_answered_no_then_a_second_install_asks_nothing():
-    raw = write_settings({})
-    term = Terminal("n")
-    assert setup.setup(ask=term.ask, say=term.say) == 0
-    assert term.said == [setup.NOT_NOW]
-    assert setup.recorded()["answer"] == "no"
+def test_first_install_with_no_claude_code_leaves_claude_dir_absent(monkeypatch):
+    claude_dir = settings_file().parent
+    assert not claude_dir.exists()
+    monkeypatch.setattr("builtins.input", never)
+    said = []
+    assert setup.setup(say=said.append) == 0
+    assert said == []
+    assert not claude_dir.exists()
+
+
+@pytest.mark.parametrize("current", [None, OWN])
+def test_a_finished_setup_leaves_an_empty_setting_or_own_line_alone(person, current):
+    raw = write_settings({} if current is None else {"statusLine": current})
+    _settle.record_setup("statusline", "0.1.0")
+    term = person()
+    assert setup.setup(say=term.say) == 0
+    assert term.asked == []
+    assert term.said == [setup.NOT_NOW if current is None else setup.KEPT]
     assert settings_file().read_bytes() == raw
-    again = Terminal()
-    assert setup.setup(ask=never, say=again.say) == 0
-    assert again.said == [setup.KEPT]
-    assert settings_file().read_bytes() == raw
-
-
-def test_an_answer_neither_yes_nor_no_is_asked_again():
-    write_settings({})
-    term = Terminal("maybe", "yes")
-    assert setup.setup(ask=term.ask, say=term.say) == 0
-    assert len(term.asked) == 2 and term.asked[1].startswith("'maybe' is neither yes nor no")
-    assert switch.is_moxis(line())
-
-
-def test_input_that_ends_records_nothing():
-    write_settings({})
-    term = Terminal()
-    assert setup.setup(ask=term.ask, say=term.say) == 0
-    assert term.said[-1] == setup.NOT_NOW
     assert setup.recorded() is None
-    assert line() is None
 
 
-def test_keep_recorded_then_a_second_install_neither_asks_nor_offers(monkeypatch):
-    raw = write_settings({"statusLine": OWN})
-    setup.record("keep")
-    monkeypatch.setattr(setup, "offer", lambda *a, **k: pytest.fail("offered"))
-    term = Terminal()
-    assert setup.setup(ask=never, say=term.say) == 0
+@pytest.mark.parametrize(("current", "answer"), [(None, "no"), (OWN, "keep")])
+def test_a_recorded_answer_still_leaves_the_line_as_it_was(person, current, answer):
+    raw = write_settings({} if current is None else {"statusLine": current})
+    setup.record(answer)
+    term = person()
+    assert setup.setup(say=term.say) == 0
+    assert term.asked == []
     assert term.said == [setup.KEPT]
     assert settings_file().read_bytes() == raw
 
 
-def test_another_command_goes_to_the_offer(monkeypatch):
+def test_nobody_leaves_your_line_and_names_the_use_command(monkeypatch):
     raw = write_settings({"statusLine": OWN})
-    calls = []
-    real = setup.offer
-
-    def spy(settings, current, **kw):
-        calls.append((settings.path, current))
-        return real(settings, current, **kw)
-
-    monkeypatch.setattr(setup, "offer", spy)
-    term = Terminal()
-    assert setup.setup(ask=term.ask, say=term.say) == 0
-    assert calls == [(settings_file(), OWN)]
-    assert term.asked == [setup.DETECT_QUESTION]
-    assert term.said == ["Claude Code's status line is your own (/home/u/.claude/line.sh).",
-                         "", f"{switch.LEFT}."]
-    assert settings_file().read_bytes() == raw
-    assert setup.recorded() is None
-
-
-def test_nobody_at_the_keyboard_records_nothing_and_says_how(nobody):
-    raw = write_settings({})
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
+    monkeypatch.setattr("builtins.input", never)
     said = []
     assert setup.setup(say=said.append) == 0
-    assert said == [setup.NOT_NOW]
+    assert said[-1] == setup.KEPT
     assert setup.recorded() is None
     assert settings_file().read_bytes() == raw
+
+
+def test_a_real_unattended_install_setup_adds_moxis_line():
+    write_settings({})
+    done = subprocess.run([sys.executable, "-P", "-m", "moxi", "install", "statusline",
+                           "--setup-only"], stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=30)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert switch.SWITCHED in done.stdout
+    assert switch.is_moxis(line())
+
+
+def test_an_unfinished_setup_asks_again_then_recognizes_its_own_line(person):
     write_settings({"statusLine": OWN})
-    said.clear()
-    assert setup.setup(say=said.append) == 0
-    assert "is left as it is" in said[0] and "moxi statusline use" in said[1]
+    term = person()
+    assert setup.setup(say=term.say) == 0
+    assert term.asked == [f"{setup.PREVIEW_QUESTION} [Y/n] "]
+    assert setup.recorded() is None
+    term = person("no", "yes")
+    assert setup.setup(say=term.say) == 0
+    assert len(term.asked) == 2
+    assert switch.is_moxis(line())
+    term = person()
+    assert setup.setup(say=term.say) == 0
+    assert term.asked == []
+    assert "already uses Moxi's status line" in term.said[0]
+
+
+def test_a_line_appearing_after_setup_reads_settings_is_left_alone(monkeypatch):
+    write_settings({})
+    real = switch.render_command
+
+    def render():
+        write_settings({"statusLine": OWN})
+        return real()
+
+    monkeypatch.setattr(switch, "render_command", render)
+    said = []
+    assert setup.setup(say=said.append) == 1
+    assert line() == OWN
+    assert "changed since it was read" in said[0]
     assert setup.recorded() is None
 
 
@@ -157,19 +190,19 @@ def test_moxis_line_at_another_path_is_pointed_here_without_a_question():
                                    "refreshInterval": 2}})
     setup.record("no")
     term = Terminal()
-    assert setup.setup(ask=never, say=term.say) == 0
+    assert setup.setup(say=term.say) == 0
     assert line() == {"type": "command", "command": switch.render_command(),
                       "refreshInterval": 2}
     assert term.said == [f"Claude Code's status line now runs {switch.render_command()}"]
     term = Terminal()
-    assert setup.setup(ask=never, say=term.say) == 0
+    assert setup.setup(say=term.say) == 0
     assert term.said[0].startswith("Claude Code already uses Moxi's status line")
 
 
 def test_unreadable_settings_exit_1_and_change_nothing():
     raw = write_settings(b"{not json")
     term = Terminal()
-    assert setup.setup(ask=never, say=term.say) == 1
+    assert setup.setup(say=term.say) == 1
     assert "is not plain JSON" in term.said[0]
     assert term.said[1] == f"{switch.LEFT}."
     assert settings_file().read_bytes() == raw
@@ -227,9 +260,10 @@ def test_a_switch_over_no_line_keeps_the_saved_items(who, monkeypatch):
     if who == "use with nobody":
         monkeypatch.setattr(sys, "stdin", io.StringIO(""))
         assert setup.use(say=print) == 0
+    elif who == "setup":
+        assert setup.setup(say=print) == 0
     else:
-        run = setup.use if who.startswith("use") else setup.setup
-        assert run(ask=Terminal("y").ask, say=print) == 0
+        assert setup.use(ask=Terminal("y").ask, say=print) == 0
     assert switch.is_moxis(line())
     assert settings.load()["show"] == SAVED
 
