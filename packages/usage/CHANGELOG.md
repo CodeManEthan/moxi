@@ -13,6 +13,11 @@
   no `Edit` of one, nothing in the project folders. The refusal of another file type
   there names the words file. `hand_in` counts these steps by the same list.
 
+- usage's doctor rows come in a few seconds on an index of millions of requests that is
+  not in memory. The `index` row counts the requests from two small indexes, and says so
+  when there is no time left for them; the rest of the row is the same.
+  `models.unpriced` looks at the newest 100,000 requests when the last 30 days hold more,
+  and says since when; `points` counts attributed requests up to 100,000, then says `over`.
 - The doctor's `points` row counts the requests with an account from the stored claims, in
   under a second on an index of millions of requests, where it took longer than the doctor
   waits and usage showed no rows. Its number and words are the same.
