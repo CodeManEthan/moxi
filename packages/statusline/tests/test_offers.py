@@ -8,8 +8,6 @@ there too and checked gone.
 from __future__ import annotations
 
 import io
-import os
-import subprocess
 import json
 import re
 import shlex
@@ -24,7 +22,7 @@ from statusline_kit import config_file
 from test_detect import ALL
 from test_setup import Terminal, line, person, settings_file, write_settings  # noqa: F401 -- person fixture
 
-from moxi_statusline import offers, pieces, setup, switch
+from moxi_statusline import offers, pieces, setup, shell, switch
 from moxi_statusline.cli import main
 
 SEGMENTS = ["cache", "usage"]
@@ -58,8 +56,12 @@ def own(tmp_path):
     ran = tmp_path / "ran"
     script.write_text(f"open({str(ran)!r}, 'a').write('ran\\n')\n" + textwrap.dedent(ALL),
                       encoding="utf-8")
-    argv = [sys.executable, str(script)]
-    command = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    kind = shell.find().kind
+    if kind == "powershell":
+        argument = "'" + str(script).replace("'", "''") + "'"
+    else:
+        argument = shlex.quote(script.as_posix())
+    command = f"{switch.render_command(sys.executable, kind=kind)} {argument}"
     value = {"type": "command", "command": command, "padding": 1}
     raw = write_settings({"statusLine": value})
     return value, raw, ran
@@ -81,7 +83,7 @@ def test_switch_shows_what_the_old_line_did_plus_what_it_lacked(own, throwaway, 
     assert ran.read_text() == "ran\n"
     said = "\n".join(term.said)
     assert ("Your status line shows: dir, branch, model, effort, context, 5h/7d limits | "
-            "session, transcript, lines, cost") in said
+            "session, transcript, lines, cost") in said, said
     assert 'It also shows other text (it may be only labels or separators): "' in said
     assert "Moxi's line would add: cache timer" in said
     assert f"Yes: {offers.SWITCH_MATCHED}" in term.asked[1]
