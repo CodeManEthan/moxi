@@ -48,10 +48,12 @@ class Table:
     unlisted one and what `errors` names for a listed one; `parent` re-reads a pid's
     parent, from `reparented` first; `image` is the file a listed pid runs; `script_text`
     answers from `scripts`, and an empty text for any other path. `session` answers
-    `first`, the pid of the first process of the run's session (None: nothing to see)."""
+    `first`, the pid of the first process of the run's session (None: nothing to see).
+    `started_by_launchd` answers from `jobs`, the pids `launchctl list` names, and raises
+    `Unread` when `jobs` is None."""
 
     def __init__(self, procs, *, is_windows=False, loose=False, errors=None, reparented=None,
-                 scripts=None, first=None):
+                 scripts=None, first=None, jobs=()):
         self.scripts = {f"{VENV}/moxi": ENTRY, WIN_MOXI: ENTRY} if scripts is None else scripts
         self.procs = {p.pid: p for p in procs}
         self.windows = is_windows
@@ -59,6 +61,7 @@ class Table:
         self.errors = errors or {}
         self.reparented = reparented or {}
         self.first = first
+        self.jobs = jobs
         self.reads: list[int] = []
         self.asked_slots = 0
 
@@ -84,6 +87,11 @@ class Table:
 
     def session(self, pid):
         return self.first
+
+    def started_by_launchd(self, pid):
+        if self.jobs is None:
+            raise Unread(pid, "launchctl list failed (exit 1)")
+        return pid in self.jobs
 
     def slots_loose(self):
         self.asked_slots += 1
@@ -471,6 +479,40 @@ def test_a_launchd_job_naming_the_tmux_pid_stops_it():
                                                  "slots")
 
 
+def test_launchd_list_names_every_running_pid_and_the_view_reads_it_once(monkeypatch):
+    text = textwrap.dedent("""\
+        PID\tStatus\tLabel
+        -\t0\tcom.apple.something
+        4121\t0\tmoxi.slots.server
+        77\t0\tcom.example.other
+        """)
+    assert _view.launchd_pids(text) == {4121, 77}
+    calls = []
+
+    def fake_run(argv, **_kw):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=text.encode(), stderr=b"")
+
+    monkeypatch.setattr("moxi.proc.run", fake_run)
+    view = _view.MacView(uid=501)
+    assert view._launchd_units() == {4121: "moxi.slots.server"}
+    assert view.started_by_launchd(4121) is True
+    assert view.started_by_launchd(77) is True
+    assert view.started_by_launchd(3) is False
+    assert calls == [["launchctl", "list"]]
+
+
+def test_a_launchd_list_the_view_cannot_read_is_unread(monkeypatch):
+    def fake_run(argv, **_kw):
+        return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"no")
+
+    monkeypatch.setattr("moxi.proc.run", fake_run)
+    with pytest.raises(Unread) as caught:
+        _view.MacView(uid=501).started_by_launchd(12)
+    assert caught.value.error == "launchctl list failed (exit 1)"
+    assert _view._View().started_by_launchd(1) is True
+
+
 @pytest.mark.parametrize("line, unit", [
     (b"0::/user.slice/user-1000.slice/user@1000.service/app.slice/moxi-slots-server.service\n",
      "moxi-slots-server.service"),
@@ -804,6 +846,36 @@ def test_a_run_whose_sessions_first_process_is_not_above_it_is_cut_off(adopter):
 def test_a_session_a_manager_adopted_is_cut_off(adopter, below):
     procs = cut_chain(*below, *ADOPTERS[adopter])
     assert walk(Table(procs, first=RUN + len(below) - 1), run()) == CUT
+
+
+@pytest.mark.parametrize(("below", "jobs", "expected"), [
+    ((ME,), (), CUT),
+    ((ME, SHELL), (), CUT),
+    ((ME, SHELL), "under", None),
+], ids=["the-run", "a-shell", "a-launchd-job"])
+def test_launchds_own_session_cuts_off_what_launchd_adopted(below, jobs, expected):
+    procs = cut_chain(*below, *ADOPTERS["launchd"])
+    if jobs == "under":
+        jobs = {RUN + len(below) - 1}
+    assert walk(Table(procs, first=1, jobs=jobs), run()) == expected
+
+
+def test_an_unreadable_launchd_list_ends_the_walk_unread():
+    procs = cut_chain(ME, *ADOPTERS["launchd"])
+    got = walk(Table(procs, first=1, jobs=None), run())
+    assert got == Undecided("N1", "unread", RUN, "moxi", "launchctl list failed (exit 1)")
+
+
+def test_a_topmost_session_leader_that_is_not_launchd_records():
+    assert walk(Table(cut_chain(ME, SHELL, p(["/usr/bin/tini", "--", "bash"])),
+                      first=1), run()) is None
+
+
+def test_what_the_climb_finds_in_launchds_session_still_wins():
+    view = Table(cut_chain(ME, p(["claude"]), *ADOPTERS["launchd"]), first=1)
+    assert walk(view, run()) == Evidence("E2", RUN + 1, "claude", "claude")
+    assert _walk.agent(view, run()) == "claude"
+    assert _walk.first_module(view, run()) is None
 
 
 @pytest.mark.parametrize("host", [
