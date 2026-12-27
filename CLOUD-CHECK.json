@@ -1,0 +1,17 @@
+{
+  "tip": "e32aa779e95b685caf3cdbf27203b295443c1ec1",
+  "base": "525ee4ccaf45b3e4dd5b5690291c20a17be6d269",
+  "command": "uv run --locked moxi-dev check --base 525ee4ccaf45b3e4dd5b5690291c20a17be6d269",
+  "exit": 75,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 2055,
+  "notes": "launcher suite ended at its 1800 s bound at ~99% with no test failures seen (still running at the cut: tests/test_browser_home_launches.py among others; slow browser tests up to 105 s each); all static steps passed. git 2.43.0 (git-core PPA blocked by proxy); skipped count is as of the cut."
+}
