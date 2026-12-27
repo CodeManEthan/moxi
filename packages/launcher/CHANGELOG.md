@@ -72,11 +72,11 @@
   when no start-list text reaches the launch. If the estimate needs the log, a
   versioned log missing a required table makes the launcher's share unknown.
 - `moxi launcher preview` prints what a launch's agent would read at its start: turns'
-  count (interface 17) of every installed package's start preview, one row each, the
-  total in tokens at 4 characters a token, the start text's room, what is off for this
-  launch or every agent, and the person's own instruction files apart from the total;
-  `--json` adds `start_cost` and `start_cost_problem`. The launcher answers for its own
-  share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
+  count (interface 18) of every installed package's start preview, one row each, the
+  total at 3 characters a token on Claude Code and 4 on other tools, the start text's
+  room, what is off for this launch or every agent, and the person's own instruction files
+  apart from the total. `--json` adds `start_cost` and `start_cost_problem`. The launcher
+  answers for its own share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
   Codex or ACP session's start lines, the handoff lines read from the launch log opened
   read-only, its helpers' instructions and lines, and its `moxi-handoff` skill.
   `api.start_count` asks for the count; `api.preview`, `run`, the page and a relaunch

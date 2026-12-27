@@ -6,7 +6,7 @@ turns reads `GUARDS` from the `moxi.turns.guards` entry `usage`, so the guards' 
 Claude, Codex, OpenCode (a child session's, through turns' plugin), Antigravity, Grok
 Build and Muse Code, the harnesses where it can read a subagent's own size while the
 subagent runs, and runs only when turned on: by usage's switch `ceiling.enabled`, which
-the install asks about, or by naming `usage.ceiling` on turns' `guards.run`. The stop covers every tool call of the
+an install leaves off, or by naming `usage.ceiling` on turns' `guards.run`. The stop covers every tool call of the
 main loop on Claude, Codex and OpenCode, and runs in a session whose launch stamped a stop mark
 (`stop.on_for`), or where `guards.run` names `usage.stop`. Its self-relaunch mode permits
 that relaunch as wrap-up; its queue mode leaves the next run to the queue. Each judge

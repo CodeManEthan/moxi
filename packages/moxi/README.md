@@ -124,16 +124,44 @@ commands:
   step by step, leaving out each module installed in any state, a broken one too, and
   stopping there. It is `[]` for an installed module, and null when a row on the way
   doesn't say what it requires or the way reaches a module the catalogue doesn't list.
-- `moxi install <module>` installs a module with the modules it requires, runs its setup,
-  and offers each optional extra with a line saying what it enables. `--with`,
-  `--without`, `--all` and `--none` answer ahead. `moxi install <module> --setup-only`
-  runs an installed module's setup again and records the version it ran at, installing
-  nothing and reaching no index, so it works for a module that isn't on PyPI or was
-  installed by other means. It is the doctor's fix when a module's setup last ran at
-  another version. `moxi install <module> --units-only` writes an installed module's
-  daemons and timers alone, installing nothing and reaching no index, with no setup,
-  skills or questions: the fix `moxi doctor` names for a unit that is missing, changed
-  or no longer declared.
+  `moxi modules --choices` lists what your installs left on, what is your own and what is
+  off, each with the command that changes it, then the modules you don't have. Name a
+  module to see only its lines and the modules it offers. `--json` prints
+  `{choices, not_installed}`: each choice has `module`, `state` (`on`, `off` or `yours`),
+  `words`, `change` (the command), `key` (its setting, or null) and `new` (whether the
+  last install added or changed it), and each module not installed has `name`, `words`
+  and `add`. It exits 1 when part of the list can't be read, with the reason on standard
+  error, and 3 for a module that isn't installed.
+- `moxi install <module>` installs a module with the modules it requires, runs their
+  setup, and ends with a list of what is on, what is your own, what is off and what isn't
+  installed, with the commands that change each. It asks nothing about switches, timers,
+  skills or extras, and does the same whoever runs it:
+  - a new module's install choices (its `QUESTIONS`, the switches it names for the
+    install) stay off, but for those in its `QUESTIONS_YES`, which a new install turns on;
+  - a new timer that has a switch is written off, and a timer whose command or schedule
+    changed goes off again, which the install says;
+  - a module's skills are placed only with `--skills`;
+  - an extra is installed only when `--with` names it, or with `--all` (`--without`
+    leaves some out).
+
+  Whatever was set or answered before stays as it is. When you install a module again, its
+  setup runs again, no choice changes but a changed timer's, and only what is new or
+  changed is listed. A choice whose setting `needs` a module that isn't installed waits
+  for that module. A module's own setup may still ask you about something that was yours
+  before Moxi; its README says what.
+  An install that you stop prints the command that finishes it, with everything you typed.
+  One that was killed prints nothing: run `moxi install <module>` again, and it finishes
+  the setup of each required module and each installed extra that was left without one.
+  Both then print the whole list. When a setup, a unit
+  or a skill fails, the list says so on top, with the command to run again, and the exit
+  is 1.
+  `moxi install <module> --setup-only` runs an installed module's setup again and records
+  the version it ran at, installing nothing and reaching no index, so it works for a
+  module that isn't on PyPI or was installed by other means. It is the doctor's fix when
+  a module's setup last ran at another version. `moxi install <module> --units-only`
+  writes an installed module's daemons and timers alone, installing nothing and reaching
+  no index, with no setup, skills or questions: the fix `moxi doctor` names for a unit
+  that is missing, changed or no longer declared.
   It restarts a daemon only when its own unit changed, so a second run with nothing to
   change writes nothing and says the units are current; it takes `--replace` and no
   other option. Writing a timer that will run turns it on, which is for the person at
@@ -143,20 +171,13 @@ commands:
   one at the keyboard, or inside an agent's session, such a timer is left unwritten with
   one line naming the command to run in your own terminal, and a timer whose switch
   other units share waits while that switch reads on. It exits 1 when a unit failed,
-  else 3 when it left a timer for the person, else 0. The full install asks about a new
-  timer's switch only of the person at the keyboard too. A module's install questions (its `QUESTIONS`, switches it asks about
-  once per machine) are asked `[y/N]`, or `[Y/n]` where the module's `QUESTIONS_YES`
-  suggests yes. With no one at the keyboard (no terminal on standard input, or a run
-  inside an agent's session) nothing is asked, written or recorded: each key keeps its
-  default, one line counts the choices left for the Settings page or `moxi config set`,
-  and a later install at a terminal asks them. A question whose setting `needs` a module
-  that isn't installed waits for that module: it isn't asked or counted until then.
+  else 3 when it left a timer for the person, else 0.
   `--set KEY=VALUE` sets one of the module's settings before its setup runs, so setup
   already goes by it: `moxi install memory --set recall.max_points=3`. Give it once per
   setting, and write `--set MODULE:KEY=VALUE` for an extra or a required module that the
   same install sets up. The value is checked as `moxi config set` checks it; one that is
-  refused stops that module's setup, and the install exits 1. An install question whose
-  setting you give this way isn't asked. A timer's switch is refused, since an install
+  refused stops that module's setup, and the install exits 1. An install choice you give
+  this way counts as answered. A timer's switch is refused, since an install
   turns no timer on for you, and so is a value for a module the install didn't set up:
   each names the command to run instead. When an install stops before a value was set, it
   names the value, and the command it prints to go on gives it again. `--set` also works
@@ -221,13 +242,15 @@ commands:
   changed in between is refused and the yes given back. Without the launcher, with no door
   to the operator, or where the fence can't be read, it is refused (exit 3) with the
   command for the operator to run at their own terminal.
-- Each key that is one of the module's install questions carries `install` in `show
-  --json`: the question, whether it is answered and whether it is suggested on. A key
-  counts as answered when an install recorded it or the config file sets it, the same
-  test that keeps an install from asking it, and `show` itself records nothing. `moxi
-  config answer <module> <key> on|off` answers one from outside an install, as the
-  Settings page does: it sets the key as `moxi config set` does and records it, so no
-  install asks it again. A key that is not an install question is refused (exit 3).
+- Each key that is one of the module's install choices carries `install` in `show
+  --json`: `question` (what it switches, in words), `answered` (somebody chose its
+  value), `suggested` (a new install turns it on) and `settled` (it stands as an install
+  left it, and nobody has chosen). `moxi config set`, `unset` and `answer` count as
+  choosing, also where the value stays the same, and so do `--set` and a value written
+  into the config file by hand. A timer's switch that an install sets off is settled
+  again, whoever had chosen. `show` itself records nothing. `moxi config answer
+  <module> <key> on|off` sets one as `moxi config set` does. A key that is not an install
+  choice is refused (exit 3).
 - A module may keep one TOML table of rows in a file of its own, which it reads, checks
   and writes itself, and name it in its announcement's `CONFIG_TABLES`
   (`{"defaults": "package.module:NAME"}`, listed by `moxi modules --json` as
@@ -343,6 +366,27 @@ system's shell, a POSIX shell on Linux and macOS and PowerShell on Windows, wher
 reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One word reads back the
 same in PowerShell 7 only: one with a space after an odd number of double quotes that each
 come right after a backslash. An empty list of words has no line (`ValueError`).
+
+A module names the switches an install settles in its announcement's `QUESTIONS`, and
+those a new install turns on in `QUESTIONS_YES`. They get their lines in the list by
+themselves, as its timers, services and skills do. Of the units a module declares at run
+time (`UNITS_FROM`), those that give `command` are its own and get lines; one that gives
+`argv` counts as registered by somebody and gets none. A module adds lines of its own with
+`CHOICES`, which names a function (`package.module:function`) that takes the environment
+and returns a list of `moxi.choices.Choice(module, state, words, change)`. It only reads,
+and returns at once. A core that doesn't know `CHOICES` ignores it.
+`moxi.choices.listed(modules)` gives every line.
+
+A setup asks the person with `moxi.choices.ask_own(module, question, suggest=False)`, and
+only about something that was theirs before Moxi and that a yes would change. The answer
+is True, False or None. None means that nobody answered, as when no person is at the
+terminal or the module's setup has finished here before. The setup then leaves what is the
+person's as it is. In a setup that `moxi install` runs, a person is there when a person
+typed the install, in the terminal they typed it in, or ran a script of theirs there that
+installs. An agent's install, a timer's or a service's, and that of a script with nobody
+at its terminal have nobody, and so has a setup step that no install started, whatever its
+environment says. `moxi.terminal.person()` itself is False in every setup an install runs,
+since Moxi started it, so a setup asks with `ask_own` and not by that test.
 
 ## The harness table
 
@@ -479,8 +523,8 @@ behalf, and `moxi uninstall` removes what it wrote:
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
   set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
   that is set), and the same folders of every other account the core setting `accounts`
-  lists. `moxi install` asks before it places a module's skills; `--skills` and
-  `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
+  lists. `moxi install` places a module's skills only with `--skills`; once placed, later
+  installs keep them up to date. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
   `skills.harnesses` and `harnesses` choose the agents and folders. A module can have one
   item copied on every system, with `form="copy"` on its `moxi.place.Item`.
@@ -521,9 +565,9 @@ behalf, and `moxi uninstall` removes what it wrote:
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
-  in the way is first compared with the module's: equal, it is replaced; different,
-  `moxi install` asks at a terminal, refuses
-  without one, and replaces it without asking with `--accept-diff`. A place that fails
+  in the way is first compared with the module's under `--replace`: equal, it is
+  replaced; different, `moxi install` asks at your own terminal, refuses anywhere else,
+  and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
   The core records every module daemon and timer write in `unit-writes.json`. Python code
@@ -574,7 +618,9 @@ moxi install <module>
 ```
 
 `moxi install memory`, for example, installs memory with turns, sessions and secrets,
-which it requires, runs their setup, and asks about memory's optional extras.
+which it requires, and runs their setup. It ends with a list of what is on, what is off
+and what else you can add, such as memory's optional extras, with the commands for it.
+`moxi modules --choices` shows that list again.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as

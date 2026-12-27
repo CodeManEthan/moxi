@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi-dev check` and `moxi-dev contract` know the core's new public module
+  `moxi.choices`, so a module may import it.
 - The contract check gains check 10, which refuses a failing or warning doctor row in
   `src/` without `problem=` or with its words in a form they don't take, but in the
   files a package's `tests/rows-pending.txt` lists, and check 11, which refuses a
