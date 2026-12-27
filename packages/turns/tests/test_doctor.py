@@ -6,8 +6,10 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +17,8 @@ from conftest import write_config
 from moxi import doctor as moxi_doctor
 from moxi import modules
 from moxi import proc as moxi_proc
+from moxi.cli import main as moxi_main
+from moxi_dev.testing import short_root
 from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, held_copy,
                         hooktimes, listeners, module, opencode, opencode_plugin, pi_setup)
 from moxi_turns.acp import profiles
@@ -66,6 +70,95 @@ def registry(monkeypatch):
 
     monkeypatch.setattr(listeners, "load", load)
     return holder
+
+
+@pytest.fixture
+def doctor_commands(monkeypatch, no_harnesses):
+    from moxi_turns import claude_setup
+
+    commands = ("claude", "opencode")
+    monkeypatch.setattr(claude_setup, "_claude", lambda: commands[0])
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: commands[1])
+    monkeypatch.setattr(doctor, "_found_command",
+                        lambda word: word if word in commands else None)
+    monkeypatch.setattr(doctor.os, "cpu_count", lambda: 8)
+    return claude_setup
+
+
+def test_version_commands_start_side_by_side_once_per_doctor(
+    doctor_commands, monkeypatch, turns_env,
+):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    opencode_plugin.place()
+    target = opencode_plugin.plugin_dir() / opencode_plugin.PLUGIN_FILE
+    both = threading.Barrier(2)
+    calls = []
+
+    def answer(argv, **kwargs):
+        cmd = tuple(argv)
+        calls.append(cmd)
+        if cmd in (("claude", "--version"), ("opencode", "--version")):
+            both.wait(timeout=3)
+        output = {"claude": b"2.1.296 (Claude Code)", "opencode": b"1.19.5"}
+        if cmd == ("opencode", "debug", "config"):
+            stdout = json.dumps({"plugin_origins": [{"spec": target.as_uri()}]}).encode()
+        else:
+            stdout = b"[]" if "plugin" in argv else output[argv[0]]
+        return types.SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", answer)
+    monkeypatch.setattr(doctor_commands, "_run", lambda argv: types.SimpleNamespace(
+        returncode=0, stdout=answer(argv).stdout.decode(), stderr=""))
+    rows = rows_by_name()
+    assert rows["claude code"].state == "ok"
+    assert rows["OpenCode binary (experimental host)"].state == "ok"
+    assert rows["ACP opencode"].state == "ok"
+    assert rows[opencode_plugin.ROW].state == "ok"
+    assert sorted(calls) == [
+        ("claude", "--version"), ("claude", "plugin", "list", "--json"),
+        ("opencode", "--version"), ("opencode", "debug", "config")]
+
+
+def test_the_core_doctor_keeps_turns_rows_with_an_unanswered_command(
+    doctor_commands, monkeypatch, capsys,
+):
+    entered, release, finished = (threading.Event() for _ in range(3))
+
+    def open_version(argv, **kwargs):
+        return types.SimpleNamespace(returncode=0, stdout=b"1.19.5", stderr=b"")
+
+    def claude(argv):
+        if "--version" in argv and not release.is_set():
+            entered.set()
+            try:
+                release.wait(20)
+            finally:
+                finished.set()
+        return types.SimpleNamespace(
+            returncode=0, stdout="[]" if "plugin" in argv else "2.1.296 (Claude Code)", stderr="")
+
+    monkeypatch.setattr(moxi_proc, "run", open_version)
+    monkeypatch.setattr(doctor_commands, "_run", claude)
+    monkeypatch.setattr(doctor, "PROBES_DEADLINE_S", 0.3, raising=False)
+    try:
+        capsys.readouterr()
+        moxi_main(["doctor", "turns", "--json"])
+        assert entered.is_set()
+        rows = json.loads(capsys.readouterr().out)
+        by_name = {row["name"]: row for row in rows if row["module"] == "turns"}
+        assert "DOCTOR" not in by_name
+        late = by_name.pop("claude code")
+        assert late["state"] == "warn"
+        assert late["problem"] and late["fix_words"]
+        assert late["fix_command"] == "moxi doctor turns"
+        release.set()
+        assert finished.wait(5)
+        expected = [name for name in rows_by_name() if name != "claude code"]
+        assert [name for name in by_name if name in expected] == expected
+    finally:
+        release.set()
+        if entered.is_set():
+            assert finished.wait(5)
 
 
 def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
@@ -477,7 +570,7 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
         server = codex_hooks.IpcHookServer(
             Harness(), codex_hooks.hooks_name("codex-0123456789ab"), times=rec).start()
     else:
-        server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
+        server = codex_hooks.HookServer(Harness(), Path(short_root()) / "h.sock", times=rec).start()
     try:
         monkeypatch.setattr(codex_hooks, "_STARTED", time.time() - 0.25)
         for event, data in (("UserPromptSubmit", {"session_id": "thread-1"}),

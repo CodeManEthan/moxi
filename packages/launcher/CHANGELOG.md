@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor's scratch scan starts alongside the harness help checks. When it
+  misses its deadline, the other rows still come and the scratch row asks you to retry.
+
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.

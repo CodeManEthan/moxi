@@ -44,7 +44,9 @@ import os
 import re
 import stat
 import threading
+import time
 from collections.abc import Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 
@@ -55,6 +57,13 @@ from .errors import RoundsError
 
 #: How long one git read gets to answer.
 GIT_TIMEOUT_S = 60.0
+#: The doctor's deadline, set only in the workers reading sweep candidates.
+sweep_deadline: ContextVar[float | None] = ContextVar("sweep_deadline", default=None)
+
+
+class SweepDeadline(Exception):
+    """The doctor stopped waiting for its dry run."""
+
 #: The variable that hands a check the passing checks rounds recorded for its build.
 #: Only rounds sets it, on the commands of the call that made the list, so `git_env`
 #: drops any value the caller held.
@@ -240,9 +249,19 @@ class Git:
         that tells the failures apart in words of its own. `timeout_s` is `GIT_TIMEOUT_S`
         when None. Inside `kept_rows.recording()` the answer is recorded
         (`kept_rows.GIT`)."""
-        found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
-                             timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
-                             asks=True)
+        limit_s = GIT_TIMEOUT_S if timeout_s is None else timeout_s
+        deadline = sweep_deadline.get()
+        if deadline is None:
+            found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                                 timeout_s=limit_s, asks=True)
+        else:
+            left_s = deadline - time.monotonic()
+            if left_s <= 0:
+                raise SweepDeadline
+            found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                                 timeout_s=min(limit_s, left_s), grace_s=0, asks=True)
+            if found.state == core_git.TIMED_OUT and left_s <= limit_s:
+                raise SweepDeadline
         if kept_rows.current() is not None:
             kept_rows.record(kept_rows.GIT, (str(self.root), tuple(args), stdin_data),
                              (found.code, found.out))

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor's leftovers scan starts after it reads the logs and checks candidates'
+  Git state concurrently. A slow scan gives its own warning at the lanes' deadline.
+
 - Build timing keeps readable landings and stretches when a passing check's time
   cannot be read. The build clock starts at the first builder claim, or at commission
   if there is no claim. Landing times with ISO offsets count by their UTC instant.

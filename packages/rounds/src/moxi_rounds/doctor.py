@@ -130,8 +130,8 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - leftovers: the sweep's dry run (`sweeping.account`). `ok` when no folder of an ended
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
-  would go. The scan starts on its own thread after the check lock row. If it is still
-  running after the late lane rows, the doctor waits for it then. A log that the log
+  would go. The scan starts when the logs have been read. If it is still running at
+  the lanes' deadline, its row warns that it did not finish. A log that the log
   rows found readable is folded only when it names a folder still on this machine. Like
   every row it
   only reads: it takes no lock and removes nothing.
@@ -172,7 +172,7 @@ GIT_TIMEOUT_S = 5.0
 _REBUILD = "moxi rounds list"
 #: How long a lane has to answer to stand right after the check lock row.
 LANES_WAIT_S = 6.0
-#: When to stop waiting for lane answers, from the start of rounds' rows. The core
+#: When to stop waiting for lane answers and the leftovers scan, from the start of rounds' rows. The core
 #: gives the module 10 seconds in all.
 LANES_DEADLINE_S = 8.5
 #: How many logs one row names before it counts the rest.
@@ -201,13 +201,13 @@ def rows() -> Iterator[Row]:
     yield from _round_dirs(len(homes), unresolved)
     readable: dict[Path, bool] = {}
     yield from _logs(homes, readable)
+    scan = _Asked("leftovers", partial(_leftovers, readable, deadline=deadline))
     yield _index(homes)
     yield from ci.row()
     yield from _queues()
     yield from _notice_timer()
     yield from _locks()
     yield _check_lock()
-    scan = _Asked("leftovers", partial(_leftovers, readable))
     late = []
     for lane in asked:
         if lane.answered(wait_until):
@@ -817,7 +817,7 @@ class _Asked[T]:
 
 def _as_they_answer(asked: list[_Asked[Row]], scan: _Asked[Row | None] | None,
                    deadline: float) -> Iterator[Row]:
-    """Read ready rows, finish the lanes at `deadline`, then wait for the scan."""
+    """Read ready rows and stop waiting for lanes and the scan at `deadline`."""
     left = list(asked)
     while left:
         # A scan error is raised after the lane rows.
@@ -838,7 +838,7 @@ def _as_they_answer(asked: list[_Asked[Row]], scan: _Asked[Row | None] | None,
         if left and not done:
             left[0].answered(min(deadline, time.monotonic() + 0.1))
     if scan is not None:
-        row = scan.row()
+        row = scan.row() if scan.answered(deadline) else _leftovers_late()
         if row is not None:
             yield row
 
@@ -1100,9 +1100,19 @@ def _small_fixes() -> Iterator[Row]:
 
 # -- leftovers -------------------------------------------------------------------------------
 
-def _leftovers(readable: Mapping[Path, bool] | None = None) -> Row | None:
+def _leftovers_late() -> Row:
+    return Row(MODULE, "leftovers", "warn", "the leftovers scan had not finished when "
+               "the doctor stopped waiting",
+               problem="The leftovers scan had not finished when the doctor stopped waiting",
+               fix_words="Try the rounds checks again",
+               fix_command=["moxi", "doctor", MODULE])
+
+
+def _leftovers(readable: Mapping[Path, bool] | None = None, *,
+               deadline: float | None = None) -> Row | None:
     from . import settings as own
     from . import sweeping
+    from .gitreads import SweepDeadline
 
     try:
         settings = own.load()
@@ -1110,7 +1120,9 @@ def _leftovers(readable: Mapping[Path, bool] | None = None) -> Row | None:
         # The settings' own row says what is wrong with them.
         return None
     try:
-        swept = sweeping.account(settings=settings, readable=readable or {})
+        swept = sweeping.account(settings=settings, readable=readable or {}, deadline=deadline)
+    except SweepDeadline:
+        return _leftovers_late()
     except (RoundsError, OSError) as exc:
         return Row(MODULE, "leftovers", "warn", "the sweep's dry run could not read what "
                    f"ended builds left: {getattr(exc, 'reason', exc)}")

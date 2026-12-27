@@ -71,9 +71,12 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
+import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -86,8 +89,8 @@ from moxi import files, owned, times
 from . import builds, checking, flows, folders, log, paths, places, removal, steps
 from . import settings as own
 from . import state as states
-from .errors import NoLog, RoundsError, SharedFolder, Unmet, Unreadable
-from .gitreads import Git, GitError
+from .errors import NoLog, RoundsError, SharedFolder, UnfencedTest, Unmet, Unreadable
+from .gitreads import Git, GitError, SweepDeadline, sweep_deadline
 
 #: The command that removes what the dry run says would go.
 REMOVE = "moxi rounds drop --leftovers --remove"
@@ -283,15 +286,16 @@ def _trash_log(env=None) -> owned.TrashLog:
     return owned.TrashLog(removal.trash_dir(env), log_file(env), LOG_MAX_BYTES)
 
 
-def account(*, settings=None, readable: Mapping[Path, bool] = _NONE) -> Swept:
+def account(*, settings=None, readable: Mapping[Path, bool] = _NONE,
+            deadline: float | None = None) -> Swept:
     """The dry run: what a removing run would take and what it would keep, and why.
     Takes no lock and writes nothing; the doctor's row reads it. `readable` are the round
     logs the caller has found to read as a round's, each with whether its round has
     ended: of these, only those that can say anything of a folder still on this machine
     are folded (`_names_a_place`), with the same answer. A removing run reads every
-    log."""
+    log. With the doctor's `deadline`, candidates' Git reads run side by side."""
     settings = own.load() if settings is None else settings
-    return _sweep(settings, removing=False, readable=readable)
+    return _sweep(settings, removing=False, readable=readable, deadline=deadline)
 
 
 def run(*, remove: bool, settings=None) -> Swept:
@@ -325,14 +329,23 @@ def _now() -> float:
     return time.time()
 
 
-def _sweep(settings, *, removing: bool, readable: Mapping[Path, bool] = _NONE) -> Swept:
+def _sweep(settings, *, removing: bool, readable: Mapping[Path, bool] = _NONE,
+           deadline: float | None = None) -> Swept:
     began = _monotonic()
     records = _records(settings, readable=readable)
     trash, timed_out = _trash(removing=removing, began=began)
     processes = owned.Processes()
     leftovers = []
-    for candidate in _by_place(records.candidates):
-        found = _judge(candidate, records, settings, processes)
+    candidates = _by_place(records.candidates)
+    if deadline is None:
+        judged = ((candidate, _judge(candidate, records, settings, processes))
+                  for candidate in candidates)
+    else:
+        checked = list(_read_ahead(candidates, records, settings, deadline))
+        # The use check reads the process table after the scan's own Git commands end.
+        judged = ((candidate, _remaining(candidate, found, records, settings, processes))
+                  for candidate, found in checked)
+    for candidate, found in judged:
         if found is None:
             continue
         if isinstance(found, removal.Kept):
@@ -515,10 +528,56 @@ def _judge(candidate: Candidate, records: _Records, settings,
            processes: owned.Processes) -> removal.Proven | removal.Kept | None:
     """A, B, C, D and E for one candidate, in that order: `Proven` when all hold, else
     `Kept` with the first that fails, or None when nothing is at its place."""
-    kept = _open_here(candidate, records)
-    if kept is not None:
-        return kept
-    found = _owned_and_clean(candidate, settings)
+    found = _open_here(candidate, records) or _owned_and_clean(candidate, settings)
+    return _remaining(candidate, found, records, settings, processes)
+
+
+def _read_ahead(candidates: list[Candidate], records: _Records, settings,
+                deadline: float) -> Iterator[tuple[Candidate, removal.Proven | removal.Kept | None]]:
+    """Read A and B side by side, then give the answers in candidate order."""
+    wanted: queue.SimpleQueue = queue.SimpleQueue()
+    answers = [Future() for _ in candidates]
+    for candidate, answer in zip(candidates, answers, strict=True):
+        wanted.put((candidate, answer))
+
+    def work() -> None:
+        sweep_deadline.set(deadline)
+        while time.monotonic() < deadline:
+            try:
+                candidate, answer = wanted.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                try:
+                    found = _open_here(candidate, records) or _owned_and_clean(candidate, settings)
+                except UnfencedTest:
+                    raise
+                except Exception as exc:
+                    answer.set_exception(exc)
+                else:
+                    answer.set_result(found)
+            except UnfencedTest as exc:
+                # Pass the fence refusal across the thread boundary to the scan reader.
+                answer.set_exception(exc)
+                return
+
+    for number in range(min(len(answers), 8, os.cpu_count() or 1)):
+        threading.Thread(target=work, daemon=True,
+                         name=f"rounds-doctor sweep-{number}").start()
+    for candidate, answer in zip(candidates, answers, strict=True):
+        if time.monotonic() >= deadline:
+            raise SweepDeadline
+        try:
+            found = answer.result(timeout=max(0.0, deadline - time.monotonic()))
+        except TimeoutError as exc:
+            raise SweepDeadline from exc
+        yield candidate, found
+
+
+def _remaining(candidate: Candidate, found: removal.Proven | removal.Kept | None,
+               records: _Records, settings,
+               processes: owned.Processes) -> removal.Proven | removal.Kept | None:
+    """C, D and E once A and B hold. The process table is read once by the scan."""
     if not isinstance(found, removal.Proven):
         return found
     return (_unread(found, records) or _in_use(candidate, found, processes)
