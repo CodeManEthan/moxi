@@ -336,23 +336,12 @@ url = "https://example.invalid/mcp"
 '''
 
 
-def test_item_notes_name_each_entry_the_sentences_name(lo):
+def test_an_entry_of_a_harness_loadout_writes_for_has_no_note(lo):
     opencode_row()
     kit.manifest(lo, '[user]\nhooks = ["guard-rm"]\npermissions = ["git-reads", "ls-reads"]\n'
                      'mcp = ["docs"]\nagents = ["helper"]\n' + HOOK + PERMS + MCP)
-    notes = {(n["kind"], n["name"], n["harness"], n["code"])
-             for n in install.status_plan().run.item_notes}
-    assert notes == {
-        ("hook", "guard-rm", "codex", "trust"),
-        ("hook", "guard-rm", "codex", "unconfirmed"),
-        ("permissions", "git-reads", "codex", "unconfirmed"),
-        ("permissions", "ls-reads", "codex", "unconfirmed"),
-        ("permissions", "git-reads", "opencode", "unconfirmed"),
-        ("permissions", "ls-reads", "opencode", "unconfirmed"),
-        ("mcp", "docs", "opencode", "unconfirmed"),
-    }
-    # The sentences stay for the terminal.
-    assert any("trust it" in n for n in install.status().notes)
+    assert install.status_plan().run.item_notes == []
+    assert not [n for n in install.status().notes if "guard-rm" in n or "confirmed" in n]
 
 
 def test_a_harness_loadout_writes_nothing_for_is_noted_on_the_item(lo):

@@ -1370,6 +1370,10 @@ program on the start list still runs; only its text stays out. The others share 
   program as `run:<path>`. An installed module that isn't on that list can be named too.
 - The nearest list counts whole, as every list does. The launch above goes without
   memory's text only, so notes' text is back.
+- An empty list, `start_text_off = []`, says that nothing is off: a seat or project preset
+  that holds it gets every start text, whatever `[defaults]` names. It is the one row a
+  preset may hold empty. The preset sheet keeps it as it is, and writes it when you empty
+  the row where `[defaults]` gives it a list; emptying any other list clears the row.
 - `launcher` is refused (`launcher-start-text`): its text says who the agent is and what it
   was started for, and nothing else does.
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
@@ -5573,12 +5577,49 @@ projects' setting `agents_dir` names, or null), `exists`, and `problem` and `hin
 can't be used now, or null). `POST /api/new-agent` with `{name}` makes the folder, the
 project and the seat preset `{identity: name, project: name}`, in that order, the preset
 last: a seat whose name or `identity` is the name in any case refuses before anything is
-made, and a preset that can't be saved takes back the folder and the project. It answers
+made, and a preset that can't be saved takes back the folder and the project. A body's
+optional `start_text_off`, a list of at most 256 names, goes into the seat preset as it
+is, an empty list too, and into the check before anything is made, so one that names
+`launcher` is refused there; left out, the seat has no list of its own. It answers
 `refused` (null when made), `name`, `path` (the agent's folder, null when refused),
 `left` (a sentence for each thing a refusal leaves) and `warnings`. Neither route is the
 phone's gateway's. A page server stopped between the writes leaves the folder, or the
 folder and its project, and no seat preset: remove the project on the Projects page, then
 the empty folder.
+
+**A launch's start count.** Two routes give the page what `moxi launcher preview` counts
+(A launch, above), turns' figures and words as the command line has them; they add up and
+round nothing of their own, send no start text and change nothing. Neither is the
+phone's gateway's. Both answer `state`, `detail` and `why`: null, or `no-turns`,
+`old-turns`, `refused` or `failed`, with `detail` saying why.
+
+`GET /api/start-texts` asks no package: `names`, the entries of turns' start plan in
+order, each `{name, label, fixed}` (`fixed` is `always there` for `launcher`, null for
+the rest), empty without turns at interface 17; and `off`, the names `[defaults]` leaves
+out.
+
+`POST /api/start-count` counts a launch not saved yet. Its body is `launch`, the launch
+as `/api/preview` takes it; `own_folder`, true for a folder of its own under projects'
+agents folder that may not be there yet, named by `launch.values.identity` (a preset's
+name, else refused); `off`, the names switched off (at most 256; left out, the launch's
+own list); and `count`, the id an earlier answer gave. The tool and all else the launch
+leaves unnamed come from your defaults; a launch with no place is counted in your home
+folder, with `is_home` true. It answers `count` (the id), `harness_name`, `is_home`,
+`reached`, `total_tokens`, `at_least`, `used_tokens`, `room_tokens`, `rows`, `unlisted`
+(the modules off for every agent, by label), `own` (your own instruction files:
+`is_known`, `total_tokens`, `at_least`, `every_project_tokens`, `this_folder_tokens` and
+up to five `reasons`, then how many more), `estimate` (`Estimated from the text itself.`)
+and `not_counted`. Without a count the figures are null and the lists empty. A row has
+`key`, `name`, `label`, `kind`, `tokens` (null where not known), `is_off`, `is_locked`
+(start-list text on a launch no start text reaches, its tokens null), `about` (its words)
+and `fixed`: null for the row that has a name's switch, its first row of text or of no
+known kind, whose `key` is the name, else why it has none (`always there`, `no switch
+yet` for a skill, `no switch here` for tools, `with the switch above`).
+
+The page server keeps each count in its memory for ten minutes from its asking, eight at
+most, under the id it answers: the same `launch` and `own_folder` with that id count again
+with another `off` without asking the packages. Any other body is asked anew, with a new
+id, so an id that is gone is no error.
 
 **On the Projects page.** With projects' page in the shell too, the launcher's
 `project-facts` component gives that page what the launcher knows of each project. A

@@ -15,6 +15,8 @@
 // Clear, and so does a row the user has set in the sheet. Clear, or emptying a text the
 // preset holds, takes the row out of the table; the sheet then shows what the layers under
 // the preset give. A value the user sets is written even when it equals those layers.
+// Emptying `start_text_off` where `[defaults]` gives it a list writes it empty instead,
+// since there an empty list says that nothing is off; emptying any other list clears it.
 // An inline brief or instructions stays off the page: the row reads "inline text, kept",
 // with Replace and Clear, and a save that does neither leaves the text as it is.
 //
@@ -54,6 +56,9 @@ import type { AgentNameEntry } from "./prompt-model.ts";
 
 /** The control on a palette's active preset row, and what `e` does there. */
 export const EDIT = "Edit";
+
+/** The row a preset may hold as an empty list over the list `[defaults]` gives. */
+export const START_TEXT_OFF = "start_text_off";
 
 /** The sheet's save control, for a preset that already exists. */
 export const SAVE_PRESET = "Save preset";
@@ -700,7 +705,7 @@ export function askRemove(sheet: Sheet): Sheet {
  * while creating. `was` is that preset's table. */
 export function presetRemove(sheet: Sheet): Record<string, unknown> | null {
   if (sheet.creating || sheet.named === "") return null;
-  return { kind: sheet.kind, name: sheet.named, ...wasOf(sheet.held) };
+  return { kind: sheet.kind, name: sheet.named, ...wasOf(sheet.held, sheet.fields) };
 }
 
 /** Whether Save can be pressed: the form has arrived, a save is not already in flight, and
@@ -725,14 +730,33 @@ function sendValue(field: PanelField | undefined, value: FormValue): string | st
   return null;
 }
 
-function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_rows: string[] } {
+/**
+ * The table the sheet opened on, as a save or a removal sends it: each row in `was_rows`,
+ * and in `was` as `/api/presets` spelled it. A row spelled with no value and no items is
+ * an empty list where its field is a list, sent `[]`, and a withheld text where it is
+ * another field, sent `""`; one whose field `fields` does not hold goes in `was_rows` alone.
+ */
+function wasOf(preset: Preset, fields: readonly PanelField[]): { was: Record<string, string | string[]>; was_rows: string[] } {
   const was: Record<string, string | string[]> = {};
   const was_rows: string[] = [];
   for (const row of preset.values) {
     was_rows.push(row.name);
-    was[row.name] = row.items !== null ? [...row.items] : row.value ?? "";
+    if (row.items !== null) {
+      was[row.name] = [...row.items];
+    } else if (row.value !== null) {
+      was[row.name] = row.value;
+    } else {
+      const field = fields.find((item) => item.name === row.name);
+      if (field !== undefined) was[row.name] = isListField(field) ? [] : "";
+    }
   }
   return { was, was_rows };
+}
+
+/** Whether the form with no preset gives `name` a list from `[defaults]` that is not empty. */
+function defaultsList(sheet: Sheet, name: string): boolean {
+  const row = formRow(sheet.base, name);
+  return row !== undefined && row.source === "defaults" && row.items !== null && row.items.length > 0;
 }
 
 /**
@@ -743,7 +767,9 @@ function wasOf(preset: Preset): { was: Record<string, string | string[]>; was_ro
  * an inline text among them, are copied. `start_from` names that preset when there is
  * one. A withheld text the user neither replaced nor cleared is absent. A row the user
  * cleared, or emptied, is named in `cleared` and not sent empty; an empty list the preset
- * holds that the user left alone is neither sent nor cleared, so the file keeps it.
+ * holds that the user left alone is neither sent nor cleared, so the file keeps it. The
+ * one list sent empty is `start_text_off` the user emptied over a list `[defaults]` gives
+ * (`START_TEXT_OFF`): `[]` there says that nothing is off.
  */
 export function presetSave(sheet: Sheet, child: ChildFields | null = null): Record<string, unknown> | null {
   if (!canSave(sheet)) return null;
@@ -769,6 +795,10 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
       // left alone stays as it is: the save keeps every row it is not given, and
       // `skills = []` is a value of its own.
       if (!touched && field !== undefined && isListField(field) && heldEmpty(sheet, name)) return;
+      if (touched && name === START_TEXT_OFF && Array.isArray(current) && defaultsList(sheet, name)) {
+        values[name] = [];
+        return;
+      }
       if (held && (touched || (!creating && sheetSource(sheet, name) === "preset"))) cleared.add(name);
       return;
     }
@@ -791,7 +821,7 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
     if (sheet.startFrom !== "") body.start_from = sheet.startFrom;
     return body;
   }
-  Object.assign(body, wasOf(sheet.held));
+  Object.assign(body, wasOf(sheet.held, sheet.fields));
   if (name !== sheet.named) body.old_name = sheet.named;
   return body;
 }

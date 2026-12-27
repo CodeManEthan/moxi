@@ -64,6 +64,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import tempfile
@@ -90,6 +91,11 @@ LABEL = codex_hooks.PRE_TOOL.label
 TIMEOUT_S = codex_hooks.TOOL_TIMEOUT
 #: The timeout Codex gives a handler that names none, in seconds.
 CODEX_DEFAULT_TIMEOUT_S = codex_hooks.DEFAULT_TIMEOUT
+#: The timeout Codex gives a `SessionEnd` handler that names none, and the most it gives one.
+SESSION_END_TIMEOUT_S = 1
+SESSION_END_LIMIT_S = 3
+#: The events whose groups run whatever their matcher says, which Codex drops.
+EVENTS_WITHOUT_MATCHER = ("Stop", "UserPromptSubmit")
 #: How long the doctor's question to Codex may take in all, in seconds: the app-server's
 #: start, `initialize` and `hooks/list`.
 ASK_TIMEOUT_S = 10.0
@@ -106,6 +112,7 @@ SWITCH_LINE = f"{SWITCH_FEATURE} = false"
 #: The trust statuses a file read gives, besides Codex's own.
 MISSING = "missing"
 DISABLED = "disabled"
+HOOKS_OFF = "hooks-off"
 UNTRUSTED = "untrusted"
 MODIFIED = "modified"
 
@@ -224,20 +231,37 @@ def wanted(env: Mapping[str, str] | None = None, *, ping: list[str] | None = Non
             "hooks": [codex_hooks.handler(command_line(argv), TIMEOUT_S)]}
 
 
+def hook_hash(event: str, group: Mapping, handler: int = 0) -> str:
+    """The hash Codex trusts handler number `handler` of an `event`'s `group` by, from both
+    as written: Codex fills in what is left out, holds a `SessionEnd` hook to
+    `SESSION_END_LIMIT_S`, and leaves a matcher out where the event takes none."""
+    one = dict(group["hooks"][handler])
+    default, limit = CODEX_DEFAULT_TIMEOUT_S, None
+    if event == "SessionEnd":
+        default, limit = SESSION_END_TIMEOUT_S, SESSION_END_LIMIT_S
+    timeout = max(1, one.get("timeout", default))
+    normal = {"type": one.get("type", "command"), "command": one.get("command"),
+              "timeout": timeout if limit is None else min(timeout, limit),
+              "async": bool(one.get("async", False))}
+    normal |= {key: one[key] for key in ("statusMessage", "additionalContextLimit")
+               if one.get(key) is not None}
+    matcher = group.get("matcher") if event not in EVENTS_WITHOUT_MATCHER else None
+    return codex_hooks.trusted_hash(event_label(event), normal,
+                                    matcher if isinstance(matcher, str) else None)
+
+
 def group_hash(group: Mapping) -> str:
-    """The hash Codex trusts `group` by, from its handler and matcher as written, with
-    Codex's defaults for a field left out."""
-    one = dict(group["hooks"][0])
-    handler = {"type": one.get("type", "command"), "command": one.get("command"),
-               "timeout": one.get("timeout", CODEX_DEFAULT_TIMEOUT_S),
-               "async": bool(one.get("async", False))}
-    matcher = group.get("matcher")
-    return codex_hooks.trusted_hash(LABEL, handler, matcher if isinstance(matcher, str)
-                                    else None)
+    """`hook_hash` of turns' own group."""
+    return hook_hash(EVENT, group)
 
 
-def trust_key(path: Path, index: int, handler: int = 0) -> str:
-    return f"{path}:{LABEL}:{index}:{handler}"
+def event_label(event: str) -> str:
+    """An event's name in a trust key and its hash: `pre_tool_use` for `PreToolUse`."""
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+
+
+def trust_key(path: Path, index: int, handler: int = 0, event: str = EVENT) -> str:
+    return f"{path}:{event_label(event)}:{index}:{handler}"
 
 
 # -- reading -------------------------------------------------------------------------------
@@ -303,8 +327,8 @@ def _holds_hooks(hooks: Mapping) -> bool:
     return any(isinstance(v, list) and v for k, v in hooks.items() if k != "state")
 
 
-def _groups(hooks: Mapping) -> list:
-    groups = hooks.get(EVENT)
+def _groups(hooks: Mapping, event: str = EVENT) -> list:
+    groups = hooks.get(event)
     return list(groups) if isinstance(groups, list) else []
 
 
@@ -334,14 +358,50 @@ def files_status(env: Mapping[str, str] | None = None) -> tuple[Placed | None, s
     placed = find(env)
     if placed is None:
         return None, MISSING
-    entry = trust_entry(placed.key, env)
+    return placed, _trust(trust_entry(placed.key, env), placed.hash)
+
+
+def _trust(entry: dict | None, hash_value: str) -> str:
+    """What the `hooks.state` entry `entry` says of a hook whose hash is `hash_value`."""
     if entry is None or not entry.get("trusted_hash"):
-        return placed, UNTRUSTED
+        return UNTRUSTED
     if entry.get("enabled") is False:
-        return placed, DISABLED
-    if entry.get("trusted_hash") != placed.hash:
-        return placed, MODIFIED
-    return placed, codex_hooks.TRUSTED
+        return DISABLED
+    return codex_hooks.TRUSTED if entry["trusted_hash"] == hash_value else MODIFIED
+
+
+def codex_hook_trust(file: str | os.PathLike, event: str, group: int, handler: int = 0, *,
+                     env: Mapping[str, str] | None = None) -> str:
+    """Whether Codex runs one hook of the user's, by Codex's own rule and from its files
+    alone: handler number `handler` of group number `group` of `event` in `file`, the
+    `hooks.json` or `config.toml` of the Codex folder `env` names. One of
+
+    - `trusted`: Codex runs it;
+    - `untrusted`: nobody has trusted a hook at its place, so Codex skips it;
+    - `modified`: the hook trusted at its place was another one, or this one before a
+      change, so Codex skips it;
+    - `disabled`: it is switched off in Codex;
+    - `hooks-off`: `hooks = false` under `[features]` switches every hook off;
+    - `missing`: the file holds no such hook.
+
+    A place is a number, so a hook written or taken out above another moves that one off
+    its trust. Raises `CodexConfigError` when a file that is there can't be read, and
+    `ValueError` when `file` isn't one of that folder's two."""
+    config_dir, file = codex_dir(env), Path(file)
+    if file.name not in (HOOKS_FILE, CONFIG_FILE) \
+            or os.path.realpath(file.parent) != os.path.realpath(config_dir):
+        raise ValueError(f"{file} is not a hooks file of {config_dir}")
+    path = config_dir / file.name
+    held = _groups(_hooks_of((_read_json if file.name == HOOKS_FILE else _read_toml)(path)),
+                   event)
+    try:
+        hash_value = hook_hash(event, held[group], handler)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return MISSING
+    features = (_read_toml(config_dir / CONFIG_FILE) or {}).get(SWITCH_TABLE)
+    if isinstance(features, Mapping) and features.get("hooks") is False:
+        return HOOKS_OFF
+    return _trust(trust_entry(trust_key(path, group, handler, event), env), hash_value)
 
 
 # -- writing -------------------------------------------------------------------------------

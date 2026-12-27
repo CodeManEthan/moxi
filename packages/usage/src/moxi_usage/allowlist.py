@@ -12,10 +12,13 @@ call of a main session whose stop has latched.
 Allowed:
 
 * `Write` and `Edit` of a `.md` file under one of `handoff_roots`;
+* with `words_files`, `Write` of a `.json` file under one of `handoff_roots`, the words
+  file `moxi comms send --message-file` reads (no `Edit` of one, and no other type);
 * `Read` of the same paths, with `limit` a whole number from 1 to 200 and `offset`
   absent or a whole number of at least 0;
 * `apply_patch` (Codex's file tool) whose patch text, in `command`, adds or updates only
-  `.md` files under one of `handoff_roots`, and deletes and moves nothing;
+  `.md` files under one of `handoff_roots`, and deletes and moves nothing; with
+  `words_files` it may also add a `.json` file there;
 * `Bash` running one of git's wrap-up forms as `git [-C <dir>] <form>` or
   `cd <dir> && git <form>`: the fixed status, diff and read forms in `GIT_FORMS`;
   `add -A`, `add -u` or `add [--] <path>...`; and a non-rewriting `commit` with
@@ -123,6 +126,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 #: The suffix a hand-off file must have.
 HANDOFF_SUFFIX = ".md"
+#: The suffix of a words file, which a caller that allows them lets be written beside a
+#: hand-off.
+WORDS_SUFFIX = ".json"
 #: The most lines one hand-off `Read` may ask for.
 READ_LIMIT_MAX = 200
 
@@ -184,19 +190,22 @@ class Refused(Exception):
 
 def allowed(tool: object, tool_input: object, cwd: object, *,
             handoff_roots: Iterable[str] | str = (), work_roots: Iterable[str] | str = (),
-            commands: Iterable[Sequence[str]] = (), home: str | None = None
-            ) -> tuple[bool, str]:
+            commands: Iterable[Sequence[str]] = (), home: str | None = None,
+            words_files: bool = False) -> tuple[bool, str]:
     """Is this call a wrap-up operation? `(True, "")`, or `(False, reason)`.
 
     `handoff_roots` and `work_roots` are absolute directories (a relative one is
     ignored); `commands` are the allowed commands' word lists; `home` is what a leading `~/`
-    expands to, the process's home when None. A malformed argument never allows a call.
+    expands to, the process's home when None; `words_files` lets a `.json` words file be
+    written under a hand-off root. A malformed argument never allows a call.
     """
     try:
         if not isinstance(tool_input, Mapping):
             raise Refused("the tool's input is not an object")
-        if tool in ("Write", "Edit"):
-            _handoff_path(tool_input, cwd, handoff_roots)
+        if tool == "Write" and words_files and _is_words_file(tool_input.get("file_path")):
+            _words_file(tool_input.get("file_path"), cwd, handoff_roots)
+        elif tool in ("Write", "Edit"):
+            _handoff_path(tool_input, cwd, handoff_roots, words_files=words_files)
         elif tool == "Read":
             _handoff_path(tool_input, cwd, handoff_roots)
             _read_bounds(tool_input)
@@ -204,7 +213,7 @@ def allowed(tool: object, tool_input: object, cwd: object, *,
             if "workdir" in tool_input:
                 raise Refused("apply_patch with a workdir: its paths would not resolve "
                               "against cwd")
-            _patch(tool_input.get("command"), cwd, handoff_roots)
+            _patch(tool_input.get("command"), cwd, handoff_roots, words_files=words_files)
         elif tool == "Bash":
             _bash(tool_input.get("command"), cwd, work_roots, commands, home,
                   start=_workdir(tool_input, cwd, work_roots), handoff_roots=handoff_roots)
@@ -418,18 +427,28 @@ def _cwd(cwd: object) -> str:
 
 # --- Write, Edit, Read ------------------------------------------------------------------
 
-def _handoff_path(tool_input: Mapping, cwd: object, roots: object) -> None:
+def _handoff_path(tool_input: Mapping, cwd: object, roots: object, *,
+                  words_files: bool = False) -> None:
     p = tool_input.get("file_path")
     if not isinstance(p, str) or not p:
         raise Refused("no file_path")
-    _handoff_file(p, cwd, roots)
+    _handoff_file(p, cwd, roots, words_files=words_files)
 
 
-def _handoff_file(p: str, cwd: object, roots: object) -> None:
+#: The refusal of a file that is no hand-off file, and, where words files are allowed,
+#: of one that is neither.
+NOT_HANDOFF = "a hand-off file must end in .md"
+NOT_HANDOFF_OR_WORDS = ("a hand-off file must end in .md, and a words file for "
+                        "`moxi comms send --message-file` is written with Write and ends "
+                        "in .json")
+
+
+def _handoff_file(p: str, cwd: object, roots: object, *, words_files: bool = False) -> None:
     """`p`, as typed (a relative one joins `cwd`), is a `.md` file under a hand-off root
-    by the path rule; else `Refused`."""
+    by the path rule; else `Refused`, whose reason names the words file too where
+    `words_files` allows them."""
     if not p.endswith(HANDOFF_SUFFIX):
-        raise Refused("a hand-off file must end in .md")
+        raise Refused(NOT_HANDOFF_OR_WORDS if words_files else NOT_HANDOFF)
     base = cwd if os.path.isabs(p) else _cwd(cwd)
     handoff_roots = _abs_roots(roots)
     got = _inside(p, base, handoff_roots)
@@ -440,6 +459,29 @@ def _handoff_file(p: str, cwd: object, roots: object) -> None:
     if not (lexical.endswith(HANDOFF_SUFFIX) and real.endswith(HANDOFF_SUFFIX)
             and _real(lexical).endswith(HANDOFF_SUFFIX)):
         raise Refused("a hand-off file must end in .md")
+
+
+def _is_words_file(p: object) -> bool:
+    return isinstance(p, str) and p.endswith(WORDS_SUFFIX)
+
+
+def _words_file(p: object, cwd: object, roots: object) -> tuple[str, str, str]:
+    """`p`, as typed, is a `.json` words file under a hand-off root by the path rule;
+    return its joined, lexical and real paths, else raise `Refused`."""
+    if not _is_words_file(p):
+        raise Refused("a words file must end in .json")
+    base = cwd if os.path.isabs(p) else _cwd(cwd)
+    handoff_roots = _abs_roots(roots)
+    got = _inside(p, base, handoff_roots)
+    if got is None:
+        raise Refused(f"the words file {p!r} is outside the hand-off roots "
+                      f"{handoff_roots!r}")
+    lexical, real = got
+    if not (lexical.endswith(WORDS_SUFFIX) and real.endswith(WORDS_SUFFIX)
+            and _real(lexical).endswith(WORDS_SUFFIX)):
+        raise Refused("a words file must end in .json")
+    joined = p if os.path.isabs(p) else os.path.join(base, p)
+    return joined, lexical, real
 
 
 def _is_int(v: object) -> bool:
@@ -470,6 +512,12 @@ def patch_files(text: object) -> list[str]:
     """The paths, as written, of the files a Codex patch adds or updates, in order.
     Raises `Refused` for a patch that deletes or moves a file, and for any text this
     reading does not place."""
+    return [path for _kind, path in patch_sections(text)]
+
+
+def patch_sections(text: object) -> list[tuple[str, str]]:
+    """Each file section of a Codex patch, in order: `add` or `update`, and its path as
+    written. Raises as `patch_files` does."""
     if not isinstance(text, str) or not text.strip(_WS):
         raise Refused("no patch text in command")
     lines = [line[:-1] if line.endswith("\r") else line
@@ -477,7 +525,7 @@ def patch_files(text: object) -> list[str]:
     if (len(lines) < 2 or lines[0].strip(_WS) != BEGIN_PATCH
             or lines[-1].strip(_WS) != END_PATCH):
         raise Refused("the patch is not one '*** Begin Patch' ... '*** End Patch'")
-    paths: list[str] = []
+    paths: list[tuple[str, str]] = []
     section: str | None = None          # before the first header, then "add" or "update"
     changes = 0                         # change lines in the current update section
     for n, line in enumerate(lines[1:-1], start=2):
@@ -499,10 +547,10 @@ def patch_files(text: object) -> list[str]:
             raise Refused(f"patch line {n}: an update with no change")
         if header.startswith(ADD_FILE):
             section = "add"
-            paths.append(header[len(ADD_FILE):])
+            paths.append((section, header[len(ADD_FILE):]))
         elif header.startswith(UPDATE_FILE):
             section, changes = "update", 0
-            paths.append(header[len(UPDATE_FILE):])
+            paths.append((section, header[len(UPDATE_FILE):]))
         else:
             raise Refused(f"patch line {n} is not a line of a file section")
     if section == "update" and not changes:
@@ -512,9 +560,29 @@ def patch_files(text: object) -> list[str]:
     return paths
 
 
-def _patch(text: object, cwd: object, roots: object) -> None:
-    for path in patch_files(text):
-        _handoff_file(path, cwd, roots)
+def _patch(text: object, cwd: object, roots: object, *, words_files: bool = False) -> None:
+    added_words: set[str] = set()
+    for kind, path in patch_sections(text):
+        if words_files and kind == "add" and _is_words_file(path):
+            joined, lexical, real = _words_file(path, cwd, roots)
+            if _WINDOWS and ":" in ntpath.splitdrive(joined)[1]:
+                raise Refused(f"the words file {path!r} names a file stream")
+            destination = os.path.normcase(real)
+            if _WINDOWS:
+                destination = _plain_windows_path(destination)
+            if destination in added_words:
+                raise Refused(f"the words file {path!r} already exists in this patch")
+            for candidate in dict.fromkeys((joined, lexical, real)):
+                try:
+                    os.lstat(candidate)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise Refused(f"can't check whether the words file {path!r} is new") from exc
+                raise Refused(f"the words file {path!r} already exists")
+            added_words.add(destination)
+        else:
+            _handoff_file(path, cwd, roots, words_files=words_files)
 
 
 # --- Bash -------------------------------------------------------------------------------
@@ -830,13 +898,17 @@ __all__ = [
     "HANDOFF_WORD",
     "MUSE_TOOLS",
     "NAME_WORD",
+    "NOT_HANDOFF",
+    "NOT_HANDOFF_OR_WORDS",
     "OPENCODE_FILE_TOOLS",
     "OPENCODE_PATH_FIELDS",
     "READ_LIMIT_MAX",
     "Refused",
+    "WORDS_SUFFIX",
     "WORK_PATHS_WORD",
     "allowed",
     "lex",
     "patch_files",
+    "patch_sections",
     "view",
 ]

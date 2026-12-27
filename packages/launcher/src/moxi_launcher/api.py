@@ -1122,7 +1122,8 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
                   filled_identity=_is_filled_identity(request, resolved))
 
 
-def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
+def preview(request, *, env: Mapping[str, str] | None = None,
+            read_only_log: bool = False) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Its argv is the one `launch` records and runs: a Claude or Codex command the
     child's `PATH` finds as npm's Windows cmd-shim is what the shim itself runs
@@ -1133,13 +1134,15 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
     the session, the instructions taken off first as kept text and the texts its
     `start_text_off` names left out. Its `launch_start` is what the launcher's start
-    preview reads of it (`start_preview.LaunchStart`). It counts nothing: `start_count`
+    preview reads of it (`start_preview.LaunchStart`). With `read_only_log`, name
+    lookups read the launch log without migrating it. It counts nothing: `start_count`
     does."""
-    return preview_resolution(request, env=env)[0]
+    return preview_resolution(request, env=env, read_only_log=read_only_log)[0]
 
 
 def preview_resolution(request, *, env: Mapping[str, str] | None = None,
-                       preset_book: presets.Presets | None = None) -> tuple[Composition, str | None]:
+                       preset_book: presets.Presets | None = None,
+                       read_only_log: bool = False) -> tuple[Composition, str | None]:
     """The preview and, with a supplied preset reading, the version of its resolution."""
     from . import children, start_preview, start_text
 
@@ -1147,10 +1150,11 @@ def preview_resolution(request, *, env: Mapping[str, str] | None = None,
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env, rewritten_allowed=False, preset_book=preset_book)
+    resolved = _resolve(request, env, rewritten_allowed=False, preset_book=preset_book,
+                        read_only_log=read_only_log)
     unnamed = resolved
     reuse_parent = _reuse_parent(request, resolved, env)
-    resolved = _named(request, resolved, env)
+    resolved = _named(request, resolved, env, read_only_log=read_only_log)
     caller = dict(os.environ if env is None else env)
     found_lead = lead_mod.find(request, resolved, env=caller)
     if getattr(request, "replay", False):
@@ -1462,11 +1466,13 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 
 def _resolve(request, env: Mapping[str, str] | None = None, *,
              draw_name: bool = True, rewritten_allowed: bool = True,
-             preset_book: presets.Presets | None = None):
+             preset_book: presets.Presets | None = None,
+             read_only_log: bool = False):
     if getattr(request, "replay", False):
         return _replayed(request, env)
     resolved = accounts.apply(
-        presets.resolve(request, env=env, draw_name=draw_name, presets=preset_book), env,
+        presets.resolve(request, env=env, draw_name=draw_name,
+                        read_only_log=read_only_log, presets=preset_book), env,
         choice=getattr(request, "account_choice", None),
         caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),
@@ -1615,7 +1621,8 @@ def _parent_name(parent: store.LaunchRow | None) -> str | None:
     return identity.shown(parent.identity, parent.scope or None)
 
 
-def _named(request, resolved, env: Mapping[str, str] | None = None):
+def _named(request, resolved, env: Mapping[str, str] | None = None, *,
+           read_only_log: bool = False):
     """`resolved` with the launch's name: as it is for a replay, which keeps its row's
     name, and for a launch whose `name` row is set; else with the name its template
     gives it (`names.chosen`), and the warning of a template the settings hold that was
@@ -1633,7 +1640,8 @@ def _named(request, resolved, env: Mapping[str, str] | None = None):
         agent=str(seat or values.get("agent") or ""), model=str(values.get("model") or ""),
         identity=str(values.get("identity") or ""), scope=str(values.get("scope") or ""))
     picked = names.chosen(settings.current(), resolved.project_key)
-    taken = _live_names(env) if "<instance>" in picked.template else frozenset()
+    taken = (_live_names(env, read_only_log=read_only_log)
+             if "<instance>" in picked.template else frozenset())
     name = names.render(picked.template, pieces, now=names.now(), taken=taken)
     named = dataclasses.replace(resolved, values=MappingProxyType({**values, "name": name}))
     if picked.warning is None:
@@ -1641,12 +1649,12 @@ def _named(request, resolved, env: Mapping[str, str] | None = None):
     return dataclasses.replace(named, warnings=(*resolved.warnings, picked.warning))
 
 
-def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
+def _live_names(env: Mapping[str, str] | None, *, read_only_log: bool = False) -> frozenset[str]:
     """The names of the live launches; none when the launch log was never made."""
     if not store.path(env).exists():
         return frozenset()
     try:
-        conn = store.connect(env=env, create=False)
+        conn = store.connect(env=env, create=False, read_only=read_only_log)
     except core_store.StoreTooNew:
         raise
     except core_store.StoreError:

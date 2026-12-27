@@ -18,8 +18,8 @@ import pytest
 from moxi import times as moxi_times
 from moxi import files, owned
 
-from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, log, opening,
-                         places, removal, sweeping)
+from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, folders, log,
+                         opening, places, removal, sweeping)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 
@@ -547,6 +547,40 @@ def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_
     assert f"would go {placed(event, 'worktree')}" in row.detail
     assert f"would go {placed(event, 'scratch')}" in row.detail
     assert "armed = true" in row.fix and sweeping.REMOVE in row.fix
+
+
+def test_the_doctor_folds_only_logs_that_name_a_place_here_with_the_same_answer(
+        ended, monkeypatch):
+    _path, _tree, event = ended
+    opening.open_round(OTHER, description="a placeholder round", by="planner", flow="fix")
+    whole = dry()
+    read, real = [], sweeping.log.read_round
+    monkeypatch.setattr(sweeping.log, "read_round", lambda path: read.append(path) or real(path))
+    homes, _unresolved = folders.homes()
+    readable: dict = {}
+    assert [row.state for row in doctor._logs(homes, readable)] == ["ok"]
+    assert set(readable.values()) == {False} and len(readable) == 2
+
+    known = sweeping.account(settings=own.load(), readable=readable)
+
+    assert (known.leftovers, known.unreadable) == (whole.leftovers, whole.unreadable)
+    assert {one.place for one in known.leftovers} == {placed(event, "worktree"),
+                                                      placed(event, "scratch")}
+    assert [path.parent.name for path in read] == ["a-round"]
+
+
+def test_a_log_not_known_to_be_readable_is_read_and_named(ended):
+    _path, _tree, _event = ended
+    opening.open_round(OTHER, description="a placeholder round", by="planner", flow="fix")
+    homes, _unresolved = folders.homes()
+    broken = log.round_log(homes[0].round_dir("b-round"))
+    with broken.open("ab") as fh:
+        fh.write(b"cut")
+    readable: dict = {}
+    list(doctor._logs(homes, readable))
+    assert broken not in readable
+    [reason] = sweeping.account(settings=own.load(), readable=readable).unreadable
+    assert "cut short" in reason
 
 
 def test_the_doctor_row_is_ok_with_nothing_left(made):

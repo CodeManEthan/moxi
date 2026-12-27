@@ -15,7 +15,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
 - log: `fail` for each log that can't be read, a round's or a project's own, with the
   file, the line and the way back. Every verb on that log refuses until then.
 - index: `warn` when the index says something else than the logs do, naming each log
-  it differs on. Every read still answers right, from the log itself; `moxi rounds
+  it differs on. Every log is held against the bytes its row was made from; what the
+  row says is worked out again for the `WHOLE_LOGS` logs written last alone, and with
+  more logs than that the row says so. Every read still answers right, from the log itself; `moxi rounds
   list` brings the index up to the logs.
 - ci: for each repo that declares `ci`, `warn` when the first word of its `status` or
   `ids` command, or of its `jobs` command where a workflow is read by its jobs, is not
@@ -106,7 +108,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   the last lines it wrote to stderr), the session not carrying binary stdin or its end,
   no git there, a preflight line, with where it ran (a tree holds none of the private
   files a check brings; `_ran_words`). A far side whose answer doesn't say where its
-  lines ran reads as one that ran them all in a scratch folder. It never fails: a lane
+  lines ran reads as one that ran them all in a scratch folder. A project's lines that a
+  check got through on that lane in the last `preflight_passes.STANDS_S` are not run
+  again, and the row says when they passed. It never fails: a lane
   that is down costs only its own checks. The lanes are asked side by side, from the
   first rows on, and the doctor reads their answers here in the order the projects name
   them, waiting up to `LANES_WAIT_S` from when they were asked. Lanes still out give
@@ -127,7 +131,9 @@ be, with the right mode and size. These look at what rounds needs and keeps:
   build and no trash entry is left on this machine; else `warn` with each folder,
   whether it would go or the check that keeps it, and the command that removes what
   would go. The scan starts on its own thread after the check lock row. If it is still
-  running after the late lane rows, the doctor waits for it then. Like every row it
+  running after the late lane rows, the doctor waits for it then. A log that the log
+  rows found readable is folded only when it names a folder still on this machine. Like
+  every row it
   only reads: it takes no lock and removes nothing.
 
 The doctor only reads. It writes nothing in a rounds folder and nothing in the index:
@@ -144,16 +150,16 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
-from moxi import config, proc, store
+from moxi import config, proc, store, times
 from moxi import git as core_git
 from moxi.doctor import Row
 
-from . import folders, index, paths, sending, trial, write
+from . import folders, index, log, paths, sending, trial, write
 from .errors import RoundsError, UnfencedTest
 
 MODULE = "rounds"
@@ -171,6 +177,9 @@ LANES_WAIT_S = 6.0
 LANES_DEADLINE_S = 8.5
 #: How many logs one row names before it counts the rest.
 _NAMED = 10
+#: How many logs the index row works out again, the newest first: with hundreds of long
+#: logs all of them would take most of the time the core gives the module.
+WHOLE_LOGS = 50
 
 
 def rows() -> Iterator[Row]:
@@ -187,15 +196,18 @@ def rows() -> Iterator[Row]:
         return
     wait_until = min(deadline, time.monotonic() + LANES_WAIT_S)
     asked = _ask_lanes()
+    # `gh` asks its server, which the rows before it needn't wait for.
+    ci = _Asked("ci", lambda: list(_ci()))
     yield from _round_dirs(len(homes), unresolved)
-    yield from _logs(homes)
+    readable: dict[Path, bool] = {}
+    yield from _logs(homes, readable)
     yield _index(homes)
-    yield from _ci()
+    yield from ci.row()
     yield from _queues()
     yield from _notice_timer()
     yield from _locks()
     yield _check_lock()
-    scan = _Asked("leftovers", _leftovers)
+    scan = _Asked("leftovers", partial(_leftovers, readable))
     late = []
     for lane in asked:
         if lane.answered(wait_until):
@@ -232,24 +244,23 @@ def _queues() -> Iterator[Row]:
                       f"mend or remove the last line of {queue_file.queue_file(repo)}")
             continue
         name = f"queue {repo}"
-        bad = queue_file.bad_line(repo)
-        if bad is not None:
-            yield Row(MODULE, name, "warn",
-                      f"line {bad.line} of the queue file can't be read ({bad.why}), so "
-                      "each pass of the lander fails at it and nothing of the queue "
-                      f"moves{failing}",
-                      f"mend or remove line {bad.line} of {queue_file.queue_file(repo)}")
-            continue
         try:
-            queue = queue_file.read(repo)
+            queue = queue_file.read_or_bad(repo)
         except (ValueError, TypeError, AttributeError, KeyError) as exc:
-            # A line `bad_line` passes whose fields can't be folded.
+            # A line that is an object, but whose fields can't be folded.
             yield Row(MODULE, name, "warn",
                       f"the queue file can't be read ({type(exc).__name__}: {exc}), so "
                       "each pass of the lander fails at it and nothing of the queue "
                       f"moves{failing}",
                       f"find the line of {queue_file.queue_file(repo)} whose fields "
                       "don't fold, and mend or remove it")
+            continue
+        if isinstance(queue, queue_file.BadLine):
+            yield Row(MODULE, name, "warn",
+                      f"line {queue.line} of the queue file can't be read ({queue.why}), so "
+                      "each pass of the lander fails at it and nothing of the queue "
+                      f"moves{failing}",
+                      f"mend or remove line {queue.line} of {queue_file.queue_file(repo)}")
             continue
         waiting = queue.live()
         if queue.paused is not None:
@@ -888,10 +899,15 @@ def _preflights(settings, name: str) -> dict[str, list[str]]:
 
 
 def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
-    """The lane `name`'s row, by the doctor's probe."""
+    """The lane `name`'s row, by the doctor's probe. A project's preflight lines that a
+    check got through there lately (`preflight_passes.stands`) are not run again."""
+    from . import preflight_passes
     from . import settings as own
 
     row, machine = f"lane {name}", lane["machine"]
+    stands = {repo: at for repo, lines in preflight.items()
+              if (at := preflight_passes.stands(name, str(lane["host"]), repo, lines))}
+    preflight = {repo: lines for repo, lines in preflight.items() if repo not in stands}
     api = own.machines_api()
     if not api.client_found(machine):
         client = machine.ssh[0]
@@ -927,7 +943,9 @@ def _lane(name: str, lane: dict, preflight: dict[str, list[str]]) -> Row:
                        f"{failed.get('reason')}{tail}{'; ' + ran if ran else ''}; {said}",
                        f"fix {far}, or the line in [projects.{repo}.lanes.{name}]'s "
                        "preflight")
-    passed = "; ".join(_passed_words(preflight, where))
+    passed = "; ".join(_passed_words(preflight, where) + [
+        f"the preflight of {repo} is not run again: a check got through it there at "
+        f"{times.near(at)}" for repo, at in stands.items()])
     return Row(MODULE, row, "ok", f"{said}; the probe's {len(sending.PROBE_PAYLOAD)} bytes "
                f"and their end came through{'; ' + passed if passed else ''}")
 
@@ -1082,7 +1100,7 @@ def _small_fixes() -> Iterator[Row]:
 
 # -- leftovers -------------------------------------------------------------------------------
 
-def _leftovers() -> Row | None:
+def _leftovers(readable: Mapping[Path, bool] | None = None) -> Row | None:
     from . import settings as own
     from . import sweeping
 
@@ -1092,7 +1110,7 @@ def _leftovers() -> Row | None:
         # The settings' own row says what is wrong with them.
         return None
     try:
-        swept = sweeping.account(settings=settings)
+        swept = sweeping.account(settings=settings, readable=readable or {})
     except (RoundsError, OSError) as exc:
         return Row(MODULE, "leftovers", "warn", "the sweep's dry run could not read what "
                    f"ended builds left: {getattr(exc, 'reason', exc)}")
@@ -1197,7 +1215,9 @@ def _round_dirs(resolved: int, unresolved: list) -> Iterator[Row]:
 
 # -- the logs --------------------------------------------------------------------------------
 
-def _logs(homes: list[folders.Home]) -> Iterator[Row]:
+def _logs(homes: list[folders.Home], readable: dict[Path, bool]) -> Iterator[Row]:
+    """The log rows; adds each round's log that reads as one to `readable`, with whether
+    the round has ended."""
     count, bad = 0, False
     for home in homes:
         try:
@@ -1216,6 +1236,8 @@ def _logs(homes: list[folders.Home]) -> Iterator[Row]:
                 bad = True
                 yield Row(MODULE, f"log {summary.name}", "fail",
                           summary.unreadable.reason, summary.unreadable.fix)
+            elif summary.slug is not None:
+                readable[log.round_log(summary.log_dir)] = summary.ended is not None
     if not bad:
         yield Row(MODULE, "logs", "ok",
                   f"every log of {len(homes)} project{'' if len(homes) == 1 else 's'} "
@@ -1243,11 +1265,16 @@ def _index(homes: list[folders.Home]) -> Row:
                    f"`{_REBUILD}` brings an older index up to this version; for one "
                    "a newer moxi-rounds wrote, upgrade moxi-rounds here")
     try:
-        differ = index.disagreements(homes)
+        compared = index.compared(homes, newest=WHOLE_LOGS)
     except (OSError, sqlite3.Error, store.StoreError) as exc:
         return Row(MODULE, "index", "warn",
                    f"the index can't be held against the logs: {exc}", rebuilt)
+    differ = compared.differ
     if not differ:
+        if compared.whole < compared.logs:
+            return Row(MODULE, "index", "ok",
+                       f"{where} was made from the {compared.logs} logs as they are now, "
+                       f"and says what the {compared.whole} written last say")
         return Row(MODULE, "index", "ok", f"{where} says what the logs say")
     named = "; ".join(f"{one.name} {one.problem}" for one in differ[:_NAMED])
     more = f"; and {len(differ) - _NAMED} more" if len(differ) > _NAMED else ""

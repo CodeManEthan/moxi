@@ -81,12 +81,6 @@ test("a section that can't be placed reads not placed in every cell", () => {
                                                            ["not placed", "not placed", "not placed"]]);
 });
 
-test("a second line only from Codex's trust note", () => {
-  const view = fullView();
-  assert.equal(rowOf(view, "guard-rm").second, "Codex runs a new hook only once you trust it in Codex");
-  assert.equal(rowOf(view, "tidy-notes").second, null);
-});
-
 test("module skills are a group per module after Your items, by module name", () => {
   const view = fullView();
   view.items.push(item({ name: "zeta/moxi-z", source: "module zeta", module: "zeta" }),

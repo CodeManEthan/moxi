@@ -3,7 +3,7 @@
 // of the harness table, the global file as the last row of Your items, and past twelve
 // items a section folded by kind. No DOM, so the Node tests read it.
 
-import type { ItemNote, View, ViewItem, ViewRow, ViewSection } from "./feed.ts";
+import type { View, ViewItem, ViewRow, ViewSection } from "./feed.ts";
 import { needsYou } from "./feed.ts";
 import {
   counted, harnessWord, kindFolded, KIND_WORDS, kindWord, sectionWord, stateWord, WORD_ORDER, wordRank,
@@ -40,8 +40,6 @@ export interface ItemRow {
   kindWord: string;
   item: ViewItem;
   cells: CellView[];
-  /** The row's second line: Codex's trust note on a hook, else null. */
-  second: string | null;
 }
 
 /** One kind of a folded section. */
@@ -178,24 +176,9 @@ export const isOff = (cell: CellView): boolean => cell.word === "off" || restsOf
 export const isUnsupported = (cell: CellView): boolean =>
   restsOff(cell.rows) && cell.rows.some((row) => row.unsupported);
 
-/** The trust note's words for a hook on `harness`. */
-export function trustLine(harness: string): string {
-  const word = harnessWord(harness);
-  return `${word} runs a new hook only once you trust it in ${word}`;
-}
-
-/** An item's second line: the trust note, when it has one. Notes are on the user section's
- * items, since only those write entries. */
-function secondOf(item: ViewItem, notes: readonly ItemNote[]): string | null {
-  if (item.scope !== "user") return null;
-  const note = notes.find((n) => n.code === "trust" && n.kind === item.kind && n.name === item.name);
-  return note === undefined ? null : trustLine(note.harness);
-}
-
 function itemRow(item: ViewItem, view: View, index: RowIndex, refused: boolean): ItemRow {
   return { key: itemKey(item.scope, item.kind, item.name), kind: item.kind, name: item.name,
-           kindWord: kindWord(item.kind), item, cells: cellsOf(item, view.harnesses, index, refused),
-           second: secondOf(item, view.item_notes) };
+           kindWord: kindWord(item.kind), item, cells: cellsOf(item, view.harnesses, index, refused) };
 }
 
 /** One harness's cell of a folded kind: `<n> placed`, `<n> · <k> off`, or `<placed> of
@@ -273,30 +256,44 @@ export function itemsView(view: View): ItemsView {
   return { harnesses: [...view.harnesses], groups };
 }
 
-/** One harness's counts: items listed for it and not off (the global file as one), and of
- * those the ones in place with nothing for the user to do. */
+/** Whether a cell's item needs the user there: one that is off when a change of theirs would
+ * bring it calls, any other when it isn't in place. */
+const isShort = (cell: CellView): boolean =>
+  cell.word === "off" ? cell.rows.some(needsYou) : cell.word !== null && !inPlace(cell);
+
+/** One harness's counts: items listed for it and not off (the global file as one), of those
+ * the ones in place with nothing for the user to do, and every item that needs the user
+ * there, one that is off too. */
 export interface HarnessCount {
   harness: string;
   listed: number;
   placed: number;
+  short: number;
 }
 
+/** How many placements need the user, over every harness: what each count the page shows
+ * of them says. */
+export const shortOf = (counts: readonly HarnessCount[]): number =>
+  counts.reduce((sum, count) => sum + count.short, 0);
+
 /** The counts per harness, in the table's order, over every group's items and the global
- * file. A harness nothing is listed for is left out. */
+ * file. A harness nothing is listed for, or only what is off for good, is left out. */
 export function harnessCounts(items: ItemsView): HarnessCount[] {
   const out: HarnessCount[] = [];
   items.harnesses.forEach((harness, at) => {
     let listed = 0;
     let placed = 0;
+    let short = 0;
     for (const g of items.groups) {
       const cells = [...g.rows.map((row) => row.cells[at]), ...(g.global === null ? [] : [g.global.cells[at]])];
       for (const cell of cells) {
+        if (isShort(cell)) short += 1;
         if (cell.word === null || cell.word === "off") continue;
         listed += 1;
         if (inPlace(cell)) placed += 1;
       }
     }
-    if (listed > 0) out.push({ harness, listed, placed });
+    if (listed + short > 0) out.push({ harness, listed, placed, short });
   });
   return out;
 }

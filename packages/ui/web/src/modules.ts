@@ -3,11 +3,13 @@
 // modules are installed and how many checks fail and warn; at the right when the kept run
 // was made and `Check again`), then three sections, each a heading with its icon. Health:
 // the kept run's line in a box with its plain mark, then each failing check as a failure
-// notice and each warning as a waiting notice, worst first, with the fix to copy. Installed:
-// one box holding one table, a `<moxi-ui-row layout="table">` per installed module (Module,
-// What it is, State with its plain mark, Version, and the chevron that opens it), the core
-// first among equals, by verdict then name. Could add: the modules and extras a person could
-// install, at the desk only.
+// notice and each warning as a waiting notice, worst first, each opening with its sentence
+// (its detail when it has none), with its fix: the words, then the command to copy, which
+// `Copy` takes alone. Installed: one box holding one table, a `<moxi-ui-row layout="table">`
+// per installed module (Module, What it is, its short line or else its summary, State with
+// its plain mark, Version, and the chevron that opens it), the core first among equals, by
+// verdict then name. Could add: the modules and extras a person could install, each module
+// with what else its install brings, at the desk only.
 //
 // An opened row shows, each only when its fact is there: Checks (with `Check <name>`, one
 // module's doctor run shown in that row alone), Not in use, ui's Servers, Requires, Used
@@ -33,6 +35,7 @@ import { api, gateway, kitStyles, navigate, setAddress, subscribe, times, WaitCl
 
 import { placeBlocks } from "./blocks.ts";
 import type { Block } from "./blocks.ts";
+import { dimDetail, firstLine, fixView } from "./health-model.ts";
 import type { Checks } from "./health-model.ts";
 import {
   BlockHold, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthMark, healthView,
@@ -138,6 +141,8 @@ const STYLES = css`
   .notice .more { margin-top: 2px; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .notice .more a { color: var(--moxi-text-dim); }
   .cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+  .cmd .w { color: var(--moxi-text-dim); }
+  .cmd.only { color: var(--moxi-text); }
   .folded, .rest { padding: 8px 2px 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
   .folded { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
   /* Installed: one table, the name first in the text colour, the rest dim. Columns are
@@ -590,49 +595,60 @@ export class ModulesPage extends LitElement {
       : html`<span data-line="module">${problem.who}</span>`;
   }
 
-  /** A fix as code, and `Copy`. */
+  /** A fix: its words, dim before its command or alone in the text colour, and the command
+   * (or a fix given whole) as code with `Copy`, which copies that alone. */
   #fix(problem: Problem) {
-    const fix = problem.fix;
-    if (!fix) return nothing;
-    return html`<p class="cmd"><code>${fix}</code><button type="button" class="moxi-button moxi-quiet moxi-small"
-      data-action="copy" aria-label=${`Copy the fix for ${problem.name}`} @click=${() => void this.#copy(fix)}>${this.copied === fix
+    const { words, code } = fixView(problem);
+    if (code === null) return words ? html`<p class="cmd only" data-line="fix-words">${words}</p>` : nothing;
+    return html`<p class="cmd">${words ? html`<span class="w" data-line="fix-words">${words}</span>` : nothing}<code
+      >${code}</code><button type="button" class="moxi-button moxi-quiet moxi-small" data-action="copy"
+      aria-label=${`Copy the fix for ${problem.name}`} @click=${() => void this.#copy(code)}>${this.copied === code
         ? "Copied" : "Copy"}</button></p>`;
   }
 
-  /** One failing or warning check under Health, as a notice: its detail at 600; dim, its
-   * module, its name and whether it fails or warns; its fix and `Copy`. On the phone, its
-   * module and name at 600. */
+  /** One failing or warning check under Health, as a notice: its sentence, or its detail
+   * when it has none, at 600; dim, its module, its name, its detail when the first line
+   * was its sentence, and whether it fails or warns; its fix. On the phone, its module
+   * and name at 600. */
   #notice(problem: Problem) {
     const kind = problemKind(problem);
     const state = html`<span class=${problem.failing ? "heavy" : ""} data-line="state">${problem.failing ? "failing" : "warning"}</span>`;
     const mark = kind === "failure" ? html`<moxi-ui-icon name="problem"></moxi-ui-icon>`
       : html`<moxi-ui-mark plain state="yours"></moxi-ui-mark>`;
     const key = `${problem.module}.${problem.name}`;
-    if (!this.#desk || problem.detail === null) {
+    const first = firstLine(problem);
+    if (!this.#desk || first === null) {
       return html`<div class="notice" data-check=${key} data-kind=${kind}><span class="mk">${mark}</span><div class="words">
         <p class="sum">${this.#who(problem)}<span class="sep">·</span>${problem.name}</p>
         <p class="more">${state}</p></div></div>`;
     }
+    const detail = dimDetail(problem);
     return html`<div class="notice" data-check=${key} data-kind=${kind}><span class="mk">${mark}</span><div class="words">
-      <p class="sum">${problem.detail}</p>
-      <p class="more">${this.#who(problem)}<span class="sep">·</span>${problem.name}<span class="sep">·</span>${state}</p>
+      <p class="sum">${first}</p>
+      <p class="more">${this.#who(problem)}<span class="sep">·</span>${problem.name}${detail !== null
+        ? html`<span class="sep">·</span><span data-line="detail">${detail}</span>` : nothing}<span class="sep">·</span>${state}</p>
       ${this.#fix(problem)}
     </div></div>`;
   }
 
-  /** One failing or warning check in an opened row: a line with its mark, its detail and
-   * state; dim under it its name, its fix and `Copy`. On the phone, its name. */
+  /** One failing or warning check in an opened row: a line with its mark, its sentence (or
+   * its detail when it has none) and state; dim under it its name, its detail when the
+   * first line was its sentence, and its fix. On the phone, its name. */
   #problem(problem: Problem) {
     const state = html`<span class=${problem.failing ? "heavy" : "moxi-need"}>${problem.failing ? "failing" : "warning"}</span>`;
     const key = `${problem.module}.${problem.name}`;
     const mark = html`<span class="mk">${this.#mark(problem.failing ? "failed" : "yours")}</span>`;
-    if (!this.#desk || problem.detail === null) {
+    const first = firstLine(problem);
+    if (!this.#desk || first === null) {
       return html`<div class="check" data-check=${key}><div class="l"><span class="moxi-state">${mark}<span>${problem.name}</span></span>${state}</div></div>`;
     }
+    const detail = dimDetail(problem);
+    const fix = fixView(problem);
     return html`<div class="check" data-check=${key}>
-      <div class="l"><span class="moxi-state">${mark}<span>${problem.detail}</span></span>${state}</div>
-      <div class="l more"><span>${problem.name}</span><span></span></div>
-      ${problem.fix ? html`<div class="more">${this.#fix(problem)}</div>` : nothing}
+      <div class="l"><span class="moxi-state">${mark}<span>${first}</span></span>${state}</div>
+      <div class="l more"><span>${problem.name}${detail !== null ? html`<span class="sep">·</span><span
+        data-line="detail">${detail}</span>` : nothing}</span><span></span></div>
+      ${fix.words || fix.code ? html`<div class="more">${this.#fix(problem)}</div>` : nothing}
     </div>`;
   }
 
@@ -673,7 +689,7 @@ export class ModulesPage extends LitElement {
         data-module=${row.name} data-open=${open ? "true" : "false"} ?open=${open}
         @moxi-row-toggle=${() => this.#toggleRow(row.name)}>
       <div slot="cell" role="cell" class="c-name" data-line="name">${row.name}</div>
-      <div slot="cell" role="cell" class="c-what" data-line="summary">${row.summary}</div>
+      <div slot="cell" role="cell" class="c-what" data-line="summary">${row.line}</div>
       <div slot="cell" role="cell" class="c-state">${words}</div>
       <div slot="cell" role="cell" class="c-ver" data-label="Version">${row.version
         ? html`<code data-line="version">${row.version}</code>` : nothing}</div>
@@ -683,7 +699,8 @@ export class ModulesPage extends LitElement {
 
   /** The open row's lines, each only when its fact is there; ui's once `ui.servers`' first
    * value is in, so they draw in one step. What it is and Version lead them while a narrow
-   * box leaves their columns out. */
+   * box leaves their columns out; What it is always, with the whole summary, when the
+   * table shows the short line. */
   #openLines(row: InstalledRow) {
     const name = row.name;
     if (name === "ui" && !this.serversIn) return html`<div class="det" data-part="opened" data-waiting></div>`;
@@ -693,7 +710,7 @@ export class ModulesPage extends LitElement {
     const comps = componentsView(name, this.value);
     const foot = this.#desk ? footItems(name, this.value) : [];
     return html`<div class="det" data-part="opened">
-      ${row.summary ? html`<div class="r if-what" data-line="What it is"><span class="k">What it is</span><div class="f">
+      ${row.summary ? html`<div class=${row.line === row.summary ? "r if-what" : "r"} data-line="What it is"><span class="k">What it is</span><div class="f">
         <p>${row.summary}</p></div></div>` : nothing}
       ${row.version ? html`<div class="r if-ver" data-line="Version"><span class="k">Version</span><div class="f">
         <p><code>${row.version}</code></p></div></div>` : nothing}
@@ -788,6 +805,7 @@ export class ModulesPage extends LitElement {
             ${mod.summary ? html`<p class="more">${mod.summary}</p>` : nothing}
             ${mod.with.map((text) => html`<p class="more">${text}</p>`)}
             ${this.#command(mod.install)}
+            ${mod.also ? html`<p class="more" data-line="brings">${mod.also}</p>` : nothing}
           </div>`)}
           ${offer.extras.map((extra) => html`<div class="add" data-add=${`${extra.module}[${extra.extra}]`}>
             <p class="nm">${extra.title}</p>
