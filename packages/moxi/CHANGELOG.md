@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- An agent's run no longer writes the record of your terminal's environment by two ways
+  that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
+  real record (`PermissionError`), where a program with a cleared environment used to
+  reach it; under `MOXI_ANCHOR_HOME`, or with another `path`, it writes as before. And
+  the terminal walk gives a run whose starter has ended as `Undecided`, `N1` with the new
+  `reason` `cut`, where it found nothing before: such a run doesn't record, says so in
+  one line, and fails the person test (`moxi.terminal.person`). A process view handed to
+  the walk needs a `session(pid)` method.
 - `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
   one slow row at the end lost them all. The row that says the check did not finish still
   fails, and now says how many rows came and that the rest was not looked at.
