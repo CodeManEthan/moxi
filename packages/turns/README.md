@@ -1693,9 +1693,10 @@ cost.as_dict()
 (`wait_s`) for them together; it reads the start list from turns' config of the request's
 environment and the list's files as a start reads them. `start_cost` gives one count: a
 row for each package's part of each kind and route (the start list's order first, then by
-name), the total in characters and in rounded tokens (4 characters to a token, to the
-nearest 5 under 100 and the nearest 10 from there; `rounded_tokens`), the room and how
-much of it the start-list text uses, and what comes later. `off` names entries whose text
+name), the total in characters and in rounded tokens, the room and how much of it the
+start-list text uses, and what comes later. `rounded_tokens(chars, harness)` estimates
+3 characters a token on Claude Code and 4 on other tools. It rounds to the nearest 5
+under 100 and the nearest 10 from there. `off` names entries whose text
 the launch goes without, as `start_plan`'s does: their rows stay, with what the agent
 misses, and the rest share their room. `reached=False` counts a launch no start text
 reaches: the start list's text counts nothing then, what a package puts in another way

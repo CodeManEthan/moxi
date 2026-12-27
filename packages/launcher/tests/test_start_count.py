@@ -124,7 +124,7 @@ def turns_as(monkeypatch, state):
             return real(name, interface=interface)
         if state == "absent":
             return SimpleNamespace(ok=False, state=modules.ABSENT, api=None, reason="")
-        if interface is not None and interface >= 17:
+        if interface is not None and interface > 17:
             return SimpleNamespace(ok=False, state=modules.BROKEN, api=None, reason="old")
         return real(name, interface=interface)
     monkeypatch.setattr(modules, "load", load)
@@ -132,7 +132,7 @@ def turns_as(monkeypatch, state):
 
 @pytest.mark.parametrize("state, problem", [("absent", start_count.NO_TURNS),
                                             ("old", start_count.OLD_TURNS)])
-def test_without_turns_or_with_an_older_one_the_preview_says_so_in_one_line(
+def test_without_turns_or_with_interface_17_the_preview_says_so_in_one_line(
         rig, real_start_count, monkeypatch, capsys, state, problem):
     write_seat(rig)
     turns_as(monkeypatch, state)
@@ -275,8 +275,8 @@ def test_the_printed_rows_and_the_json_are_turns_count(rig, real_start_count, ca
     shown = json.loads(capsys.readouterr().out)["start_cost"]
     used, room = shown.pop("used_tokens"), shown.pop("room_tokens")
     assert shown == direct.as_dict()
-    assert (used, room) == (turns.rounded_tokens(direct.used_chars),
-                            turns.rounded_tokens(direct.room_chars))
+    assert (used, room) == (turns.rounded_tokens(direct.used_chars, direct.harness),
+                            turns.rounded_tokens(direct.room_chars, direct.harness))
     assert cli.main(["preview", "--seat", "lead"]) == 0
     out = capsys.readouterr().out.splitlines()
     block = start_count.cost_lines(direct, cwd=str(rig.work),
@@ -351,7 +351,7 @@ def test_the_block_of_known_off_and_unknown_rows():
             row("launcher", 100, route="launch", note="its name and instructions")]
     got = block(cost_of(rows, total=810, unlisted=("directories", "fleet")))
     assert got == [
-        "at its start, about 810 tokens on claude (estimate; start text 620 of 2,380):",
+        "at its start, about 810 tokens on claude (estimate; start text 830 of 3,170):",
         "  machines      about 240  your 4 machines",
         "  comms         about 220  how it uses its mail",
         "  launcher      about 100  its name and instructions",
@@ -373,9 +373,9 @@ def test_a_cut_row_a_whole_one_and_thousands():
             row("launcher", 12345, route="launch")]
     got = block(cost_of(rows, total=13595, at_least=True, used=40_000, room=40_000))
     assert got[0] == ("at its start, at least 13,595 tokens on claude (estimate; start "
-                      "text 10,000 of 10,000):")
+                      "text 13,330 of 13,330):")
     assert got[1:4] == ["  launcher  about 12,345",
-                        "  comms     about 1,200   its mail; cut from 2,000 at its place "
+                        "  comms     about 1,200   its mail; cut from 2,670 at its place "
                         "in the list",
                         "  memory    about 50      now whole"]
 
@@ -404,7 +404,7 @@ def test_a_launch_no_start_text_reaches():
 
 def test_no_rows_and_a_tools_name_without_an_s():
     assert block(cost_of())[:2] == [
-        "at its start, about 0 tokens on claude (estimate; start text 620 of 2,380):",
+        "at its start, about 0 tokens on claude (estimate; start text 830 of 3,170):",
         "your own instruction files: none"]
     got = block(cost_of([row("turns", 10, kind="tools"), row("memory", 5, kind="tools")]))
     assert got[1:3] == ["  turns' tools    about 10", "  memory's tools  about 5"]

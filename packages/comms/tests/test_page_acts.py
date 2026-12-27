@@ -31,7 +31,7 @@ from test_page_messages import MAIN, backend, set_row  # noqa: F401 -- a fixture
 
 
 KEYS = ["outcome", "message_id", "recipients", "refusal"]
-RECIPIENT = ["qualified", "delivery", "cold_at"]
+RECIPIENT = ["qualified", "delivery", "cold_at", "steers"]
 
 
 @pytest.fixture(autouse=True)
@@ -126,8 +126,8 @@ def test_the_acts_declare_their_body_and_answer_and_are_not_the_gateways():
     for path in ("/api/check", "/api/send"):
         route = routes[path]
         assert (route.kind, route.gateway, route.confirmed) == ("act", False, False)
-        assert list(route.body) == ["to", "text", "posture", "held", "reply_to"]
-        assert [k for k, f in route.body.items() if not f.required] == ["reply_to"]
+        assert list(route.body) == ["to", "text", "posture", "held", "reply_to", "steer"]
+        assert [k for k, f in route.body.items() if not f.required] == ["reply_to", "steer"]
         assert route.body["to"].max == 200 and route.body["text"].max == 16_000
         assert route.body["posture"].values == ("none", "optional", "once", "open")
         assert route.body_cap == 128 * 1024

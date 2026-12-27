@@ -301,7 +301,8 @@ def test_modules_json_describes_each_module(site, capsys):
         "units_from": None, "health": {}, "doctor": None, "stores": {}, "budgets": {},
         "skills": None, "page": None, "components": {}, "reserved_names": [],
         "teardown": None, "session_env": {}, "config_check": None,
-        "config_tables": {}, "config_fence": None, "questions": {}, "questions_yes": [], "starts": {},
+        "config_tables": {}, "config_fence": None, "questions": {}, "questions_yes": [],
+        "choices": None, "starts": {},
         "optional": [
             {"extra": "cache", "sentence": "Holds a cold send.", "installed": False,
              "add": "moxi install comms --with cache"},

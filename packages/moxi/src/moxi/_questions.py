@@ -1,12 +1,16 @@
-"""`questions.json`: which install questions each module has had answered.
+"""`questions.json`: which install choices each module has had settled, and by whom.
 
 `STATE/moxi/questions.json` holds `{"<module>": {"<key>": {"at": <UTC>}}}`, written with
-`moxi.files.update`, beside `units.json`. The settle step records a key after it has
-written the key's setting (or found the key already set in the config file), so an
-install cut short between the two leaves the answer in the file, and the next run finds
-the key set and records it with no question. A recorded key is never asked again and
-never reset by an install, so an upgrade asks only the keys it adds. `moxi uninstall`
-drops the module's record. Only the record is kept here, never the answer.
+`moxi.files.update`, beside `units.json`. An entry with `"settled": true` or `false` is
+the install's own: it settled the key at that value and nobody was asked, or it set a
+timer off whose switch the key is, whatever was recorded before. An entry
+without `settled` is a person's answer, whatever the key holds: `moxi config set`,
+`unset` and `answer` write one, and so does an install that finds the key set in the
+config file or was given it with `--set`. The settle step records a key after it has
+written the key's setting, so an install cut short between the two leaves the value in
+the file, and the next run finds the key set and records it. But for such a timer, a
+recorded key is never reset by an install, so an upgrade settles only the keys it adds. `moxi uninstall` drops
+the module's record.
 """
 
 from __future__ import annotations
@@ -33,14 +37,26 @@ def read() -> dict[str, dict]:
     return data if isinstance(data, dict) else {}
 
 
-def recorded(module: str) -> set[str]:
-    """The keys recorded for `module`."""
+def entries(module: str) -> dict[str, object]:
+    """`module`'s record: each recorded key with its entry."""
     keys = read().get(module)
-    return set(keys) if isinstance(keys, dict) else set()
+    return keys if isinstance(keys, dict) else {}
 
 
-def record(module: str, key: str) -> None:
-    """Record `module`'s question `key` as answered."""
+def recorded(module: str) -> set[str]:
+    """The keys recorded for `module`, settled or answered."""
+    return set(entries(module))
+
+
+def settled_value(entry: object) -> bool | None:
+    """The value the install settled a key at, from its entry; None for an answer."""
+    value = entry.get("settled") if isinstance(entry, dict) else None
+    return value if isinstance(value, bool) else None
+
+
+def record(module: str, key: str, *, settled: bool | None = None) -> None:
+    """Record `module`'s install choice `key`: as settled by the install at the value
+    `settled`, or, with None, as answered by a person."""
     at = time.strftime(  # noqa: MX7 -- a stored UTC stamp
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -48,7 +64,7 @@ def record(module: str, key: str) -> None:
         keys = data.get(module)
         if not isinstance(keys, dict):
             keys = data[module] = {}
-        keys[key] = {"at": at}
+        keys[key] = {"at": at} if settled is None else {"at": at, "settled": settled}
     _change(add)
 
 

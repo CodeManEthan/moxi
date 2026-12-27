@@ -1,10 +1,10 @@
-"""Which interrupt mail an agent's own adapter lets into the running turn, by the launch's
+"""Which mail sent to steer an agent's own adapter lets into the running turn, by the launch's
 `steered_by` and `lead`.
 
 Each adapter runs on the rig's daemon and reaches a stand-in endpoint of its harness
 (`turns_endpoint.FakeEndpoint`) through turns' real library. The rule's whole table is
 `test_may_steer.py`'s; here a message that may goes into the turn, and one that may not
-waits for the turn's end, arrives once and carries no `[interrupt]`.
+waits for the turn's end, arrives once and carries no `[steered]`.
 """
 
 from __future__ import annotations
@@ -148,7 +148,7 @@ def steered(at, text: str) -> None:
     """The one hand-in so far put `text` into the running turn, marked."""
     assert wait_until(lambda: len(at.ep.calls) == 1)
     method, _did, _ref, digest = at.ep.calls[0]
-    assert method == "steer" and text in digest and "[interrupt]" in digest
+    assert method == "steer" and text in digest and "[steered]" in digest
 
 
 def after_the_turn(at, *texts: str, before: int = 0) -> None:
@@ -159,7 +159,7 @@ def after_the_turn(at, *texts: str, before: int = 0) -> None:
     at.ep.end_turn("answer")
     assert wait_until(lambda: len(at.ep.calls) == before + 1)
     method, did, _ref, digest = at.ep.calls[before]
-    assert method == "deliver" and "[interrupt]" not in digest
+    assert method == "deliver" and "[steered]" not in digest
     places = [digest.find(text) for text in texts]
     assert -1 not in places and places == sorted(places), digest
     if at.ep.turn is not None and at.ep.turn["opening"] == did:

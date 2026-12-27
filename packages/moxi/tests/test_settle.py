@@ -17,7 +17,7 @@ import pytest
 
 import moxi.paths
 from conftest import WINDOWS, drop_modules, is_link, link_text
-from moxi import _settle, config, doctor, files, home, units
+from moxi import _install_person, _settle, config, doctor, files, home, units
 from moxi.units import _backend, _declare, _plan, _state, _written
 from moxi_dev.testing import console_script, need_symlinks
 
@@ -945,6 +945,64 @@ def test_setup_ran_reads_a_broken_record_as_never_run(text):
     assert modules.setup_ran("demo") is False
 
 
+# -- whether the step came to its end --------------------------------------------------------
+
+@pytest.mark.parametrize("cut", ["units", "listeners"])
+def test_a_step_cut_off_after_setup_stays_unfinished_until_one_ends(ear, capsys, monkeypatch,
+                                                                    cut):
+    ear.module(DAEMONS=ONE)
+    listen(ear)
+    real = units.plan
+
+    def plan(*args, **kwargs):
+        # A kill leaves the entry as it is here, and so does a signal.
+        entry = _settle.setup_versions()["demo"]
+        assert entry["version"] == "0.1.0" and entry["unfinished"] is True
+        assert moxi.modules.setup_ran("demo") and not _settle.setup_finished("demo")
+        if cut == "units":
+            signal.raise_signal(TERM)
+        return real(*args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(units, "plan", plan)
+        if cut == "listeners":
+            patch.setenv("MOXITEST_LISTEN_demo", "signal")
+        _settle.install_handlers()
+        code, out = settle(ear, capsys, monkeypatch)
+    assert code == _settle.INTERRUPTED, out
+    assert not _settle.setup_finished("demo")
+    _settle._state.request = None
+    # The setup alone leaves the units and the rest as they were left.
+    assert setup_only(capsys, monkeypatch)[0] == 0
+    assert not _settle.setup_finished("demo")
+    code, out = settle(ear, capsys, monkeypatch)
+    assert code == 0, out
+    assert _settle.setup_finished("demo")
+    assert setup_only(capsys, monkeypatch)[0] == 0 and _settle.setup_finished("demo")
+
+
+def test_a_step_that_failed_came_to_its_end_all_the_same(ear, capsys, monkeypatch):
+    """Its own line names the command to run again; no other module's install repeats it."""
+    ear.module(DAEMONS=ONE)
+    listen(ear)
+    monkeypatch.setenv("MOXITEST_LISTEN_demo", "fail")
+    code, _ = settle(ear, capsys, monkeypatch)
+    assert code == 1 and _settle.setup_finished("demo")
+    ear.module(DAEMONS=ONE, version="0.2.0")
+    _settle.record_setup("demo", "0.1.0", unfinished=True)
+    code, _ = settle(ear, capsys, monkeypatch, setup="fail")
+    assert code == 1 and not _settle.setup_finished("demo")   # this one never got that far
+
+
+def test_a_failed_setup_gives_the_flags_again(w, capsys, monkeypatch):
+    w.module()
+    monkeypatch.setenv("MOXITEST_SETUP", "fail")
+    assert _settle.settle("demo", replace=True, accept_diff=True, install_skills=True) == 1
+    assert ("The install stays; run `moxi install demo --replace --accept-diff --skills` again "
+            "once the cause is fixed.\n") in capsys.readouterr().err
+    assert _settle.settle("demo", install_skills=False) == 1
+    assert "run `moxi install demo --no-skills` again" in capsys.readouterr().err
+
+
 # -- the setup alone (`moxi install MODULE --setup-only`) ------------------------------------
 
 def setup_only(capsys, monkeypatch, *, setup="ok", module="demo"):
@@ -1021,39 +1079,156 @@ def test_only_a_setup_child_gets_the_store_upgrade_answer(monkeypatch):
     assert _settle._child_env(setup, base)["KEPT"] == "yes"
 
 
-# -- the timer switches ------------------------------------------------------------------------
+@pytest.mark.parametrize("stood", [None, "1", "0"])
+def test_every_child_is_told_whether_a_person_typed_the_install(stood):
+    """Whatever stood in the install's own environment; without an answer it is a no."""
+    base = {} if stood is None else {_install_person.INSTALL_PERSON_ENV: stood}
+    for how in ({}, {"setup_only": True}, {"units_only": True}, {"teardown": True}):
+        argv = _settle.child_argv("/py", "demo", **how)
+        told = [_settle._child_env(argv, base, **given)[_install_person.INSTALL_PERSON_ENV]
+                for given in ({"person": True}, {"person": False}, {})]
+        assert told == ["1", "0", "0"]
 
-def test_a_new_switched_timer_is_off_with_nobody_at_the_keyboard(w, capsys, monkeypatch):
+
+def test_a_teardown_is_told_that_nobody_is_there(monkeypatch):
+    from moxi import files, uninstall
+
+    monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, "1")
+    envs = []
+
+    def start(argv, env, fd):
+        envs.append(env)
+        raise OSError("not started")
+    monkeypatch.setattr(_settle, "_start", start)
+    with files.lock(moxi.paths.core_lock()):
+        uninstall.run_teardown("/py", "demo")
+    assert [env[_install_person.INSTALL_PERSON_ENV] for env in envs] == ["0"]
+
+
+@pytest.mark.parametrize("claimed, value, stdin, stdout, agent, typed, expected", [
+    (True, "1", True, True, None, True, True),
+    (True, "1", True, True, None, False, False),
+    (False, "1", True, True, None, None, False),
+    (True, "0", True, True, None, None, False),
+    (True, None, True, True, None, None, False),
+    (True, "yes", True, True, None, None, False),
+    (True, "1", False, True, None, None, False),
+    (True, "1", True, False, None, None, False),
+    (True, "1", True, True, "claude", None, False)])
+def test_a_child_has_a_person_only_by_the_claim_the_answer_and_its_own_look(
+        monkeypatch, claimed, value, stdin, stdout, agent, typed, expected):
+    """`typed` None: the walk to the install above is not made. Else it is made once."""
+    from moxi.terminal import _record, _walk
+
+    walks = []
+    monkeypatch.setattr(_install_person, "_told", None)
+    monkeypatch.setattr(_install_person, "_typed", None)
+    monkeypatch.setattr(_walk, "under_typed_install", lambda: walks.append(1) or typed)
+    monkeypatch.setattr("moxi.terminal.person", lambda: pytest.fail("the walk was asked"))
+    monkeypatch.setattr("moxi.terminal.agent", lambda: agent)
+    monkeypatch.setattr(_record, "_stream_terminal",
+                        lambda stream, *, is_output: stdout if is_output else stdin)
+    monkeypatch.delenv(_install_person.INSTALL_PERSON_ENV, raising=False)
+    if value is not None:
+        monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, value)
+    _install_person.take(claimed=claimed)
+    assert _install_person.INSTALL_PERSON_ENV not in os.environ
+    assert walks == []
+    assert _install_person.person() is expected and _install_person.person() is expected
+    assert len(walks) == (0 if typed is None else 1)
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_outside_an_install_the_terminal_s_person_test_answers(monkeypatch, there):
+    """Also with the answer in the environment: only a settle child reads it."""
+    monkeypatch.setattr("moxi.terminal.person", lambda: there)
+    monkeypatch.setenv(_install_person.INSTALL_PERSON_ENV, "0" if there else "1")
+    assert _install_person.person() is there
+
+
+def test_a_question_reaches_a_terminal_that_is_no_console(monkeypatch):
+    """Git Bash's window gives a native program pipes, which the person test counts as a
+    terminal, so the question must be asked there and not taken as a no."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO("y\n"))
+    monkeypatch.setattr("builtins.input", lambda question: "y")
+    assert _settle._ask("Move it? ") is False
+    monkeypatch.setattr("moxi.terminal.keyboard", lambda stdin: True)
+    assert _settle._ask("Move it? ") is True
+
+
+@pytest.mark.parametrize("there", ["a person", "no terminal", "an agent's terminal"])
+def test_a_new_switched_timer_is_off_whoever_runs_the_install(w, capsys, monkeypatch, there):
     w.module(TIMERS=TIMER)
+    if there == "a person":
+        at_terminal(monkeypatch)
+    if there == "an agent's terminal":
+        an_agent_at_a_terminal(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert ("demo/snapshot is off; turn it on with: moxi config set demo "
-            "snapshot.enabled true") in out
-    assert "false" in moxi.paths.Layout("demo").config_file().read_text()
+    assert "turn it on with" not in out
+    assert value("snapshot.enabled") == (False, "file")
     assert _state.recorded("demo", "snapshot") is not None
     assert (w.root / "moxi-demo-snapshot.timer").exists()
     assert units.written("demo", "snapshot").person is False
 
 
-def test_a_new_switched_timer_is_asked_at_a_terminal(w, capsys, monkeypatch):
-    w.module(TIMERS=TIMER)
-    asked = at_terminal(monkeypatch, "y")
+def test_an_install_choice_that_is_a_timer_s_switch_is_settled_off(w, capsys, monkeypatch):
+    """The timer's switch is written off after the choice is settled, by the install too,
+    so it still reads as nobody's answer."""
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER)
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert asked == ["demo/snapshot: take a snapshot, every 5 minutes. Turn it on? [y/N] "]
-    assert "true" in (moxi.paths.Layout("demo").config_file().read_text())
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": False}
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["snapshot.enabled"]
 
 
-@pytest.mark.parametrize("answer, approved", [("y", True), ("n", False)])
-def test_full_install_marks_only_a_persons_yes_to_turn_it_on(
-        w, capsys, monkeypatch, answer, approved):
-    w.module(TIMERS=TIMER)
-    at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+def test_a_choice_a_new_install_turns_on_and_its_timer_sets_off_is_settled_off(
+        w, capsys, monkeypatch):
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER,
+            QUESTIONS_YES="('snapshot.enabled',)")
     code, out = settle(w, capsys, monkeypatch)
-    record = units.written("demo", "snapshot")
     assert code == 0, out
-    assert record is not None and record.person is approved
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": False}
+
+
+@pytest.mark.parametrize("person, by_hand, after", [
+    ("true", False, False), ("false", False, "answered"), (None, True, False)],
+    ids=["on", "off", "on by hand"])
+def test_a_changed_timer_set_off_leaves_no_answer_of_the_install_s_own(
+        w, capsys, monkeypatch, person, by_hand, after):
+    from moxi import cli
+
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER)
+    settle(w, capsys, monkeypatch)
+    if by_hand:
+        config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    else:
+        monkeypatch.setattr("moxi.units._turn_on.refusal", lambda *a, **k: None)
+        assert cli.main(["config", "set", "demo", "snapshot.enabled", person]) == 0
+        assert entries() == {"snapshot.enabled": "answered"}
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER.replace("5m", "10m"))
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": after}
+    mark = shown(capsys)["snapshot.enabled"]["install"]
+    assert (mark["answered"], mark["settled"]) == (after == "answered", after is False)
+
+
+def test_a_new_timer_set_off_over_a_switch_already_on_leaves_no_answer(w, capsys,
+                                                                       monkeypatch):
+    qmodule(w, {"snapshot.enabled": "Take snapshots"})
+    config.set_value("demo", "snapshot.enabled", value=True, by="test")
+    settle(w, capsys, monkeypatch)
+    assert entries() == {"snapshot.enabled": "answered"}
+    qmodule(w, {"snapshot.enabled": "Take snapshots"}, TIMERS=TIMER)
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert value("snapshot.enabled") == (False, "file")
+    assert entries() == {"snapshot.enabled": False}
 
 
 def test_a_changed_timer_is_switched_off_again_and_an_unchanged_one_left(w, capsys,
@@ -1070,22 +1245,6 @@ def test_a_changed_timer_is_switched_off_again_and_an_unchanged_one_left(w, caps
     assert ("demo/snapshot changed (its schedule or command), so it is off again: moxi "
             "config set demo snapshot.enabled true") in out
     assert "false" in moxi.paths.Layout("demo").config_file().read_text()
-
-
-def test_the_full_install_asks_no_timer_question_of_an_agent_holding_a_terminal(
-        w, capsys, monkeypatch):
-    w.module(TIMERS=TIMER)
-    monkeypatch.setattr(sys, "stdin", Tty())
-    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: "claude")
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert value("snapshot.enabled") == (False, "file")
-    assert "demo/snapshot is off; turn it on with" in out
-    # The skills question still asks at any terminal, through `_ask`.
-    asked = at_terminal(monkeypatch, "n")
-    assert _settle.skills_wanted(_step(), ["moxi-comms-send"], ["claude"]) is False
-    assert len(asked) == 1
 
 
 # -- the units alone (`moxi install MODULE --units-only`) ---------------------------------------
@@ -1189,7 +1348,7 @@ def test_a_paused_timer_stays_paused_through_an_agents_and_the_operators_units_o
     code, out = units_only(capsys)
     assert code == 3 and units.pauses("demo", "snapshot") == before, out
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     assert code == 0 and (w.root / TIMER_FILE).exists(), out
     assert units.written("demo", "snapshot").person is True
@@ -1201,7 +1360,7 @@ def test_units_only_marks_only_a_persons_yes_to_write_and_run(
         w, capsys, monkeypatch, answer, approved):
     switched_on(w)
     at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     record = units.written("demo", "snapshot")
     assert code == 0, out
@@ -1241,7 +1400,7 @@ def test_units_only_marks_only_a_persons_yes_to_a_switchless_timer(
         w, capsys, monkeypatch, answer, approved):
     w.module(units_from=SWITCHLESS)
     at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     record = units.written("demo", "tick")
     assert code == 0, out
@@ -1301,7 +1460,7 @@ def test_units_only_marks_only_a_persons_yes_to_keep_a_changed_timer_on(
     config.set_value("demo", "snapshot.enabled", value=True, by="test")
     w.module(TIMERS=TIMER.replace("'5m'", "'10m'"))
     at_terminal(monkeypatch, answer)
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = units_only(capsys)
     record = units.written("demo", "snapshot")
     assert code == 0, out
@@ -1312,7 +1471,7 @@ def test_a_terminal_that_fails_the_person_test_is_asked_nothing_and_holds_the_ti
         w, capsys, monkeypatch):
     switched_on(w)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = units_only(capsys)
     assert (code, out) == (3, WAITS + "\n")
@@ -1323,12 +1482,11 @@ def test_a_terminal_that_fails_the_person_test_is_asked_nothing_and_holds_the_ti
 def test_a_full_install_without_the_person_writes_a_new_timer_off(w, capsys, monkeypatch):
     switched_on(w)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert ("demo/snapshot is off; turn it on with: moxi config set demo "
-            "snapshot.enabled true") in out
+    assert "turn it on with" not in out
     assert value("snapshot.enabled")[0] is False
 
 
@@ -1364,7 +1522,7 @@ def test_with_services_a_switchless_timer_still_asks_the_operator(w, capsys):
 def test_automatic_timer_writes_are_not_approved(w, capsys, monkeypatch):
     w.module(TIMERS=TIMER)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
     code, out = units_only(capsys)
     assert code == 0, out
     assert units.written("demo", "snapshot").person is False
@@ -1373,7 +1531,7 @@ def test_automatic_timer_writes_are_not_approved(w, capsys, monkeypatch):
 def test_a_yes_is_not_marked_over_a_record_file_moxi_cannot_read(w, capsys, monkeypatch):
     w.module(units_from=SWITCHLESS)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     bad = b'{"version": 9, "units": {"other/row": {"digest": "x", "person": true}}}'
     _written.path().parent.mkdir(parents=True, exist_ok=True)
     _written.path().write_bytes(bad)
@@ -1387,7 +1545,7 @@ def test_a_person_mark_waits_for_a_failed_write_of_the_same_digest(
         w, capsys, monkeypatch):
     w.module(units_from=SWITCHLESS)
     at_terminal(monkeypatch, "y")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     real_apply = units.apply
 
     def fail(changes, **kwargs):
@@ -1637,7 +1795,36 @@ def test_a_teardown_that_cant_be_loaded_never_runs(w, capsys, target):
     assert f"teardown demo: {target} can't be loaded (" in err and "ran" not in err
 
 
-# -- steps 4 to 6: skills, install questions, listeners ---------------------------------------
+# -- what the step leaves for the list the install ends with ----------------------------------
+
+@pytest.mark.parametrize("was_on", [True, False])
+def test_a_changed_timer_is_noted_for_the_list_only_where_it_was_on(w, capsys, monkeypatch,
+                                                                    was_on):
+    from moxi import _choice_list
+
+    w.module(TIMERS=TIMER)
+    assert settle(w, capsys, monkeypatch)[0] == 0
+    config.set_value("demo", "snapshot.enabled", value=was_on, by="test")
+    _choice_list._begin()
+    w.module(TIMERS=TIMER.replace("5m", "30m"), version="0.2.0")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0 and "changed (its schedule or command), so it is off again" in out
+    assert value("snapshot.enabled")[0] is False
+    assert _choice_list._notes()["set_off"] == (
+        {"demo": ["snapshot.enabled"]} if was_on else {})
+
+
+def test_what_failed_is_noted_in_a_few_words(w, capsys, monkeypatch):
+    from moxi import _choice_list
+
+    _choice_list._begin()
+    w.module(QUESTIONS="{'relay.nowhere': 'No such key'}")
+    assert settle(w, capsys, monkeypatch, setup="fail")[0] == 1
+    assert _choice_list._notes()["failed"] == {
+        "demo": ["its setup failed", "an install choice was not settled"]}
+
+
+# -- steps 4 to 6: skills, install choices, listeners -----------------------------------------
 
 QSETTINGS = SETTINGS + """
 [guard.push]
@@ -1766,7 +1953,7 @@ def at_terminal(monkeypatch, *answers):
     asked: list[str] = []
     left = list(answers)
     monkeypatch.setattr(sys, "stdin", Tty())
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or left.pop(0))
     return asked
 
@@ -1788,144 +1975,118 @@ def recorded_questions() -> dict:
     return _questions.read()
 
 
-def test_a_question_is_asked_once_with_default_no(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    asked = at_terminal(monkeypatch, "")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [y/N] "]
-    assert value("guard.push") == (False, "file")
-    assert ("demo: Guard pushes to main is off; turn it on with: moxi config set demo "
-            "guard.push true") in out
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-    assert config.history("demo", "guard.push")[-1]["by"] == "moxi install"
-    asked.clear()
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0 and asked == [] and "guard.push" not in out
+def entries() -> dict:
+    """Module demo's record: each key's settled value, or "answered"."""
+    return {key: entry.get("settled", "answered")
+            for key, entry in recorded_questions().get("demo", {}).items()}
 
 
-def test_a_yes_sets_the_key_true(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    at_terminal(monkeypatch, "y")
+THREE = {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes",
+         "guards.ask": "Guard questions"}
+
+
+@pytest.mark.parametrize("there", ["a person", "no terminal", "an agent's terminal"])
+def test_a_new_install_settles_each_choice_at_its_default_whoever_runs_it(
+        w, capsys, monkeypatch, there):
+    """Only the key the module suggests is turned on, as Enter at each question did."""
+    qmodule(w, THREE, QUESTIONS_YES="('guard.push',)")
+    if there == "a person":
+        at_terminal(monkeypatch)
+    if there == "an agent's terminal":
+        an_agent_at_a_terminal(monkeypatch)
+    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
     assert value("guard.push") == (True, "file")
-    assert "is off" not in out
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
+    assert value("guard.force") == (False, "default")
+    assert value("guards.ask")[0] is False and "ask" not in config_text()
+    assert entries() == {"guard.push": True, "guard.force": False, "guards.ask": False}
+    assert config.history("demo", "guard.push")[-1]["by"] == "moxi install"
+    assert "guard" not in out
+    before, record = config_text(), recorded_questions()
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0 and config_text() == before and recorded_questions() == record
 
 
-def test_a_question_on_a_timer_switch_is_asked_only_of_the_person(w, capsys, monkeypatch):
-    qmodule(w, {"snapshot.enabled": "Take snapshots", "guard.push": "Guard pushes to main"},
-            TIMERS=TIMER)
-    # The unit step writes a new timer's switch before the questions; leave it unwritten
-    # here, as for a timer whose unit was decided by an earlier install.
-    monkeypatch.setattr(_settle, "_switches", lambda step, changes: True)
-    asked = at_terminal(monkeypatch, "n", "n")
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: False)
-    assert _settle.keyboard() is True
+def test_the_choices_are_settled_before_setup(w, capsys, monkeypatch):
+    qmodule(w, THREE, QUESTIONS_YES="('guard.push',)")
+    seen = []
+    real = _settle._setup
+    monkeypatch.setattr(_settle, "_setup", lambda step: seen.append(entries()) or real(step))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [y/N] "]
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-    monkeypatch.setattr("moxi.terminal.person", lambda *a, **k: True)
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert asked[1:] == ["demo: Take snapshots? [y/N] "]
-    assert set(recorded_questions()["demo"]) == {"guard.push", "snapshot.enabled"}
+    assert seen == [{"guard.push": True, "guard.force": False, "guards.ask": False}]
 
 
-@pytest.mark.parametrize("absent", ["no terminal", "an agent's terminal"])
-def test_with_no_one_at_the_keyboard_nothing_is_written_or_recorded(
-        w, capsys, monkeypatch, absent):
-    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes"},
-            QUESTIONS_YES="('guard.push',)")
-    if absent == "no terminal":
-        monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    else:
-        at_terminal(monkeypatch)
-        monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-        monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: "claude")
-    assert _settle.keyboard() is False
+def test_an_update_writes_nothing_and_settles_what_it_adds_as_it_is(w, capsys, monkeypatch):
+    qmodule(w, {"guard.force": "Guard force pushes"})
+    settle(w, capsys, monkeypatch)
+    qmodule(w, THREE, QUESTIONS_YES="('guard.push',)", version="0.2.0")
     before = config_text()
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
     assert config_text() == before and value("guard.push") == (False, "default")
-    assert recorded_questions().get("demo", {}) == {}
-    assert "is off" not in out and "install choice" not in out
-    found = moxi.modules.load("demo")
-    assert _settle.unanswered("demo", found) == ["guard.push", "guard.force"]
-    # A later install at a terminal asks them, since nothing recorded them.
-    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
-    asked = at_terminal(monkeypatch, "", "")
+    assert entries() == {"guard.push": False, "guard.force": False, "guards.ask": False}
+
+
+@pytest.mark.parametrize("cut", ["before SETUP", "among the choices"])
+def test_a_new_install_cut_off_is_still_a_new_install_the_next_time(
+        w, capsys, monkeypatch, cut):
+    qmodule(w, {"guard.force": "Guard force pushes", "guard.push": "Guard pushes to main"},
+            QUESTIONS_YES="('guard.push',)")
+    _settle.install_handlers()
+    with monkeypatch.context() as patch:
+        if cut == "before SETUP":
+            patch.setattr(_settle, "_setup", lambda step: signal.raise_signal(TERM))
+        else:
+            from moxi import _questions
+            real = _questions.record
+
+            def record(*a, **k):
+                real(*a, **k)
+                signal.raise_signal(TERM)
+            patch.setattr(_questions, "record", record)
+        code, out = settle(w, capsys, monkeypatch)
+        assert code == _settle.INTERRUPTED, out
+        # The write and its record are one held span, so the stop came after both.
+        assert entries() == ({"guard.force": False} if cut == "among the choices"
+                             else {"guard.force": False, "guard.push": True})
+    assert not moxi.modules.setup_ran("demo")
+    _settle._state.request = None
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [Y/n] ", "demo: Guard force pushes? [y/N] "]
-    assert value("guard.push") == (True, "file") and value("guard.force") == (False, "file")
-    assert _settle.unanswered("demo", found) == []
-
-
-def test_a_suggested_yes_is_asked_y_n_and_an_empty_answer_turns_it_on(
-        w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
-    asked = at_terminal(monkeypatch, "")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [Y/n] "]
-    assert value("guard.push") == (True, "file") and "is off" not in out
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-
-
-def test_a_suggested_yes_answered_n_is_off_with_its_line(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
-    at_terminal(monkeypatch, "n")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert value("guard.push") == (False, "file")
-    assert ("demo: Guard pushes to main is off; turn it on with: moxi config set demo "
-            "guard.push true") in out
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-
-
-def test_with_one_of_three_suggested_yes_enter_at_each_turns_on_only_that_one(
-        w, capsys, monkeypatch):
-    """A module shipping three guards and suggesting only the first, as turns does."""
-    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes",
-                "guard.ask": "Guard questions"}, QUESTIONS_YES="('guard.push',)")
-    asked = at_terminal(monkeypatch, "", "", "")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [Y/n] ", "demo: Guard force pushes? [y/N] ",
-                     "demo: Guard questions? [y/N] "]
     assert value("guard.push") == (True, "file")
-    assert value("guard.force") == (False, "file") and value("guard.ask") == (False, "file")
-    assert recorded_questions()["demo"].keys() == {"guard.push", "guard.force", "guard.ask"}
+    assert entries() == {"guard.force": False, "guard.push": True}
 
 
-def test_a_recorded_key_is_not_asked_with_a_suggested_yes(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
-    at_terminal(monkeypatch, "n")
-    settle(w, capsys, monkeypatch)
-    asked = at_terminal(monkeypatch)
+def test_a_key_the_config_file_already_sets_is_recorded_as_answered(w, capsys, monkeypatch):
+    qmodule(w, THREE, QUESTIONS_YES="('guard.push',)")
+    config.set_value("demo", "guard.push", value=False, by="test")
+    config.set_value("demo", "guards.ask", value=True, by="test")
+    before = config_text()
+    lines = len(config.history("demo"))
     code, out = settle(w, capsys, monkeypatch)
-    assert code == 0 and asked == [] and value("guard.push") == (False, "file")
+    assert code == 0, out
+    assert config_text() == before and len(config.history("demo")) == lines
+    assert entries() == {"guard.push": "answered", "guard.force": False,
+                         "guards.ask": "answered"}
 
 
-def test_the_left_line_counts_every_module_s_unanswered_questions(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes"})
-    config.set_value("demo", "guard.force", value=True, by="test")
-    assert _settle.left_main(["demo", "nosuch"]) == 0
-    assert capsys.readouterr().out.strip() == "1"
-    assert _settle.left_line(1).startswith("1 install choice left at their defaults (no one "
-                                           "at the keyboard); review them on the Settings "
-                                           "page, or set one with: moxi config set ")
-    assert _settle.left_line(3).startswith("3 install choices left at their defaults")
+def test_a_recorded_key_the_user_unsets_later_is_left(w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
+    settle(w, capsys, monkeypatch)
+    config.unset("demo", "guard.push", by="test")
+    before = config_text()
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert config_text() == before and value("guard.push") == (False, "default")
+    assert entries() == {"guard.push": True}
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == []
 
 
-def test_a_question_whose_setting_needs_an_absent_module_waits_for_it(
-        w, capsys, monkeypatch):
-    """Not asked, recorded or counted while the module it needs is absent; asked once it
-    is present."""
-    qmodule(w, {"guard.push": "Guard pushes to main", "guard.tray": "Guard the tray"})
+def test_a_choice_whose_setting_needs_an_absent_module_waits_for_it(w, capsys, monkeypatch):
+    qmodule(w, {"guard.push": "Guard pushes to main", "guard.tray": "Guard the tray"},
+            QUESTIONS_YES="('guard.tray',)")
     w.site.write("moxi_demo/settings.toml", QSETTINGS + """
 [guard.tray]
 type = "bool"
@@ -1935,106 +2096,34 @@ read = "use"
 needs = "ears"
 """)
     moxi.modules.reset()
-    asked = at_terminal(monkeypatch, "")
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [y/N] "]
-    assert value("guard.tray") == (False, "default")
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-    assert _settle.left_main(["demo"]) == 0
-    assert capsys.readouterr().out.strip() == "0"
-    # show --json's mark still calls it unanswered; only install leaves it alone.
-    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["guard.tray"]
+    assert entries() == {"guard.push": False} and value("guard.tray") == (False, "default")
+    assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["guard.push",
+                                                                     "guard.tray"]
     w.site.module("ears")
     moxi.modules.reset()
-    assert _settle.left_main(["demo"]) == 0
-    assert capsys.readouterr().out.strip() == "1"
-    # With the module present, no one at the keyboard still answers nothing: no terminal,
-    # or a terminal an agent's tool holds.
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    for stdin, agent in ((None, None), (Tty(), "claude")):
-        monkeypatch.setattr(sys, "stdin", stdin)
-        monkeypatch.setattr("moxi.terminal.agent", lambda *a, _agent=agent, **k: _agent)
-        code, out = settle(w, capsys, monkeypatch)
-        assert code == 0, out
-        assert value("guard.tray") == (False, "default")
-        assert set(recorded_questions()["demo"]) == {"guard.push"}
-    monkeypatch.setattr("moxi.terminal.agent", lambda *a, **k: None)
-    asked = at_terminal(monkeypatch, "y")
+    # The module is set up already, so this is an update: settled, and not turned on.
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert asked == ["demo: Guard the tray? [y/N] "]
-    assert value("guard.tray") == (True, "file")
-    assert set(recorded_questions()["demo"]) == {"guard.push", "guard.tray"}
+    assert entries() == {"guard.push": False, "guard.tray": False}
+    assert value("guard.tray") == (False, "default")
 
 
-def test_an_upgrade_asks_only_the_key_it_adds_and_never_resets_one(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    at_terminal(monkeypatch, "n")
-    settle(w, capsys, monkeypatch)
-    config.set_value("demo", "guard.push", value=True, by="test")  # the user turns it on later
-    qmodule(w, {"guard.push": "Guard pushes to main",
-                "guard.force": "Guard force pushes"}, version="0.2.0")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert asked == ["demo: Guard force pushes? [y/N] "]
-    assert value("guard.push") == (True, "file")
-    assert value("guard.force") == (True, "file")
-    assert set(recorded_questions()["demo"]) == {"guard.push", "guard.force"}
-
-
-def test_a_recorded_key_the_user_unsets_by_hand_is_not_asked_again(w, capsys, monkeypatch):
-    """The record alone stops the question: the file no longer sets the key."""
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    at_terminal(monkeypatch, "y")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-    config.unset("demo", "guard.push", by="test")             # the user unsets it later
-    assert value("guard.push")[1] != "file"
-    before = config_text()
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked again"))
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert "guard.push" not in out and config_text() == before
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-
-
-def test_a_key_the_config_file_already_sets_is_recorded_without_a_question_or_write(
+def test_a_crash_between_the_setting_and_its_record_keeps_what_was_written(
         w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    config.set_value("demo", "guard.push", value=True, by="test")
-    before = config_text()
-    lines = len(config.history("demo"))
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert config_text() == before and len(config.history("demo")) == lines
-    assert "guard.push" not in out
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
-
-
-def test_a_crash_between_the_setting_and_its_record_keeps_the_answer_written(
-        w, capsys, monkeypatch):
-    """The setting is written first: an install cut short before the record leaves the
-    answer in the file, and the next install records it without asking again."""
     from moxi import _questions
 
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    at_terminal(monkeypatch, "y")
-    real = _questions.record
-    monkeypatch.setattr(_questions, "record",
-                        lambda m, k: (_ for _ in ()).throw(OSError("disk full")))
-    code, out = settle(w, capsys, monkeypatch)
+    qmodule(w, {"guard.push": "Guard pushes to main"}, QUESTIONS_YES="('guard.push',)")
+    with monkeypatch.context() as patch:
+        patch.setattr(_questions, "record",
+                      lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        code, out = settle(w, capsys, monkeypatch)
     assert code == 1 and "disk full" in out
     assert value("guard.push") == (True, "file") and recorded_questions() == {}
-    monkeypatch.setattr(_questions, "record", real)
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = settle(w, capsys, monkeypatch)
     assert code == 0, out
-    assert value("guard.push") == (True, "file")
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
+    assert value("guard.push") == (True, "file") and set(entries()) == {"guard.push"}
 
 
 @pytest.mark.parametrize("key, why", [
@@ -2044,78 +2133,17 @@ def test_a_crash_between_the_setting_and_its_record_keeps_the_answer_written(
     ("envy", "switch envy must be a bool setting read at use"),
     ("nothere", "switch nothere is not a setting the module declares"),
 ])
-def test_a_key_that_is_not_switch_shaped_is_not_asked_and_exits_1(
+def test_a_key_that_is_not_switch_shaped_is_not_settled_and_exits_1(
         w, capsys, monkeypatch, key, why):
-    qmodule(w, {key: "A question", "guard.push": "Guard pushes to main"})
-    asked = at_terminal(monkeypatch, "n")
+    qmodule(w, {key: "A choice", "guard.push": "Guard pushes to main"})
     code, out = settle(w, capsys, monkeypatch)
     assert code == 1
-    assert f"demo: install question {key} not asked: {why}" in out
-    assert key not in recorded_questions().get("demo", {})
-    # The good key is still asked and recorded.
-    assert asked == ["demo: Guard pushes to main? [y/N] "]
-    assert set(recorded_questions()["demo"]) == {"guard.push"}
+    assert f"demo: install choice {key} not settled: {why}" in out
+    # The good key is still settled, and setup ran.
+    assert entries() == {"guard.push": False} and moxi.modules.setup_ran("demo")
 
 
-def test_a_switch_table_entry_is_asked_as_a_plain_key_is(w, capsys, monkeypatch):
-    qmodule(w, {"guards.push": "Guard pushes to main"})
-    asked = at_terminal(monkeypatch, "yes")
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert asked == ["demo: Guard pushes to main? [y/N] "]
-    settings = config.load("demo", config.schema_for(moxi.modules.load("demo")))
-    assert settings["guards.push"] is True
-    assert set(recorded_questions()["demo"]) == {"guards.push"}
-
-
-def test_a_switch_table_entry_already_in_the_file_is_recorded_without_a_question(
-        w, capsys, monkeypatch):
-    qmodule(w, {"guards.push": "Guard pushes to main"})
-    config.set_value("demo", "guards.push", value=False, by="test")
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == 0, out
-    assert set(recorded_questions()["demo"]) == {"guards.push"}
-
-
-def test_ctrl_c_at_a_question_writes_neither_setting_nor_record(w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main"})
-    _settle.install_handlers()
-
-    def ctrl_c(question):
-        signal.raise_signal(signal.SIGINT)
-        return "y"
-    monkeypatch.setattr(sys, "stdin", Tty())
-    monkeypatch.setattr("builtins.input", ctrl_c)
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == _settle.INTERRUPTED
-    assert "demo: interrupted; no later step ran" in out
-    assert value("guard.push") == (False, "default") and recorded_questions() == {}
-
-
-def test_a_question_s_setting_and_record_are_one_held_span(w, capsys, monkeypatch):
-    """A signal while the answer is written lets the record follow it, then stops."""
-    from moxi import _questions
-
-    qmodule(w, {"guard.push": "Guard pushes to main",
-                "guard.force": "Guard force pushes"})
-    _settle.install_handlers()
-    real = config.set_value
-    at_terminal(monkeypatch, "n", "n")
-
-    def set_then_signal(*a, **k):
-        done = real(*a, **k)
-        signal.raise_signal(TERM)
-        return done
-    monkeypatch.setattr(config, "set_value", set_then_signal)
-    code, out = settle(w, capsys, monkeypatch)
-    assert code == _settle.INTERRUPTED
-    assert set(_questions.recorded("demo")) == {"guard.push"}   # the second never asked
-    assert value("guard.force") == (False, "default")
-
-
-
-# -- install questions on the Settings page: show --json's marks and moxi config answer ----------
+# -- install choices on the Settings page: show --json's marks and moxi config answer ----------
 
 def shown(capsys) -> dict:
     """`moxi config demo show --json`, by key, each key's entries by `<key>.<entry>`."""
@@ -2134,15 +2162,16 @@ def shown(capsys) -> dict:
 def test_show_json_marks_each_install_question_and_records_nothing(w, capsys, monkeypatch):
     qmodule(w, {"guard.push": "Guard pushes to main", "guard.force": "Guard force pushes",
                 "guards.ask": "Guard questions"}, QUESTIONS_YES="('guard.push',)")
-    at_terminal(monkeypatch, "n")
-    monkeypatch.setattr(_settle, "keyboard", lambda: False)
     items = shown(capsys)
     assert items["guard.push"]["install"] == {"question": "Guard pushes to main",
-                                              "answered": False, "suggested": True}
+                                              "answered": False, "suggested": True,
+                                              "settled": False}
     assert items["guard.force"]["install"] == {"question": "Guard force pushes",
-                                               "answered": False, "suggested": False}
+                                               "answered": False, "suggested": False,
+                                               "settled": False}
     assert items["guards.ask"]["install"] == {"question": "Guard questions",
-                                              "answered": False, "suggested": False}
+                                              "answered": False, "suggested": False,
+                                              "settled": False}
     assert items["guard.ask"]["install"] is None and items["count"]["install"] is None
     assert recorded_questions() == {}
 
@@ -2158,6 +2187,53 @@ def test_a_key_the_file_sets_but_no_record_holds_shows_answered_and_stays_unreco
     assert items["guard.force"]["install"]["answered"] is False
     assert recorded_questions() == {}
     assert _settle.unanswered("demo", moxi.modules.load("demo")) == ["guard.force"]
+
+
+def test_a_settled_choice_shows_settled_until_somebody_answers_it(w, capsys, monkeypatch):
+    from moxi import cli
+
+    qmodule(w, THREE, QUESTIONS_YES="('guard.push',)")
+    settle(w, capsys, monkeypatch)
+
+    def marks() -> dict:
+        items = shown(capsys)
+        return {key: (items[key]["install"]["answered"], items[key]["install"]["settled"])
+                for key in THREE}
+    assert marks() == dict.fromkeys(THREE, (False, True))
+    # Set to what it is already, set on and off again, and unset: each is an answer.
+    for argv in (["set", "demo", "guard.force", "false"],
+                 ["set", "demo", "guards.ask", "true"], ["set", "demo", "guards.ask", "false"],
+                 ["unset", "demo", "guard.push"]):
+        assert cli.main(["config", *argv]) == 0
+    assert marks() == dict.fromkeys(THREE, (True, False))
+    assert entries() == dict.fromkeys(THREE, "answered")
+    code, out = settle(w, capsys, monkeypatch)
+    assert code == 0, out
+    assert entries() == dict.fromkeys(THREE, "answered")
+    assert value("guard.push") == (False, "default")
+
+
+def test_a_settled_choice_edited_in_the_file_shows_answered(w, capsys, monkeypatch):
+    qmodule(w, THREE, QUESTIONS_YES="('guard.push',)")
+    settle(w, capsys, monkeypatch)
+    path = moxi.paths.Layout("demo").config_file()
+    path.write_text(path.read_text().replace("push = true", "push = false"))
+    items = shown(capsys)
+    assert items["guard.push"]["install"] == {"question": "Guard pushes to main",
+                                              "answered": True, "suggested": True,
+                                              "settled": False}
+    assert items["guard.force"]["install"]["answered"] is False
+
+
+def test_a_refused_change_records_no_answer(w, capsys, monkeypatch):
+    from moxi import cli
+
+    qmodule(w, THREE)
+    settle(w, capsys, monkeypatch)
+    assert cli.main(["config", "set", "demo", "guard.push", "maybe"]) != 0
+    assert entries()["guard.push"] is False
+    assert cli.main(["config", "set", "demo", "count", "3"]) == 0
+    assert set(entries()) == set(THREE)
 
 
 def test_a_recorded_key_shows_answered(w, capsys, monkeypatch):
@@ -2186,7 +2262,7 @@ def test_answer_sets_and_records_the_key(w, capsys, monkeypatch, answer, on):
                                                    "fix": None, "units": []}
     assert value("guards.ask") == (on, "file")
     assert set(recorded_questions()["demo"]) == {"guard.push", "guards.ask"}
-    # A later install asks neither.
+    # A later install leaves both.
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     monkeypatch.setattr(sys, "stdin", Tty())
     code, out = settle(w, capsys, monkeypatch)
@@ -2311,7 +2387,9 @@ def test_after_a_failed_setup_a_refused_move_or_an_exception_no_later_step_runs(
             KeyError("boom")))
     code, out = settle(ear, capsys, monkeypatch, setup="fail" if path == "setup" else "ok")
     assert code == 1, out
-    assert heard(ear) == [] and recorded_questions() == {}
+    assert heard(ear) == []
+    # The choices are settled between the move and `SETUP`.
+    assert entries() == ({} if path == "refusal" else {"guard.push": False})
 
 
 @pytest.mark.parametrize("path", ["unit", "link"])
@@ -2325,7 +2403,6 @@ def test_a_refused_unit_or_a_relative_legacy_link_still_runs_the_later_steps(
         linked_legacy(ear, relative=True)
         qmodule(ear, {"guard.push": "Guard pushes to main"}, DAEMONS=ONE)
     listen(ear)
-    at_terminal(monkeypatch, "n")
     code, out = settle(ear, capsys, monkeypatch)
     assert code == 1, out
     assert [e["who"] for e in heard(ear)] == ["demo"]
@@ -2445,15 +2522,17 @@ def test_a_set_value_the_module_keeps_for_the_operator_is_refused_to_an_agent(
     assert value("count")[1] == "default"
 
 
-def test_an_install_question_answered_by_a_set_value_is_recorded_and_not_asked(
-        w, capsys, monkeypatch):
-    qmodule(w, {"guard.push": "Guard pushes to main", "guards.tag": "Guard tags"})
-    asked = at_terminal(monkeypatch)
+def test_an_install_choice_given_a_set_value_is_recorded_as_answered(w, capsys, monkeypatch):
+    """On a new install and on an update, whether or not the value is the default."""
+    qmodule(w, {**THREE, "guards.tag": "Guard tags"}, QUESTIONS_YES="('guard.push',)")
     code, out = set_values(capsys, ("guard.push", "false"), ("guards.tag", "true"))
     assert code == 0, out
-    assert asked == []
     assert value("guard.push") == (False, "file")
-    assert set(recorded_questions()["demo"]) == {"guard.push", "guards.tag"}
+    assert entries() == {"guard.push": "answered", "guards.tag": "answered",
+                         "guard.force": False, "guards.ask": False}
+    code, out = set_values(capsys, ("guard.force", "false"))
+    assert code == 0, out
+    assert entries()["guard.force"] == "answered" and entries()["guards.ask"] is False
 
 
 def test_a_set_value_s_write_and_record_are_one_held_span(w, capsys, monkeypatch):
@@ -2462,9 +2541,9 @@ def test_a_set_value_s_write_and_record_are_one_held_span(w, capsys, monkeypatch
     qmodule(w, {"guard.push": "Guard pushes to main"})
     real = _questions.record
 
-    def record(module, key):
+    def record(module, key, **k):
         signal.raise_signal(TERM)
-        real(module, key)
+        real(module, key, **k)
     monkeypatch.setattr(_questions, "record", record)
     _settle.install_handlers()
     code, out = set_values(capsys, ("guard.push", "true"))
@@ -2598,31 +2677,14 @@ def _step(skills=None):
     return _settle.Settle("comms", None, skills=skills)
 
 
-def test_the_skills_question_is_answered_ahead_by_a_flag(capsys, monkeypatch):
+def test_only_the_skills_flag_places_a_module_s_first_skills(capsys, monkeypatch):
+    at_terminal(monkeypatch)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    monkeypatch.setattr(sys, "stdin", Tty())
-    assert _settle.skills_wanted(_step(skills=True), ["moxi-comms-send"], ["claude"]) is True
-    assert _settle.skills_wanted(_step(skills=False), ["moxi-comms-send"], ["claude"]) is False
+    assert _settle.skills_wanted(_step(skills=True)) is True
+    assert _settle.skills_wanted(_step(skills=False)) is False
     assert capsys.readouterr().out == ""
-
-
-def test_the_skills_question_at_a_terminal_and_with_nobody_there(capsys, monkeypatch):
-    asked = at_terminal(monkeypatch, "y", "")
-    skills = ["moxi-comms-send", "moxi-comms-read"]
-    assert _settle.skills_wanted(_step(), skills, ["claude", "codex"]) is True
-    assert _settle.skills_wanted(_step(), ["moxi-comms-send"],
-                                 ["claude", "codex", "pi"]) is False
-    assert asked == [
-        "comms ships 2 skills (moxi-comms-send, moxi-comms-read). Place them for claude "
-        "and codex? [y/N] ",
-        "comms ships 1 skill (moxi-comms-send). Place them for claude, codex and pi? "
-        "[y/N] "]
-    line = "comms: skills not placed; place them with: moxi install comms --skills"
-    assert capsys.readouterr().out.count(line) == 1
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    assert _settle.skills_wanted(_step(), skills, ["claude"]) is False
-    assert line in capsys.readouterr().out
+    assert _settle.skills_wanted(_step()) is False
+    assert capsys.readouterr().out == ""
 
 
 # -- step 4: the skills, placed ------------------------------------------------------------------
@@ -2680,13 +2742,18 @@ def owned(w, owner="demo") -> dict:
     return ledger.get(owner, {})
 
 
-def test_skills_are_not_placed_with_nobody_at_the_keyboard(sk, capsys, monkeypatch):
+@pytest.mark.parametrize("there", ["a person", "nobody"])
+def test_skills_are_not_placed_without_the_flag(sk, capsys, monkeypatch, there):
+    """Nor at a second install, whoever runs it."""
     sk.skills("moxi-demo-send")
+    if there == "a person":
+        at_terminal(monkeypatch)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
-    code, out = place_settle(sk, capsys)
-    assert code == 0, out
-    assert "demo: skills not placed; place them with: moxi install demo --skills" in out
-    assert not os.path.lexists(sk.claude("moxi-demo-send")) and sk.place.status("demo") == []
+    for _ in range(2):
+        code, out = place_settle(sk, capsys)
+        assert code == 0, out
+        assert not os.path.lexists(sk.claude("moxi-demo-send"))
+        assert sk.place.status("demo") == []
 
 
 def test_skills_flag_places_each_skill_for_each_harness_as_links(sk, capsys):
@@ -2701,13 +2768,10 @@ def test_skills_flag_places_each_skill_for_each_harness_as_links(sk, capsys):
     assert len(sk.place.status("demo")) == 4
 
 
-def test_a_yes_at_the_terminal_places_them_and_a_rerun_asks_nothing(sk, capsys, monkeypatch):
+def test_the_flag_places_them_and_a_rerun_without_it_keeps_them(sk, capsys, monkeypatch):
     sk.skills("moxi-demo-send")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = place_settle(sk, capsys, skills=False)
     assert code == 0, out
@@ -2734,15 +2798,6 @@ def test_an_upgrade_adds_and_removes_skills_as_the_package_says_without_asking(
     assert code == 0, out
     assert sk.place.status("demo") == []
     assert not os.path.lexists(sk.claude("moxi-demo-send"))
-
-
-def test_with_none_placed_an_upgrade_asks_again(sk, capsys, monkeypatch):
-    sk.skills("moxi-demo-send")
-    place_settle(sk, capsys)                             # nobody there: not placed
-    asked = at_terminal(monkeypatch, "n")
-    code, out = place_settle(sk, capsys)
-    assert code == 0 and len(asked) == 1
-    assert sk.place.status("demo") == []
 
 
 def test_a_skill_handed_over_is_skipped_and_counts_as_placed(sk, capsys, monkeypatch):
@@ -2799,15 +2854,12 @@ def seed(w, name, *harnesses):
     place.adopt("demo", "loadout", done, seeded=True, say=lambda line: None)
 
 
-def test_with_only_seeded_hand_overs_the_question_is_asked_for_the_rest(sk, capsys,
+def test_with_only_seeded_hand_overs_the_flag_places_the_rest(sk, capsys,
                                                                          monkeypatch):
     sk.skills("moxi-demo-send", "moxi-demo-read")
     seed(sk, "moxi-demo-send", "claude", "codex")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-read). Place them for claude and codex? "
-                     "[y/N] "]
     assert "demo: moxi-demo-send was handed to loadout; skipped" in out
     assert sorted((p.name, p.harness) for p in sk.place.status("demo")) == [
         ("moxi-demo-read", "claude"), ("moxi-demo-read", "codex")]
@@ -2816,8 +2868,7 @@ def test_with_only_seeded_hand_overs_the_question_is_asked_for_the_rest(sk, caps
 
 
 def test_with_only_seeded_hand_overs_nobody_there_places_nothing(sk, capsys, monkeypatch):
-    """As on a clean machine: nobody at the keyboard, nothing placed and the line; an
-    upgrade asks again, and the flags answer ahead."""
+    """As on a clean machine: without the flag nothing is placed, and the line says so."""
     sk.skills("moxi-demo-send", "moxi-demo-read")
     seed(sk, "moxi-demo-send", "claude", "codex")
     handed = owned(sk)["handed"]
@@ -2825,29 +2876,21 @@ def test_with_only_seeded_hand_overs_nobody_there_places_nothing(sk, capsys, mon
     for _ in range(2):
         code, out = place_settle(sk, capsys)
         assert code == 0, out
-        assert "demo: skills not placed; place them with: moxi install demo --skills" in out
         assert sk.place.status("demo") == [] and owned(sk)["handed"] == handed
     code, out = place_settle(sk, capsys, skills=False)
     assert code == 0 and sk.place.status("demo") == []
-    asked = at_terminal(monkeypatch, "n")
-    code, out = place_settle(sk, capsys)
-    assert code == 0 and len(asked) == 1 and sk.place.status("demo") == []
-    monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
     assert sorted(p.name for p in sk.place.status("demo")) == ["moxi-demo-read"] * 2
     assert owned(sk)["handed"] == handed
 
 
-def test_a_seeded_hand_over_for_one_harness_leaves_the_skill_in_the_question(
+def test_a_seeded_hand_over_for_one_harness_leaves_the_other_to_the_flag(
         sk, capsys, monkeypatch):
     sk.skills("moxi-demo-send")
     seed(sk, "moxi-demo-send", "claude")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     assert [p.harness for p in sk.place.status("demo")] == ["codex"]
 
 
@@ -2877,23 +2920,19 @@ def test_an_unseeded_hand_over_beside_a_seeded_one_counts_as_placed(sk, capsys,
     assert "skills not placed" not in out and sk.place.status("demo") == []
 
 
-def test_a_lapsed_seeded_hand_over_is_named_and_counted_in_the_question(sk, capsys,
+def test_a_lapsed_seeded_hand_over_waits_for_the_flag(sk, capsys,
                                                                        monkeypatch):
-    """The taker removed it, so the hand-over has lapsed: the skill plans `add` and is
-    asked about, never placed as the module's own without a yes."""
+    """The taker removed it, so the hand-over has lapsed: the skill plans `add`,
+    and is placed as the module's own only with the flag."""
     sk.skills("moxi-demo-send")
     seed(sk, "moxi-demo-send", "claude", "codex")
     sk.place.remove("loadout", say=lambda line: None)
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
     code, out = place_settle(sk, capsys)
     assert code == 0, out
-    assert "demo: skills not placed; place them with: moxi install demo --skills" in out
     assert not os.path.lexists(sk.claude("moxi-demo-send"))
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     assert [p.state for p in sk.place.status("demo")] == ["ok", "ok"]
     assert not owned(sk)["handed"]
 
@@ -2932,15 +2971,12 @@ def test_a_broken_harness_row_keeps_its_placements_and_says_why(sk, capsys, monk
                                                        "harness table"]
 
 
-def test_the_skills_question_names_only_harnesses_with_a_working_row(sk, capsys,
+def test_the_flag_places_for_the_harnesses_with_a_working_row(sk, capsys,
                                                                        monkeypatch):
     sk.skills("moxi-demo-send")
     config.set_value("moxi", "skills.harnesses", ["claude", "cluade", "codex"], by="test")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert asked == ["demo ships 1 skill (moxi-demo-send). Place them for claude and codex? "
-                     "[y/N] "]
     assert "moxi-demo-send for cluade not placed: harness cluade has no row" in out
 
 
@@ -2959,7 +2995,7 @@ def test_a_name_taken_out_of_skills_harnesses_removes_its_placements(sk, capsys,
     # Its only placements on a broken row still count as its own: no question.
     config.set_value("moxi", "harnesses", [{"name": "codex", "skills": "relative"}], by="test")
     code, out = place_settle(sk, capsys)
-    assert code == 0 and "skills not placed; place them with" not in out
+    assert code == 0, out
     assert [p.harness for p in sk.place.status("demo")] == ["codex"]
 
 
@@ -2991,10 +3027,8 @@ def test_a_reinstall_keeps_placements_the_module_did_not_make_from_its_package(
     before = dict(owned(sk)["placed"])
 
     sk.skills("moxi-demo-send")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 0, out
-    assert len(asked) == 1                    # none of its own yet: asked
     assert {str(p.path) for p in place.status("demo")} == keep | {
         str(sk.claude("moxi-demo-send")), str(sk.codex("moxi-demo-send"))}
     monkeypatch.setattr("builtins.input", lambda q: pytest.fail("asked"))
@@ -3061,8 +3095,12 @@ def test_at_a_terminal_a_different_occupant_is_asked_about_once(sk, capsys, monk
     mine.mkdir(parents=True)
     (mine / "SKILL.md").write_text("# mine\n")
     asked = []
-    monkeypatch.setattr(_settle.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys, "stdin", Tty())
     monkeypatch.setattr("builtins.input", lambda q: asked.append(q) or "n")
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
+    code, out = place_settle(sk, capsys, skills=True, replace=True)
+    assert code == 1 and asked == []           # an agent's terminal is nobody
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, out = place_settle(sk, capsys, skills=True, replace=True)
     assert code == 1 and len(asked) == 1
     assert asked[0].startswith(f"{mine} differs from what would be placed")
@@ -3106,10 +3144,8 @@ RULE = ("'b' is not a Moxi skill name: a skill Moxi ships is named moxi-<name>, 
 def test_a_skill_not_named_moxi_name_is_not_placed_and_the_step_exits_1(sk, capsys,
                                                                        monkeypatch):
     sk.skills("moxi-a", "b")
-    asked = at_terminal(monkeypatch, "y")
-    code, out = place_settle(sk, capsys)
+    code, out = place_settle(sk, capsys, skills=True)
     assert code == 1, out
-    assert asked == ["demo ships 1 skill (moxi-a). Place them for claude and codex? [y/N] "]
     assert out.count(f"demo: skill b not placed: {RULE}") == 1
     assert is_link(sk.claude("moxi-a")) and is_link(sk.codex("moxi-a"))
     assert not os.path.lexists(sk.claude("b")) and not os.path.lexists(sk.codex("b"))
@@ -3210,16 +3246,14 @@ def test_the_skills_step_keeps_a_dest_copy_and_still_removes_a_dropped_skill(
     assert list(ledger) == [str(copying.dest)] and ledger[str(copying.dest)]["dest"] is True
 
 
-def test_a_dest_placement_alone_asks_no_skills_question(copying, capsys, monkeypatch):
+def test_a_dest_placement_alone_places_no_skill_without_the_flag(copying, capsys, monkeypatch):
     """A module whose only placement is a `dest` one has none of the step's own, so a
-    skill it ships later is asked about as for a first install."""
+    skill it ships later waits for the flag as on a first install."""
     copying.module(SETUP="'moxi_demo.placer:run'")
     place_settle(copying, capsys)
     copying.skills("moxi-demo-send", SETUP="'moxi_demo.placer:run'")
-    asked = at_terminal(monkeypatch, "n")
     code, out = place_settle(copying, capsys)
     assert code == 0, out
-    assert len(asked) == 1
     assert [p.path for p in copying.place.status("demo")] == [copying.dest]
 
 
@@ -3241,7 +3275,7 @@ def test_the_step_counts_dirs_only_and_reads_no_skill_md(sk, capsys):
 
 def test_the_placer_s_apply_is_a_held_span(sk, capsys, monkeypatch):
     """A signal while the placer applies only sets the request: every placement is made
-    and recorded, then the step stops before the questions and listeners."""
+    and recorded, then the step stops before the listeners."""
     sk.skills("moxi-demo-send")
     real = sk.place.apply
 
@@ -3249,7 +3283,7 @@ def test_the_placer_s_apply_is_a_held_span(sk, capsys, monkeypatch):
         signal.raise_signal(TERM)
         return real(steps, **k)
     monkeypatch.setattr(sk.place, "apply", apply)
-    monkeypatch.setattr(_settle, "_ask_questions", lambda step: pytest.fail("asked"))
+    monkeypatch.setattr(_settle, "_listeners", lambda step: pytest.fail("listened"))
     _settle.install_handlers()
     code, out = place_settle(sk, capsys, skills=True)
     assert code == _settle.INTERRUPTED, out

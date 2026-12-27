@@ -12,7 +12,6 @@ older, a refusal and a failure are said; and each row says whether it has a swit
 from __future__ import annotations
 
 import collections
-import dataclasses
 import json
 import logging
 import os
@@ -27,7 +26,7 @@ from moxi_dev.testing import toml_string
 from test_page import get, loopback, post, write_presets
 from test_page_name import settings_file
 
-from moxi_launcher import (api, first, live, page, pagehandlers, presets, slots, start_count,
+from moxi_launcher import (api, cli, first, live, page, pagehandlers, presets, slots, start_count,
                            start_count_page, store)
 
 turns = first.turns_api(quiet=True)
@@ -110,36 +109,54 @@ def test_both_routes_are_declared_and_neither_is_the_gateways():
 
 
 @pytest.mark.parametrize("off", [None, ["memory", "notes"]])
-def test_the_figures_and_words_are_the_command_lines(work, off):
-    body = launch(work, instructions="Lead the build.")
+@pytest.mark.parametrize(("harness", "target", "name", "room_tokens", "filename", "own_tokens"), [
+    ("claude", "terminal", "Claude Code", 3170, "CLAUDE.md", 200),
+    ("codex", "acp", "Codex", 2250, "AGENTS.md", 150),
+])
+def test_the_figures_and_words_are_the_command_lines(
+        work, off, harness, target, name, room_tokens, filename, own_tokens, monkeypatch, capsys):
+    monkeypatch.setattr(slots, "links", lambda name: name == "turns")
+    monkeypatch.setattr(presets, "acp_host", lambda: "/bin/acp-host")
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env=None: ("agent-acp",))
+    body = launch(work, harness=harness, target=target, instructions="Lead the build.")
+    (work / filename).write_text("x" * 600, encoding="utf-8")
+    if off is not None:
+        body["values"]["start_text_off"] = off
     said = up(count({"launch": body, **({} if off is None else {"off": off})}))
-    request, _ = pagehandlers.launch_request(body, "r1")
+    assert said["room_tokens"] == room_tokens
+    request, command = pagehandlers.launch_request(body, "r1")
     composition = api.preview(request)
     found = api.start_count(request, composition)
-    if off is not None:
-        found = dataclasses.replace(found, off=tuple(off))
-    shown = start_count.json_fields(found)["start_cost"]
+    preview = ["preview", *command[3:]]
+    assert cli.main([*preview, "--json"]) == 0
+    shown = json.loads(capsys.readouterr().out)["start_cost"]
     assert (said["total_tokens"], said["at_least"], said["used_tokens"],
             said["room_tokens"], said["reached"]) == (
         shown["total_tokens"], shown["at_least"], shown["used_tokens"],
         shown["room_tokens"], shown["reached"])
     assert [(row["name"], row["kind"], row["tokens"], row["is_off"]) for row in said["rows"]] == [
         (row["name"], row["kind"], row["tokens"], row["is_off"]) for row in shown["rows"]]
+    assert said["own"]["total_tokens"] == shown["own_files"]["total_tokens"] == own_tokens
+    assert (said["own"]["every_project_tokens"], said["own"]["this_folder_tokens"]) == (
+        0, own_tokens)
     cost = found.cost()
-    words = [start_count.about(row, turns.rounded_tokens) for row in cost.rows]
+    words = [start_count.about(row, lambda chars: turns.rounded_tokens(chars, harness))
+             for row in cost.rows]
     assert [row["about"] for row in said["rows"]] == words
-    block = start_count.cost_lines(cost, cwd=str(work),
-                                   env=api.child_env(request, composition))
-    assert block[0].startswith(f"at its start, about {said['total_tokens']:,} tokens")
+    assert cli.main(preview) == 0
+    block = capsys.readouterr().out.splitlines()
+    assert (f"at its start, about {said['total_tokens']:,} tokens on {harness} "
+            f"(estimate; start text {said['used_tokens']:,} of {room_tokens:,}):") in block
+    assert f"your own instruction files, about {own_tokens} (not in the total):" in block
     for word in filter(None, words):
         assert any(line.endswith(word) for line in block), word
     if off is not None:
         memory = next(row for row in said["rows"] if row["name"] == "memory")
         assert memory["is_off"] and memory["tokens"] == 0
     assert said["estimate"] == start_count.ESTIMATE == "Estimated from the text itself."
-    assert said["harness_name"] == "Claude Code" and said["is_home"] is False
+    assert said["harness_name"] == name and said["is_home"] is False
     assert said["not_counted"] == (
-        "Not counted: Claude Code's own prompt, tools and memory notes, and other tools' "
+        f"Not counted: {name}'s own prompt, tools and memory notes, and other tools' "
         "servers. Guards add nothing here and always run.")
 
 
@@ -366,7 +383,7 @@ def turns_as(monkeypatch, state):
             return real(name, interface=interface)
         if state == "absent":
             return SimpleNamespace(ok=False, state=modules.ABSENT, api=None, reason="")
-        if interface is not None and interface >= 17:
+        if interface is not None and interface > 17:
             return SimpleNamespace(ok=False, state=modules.BROKEN, api=None, reason="old")
         return real(name, interface=interface)
     monkeypatch.setattr(modules, "load", load)
@@ -374,7 +391,7 @@ def turns_as(monkeypatch, state):
 
 @pytest.mark.parametrize("state, why, detail", [("absent", "no-turns", start_count.NO_TURNS),
                                                 ("old", "old-turns", start_count.OLD_TURNS)])
-def test_without_turns_or_with_interface_16_both_routes_say_so(
+def test_without_turns_or_with_interface_17_both_routes_say_so(
         work, monkeypatch, state, why, detail):
     write_presets('[defaults]\nstart_text_off = ["notes"]\n')
     turns_as(monkeypatch, state)
@@ -558,8 +575,7 @@ def test_each_row_says_whether_it_has_the_switch(work, made):
     assert said["rows"][0]["about"] == "its name and instructions"
     assert said["rows"][-1]["about"] == "it did not answer"
     assert (said["total_tokens"], said["at_least"], said["used_tokens"],
-            said["room_tokens"]) == (1234, True, turns.rounded_tokens(3000),
-                                     turns.rounded_tokens(9000))
+            said["room_tokens"]) == (1234, True, 1000, 3000)
     assert said["unlisted"] == ["Directories"]
     assert len({one["key"] for one in said["rows"]}) == len(said["rows"])
 
@@ -582,7 +598,8 @@ def test_on_a_launch_no_start_text_reaches_start_list_text_is_locked(work, made)
 
 def own_file(path, chars, scope="this-folder", **over):
     return turns.OwnFile(path=path, scope=scope, chars=chars,
-                         tokens=None if chars is None else turns.rounded_tokens(chars), **over)
+                         tokens=None if chars is None else turns.rounded_tokens(chars, "claude"),
+                         **over)
 
 
 def own_of(made, work, own):
@@ -597,11 +614,10 @@ def test_the_own_files_of_both_scopes(work, made):
              own_file(str(work / "CLAUDE.local.md"), 40, needs_approval=True),
              own_file(str(work / "big.md"), None, reason="too large to measure"))
     got = own_of(made, work, turns.OwnFiles(is_known=True, files=files, total_chars=1340,
-                                            total_tokens=335, at_least=True,
+                                            total_tokens=450, at_least=True,
                                             gaps=("a web address",)))
-    assert got == {"is_known": True, "total_tokens": 335, "at_least": True,
-                   "every_project_tokens": turns.rounded_tokens(1000),
-                   "this_folder_tokens": turns.rounded_tokens(340),
+    assert got == {"is_known": True, "total_tokens": 450, "at_least": True,
+                   "every_project_tokens": 330, "this_folder_tokens": 110,
                    "reasons": ["a web address", "CLAUDE.local.md: once you allow it",
                                "big.md: too large to measure"]}
     assert all(elsewhere not in line for line in got["reasons"])

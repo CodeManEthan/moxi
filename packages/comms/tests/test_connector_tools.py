@@ -421,14 +421,14 @@ def test_a_steered_send_over_an_open_ask_names_only_what_the_connector_has(rig, 
     assert_connector_words(got.text)
 
 
-def test_the_cures_name_only_the_typed_interrupt():
+def test_the_cures_name_only_the_typed_steer():
     connector_args = SimpleNamespace(posture="none", interrupt=False, expires=None,
                                      steer=True)
     assert sending._cure_flags(connector_args, tool=True) == ", posture: none"
     assert sending._cure_flags(connector_args) == " --posture none"
     typed = SimpleNamespace(posture="none", interrupt=True, expires=None)
-    assert sending._cure_flags(typed, tool=True) == ", interrupt: true, posture: none"
-    assert sending._cure_flags(typed) == " --interrupt --posture none"
+    assert sending._cure_flags(typed, tool=True) == ", steer: true, posture: none"
+    assert sending._cure_flags(typed) == " --steer --posture none"
 
 
 def test_a_typed_interrupt_to_the_operator_and_an_agent_keeps_its_note(rig):

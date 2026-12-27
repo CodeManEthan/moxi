@@ -91,7 +91,7 @@ import {
 } from "./acts-model.ts";
 import type { Act as RowAct, Confirm, Ends, Sends } from "./acts-model.ts";
 import type { When } from "./facts.ts";
-import { Feed, parseEnds, parseOne, parseProjects, parseRows, parseStatus, saidOf, statusPathOf } from "./feed.ts";
+import { Feed, parseEnds, parseOne, parseProjects, parseRows, parseStatus, saidOf, serviceName, statusPathOf } from "./feed.ts";
 import type { Projects, Row, Rows, Status } from "./feed.ts";
 import {
   ADD_A_SERVICE, COLUMNS, filtered, headerOf, kindCounts, listShape, narrowRows, NEEDS_ATTENTION, noServiceBelongs,
@@ -735,7 +735,7 @@ export class ServicesPage extends LitElement {
       this.#sending = false;
       this.requestUpdate();
     }
-    const confirm = slotsConfirm(a, ends, this.#phone, named);
+    const confirm = slotsConfirm(a, ends, this.#phone, named, row.title);
     if (confirm !== null) this.#ask(row, a, confirm);
     else if (refused !== null) this.#told = { where: row.id, said: { tone: "error", lines: [refused] } };
     else await this.#send(row, a, {});
@@ -781,7 +781,7 @@ export class ServicesPage extends LitElement {
       const answer = await api("services", "api/act", { ...a.body, ...sends, job: mintJob() });
       const status = answer.status === 202 ? (answer.data as { status?: unknown } | null)?.status : undefined;
       if (status !== undefined) {
-        this.#follow(status, `${a.label} ${row.name}`, row.id, a);
+        this.#follow(status, `${a.label} ${serviceName(row)}`, row.id, a);
         return;
       }
       const said = transportSaid(answer.status, saidOf(answer.data));
@@ -830,7 +830,7 @@ export class ServicesPage extends LitElement {
         const sheet = phoneSheet(row, a, ends);
         const outcome = await confirm("services", route.path, route.body, refused !== null ? [refused, ...sheet] : sheet);
         if (outcome.outcome === "accepted") {
-          this.#follow(outcome.status, `${a.label} ${row.name}`, row.id, a);
+          this.#follow(outcome.status, `${a.label} ${serviceName(row)}`, row.id, a);
           return;
         }
         if (slots && outcome.outcome === "refused" && outcome.code === 422) {
@@ -1291,7 +1291,7 @@ export class ServicesPage extends LitElement {
     const cls = where === "closed" ? `moxi-button moxi-small${warn ? " w" : ""}`
       : `act ${warn ? "w" : PLAIN_ACTS.has(a.name) && !a.tucked ? "" : "d"}`;
     return html`<button type="button" class=${cls} data-action=${a.name}
-      data-warn=${warn ? "true" : nothing} ?disabled=${this.#busy} aria-label=${`${label} ${row.name}`}
+      data-warn=${warn ? "true" : nothing} ?disabled=${this.#busy} aria-label=${`${label} ${serviceName(row)}`}
       @click=${() => void (this.#phone ? this.#phonePress(row, a) : this.#press(row, a))}>${label}</button>`;
   }
 

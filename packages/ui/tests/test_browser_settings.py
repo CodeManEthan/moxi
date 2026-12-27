@@ -1653,7 +1653,7 @@ def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
         ui_shells, ui_contexts, asked_site):
     shell = ui_shells(site=[asked_site])
     _answer_all_but_the_fixtures(shell)
-    # Set in the file by hand and never recorded: answered, so neither suggested nor counted.
+    # Set by `moxi config set`, a person's answer: recorded, and neither suggested nor counted.
     assert shell.moxi("config", "set", "fixture", "loud", "true").returncode == 0
     page = ui_contexts(shell).pages[0]
     page.goto("/m/ui/")
@@ -1681,17 +1681,18 @@ def test_install_choices_open_the_pane_and_an_answer_clears_the_shells_line(
     # Picking writes nothing; Confirm answers the choice.
     watch.get_by_role("radio", name="On").click()
     expect(watch.get_by_role("radio", name="On")).to_have_attribute("aria-checked", "true")
-    assert "asks" not in _file(shell) and _recorded(shell) == {}
+    assert "asks" not in _file(shell) and set(_recorded(shell)) == {"loud"}
     guard.get_by_role("button", name="Confirm").click()
     expect(guard).to_have_attribute("data-answered", "")
     expect(guard.locator("[role=switch][data-control='asks.guard']")).to_have_attribute("aria-checked", "true")
     expect(line).to_have_text("1 install choice to review")
-    assert _file(shell)["asks"] == {"guard": True} and set(_recorded(shell)) == {"asks.guard"}
+    assert _file(shell)["asks"] == {"guard": True}
+    assert set(_recorded(shell)) == {"loud", "asks.guard"}
     watch.get_by_role("button", name="Confirm").click()
     expect(watch).to_have_attribute("data-answered", "")
     expect(line).to_be_hidden()
     assert _file(shell)["asks"] == {"guard": True, "watch": True}
-    assert set(_recorded(shell)) == {"asks.guard", "asks.watch"}
+    assert set(_recorded(shell)) == {"loud", "asks.guard", "asks.watch"}
     assert "last set by ui" in shell.moxi("config", "fixture").stdout
 
 

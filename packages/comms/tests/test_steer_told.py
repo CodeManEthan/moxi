@@ -689,9 +689,9 @@ def test_the_tools_say_the_notes_and_steers(rig, mcp_planner):
     assert reply.structured_content["recipients"][0]["steers"] is False
 
 
-def test_the_tools_descriptions_say_where_interrupt_reaches(rig):
+def test_the_tools_descriptions_say_where_steer_reaches(rig):
     text = mcp_tools.descriptions()["send"]
-    assert ("Set interrupt to reach a busy recipient between its tool calls where its "
+    assert ("Set steer to reach a busy recipient between its tool calls where its "
             "setup and harness allow; a NOTE says when not.") in text
     assert "OpenCode" not in text
 
@@ -875,8 +875,8 @@ def test_agents_says_each_setting_and_seats_the_lead(rig):
         assert row_of(out, "older@proj-a").endswith("adapter claude-shim")
         seats = agents_out(rig, "--seats")
         assert row_of(seats, BUILDER).endswith(f"steered by director ({LEAD})")
-        assert row_of(seats, MAKER).endswith("adapter claude-shim, interrupt delivers "
-                                             "at idle")
+        assert row_of(seats, MAKER).endswith("adapter claude-shim, takes no message "
+                                             "mid-turn")
         assert row_of(seats, "older@proj-a").endswith("adapter claude-shim")
         from moxi_comms.adapters import shim_roster
 
@@ -936,5 +936,5 @@ def test_on_acp_without_start_text_a_leads_mail_is_information(rig, acp_launched
     steered(at, "from the lead")
     digest = at.ep.calls[0][3]
     lines = digest.splitlines()
-    first = next(i for i, line in enumerate(lines) if LEAD in line and "[interrupt]" in line)
+    first = next(i for i, line in enumerate(lines) if LEAD in line and "[steered]" in line)
     assert lines[first + 1] == delivered.INFO_LINE

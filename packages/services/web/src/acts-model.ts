@@ -8,6 +8,7 @@
 // something in the row's state; an act's confirm and guard belong to the act and the row,
 // the same wherever it is pressed (closed row, foot, phone).
 
+import { serviceName } from "./feed.ts";
 import type { Row } from "./feed.ts";
 import { named } from "./list-model.ts";
 import type { Approve, PutBack } from "./opened-model.ts";
@@ -232,7 +233,8 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
  * names it (`slots-model.ts`); a slot it doesn't hold reads as `/api/ends` gives it. The
  * count and what the press sends come from `ends` alone. */
 export function slotsConfirm(a: Act, ends: Ends, phone: boolean,
-                             names: ReadonlyMap<number, string> | null = null): Confirm | null {
+                             names: ReadonlyMap<number, string> | null = null,
+                             title: string | null = null): Confirm | null {
   const n = inUse(ends);
   const verb = a.body.act === "restart" ? "Restart" : "Stop";
   if (n === null) {
@@ -254,7 +256,7 @@ export function slotsConfirm(a: Act, ends: Ends, phone: boolean,
   if (ends.jobs) ended.push(plural(ends.jobs, "job", "jobs"));
   const what = count ? `end ${plural(count, "session", "sessions")}` : "end what runs in it";
   return {
-    ask: count ? `${verb} the slots server and ${what}?` : `${verb} the slots server and end what runs in it?`,
+    ask: `${verb} ${title || "the slots server"} and ${what}?`,
     lines: [
       { label: "Ends now", text: ended.join(", ") },
       { label: "Stops", text: "launching into a slot, until it is started again" },
@@ -268,7 +270,7 @@ export function slotsConfirm(a: Act, ends: Ends, phone: boolean,
 /** The usage confirm of a run of a timer whose runs launch agent sessions. */
 export function usageConfirm(row: Row, a: Act): Confirm | null {
   if (!row.launches_session || (a.name !== "run" && a.name !== "rerun")) return null;
-  return { ask: `Run ${row.name} now? Its runs launch agent sessions, so this spends usage.`, lines: [],
+  return { ask: `Run ${serviceName(row)} now? Its runs launch agent sessions, so this spends usage.`, lines: [],
            command: null, go: a.name === "run" ? "Run now" : "Run again", keep: "Cancel", warn: false, sends: {} };
 }
 
@@ -322,7 +324,7 @@ export function removeConfirm(row: Row): Confirm {
     ? "Moxi keeps no copy. To have it back, add it again with this command:"
     : row.wrapped ? (row.flag === false ? WRAPPED_OFF_REMOVE : WRAPPED_REMOVE)
       : "Remove takes it off this list only." });
-  return { ask: `Remove ${row.name}?`, lines, command, go: "Remove", keep: "Keep it", warn: false, sends: {} };
+  return { ask: `Remove ${serviceName(row)}?`, lines, command, go: "Remove", keep: "Keep it", warn: false, sends: {} };
 }
 
 /** Under Approve's line in the phone's sheet. */

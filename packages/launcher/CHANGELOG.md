@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
+- Home's preset addresses and Run again wait for another press if the launch changes.
+  Run again shows its model on the card.
+- Home's box opens on more addresses: `/m/ui/box/seat/<seat preset>` and
+  `/m/ui/box/preset/<project preset>` (or `<project preset>:<name>`, which fills the comms
+  name) put that preset and its place on; `/m/ui/box/again/<request id>` shows what an
+  earlier launch would run now and runs that request again at the press;
+  `/m/ui/box/edit-seat/<preset>`, `/m/ui/box/edit-preset/<preset>`,
+  `/m/ui/box/edit-helper/<helper>`, `/m/ui/box/new/project-preset`, `/m/ui/box/new/helper`
+  and `/m/ui/box/new/helper/<helper>` open a side sheet. An address sends nothing before
+  the press, and one that can't be followed says why in the box and applies nothing.
+  `/m/ui/box/name/<name>` of a project of kind `agent` that is no seat's now puts the line
+  on that project. Nothing links to the new addresses yet. They need the moxi-ui released
+  with this launcher, whose shell shows them as Home.
+- New agent shows each package's estimated start cost, switches for start texts and a
+  total that updates when you use them. Your own instruction files have a separate
+  estimate. Saving the agent keeps your switch choices even while the count runs.
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.
@@ -26,6 +43,8 @@
   before the row was there takes what its preset or `[defaults]` says now. Beside a comms without that
   name it passes nothing; a tool in its own terminal takes no comms tools, with a warning
   where the launch, its seat or its project preset set the row.
+- Launcher records the unit that started a session during its run. The desk's
+  `/api/run-sessions` read gives those launches for the last seven days.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name
@@ -56,11 +75,11 @@
   when no start-list text reaches the launch. If the estimate needs the log, a
   versioned log missing a required table makes the launcher's share unknown.
 - `moxi launcher preview` prints what a launch's agent would read at its start: turns'
-  count (interface 17) of every installed package's start preview, one row each, the
-  total in tokens at 4 characters a token, the start text's room, what is off for this
-  launch or every agent, and the person's own instruction files apart from the total;
-  `--json` adds `start_cost` and `start_cost_problem`. The launcher answers for its own
-  share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
+  count (interface 18) of every installed package's start preview, one row each, the
+  total at 3 characters a token on Claude Code and 4 on other tools, the start text's
+  room, what is off for this launch or every agent, and the person's own instruction files
+  apart from the total. `--json` adds `start_cost` and `start_cost_problem`. The launcher
+  answers for its own share in the group `moxi.turns.start_previews` (`start_preview`): its seat text, a
   Codex or ACP session's start lines, the handoff lines read from the launch log opened
   read-only, its helpers' instructions and lines, and its `moxi-handoff` skill.
   `api.start_count` asks for the count; `api.preview`, `run`, the page and a relaunch
