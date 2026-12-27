@@ -8,23 +8,35 @@ goes by its harness and the setting `target`, as the launcher sends it through c
 wrappers:
 
     harness                         text                     tools
-    claude, on every target         start-list               yes
-    codex, opencode, every target   launch                   yes
-    pi                              none                     yes
-    another with an adapter, acp    launch                   yes
+    claude, on every target         start-list               where given
+    codex, opencode, every target   launch                   where given
+    pi                              none                     where given
+    another with an adapter, acp    launch                   where given
     grok, muse on any other target  launch, command line     no
     anything else                   nothing at all
+
+**Served and given** are kept apart as the wrappers keep them. Served is whether comms'
+daemon serves the tools; given, whether this agent gets them: served, and the setting
+`comms_tools` true (the wrapper's `--comms-tools`), a launch on the ACP host, or an agent
+whose shell `adapters.shell_send.answer` doesn't show to send. That is the wrappers' own
+test, asked with the launch the launcher's rows describe, turned into what the wrapper
+would get: Claude Code's `permission_mode`, `settings`, `tools`, `disallowed_tools`,
+`agent`; Pi's `tools` and `exclude_tools`;
+Codex's `sandbox` and `config`, with the network default served decides
+(`codex_wrapper.preview_options`); OpenCode's `agent`, `permission` and `config`; and for
+each `extra_flags`. A row the request doesn't hold is unset. The folder and the
+environment are the request's. What the test can't tell gives the tools here too.
 
 **The text** is built by the code a start runs. On Claude Code it is
 `shim_roster.render_snapshot` (what comms' listener answers at a start, through turns'
 start list) with the environment its wrapper stamps: the name, the directors, the comms
 command and its class, and the tools pair with the dry run's placeholder for the token
-(`session.MINTED_AT_LAUNCH`). On the others it is `codex.wrapper_layer_one`, what their
-wrapper writes into the session's instructions; the person's own instructions after it
-are not comms' text. The form follows the wrapper (`context.layer_one_form`): the tools
-form while the daemon serves the tools and the launch carries them, and the form for a
-shell that can't reach comms as the wrapper judges it (`codex_wrapper.preview_shell_reach_off`,
-including launch config overrides, or `acp_wrapper.SANDBOXED_SHELL`). A launch on turns'
+(`session.MINTED_AT_LAUNCH`), stamped only where the tools are given. On the others it is
+`codex.wrapper_layer_one`, what their wrapper writes into the session's instructions;
+the person's own instructions after it are not comms' text. The form follows the wrapper
+(`context.layer_one_form`): the tools form where the tools are given, and the form for a
+shell that can't reach comms as the wrapper judges it (`codex_wrapper.shell_reach_off`
+of the previewed thread parameters, or `acp_wrapper.SANDBOXED_SHELL`). A launch on turns'
 terminal host gets no tools, so its text is the command line form. The directors are those
 of the setting `director` and the machine's policy ones (`directors.effective`), by comms'
 config read with `request.env`; only a launch-declared one adds the director's sentence.
@@ -38,7 +50,9 @@ install's own command, and so does the preview.
 
 **The roster** is the daemon's `agents` answer. A real start finds the agent itself in
 it, since its adapter binds before the session starts, so where its name isn't there the
-preview adds its row as the daemon gives one for a fresh bind of that harness's adapter.
+preview adds its row as the daemon gives one for a fresh bind of that harness's adapter,
+with who may steer it and its lead as the adapter's bind tells them (the settings
+`steered_by` and `lead`).
 A daemon that isn't there, refuses this comms' version, or answers something comms can't
 read as a roster gives what a start gives then: the command line form with the offline
 line.
@@ -46,8 +60,9 @@ line.
 **The tools** are one `tools` part, route `launch`: their names as the agent's tool lists
 them (`- mcp__comms` on Codex, `mcp__comms__send` and the rest on every other), and their
 definitions as the daemon serves them (`mcp.definitions`), one compact JSON object to a
-line. With the daemon on there is a part only when it serves the tools; with it off,
-comms' `[mcp] enabled` decides, and the note says so. The daemon gives the settings it
+line. With the daemon on there is a part only where it serves the tools and they are
+given; with it off, comms' `[mcp] enabled` stands for served, a part needs it and given,
+and the note says so. The daemon gives the settings it
 used for its descriptions. An offline preview uses the launch's settings.
 
 **A preview changes nothing.** It writes no file, starts no process and no shell, binds no
@@ -90,13 +105,24 @@ TERMINAL_HOST_HARNESSES = ("grok", "muse")
 
 #: The launcher's rows the preview reads, each with its default.
 _DEFAULTS: dict[str, object] = {
+    "agent": "",
+    "comms_tools": False,
     "config": (),
     "director": (),
+    "disallowed_tools": (),
+    "exclude_tools": (),
+    "extra_flags": (),
+    "lead": "",
     "mode": "",
+    "permission": None,
+    "permission_mode": "",
     "sandbox": "",
     "scope": "",
+    "settings": "",
+    "steered_by": "",
     "takes_policy_directors": True,
     "target": "terminal",
+    "tools": None,
 }
 
 #: turns' two routes (`moxi_turns.StartPart`): text through its start list, and what comms
@@ -230,11 +256,17 @@ def _ask(socket_path, deadline: float) -> _Answer:
 
 
 def with_own_row(info, *, qualified: str, name: str, scope: str, adapter: str,
-                 asks: bool = False):
+                 asks: bool = False, steered_by: str | None = None,
+                 lead: str | None = None, directors=(), policy=()):
     """`info`, the daemon's `agents` answer, with the session's own row in its bindings
     when it isn't there, as the daemon gives it for a fresh bind of `adapter`: its tier
-    `standing` when the answer lists a standing row of the name, else `chosen`. An answer
-    comms can't read as a roster is given back as it is."""
+    `standing` when the answer lists a standing row of the name, else `chosen`; who may
+    steer it (`steered_by`) and its lead where it counts beside its `directors` and
+    `policy` ones (`directors.lead_beside`), as the bind tells them, and nothing yet
+    told of whether its session takes a message mid-turn. An answer comms can't read as
+    a roster is given back as it is."""
+    from . import directors as directors_mod
+
     from .adapters.shim_roster import usable
     from .attribution import TIER_CHOSEN, TIER_STANDING
     from .directory import KIND_AGENT
@@ -249,7 +281,10 @@ def with_own_row(info, *, qualified: str, name: str, scope: str, adapter: str,
     row = {"qualified": qualified, "name": name, "scope": scope,
            "tier": TIER_STANDING if is_standing else TIER_CHOSEN, "adapter": adapter,
            "endpoint": None, "endpoint_since": None, "handed": 0, "asks": asks,
-           "seat_mark": None, "unsent_reason": None}
+           "seat_mark": None, "unsent_reason": None,
+           "steered_by": steered_by or None,
+           "lead": directors_mod.lead_beside(lead or None, directors, policy),
+           "takes_steer": None, "steering_told": True}
     bindings = sorted([*info["bindings"], row], key=lambda b: str(b.get("qualified")))
     return {**info, "bindings": bindings}
 
@@ -257,11 +292,13 @@ def with_own_row(info, *, qualified: str, name: str, scope: str, adapter: str,
 # ----------------------------------------------------------------------------- the parts
 
 def text_of(way: str, request, *, qualified: str, name: str, scope: str, directors,
-            policy, answer: _Answer, carries: bool) -> str:
+            policy, answer: _Answer, carries: bool, steering=(None, None)) -> str:
     """comms' start text for a session that gets it `way` (`gives`), by the code its
-    start runs."""
-    from .adapters import acp, acp_wrapper, codex, codex_wrapper, session, shim_roster
-    from .context import BARE_COMMS, layer_one_form, own_comms
+    start runs. `carries` is whether its launch carries the tools (given, and served by
+    the daemon that answered); `steering` who may steer it and its lead, as its bind
+    tells them."""
+    from .adapters import acp, acp_wrapper, codex, session, shim_roster
+    from .context import layer_one_form
     from .mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
     from .scoping import GLOBAL
 
@@ -269,27 +306,24 @@ def text_of(way: str, request, *, qualified: str, name: str, scope: str, directo
     env = session.stamped_env(request.env, name=name, scope=scope,
                               global_=scope == GLOBAL, directors=directors,
                               policy_directors=policy)
-    if way in (_ACP, _TERMINAL) or _setting(settings, "target") == ACP_TARGET:
-        # The ACP and terminal wrappers name this install's own command, with no class.
-        comms, path_class = own_comms() or BARE_COMMS, None
-    else:
-        choice = session._claude_comms(request.env)
-        comms = None if choice is None else choice.command
-        path_class = None if choice is None else choice.path_class
+    comms, path_class = _comms_of(way, request)
     if carries:
         session.stamp_tools(env, answer.tools_url, token=session.MINTED_AT_LAUNCH)
     if way == _CODEX:
-        if codex_wrapper.preview_shell_reach_off(
-                _setting(settings, "sandbox"), _setting(settings, "config"),
-                carries_tools=carries):
+        from .adapters import codex_wrapper
+
+        options = _codex_options(request, served=answer.tools_url is not None)
+        if codex_wrapper.shell_reach_off(options):
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
     elif _setting(settings, "target") == ACP_TARGET:
         mode = _setting(settings, "mode") or None
         if carries and (request.harness, mode) == acp_wrapper.SANDBOXED_SHELL:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
+    steered_by, lead = steering
     roster = with_own_row(answer.roster, qualified=qualified, name=name, scope=scope,
                           adapter=acp.kind_for(request.harness),
-                          asks=way == _TERMINAL)
+                          asks=way == _TERMINAL, steered_by=steered_by, lead=lead,
+                          directors=directors, policy=policy)
     if way == _CLAUDE:
         session.stamp_command(env, comms, path_class)
         text, _online = shim_roster.render_snapshot(roster, env=env)
@@ -299,14 +333,142 @@ def text_of(way: str, request, *, qualified: str, name: str, scope: str, directo
                                    path_class=path_class)
 
 
-def tools_part(request, cfg, answer: _Answer):
-    """comms' tools as a `StartPart`, or None for a launch that carries none."""
+def _comms_of(way: str, request) -> tuple[str | None, str | None]:
+    """The comms command the start text names for `way`, and its class: the ACP and
+    terminal wrappers' own command with no class, and the others' as the Claude wrapper
+    looks `moxi` up."""
+    from .adapters import session
+    from .context import BARE_COMMS, own_comms
+
+    if way in (_ACP, _TERMINAL) or _setting(request.settings, "target") == ACP_TARGET:
+        return own_comms() or BARE_COMMS, None
+    if way == _PI:
+        return own_comms(), None
+    choice = session._claude_comms(request.env)
+    return (None, None) if choice is None else (choice.command, choice.path_class)
+
+
+def _words(value) -> list[str]:
+    """A row's value as words: a list as it is, text as one word, nothing for none."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, Mapping):
+        return []
+    return [str(v) for v in value]
+
+
+def _codex_options(request, *, served: bool) -> dict:
+    """The thread parameters a previewed Codex launch runs with
+    (`codex_wrapper.preview_options`). Raises `codex_wrapper.Refused` for rows the host
+    refuses."""
+    from .adapters import codex_wrapper
+
+    settings = request.settings
+    return codex_wrapper.preview_options(
+        _setting(settings, "sandbox"), _words(_setting(settings, "config")),
+        served=served, extra=_words(_setting(settings, "extra_flags")))
+
+
+def _claude_flags(settings) -> list[str]:
+    """A previewed Claude Code launch's own words, from its rows."""
+    flags: list[str] = []
+    mode = _setting(settings, "permission_mode")
+    if mode:
+        flags += ["--permission-mode", str(mode)]
+    if _setting(settings, "settings"):
+        flags += ["--settings", str(_setting(settings, "settings"))]
+    tools = _setting(settings, "tools")
+    if tools is not None:
+        flags += ["--tools", ",".join(_words(tools))]
+    disallowed = _words(_setting(settings, "disallowed_tools"))
+    if disallowed:
+        flags += ["--disallowedTools", *disallowed]
+    if _setting(settings, "agent"):
+        flags += ["--agent", str(_setting(settings, "agent"))]
+    return flags + _words(_setting(settings, "extra_flags"))
+
+
+def _pi_flags(settings) -> list[str]:
+    """A previewed Pi launch's own words, from its rows."""
+    flags: list[str] = []
+    for row, flag in (("tools", "--tools"), ("exclude_tools", "--exclude-tools")):
+        listed = _words(_setting(settings, row))
+        if listed:
+            flags += [flag, ",".join(listed)]
+    return flags + _words(_setting(settings, "extra_flags"))
+
+
+def _opencode_options(settings) -> dict | None:
+    """Use the launcher's OpenCode options composer, then apply the host's agent flag."""
+    from moxi import modules
+
+    from .adapters.shell_send import LAUNCHER_INTERFACE
+
+    found = modules.load("launcher", interface=LAUNCHER_INTERFACE)
+    if not found.ok or _words(settings.get("extra_flags")):
+        return None
+    try:
+        compose = found.api.compose
+        values = compose.common.with_defaults("opencode", settings)
+        for row in ("config", "permission"):
+            if isinstance(values.get(row), str):
+                values[row] = [values[row]]
+        options = compose.opencode.config_object(values, "host")
+    except Exception:  # noqa: BLE001 - unavailable composer or settings we can't compose
+        return None
+    if agent := values.get("agent"):
+        options["default_agent"] = str(agent)
+    return options
+
+
+def gives_tools(way: str, request, *, served: bool):
+    """Whether a previewed launch gives its agent comms' tools (given), its wrappers'
+    test asked as `shell_send.answer` with the launch its rows describe; False where they
+    aren't served, and for a launch on turns' terminal host."""
+    from .adapters import shell_send
+
+    settings = request.settings
+    if not served or way == _TERMINAL:
+        return False
+    if _setting(settings, "comms_tools") is True:
+        return True
+    if way == _ACP:
+        return shell_send.on_acp_host().needs_tools
+    comms, _class = _comms_of(way, request)
+    env = dict(request.env)
+    if way == _CODEX:
+        options = _codex_options(request, served=served)
+        found = shell_send.answer("codex", cwd=request.cwd, env=env, command=comms,
+                                  options=options)
+    elif way == _OPENCODE:
+        options = _opencode_options(settings)
+        if options is None:
+            return True
+        found = shell_send.answer("opencode", cwd=request.cwd, env=env, command=comms,
+                                  options=options)
+    elif way == _CLAUDE:
+        found = shell_send.answer("claude", cwd=request.cwd, env=env, command=comms,
+                                  flags=_claude_flags(settings))
+    else:
+        found = shell_send.answer("pi", cwd=request.cwd, env=env, command=comms,
+                                  flags=_pi_flags(settings))
+    return found.needs_tools
+
+
+def tools_part(request, cfg, answer: _Answer, *, given: bool = True):
+    """comms' tools as a `StartPart`, or None for a launch that carries none: one the
+    daemon doesn't serve them to (with it off, `[mcp] enabled` off), or that doesn't
+    give them (`given`)."""
     from moxi_turns import StartPart
 
     from . import asks
     from .mcp.additions import CLAUDE_RULES, SERVER
     from .mcp.definitions import definitions
 
+    if not given:
+        return None
     if answer.online:
         if answer.tools_url is None:
             return None
@@ -351,18 +513,26 @@ def preview(request) -> list | None:
     directors, policy = directors_mod.effective(
         _names(_setting(settings, "director")), cfg, own=qualified,
         use_policy=bool(_setting(settings, "takes_policy_directors")))
+    lead = str(_setting(settings, "lead") or "").strip()
+    steering = (str(_setting(settings, "steered_by") or "") or None,
+                directors_mod.qualify_director(lead, what="lead") if lead else None)
     takes_tools = way != _TERMINAL
     answer = read_daemon(daemon_socket(request.env, make=False))
+    # Served, as the wrappers keep it apart from given: the daemon's answer, or, with it
+    # off, `[mcp] enabled`.
+    served = (answer.tools_url is not None) if answer.online else bool(cfg.mcp.enabled)
+    given = takes_tools and gives_tools(way, request, served=served)
     parts = []
     if way != _PI:
-        carries = takes_tools and answer.tools_url is not None
+        carries = given and answer.tools_url is not None
         text = text_of(way, request, qualified=qualified, name=name, scope=scope,
-                       directors=directors, policy=policy, answer=answer, carries=carries)
+                       directors=directors, policy=policy, answer=answer, carries=carries,
+                       steering=steering)
         parts.append(StartPart(
             kind="text", text=text, route=START_LIST if way == _CLAUDE else LAUNCH,
             note=TEXT_NOTE, if_off=CLAUDE_TEXT_IF_OFF if way == _CLAUDE else TEXT_IF_OFF))
     if takes_tools:
-        tools = tools_part(request, cfg, answer)
+        tools = tools_part(request, cfg, answer, given=given)
         if tools is not None:
             parts.append(tools)
     return parts
@@ -370,5 +540,5 @@ def preview(request) -> list | None:
 
 __all__ = ["ACP_TARGET", "CLAUDE_TEXT_IF_OFF", "DAEMON_WAIT_S", "HEADLESS_TARGET", "LAUNCH",
            "START_LIST", "TERMINAL_HOST_HARNESSES", "TEXT_IF_OFF", "TEXT_NOTE", "TOOLS_NOTE",
-           "TOOLS_NOTE_OFF", "gives", "preview", "read_daemon", "text_of", "tools_part",
-           "with_own_row"]
+           "TOOLS_NOTE_OFF", "gives", "gives_tools", "preview", "read_daemon", "text_of",
+           "tools_part", "with_own_row"]

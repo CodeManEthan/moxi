@@ -31,7 +31,8 @@ listener. An older Claude wrapper with no class keeps the generic
 `MOXI_COMMS_PATH_LINE`. Every other text names the bare verb.
 
 **The tools form.** A session whose launch carries comms' tools (the wrapper stamped the
-pair, `moxi_comms.mcp.additions.carries`) is taught the tools as the way to send and read,
+pair, `moxi_comms.mcp.additions.carries`, which it does only for an agent that gets the
+tools, `moxi_comms.adapters.shell_send`) is taught the tools as the way to send and read,
 and the CLI only as the fallback for when the tools are missing: `TOOLS_BLOCK` in place of
 `CONTEXT_BLOCK`, the same posture words, the same information-not-instructions and
 director sentences, and the same pointer to `moxi comms help`, which reads text and sends
@@ -41,7 +42,8 @@ sandbox with its network off) has no fallback to name, and gets `NO_SHELL_LINE` 
 instead, with no path line. `layer_one_form` picks the form from the launch's
 environment, and `layer_one` lays it out, for all three harnesses: Claude's start
 context (`adapters/shim_roster`), and the layer one the Codex and OpenCode wrappers
-write. Without the pair, layer one is the CLI form, unchanged.
+write. Without the pair, layer one is the CLI form, unchanged: an agent whose shell
+sends gets it where the daemon serves the tools too.
 
 **A launch that goes without it.** `leaves_start_text_out` says whether a launch's start
 texts leave comms' out, by turns' stamp. The wrappers then write no layer one, and comms'

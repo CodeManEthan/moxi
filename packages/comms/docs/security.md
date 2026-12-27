@@ -349,7 +349,11 @@ Codex adapters talk over Unix sockets and local files. Two things listen on loop
 
 - **comms' tools.** The daemon serves comms' MCP tools over HTTP on `127.0.0.1:8450`
   (`[mcp] port`), on by default (`[mcp] enabled = true`), so a session's model can send
-  and read mail without a shell. With systemd, comms' socket unit holds the port from
+  and read mail without a shell. A wrapper mints a token, and adds the server, only for
+  a launch it gives the tools: one that asks for them (`--comms-tools`), whose agent's
+  shell can't send, or about which that can't be told. Every other launch carries no
+  token and sends from its shell; a Claude Code one in `acceptEdits` gets allow rules for
+  the comms verbs, `Bash(<command> <verb>:*)`, naming its own comms command. With systemd, comms' socket unit holds the port from
   login, whether or not a session runs. Every request needs the bearer token the wrapper
   minted for one session, or it is answered 401 before any tool runs. The MCP SDK's
   DNS-rebinding check answers a request with a foreign `Host` 421 and one with a foreign
