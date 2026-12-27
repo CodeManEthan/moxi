@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Rounds' doctor rows come in a few seconds with hundreds of long round logs. The
+  leftovers row reads only the logs that name a folder still on this machine, and the
+  queue file is parsed once. The index row holds every log against the bytes the index
+  was made from, works out the 50 logs written last again, and says so. A lane's
+  preflight that a check got through there in the last 12 hours is not run again: the
+  row says when it passed.
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as

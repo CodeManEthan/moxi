@@ -53,7 +53,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -479,15 +479,36 @@ def usable(*, env=None) -> bool:
         return conn is not None
 
 
+@dataclass(frozen=True)
+class Compared:
+    """What `compared` found: the ways the index `differ`s from the logs, how many `logs`
+    there are, and how many of them were compared `whole`."""
+
+    differ: list[Disagreement]
+    logs: int
+    whole: int
+
+
 def disagreements(homes: Iterable[folders.Home], *, env=None) -> list[Disagreement]:
     """Every way the index differs from the logs of the projects `homes`: a log with no
     row, a row whose log has changed since or says something else than the log does, and
     a row with no log. Empty when they agree, and when there is no index yet: the next
     write makes one. Writes nothing."""
-    found = []
+    return compared(homes, env=env).differ
+
+
+def compared(homes: Iterable[folders.Home], *, newest: int | None = None,
+             env=None) -> Compared:
+    """`disagreements`, and how much was compared. Every log's bytes are held against
+    those its row was made from; what the row says is held against the log only for the
+    `newest` logs, by when each was last written, or for all without it, since that
+    folds the whole log."""
+    homes = list(homes)
+    found: list[Disagreement] = []
     with _reading(env) as conn:
         if conn is None:
-            return found
+            return Compared(found, 0, 0)
+        whole = None if newest is None else _newest(homes, newest)
         seen = set()
         for home in homes:
             for slug in (_PROJECT, *folders.slugs(home.rounds_dir)):
@@ -504,14 +525,26 @@ def disagreements(homes: Iterable[folders.Home], *, env=None) -> list[Disagreeme
                 elif not _fresh(stored, path, data):
                     found.append(Disagreement(
                         name, "has a log that changed since the index last read it"))
-                elif stored.row != _derive(home.project, slug, path, data)[0]:
+                elif ((whole is None or path in whole)
+                      and stored.row != _derive(home.project, slug, path, data)[0]):
                     found.append(Disagreement(
                         name, "has rows in the index that its log does not give"))
         for project, slug in conn.execute("SELECT project, slug FROM logs ORDER BY 1, 2"):
             if (project, slug) not in seen:
                 name = project if slug == _PROJECT else f"{project}/{slug}"
                 found.append(Disagreement(name, "has a row in the index and no log"))
-    return found
+    return Compared(found, len(seen), len(seen) if whole is None else len(whole))
+
+
+def _newest(homes: Iterable[folders.Home], count: int) -> set[Path]:
+    """The `count` logs of `homes` written last."""
+    written = []
+    for home in homes:
+        for slug in (_PROJECT, *folders.slugs(home.rounds_dir)):
+            path = _log_path(Path(home.rounds_dir), slug)
+            with suppress(OSError):
+                written.append((path.stat().st_mtime_ns, path))
+    return {path for _at, path in sorted(written, reverse=True)[:count]}
 
 
 # -- a log, as the index holds it ---------------------------------------------------------
