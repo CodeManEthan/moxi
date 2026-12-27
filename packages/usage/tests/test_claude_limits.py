@@ -24,6 +24,10 @@ NOW = 1_800_000_000.0
 RESET = NOW + 3600
 WEEK = readings.SEVEN_DAY
 FIVE = readings.FIVE_HOUR
+NO_NEW_LIMITS = (
+    "Claude Code got no new limits from Anthropic; it gets none without a network, "
+    "or when CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set"
+)
 
 _STAND_IN = """
 import json
@@ -244,7 +248,12 @@ def test_the_interval_has_a_sixty_second_minimum():
     ({"version": "2.1.332"}, "older than 2.1.353", 1),
     ({"body": {"rate_limits_available": False}}, "gave no plan limits", 2),
     ({"exit_code": 23}, "exited 23", 2),
-    ({"fetched_at_ms": (NOW - 301) * 1000}, "only the ones it remembered", 2),
+    ({"fetched_at_ms": (NOW - 301) * 1000}, NO_NEW_LIMITS, 2),
+    ({"body": {"rate_limits_available": True, "rate_limits": None},
+      "fetched_at_ms": (NOW - 3601) * 1000}, NO_NEW_LIMITS, 2),
+    ({"body": {"rate_limits_available": True, "rate_limits": None},
+      "write_cache": False}, NO_NEW_LIMITS, 2),
+    ({"body": {"rate_limits_available": True}}, "can't read this Claude Code's answer", 2),
     ({"fetched_at_ms": None}, "can't read this Claude Code's answer", 2),
     ({"write_cache": False}, "can't read this Claude Code's answer", 2),
     ({"body": {"rate_limits": {"five_hour": None}}}, "can't read this Claude Code's answer", 2),
@@ -280,7 +289,11 @@ def test_start_and_deadline_failures_have_fixed_words(stand_in, monkeypatch, err
     assert answer_rows() == []
 
 
-def test_a_remembered_answer_keeps_its_time_and_a_failed_retry_keeps_it(stand_in):
+@pytest.mark.parametrize("retry_body", [
+    {},
+    {"body": {"rate_limits_available": True, "rate_limits": None}},
+], ids=["remembered", "null"])
+def test_a_remembered_answer_keeps_its_time_and_a_failed_retry_keeps_it(stand_in, retry_body):
     stand_in.prepare(fetched_at_ms=(NOW - 300) * 1000)
     assert rows()["7d"].age_s == 300
     expected = [(FIVE, None, NOW - 300), (WEEK, 46.3, NOW - 300)]
@@ -288,9 +301,10 @@ def test_a_remembered_answer_keeps_its_time_and_a_failed_retry_keeps_it(stand_in
     assert rows(now=NOW + 599)["7d"].observed_at == NOW - 300
     assert len(calls()) == 2
     stand_in.now += 601
-    stand_in.prepare(write_cache=False)
+    stand_in.prepare(write_cache=False, **retry_body)
     row = rows(now=stand_in.now)["7d"]
-    assert "only the ones it remembered" in row.note
+    assert NO_NEW_LIMITS in row.note
+    assert row.used_percent == 46.3
     assert row.observed_at == NOW - 300 and row.age_s == 901
     assert answer_rows() == expected
     assert len(calls()) == 4

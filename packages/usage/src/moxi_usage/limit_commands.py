@@ -236,10 +236,9 @@ READERS: tuple[Reader, ...] = (
                          "a Claude Code update may have changed it",
             claude_limits.NO_PLAN: "Claude Code gave no plan limits for this account: "
                                    "it isn't signed in to a Claude plan, or its sign-in has run out",
-            claude_limits.OLD_ANSWER: "Claude Code got no new limits from Anthropic, "
-                                      "only the ones it remembered; it does that without a "
-                                      "network, and when CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC "
-                                      "is set",
+            claude_limits.OLD_ANSWER: "Claude Code got no new limits from Anthropic; it gets none "
+                                      "without a network, or when "
+                                      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set",
             claude_limits.WRONG_SIGNIN: "this account's folder is signed in to another account",
         }),
     GROK_READER,

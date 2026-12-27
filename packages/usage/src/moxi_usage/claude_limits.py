@@ -85,6 +85,8 @@ def decode(stdout: bytes | str, *, observed_at: float, usage_account_id: str,
     if body.get("rate_limits_available") is False:
         return Decoded(outcome=NO_PLAN)
     windows = body.get("rate_limits")
+    if windows is None and "rate_limits" in body and body.get("rate_limits_available") is True:
+        return Decoded(outcome=OLD_ANSWER)
     if not isinstance(windows, dict) or not _WINDOWS.keys() <= windows.keys():
         return Decoded(outcome=UNSUPPORTED)
     fetched_at = _fetched_at(child_env)

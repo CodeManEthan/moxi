@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Usage explains when Claude Code got no new limits from Anthropic and keeps any
+  previous reading at its original time.
+
 - With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
   account without a prompt or model request. Direct answers carry Claude Code's fetch
   time and stay separate from session history.
