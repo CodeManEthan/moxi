@@ -75,8 +75,9 @@ OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
              "seat gets its instructions in start context and a seat's waiting handoff is "
-             "pointed to at its start, and the line a handoff holds about its session is "
-             "kept at a turn's end. Without it the brief is the harness's opening prompt.",
+             "pointed to at its start, the line a handoff holds about its session is "
+             "kept at a turn's end, and preview counts what a launch's agent reads at its "
+             "start. Without it the brief is the harness's opening prompt.",
     "comms": "Identities and notices: a launch may take a comms name, a scope, directors and the "
              "with: posture, a headless one too where comms' wrapper takes it, with its "
              "headless_exit rule, and the launcher's console name is reserved; stuck-session "
@@ -218,9 +219,11 @@ PAGE = "moxi_launcher.page:PAGE"
 #: with the sessions running now and the queued jobs (whose `tools` section puts Home in its
 #: desk layout), the phone's Sessions row, the launch log in the desk's last section, the
 #: run queue, the Queue row, a block for the Modules page, under the launcher's Components,
-#: with each launched session's state, one session's state that any host may place, and its
-#: facts for the Projects page. Each script is a file the web build writes into the page
-#: server's assets.
+#: with each launched session's state, one session's state that any host may place, its
+#: facts for the Projects page, and two components that give Home facts by session.
+#: Home ranks the facts by `order`, with `session-titles` (25), then the name typed
+#: in the harness from sessions (30), then `launch-names` (50). Each script is a file
+#: the web build writes into the page server's assets.
 COMPONENTS = {
     "prompt": {"script": "prompt.js", "title": "Launch", "contract": 1, "place": "block",
                "home": True, "home_as": "main", "order": 10,
@@ -233,6 +236,14 @@ COMPONENTS = {
                 "doc": "The phone's sessions running now: how many, and opened, the first four",
                 "attributes": {"open": {"type": "bool",
                                         "doc": "set by Home while the row is shown opened"}}},
+    "launch-names": {"script": "launch-names.js", "title": "Launcher",
+                     "doc": "The name of each running launch, by session, for Home",
+                     "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                     "about": "session", "order": 50},
+    "session-titles": {"script": "launch-names.js", "title": "Launcher",
+                       "doc": "Saved titles of running sessions, for Home",
+                       "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                       "about": "session", "order": 25},
     "launches": {"script": "launches.js", "title": "Launches", "contract": 1,
                  "place": "block", "home": True, "home_as": "log", "order": 999,
                  "doc": "The launch log: the newest launches that ended, each with its state, "

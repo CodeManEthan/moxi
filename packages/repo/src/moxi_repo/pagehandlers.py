@@ -9,8 +9,8 @@ project's repo as `git-hooks list --projects` does (`projects.with_projects`): o
 pieces is a repo with `indexed` false, one without is in `unindexed`. It cuts each to the
 route's declared keys and adds the command lines the page offers to copy, each one of `moxi
 repo`'s own commands with the repo's path quoted as a person pastes it, the pieces
-installed modules offer and the declarations refused (`api.available()`), and today's
-date in the shown zone.
+installed modules offer and the declarations refused (`api.available()`), and the hook
+history in the page server's zone. `history` reads the earlier days for a listed repo.
 
 It never raises. A failure of repo's own (`api.Failure`, such as an index that can't be
 read) is a 200 with `state` `error` and that failure's text, which is what the command
@@ -39,9 +39,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from moxi import times
-
-from . import api, committer, projects
+from . import api, committer, pagehistory, projects
 from .run import quote_arg
 
 log = logging.getLogger("moxi.repo.page")
@@ -60,11 +58,6 @@ def _log_once(err: BaseException, what: str) -> None:
 
 def _command(label: str, *words: str) -> dict[str, str]:
     return {"label": label, "command": "moxi repo " + " ".join(words)}
-
-
-def _today() -> str:
-    """Today's date in the shown zone, `YYYY-MM-DD`."""
-    return times.day(time.time())
 
 
 def _home() -> str | None:
@@ -189,7 +182,7 @@ def _record(record: dict) -> dict[str, Any]:
             ("kind", "piece", "spec", "branch", "text", "fix", "at")}
 
 
-def _repo(listed: dict) -> dict[str, Any]:
+def _repo(listed: dict, calendar: pagehistory.Calendar, reasons: dict) -> dict[str, Any]:
     root = listed["root"]
     specs: list[dict] = []
     specs_problem = None
@@ -213,6 +206,7 @@ def _repo(listed: dict) -> dict[str, Any]:
     path = quote_arg(root)
     return {
         "root": root, "project": listed.get("project"),
+        "history": _read_history(listed, calendar, reasons),
         "indexed": bool(listed.get("indexed", True)), "git_version": listed.get("git_version"),
         "mode": listed.get("mode"), "pinned": listed.get("mode_set", "auto") != "auto",
         "events": [_event(name, info) for name, info in sorted(listed["events"].items())],
@@ -229,9 +223,21 @@ def _repo(listed: dict) -> dict[str, Any]:
     }
 
 
-def _offered() -> tuple[list[dict], list[dict]]:
-    """The pieces installed modules declare and the declarations refused; both empty when
-    they can't be read."""
+def _read_history(listed: dict, calendar: pagehistory.Calendar, reasons: dict, *,
+                  earlier: bool = False) -> dict | None:
+    common_dir = listed.get("common_dir")
+    if common_dir is None:
+        return None
+    reader = pagehistory.History(common_dir, calendar, reasons)
+    try:
+        return reader.earlier() if earlier else reader.today()
+    except Exception as exc:  # noqa: BLE001 - the repo stays on the page if history fails
+        _log_once(exc, "reading a repo's hook history failed")
+        return None
+
+
+def _offered() -> tuple[list[dict], list[dict], dict]:
+    """The offered pieces, refused declarations and current reasons by piece id."""
     try:
         found = api.available()
         offered = [{"id": piece["id"], "module": piece["module"],
@@ -242,21 +248,21 @@ def _offered() -> tuple[list[dict], list[dict]]:
         refused = [{"id": pid, "why": why} for pid, why in found["refused"].items()]
     except Exception as unexpected_exc:
         _log_once(unexpected_exc, "listing the offered pieces failed")
-        return [], []
-    return offered, refused
+        return [], [], {}
+    return offered, refused, {piece["id"]: piece.get("reasons", {}) for piece in found["pieces"]}
 
 
-def _listed(found: Any) -> tuple[list[dict], list[dict] | None]:
+def _listed(found: Any, *, with_rules: bool = True) -> tuple[list[dict], list[dict] | None]:
     """Each repo to show, as `api.status` lists it with its project key, and `unindexed`:
     null without projects; each project repo with no piece, else. Raises what `status`
     raises; a failure in adding the project repos leaves only the indexed repos, keyed,
     and `unindexed` empty."""
-    listed = api.status(with_rules=True)
+    listed = api.status(with_rules=with_rules)
     if found is None:
         return projects.with_projects(listed, None)[0], None
     indexed = len(listed)
     try:
-        listed, _ = projects.with_projects(listed, found, add=True, with_rules=True)
+        listed, _ = projects.with_projects(listed, found, add=True, with_rules=with_rules)
     except Exception as exc:
         if not isinstance(exc, api.Failure):
             _log_once(exc, "listing the project repos failed")
@@ -267,17 +273,18 @@ def _listed(found: Any) -> tuple[list[dict], list[dict] | None]:
     return listed[:indexed] + [repo for repo in added if repo["pieces"]], unindexed
 
 
-def gather() -> dict[str, Any]:
+def gather(now: float) -> dict[str, Any]:
     """The route's value without `now`: `state`, `detail`, the repos, `today`, `home`,
     `offered`, `refused` and `unindexed`. Never raises."""
-    offered, refused = _offered()
-    value = {"today": _today(), "home": _home(), "offered": offered, "refused": refused,
+    calendar = pagehistory.Calendar(now)
+    offered, refused, reasons = _offered()
+    value = {"today": calendar.days[0], "home": _home(), "offered": offered, "refused": refused,
              "unindexed": None}
     try:
         found = projects.api()
         value["unindexed"] = None if found is None else []
         listed, value["unindexed"] = _listed(found)
-        repos = [_repo(repo) for repo in listed]
+        repos = [_repo(repo, calendar, reasons) for repo in listed]
     except api.Failure as exc:
         return {**value, "state": "error", "detail": str(exc), "repos": []}
     except Exception as unexpected_exc:
@@ -308,8 +315,24 @@ def within(env: Mapping[str, str] | None = None) -> str | None:
 def repos(call: Any) -> dict[str, Any]:
     """`GET /api/repos`: every indexed repo now, with the server's `now` and `today`. A
     failure is a 200 with `state` `error`, never a 500."""
-    value = gather()
-    return {"now": time.time(), **value}
+    now = time.time()
+    return {"now": now, **gather(now)}
+
+
+def history(call: Any) -> dict[str, Any]:
+    """The earlier days for the exact root sent by the page's repo listing."""
+    from moxi_repo import page
+
+    root = call.query["root"]
+    try:
+        listed, _ = _listed(projects.api(), with_rules=False)
+    except api.Failure:
+        listed = []
+    repo = next((repo for repo in listed if repo["root"] == root), None)
+    if repo is None:
+        raise page.lb.Refused("That repo is not on the Git hooks page.")
+    _, _, reasons = _offered()
+    return {"history": _read_history(repo, pagehistory.Calendar(time.time()), reasons, earlier=True)}
 
 
 # -- the plan and the acts ------------------------------------------------------------------

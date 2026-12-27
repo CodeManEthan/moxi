@@ -19,7 +19,9 @@ classifiers = [
     "Topic :: Communications",
 ]
 # turns is required: it is the one way into a harness session (a Claude session's
-# delivery, its Stop hold and its context all go through it).
+# delivery, its Stop hold and its context all go through it). comms also answers turns'
+# start count through the moxi.turns.start_previews group, which no released turns reads
+# yet; beside an older turns nobody asks, and the floor stays.
 # keyring is the credential chain's keychain step (the macOS Keychain, Windows Credential
 # Manager, the Secret Service): required, since Windows is a target and has no other.
 # mcp is the SDK comms' tools are served with, from the daemon alone, and uvicorn the
@@ -94,6 +96,11 @@ comms = "moxi_comms.reserved"
 # comms adds (layer one, the roster and its deltas).
 [project.entry-points."moxi.turns.listeners"]
 comms = "moxi_comms.listeners"
+
+# comms' start preview, read by turns' start count: what a launch would get from comms
+# at its start, its text and its six tools, with no side effect.
+[project.entry-points."moxi.turns.start_previews"]
+comms = "moxi_comms.start_preview:preview"
 
 # comms' MCP server in a launch: turns asks it what a launch adds, and it answers the
 # server only when comms' wrapper stamped the session's token and the server's URL.

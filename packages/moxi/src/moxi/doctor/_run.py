@@ -69,7 +69,8 @@ Module names restrict the rows to those modules; `moxi` names the core's own row
 `DOCTOR` target and a `moxi.doctor` entry run in a worker thread with `DOCTOR_SECONDS`
 each, a `HEALTH` target with `HEALTH_SECONDS`; one that overruns, raises or returns
 another type is a `fail` row naming it, and a thread that overran is left to finish on
-its own (a daemon thread, its result dropped).
+its own (a daemon thread, its result dropped). The rows a `DOCTOR` target or an entry gave
+before it overran are kept, above its `fail` row, which says how many came.
 
 The checks only read (the placements too: the doctor never places or removes one), with
 four exceptions: the refusal rows remove each note of a refused store upgrade that no
@@ -1358,48 +1359,81 @@ def doctor_rows(found) -> list[Row]:
 def _rows_of(target: str, load: Callable[[], Callable], module: str,
              label: str) -> list[Row]:
     """The rows a `DOCTOR` target or a `moxi.doctor` entry returns, or one `fail` row
-    naming it."""
+    naming it. One that overruns keeps the rows it gave in time, with the `fail` row after
+    them; a row it gives later is dropped."""
+    given: list[Row] = []
+    given_lock = threading.Lock()
+    deadline = time.monotonic() + DOCTOR_SECONDS
+
     def check():
         value = load()()
         if (isinstance(value, (Row, str, bytes, Mapping))
                 or not isinstance(value, Iterable)):
             raise _WrongType(f"returned {type(value).__name__}, not an iterable of "
                              "moxi.doctor.Row")
-        out = list(value)
-        for item in out:
+        for item in value:
             if not isinstance(item, Row):
                 raise _WrongType(f"returned a {type(item).__name__} among its rows, not a "
                                  "moxi.doctor.Row")
-        return out
+            with given_lock:
+                if time.monotonic() <= deadline:
+                    given.append(item)
 
-    outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}")
-    if outcome != "ok":
-        return [Row(module, label, "fail", _failure(target, outcome, value,
-                                                     DOCTOR_SECONDS))]
-    return value
+    outcome, value = _call(check, DOCTOR_SECONDS, f"{label} {module}", deadline=deadline)
+    if outcome == "ok":
+        return given
+    kept = []
+    failure = _failure(target, outcome, value, DOCTOR_SECONDS)
+    if outcome == "overran":
+        with given_lock:
+            kept = list(given)
+        failure += _came(len(kept))
+    return [*kept, Row(module, label, "fail", failure)]
+
+
+def _came(count: int) -> str:
+    """What a check that overran had given, as the end of its `fail` row's detail."""
+    if count == 0:
+        return "; no row came in that time, so nothing it checks is shown"
+    rows = "1 row" if count == 1 else f"{count} rows"
+    return f"; {rows} came in that time, and the rest was not looked at"
 
 
 class _WrongType(Exception):
     """A target that returned something other than what the doctor reads."""
 
 
-def _call(fn: Callable[[], object], seconds: float, label: str) -> tuple[str, object]:
+def _call(fn: Callable[[], object], seconds: float, label: str,
+          *, deadline: float | None = None) -> tuple[str, object]:
     """`fn()` in a daemon worker thread, waited on for `seconds`: `("ok", value)`,
-    `("raised", exc)` or `("overran", None)`."""
-    box: list = []
+    `("raised", exc)` or `("overran", None)`. A `deadline` bounds the wait and the
+    worker's result by the same clock as the rows it gives, so one that overran has a
+    clock past the `deadline`, and every row it gives from then on is late."""
+    box: list[tuple[str, object]] = []
+    result_lock = threading.Lock()
 
     def work():
         try:
-            box.append(("ok", fn()))
+            result = ("ok", fn())
         except BaseException as exc:  # the thread's whole outcome goes back to the caller
-            box.append(("raised", exc))
+            result = ("raised", exc)
+        with result_lock:
+            if deadline is None or time.monotonic() <= deadline:
+                box.append(result)
 
     thread = threading.Thread(target=work, name=f"moxi-doctor {label}", daemon=True)
     thread.start()
-    thread.join(seconds)
-    if not box:
-        return "overran", None
-    return box[0]
+    if deadline is None:
+        thread.join(seconds)
+    else:
+        # A wait can end while the clock, which moves in steps of about 16 ms on Windows,
+        # still reads the deadline or just before it: wait on until it is past.
+        while thread.is_alive() and (left := deadline - time.monotonic()) >= 0:
+            thread.join(max(left, 0.001))
+    with result_lock:
+        if not box:
+            return "overran", None
+        return box[0]
 
 
 def _failure(target: str, outcome: str, value, seconds: float) -> str:

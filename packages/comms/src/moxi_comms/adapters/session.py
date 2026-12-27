@@ -25,12 +25,19 @@ directory, forks the session's adapter, and execs `claude`:
     turns asks (`moxi_comms.listener`). This wrapper writes no `--settings` file and
     no MCP config of its own: comms' tools reach the session through turns' additions.
   * **comms' tools.** Before it asks turns and before it forks the adapter, the wrapper
-    asks the daemon whether it serves comms' tools (`tools_endpoint`). When it does, the
-    wrapper mints the session's token and stamps it, `MOXI_COMMS_MCP_TOKEN`, with the
-    URL the daemon answered, `MOXI_COMMS_MCP_URL` (`stamp_tools`); comms' contribution
-    to turns' additions (`moxi_comms.mcp.additions`) then adds the server, which turns
-    renders naming the variable, never its value. When it doesn't, nothing is stamped,
-    the session starts without the tools, and the wrapper says so in one line.
+    asks the daemon whether it serves comms' tools (`tools_endpoint`), and keeps that,
+    served, apart from given: whether this agent gets them. They are given where they
+    are served and the launch passes `--comms-tools`, or its agent's shell can't be
+    shown to send (`shell_send.answer`, which reads the launch's own words before the
+    saved settings). Only given mints the session's token and stamps it,
+    `MOXI_COMMS_MCP_TOKEN`, with the URL the daemon answered, `MOXI_COMMS_MCP_URL`
+    (`stamp_tools`); comms' contribution to turns' additions (`moxi_comms.mcp.additions`)
+    then adds the server, which turns renders naming the variable, never its value, and
+    the start text is the tools form. Served and not given, nothing is stamped, the
+    agent sends from its shell, and the launch print says so and how to give it the
+    tools; in `acceptEdits` the wrapper passes comms' allow rules for the shell verbs
+    (`shell_allow_rules`) in the place of the tools' rules. Not served, nothing is
+    stamped, the session starts without the tools, and the wrapper says so in one line.
   * **turns' launch additions.** The wrapper is the one caller of
     `moxi_turns.launch_additions("claude", ...)` on this launch path: a launcher that
     goes through it adds none itself. Their words (turns' plugins as `--plugin-dir DIR`,
@@ -109,6 +116,7 @@ import shutil
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import exit as moxi_exit
@@ -229,6 +237,16 @@ def stamped_env(base=None, **claim) -> dict:
     return env
 
 
+def stamp_command(env: dict, comms: str | None, path_class: str | None) -> None:
+    """Stamp the comms command layer one names, `MOXI_COMMS_COMMAND`, and the class of the
+    agent shell's bare lookup beside it, `MOXI_COMMS_PATH_CLASS`, into `env`; nothing for
+    no command, and no class for none."""
+    if comms:
+        env[COMMAND_ENV] = comms
+        if path_class:
+            env[PATH_CLASS_ENV] = path_class
+
+
 def identity_env(*, name=None, scope=None, global_=False,
                  project=None, directors=(), policy_directors=(),
                  steered_by=None, lead=None) -> dict:
@@ -323,10 +341,7 @@ class Session:
                           policy_directors=self.policy_directors,
                           steered_by=self.steered_by, lead=self.lead)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)   # scrubbed above; this session's
-        if self.comms:
-            env[COMMAND_ENV] = self.comms                # scrubbed above too
-            if self.path_class:
-                env[PATH_CLASS_ENV] = self.path_class
+        stamp_command(env, self.comms, self.path_class)  # scrubbed above too
         return env
 
     def write(self) -> Path:
@@ -566,23 +581,81 @@ def tools_endpoint(socket_path=None, timeout: float = ENDPOINT_WAIT
     except Exception:                                            # noqa: BLE001
         return None, "comms' daemon isn't running"
     try:
-        if "mcp" not in client.capabilities:
-            return None, "comms' daemon is a comms without them"
-        answer = client.call("mcp_endpoint")
+        answer = endpoint_answer(client)
+        return answer.url, answer.why
     except Exception as exc:                                       # noqa: BLE001
         return None, f"comms' daemon didn't say whether it serves them: {exc}"
     finally:
         client.close()
-    url = answer.get("url") if isinstance(answer, dict) else None
-    if isinstance(answer, dict) and answer.get("served") and isinstance(url, str) and url:
-        return url, ""
-    why = answer.get("why") if isinstance(answer, dict) else None
-    return None, _NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})")
+
+
+@dataclass(frozen=True)
+class EndpointAnswer:
+    """Where the tools are served, why they are off, and their description inputs."""
+
+    url: str | None = None
+    why: str = ""
+    description_inputs: tuple[str, bool] | None = None
+
+
+def endpoint_answer(client, *, timeout_s: float | None = None) -> EndpointAnswer:
+    """Read `mcp_endpoint` on a connected `DaemonClient`. `timeout_s` bounds the read
+    (None: the client's own). Raises what `DaemonClient.call` raises."""
+    if "mcp" not in client.capabilities:
+        return EndpointAnswer(why="comms' daemon is a comms without them")
+    answer = client.call("mcp_endpoint", timeout=timeout_s)
+    url = answer.get("url")
+    if answer.get("served") and isinstance(url, str) and url:
+        expiry, teaches_questions = answer.get("expiry"), answer.get("teaches_questions")
+        inputs = ((expiry, teaches_questions)
+                  if isinstance(expiry, str) and isinstance(teaches_questions, bool) else None)
+        return EndpointAnswer(url=url, description_inputs=inputs)
+    why = answer.get("why")
+    return EndpointAnswer(why=_NOT_SERVED.get(why, f"comms' daemon doesn't serve them ({why})"))
 
 
 def tools_off(why: str) -> str:
     """The one line a launch says when its session gets no comms tools."""
     return f"comms' tools are off for this session: {why}; `moxi comms send` still works"
+
+
+def tools_given(url: str | None, *, asked: bool, answer) -> bool:
+    """Whether a launch gives its agent comms' tools: the daemon serves them (`url`), and
+    the launch asked for them (`--comms-tools`) or its agent's shell can't be shown to
+    send (`answer`, `shell_send.answer`'s; None where it wasn't asked)."""
+    return url is not None and (asked or answer is None or answer.needs_tools)
+
+
+def tools_note(*, asked: bool, answer) -> str:
+    """What a launch's tools line adds after the token: ` (asked for)`, or why the agent
+    gets them."""
+    if asked:
+        return " (asked for)"
+    return "" if answer is None else f" ({answer.why})"
+
+
+def tools_line(url: str, *, asked: bool, answer) -> str:
+    """A launch print's line for comms' tools given at `url`."""
+    return (f"  tools      {url} (token in {mcp_additions.TOKEN_ENV}, minted at launch)"
+            f"{tools_note(asked=asked, answer=answer)}")
+
+
+def shell_line(answer) -> str:
+    """A launch print's line for an agent the tools are served to and not given: it
+    sends from its shell, and the flag gives it the tools."""
+    return (f"  tools      none: the agent sends from its shell ({answer.why}); "
+            f"{COMMS_TOOLS_FLAG} gives it them")
+
+
+#: The flag that gives an agent comms' tools although its shell can send.
+COMMS_TOOLS_FLAG = "--comms-tools"
+
+
+def add_comms_tools_flag(ap: argparse.ArgumentParser) -> None:
+    """The flag every wrapper in `COMMS_TOOLS_WRAPPERS` takes."""
+    ap.add_argument(COMMS_TOOLS_FLAG, dest="comms_tools", action="store_true",
+                    help="give THIS agent comms' six message tools although its shell "
+                         "can send (where comms' daemon serves them)")
 
 
 def stamp_tools(env: dict, url: str | None, *, token: str | None = None) -> bool:
@@ -643,6 +716,18 @@ def not_given(additions, passthrough) -> list[str]:
         if key not in pairs:
             out += unit
     return out
+
+
+def shell_allow_rules(url: str | None, *, given: bool, answer, command: str | None
+                      ) -> list[str]:
+    """comms' allow rules for a Claude Code launch the tools are served to and not given,
+    in `acceptEdits` (`shell_send.allow_rules`, naming `command`); none otherwise."""
+    from . import shell_send
+
+    if url is None or given or answer is None or not command \
+            or answer.mode != shell_send.ACCEPT_EDITS:
+        return []
+    return shell_send.allow_rules(command)
 
 
 def directors_line(directors, policy=(), *, opted_out: bool = False) -> str | None:
@@ -715,7 +800,9 @@ def steering_line(steered_by, directors, policy=(), *, lead: str | None = None,
                                            provisioned(policy), lead=lead)
     if steers is False:
         return f"{said}; takes no message mid-turn"
-    return f"{said}; read at the next turn" if headless else said
+    if headless_mod.reads_steer_at_next_turn(headless=headless):
+        return f"{said}; read at the next turn"
+    return said
 
 
 def _claude_comms(env=None, *, find_script=None, which=shutil.which):
@@ -756,6 +843,7 @@ def build_parser(prog: str = "moxi-comms-claude") -> argparse.ArgumentParser:
                     help="take none of the box's policy directors ([policy] directors in "
                          "comms' config) for THIS session; --director still declares")
     add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--native-name", dest="native",
                     help="the label Claude Code shows for this session (-n), verbatim: "
                          "for a caller that names its sessions. Absent, -n is the "
@@ -876,11 +964,20 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
               "its claim socket answers", file=sys.stderr)
         return 2
     env = session.env()
-    # comms' tools: the token is minted and stamped with the URL the daemon answered
-    # before turns is asked and before the adapter forks, so both see the pair. A dry
-    # run mints nothing; it stamps a placeholder, so its line shows the entry.
+    # comms' tools: served is the daemon's answer; given, whether this agent gets them,
+    # by the flag or by whether its shell can send (`shell_send`). Only given mints and
+    # stamps the pair, before turns is asked and before the adapter forks, so both see
+    # it. A dry run mints nothing; it stamps a placeholder, so its line shows the entry.
     tools_url, tools_why = tools_endpoint()
-    stamp_tools(env, tools_url, token=MINTED_AT_LAUNCH if args.dry_run else None)
+    answer = None
+    if tools_url is not None and not args.comms_tools:
+        from . import shell_send
+
+        answer = shell_send.answer("claude", cwd=os.getcwd(), env=env, command=session.comms,
+                                   flags=passthrough)
+    given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
+    stamp_tools(env, tools_url if given else None,
+                token=MINTED_AT_LAUNCH if args.dry_run else None)
     import moxi_turns
     try:
         additions = additions_for(session, env)
@@ -891,6 +988,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         return moxi_exit.ERROR
     if tools_url is None:
         print(f"{prog}: {tools_off(tools_why)}", file=sys.stderr)
+    # In `acceptEdits` an agent without the tools asks before a shell command that no
+    # rule allows: comms' allow rules for its verbs take the place of the tools' rules.
+    added = [*additions.argv, *shell_allow_rules(tools_url, given=given, answer=answer,
+                                                 command=session.comms)]
     for note in additions.notes:
         print(f"{prog}: {note}", file=sys.stderr)
     env.update(additions.env)
@@ -905,7 +1006,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
             host = moxi_paths.script(HOST)
         except FileNotFoundError:
             host = None
-        cmd = session.host_argv(host or HOST, [*not_given(additions.argv, passthrough),
+        cmd = session.host_argv(host or HOST, [*not_given(added, passthrough),
                                                *passthrough],
                                 cwd=os.getcwd(), claude=args.claude)
         refusal = moxi_turns.claude_host_refusal(cmd[1:], env=env)
@@ -916,7 +1017,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     else:
         # The named id goes first, ahead of any `--` in the passthrough; turns' additions
         # follow the wrapper's own flags and come before the passthrough.
-        cmd = session.claude_argv([*named_argv, *not_given(additions.argv, passthrough),
+        cmd = session.claude_argv([*named_argv, *not_given(added, passthrough),
                                    *passthrough], claude=args.claude)
     session.write()
 
@@ -937,9 +1038,10 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         print(f"  steered by {steering}")
     print(f"  claim      {session.claim_socket}")
     print(f"  adapter    log {session.log_path()}")
-    if tools_url is not None:
-        print(f"  tools      {tools_url} (token in {mcp_additions.TOKEN_ENV}, minted at "
-              "launch)")
+    if given:
+        print(tools_line(tools_url, asked=args.comms_tools, answer=answer))
+    elif tools_url is not None:
+        print(shell_line(answer))
     if session.headless:
         print(f"  headless   no window; ends on {', '.join(session.exit_rule.values)}, "
               "exit-session, or its host or adapter ending")

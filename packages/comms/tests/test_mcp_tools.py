@@ -662,6 +662,143 @@ def test_each_tool_answers_over_http(rig, serving):
     reviewer.stop()
 
 
+# ======================================================================= the start count
+
+def endpoint_listing(daemon, token) -> list[dict]:
+    """The tools the daemon's endpoint lists to an MCP client: name, description and input
+    schema of each."""
+    import httpx2
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def run():
+        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"},
+                                      timeout=20) as http:
+            async with streamable_http_client(daemon.mcp_url, http_client=http) as (r, w):
+                async with ClientSession(r, w) as session:
+                    await session.initialize()
+                    return (await session.list_tools()).tools
+
+    tools = asyncio.run(asyncio.wait_for(run(), 30))
+    return [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+            for t in tools]
+
+
+def counted_tools(harness: str = "codex"):
+    """comms' tools part in turns' start count for a launch of `harness` as planner, or
+    None for none."""
+    import os
+
+    from moxi_turns import PreviewRequest
+
+    from moxi_comms import start_preview
+
+    parts = start_preview.preview(PreviewRequest(harness, os.getcwd(), "planner",
+                                                 {"scope": "proj-a"}, dict(os.environ)))
+    tools = [p for p in parts if p.kind == "tools"]
+    assert len(tools) <= 1
+    return tools[0] if tools else None
+
+
+def definitions_of(part) -> list[dict]:
+    return [json.loads(line) for line in part.later_text.splitlines()]
+
+
+def test_the_counted_tools_are_the_ones_the_endpoint_lists(serving):
+    daemon, token = serving
+    listing = endpoint_listing(daemon, token)
+    part = counted_tools()
+    assert definitions_of(part) == listing
+    assert part.text == "- mcp__comms"
+    assert counted_tools("claude").text.splitlines() == [
+        f"mcp__comms__{t['name']}" for t in listing]
+
+
+def test_the_online_count_keeps_the_served_expiry_and_question_text(
+        request, monkeypatch):
+    from moxi_comms import asks
+    from moxi_comms.mcp.definitions import definitions
+
+    monkeypatch.delenv("MOXI_COMMS_DELIVERY_EXPIRY")
+    write_config(None, '[delivery]\nexpiry = "24h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: True)
+    daemon, token = request.getfixturevalue("serving")
+    listing = endpoint_listing(daemon, token)
+    assert listing == definitions("24h", taught=True)
+    write_config(None, '[delivery]\nexpiry = "2h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: False)
+    assert definitions_of(counted_tools()) == listing
+    daemon.stop()
+    assert definitions_of(counted_tools()) == definitions("2h", taught=False)
+
+
+def test_an_online_count_with_no_definition_inputs_raises(serving, monkeypatch):
+    real = DaemonClient.call
+
+    def call(self, method, *args, **kw):
+        answer = real(self, method, *args, **kw)
+        if method == "mcp_endpoint":
+            return {key: answer[key] for key in ("served", "url", "why")}
+        return answer
+
+    monkeypatch.setattr(DaemonClient, "call", call)
+    with pytest.raises(ValueError, match="tool descriptions"):
+        counted_tools()
+
+
+def test_a_daemon_that_does_not_serve_them_counts_none(rig):
+    assert DaemonClient(daemon_socket()).connect().call("mcp_endpoint")["served"] is False
+    assert counted_tools() is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_with_the_daemon_off_the_counted_tools_are_those_it_will_serve(rig, enabled):
+    if not enabled:
+        write_config(None, "[mcp]\nenabled = false\n")
+    rig.daemon.stop()
+    part = counted_tools()
+    daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False,
+                    serve_tools=True, mcp_port=0)
+    rig.daemon = daemon
+    daemon.start()
+    client = DaemonClient(daemon_socket()).connect()
+    try:
+        served = client.call("mcp_endpoint")["served"]
+        assert served is enabled
+        if not enabled:
+            assert part is None
+            return
+        assert part.note == "its six message tools, once comms runs"
+        key = "64001-s64001"
+        claimfile.write(key, {"key": key, "keying": "pid", "state": "bound",
+                              "roots": [Root(64001, "s64001").as_dict()]})
+        daemon.proc_view = View({64001: (1, "s64001")})
+        client.bind(name="planner", scope="proj-a", adapter="codex", claim=key)
+        token = tokens.mint()
+        assert client.mcp_token(tokens.digest(token)) == {"served": True}
+        assert definitions_of(part) == endpoint_listing(daemon, token)
+    finally:
+        client.close()
+
+
+def test_the_definitions_and_the_preview_load_no_mcp_library():
+    """`mcp.definitions` and the start preview are read in a launch's own process."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sys\n"
+            "import moxi_comms.mcp.definitions as d, moxi_comms.start_preview\n"
+            "d.definitions('24h', taught=True)\n"
+            "assert 'moxi_comms.daemon' not in sys.modules\n"
+            "print(sorted({n.split('.')[0] for n in sys.modules} & "
+            "{'mcp', 'uvicorn', 'starlette', 'pydantic', 'httpx2'}))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
 # ======================================================================= the operator's words
 
 #: The operator's words as said: embedded double quotes, an emoji, and characters

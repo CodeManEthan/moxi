@@ -9,7 +9,7 @@ host (`moxi-turns-terminal-host`) behind it.
                    [--cwd DIR] [--resume SESSION] [--instructions-file F]
                    [--mode MODE] [--keep-stricter] [--needs-guards]
                    [--model M] [--effort E] [--add-dir D]... [--off-posture]
-                   [--agent-arg WORD]... [--dry-run]
+                   [--agent-arg WORD]... [--comms-tools] [--dry-run]
 
     moxi comms terminal --harness H --name NAME [--scope SCOPE | --global]
                         [--project KEY] [--director NAME]... [--no-policy-directors]
@@ -45,7 +45,10 @@ and never start the host, and a name another session holds ends the launch with
 `moxi.exit.REFUSED` (3) and the daemon's words, before the host starts. The host's own options (`ACP_WRAPPER_FLAGS`) are handed on as
 given, each `--agent-arg` as one word (`--agent-arg=WORD`) so that a word starting with a
 dash reaches the agent; the host judges them and refuses what it doesn't take in its own
-words. An Antigravity launch that asks for its `auto` mode and carries comms' tools is
+words. Every launch on `acp` that comms' daemon serves the tools to gets them
+(`shell_send.on_acp_host`: its modes can change in the session, and its host may put
+each call to a person); `--comms-tools` asks for them all the same. An Antigravity launch
+that asks for its `auto` mode and carries comms' tools is
 stamped `MOXI_COMMS_SHELL_REACH=off`: that mode runs shell commands in the OS sandbox, so
 the session is taught comms' tools only.
 
@@ -89,7 +92,7 @@ from ..config import ConfigError
 from ..constants import ACP_READY_WAIT_S, ACP_WRAPPER_FLAGS
 from ..context import (BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form,
                        leaves_start_text_out, own_comms)
-from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
+from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import acp as acp_mod
 from . import codex as codex_mod
@@ -97,8 +100,8 @@ from . import hosted_wrapper
 from .acp import AcpAdapter, AcpAgent
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
-from .session import (MINTED_AT_LAUNCH, add_steering_flags, lead_for, stamp_tools,
-                      tools_endpoint, tools_off)
+from .session import (MINTED_AT_LAUNCH, add_comms_tools_flag, add_steering_flags, lead_for,
+                      stamp_tools, tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller
 
 PROG = "moxi-comms-acp"
@@ -186,7 +189,7 @@ class Launch(hosted_wrapper.HostedLaunch):
         """Whether the session is taught comms' tools only: an Antigravity launch that
         asks for its `auto` mode and carries comms' tools. It goes by the mode the launch
         asks for; a mode picked later in the session isn't followed."""
-        return (not self.host.tail and self.tools_url is not None
+        return (not self.host.tail and self.gives_tools
                 and (self.agent.harness, self.options.get("mode")) == SANDBOXED_SHELL)
 
     def env(self, base=None) -> dict:
@@ -226,6 +229,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for this session")
     add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--cwd", help="working directory for the ACP session (default: here)")
     ap.add_argument("--resume", metavar="SESSION",
                     help="resume this ACP session id instead of starting a new one")
@@ -406,7 +410,15 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
     comms_path = own_comms() or BARE_COMMS
     tools_url, tools_why = (endpoint() if endpoint is not None and not host.tail
                             else (None, ""))
+    comms_tools = bool(getattr(args, "comms_tools", False))
+    if tools_url is not None and not comms_tools:
+        from .shell_send import on_acp_host
+
+        answer = on_acp_host()
+    else:
+        answer = None
     return Launch(
+        tools_asked=comms_tools, shell_answer=answer,
         agent=agent, source="cli", cwd=work_dir, flags=_host_flags(args),
         options={"harness": args.harness, "mode": mode},
         window=False, comms_path=comms_path, tools_url=tools_url,
@@ -419,11 +431,10 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
 
 def render_instructions(item: Launch, roster_info, *, form: str | None) -> str:
     """Layer one for an ACP launch, followed by the caller's instructions when given."""
-    declared = directors_mod.launch_declared(item.agent.directors,
-                                             item.agent.policy_directors)
-    layer = codex_mod.layer_one_text(
-        roster_info, comms=item.comms_path or BARE_COMMS, directors=declared,
-        form=form, path_class=item.comms_path_class)
+    layer = codex_mod.wrapper_layer_one(
+        roster_info, item.comms_path, directors=item.agent.directors,
+        policy_directors=item.agent.policy_directors, form=form,
+        path_class=item.comms_path_class)
     if item.caller_instructions:
         return f"{layer}\n\n{item.caller_instructions}"
     return layer
@@ -460,8 +471,8 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
     plan_comms(item.comms_path, say)
     if item.start_text_off:
         say(hosted_wrapper.START_TEXT_OFF_LINE)
-    if item.tools_url is not None:
-        say(f"  tools      {item.tools_url} (token in {TOKEN_ENV}, minted at launch)")
+    for line in item.tools_lines():
+        say(line)
     if item.shell_reach_off:
         say(f"  shell      can't reach comms; the agent sends through comms' tools "
             f"({SHELL_REACH_ENV}={SHELL_REACH_OFF})")
@@ -665,7 +676,7 @@ def start(item: Launch, host: str, *, prog: str = PROG, ready_wait_s: float = RE
     write layer one when needed, and start the launch's host (`host`, its script)."""
     item.write()
     env = item.env()
-    stamp_tools(env, item.tools_url)
+    stamp_tools(env, item.given_url)
     item.agent.base_env = dict(env)
     argv = item.host_argv(host)
     if item.tools_url is None and item.tools_why:
@@ -719,7 +730,7 @@ def _run(item: Launch, args, prog: str) -> int:
         item.write()
         if item.writes_layer_one:
             env = item.env()
-            stamp_tools(env, item.tools_url, token=MINTED_AT_LAUNCH)
+            stamp_tools(env, item.given_url, token=MINTED_AT_LAUNCH)
             item.write_instructions(
                 render_instructions(item, None, form=layer_one_form(env)))
         print_plan(item, item.host_argv(host_str))

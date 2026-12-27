@@ -19,6 +19,9 @@ logs one, with the word or null and the harness the agent test named, or null. W
 push piece is enabled in the same repo it logs the push, word included, so this piece
 writes nothing there. A log that can't be written refuses the push.
 
+Each refusal names the key of one of the piece's declared reasons for the git hooks'
+history, and hands over no file and no line.
+
 `enable` registers the piece with the patterns given, replacing those it had; `disable`
 removes it.
 
@@ -38,6 +41,13 @@ APPROVAL = {
     "doc": "Ask an agent's push for the word where it moves a branch the repo names, or "
            "any tag.",
     "settings": {"branch": "multi"},
+    "reasons": {
+        "log": "the push log can't be written",
+        "no-word": "an agent's push moves a guarded ref without the word",
+        "repo-too-old": "the moxi-repo here is too old for push approval",
+        "unchecked": "the push's approval could not be checked",
+        "word-pattern": "the push's word doesn't match push.word_pattern",
+    },
 }
 
 PIECE_ID = "publishing/approval"
@@ -80,29 +90,35 @@ def _push_piece_runs(ctx) -> bool:
 def judge(ctx, *, harness: str | None) -> list[str]:
     """Why the push in `ctx` can't go, or nothing, for a push the agent test reads as run
     in `harness`'s session (None: not an agent's)."""
+    return _judge_reason(ctx, harness=harness)[1]
+
+
+def _judge_reason(ctx, *, harness: str | None) -> tuple[str | None, list[str]]:
+    """(the key of the declared reason, `judge`'s lines); (None, []) when the push can
+    go."""
     import re
 
     from moxi_publishing import settings
     from moxi_publishing.push import WORD_ENV
 
     if harness is None:
-        return []
+        return None, []
     patterns = patterns_of(ctx.settings)
     needs = [u.remote_ref for u in ctx.updates if guarded(u.remote_ref, patterns)]
     if not needs:
-        return []
+        return None, []
     from moxi_publishing.push import given_word
 
     word = given_word()
     shown = ", ".join(needs[:3]) + (f" and {len(needs) - 3} more" if len(needs) > 3 else "")
     if word is None:
-        return [f"this push runs in a {harness} session and moves {shown}, which this "
-                f"repo's push approval guards: set {WORD_ENV} to where the push was "
-                "approved"]
+        return "no-word", [f"this push runs in a {harness} session and moves {shown}, "
+                           f"which this repo's push approval guards: set {WORD_ENV} to "
+                           "where the push was approved"]
     pattern = settings.load()[settings.WORD_PATTERN]
     if re.fullmatch(pattern, word) is None:
-        return [f"{WORD_ENV} does not match push.word_pattern ({pattern})"]
-    return []
+        return "word-pattern", [f"{WORD_ENV} does not match push.word_pattern ({pattern})"]
+    return None, []
 
 
 def _record(ctx, harness: str | None) -> dict:
@@ -130,23 +146,23 @@ def pre_push(ctx):
         import moxi.terminal
 
         harness = moxi.terminal.agent()
-        reasons = judge(ctx, harness=harness)
+        reason, reasons = _judge_reason(ctx, harness=harness)
     except Exception as exc:  # noqa: BLE001 - every failure to judge refuses, named
         return Outcome.refuse(f"this push's approval can't be checked, so it is refused: "
-                              f"{exc}")
+                              f"{exc}", reason="unchecked")
     if reasons:
-        return Outcome.refuse(*reasons, "Nothing was pushed.")
+        return Outcome.refuse(*reasons, "Nothing was pushed.", reason=reason)
     if not _push_piece_runs(ctx):
         from moxi_publishing.push import _log, older_repo
 
         older = older_repo("push approval")
         if older:
-            return Outcome.refuse(*older, "Nothing was pushed.")
+            return Outcome.refuse(*older, "Nothing was pushed.", reason="repo-too-old")
         try:
             _log(_record(ctx, harness))
         except (OSError, ValueError) as exc:
             return Outcome.refuse(f"the push log can't be written, so the push is "
-                                  f"refused: {exc}")
+                                  f"refused: {exc}", reason="log")
     return Outcome.ok()
 
 

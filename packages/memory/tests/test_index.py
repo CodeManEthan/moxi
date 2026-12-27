@@ -9,9 +9,10 @@ import textwrap
 import time
 
 import pytest
-from moxi import files
+from moxi import files, store
 
 from moxi_memory import index, state
+from moxi_memory.rows import redact_version
 
 # -- helpers --------------------------------------------------------------------------
 
@@ -387,6 +388,123 @@ def test_a_pointer_that_cannot_be_read_now_costs_no_generation():
     aside.rename(pointer)
     with index.writer() as w:
         assert w.generation == 1 and not w.made_first
+
+
+# -- a lost pointer --------------------------------------------------------------------
+
+def missing(pointer):
+    pointer.unlink()
+
+
+def cut_off(pointer):
+    pointer.write_text("index-")
+
+
+def empty(pointer):
+    pointer.write_text("")
+
+
+def naming_a_file_that_is_gone(pointer):
+    pointer.write_text("index-7.db\n")
+
+
+LOST = [missing, cut_off, empty, naming_a_file_that_is_gone]
+
+
+def texts():
+    with index.open_read() as reader:
+        return [text for (text,) in reader.conn.execute("SELECT text FROM rows ORDER BY id")]
+
+
+def two_generations():
+    """Generation 1, in use, and a rebuild's generation 2 that was cut off halfway."""
+    ingest_once("kept text")
+    with index.writer() as w, w.rebuilding():
+        _, conn = w.new_generation()
+        add_row(conn, "x", "half built")
+        conn.close()
+    assert index.generations() == [1, 2]
+
+
+@pytest.mark.parametrize("lose", LOST)
+def test_a_lost_pointer_costs_nothing_where_one_index_is_there(lose):
+    ingest_once("kept text")
+    lose(index.pointer_path())
+    left = index.pointer_path().read_text() if index.pointer_path().exists() else None
+    assert texts() == ["kept text"]      # a reader goes on, and writes nothing
+    assert (index.pointer_path().read_text() if index.pointer_path().exists() else None) == left
+    ingest_once("more text", key="k2")
+    assert index.pointer_path().read_text() == "index-1.db\n"
+    assert texts() == ["kept text", "more text"] and index.generations() == [1]
+
+
+@pytest.mark.parametrize("lose", LOST)
+def test_a_lost_pointer_with_two_indexes_there_stops_and_names_both(lose):
+    two_generations()
+    lose(index.pointer_path())
+    before = {n: index.db_path(n).read_bytes() for n in (1, 2)}
+    for opened in (index.writer, index.open_read):
+        with pytest.raises(index.PointerLost, match=r"index-1\.db, index-2\.db"), opened():
+            pass
+    assert str(index.pointer_path()) in index.pointer_fault()
+    assert {n: index.db_path(n).read_bytes() for n in (1, 2)} == before
+    index.pointer_path().write_text("index-1.db")     # what the message asks for
+    assert index.pointer_fault() is None
+    with index.writer():
+        pass
+    assert texts() == ["kept text"] and index.generations() == [1]
+
+
+@pytest.mark.parametrize("lose", LOST)
+def test_a_pointer_and_lock_file_lost_together_cost_nothing(lose):
+    ingest_once("kept text")
+    lose(index.pointer_path())
+    index.lock_path(1).unlink()
+    with index.writer() as w:
+        assert w.generation == 1 and not w.made_first
+    assert index.lock_path(1).is_file() and texts() == ["kept text"]
+
+
+def test_a_rebuild_after_a_lost_pointer_reads_the_index_it_replaces():
+    ingest_once("kept text")
+    index.pointer_path().unlink()
+    with index.writer() as w, w.rebuilding():
+        with index.open_read() as replaced:
+            assert replaced.generation == 1
+        n, conn = w.new_generation()
+        conn.close()
+        assert w.switch(n) == [1]
+    assert index.current() == n == 2
+
+
+def test_a_damaged_index_is_not_removed_with_its_pointer_lost():
+    ingest_once()
+    damaged = b"this is not a database at all" * 100
+    for suffix in ("-wal", "-shm"):
+        index.db_path(1).with_name(f"index-1.db{suffix}").unlink(missing_ok=True)
+    index.db_path(1).write_bytes(damaged)
+    index.pointer_path().unlink()
+    with index.writer() as w:
+        assert w.generation == 1
+    assert index.db_path(1).read_bytes() == damaged
+
+
+@pytest.mark.parametrize("steps", range(len(index.SCHEMA) + 1))
+def test_a_first_index_cut_off_in_its_making_is_missing_until_it_is_finished(steps):
+    index.index_dir().mkdir(parents=True)
+    index.lock_path(1).touch()
+    index.db_path(1).touch()
+    conn = store.connect(index.db_path(1), create=False)
+    store.migrate(conn, index.SCHEMA[:steps])     # it doesn't say yet which `redact` it is under
+    conn.close()
+    with pytest.raises(index.IndexMissing):
+        index.open_read()
+    with index.writer() as w:
+        assert w.made_first and w.generation == 1
+    with index.open_read() as reader:
+        assert index.schema_version(reader.conn) == len(index.SCHEMA)
+        assert index.stored_redact_version(reader.conn) == redact_version()
+        assert index.keeps_delivered(reader.conn)
 
 
 # -- a crash mid-rebuild --------------------------------------------------------------

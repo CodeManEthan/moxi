@@ -265,7 +265,9 @@ commands:
 - `moxi paths <module>` prints where a module keeps its files: its data, state, cache,
   config and runtime directories, its config file and each store it declares.
 - `moxi doctor [<module>...]` checks the modules, their settings, daemons, timers and
-  stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
+  stores, and exits 1 when a row fails. A module's own check has 10 seconds: one that runs
+  past them keeps the rows it gave in time, and a failed row says how many came and that
+  the rest was not looked at. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
   (`ui[gateway]`). A row that carries them adds `problem`, one plain sentence saying what
@@ -542,6 +544,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   nothing either: its run line reads `unreadable` with exit 3, as for a switch that
   can't be read, and carries `pause_file`, the record's path, which `moxi doctor` names.
   A daemon's gate never reads a pause record.
+  A command run by a timer or a daemon can ask which unit's run it is in with
+  `moxi.run.run_unit()`. The gate's command gets `<module>/<name>` while the gate runs.
+  For a wrapped Linux timer, the lookup finds the invocation's start stamp in the asking
+  process's own Moxi home until `--result` clears it. A wrapped command that keeps a
+  different Moxi home gets None.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
   or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its

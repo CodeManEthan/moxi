@@ -5,7 +5,11 @@ profile for, runs turns' shared ACP host.
          [--resume SESSION] [--off-posture] [--needs-guards]
     acp, with a comms name:
          moxi comms acp --harness H --name N [--scope S] [--director D ...]
-         [--no-policy-directors] --cwd DIR [the host's words as above]
+         [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
+         --cwd DIR [the host's words as above]
+
+`--steered-by` and `--lead` are who may steer the session and its lead, where comms'
+wrapper takes them (`common.director_words`).
 
 The host spawns the profile's command, speaks ACP to it and serves the session's
 endpoint, so the launcher composes only the host's own flags. A launch with a comms name runs comms' ACP wrapper, which binds the name
@@ -224,7 +228,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         scope = str(values.get("scope") or "") or None
         if scope:
             argv += ["--scope", scope]
-        argv += [*common.director_words(values, ctx), "--cwd", cwd]
+        argv += [*common.director_words(values, ctx, wrapper="acp"), "--cwd", cwd]
     if instructions_file is not None:
         argv += ["--instructions-file", instructions_file.path]
     # Each host option the launch needs, by the row that needs it.

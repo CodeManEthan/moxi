@@ -239,6 +239,7 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         assert marks[said] == "redact", said
     for said in ("/api/items problem", "/api/items items[].scope",
                  "/api/items items[].description", "/api/items strays[].description",
+                 "/api/items strays[].not_taken",
                  "/api/item section", "/api/item description", "/api/item text",
                  "/api/item forms[].reason", "/api/item forms[].text",
                  "/api/item forms[].losses[]", "/api/item parts[].text",
@@ -695,10 +696,17 @@ def test_items_and_item_read_a_strays_description(site, lo):
     [stray] = read("/api/items")["strays"]
     assert stray == {"harness": "codex", "kind": "skill", "name": "outside",
                      "path": str(source), "description": "A skill.",
-                     "description_chars": len("A skill.")}
+                     "description_chars": len("A skill."), "not_taken": None}
     body = read("/api/item", "section=stray%3Acodex&kind=skill&name=outside")
     assert (body["section"], body["kind"], body["name"]) == ("stray", "skill", "outside")
     assert "name: outside" in body["text"] and body["forms"] == []
+
+
+def test_items_says_why_a_stray_cant_be_taken(site, lo):
+    kit.agent(kit.codex_agents() / "mine.md", "mine")
+    kit.agent(kit.claude("agents") / "own.md", "own")
+    why = {stray["name"]: stray["not_taken"] for stray in read("/api/items")["strays"]}
+    assert why["own"] is None and "its limits would be lost" in why["mine"]
 
 
 def test_an_item_that_is_no_longer_listed_is_refused(site, lo):

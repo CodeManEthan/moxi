@@ -501,6 +501,32 @@ class TimerSchedule:
 
 
 @dataclass(frozen=True)
+class LogLine:
+    """One whole line of a unit's log, read by `moxi.units.log_lines`: its `text`, with
+    colour codes and control characters taken out, and `at`, when the supervisor wrote it
+    (wall-clock seconds; None where the log keeps no times, a file's). `too_long` marks a
+    journal entry too long to be given, whose `text` is empty."""
+
+    text: str
+    at: float | None = None
+    too_long: bool = False
+
+
+@dataclass(frozen=True)
+class LogLines:
+    """The newest lines of a unit's log, oldest first, read by `moxi.units.log_lines`.
+    `ref` is the module's `<module>/<name>` or the foreign ref asked for. `problem` says
+    why fewer lines, or none, could be read (no supervisor, a unit that has no log here,
+    a log that is not a regular file, a failed read, a last line too long to read whole),
+    beside the lines that were."""
+
+    ref: str
+    backend: str | None
+    lines: tuple[LogLine, ...] = ()
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
 class Pause:
     """How a timer's pause record reads (`moxi.units.pause_of`). `level` is `off` while
     only timed entries stand, `warn` while a kept one does, and `fail` when the record

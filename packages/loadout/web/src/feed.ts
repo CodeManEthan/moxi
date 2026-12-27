@@ -190,8 +190,8 @@ export interface ViewItem extends Item {
   what: What | null;
 }
 
-/** A note on one item for one harness: `code` one of `trust`, `agents-off` (Codex's agents
- * switch is off, so it reads no agent file), `unconfirmed`, `writes-nothing`. */
+/** A note on one item for one harness: `code` one of `agents-off` (Codex's agents switch
+ * is off, so it reads no agent file) and `writes-nothing`. */
 export interface ItemNote {
   kind: string;
   name: string;
@@ -268,6 +268,9 @@ export interface StraySummary {
   path: string;
   description: string | null;
   description_chars: number;
+  /** Why it can't be moved into the loadout, null when it can. Absent from a loadout that
+   * doesn't say. */
+  not_taken?: string | null;
 }
 
 /** `/api/items`: the shelf facts read beside `/api/view`. */
@@ -381,9 +384,9 @@ export const STATES = ["ok", "partly", "missing", "stale", "modified", "blocked"
 export const FINE: ReadonlySet<string> = new Set(["ok", "partly", "off"]);
 
 /** Whether the user has something to do about `row`: any state not in `FINE`, or a
- * `partly` row they can mend. */
+ * `partly` or `off` row they can mend. */
 export function needsYou(row: Pick<Row, "state" | "mendable">): boolean {
-  return !FINE.has(row.state) || (row.state === "partly" && row.mendable === true);
+  return !FINE.has(row.state) || row.mendable === true;
 }
 
 /**
@@ -517,7 +520,8 @@ function isItemSummary(value: unknown): value is ItemSummary {
 
 function isStraySummary(value: unknown): value is StraySummary {
   return isObj(value) && isStr(value.harness) && isStr(value.kind) && isStr(value.name)
-    && isStr(value.path) && isStrOrNull(value.description) && isInt(value.description_chars);
+    && isStr(value.path) && isStrOrNull(value.description) && isInt(value.description_chars)
+    && (value.not_taken === undefined || isStrOrNull(value.not_taken));
 }
 
 /** `/api/items`'s value, or null when it is not one. */

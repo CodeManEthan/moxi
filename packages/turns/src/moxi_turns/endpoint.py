@@ -108,7 +108,7 @@ from .fork_context import FORK_OF_ENV
 from . import protocol
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
-from .results import HOLDS, Fired
+from .results import HOLDS, Fired, answerable
 from .results import (COMMANDS, DELIVERY_REFUSALS, FAILED_TIMEOUT, LOST_DENIED, LOST_GONE,
                       LOST_UNKNOWN, OUTCOMES, SHELL_UNLISTED, Agents, DeliveryRef, Ended, Facts, Failed, Gone,
                       LeftShell, Lost, OpenTurn, Passed, Ran, Ready, REFUSED_GONE, Refused,
@@ -2588,11 +2588,14 @@ class Endpoint:
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 
-    def interaction_closed(self, record: dict[str, Any]) -> None:
-        """Record one closed interaction, tell watchers and listeners."""
+    def interaction_closed(self, record: dict[str, Any], *, tell: bool = True) -> None:
+        """Record one closed interaction and tell watchers, and with `tell` the
+        listeners."""
         with self._lock:
             self._interactions[str(record["interaction"])] = dict(record)
             self._emit(InteractionClosed(dict(record)))
+            if not tell:
+                return
             event = self._event("interaction", interaction=dict(record))
         self._ask(event)
 
@@ -2603,9 +2606,10 @@ class Endpoint:
                     if r.get("closed_at") is None]
 
     def interaction_count(self) -> int:
+        """The open interactions Moxi can answer: each with options or a schema."""
         with self._lock:
             return sum(1 for r in self._interactions.values()
-                       if r.get("closed_at") is None)
+                       if r.get("closed_at") is None and answerable(r))
 
     def answer_interaction(self, interaction: str, answer: dict[str, Any]) -> bool:
         """Answer one open interaction through the harness; True when taken. The
@@ -2685,7 +2689,9 @@ class Endpoint:
                      box=live.box if live else None,
                      live_error=None if live else (live_error or "failed"),
                      interactions=self.interaction_count()
-                     if "interactions" in self.harness.can else None)
+                     if "interactions" in self.harness.can
+                     and getattr(self.harness, "answer_interaction", None) is not None
+                     else None)
 
     def agents(self) -> Agents:
         """The session's subagents as the harness records them, within the harness's live

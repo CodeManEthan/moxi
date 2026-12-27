@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- Codex keeps message tools when a system or project config can restrict its shell or
+  when a launch can replace the shell's claim environment. Pi keeps them when custom
+  shell settings or an unconfirmed default shell may block a send. OpenCode's start
+  preview uses the launcher's options composer, including nested permission patterns.
+
+- comms' tools go only to a launch whose agent needs them. With the daemon serving them,
+  `moxi comms claude`, `codex`, `opencode`, `pi` and `acp` give them to a launch that
+  passes `--comms-tools`, whose agent's shell can't send under the settings it runs with,
+  or about which that can't be told; every other launch mints no token, adds no server
+  and no `mcp__comms__` rule, and its agent sends from its shell with the command line
+  form of the start text. The test (`moxi_comms.adapters.shell_send`) reads the launch's
+  own words and the harness's saved settings through the launcher (interface 18), and
+  where it can't tell the tools are on. The launch print's `tools` line says
+  ` (asked for)` or why, or that the agent sends from its shell and how to give it the
+  tools; `--dry-run` says what the launch would do. To keep the tools for one launch,
+  pass `--comms-tools`; a roster launch refuses it, and comms' API lists the wrappers
+  that take it as `COMMS_TOOLS_WRAPPERS`. A Claude Code launch in `acceptEdits` without
+  the tools gets allow rules for the comms verbs, `Bash(<command> send:*)` and the rest,
+  naming the command its start text names. Codex's network default goes by whether the
+  daemon serves the tools. A served Codex or OpenCode launch stamps
+  `MOXI_COMMS_COMMAND`, which usage's stop reads. A launch the daemon serves no tools to
+  gets none, whatever it asks. turns' start count gives the tools part by the same
+  test, from the rows of its request, and the session's own row carries its steering as
+  a bind tells it.
+
+- The start count uses the running daemon's tool descriptions and honors Codex's
+  network overrides. It leaves short socket directories alone and reports a busy
+  daemon as unknown after one connection attempt.
+- turns' start count (`moxi.turns.start_previews`) now gets what a named launch reads of
+  comms at its start: the block of how to use its mail, on Claude Code through the start
+  list and on Codex, OpenCode, an ACP host and turns' terminal host in the session's
+  instructions, and the six message tools' names and definitions where the launch carries
+  them. The count changes nothing: it reads the daemon only, within 1.2 s, and never
+  starts it. The tools' names, descriptions and input schemas now live in
+  `moxi_comms.mcp.definitions`, which loads no MCP library.
+
+- A session's adapter tells the daemon its steer setting on `bind` (`steering`) and, once
+  it has found its session, whether that session takes a message mid-turn
+  (`takes_steer`). `moxi comms send --interrupt`, `reply`, `--check`, comms' `send` and
+  `reply` tools and the connector's `send` with words ask the daemon, which answers by
+  `directors.may_steer`, and print a `NOTE:` for each recipient whose setting or session
+  keeps the message out of its running turn; the message is sent all the same, and a send
+  that didn't ask to steer is answered as before. `Recipient.steers` says it per
+  recipient. `moxi comms agents` shows `steered by` where told, `--seats` the lead and
+  `interrupt delivers at idle` for every session that takes no message mid-turn, and
+  `agents --json`, `api.Agent` and `api.RosterRow` carry `steered_by`, `lead` and
+  `takes_steer`. An older daemon or adapter that tells nothing leaves the sender told
+  nothing. Interface 14.
 - `moxi comms acp` and `moxi comms terminal` take `--steered-by` and `--lead` too, with
   the same checks, lookup of the lead and `steered by` line as the other wrappers; on
   `terminal` they go before the `--`. A `[codex]` or `[opencode]` roster row takes

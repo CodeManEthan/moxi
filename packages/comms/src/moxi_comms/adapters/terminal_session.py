@@ -43,7 +43,8 @@ back and pushes it again at once, so this wait is what keeps the tries slow.
 The text of one message is rendered as every other harness renders a message
 (`render_message`: its frame line, which names the sender and the message id, the body
 inside it and the closing line), and its `sender` is the author's qualified name
-(`digest_senders`). Interrupt mail waits for the turn's end like any other. Permission
+(`digest_senders`). Interrupt mail waits for the turn's end like any other, and every
+bind says so (`takes_steer` false), so a sender's `--interrupt` is told. Permission
 questions are never answered.
 
 **An older daemon** binds without answering `asks: true`. The bind is then let go: at
@@ -137,6 +138,12 @@ class TerminalAdapter(AcpAdapter):
             find_step_s=find_step_s, wait_when_held=wait_when_held, launched=launched,
             sessions=sessions, read_opencode=read_opencode)
 
+    def takes_steer(self) -> bool:
+        """False, from the first bind on, before the session is found too: this
+        adapter puts a message in only when the tool can take one, so none goes into a
+        running turn. The session report tells it (`HostedAdapter.session_report`)."""
+        return False
+
     # ------------------------------------------------------------------ the bind
     def connect_daemon(self) -> None:
         """Bind the name with `asks: true`. The pushed ids are cleared before the bind
@@ -152,7 +159,8 @@ class TerminalAdapter(AcpAdapter):
                                project=self.agent.scope, adapter=self.KIND,
                                report=self.session_report(register=True),
                                claim=self.claims.key, work_dir=self.work_dir(),
-                               launch=self.launcher_request.value(), asks=True)
+                               launch=self.launcher_request.value(), asks=True,
+                               steering=self.steering())
 
         def accept(resp):
             qualified = resp["identity"]["qualified"]

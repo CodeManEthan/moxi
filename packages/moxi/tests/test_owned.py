@@ -4,6 +4,7 @@ quiet, the trash move with its log and retry, and the tree delete."""
 from __future__ import annotations
 
 import os
+import random
 import stat
 import subprocess
 import sys
@@ -80,6 +81,107 @@ def test_a_field_that_can_t_be_read_counts_as_nothing(tmp_path):
         raise PermissionError("refused")
 
     assert owned.Processes(reads=(refused,)).using([tmp_path]) == []
+
+
+def _compared_one_by_one(table, at) -> list[str]:
+    """What `using` must answer: every path of every process held against every place,
+    in the order read, the first that fits named."""
+    dirs_at = {os.path.normcase(str(one)).rstrip(os.sep) for one in at}
+    found = []
+    for pid, name, used in table:
+        for one in used:
+            path = os.path.normcase(one)
+            if any(path == at_dir or path.startswith(at_dir + os.sep)
+                   for at_dir in dirs_at):
+                found.append(f"pid {pid} ({name}): {one}")
+                break
+    return found
+
+
+def _using(monkeypatch, table, at) -> list[str]:
+    monkeypatch.setattr(owned, "process_table", lambda **_how: table)
+    return owned.Processes().using(at)
+
+
+#: The root the made-up paths stand under, as this system writes one.
+ROOT = "C:\\" if sys.platform == "win32" else "/"
+
+
+def _path(*parts: str) -> str:
+    return ROOT + os.sep.join(parts)
+
+
+@pytest.mark.parametrize("asked, fits", [
+    pytest.param(_path("a", "b"), [_path("a", "b"), _path("a", "b", "c", "d")],
+                 id="itself and below"),
+    pytest.param(_path("a", "b") + os.sep, [_path("a", "b"), _path("a", "b", "c", "d")],
+                 id="asked with a separator at its end"),
+    pytest.param(_path("a", "bc"), [_path("a", "bc")], id="a neighbour's longer name"),
+    pytest.param(_path("a", "none"), [], id="nothing there"),
+])
+def test_only_a_path_at_or_under_the_place_counts(monkeypatch, asked, fits):
+    paths = [_path("a"), _path("a", "b"), _path("a", "b-c"), _path("a", "b c"),
+             _path("a", "b.c"), _path("a", "b", "c", "d"), _path("a", "bc"), _path("z")]
+    table = [(at, "one", (path,)) for at, path in enumerate(paths)]
+
+    assert _using(monkeypatch, table, [asked]) == [
+        f"pid {paths.index(path)} (one): {path}" for path in fits]
+
+
+def test_every_path_is_under_the_root(monkeypatch):
+    table = [(7, "late", (_path("z"), _path("a"))), (3, "early", (_path("a", "b"),)),
+             (5, "idle", ())]
+
+    assert _using(monkeypatch, table, [Path(ROOT)]) == [
+        f"pid 7 (late): {_path('z')}", f"pid 3 (early): {_path('a', 'b')}"]
+
+
+def test_a_process_is_named_once_by_the_first_path_read_in_the_order_read(monkeypatch):
+    table = [(9, "two", (_path("else"), _path("b", "z"), _path("a", "a"), _path("b"))),
+             (2, "one", (_path("a"),))]
+
+    assert _using(monkeypatch, table, [_path("a"), _path("b")]) == [
+        f"pid 9 (two): {_path('b', 'z')}", f"pid 2 (one): {_path('a')}"]
+
+
+def test_a_doubled_separator_inside_a_path_is_read_as_it_stands(monkeypatch):
+    doubled = _path("a", "", "b", "c")
+    table = [(1, "one", (doubled,))]
+
+    assert _using(monkeypatch, table, [_path("a")]) == [f"pid 1 (one): {doubled}"]
+    assert _using(monkeypatch, table, [_path("a", "b")]) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows alone folds case and /")
+def test_on_windows_case_and_a_forward_slash_make_no_difference(monkeypatch):
+    table = [(1, "one", ("c:/Work/PLACE/File.txt",)), (2, "two", ("C:\\work\\placed",))]
+
+    assert _using(monkeypatch, table, [Path("C:\\work\\Place")]) == [
+        "pid 1 (one): c:/Work/PLACE/File.txt"]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_many_made_up_paths_answer_as_comparing_each_one_by_one(monkeypatch, seed):
+    made = random.Random(seed)
+    names = ["a", "b", "ab", "a-b", "a b", "a.b", "a0", "A", "B", "é", "\udc80", ""]
+    separators = [os.sep] * 4 + [os.sep * 2] + ([os.altsep] if os.altsep else [])
+
+    def path() -> str:
+        return ROOT + "".join(made.choice(names) + made.choice(separators)
+                              for _ in range(made.randint(0, 4))) + made.choice(names)
+
+    table = [(made.randint(1, 99), f"p{at}", tuple(path() for _ in range(made.randint(0, 9))))
+             for at in range(60)]
+    monkeypatch.setattr(owned, "process_table", lambda **_how: table)
+    processes = owned.Processes()
+    asked = [[path() for _ in range(made.randint(0, 3))] for _ in range(300)]
+    asked += [[Path(one) for one in places] for places in asked]
+    asked += [[ROOT], [Path(ROOT)]]
+
+    answers = [processes.using(places) for places in asked]
+
+    assert answers == [_compared_one_by_one(table, places) for places in asked]
+    assert 100 < sum(map(bool, answers)) < len(answers) - 50
 
 
 def test_a_path_list_value_naming_the_place_counts():

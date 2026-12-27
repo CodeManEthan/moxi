@@ -27,7 +27,9 @@ classifiers = [
 dependencies = ["moxi>=0.1.16,<0.2", "psutil>=5.9"]
 
 [project.optional-dependencies]
-# The first turn, readiness, Codex ids, the start listeners and the wake guard.
+# The first turn, readiness, Codex ids, the start listeners and the wake guard. The start
+# count `preview` prints needs turns' interface 17, which no released turns carries yet:
+# with an older one `preview` says so in one line, and the floor stays.
 turns = ["moxi-turns>=0.2.13,<0.3"]
 # Identities, scopes, directors, the with: posture and the console name.
 comms = ["moxi-comms>=0.3.4,<0.4"]
@@ -85,6 +87,11 @@ launcher = "moxi_launcher.module"
 # session, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
 launcher = "moxi_launcher.listeners"
+
+# The launcher's share of a launch's start, read by turns' start count (`moxi launcher
+# preview`).
+[project.entry-points."moxi.turns.start_previews"]
+launcher = "moxi_launcher.start_preview:preview"
 
 # The wake guard, which refuses ending a cold session's background work from outside it,
 # read by turns' guard loader.

@@ -37,14 +37,16 @@ they are.
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from moxi import files
+from moxi import files, store
 
 # keep-sorted start
 from . import folders
@@ -67,7 +69,7 @@ MEMORY_FILE = "later-look.json"
 MARK_FILE = "later-look.again"
 LOCK_FILE = "later-look.lock"
 #: The reader's version: a memory of another is dropped whole.
-VERSION = 2
+VERSION = 3
 #: How often what the memory holds of the logs is dropped, and every project read.
 SWEEP_S = 1800.0
 DAY_S = 86400.0
@@ -211,21 +213,13 @@ def _save(ctx: _Look) -> None:
         ctx.say(f"later: the look's memory can't be written ({exc})")
 
 
-def _stat(path) -> list[int] | None:
-    try:
-        found = path.stat()
-    except OSError:
-        return None
-    return [found.st_size, found.st_mtime_ns, found.st_ino]
-
-
 # -- the pass ----------------------------------------------------------------------------
 
 def _pass(ctx: _Look) -> None:
     from . import index
 
     _load(ctx)
-    held = index.holding(later.KIND, env=ctx.env)
+    held = index.holder_rows(later.KIND, env=ctx.env)
     projects = list(dict.fromkeys([*(held or ()), *ctx.memory["faults"]]))
     if held is None or ctx.sweep:
         homes, _faults = folders.homes(ctx.settings)
@@ -233,7 +227,7 @@ def _pass(ctx: _Look) -> None:
     with needs.reading():
         for project in projects:
             try:
-                _project(ctx, project)
+                _project(ctx, project, refresh=bool(held and held.get(project)))
             except UnfencedTest:
                 raise
             except Exception as exc:  # noqa: BLE001 -- one project never stops the rest
@@ -242,13 +236,20 @@ def _pass(ctx: _Look) -> None:
     _save(ctx)
 
 
-def _project(ctx: _Look, project: str) -> None:
+def _project(ctx: _Look, project: str, *, refresh: bool) -> None:
+    from . import index
+
     try:
-        folders.home(project, ctx.settings)
+        home = needs.home(project, ctx.settings)
     except UnfencedTest:
         raise
     except RoundsError:  # a project rounds can't place: its own commands say so
         return
+    if refresh:
+        try:
+            index.refresh(home.project, home.rounds_dir, env=ctx.env)
+        except (sqlite3.Error, OSError, store.StoreError):
+            pass  # The project's log can still answer.
     try:
         home, listing = later.read(project, settings=ctx.settings)
     except UnfencedTest:
@@ -322,25 +323,39 @@ def _reads(ctx: _Look, home: folders.Home, item: later.Item) -> list[reaching.Re
     found = []
     for wait in item.until:
         mine = f"{home.project}/{item.id}/{item.waits_n}/{wait}"
-        before = None
-        name = reaching.round_of(wait)
-        if name is not None:
-            try:
-                before = _stat(needs.log_of(name, settings=ctx.settings))
-            except UnfencedTest:
-                raise
-            except RoundsError:
-                before = None
-        if before is not None and ctx.memory["kept"].get(mine) == before:
+        try:
+            path = reaching.log_of(wait, settings=ctx.settings)
+        except UnfencedTest:
+            raise
+        except RoundsError:
+            path = None
+        before = needs.stamp(path) if path is not None else None
+        kept = ctx.memory["kept"].pop(mine, None)
+        if before is not None and _unchanged(kept, path, before):
+            ctx.memory["kept"][mine] = kept
             found.append(reaching.Reach(wait, reaching.WAITING, "unchanged", kept=True))
             continue
         reach = reaching.read(wait, settings=ctx.settings, now_s=ctx.now_s)
-        ctx.memory["kept"].pop(mine, None)
         if reach.answer == reaching.WAITING and reach.kept and before is not None \
                 and not reach.dropped:
-            ctx.memory["kept"][mine] = before
+            snapshots = ((path, before), *reach.other_logs)
+            if all(stamp is not None for _, stamp in snapshots):
+                ctx.memory["kept"][mine] = [[str(one), list(stamp)]
+                                            for one, stamp in snapshots]
         found.append(reach)
     return found
+
+
+def _unchanged(kept, path: Path, before: needs.Stamp) -> bool:
+    if not isinstance(kept, list) or not kept or kept[0] != [str(path), list(before)]:
+        return False
+    for entry in kept[1:]:
+        if not isinstance(entry, list) or len(entry) != 2 or not isinstance(entry[0], str):
+            return False
+        stamp = needs.stamp(Path(entry[0]))
+        if stamp is None or list(stamp) != entry[1]:
+            return False
+    return True
 
 
 def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:

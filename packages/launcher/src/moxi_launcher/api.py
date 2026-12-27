@@ -5,6 +5,7 @@
     preview(request) -> Composition     # resolve and compose; starts nothing
     prepare(request, composition) -> str        # the command its target would run
     child_env(request, composition) -> dict     # the environment its harness would get
+    start_count(request, composition) -> Asked  # what it would cost at its start
     settable_rows(harness) -> tuple[str, ...]   # every row a request may type or leave out
     open_hold(request_id, name)         # a keep-warm hold on a launch (`keepwarm`)
     release_hold(request_id, name)
@@ -120,6 +121,13 @@ the defaults gave. A launch that drew its comms name from its preset's name sequ
 records the sequence's key (`NAME_SEQUENCE`). A replay takes none of them, and records
 none.
 
+**A launch's lead** (`lead.find`) is found once for each launch or `preview` with a comms
+name, after its rows are resolved: the agent that counts as its lead where it declares no
+director, which comms' wrapper takes on `--lead` for `steered_by = director`. It is for
+steering only and is no director. A fresh launch's and a fork's row records it under
+`lead` in its values (no key without one), and a resume or a relaunch takes it from its
+row (`Replayed.lead`) and records it again; `lead.py` gives the cases.
+
 **A request id is a launch's idempotency key.** A request whose id is already in the
 launch log starts nothing: `launch` returns the stored row's outcome, `duplicate` set. It
 looks the id up before it resolves or checks anything, so a retry is never refused by
@@ -150,7 +158,11 @@ It never sends the row's
 brief: a relaunch's first turn is its handoff alone, under the header `Handoff from
 launcher, relaunched by <actor>: <path>` (a director's run recorded with no handoff sends
 none), and a resume
-sends the brief it was given, if any, as a launch sends its own. **A replay's environment is built from the row and the settings only**: the row's recorded
+sends the brief it was given, if any, as a launch sends its own. A replay keeps the
+`steered_by` its row records, as every row's value, and the lead its row records (`lead`),
+whoever makes it again.
+
+**A replay's environment is built from the row and the settings only**: the row's recorded
 base (`base_env_json`: the short list slots' server keeps, the core's locators, the
 keep-lists' and provider names classed recorded, on Windows the names a process needs
 to start; `common.base_env`), then each name the user lists, read from the replaying
@@ -174,7 +186,9 @@ session is, its first turn and how it lives and ends unset; and its target and s
 own. Its model is the session's: the row's, else the model pin a relaunch takes, which,
 as a relaunch's, is a `model-pin` event and never a value in its row. It has no preset,
 no comms name, no start posture and no brief, and its row records `fork_of`, the session
-id it copies, which makes its launch kind `fork`. Its environment
+id it copies, which makes its launch kind `fork`. It keeps neither the parent's directors,
+its `steered_by` nor its lead: its lead is found as a fresh launch's is, so it is the
+agent that asked for the fork, where comms proves one. Its environment
 is built as any replay's, so nothing of the asking process's session reaches it, and
 then gets the request's `stamps`.
 
@@ -318,6 +332,7 @@ from . import first
 from . import handoffs
 from . import identity
 from . import key_helper
+from . import lead as lead_mod
 from . import live
 from . import memory_seat
 from . import names
@@ -330,6 +345,7 @@ from . import scratch
 from . import seat_names
 from . import signin as signin_mod
 from . import slots
+from . import start_count as start_count_mod
 from . import store
 from . import targets
 from . import usage_client
@@ -702,6 +718,10 @@ class LaunchRequest:
     #: launches: the slot target then refuses or ends it at a startup screen instead of
     #: leaving its session there for a person.
     queued: bool = False
+    #: The name a queued run's job notifies (`queue_store.Job.notify`), set only by the
+    #: queue: the run's lead where it declares no director (`lead.find`). None for every
+    #: other launch.
+    notify: str | None = field(default=None, kw_only=True)
     #: A fresh child launch's mark (`ChildMark`): its row records it, its stamps go on
     #: the launch, and its kind reads `child`. None for a launch no child firing made.
     child: ChildMark | None = None
@@ -842,8 +862,9 @@ class ReplayRequest:
 @dataclass(frozen=True)
 class Replayed(presets.Resolved):
     """A replay's values, as `presets.resolve` gives a fresh launch's, with the slot hold
-    the replay comes with, the model pin it applied (None when it applied none), and the
-    session it takes over with that session's run pane (`ReplayRequest.replacing`)."""
+    the replay comes with, the model pin it applied (None when it applied none), the
+    session it takes over with that session's run pane (`ReplayRequest.replacing`), and
+    the lead its row records."""
 
     hold: str | None = None
     model_pin: str | None = None
@@ -851,6 +872,9 @@ class Replayed(presets.Resolved):
     replacing_pane: str | None = None
     passed_words_left_out: int = 0
     passed_words_kept: tuple = ()
+    #: The lead the stored row records (`lead.LEAD`), which a resume or a relaunch keeps;
+    #: None for a fork, and for a row that records none.
+    lead: str | None = None
 
 
 @dataclass(frozen=True)
@@ -928,13 +952,15 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             nameless_ok=bool(getattr(request, "declaration_nameless_ok", False)))
         _check_declaration(declaration, declared_check, env)
     resolved = _named(request, resolved, env)
+    found_lead = lead_mod.find(request, resolved, env=caller)
 
     ids = _with_ids(request, resolved.harness, _target_of(resolved))
     child, base = _child_base(request, caller)
 
     def composed(seat: memory_seat.Seat | None = None):
         made = compose.build(ids, resolved, env=env, child_env=child, create=True,
-                             fork_of_name=_parent_name(reuse_parent), seat=seat)
+                             fork_of_name=_parent_name(reuse_parent), seat=seat,
+                             lead=found_lead)
         made_env = common.child_env(child, made, moxi_modules.session_env())
         located = None
         if remote is not None:
@@ -971,7 +997,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             conn, request_id=ids.request_id, by=_actor(ids, caller),
             harness=composition.harness, target=composition.target,
             cwd=str(values["cwd"]), values=_with_remote(
-                _recorded(request, resolved, values), remote),
+                _recorded(request, resolved, values, lead=found_lead), remote),
             argv=composition.argv,
             env=composition.env, posture=str(resolved.posture or ""),
             session_id=session_id, slot=_slot_named(values),
@@ -1099,8 +1125,10 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     that pass the harness's start total or take more than half of it, or the line that
     turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
     the session, the instructions taken off first as kept text and the texts its
-    `start_text_off` names left out, and `start_kept` the length asked."""
-    from . import children, start_text
+    `start_text_off` names left out. Its `launch_start` is what the launcher's start
+    preview reads of it (`start_preview.LaunchStart`). It counts nothing: `start_count`
+    does."""
+    from . import children, start_preview, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
@@ -1109,24 +1137,37 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     resolved = _resolve(request, env, rewritten_allowed=False)
     reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env)
+    caller = dict(os.environ if env is None else env)
+    found_lead = lead_mod.find(request, resolved, env=caller)
     if getattr(request, "replay", False):
-        caller = dict(os.environ if env is None else env)
         child, _ = _child_base(request, caller)
         ids = _with_ids(request, resolved.harness, _target_of(resolved))
-        composition = compose.build(ids, resolved, env=env, child_env=child)
+        composition = compose.build(ids, resolved, env=env, child_env=child,
+                                    lead=found_lead)
     else:
         composition = compose.build(request, resolved, env=env,
-                                    fork_of_name=_parent_name(reuse_parent))
+                                    fork_of_name=_parent_name(reuse_parent),
+                                    lead=found_lead)
     composition = targets.runnable(composition, child_env(request, composition, env))
     kids = tuple(getattr(resolved, "children", ()) or ())
     start, lines = children.seat_start(composition.harness, kids, env=env,
                                        off=start_text.names(composition.values))
     seat = tuple(f"start context: {line}" for line in lines)
-    kept = len(children.parent_instructions(kid.settings for kid in kids))
+    begun = start_preview.launch_start(composition, resolved,
+                                       is_fork=bool(_fork_of(request)))
     return dataclasses.replace(
-        composition, start_plan=start,
-        start_kept={children.START_ENTRY: kept} if start is not None else {},
+        composition, start_plan=start, launch_start=begun,
         warnings=_warnings(resolved, composition) + seat)
+
+
+def start_count(request, composition: Composition, *,
+                env: Mapping[str, str] | None = None) -> start_count_mod.Asked:
+    """What `request`'s launch (`preview`'s `composition`) would cost at its start, asked
+    of every installed package's start preview through turns (`start_count.Asked`): its
+    parts, the start texts it goes without, whether start text reaches it, or why there is
+    no count. Count it with `Asked.cost`. Starts, writes, claims and logs nothing; never
+    raises."""
+    return start_count_mod.ask(request, composition, env=env)
 
 
 def prepare(request, composition: Composition,
@@ -1615,11 +1656,13 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: go back on their own field, a fresh launch's record of what its request gave, a new inbox
 #: one-off's slug, whose folder the row's directory already is, a round step's mark,
 #: which belongs to the launch made for the step, the name sequence of a drawn name,
-#: which a replay keeps or replaces but never draws, and the record that a run billed the
-#: person's API key, which each launch works out from its own environment.
+#: which a replay keeps or replaces but never draws, the record that a run billed the
+#: person's API key, which each launch works out from its own environment, and the
+#: launch's lead (`lead.LEAD`), which goes back on its own field (`Replayed.lead`) and a
+#: fork never takes.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
                  presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
-                 "round_step", NAME_SEQUENCE, own_key.RECORD)
+                 "round_step", NAME_SEQUENCE, own_key.RECORD, lead_mod.LEAD)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1627,11 +1670,15 @@ _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
 FORK_DROPS = ("children",)
 
 
-def _recorded(request, resolved, values: Mapping[str, object]) -> Mapping[str, object]:
+def _recorded(request, resolved, values: Mapping[str, object], *,
+              lead: str | None = None) -> Mapping[str, object]:
     """The values a launch's row records: `values` as they are for a replay, the stored
     model put back over a model pin it applied; for a fresh launch, with `sources` and
-    `filled` (see the module's text)."""
+    `filled` (see the module's text). Each records the launch's `lead` (`lead.find`)
+    under `lead.LEAD`, and no such key without one."""
     stamps = dict(getattr(request, "stamps", None) or {})
+    if lead:
+        values = {**values, lead_mod.LEAD: lead}
     if getattr(request, "replay", False):
         values = {k: v for k, v in values.items() if k != waiter.BOUND}
         bound = getattr(request, "wall_clock_s", None)
@@ -1973,7 +2020,7 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         off_posture=bool(stored.get("off_posture", False)) or bool(passed_words_kept),
         needs_guards=stored.get("needs_guards") is True,
         mode_from_defaults=marked, persons_launch=persons,
-        links=frozenset(links),
+        links=frozenset(links), lead=lead_mod.recorded(stored),
         warnings=tuple(warnings), hold=request.hold, model_pin=model_pin,
         replacing=request.replacing,
         replacing_pane=row.pane_id if request.replacing else None,
@@ -2748,8 +2795,9 @@ class Running:
     `session_id` is the id the launch was last known by (it learns a new one after a
     `/clear` or a compact), else the one it was started with, and None when it never
     learned one. `name` is what the launch is called wherever it is listed
-    (`names.shown`), `identity` its comms name or None, `created_at` when its row was
-    written, and `live` whether its process runs now. `model` and `effort` are the values
+    (`names.shown`), `has_recorded_name` whether the row records a launch name,
+    `identity` its comms name or None, `created_at` when its row was written, and `live`
+    whether its process runs now. `model` and `effort` are the values
     its row records for those rows, as the command line spells them, None where the
     launch set none. `seat` is the name of the seat preset the launch was made from, None
     for one made from a project preset or none. `round_step` is the round's step the
@@ -2774,6 +2822,7 @@ class Running:
     seat: str | None = None
     round_step: dict[str, str | None] | None = None
     warn_at: str | None = None
+    has_recorded_name: bool = False
     title: str | None = None
 
 
@@ -2832,7 +2881,8 @@ def _running_of(found: Iterable[tuple[store.LaunchRow, bool]]) -> tuple[Running,
             effort=_spelled(values.get("effort")),
             seat=row.preset_name if row.preset_kind == "seat" else None,
             round_step=_round_step(values.get("round_step")),
-            warn_at=_spelled(values.get("warn_at")), title=row.title))
+            warn_at=_spelled(values.get("warn_at")),
+            has_recorded_name=bool(values.get("name")), title=row.title))
     return tuple(made)
 
 
@@ -3010,6 +3060,7 @@ __all__ = [
     "settable_rows",
     "slots_here",
     "stage_jobs",
+    "start_count",
     "start_skipped",
     "stuck",
     "turn_result_path",

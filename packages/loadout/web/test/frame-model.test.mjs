@@ -88,17 +88,13 @@ test("the foot: the notes no item draws, other than the homes' note, a sentence 
   const note = "the homes differ";
   assert.deepEqual(footLines(fullView({ notes: [note, "codex agent x: drops model", "x."], note }), dir()),
                    ["Codex agent x: drops model.", "X."]);
-  // The trust note and the unconfirmed sentence stand on guard-rm, which the page lists.
-  const trust = "hook guard-rm: codex runs a new hook only once you trust it in codex";
-  const codex = "not yet confirmed by a run: that codex reads hooks.json and rules/loadout.rules as loadout writes them";
-  const opencode = "not yet confirmed by a run: the opencode.json shapes loadout writes (permission, mcp)";
-  const view = fullView({ notes: [trust, codex, opencode, "hook guard-rm: not for opencode, which extends by plugins"] });
-  view.item_notes.push({ kind: "hook", name: "guard-rm", harness: "codex", code: "unconfirmed" });
-  assert.deepEqual(footLines(view, dir()),
-                   ["Not yet confirmed by a run: the opencode.json shapes loadout writes (permission, mcp)."]);
+  // The first note stands on guard-rm, which the page lists.
+  const view = fullView({ notes: ["hook guard-rm: loadout writes nothing for other", "the rules are out of order"] });
+  view.item_notes.push({ kind: "hook", name: "guard-rm", harness: "other", code: "writes-nothing" });
+  assert.deepEqual(footLines(view, dir()), ["The rules are out of order."]);
   // A note on an item the page doesn't list stays at the foot.
   view.items = view.items.filter((i) => i.name !== "guard-rm");
-  assert.equal(footLines(view, dir()).length, 4);
+  assert.equal(footLines(view, dir()).length, 2);
   assert.deepEqual(footLines(fullView({ notes: [] }),
                              dir({ state: "error", detail: "git didn't answer in time", uncommitted: null })),
                    ["Git didn't answer in time."]);

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Both gates keep the reason alone when a history line repeats a refused value or its
+  fragment using a different Unicode spelling, such as separate accents or full-width letters.
+- Both gates record the reason alone when the history line shares part of a refused
+  value, even across differences in case or punctuation.
+- Both gates clear history filenames with every set in use. A finding that spans the
+  whole file can name the rule, a multi-file push can show the first finding's line,
+  and an incomplete scan is recorded as `unreadable`.
+- Both gates name a declared reason for each refusal, which repo's git hooks' history
+  keeps; a secret in one file's content also keeps the file and the rule's name, and
+  nothing kept holds a secret, a private name or a file's text.
 - notes answers turns' start count (the `moxi.turns.start_previews` group) with its
   start line for a launch's folder and environment, built by the function its start
   row uses (`start_line`), before the launch and changing nothing. A folder not made

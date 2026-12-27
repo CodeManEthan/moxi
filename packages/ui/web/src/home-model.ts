@@ -343,6 +343,8 @@ export interface Fact {
   mark?: FactMark;
   /** The state's word. */
   words?: string;
+  /** Present only as `true`, beside `words`: the words say the thing waits on the person. */
+  yours?: true;
   /** At most `FIGURES_MAX`, in a row figure's shape: a session's context. */
   figures?: RowFigure[];
   /** The one line of what the thing works on. */
@@ -377,10 +379,11 @@ export type About = "session" | "harness";
 
 /**
  * Reads the `detail` of a `moxi-home-facts` event:
- * `{facts: [{key, name?, mark?, words?, figures?, work?, since?}]}`. Null for `null` and
- * for anything without a `facts` list, which both mean nothing to report. A fact without a
- * key, or with a key a fact before it took, is left out; so is a field of the wrong type, a
- * `mark` other than `working` or `idle`, and a fact left with no field. `figures` are read
+ * `{facts: [{key, name?, mark?, words?, yours?, figures?, work?, since?}]}`. Null for `null`
+ * and for anything without a `facts` list, which both mean nothing to report. A fact
+ * without a key, or with a key a fact before it took, is left out; so is a field of the
+ * wrong type, a `mark` other than `working` or `idle`, a `yours` other than `true` or with
+ * no `words` beside it, and a fact left with no field. `figures` are read
  * as a report's are, and kept when one is good; `work` needs a one-line `text`, and an
  * `href` that is no link is left out of it; `since` is a time `Date.parse` reads.
  */
@@ -392,12 +395,15 @@ export function readFacts(detail: unknown): KeyedFact[] | null {
   const keys = new Set<string>();
   for (const raw of list) {
     if (typeof raw !== "object" || raw === null) continue;
-    const { key, name, mark, words, figures, work, since } = raw as Record<string, unknown>;
+    const { key, name, mark, words, yours, figures, work, since } = raw as Record<string, unknown>;
     if (typeof key !== "string" || key === "" || keys.has(key)) continue;
     const fact: KeyedFact = { key };
     if (oneLine(name)) fact.name = name;
     if (mark === "working" || mark === "idle") fact.mark = mark;
-    if (text(words) !== null) fact.words = words as string;
+    if (text(words) !== null) {
+      fact.words = words as string;
+      if (yours === true) fact.yours = true;
+    }
     const read = readFigures(figures);
     if (read.length > 0) fact.figures = read;
     if (typeof work === "object" && work !== null) {
@@ -423,7 +429,8 @@ export interface FactsSource {
 /**
  * The facts of kind `about` Home hands every row and section component that takes that
  * kind, by key. Of two sources about it that give one field of one key, the one with the
- * lower `order` wins, and of two with the same `order` the one that comes first. For
+ * lower `order` wins, and of two with the same `order` the one that comes first; `yours`
+ * goes with `words`, from the source whose words win, never from another. For
  * `harness`, a key also gets, after any figures a source gave, every figure of `reports`
  * that names that harness, in the reports' order, and as `notes` every item at `needs`
  * `NOTES_FROM` or more that names it. The object has no prototype: a key with no fact
@@ -445,7 +452,10 @@ export function handedFacts(sources: readonly FactsSource[], about: About,
       const fact = at(key);
       if (fields.name !== undefined && fact.name === undefined) fact.name = fields.name;
       if (fields.mark !== undefined && fact.mark === undefined) fact.mark = fields.mark;
-      if (fields.words !== undefined && fact.words === undefined) fact.words = fields.words;
+      if (fields.words !== undefined && fact.words === undefined) {
+        fact.words = fields.words;
+        if (fields.yours === true) fact.yours = true;
+      }
       if (fields.figures !== undefined && fact.figures === undefined) fact.figures = [...fields.figures];
       if (fields.work !== undefined && fact.work === undefined) fact.work = fields.work;
       if (fields.since !== undefined && fact.since === undefined) fact.since = fields.since;

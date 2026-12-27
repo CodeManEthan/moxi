@@ -261,6 +261,18 @@ def test_queue_add_takes_the_steps_place_work_lead_and_tier(rounds, worktree, br
                                                     "claude": "opus", "codex": "sol"}
 
 
+def test_a_steps_run_is_led_by_the_steps_lead(rounds, worktree, brief, tmp_path):
+    from moxi_launcher import lead
+
+    write_rotation(("c1", "claude", 1))
+    job = add(brief, tmp_path, round="p/r", stage="B2", step="build", harness="claude")
+    request = tick.launch_request(job, rotation.entry("c1", {"harness": "claude"}), "r1",
+                                  first=True)
+    assert request.notify == "the-lead"
+    resolved = SimpleNamespace(identity="builder", scope=None, values={})
+    assert lead.find(request, resolved, env={}, comms=None) == "the-lead"
+
+
 def test_a_rounds_own_step_holds_its_place_alone_and_typed_values_win(rounds, brief,
                                                                        tmp_path):
     write_rotation(("c1", "claude", 1))

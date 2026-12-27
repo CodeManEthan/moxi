@@ -1065,7 +1065,14 @@ such files (on OpenCode, its `write`, `edit` and `read` with `filePath` or `path
 `bash` with `command` and `workdir`, and its `apply_patch` with `patchText`; comms' tools
 by OpenCode's names, `comms_send` and the rest);
 `moxi repo rules`; comms' tools and `moxi comms send`, `reply`, `agents`, `whoami`,
-`history` and `remove` on the shell; `moxi launcher handoff dir`;
+`history` and `remove` on the shell, written bare or as the exact comms command comms
+stamped for the session (`MOXI_COMMS_COMMAND`, read from the guard's own environment and
+compared as text, in the session shell's own form: `/path/moxi comms send ...`,
+`& 'C:\...\moxi.exe' comms send ...`), with no `cd ... &&` and no second command; a
+`moxi` by any other path is refused; a `.json` words file for `moxi comms send
+--message-file` written with `Write` under the handoff or round folder, and on Codex
+added by `apply_patch` (no other file type, no `Edit` of one, and nothing in the project
+folders); `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
 folder; and Claude's `Skill` and `ToolSearch`, which load a skill (the handoff skill) or a
 held-back tool (comms' own) and act on nothing themselves. A tool `ToolSearch` loads is
@@ -1101,7 +1108,8 @@ only the main session's calls grow the context the stop measures.
 
 Two reads serve a caller outside the session, such as a queue that ends a stopped run
 once it stops handing in. `hand_in` reads a run's record for its hand-in steps: each call
-the stop would let it make once stopped (a write of its notes, a git form, a comms call, a
+the stop would let it make once stopped (a write of its notes or a words file, a git
+form, a comms call, a
 listed command), judged with the run's own stamps and `stop.allow_commands`, with its
 start, its end once the record holds its result, and its own limit when its words name
 one (a `timeout` duration, `moxi rounds check`'s `--timeout-s`, else 3600 s for the

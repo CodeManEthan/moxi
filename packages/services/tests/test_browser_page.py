@@ -928,8 +928,8 @@ def _failed_start_with_rows_held(ui_shell, ui_page, *, late_ms: int = 0):
     after = deepcopy(listed)
     before_rows = {found["id"]: found for found in before["rows"]}
     after_rows = {found["id"]: found for found in after["rows"]}
-    state_fields = ("checked", "detail", "enabled", "last_run", "pid", "since", "state",
-                    "stopped", "streak", "verdict")
+    state_fields = ("checked", "detail", "enabled", "ended", "exit", "last_run", "next_run",
+                    "pid", "since", "state", "stopped", "streak", "verdict")
     for field in state_fields:
         before_rows["services/nostart"][field] = deepcopy(before_rows["services/paused"][field])
         after_rows["services/nostart"][field] = deepcopy(after_rows["services/sync-down"][field])

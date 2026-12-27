@@ -76,7 +76,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from .results import LIVE_ERRORS
+from .results import LIVE_ERRORS, answerable
 
 log = logging.getLogger("moxi.turns.page")
 
@@ -294,6 +294,8 @@ class _Held:
         self.facts: dict[str, Any] | None = None
         self.agents: dict[str, Any] | None = None
         self.interactions: list[dict[str, Any]] = []
+        #: Watch changes since the outstanding interactions read began, or None between reads.
+        self.interaction_changes: dict[str, dict[str, Any] | None] | None = None
         self.chat: dict[str, dict[str, Any]] = {}
         self.chat_cursor = 0
         self.chat_open = False
@@ -344,6 +346,9 @@ class _Held:
         out["has_box"] = out["harness"] in BOX_HARNESSES
         out["unread_since"] = self.unread_since
         out["typed_name"] = self.typed_name
+        out["asks"] = ([str(row.get("interaction") or "") for row in self.interactions
+                        if row.get("closed_at") is None]
+                       if "interactions" in self.capabilities else None)
         return out
 
     def is_unread(self) -> bool:
@@ -446,10 +451,16 @@ class _Held:
             facts = self.session.facts()
         return facts
 
-    def _read(self, name: str, call: Callable[[], Any], row: Callable[[Any], dict]) -> None:
+    def _read(self, name: str, call: Callable[[], Any], row: Callable[[Any], Any]) -> None:
+        if name == "interactions":
+            with self.reader._lock:
+                self.interaction_changes = {}
         try:
             value = row(call())
         except Exception as exc:  # noqa: BLE001 - any failure is the endpoint's
+            if name == "interactions":
+                with self.reader._lock:
+                    self.interaction_changes = None
             if not self.stopped.is_set():
                 self.reader._on_failed(self, name, exc)
             return
@@ -603,6 +614,10 @@ class Reader:
                 "reach": reach, "sessions": rows}
 
     def interactions(self) -> list[dict[str, Any]]:
+        """Every open interaction Moxi can answer (`results.answerable`), oldest first."""
+        return [row for row in self.asks() if answerable(row)]
+
+    def asks(self) -> list[dict[str, Any]]:
         """Every open interaction with its owning endpoint's key, oldest first."""
         with self._lock:
             rows = [dict(row, session_key=held.key) for held in self._held.values()
@@ -779,8 +794,11 @@ class Reader:
             interaction = record.get("interaction")
             held.interactions = [row for row in held.interactions
                                  if row.get("interaction") != interaction]
-            if not closed and record.get("closed_at") is None:
-                held.interactions.append(dict(record))
+            opened = dict(record) if not closed and record.get("closed_at") is None else None
+            if opened is not None:
+                held.interactions.append(opened)
+            if held.interaction_changes is not None and isinstance(interaction, str):
+                held.interaction_changes[interaction] = opened
         self._notify()
 
     def _catch_up_chat(self, held: _Held) -> None:
@@ -825,17 +843,23 @@ class Reader:
             held.chat_cursor = max(held.chat_cursor, cursor)
         self._notify()
 
-    def _read_ok(self, held: _Held, name: str, value: dict[str, Any] | None = None) -> None:
+    def _read_ok(self, held: _Held, name: str, value: Any = None) -> None:
         with self._lock:
             if self._held.get(held.key) is not held:
                 return
             changed = name in held.failed
             held.failed.pop(name, None)
+            if name == "interactions":
+                # A watch change for an interaction wins over the outstanding read.
+                changes, held.interaction_changes = held.interaction_changes, None
+                if changes:
+                    value = [row for row in value if row.get("interaction") not in changes]
+                    value.extend(row for row in changes.values() if row is not None)
             if name != "watch":
                 held_now = getattr(held, name)
                 if held_now != value:
                     setattr(held, name, value)
-                    changed = changed or not _only_at_differs(held_now, value)
+                    changed = changed or name == "interactions" or not _only_at_differs(held_now, value)
             changed = _mark_unread(held) or changed
         if changed:
             self._notify()

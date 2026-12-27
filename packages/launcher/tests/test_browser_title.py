@@ -31,6 +31,10 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(240, method="thread"),
 
 #: A title of the full length the page server keeps.
 LONG = ("billing export retry " * 4)[:names.TITLE_MAX_CHARS - 1] + "z"
+#: The name a line shows for the launch `20261225-2010-plan` while it has no title. It is
+#: written here, not read off the page with `inner_text`: Home hides a section until its
+#: first reads are in, and hidden text reads as empty.
+SHOWN = "plan"
 #: The widest desk window the render looks at.
 FULL = {"width": 1920, "height": 1080}
 
@@ -104,11 +108,11 @@ def test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing(ui_shell, u
     page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
     _open(page)
     line = _line(page, "claude", claude)
-    name = line.locator(".n a").inner_text()
+    expect(line.locator(".n a")).to_have_text(SHOWN)
     _rename(page, "claude", claude, "billing export")
     expect(line.locator(".n a")).to_have_text("billing export")
     _rename(page, "claude", claude, "   ")
-    expect(line.locator(".n a")).to_have_text(name)
+    expect(line.locator(".n a")).to_have_text(SHOWN)
     assert _kept(ui_shell, claude) is None
     line.hover()
     line.locator("button.rename").click()
@@ -118,7 +122,7 @@ def test_an_empty_title_gives_the_name_back_and_escape_keeps_nothing(ui_shell, u
     field.press("Escape")
     expect(field).to_have_count(0)
     expect(line.locator("button.rename")).to_be_focused()
-    expect(line.locator(".n a")).to_have_text(name)
+    expect(line.locator(".n a")).to_have_text(SHOWN)
     assert _kept(ui_shell, claude) is None
 
 
@@ -150,11 +154,11 @@ def test_rename_with_only_invisible_characters_gives_the_name_back(ui_shell, ui_
     page = ui_contexts(ui_shell, viewport=WIDE).pages[0]
     _open(page)
     line = _line(page, "claude", claude)
-    name = line.locator(".n a").inner_text()
+    expect(line.locator(".n a")).to_have_text(SHOWN)
     _rename(page, "claude", claude, "Kept title")
     expect(line.locator(".n a")).to_have_text("Kept title")
     _rename(page, "claude", claude, "\u200d")
-    expect(line.locator(".n a")).to_have_text(name)
+    expect(line.locator(".n a")).to_have_text(SHOWN)
     assert _kept(ui_shell, claude) is None
 
 

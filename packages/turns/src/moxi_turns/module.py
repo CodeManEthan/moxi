@@ -30,7 +30,8 @@ read-only.
 #: previews (`PreviewRequest`, `StartPart`, `StartParts`), `start_cost`, which counts them
 #: (`StartCost`, `StartCostRow`), and `rounded_tokens`.
 #: Interface 17 adds `StartCost.own_files`, the instruction files of the person's own a
-#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total.
+#: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total; and
+#: `codex_hook_trust`, whether Codex runs one hook of the user's.
 INTERFACES = frozenset({
     2,
     3,

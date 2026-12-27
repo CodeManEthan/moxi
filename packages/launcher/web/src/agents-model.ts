@@ -1,7 +1,8 @@
 // What Home's Agents row and its All agents view show, worked out with no DOM so the Node
 // tests can drive it. `/api/agents` gives one row per name; this file reads that answer,
-// orders it (running first, newest start first, then the rest by last start), works out
-// how many tiles fit the row, filters and searches All agents, and words each agent's
+// orders it (running first, newest start first, then the rest by last start), puts the
+// pinned agents first in the row and says when a pinned name the read left out needs a
+// wider read, works out how many tiles fit the row, filters and searches All agents, and words each agent's
 // place, state and where its settings come from, and works out New agent's choices of
 // where it works (its own folder, made through `/api/new-agent`, no set place, or one of
 // the projects), the lines under them and what a save came to. Every string here goes
@@ -59,6 +60,8 @@ export interface Agents {
 export interface Fact {
   mark?: "working" | "idle";
   words?: string;
+  /** `true` when `words` say the session waits on its person. */
+  yours?: true;
 }
 
 type Fields = Record<string, unknown>;
@@ -124,6 +127,58 @@ export function ordered(agents: readonly Agent[]): Agent[] {
   }).map((one) => one.agent);
 }
 
+/** The kind of an agent's pin among the shell's pins; its key and label are the name. */
+export const PIN_KIND = "agent";
+
+/** A pin as the row reads it: its kind and key. */
+export interface PinOf {
+  kind: string;
+  key: string;
+}
+
+/** The names of the agents pinned, in the pins' order, each once. */
+export function pinnedNames(pins: readonly PinOf[]): string[] {
+  return [...new Set(pins.filter((one) => one.kind === PIN_KIND).map((one) => one.key))];
+}
+
+/** The agents in the row's order: those pinned first, in the pins' order, then the rest as
+ * `ordered` gives them. A pin whose agent `agents` doesn't hold is passed over; a name is
+ * compared as it is written. */
+export function rowOrder(agents: readonly Agent[], pins: readonly PinOf[]): Agent[] {
+  const byName = new Map(agents.map((agent) => [agent.name, agent]));
+  const first = pinnedNames(pins).flatMap((name) => {
+    const agent = byName.get(name);
+    return agent === undefined ? [] : [agent];
+  });
+  const taken = new Set(first);
+  return [...first, ...ordered(agents).filter((agent) => !taken.has(agent))];
+}
+
+/** A read of `/api/agents` again with a wider `limit`, and the mark of the pins it is for. */
+export interface WiderRead {
+  limit: number;
+  pins: string;
+}
+
+/** The most names one read of `/api/agents` gives: the `limit` the server takes at most,
+ * its `AGENTS_MAX` in moxi_launcher's page. */
+export const AGENTS_MAX = 100_000;
+
+/** The read to make again when an agent pinned isn't in `value`, read with `limit`, while
+ * names are left out (`more`): `limit` widened to take in every name left out, never past
+ * `AGENTS_MAX`, for the pins' mark. Null when none is missing, none is left out, `limit` is
+ * already the most, or a wider read was already asked for these pins (`asked`, the mark a
+ * last one gave), so a name nobody has any more is read for once. */
+export function widerRead(value: Agents, pins: readonly PinOf[], limit: number, asked: string | null): WiderRead | null {
+  if (value.more <= 0 || limit >= AGENTS_MAX) return null;
+  const names = pinnedNames(pins);
+  const held = new Set(value.agents.map((agent) => agent.name));
+  if (names.every((name) => held.has(name))) return null;
+  const mark = JSON.stringify([...names].sort());
+  if (mark === asked) return null;
+  return { limit: Math.min(limit + value.more, AGENTS_MAX), pins: mark };
+}
+
 /** How many tiles of `tile` px, `gap` px apart, fit a row `width` px wide beside what
  * else the row holds (`rest` px, its own gap included). Never fewer than none. */
 export function fitting(width: number, tile: number, gap: number, rest: number): number {
@@ -152,15 +207,20 @@ export function placeWords(agent: Agent): string {
 }
 
 /** The words Home's facts hold under the agent's name, `@<name>` (a session waiting on its
- * person, `waiting on you`), while it runs; null for none. */
+ * person, `waiting on you`), while it runs; else the words of its newest session's facts
+ * when they come with `yours` (the session asks its person something); null for none. */
 function namedWords(agent: Agent, facts: Readonly<Record<string, Fact>>): string | null {
   if (agent.running === 0 || agent.folder_missing) return null;
-  return facts[`@${agent.name}`]?.words?.trim() || null;
+  const named = facts[`@${agent.name}`]?.words?.trim();
+  if (named) return named;
+  const fact = agent.session === null ? undefined : facts[agent.session];
+  return fact?.yours === true ? fact.words?.trim() || null : null;
 }
 
 /** The agent's state word, as the tool boxes word its session's line: `folder missing`;
- * while it runs, the words Home's facts hold under its name (`@<name>`) first, then the word
- * its session's facts give, `running`, `2 running`; or `not running`. */
+ * while it runs, the words Home's facts hold under its name (`@<name>`) first, then the
+ * words its newest session's facts give with `yours`, then the word they give otherwise,
+ * `running`, `2 running`; or `not running`. */
 export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): string {
   if (agent.folder_missing) return "folder missing";
   if (agent.running === 0) return "not running";
@@ -171,7 +231,8 @@ export function stateWord(agent: Agent, facts: Readonly<Record<string, Fact>>): 
 }
 
 /** The mark of the agent's state while it runs: `yours` while Home's facts hold words under
- * its name, else the mark its newest session's facts give; null for none. */
+ * its name, or words with `yours` for its newest session, else the mark its newest
+ * session's facts give; null for none. */
 export function markOf(agent: Agent, facts: Readonly<Record<string, Fact>>): "working" | "idle" | "yours" | null {
   if (agent.running === 0 || agent.folder_missing) return null;
   if (namedWords(agent, facts) !== null) return "yours";
@@ -441,6 +502,15 @@ export function lateWords(name: string, outcome: NewAgentOutcome): string {
   if (outcome.kind === "refused") return `${name} was not saved. ${outcome.words}`;
   if (outcome.kind === "failed") return `${name} was not saved. Try again.`;
   return outcome.words;
+}
+
+/** New agent's box that pins the agent once it is saved. */
+export const PIN_IT = "Pin it to Home";
+
+/** The status line once the pin of an agent saved with `saved` was refused or not answered
+ * (`text`, as `pin` gives it): the agent is saved all the same. */
+export function pinFailedWords(saved: string, text: string): string {
+  return `${saved} ${text}`;
 }
 
 /** The form's line while its save of `name` is out. */

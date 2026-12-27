@@ -278,6 +278,14 @@ steer loses its interrupt mark in the queue: it is delivered at the turn's end w
 rest, in order, once, and its frame line has no `[interrupt]`. The adapter's log says so in
 one line. A launch with no `--steered-by` asks nothing.
 
+The adapter also tells the daemon that setting on `bind` (`steering`), and, once it has
+found its session, whether the session takes a message mid-turn (`takes_steer`, in its
+session report, or beside `endpoint` for Claude Code). The daemon answers a sender's
+`--interrupt` by `directors.may_steer` from what was told, so the sender learns which
+recipient its message won't steer; the adapter never relies on that answer and still
+decides itself. An adapter built outside comms that tells neither leaves its senders told
+nothing: the daemon guesses nothing from an adapter's kind.
+
 ## Adding a harness
 
 A harness is a port on the base, in a kind of its own, plus the cache clock for that
@@ -333,6 +341,39 @@ the new model, so mail to it is held. A send to anything comms cannot read is re
 (exit 6, nothing posted, "Nothing was sent." first and last): a wrapper built before
 these reports, a reverted or forked Codex thread, an OpenCode session with a revert
 pending, and a rollout or row comms does not recognise.
+
+## What a start gives
+
+A named session reads two things of comms at its start: a block on how to use its mail
+with the roster (layer one), and comms' six message tools where its launch carries them.
+A launch carries them where the daemon serves them (served) and its wrapper gives them
+(given): the launch asks with `--comms-tools`, its agent's shell can't send under the
+settings it runs with, or that can't be told (`moxi_comms.adapters.shell_send`; the
+README's *Which sessions get comms' tools* has the table). An agent served and not given
+them sends from its shell, and its block is the command line form. Each tool gets them
+its own way:
+
+| tool, as launched | the block | the tools |
+|---|---|---|
+| Claude Code, on any host | comms' listener answers it through turns' start list | the launch's MCP server, `mcp__comms__send` and the rest |
+| Codex, OpenCode | the wrapper writes it into the session's instructions | the launch's MCP server (Codex lists `mcp__comms` alone at a thread's start) |
+| Pi | none | the launch's MCP server |
+| another tool with an adapter, on the ACP host | the wrapper writes it into the session's instructions | the launch's MCP server |
+| Grok or Muse on turns' terminal host | the wrapper writes it, in the command line form | none |
+
+The block takes the tools form while the daemon serves the tools and the launch is
+given them, and the form for a shell that can't reach comms where the sandbox shuts it out
+(Codex read-only, or workspace-write with the network off; Antigravity's `auto` mode).
+turns' start count asks comms the same before a launch (`moxi_comms.start_preview`): it
+builds the block with the code the start runs and reads the daemon's roster and tools
+within 1.2 s, and writes, binds and starts nothing. It asks whether the tools are given
+with the wrappers' own test, from the rows of its request (Claude Code's
+`permission_mode`, `settings`, `tools`, `disallowed_tools` and `agent`; Codex's `sandbox`
+and `config`; OpenCode's `agent`, `permission` and `config`; Pi's `tools` and
+`exclude_tools`; each one's `extra_flags` and `target`); `comms_tools` true gives them.
+With the daemon off, the tools part needs `[mcp] enabled` and the tools given. On Codex and OpenCode the one sentence
+that names which comms to run can differ from the start's, since the wrapper asks the
+agent's own shell and the count looks the command up on the launch's `PATH`.
 
 ## A launch binds before its harness starts
 
@@ -622,8 +663,9 @@ the bind.
 host posts it into the idle session and reports the turn that took it. The digest is
 handled when that turn answers and handed again on an error, abort, refusal or loss.
 Mail that arrives while a turn runs waits for its end. The OpenCode host offers no
-steer, so `--interrupt` mail waits too; `moxi comms agents --seats` says `interrupt
-delivers at idle` on the name's row. A launch keeps its `--steered-by`, or its row's
+steer, so `--interrupt` mail waits too; its adapter tells the daemon so, a sender's
+`--interrupt` prints a `NOTE:` that it waits, and `moxi comms agents --seats` says
+`interrupt delivers at idle` on the name's row. A launch keeps its `--steered-by`, or its row's
 `steered_by`, all the same, and its printout says `takes no message mid-turn`.
 
 **Your configuration.** The session loads your own OpenCode setup, as it does when you

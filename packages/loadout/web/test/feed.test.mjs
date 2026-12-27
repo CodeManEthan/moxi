@@ -93,10 +93,11 @@ test("the states and the fine ones are the page server's", () => {
   assert.deepEqual([...FINE].sort(), ["off", "ok", "partly"]);
 });
 
-test("what needs the user: any state not fine, and a partly row they can mend", () => {
+test("what needs the user: any state not fine, and a partly or off row they can mend", () => {
   const needs = STATES.filter((state) => needsYou({ state, mendable: false }));
   assert.deepEqual(needs, ["missing", "stale", "modified", "blocked", "would-commit", "bad-source"]);
   assert.equal(needsYou({ state: "partly", mendable: true }), true);
+  assert.equal(needsYou({ state: "off", mendable: true }), true);
   // A row of a job that ran before rows said it.
   assert.equal(needsYou({ state: "partly" }), false);
 });
@@ -163,6 +164,8 @@ test("the shelf, one document and persistent kept lines read their exact shapes"
       path: "/h/.codex/agents/loose.md", description: null, description_chars: 0 }] };
   assert.deepEqual(parseItems(items), items);
   assert.equal(parseItems({ ...items, items: [{ ...items.items[0], description_chars: "11" }] }), null);
+  const why = (not_taken) => ({ ...items, strays: [{ ...items.strays[0], not_taken }] });
+  assert.deepEqual([parseItems(why("no")), parseItems(why(null)), parseItems(why(1))], [why("no"), why(null), null]);
 
   const detail = { section: "user", kind: "skill", name: "tidy", description: "Tidy notes.",
     description_chars: 11, text: "# Tidy", text_truncated: false, syntax: "markdown",

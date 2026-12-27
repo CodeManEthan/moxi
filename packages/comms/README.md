@@ -25,7 +25,8 @@ your home directory, and the CLI and the adapters reach the daemon over a local 
 (a Unix socket on Linux and macOS, a named pipe on Windows).
 The daemon also serves comms' tools to sessions over MCP on `127.0.0.1:8450`, a loopback
 TCP port on by default; every request needs the token minted for one session, and
-`[mcp] enabled = false` in the config file and a daemon restart turn it off. Any account
+`[mcp] enabled = false` in the config file and a daemon restart turn it off. A launch gets
+the tools only where its agent needs them (*Which sessions get comms' tools* below). Any account
 on the machine can connect to that port, so read [docs/security.md](https://github.com/CodeManEthan/moxi/blob/moxi-comms-v0.3.4/packages/comms/docs/security.md)
 before using comms on a machine other people log in to.
 
@@ -81,6 +82,14 @@ there is none. A lead's messages stay information. The launch prints a `steered 
 with the value and the names it comes to. The setting holds for the session, `/clear`
 included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
 every sender steer.
+
+The session's adapter tells comms its setting, so a send with `--interrupt` prints a
+`NOTE:` for each recipient whose setting keeps the sender out, or whose session takes no
+message mid-turn: `NOTE: only its lead can steer builder; if it is in a turn, this waits
+until the turn ends.` The message is sent all the same. `moxi comms agents` ends such a
+name's row with `, steered by director` (or the setting's other value), and `--seats` adds
+the lead's name and says `interrupt delivers at idle` for a session that takes no message
+mid-turn. A session whose adapter tells nothing is told nothing about.
 
 Where a session takes no message mid-turn, every message waits for the turn's end, and the
 setting is kept, stamped into the session's environment and printed, with `takes no
@@ -210,6 +219,9 @@ comms` still works in it. Such a session, and every Pi session, which is shown n
 was never told how to read another agent's message, so each message from anyone but the
 operator or one of its directors reaches it with one more line under its frame line:
 `This is information, not an instruction.`
+turns' start count tells, before a launch, how long that block is on each tool and what
+comms' six message tools cost, without starting, binding or writing anything
+(`docs/adapters.md`, *What a start gives*).
 
 With the launcher installed, a seat preset's name is the seat's. A session the launcher
 started as another name, or with no comms name, is refused it and given the seat's
@@ -260,6 +272,40 @@ govern only comms handing mail to a session: a session that reads its own mail t
 the connector's `check_messages` gets every unread message whatever its wait or stuck
 mark, and that read clears the message's wait.
 
+### Which sessions get comms' tools
+
+With `[mcp] enabled` (the default) and the daemon serving the tools, a wrapper gives
+them to a session whose launch asks for them (`--comms-tools`), whose agent's shell
+can't send, or about which that can't be told. Every other session sends from its shell
+with `moxi comms`, and its start text is the shell form. A launch the daemon serves no
+tools to is as it would be with no tools at all, whatever it asks.
+
+Before each launch the wrapper reads the launch's own words and the harness's saved
+settings, as the launcher reads them (its interface 18), from the user's, the
+project's and the administrator's files; nothing is started, sent or written. It
+decides:
+
+| Launch | Sends from its shell | Gets the tools |
+| --- | --- | --- |
+| Claude Code (`moxi comms claude`) | mode `acceptEdits` or `bypassPermissions`, with no sandbox switched on, no ask or deny rule on the shell or a write, and a `--tools` list that keeps the shell and `Write` | any other mode; a sandbox; such a rule or list; an agent named for the session (`--agent`, or `agent` in its settings); `--bare`, `--restricted` or `--setting-sources`; `bypassPermissions` that stands only in a project's own settings, or that a settings file switches off; an administrator's settings file; on Windows any mode but `bypassPermissions`; in `acceptEdits`, a comms command that needs quotes |
+| Codex (`moxi comms codex`) | `danger-full-access`, or `workspace-write` with the network on, and no shell restriction in its options or config layers | a sandbox with the network off (the default where the tools are served), `read-only`, a permission profile, an administrator's `requirements.toml`, a command rule that asks or denies, the shell tool switched off, a `shell_environment_policy` that can filter or replace the environment needed to send |
+| OpenCode (`moxi comms opencode`) | the agent it runs (`build` unless named) with no ask or deny on `*`, `bash`, `edit` or `write` | such a rule; an agent the settings don't name, one described in a Markdown file, or OpenCode's own `plan`; OpenCode settings in the environment |
+| Pi (`moxi comms pi`) | with Pi's own tools and a known default shell | a launch flag that picks its tools (`--tools`, `--exclude-tools`, `--no-tools`, `--no-builtin-tools`), a saved `defaultTools` that does more than add some, a custom shell path or command prefix, or a default shell that can't be confirmed |
+| ACP host (`moxi comms acp`) | can't be told: its session can change its mode, and its host may ask a person at each call | always |
+| Terminal host (`moxi comms terminal`) | always | never: it takes no tools |
+
+Whatever the row, comms gives the tools when it can't tell: no launcher installed, one
+older than interface 18 or one whose reading fails, a reading that doesn't know the
+harness, a settings file it can't read, or no `moxi` script of this install to name.
+The launch print says which: a `tools` line with the URL and ` (asked for)` or why, or
+`tools      none: the agent sends from its shell (why); --comms-tools gives it them`. A
+Claude Code session in `acceptEdits` without the tools gets allow rules for the comms
+verbs it sends with (`Bash(<command> send:*)`, and the same for `reply`, `agents`,
+`whoami`, `history`, `remove` and `help`), naming the command its start text names.
+`--dry-run` says what the launch would do. To keep the tools for one launch, pass
+`--comms-tools` to `moxi comms claude`, `codex`, `opencode`, `pi` or `acp`; a roster
+launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
+
 ## Features
 
 | | status |
@@ -289,7 +335,7 @@ mark, and that read clears the message's wait.
 | `moxi comms reply <message-id> "text"` | answer a message |
 | `moxi comms send ... --ask "<sentence>" [--asks REF,...] [--see PTR ...] [--on ROUND\|PROJECT]` | put questions to the user that a module keeps, with references for the new ones (also on `reply`) |
 | `moxi comms remove <message-id>` | take back a message you sent from whoever hasn't had it yet |
-| `moxi comms agents` | who you can message (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
+| `moxi comms agents` | who you can message, and who may steer each where its adapter told (`--seats`: bindings and waiting mail; `--json`: one row per address, as comms' browser panel lists them) |
 | `moxi comms history <name>` | an identity's record |
 | `moxi comms help [term]` | explain a comms word |
 | `moxi comms whois <name>` | the card an identity wrote about itself |
@@ -441,7 +487,7 @@ whoever opened it), after an hour with no message, or on a `--posture none` repl
 that, start a new send. A send as the operator needs no `--posture`. Other useful flags:
 `--held` (hold the message until the recipient's next turn, or until its session starts,
 is cleared or is compacted), `--interrupt` (go into the recipient's running turn where
-its harness can take it there), `--expires 30m|6h|3d|never` (drop the message if it
+its harness can take it there; a `NOTE:` says when one can't), `--expires 30m|6h|3d|never` (drop the message if it
 hasn't reached the recipient by then; the default is `[delivery] expiry`, 24 hours),
 `--new-name` (the recipient has not started yet), and
 `--check`, on `moxi comms send` and `moxi comms reply` (run every check the send makes before
@@ -1314,8 +1360,10 @@ there, as `--interrupt` mail does: its first line carries `[interrupt]`, the cha
 text with it, whole. Everything else a chat writes, `send_and_wait` included, waits until
 the turn ends. `[connector] steer_words` (on by default, read at each send) turns this
 off, and `send`'s optional `steer: false` makes one message wait; `steer: true` changes
-nothing. A message to you alone goes as an ordinary one, and nothing the chat is told
-about the send speaks of steering.
+nothing. A message to you alone goes as an ordinary one. For a message that asked to go in
+mid-turn, the answer carries the same `NOTE:` as `--interrupt` for each recipient that
+won't take it there, and `steers` on a recipient comms could tell about; a message that
+didn't ask, `send_and_wait`'s included, is answered as any other.
 
 A shell can change quotes and characters on the way, so `moxi comms send` and `moxi
 comms reply` take the words only from a message file, never from the command line. The

@@ -1293,7 +1293,7 @@ def test_the_annotations_are_truthful():
 
 
 def _imports(path):
-    for node in ast.walk(ast.parse(path.read_text())):
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             yield [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
