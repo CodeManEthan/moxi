@@ -4,7 +4,7 @@ Rule: an entry is loadout's when its ledger record locates it, and loadout remov
 what it added. Each entry is found, whatever its content, by its identity: the harness's
 own key where one exists (an MCP server's name, an OpenCode permission's key path, the
 Codex rules file, the Codex and OpenCode global blocks' markers), the entry itself where it
-is a string (a Claude permission string, an OpenCode `instructions` path, which only an
+is a string (a Claude or Grok permission string, an OpenCode `instructions` path, which only an
 older install wrote, each of Claude's `@` lines: one for the shared global file, one for
 Claude's part while it is in use), else a
 sidecar, the record of exactly what was written (a hook group, found by its event, matcher
@@ -64,6 +64,13 @@ ends every other record of its key that says otherwise, so loadout takes a rule 
 only while it holds what loadout last wrote there. One the user had first is changed only
 by `--replace`, also when its item changes: until then it reads `blocked`.
 
+Grok's rules and servers go in its `config.toml`, the person's own file
+(`moxi_loadout.tomldoc`). A record of an entry there also says which sections and lists
+loadout made in the file (`made`); only those go when their last entry does. Grok skips a rule
+it doesn't know without a word, and one of those in `deny` or `ask` switches off every allow
+(`moxi_loadout.grok_config`). An item with such a rule reads `blocked` and none of it is
+written; beside one of the person's, loadout's allows read `partly`.
+
 A hook near-match (its event, matcher and command there, the rest edited) is shown with
 the group found; `--replace` rewrites it only while the group still holds the recorded
 command, else drops the record and adds loadout's group beside it.
@@ -91,18 +98,21 @@ from pathlib import Path
 from moxi import place
 from moxi.exit import ERROR, REFUSED
 
-from moxi_loadout import borrowed, globalfile
+from moxi_loadout import borrowed, globalfile, grok_config
 from moxi_loadout import harness as hz
 from moxi_loadout import hook_reach, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
+from moxi_loadout.tomldoc import TomlDoc
 
 #: How long a harness CLI may take, in seconds.
 CLI_SECONDS = 30.0
 _MISSING = object()
 #: The kinds whose entry is one member of a list (or a line of a text file).
 MEMBERS = ("permission", "instructions", "global-line")
+#: The kinds whose entry is an MCP server that loadout writes into the harness's file itself.
+SERVERS = ("grok-mcp", "opencode-mcp", "pi-mcp")
 #: Each permission list and its decision in the Codex and OpenCode forms.
 DECISIONS = {"allow": ("allow", "allow"), "ask": ("prompt", "ask"),
              "deny": ("forbidden", "deny")}
@@ -346,6 +356,22 @@ def _opencode_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]
     return out
 
 
+def _grok_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    path, native = str(hz.settings_file(h)), table.get(h) or {}
+    out = []
+    for lst in DECISIONS:
+        strings = [f"Bash({' '.join(r['shell'])}:*)" for r in table.get(lst, ())]
+        for rule in native.get(lst, ()):
+            if not grok_config.knows(rule):
+                raise _Carry(f"permissions.{name}.{h}.{lst}: Grok knows no rule {rule!r}, and "
+                             "one like it in deny or ask can switch off every allow; take it "
+                             "out or write it in Grok's form, such as Bash(git status:*)")
+            strings.append(rule)
+        out += [Entry(item, h, path, "permission", ["permission", lst, s], s)
+                for s in strings]
+    return out
+
+
 def _server(table, loadout_dir) -> tuple:
     """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
@@ -383,6 +409,16 @@ def _pi_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
     return [Entry(item, h, str(hz.settings_file(h)), "pi-mcp", ["mcpServers", name], value)]
 
 
+def _grok_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    if problem := grok_config.server_name_problem(name):
+        raise _Carry(f"mcp {name}: {problem}")
+    command, args, env, url, headers = _server(table, loadout_dir)
+    value = ({"url": url} | ({"headers": headers} if headers else {}) if url else
+             {"command": command} | ({"args": args} if args else {})
+             | ({"env": env} if env else {}))
+    return [Entry(item, h, str(hz.settings_file(h)), "grok-mcp", ["mcp_servers", name], value)]
+
+
 def _opencode_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
     command, args, env, url, headers = _server(table, loadout_dir)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
@@ -400,6 +436,8 @@ WRITERS = {
     "opencode-patterns": _opencode_permissions,
     "claude-cli": _claude_mcp,
     "codex-cli": _codex_mcp,
+    "grok-lists": _grok_permissions,
+    "grok-servers": _grok_mcp,
     "opencode-servers": _opencode_mcp,
     "pi-servers": _pi_mcp,
 }
@@ -538,13 +576,19 @@ def _doc(run: Run, file: str, kind: str):
             if kind == "mcp" and file.endswith(".toml"):
                 run.docs[file] = _TomlView(Path(file))
             else:
-                text = kind in ("global-line", "global-block", "rules")
-                run.docs[file] = hz.Doc(Path(file), "text" if text else "json")
+                run.docs[file] = read_file(Path(file), kind)
         except hz.Refused as exc:
             run.refused[file] = str(exc), exc.cause
             run.lines.append(str(exc))
             return None
     return run.docs[file]
+
+
+def read_file(path: Path, kind: str):
+    """The harness file at `path` as read, for entries of `kind` that loadout writes itself."""
+    if kind in ("global-line", "global-block", "rules"):
+        return hz.Doc(path, "text")
+    return TomlDoc(path) if path.suffix == ".toml" else hz.Doc(path, "json")
 
 
 class _TomlView:
@@ -620,10 +664,20 @@ def _set(doc, kind: str, key: list, value) -> None:
     if kind == "rules":
         doc.data = value
         return
+    _container(doc, key[:-1], dict)[key[-1]] = value
+
+
+def _container(doc, path: list, last: type):
+    """The table or list (`last`) at `path` in `doc`, made with those above it where it isn't
+    there. A TOML file's document keeps which ones that was."""
     node = doc.data
-    for part in key[:-1]:
-        node = node.setdefault(part, {})
-    node[key[-1]] = value
+    for n, part in enumerate(path, 1):
+        if part not in node:
+            node[part] = last() if n == len(path) else {}
+            if isinstance(doc, TomlDoc):
+                doc.made.add(tuple(path[:n]))
+        node = node[part]
+    return node
 
 
 def _delete(doc, kind: str, key: list) -> None:
@@ -642,7 +696,7 @@ def _delete(doc, kind: str, key: list) -> None:
     if kind == "rules":
         doc.data = ""
         return
-    _prune(doc.data, key)
+    _prune(doc, key)
 
 
 def take_out(doc, record: dict) -> None:
@@ -650,16 +704,25 @@ def take_out(doc, record: dict) -> None:
     _edit(doc, Action(None, record, "remove"))
 
 
-def _prune(node, key: list) -> None:
-    """Delete `key` and every container the delete leaves empty."""
-    if len(key) == 1:
-        node.pop(key[0], None)
-        return
-    child = node.get(key[0])
-    if isinstance(child, dict):
-        _prune(child, key[1:])
-        if not child:
-            node.pop(key[0], None)
+def _prune(doc, key: list) -> None:
+    """Delete `key` and every container the delete leaves empty: in a TOML file only one that
+    loadout made, since a person's own section stays when it is empty."""
+    nodes = [doc.data]
+    for part in key[:-1]:
+        child = nodes[-1].get(part)
+        if not isinstance(child, dict):
+            return
+        nodes.append(child)
+    nodes[-1].pop(key[-1], None)
+    for n in range(len(key) - 1, 0, -1):
+        if nodes[n] or not _may_go(doc, key[:n]):
+            return
+        nodes[n - 1].pop(key[n - 1], None)
+
+
+def _may_go(doc, path: list) -> bool:
+    """Whether the container at `path` goes when it is empty."""
+    return not isinstance(doc, TomlDoc) or tuple(path) in doc.made
 
 
 def _block(text: str):
@@ -684,10 +747,7 @@ def _member_add(doc, kind: str, key: list) -> None:
         sep = "" if not doc.data or doc.data.endswith("\n") else "\n"
         doc.data = doc.data + sep + key[-1] + "\n"
         return
-    node = doc.data
-    for part in key[:-2]:
-        node = node.setdefault(part, {})
-    node.setdefault(key[-2], []).append(key[-1])
+    _container(doc, key[:-1], list).append(key[-1])
 
 
 def _member_remove(doc, kind: str, key: list) -> None:
@@ -701,8 +761,8 @@ def _member_remove(doc, kind: str, key: list) -> None:
     lst = node.get(key[-2], [])
     while key[-1] in lst:
         lst.remove(key[-1])
-    if not lst:
-        _prune(doc.data, key[:-1])
+    if not lst and _may_go(doc, key[:-1]):
+        _prune(doc, key[:-1])
 
 
 def _groups(doc, key: list) -> list:
@@ -851,6 +911,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
         )
     run.actions += [Action(None, r, "stand") for r in left]
     _mark_hooks(run)
+    _mark_allows(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
 
@@ -979,13 +1040,13 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
     get = (lambda k: getattr(where, k)) if isinstance(where, Entry) else where.get
     file, kind, key = get("file") or "", get("kind") or "", get("key") or []
     doc = _doc(run, file, kind)
-    if doc is None or doc.kind != "json":
+    if doc is None or doc.kind == "text":
         return
     if kind == "hook":
         path, last = ["hooks", key[0]] if key else [], list
     elif kind in MEMBERS:
         path, last = key[:-1], list
-    elif kind in (OPENCODE_RULE, "opencode-mcp", "pi-mcp"):
+    elif kind in (OPENCODE_RULE, *SERVERS):
         path, last = key[:-1], dict
     else:
         return
@@ -996,7 +1057,8 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
             return
         want = last if i == len(path) - 1 else dict
         if not isinstance(node, want):
-            shape = "a list" if want is list else "an object"
+            shape = "a list" if want is list else \
+                "a table" if doc.kind == "toml" else "an object"
             line = (f"{doc.path}: {'.'.join(map(str, path[:i + 1]))} is not {shape}; "
                     "loadout leaves it, so its entries for this harness are not written")
             run.refused[file] = line, None
@@ -1349,6 +1411,21 @@ def _mark_hooks(run: Run, file: str | None = None) -> None:
         a.mendable = mendable or e.mendable
 
 
+def _mark_allows(run: Run) -> None:
+    """Say on each allow for Grok that stands beside an entry that switches them all off. Only
+    the person's own can: no item's is written unless Grok knows it."""
+    for a in run.actions:
+        e = a.entry
+        if e is None or e.key[:2] != ["permission", "allow"] or e.file not in run.docs \
+                or takes.ROWS[e.harness].permissions.form != "grok-lists":
+            continue
+        found = grok_config.spoiler(run.docs[e.file].data.get("permission"))
+        a.partly = found and (f"Grok leaves out what it doesn't know, here {found} under "
+                              "[permission], and then no allow there works; mend or take out "
+                              "that one")
+        a.mendable = bool(found)
+
+
 #: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.
 _UNTRUSTED = {
     "untrusted": "{0} skips it until you trust it: start {0} in a terminal, type /hooks and "
@@ -1582,11 +1659,16 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         if any(a.over for a in actions):
             def copy(path, now, harness=harness):
                 keeper.copy(path, harness, now, say=say)
-        problem = hz.write(doc, harness, keep, remove_empty=empty,
-                           keep_copy=copy) if doc.changed else None
+        try:
+            problem = hz.write(doc, harness, keep, remove_empty=empty,
+                               keep_copy=copy) if doc.changed else None
+        except hz.Refused as exc:
+            problem = str(exc)
         if problem:
             run.lines.append(problem)
             continue
+        if isinstance(doc, TomlDoc):
+            doc.written()
         if file in rule_files:
             _mark_partly(run, doc, file, done)
         _mark_hooks(run, file)
@@ -1661,6 +1743,8 @@ def _edit(doc, a: Action) -> None:
     e, r = a.entry, a.record
     kind = e.kind if e else r.get("kind")
     key = e.key if e else r.get("key")
+    if r is not None and isinstance(doc, TomlDoc):
+        doc.made_by(r)
     if kind in MEMBERS:
         if a.op == "add":
             _member_add(doc, kind, key)
@@ -1680,7 +1764,7 @@ def _edit(doc, a: Action) -> None:
         elif a.op in ("add", "update"):
             groups.append(e.value)
         if not groups:
-            _prune(doc.data, ["hooks", key[0]])
+            _prune(doc, ["hooks", key[0]])
         return
     if a.op == "remove":
         _delete(doc, kind, key)
@@ -1825,6 +1909,12 @@ def _record(run: Run, data: dict, scope) -> None:
              and covers(scope, a) and a.entry.kind == OPENCODE_RULE]
     data["entries"] = [r for r in out if not any(
         _locates(r, e) and r.get("written") != e.value for e in wrote)]
+    for file, doc in run.docs.items():
+        if isinstance(doc, TomlDoc):
+            for a in run.actions:
+                if a.record is not None and a.record.get("file") == file:
+                    doc.made_by(a.record)
+            doc.mark([r for r in data["entries"] if r.get("file") == file])
 
 
 # -- what a run would write, shown --------------------------------------------------------
@@ -1871,7 +1961,10 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
         if f not in touched or not d.changed:
             shown[f] = (now, now)
         else:
-            shown[f] = (now, b"" if d.kind == "text" and d.empty else d.dumps())
+            try:
+                shown[f] = (now, b"" if d.kind == "text" and d.empty else d.dumps())
+            except hz.Refused:   # `apply` leaves the file as it stands
+                shown[f] = (now, now)
     return shown
 
 

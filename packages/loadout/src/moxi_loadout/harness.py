@@ -26,7 +26,8 @@ places (`moxi.paths.home`):
 - Pi: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`, as `moxi.paths.pi_agent_dir`
   resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Pi has no agent,
   hook or permission-rule form in loadout.
-- Grok: `$GROK_HOME`, else `~/.grok`: `config.toml`, `AGENTS.md`, `skills/` and `agents/`.
+- Grok: `$GROK_HOME`, else `~/.grok`: `config.toml` (permission rules and MCP servers, which
+  loadout writes itself), `AGENTS.md`, `skills/` and `agents/`.
 
 Which harnesses there are, and the names of their files, is `moxi_loadout.takes`'s table.
 
@@ -35,7 +36,8 @@ file: both are the core's (`moxi.harnessfile`), which Claude's other writers sha
 loadout's own lines. JSON files are read with `json` and written back with their key
 order and the indent of their first indented line (two spaces if none); a file that
 doesn't parse as a JSON object (comments, `.jsonc`, a syntax error) is refused with one
-line that says loadout leaves it. Text files are read as UTF-8, and any bytes that aren't
+line that says loadout leaves it. Grok's `config.toml` is a `moxi_loadout.tomldoc.TomlDoc`,
+which keeps its comments and order. Text files are read as UTF-8, and any bytes that aren't
 are written back as they were. A write keeps a backup of the old bytes in
 `DATA/loadout/backups/<harness>/<stamp>-<name>` (0600, pruned past `keep`), re-reads the
 file (bytes changed since the plan: the write is dropped), then writes it with
