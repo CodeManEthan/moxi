@@ -218,13 +218,10 @@ def _kind(hit) -> str:
 def incomplete(result) -> list[str]:
     """One line for each state the search saw that leaves its answer incomplete."""
     lines = []
-    if result.filling is not None:
-        fill = result.filling
-        if fill.listed is None:
-            lines.append(f"index still filling: {fill.read} sources read, the rest not "
-                         "listed yet")
-        else:
-            lines.append(f"index still filling: {fill.read} of {fill.listed} sources read")
+    scope = getattr(result, "old_sessions", searching.OldSessions())
+    note = scope.progress_note(result.filling)
+    if note:
+        lines.append(note)
     if result.rebuilding is not None:
         since = (show(result.rebuilding) if result.rebuilding
                  else "a moment ago")
@@ -237,15 +234,25 @@ def incomplete(result) -> list[str]:
     return lines
 
 
-def _missing_message(exc, rebuilding: float | None) -> str:
+def _missing_message(exc, rebuilding: float | None, scope=None) -> str:
     from . import index
 
     if isinstance(exc, searching.StateUnreadable):
         return (f"memory's state store can't be read ({exc}). A rebuild doesn't repair "
                 "it. Moved aside, it is made again empty at the next ingest, without "
                 "the session table's identities and launch kinds.")
-    what = ("no index to search" if isinstance(exc, searching.IndexMissing)
-            else f"the index can't be read ({exc})")
+    if isinstance(exc, searching.IndexMissing):
+        scope = searching.old_session_scope() if scope is None else scope
+        reason, command = searching.missing_index(scope)
+        if rebuilding is None:
+            message = f"{reason} Run {command}."
+        else:
+            since = show(rebuilding) if rebuilding else "a moment ago"
+            message = (f"{reason} A rebuild has been running since {since}. "  # noqa: MX7 -- since is clock.show
+                       f"See {WATCH} for its progress.")
+        off = scope.exclusion_note(offer_enable=False)
+        return f"{message} {off}" if off else message
+    what = f"the index can't be read ({exc})"
     if rebuilding is not None:
         since = show(rebuilding) if rebuilding else "a moment ago"
         return (f"{what}; a rebuild is running since {since}. "  # noqa: MX7 -- since is clock.show
@@ -270,13 +277,20 @@ def _search(args, out, prog: str) -> int:
                                   subagents=args.subagents, scratch=args.scratch,
                                   forks=args.forks, limit=args.limit)
     except (searching.IndexMissing, searching.IndexUnreadable) as exc:
-        message = _missing_message(exc, searching.rebuilding())
+        scope = searching.old_session_scope()
+        message = _missing_message(exc, searching.rebuilding(), scope)
         state = "missing" if isinstance(exc, searching.IndexMissing) else "unreadable"
         if args.json:
-            print(json.dumps({"error": state, "message": message}), file=out)
+            print(json.dumps({"error": state, "message": message,
+                              "old_sessions": scope.to_json(searching.Filling(0, None))}),
+                  file=out)
         print(f"{prog} search: {message}", file=sys.stderr)
         return codes.ERROR
     notes = incomplete(result)
+    if not result.hits:
+        note = result.old_sessions.exclusion_note(offer_enable=True)
+        if note:
+            notes.append(note)
     first = read_line(result.hits[0]) if result.hits else None
     if args.json:
         print(json.dumps({
@@ -296,6 +310,7 @@ def _search(args, out, prog: str) -> int:
                          "listed": result.filling.listed}),
             "rebuild_started_at": result.rebuilding, "unread": list(result.unread),
             "top_read_command": first,
+            "old_sessions": result.old_sessions.to_json(result.filling),
             "notes": notes,
         }), file=out)
         return codes.OK

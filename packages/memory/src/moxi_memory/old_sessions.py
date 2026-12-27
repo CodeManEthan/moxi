@@ -193,17 +193,14 @@ def settle_errors() -> tuple[type[Exception], ...]:
 
 def read_moment(env: Mapping[str, str] | None = None) -> float | None:
     """The moment as it stands: None where it isn't settled, or there is no state store.
-    Settles nothing."""
-    from moxi.store import StoreError
-
-    try:
-        sc = state.connect(env, create=False)
-    except StoreError:
+    Opens the store read-only and leaves earlier schemas as they are."""
+    def read(conn):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = 'first_setup'").fetchone() is not None:
+            return state.read_first_setup(conn).moment
         return None
-    try:
-        return state.read_first_setup(sc).moment
-    finally:
-        sc.close()
+
+    return state.read_quietly(read, env, timeout_s=0.05)
 
 
 def has_begun(env: Mapping[str, str] | None = None) -> bool:

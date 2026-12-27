@@ -1,6 +1,7 @@
 """`moxi memory`: the search lines and the read line under them, exit codes and the
 incomplete-answer lines, `ingest` and `reindex` returning at once, and `status`."""
 
+import contextlib
 import io
 import json
 import os
@@ -9,10 +10,12 @@ import time
 
 import pytest
 from moxi import files
+from moxi import config as core_config
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_sessions import api as sessions
 
-from moxi_memory import clock, cli, index, ingest, links, start, state, weigh as weighing
+from moxi_memory import clock, cli, index, ingest, links, old_sessions, roots, start, state
+from moxi_memory import weigh as weighing
 
 T = sessions.testing
 START = 1_700_000_000.0
@@ -83,19 +86,38 @@ def test_no_match_exits_0_and_says_how_many_rows(capsys):
     assert memory(capsys, "search", "three") == (0, "no match in 2 rows\n", "")
 
 
-def test_a_missing_index_exits_1_naming_status_and_reindex(capsys):
+def test_a_missing_index_before_setup_names_setup(capsys):
     code, out, err = memory(capsys, "search", "anything")
     assert code == 1 and out == ""
-    assert "moxi memory status" in err and "moxi memory reindex" in err
-    assert "starts a detached rebuild; this search can't wait for it" in err
+    assert "Memory isn't set up yet" in err
+    assert "moxi install memory --setup-only" in err
     code, out, _ = memory(capsys, "search", "anything", "--json")
-    assert code == 1 and json.loads(out)["error"] == "missing"
+    doc = json.loads(out)
+    assert code == 1 and doc["error"] == "missing"
+    assert doc["old_sessions"] == {"state": "reading", "before": None}
+
+
+def test_a_missing_index_after_setup_names_ingest_and_the_cutoff(capsys):
+    core_config.set_value("memory", old_sessions.KEY, value=False, by="test")
+    moment = old_sessions.settle(from_setup=True)
+    code, out, err = memory(capsys, "search", "anything", "--json")
+    doc = json.loads(out)
+    assert code == 1 and "moxi memory ingest" in err and "reindex" not in err
+    assert f"Sessions from before {clock.show(moment)}" in doc["message"]
+    assert doc["old_sessions"] == {"state": "off", "before": moment}
+
+
+def test_a_missing_imported_index_names_the_export(capsys, tmp_path):
+    core_config.set_value("memory", "import.from", str(tmp_path), by="test")
+    code, _, err = memory(capsys, "search", "anything")
+    assert code == 1 and "The imported index is gone" in err
+    assert f"moxi memory import {tmp_path}" in err and "ingest" not in err
 
 
 def test_a_missing_index_during_a_rebuild_says_the_rebuild_runs(capsys):
     with files.lock(index.rebuild_lock_path()):
         code, _, err = memory(capsys, "search", "anything")
-    assert code == 1 and "a rebuild is running" in err and "moxi memory status" in err
+    assert code == 1 and "A rebuild has been running" in err and "moxi memory status" in err
     assert "reindex" not in err
 
 
@@ -136,8 +158,9 @@ def test_a_filling_index_and_a_running_rebuild_each_add_one_line(capsys):
     with index.writer() as w:
         conn = w.connect()
         index.meta_set(conn, "listed.claude", 7)
-        conn.execute("INSERT INTO sources (harness, source) VALUES ('claude', 'a'), "
-                     "('claude', 'b')")
+        conn.execute("INSERT INTO sources (harness, source, cursor, reuse) VALUES "
+                     "('claude', 'a', '{}', NULL), ('claude', 'b', NULL, ?), "
+                     "('claude', 'reset', NULL, NULL)", (json.dumps(ingest.COMPRESSED),))
         conn.close()
     with files.lock(index.rebuild_lock_path()):
         sc = state.connect()
@@ -147,14 +170,74 @@ def test_a_filling_index_and_a_running_rebuild_each_add_one_line(capsys):
         _, json_out, _ = memory(capsys, "search", "anything", "--json")
     doc = json.loads(json_out)
     assert doc["filling"] == {"sources_read": 2, "listed": 7}
+    assert doc["old_sessions"] == {"state": "reading", "before": None}
     assert doc["rebuild_started_at"] == START
     assert code == 0
     assert out.splitlines() == [
         "no match in 0 rows",
-        "index still filling: 2 of 7 sources read",
+        "Memory hasn't finished reading your past sessions (2 of 7 so far), "
+        "so some may be missing.",
         f"rebuild running since {clock.show(START)}; sessions since then are not in "
         "these results",
     ]
+
+
+def test_search_names_a_blocked_live_root_even_when_every_listed_source_was_read(capsys,
+                                                                                tmp_path):
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        index.meta_set(conn, "listed.codex", 0)
+        roots.write(conn, "claude", [roots.Root(str(tmp_path), why=roots.OFFLINE)])
+    code, out, _ = memory(capsys, "search", "anything")
+    assert code == 0 and f"couldn't list the folder {tmp_path}" in out
+    assert "0 of 0" not in out
+
+
+def test_switch_off_search_explains_a_miss_and_still_finds_earlier_hits(capsys):
+    chat = claude()
+    chat.user("okapi")
+    chat.write()
+    run()
+    memory(capsys, "old-sessions", "disable")
+    code, out, _ = memory(capsys, "search", "okapi", "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["hits"][0]["session_id"] == chat.session_id
+    assert doc["notes"] == []
+    moment = old_sessions.read_moment()
+    assert doc["old_sessions"] == {"state": "off", "before": moment}
+    code, out, _ = memory(capsys, "search", "anything")
+    assert code == 0 and f"Sessions from before {clock.show(moment)}" in out
+    assert old_sessions.ENABLE_LINE in out
+
+
+def test_search_says_progress_restarts_when_the_finished_index_left_old_sessions_out(capsys):
+    with index.writer() as w:
+        conn = w.connect()
+        try:
+            index.meta_set(conn, "first_read", 1)
+            index.meta_set(conn, "listed.claude", 5)
+            old_sessions.mark(conn, START)
+        finally:
+            conn.close()
+    code, out, _ = memory(capsys, "search", "anything", "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["old_sessions"] == {"state": "reading", "before": None}
+    assert doc["filling"] == {"sources_read": 0, "listed": None}
+    assert "Memory still needs to read the past sessions that were left out" in doc["notes"][0]
+
+
+def test_search_still_finds_rows_when_the_reread_has_reset_its_cursors(capsys):
+    chat = claude()
+    chat.user("okapi")
+    chat.write()
+    run()
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        old_sessions.mark(conn, START)
+        old_sessions.take_in_again(conn)
+    code, out, _ = memory(capsys, "search", "okapi", "--json")
+    doc = json.loads(out)
+    assert code == 0 and doc["hits"][0]["session_id"] == chat.session_id
+    assert doc["filling"] == {"sources_read": 0, "listed": None}
+    assert "Memory hasn't finished reading your past sessions" in doc["notes"][0]
 
 
 def test_json_carries_the_hits_the_states_and_the_read_line(capsys):
@@ -165,6 +248,7 @@ def test_json_carries_the_hits_the_states_and_the_read_line(capsys):
     code, out, _ = memory(capsys, "search", "okapi", "--json")
     doc = json.loads(out)
     assert code == 0 and doc["rows"] == 1 and doc["tokens"] == ["okapi"]
+    assert doc["old_sessions"] == {"state": "read", "before": None}
     hit, = doc["hits"]
     assert hit["session_id"] == t.session_id and hit["kind"] == "user"
     assert hit["at"] == time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(START))
@@ -325,7 +409,7 @@ def test_weigh_empty_standard_input_is_a_usage_error(capsys, monkeypatch):
 
 def test_weigh_a_missing_index_exits_1_as_search_does(capsys):
     code, out, err = memory(capsys, "weigh", "heron", "--json")
-    assert code == 1 and "moxi memory status" in err and "moxi memory reindex" in err
+    assert code == 1 and "moxi install memory --setup-only" in err
     assert json.loads(out)["error"] == "missing"
 
 
