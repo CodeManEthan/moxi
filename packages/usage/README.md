@@ -399,6 +399,13 @@ Each recipient is sent separately, so one refusal does not stop the rest. `text`
 comms reached, and never interrupts. The shipped mark and reset texts are used when the
 row leaves either text out.
 
+`interrupt = true` asks to steer the recipient's running turn. Usage sends as a
+send-only name, so a notice to an agent on `director` or `nobody` waits for the turn to
+end. `moxi doctor usage` names live recipients that comms says the notice cannot steer.
+For an agent whose session supports mid-turn delivery, set `steered_by = "anyone"` in
+its launch preset to let the notice steer. To accept delivery at the turn's end, remove
+`interrupt` from the notice row.
+
 Firings are kept for eight days in `STATE/usage/notices.json`, keyed by the harness,
 window, kind, percent and period reset. A firing is written before delivery, then its
 comms outcomes are added. A process that stops between those writes leaves a firing with

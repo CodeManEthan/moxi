@@ -204,8 +204,9 @@ grant is the receiving side's: the session's launch (`--director`, a roster row'
 claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
 
-**Who may steer.** `--steered-by` and `--lead` limit steering: which senders' mail goes
-into an agent's running turn instead of waiting for its end. They are no wall between
+**Who may steer.** New launches default to `--steered-by director`. `--steered-by` and
+`--lead` limit steering: which senders' mail goes into an agent's running turn instead
+of waiting for its end. They are no wall between
 programs of one user. Any of them can still send the agent mail, which it reads at the
 turn's end, and one that can write that user's files or run its commands can reach the
 session in other ways. Within that limit, a sender can't talk its way in: the adapter

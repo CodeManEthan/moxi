@@ -79,7 +79,7 @@ from pathlib import Path
 from moxi import files
 
 from . import paths
-from .scoping import NAME_RE
+from .scoping import NAME_RE, identity_of
 
 #: How long after a key's first line a send comms couldn't take is tried again, seconds.
 TELL_BOUND_S = 3600.0
@@ -1105,6 +1105,35 @@ def _recipients(head: dict) -> tuple[str, list]:
             seen.add(qualified)
             out.append(name)
     return owner, out
+
+
+def barred_routes(routes, barred: set[str]) -> tuple[tuple[str, ...], ...]:
+    """Keep the names with a definite steering denial in each tell route."""
+    from .config import ConfigError
+
+    routes = tuple(routes)
+    directors = (_policy_directors() if any(route.get("to_directors") for route in routes)
+                 else ())
+    try:
+        owner = (_queue_owner() if any(route.get("to_queue_owner") for route in routes)
+                 else "")
+    except ConfigError:
+        owner = None
+    out = []
+    for route in routes:
+        if route.get("to_queue_owner") and owner is None:
+            out.append(())  # The teller can't resolve this route either.
+            continue
+        if route.get("to_live_agents"):
+            out.append(tuple(sorted(barred)))
+            continue
+        names = [identity_of(name) for name in route.get("to", ())]
+        if route.get("to_directors"):
+            names.extend(directors)
+        if route.get("to_queue_owner") and owner:
+            names.append(owner)
+        out.append(tuple(sorted(barred.intersection(names))))
+    return tuple(out)
 
 
 def _send_groups(head: dict, owner: str, names: list) -> tuple[list, list]:
