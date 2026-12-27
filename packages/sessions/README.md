@@ -1500,12 +1500,12 @@ the running group draws) and a dim note, over a box that holds one table. The fi
 after the running one notes that its rows are `ended, or started outside Moxi`, since the
 list can't tell which.
 
-At the desk, an open ACP request leads its row's State cell with `waiting on you` and
+At the desk, an open request leads its row's State cell with `waiting on you` and
 an amber diamond. The row gives the first line of the request's title, up to 80 characters,
 or `has several requests`, followed by the time the oldest request opened. The Running
 and Active recently groups put these rows first, oldest request first. A request appears
-on a row after it has been open for one second. If turns gives only the count, the state
-reads `waiting on you` alone.
+on a row after it has been open for one second. While the request text is unavailable,
+the state reads `waiting on you` alone.
 
 Each table has six columns: Session, Project (Folder where projects is not installed),
 State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
@@ -1671,9 +1671,14 @@ there too. A session the list holds opens its own page, one thread of what happe
 around it.
 
 **Live chat and requests.** With turns installed, `Waiting on you` stands above the list
-and each session page. It shows every open permission request and question from turns.
-Where turns can match the request's session id to a live row, the id links to that
-session; a child interaction with no row keeps its id as plain text. Permission requests
+and each session page. At the desk it shows open permission requests and questions,
+including ones Claude Code asks in its own window. Those show the whole request and
+`Answer it in its window`, with the place launcher gives when it knows where it runs.
+The request's id in turns' live session list selects its full record from `/api/asks`.
+With an older turns, the page reads the count and `/api/interactions`. The phone
+continues to use `/api/interactions` for requests it can show.
+Where the request matches a live row, the id links to that session. A child interaction
+with no row keeps its id as plain text. Permission requests that Moxi can answer
 show every option the agent supplied, including an `always` option. Questions use the
 agent's flat object schema for string, number, boolean and enum fields, with Answer,
 Decline and Cancel request.
@@ -1724,7 +1729,7 @@ launcher's own `state` component. The session shown is marked; one no launch run
 picked under its own name. A session started by hand has no row there; the list holds it.
 At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
-At the desk, the column and picker put sessions with an open ACP request first, in the
+At the desk, the column and picker put sessions with an open request first, in the
 same order as Running on the list. Each waiting session's row shows the diamond, request
 text and time in the column and the open picker.
 

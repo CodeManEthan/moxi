@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
+  When two endpoints share a Sessions route, their cards show the requests without
+  links or launcher locations, and the shared row carries no ask summary.
+- At the desk, Claude Code requests lead their Sessions rows and appear in Waiting
+  on you with the full request and where to answer it.
 - Waiting on you cards omit the session link and show the subagent ID when two live
   sessions share an ID. Live chat also uses the subagent ID in that case.
 - Sessions keeps the Waiting on you cards and row summaries in sync after an ACP request

@@ -61,13 +61,13 @@
 // binding holds then says the mail waiting for that name, `1 held` (`switcher.ts`), on its
 // problem line. A read that fails draws nothing of it.
 //
-// With turns installed, at the desk, the list also reads turns' `/api/sessions` with each
-// read of the list and follows turns' topic `sessions`. Each running row then says what
+// With turns installed, at the desk, the list refreshes the page's Turns snapshot with
+// each read of the list. Each running row then says what
 // turns says of its session (`live.ts`): its state word and what is busy, its trouble,
 // and, opened, turns' `Now`, `Agents` and `Prompt box` lines; the summary counts the rows
 // working. In every state of the list the header also links turns' page, worded with its
-// title (`Live sessions`). The page's open-interactions snapshot lets a session with an
-// open request lead its group with the request.
+// title (`Live sessions`). The page's ask summaries let a waiting session lead its
+// group with the request.
 // The phone draws no live State details or link.
 //
 // With cache installed, at the desk, the list also reads cache's `/api/clocks` when it
@@ -92,8 +92,7 @@ import {
 } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
-import { waitingAsks } from "./asks.ts";
-import type { AskRows } from "./asks.ts";
+import type { WaitingAsk } from "./asks.ts";
 import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
@@ -111,8 +110,8 @@ import type {
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
 import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
-import type { RunningRead } from "./running.ts";
-import { LABELS as LIVE_LABELS, LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
+import type { RunningEntry, RunningRead } from "./running.ts";
+import { LABELS as LIVE_LABELS } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow } from "./clocks.ts";
 import type { Clocks } from "./clocks.ts";
@@ -271,10 +270,13 @@ export class SessionsList extends LitElement {
   static properties = {
     askRows: { attribute: false },
     line: { type: String },
+    turnsRead: { attribute: false },
   };
 
-  askRows: AskRows | null = null;
-  refreshAsks?: () => void;
+  askRows: ReadonlyMap<string, WaitingAsk> | null = null;
+  turnsRead: LiveRead | null = null;
+  refreshTurns?: () => void;
+  reportLaunches?: (launches: readonly RunningEntry[]) => void;
 
   /** A line shown above the list: why the address that led here shows the list. */
   line: string | null = null;
@@ -322,11 +324,6 @@ export class SessionsList extends LitElement {
   #runningOut = false;
   #runningAgain = false;
   #stopRunning: (() => void) | null = null;
-  /** turns' sessions as last read, one read at a time; and the topic's stop. */
-  #turnsRead: LiveRead | null = null;
-  #turnsOut = false;
-  #turnsAgain = false;
-  #stopTurns: (() => void) | null = null;
   /** cache's records as last read, one read at a time; the topic's stop; and the wait for
    * the next warm record's cold time. */
   #clocks: Clocks | null = null;
@@ -396,9 +393,6 @@ export class SessionsList extends LitElement {
       this.#runningFirst = new Promise((done) => { this.#runningCame = done; });
       if (!gateway()) this.#stopRunning = subscribe("launcher", RUNNING_TOPIC, (data) => this.#takeRunning(data));
     }
-    if (this.#readsTurns()) {
-      this.#stopTurns = subscribe("turns", LIVE_TOPIC, (data) => this.#takeTurns(data));
-    }
     if (this.#readsCache()) this.#stopClocks = subscribe("cache", CLOCKS_TOPIC, (data) => this.#takeClocks(data));
     if (this.#readsComms()) {
       this.#stopRoster = subscribe("comms", ROSTER_TOPIC, (data) => {
@@ -409,7 +403,7 @@ export class SessionsList extends LitElement {
     }
     this.#reader.place(address, memory.opened);
     void this.#readRunning();
-    void this.#readTurns();
+    this.refreshTurns?.();
     void this.#readClocks();
     void this.#readRoster();
   }
@@ -439,9 +433,6 @@ export class SessionsList extends LitElement {
     this.#timer = this.#scrollTimer = null;
     this.#stopRunning?.();
     this.#stopRunning = null;
-    this.#stopTurns?.();
-    this.#stopTurns = null;
-    this.#turnsRead = null;
     this.#stopClocks?.();
     this.#stopClocks = null;
     this.#clocks = null;
@@ -460,8 +451,7 @@ export class SessionsList extends LitElement {
   #readList(): void {
     this.#reader?.readList();
     void this.#readRunning();
-    void this.#readTurns();
-    this.refreshAsks?.();
+    this.refreshTurns?.();
     void this.#readRoster();
   }
 
@@ -503,43 +493,6 @@ export class SessionsList extends LitElement {
   /** Whether the list reads turns: with turns installed, at the desk. */
   #readsTurns(): boolean {
     return installed("turns") && !gateway();
-  }
-
-  /** Reads turns' sessions, where the list reads turns; one read at a time, and one more
-   * after it when another was asked for meanwhile. */
-  async #readTurns(): Promise<void> {
-    if (!this.#readsTurns()) {
-      this.#turnsRead = null;
-      return;
-    }
-    if (this.#turnsOut) {
-      this.#turnsAgain = true;
-      return;
-    }
-    this.#turnsOut = true;
-    try {
-      do {
-        this.#turnsAgain = false;
-        const answer = await api("turns", LIVE_PATH);
-        if (!this.isConnected) return;
-        this.#turnsRead = liveRead(answer);
-        this.requestUpdate();
-      } while (this.#turnsAgain);
-    } finally {
-      this.#turnsOut = false;
-    }
-  }
-
-  /** A value of turns' topic `sessions`; one that can't be read reads the route again. */
-  #takeTurns(data: unknown): void {
-    if (!this.isConnected) return;
-    const value = parseLive(data);
-    if (value === null) {
-      void this.#readTurns();
-      return;
-    }
-    this.#turnsRead = { value, failure: null };
-    this.requestUpdate();
   }
 
   /** Whether the list reads cache: with cache installed, at the desk. */
@@ -638,6 +591,7 @@ export class SessionsList extends LitElement {
   /** After a value of the running launches: when the sessions launcher runs are not those
    * it ran before, asks again whether it can resume each opened row's session. */
   #runningChanged(): void {
+    this.reportLaunches?.(this.#running?.value?.sessions ?? []);
     const key = runningKey(this.#running);
     if (key === this.#runningKey) return;
     this.#runningKey = key;
@@ -962,11 +916,9 @@ export class SessionsList extends LitElement {
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
     const roster = this.#roster;
-    const asks = this.askRows === null ? null
-      : waitingAsks(this.askRows.interactions, this.#turnsRead?.value ?? null, this.askRows.now);
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
-                                   readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
-                                   asks,
+                                   readsTurns: this.#readsTurns(), turnsRead: this.turnsRead,
+                                   asks: this.askRows,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
