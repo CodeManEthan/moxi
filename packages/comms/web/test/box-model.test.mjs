@@ -59,7 +59,8 @@ test("the box checks as it opens, with back and forth and nothing held", async (
   const stub = poster(ok(answer("would-send", "live")));
   const { box } = boxOf(stub);
   await box.check();
-  assert.deepEqual(stub.calls, [{ path: "api/check", body: { to: "reviewer", text: "", posture: "open", held: false } }]);
+  assert.deepEqual(stub.calls, [{ path: "api/check",
+                                  body: { to: "reviewer", text: "", posture: "open", held: false, steer: true } }]);
   const view = box.view({ when });
   assert.equal(view.placeholder, "Message reviewer");
   assert.equal(view.posture.word, "back and forth");
@@ -162,7 +163,7 @@ test("a box set to answer quotes the ask, wants no reply, and Message clears bot
   const { box } = boxOf(stub, { reply: owed, to: "planner@atlas" });
   await box.check();
   assert.deepEqual(stub.calls[0].body, { to: "planner@atlas", text: "", posture: "none", held: false,
-                                         reply_to: "7301234567890000001" });
+                                         reply_to: "7301234567890000001", steer: true });
   assert.deepEqual(box.view({ when }).quote, { lead: "Answering planner's 19:02 message:", text: "Ship it?" });
   assert.equal(box.view({ when }).posture.word, "no reply");
   box.answer(null);
@@ -359,4 +360,134 @@ test("a box closed or replaced takes no late queue and reads nothing more", asyn
   await readQueueAfterSend(again.read, answer("sent", "held-cold"), (queue) => seen.push(queue), () => stopped,
                            async () => { stopped = true; });
   assert.deepEqual([again.reads.length, seen.length], [1, 0]);
+});
+
+// --- Steer --------------------------------------------------------------------------------------
+
+/** A check's answer for the address, with its `steers` as the route gives it. */
+const steering = (outcome, delivery, steers) => {
+  const one = answer(outcome, delivery);
+  return { ...one, recipients: one.recipients.map((recipient) => (steers === undefined ? recipient
+    : { ...recipient, steers })) };
+};
+
+test("the answers read steers: true, false, null, absent, and anything else as null", () => {
+  for (const value of [true, false, null]) {
+    assert.equal(parseSendAnswer(steering("would-send", "live", value)).recipients[0].steers, value);
+  }
+  assert.equal("steers" in parseSendAnswer(steering("would-send", "live", undefined)).recipients[0], false);
+  assert.equal(parseSendAnswer(steering("would-send", "live", "yes")).recipients[0].steers, null);
+});
+
+test("the check asks to steer unless Deliver is set to the next turn, and posts nothing else new", async () => {
+  const stub = poster(ok(answer("would-send")), ok(answer("would-send", "held-flag")), ok(answer("would-send")));
+  const { box } = boxOf(stub);
+  await box.check();
+  box.setHeld(true);
+  await flush();
+  box.setHeld(false);
+  await flush();
+  assert.deepEqual(stub.calls.map((call) => [call.path, call.body.held, call.body.steer]),
+                   [["api/check", false, true], ["api/check", true, undefined], ["api/check", false, true]]);
+  assert.equal("steer" in stub.calls[1].body, false, "not with held");
+});
+
+test("Steer is there only when the last check would send and says the address can be steered", async () => {
+  const cases = [
+    ["steers", ok(steering("would-send", "live", true)), true],
+    ["unchecked and steers", ok(steering("would-send", "unchecked", true)), true],
+    ["takes none mid-turn", ok(steering("would-send", "live", false)), false],
+    ["comms can't say", ok(steering("would-send", "live", null)), false],
+    ["an older answer", ok(steering("would-send", "live", undefined)), false],
+    ["not running", ok(steering("would-send", "unbound", null)), false],
+    ["cold", ok(steering("would-send", "held-cold", null)), false],
+    ["refused", ok({ ...answer("refused", null), refusal: { code: "too-long" } }), false],
+    ["no answer", { status: 0, data: null }, false],
+  ];
+  for (const [what, result, shown] of cases) {
+    const { box } = boxOf(poster(result));
+    await box.check();
+    box.setText("Use the branch head.");
+    const view = box.view({ when });
+    assert.equal(view.steer !== null, shown, what);
+    if (shown) assert.deepEqual(view.steer, { ready: true }, what);
+  }
+  const { box } = boxOf(poster());
+  assert.equal(box.view({ when }).steer, null, "no check has answered");
+});
+
+test("Steer goes with Deliver set to the next turn, and can be pressed only when Send can", async () => {
+  const stub = poster(ok(steering("would-send", "live", true)), ok(steering("would-send", "held-flag", null)),
+                      ok(steering("would-send", "live", true)));
+  const { box } = boxOf(stub);
+  await box.check();
+  assert.deepEqual(box.view({ when }).steer, { ready: false }, "no text: shown, as Send is, and not pressable");
+  box.setText("Now.");
+  assert.deepEqual(box.view({ when }).steer, { ready: true });
+  box.held = true;
+  assert.equal(box.view({ when }).steer, null, "held: gone at once, before its check answers");
+  box.held = false;
+  box.setHeld(true);
+  await flush();
+  assert.equal(box.view({ when }).steer, null);
+  box.setHeld(false);
+  await flush();
+  assert.deepEqual(box.view({ when }).steer, { ready: true });
+  const { box: bare } = boxOf(poster(ok(steering("would-send", "live", true))), { hasCache: false });
+  await bare.check();
+  bare.setText("No cache here.");
+  assert.deepEqual(bare.view({ when }).steer, { ready: true }, "without cache nothing is held");
+});
+
+test("Steer posts the message once with steer, Send without; while one is out neither can be pressed", async () => {
+  const stub = poster(ok(steering("would-send", "live", true)));
+  const { box, acted } = boxOf(stub);
+  await box.check();
+  box.setText("Stop before the migration.");
+  const steering_ = box.steer(null);
+  void box.steer(null);
+  void box.send(null);
+  assert.equal(box.view({ when }).sending, true);
+  assert.deepEqual(box.view({ when }).steer, { ready: false });
+  assert.equal(box.view({ when }).ready, false);
+  stub.release(ok(steering("sent", "live", true)));
+  await steering_;
+  const sends = stub.calls.filter((call) => call.path === "api/send");
+  assert.deepEqual(sends.map((call) => call.body), [{ to: "reviewer", text: "Stop before the migration.", posture: "open",
+                                                      held: false, steer: true }]);
+  assert.deepEqual(acted, ["send"]);
+  assert.equal(box.text, "");
+  const line = box.view({ when }).line;
+  assert.equal(line.key, "Sent 19:11");
+  assert.equal(line.text, "Delivered. reviewer can read it between two steps of its turn.");
+
+  const plain = poster(ok(steering("would-send", "live", true)), ok(steering("sent", "live", null)));
+  const { box: other } = boxOf(plain);
+  await other.check();
+  other.setText("At the boundary.");
+  await other.send(null);
+  assert.equal("steer" in plain.calls[1].body, false, "Send posts no steer");
+  assert.equal(other.view({ when }).line.text, "Delivered. reviewer reads it at its next turn boundary.");
+});
+
+test("a Steer refused keeps the text, and one no longer steerable reads Send's words", async () => {
+  const stub = poster(ok(steering("would-send", "live", true)), ok({ ...answer("refused", null), refusal: { code: "too-long" } }),
+                      ok(steering("would-send", "live", true)), ok(steering("sent", "live", false)));
+  const { box } = boxOf(stub);
+  await box.check();
+  box.setText("long");
+  await box.steer(null);
+  assert.equal(box.view({ when }).line.heavy, "Not sent.");
+  assert.equal(box.text, "long");
+  await box.check();
+  await box.steer(null);
+  assert.equal(box.view({ when }).line.text, "Delivered. reviewer reads it at its next turn boundary.");
+});
+
+test("the check line names Steer only for a working address that can be steered", async () => {
+  const { box } = boxOf(poster(ok(steering("would-send", "live", true))));
+  await box.check();
+  assert.equal(box.view({ when, working: () => true }).line.text,
+               "Delivered. reviewer is working; it reads this when its turn ends. Steer hands it in between two steps.");
+  assert.equal(box.view({ when }).line.text, "Delivered. reviewer reads it at its next turn boundary.");
 });

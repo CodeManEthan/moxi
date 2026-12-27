@@ -151,11 +151,14 @@ export function readWords(row: Delivery, reader: Reader): string | null {
 
 // --- the acts ---------------------------------------------------------------------------------
 
-/** One recipient of `check` or `send`. */
+/** One recipient of `check` or `send`. `steers`, on an answer to a body that asked to
+ * steer: true where the message may go into the recipient's running turn and is delivered
+ * now, false where it can't, null where comms can't say; absent from an older answer. */
 export interface Recipient {
   qualified: string;
   delivery: string;
   cold_at: number | null;
+  steers?: boolean | null;
 }
 
 /** What `check` and `send` answer. */
@@ -210,12 +213,14 @@ const refusedWords = (code: string | null): string => (code === null ? "Comms re
 
 /** How a would-send or a sent message reaches one recipient, by its delivery; null for a
  * delivery with no words. `working` is true when turns says the recipient's session has a
- * turn open now, so a live message waits for that turn to end. */
+ * turn open now, so a live message waits for that turn to end; where the recipient's
+ * `steers` is true the line adds what Steer does. */
 export function deliveryWords(recipient: Recipient, when: (at: number) => string, working = false): string | null {
   const name = nameOf(recipient.qualified);
   switch (recipient.delivery) {
     case "live":
-      return working ? `Delivered. ${name} is working; it reads this when its turn ends.`
+      return working ? `Delivered. ${name} is working; it reads this when its turn ends.${
+        recipient.steers === true ? " Steer hands it in between two steps." : ""}`
         : `Delivered. ${name} reads it at its next turn boundary.`;
     case "unchecked":
       return `Delivered, unchecked: comms can't read ${name}'s cache, so this may wake it from a cold cache.`;
@@ -295,8 +300,9 @@ export function checkWords(answer: SendAnswer, when: (at: number) => string, to:
 }
 
 /**
- * The line after Send's answer. `sent` gives `Sent <time>` as the lead and the delivery in
- * the table's words; when it was held, `<n> messages now wait for it`, `waiting` being the
+ * The line after Send's or Steer's answer. `sent` gives `Sent <time>` as the lead and the
+ * delivery in the table's words, or, for a live recipient Steer's answer says may be
+ * steered, that it can read it between two steps of its turn; when it was held, `<n> messages now wait for it`, `waiting` being the
  * address's queue read after the answer (absent until it is read); and, where the page offers
  * `Take back` (`offersTakeBack`), that a message can be taken back until the recipient has
  * read it. The box empties. Anything else keeps the text.
@@ -305,7 +311,9 @@ export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number)
                           waiting: number | null = null, to: string | null = null,
                           { offersTakeBack = true }: { offersTakeBack?: boolean } = {}): Said {
   if (answer.outcome !== "sent") return notSentWords("send", answer, to);
-  const text = answer.recipients.map((recipient) => deliveryWords(recipient, when))
+  const text = answer.recipients.map((recipient) => (recipient.steers === true && recipient.delivery === "live"
+    ? `Delivered. ${nameOf(recipient.qualified)} can read it between two steps of its turn.`
+    : deliveryWords(recipient, when)))
     .filter((phrase): phrase is string => phrase !== null).join(" ");
   const dim: string[] = [];
   if (waiting !== null && waiting > 0 && answer.recipients.some((recipient) => HELD.has(recipient.delivery))) {

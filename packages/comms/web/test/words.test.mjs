@@ -288,3 +288,38 @@ test("when the request gets no answer: by status, for each act", () => {
   assert.equal(transportWords("check", 0).key, "If sent now");
   assert.equal(transportWords("send", 502).key, null);
 });
+
+// --- steer ------------------------------------------------------------------------------------
+
+test("a check that says the address can be steered adds what Steer does, only while it is working", () => {
+  const steers = (value, delivery = "live") => ({ ...answer("would-send", delivery),
+    recipients: [{ qualified: "planner@atlas", delivery, cold_at: null, steers: value }] });
+  const working = () => true;
+  assert.equal(checkWords(steers(true), when, null, working).text,
+               "Delivered. planner is working; it reads this when its turn ends. Steer hands it in between two steps.");
+  // Every other check line stays as it is.
+  assert.equal(checkWords(steers(true), when, null, () => false).text,
+               "Delivered. planner reads it at its next turn boundary.");
+  for (const value of [false, null, undefined]) {
+    assert.equal(checkWords(steers(value), when, null, working).text,
+                 "Delivered. planner is working; it reads this when its turn ends.", String(value));
+  }
+  assert.equal(checkWords(steers(true, "unchecked"), when, null, working).text,
+               "Delivered, unchecked: comms can't read planner's cache, so this may wake it from a cold cache.");
+});
+
+test("after Steer: a recipient that may be steered can read it between two steps; one that can't reads Send's words", () => {
+  const sent = (value, delivery = "live") => ({ ...answer("sent", delivery),
+    recipients: [{ qualified: "planner@atlas", delivery, cold_at: null, steers: value }] });
+  const sentAt = at("2026-11-12T19:11:00Z");
+  assert.equal(sendWords(sent(true), sentAt, when, null, null, { offersTakeBack: false }).text,
+               "Delivered. planner can read it between two steps of its turn.");
+  assert.equal(sendWords(sent(true), sentAt, when, null, null, { offersTakeBack: false }).key, "Sent 19:11");
+  for (const value of [false, null]) {
+    assert.equal(sendWords(sent(value), sentAt, when).text, "Delivered. planner reads it at its next turn boundary.");
+  }
+  for (const value of [true, false]) {
+    assert.equal(sendWords(sent(value, "held-cold"), sentAt, when).text.startsWith("Held until planner's next turn."), true);
+  }
+  assert.equal(sendWords(sent(true, "unchecked"), sentAt, when).text.startsWith("Delivered, unchecked:"), true);
+});
