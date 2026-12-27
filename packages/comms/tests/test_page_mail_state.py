@@ -74,12 +74,13 @@ def rename_operator(name: str) -> None:
 
 # --- the shape -----------------------------------------------------------------------------
 
-def test_the_route_is_a_read_with_no_query_and_marks_only_the_text():
+def test_the_route_is_a_read_with_no_query_and_marks_the_body_fields():
     route = next(r for r in page.PAGE.routes if r.path == "/api/mail-state")
     assert route.kind == "read" and route.gateway is False and not route.query
     assert list(route.returns) == KEYS
     owed = page.MAIL_STATE["owed"].items.items
-    assert {key for key, out in owed.items() if out.mark} == {"text"}
+    assert {key: out.mark for key, out in owed.items() if out.mark} == {
+        "text": "redact", "said": "redact", "asked": "redact"}
     for key in ("queued", "asks", "last"):
         assert not any(out.mark for out in page.MAIL_STATE[key].items.items.values())
 
@@ -99,7 +100,8 @@ def test_a_verified_once_ask_to_him_is_owed(rig, today):
     assert list(body) == KEYS and body["state"] == "up"
     (owed,) = body["owed"]
     assert {**owed, "at": 0} == {"message_id": asked.id, "author": OTHER, "at": 0,
-                                 "text": "which way, left or right?", "kept_by": None}
+                                 "text": "which way, left or right?", "said": None,
+                                 "asked": None, "kept_by": None}
     assert abs(owed["at"] - (time.time() - 60)) < 2
     (item,) = body["asks"]
     assert {**item, "read": None} == {
