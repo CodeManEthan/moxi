@@ -32,16 +32,17 @@ package, and each installed module's segment), since a render can't write it.
 
 ### Claude Code's setting
 
-After the install, statusline looks at the `statusLine` setting in Claude Code's user
-`settings.json` (in `$CLAUDE_CONFIG_DIR`, else `~/.claude`):
+On install, statusline reads the `statusLine` setting in Claude Code's user
+`settings.json` (in `$CLAUDE_CONFIG_DIR`, else `~/.claude`). If neither the file nor
+its directory exists, setup leaves them alone.
 
-- Moxi's line already: it points the setting at this environment's render, and asks
-  nothing.
-- No status line: it asks "Use Moxi's status line in Claude Code? [Y/n]". Yes sets Moxi's
-  line, with the items you saved, or the default items when you saved none.
-- Your own line: it offers to run that line once with test input, to see what it shows
-  (your script may store what it is given, so it asks first). Then it says what it
-  found and offers two things:
+- If Claude Code already uses Moxi's line, setup points it at this environment's render.
+- If Claude Code has no line, the first install sets Moxi's line without asking, even
+  when nobody is at the keyboard. It uses your saved items or the defaults.
+- If Claude Code uses your own line, the first install can ask you two questions. It
+  first asks permission to run your line once with test input. Your script may store
+  that input. Enter allows the preview. Setup then asks whether to switch to Moxi's line.
+  Enter keeps yours.
   1. Switch to Moxi's line, set up to show the same pieces in the same order and rows,
      plus the installed modules' segments yours lacked at the end of the first row.
      Pieces Moxi has that yours didn't show stay off. When your line shows Claude's 5h
@@ -51,11 +52,10 @@ After the install, statusline looks at the `statusLine` setting in Claude Code's
      (cache's timer first) to call from your script, with what each costs, measured just
      then. `moxi statusline pieces` prints the same list later.
 
-It asks once and records the answer, so a later install asks nothing; `moxi statusline
-use` asks again. With nobody at the keyboard it asks nothing, runs nothing and records
-nothing: with no line it says how to switch, and over your own line it prints both
-offers' commands. An install never edits your own command: it replaces the setting whole
-or leaves it alone.
+If either question goes unanswered, setup leaves your setting in place and saves no
+answer. An update preserves your choice, including an empty setting. The install list
+shows whose line Claude Code uses and how to change it. To make the choice yourself,
+run `moxi statusline use`.
 
 The test run is your command as Claude Code runs it (see "The shell" below), with
 made-up input on stdin: each piece of it (the folder, branch, model, effort, context, limits, session,
