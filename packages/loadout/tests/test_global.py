@@ -532,6 +532,92 @@ def test_if_absent_places_a_generated_file_for_a_harness_with_a_part(lo):
     assert not _gen("claude").exists()
 
 
+def _grok_global(out):
+    return next(r for r in out.rows if (r.kind, r.harness) == ("global", "grok"))
+
+
+@pytest.mark.parametrize("claude_part", [None, "Claude only.\n"])
+def test_grok_reads_loadouts_inline_claude_text_once_in_if_absent(lo, claude_part):
+    kit.use_grok()
+    if claude_part:
+        (lo / "global.claude.md").write_text(claude_part)
+    mode(lo, "if-absent")
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    assert _grok_global(install.status()).state == "missing"
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert out.code == 0 and row.target == str(claude)
+        assert row.state == ("partly" if claude_part else "ok")
+        assert ("global.claude.md" in row.reason) == bool(claude_part)
+    assert TEXT in claude.read_text() and not grok.exists()
+    preview = next(f for f in install.global_preview()["files"] if f["harness"] == "grok")
+    assert preview["file"] == str(claude) and not preview["changes"]
+    assert preview["parts"] == ([str(lo / "global.md"), str(lo / "global.claude.md")]
+                                if claude_part else [str(lo / "global.md")])
+
+
+def test_grok_uses_its_own_global_file_when_claude_compat_is_off(lo, monkeypatch):
+    kit.use_grok()
+    mode(lo, "if-absent")
+    grok = harness.global_file("grok")
+    config = harness.settings_file("grok")
+    config.write_text("[compat.claude]\nagents = false\n", encoding="utf-8")
+    assert _grok_global(install.install()).target == str(grok)
+    assert grok.read_text() == TEXT
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "yes")
+    assert _grok_global(install.install()).target == str(harness.global_file("claude"))
+    assert not grok.exists()
+    config.unlink()
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "off")
+    assert _grok_global(install.install()).target == str(grok)
+    assert grok.read_text() == TEXT
+
+
+def test_grok_does_not_count_a_claude_at_line_as_the_shared_text(lo):
+    kit.use_grok()
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_text(f"@{lo / 'global.md'}\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    row = _grok_global(install.install())
+    assert row.state == "ok" and row.target == str(grok)
+    assert grok.read_text() == TEXT
+    assert claude.read_text() == f"@{lo / 'global.md'}\n"
+
+
+def test_grok_places_its_text_when_claudes_home_is_elsewhere(lo, monkeypatch):
+    kit.use_grok()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(lo / "claude-elsewhere"))
+    mode(lo, "if-absent")
+    row = _grok_global(install.install())
+    grok = harness.global_file("grok")
+    assert row.state == "ok" and row.target == str(grok)
+    assert grok.read_text() == TEXT
+
+
+def test_grok_keeps_its_own_global_file_in_if_absent_and_gets_a_managed_block(lo):
+    kit.use_grok()
+    grok = harness.global_file("grok")
+    grok.write_text("The user's Grok text.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    assert _grok_global(install.install()).target == str(grok)
+    assert grok.read_text() == "The user's Grok text.\n"
+    mode(lo, "managed")
+    assert _grok_global(install.install()).state == "ok"
+    assert grok.read_text().startswith("The user's Grok text.\n")
+    assert grok.read_text().count(TEXT) == 1
+    assert grok.read_text().rstrip().endswith("<!-- moxi loadout end -->")
+
+
+def test_grok_reports_its_own_part_as_skipped_when_it_reads_the_claude_file(lo):
+    kit.use_grok()
+    (lo / "global.grok.md").write_text("Grok only.\n", encoding="utf-8")
+    mode(lo, "if-absent")
+    row = _grok_global(install.install())
+    assert row.state == "partly" and "it skips" in row.reason and "global.grok.md" in row.reason
+    assert not harness.global_file("grok").exists()
+
+
 def test_an_empty_assembled_text_is_the_marker_line_alone(lo):
     (lo / "global.md").write_text("")
     (lo / "global.codex.md").write_text("\n")

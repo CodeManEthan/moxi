@@ -442,9 +442,11 @@ def global_preview_of(plan: planner.Plan, run: entries.Run) -> dict:
             step = w.step
             left = step is not None and step.action == "refuse" \
                 and step.cause in ("occupant", "tracked")
-            out.append({"file": str(w.item.dest if w.item else w.harness),
-                        "harness": w.harness, "parts": parts(w.harness),
-                        "changes": state != "ok", "placed": True, "state": state,
+            borrowed = w.borrowed_global is not None
+            out.append({"file": (str(w.item.dest) if w.item else
+                                 planner.target_of(w) or w.harness),
+                        "harness": w.harness, "parts": parts("claude" if borrowed else w.harness),
+                        "changes": state not in ("ok", "partly"), "placed": True, "state": state,
                         "diff": reason, "form": "left" if left else "placed"})
     return {"mode": mode, "files": out}
 
@@ -623,6 +625,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     replaced: set[int] = set()   # the seeded wants `--replace` places over an occupant
     for want in in_scope:
         step = want.step
+        if want.borrowed_global is not None:
+            continue
         state, _, _ = planner.state_of(want)
         if want.state is not None or step is None:
             rows.append(planner.row(want))
@@ -674,6 +678,9 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     for want in in_scope:
         step = want.step
+        if want.borrowed_global is not None:
+            rows.append(planner.row(want))
+            continue
         if step is None or want.state is not None or (want.module and want in seeded):
             continue
         if step in plain or step in forced:

@@ -355,7 +355,9 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           place_dirs={"skill": "skills", "agent": "agents"},
           presence_dirs=(".",),
           tools=GROK_TOOLS,
-          borrows={"hook": Borrows("claude", "~/.claude", "hooks",
+          borrows={"global": Borrows("claude", "~/.claude", "agents",
+                                     "GROK_CLAUDE_AGENTS_ENABLED"),
+                   "hook": Borrows("claude", "~/.claude", "hooks",
                                    "GROK_CLAUDE_HOOKS_ENABLED")}),
 )}
 
