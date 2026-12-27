@@ -743,7 +743,7 @@ def shell_allow_rules(url: str | None, *, given: bool, answer, command: str | No
 
     if url is None or answer is None or not command \
             or answer.mode != shell_send.ACCEPT_EDITS \
-            or (given and not answer.lacks_only_folder):
+            or (given and not answer.lacks_only_dir):
         return []
     return shell_send.allow_rules(command)
 

@@ -55,7 +55,7 @@ on by itself, since the start text then names the full path.
   text names needs quotes. The last question is the folder's: `acceptEdits` writes there
   unasked only where it is one of the launch's own `--add-dir` folders or lies under one,
   and so does `bypassPermissions` where a saved file or the launch's `--settings` switch
-  `permissions.blockWritesOutsideWorkingDirectories` on. `Answer.lacks_only_folder` says
+  `permissions.blockWritesOutsideWorkingDirectories` on. `Answer.lacks_only_dir` says
   that nothing else is missing.
 * **OpenCode.** On unless its `external_directory` rules allow the folder, which OpenCode
   asks about by itself (`_opencode_writes_in`), and nothing else asks or denies. On with
@@ -171,13 +171,13 @@ CODEX_SEND_ENV_PREFIXES = ("DYLD_", "LD_", "MOXI_COMMS_", "PYTHON", "XDG_")
 class Answer:
     """Whether the agent's shell can send: `sends` True (yes), False (no) or None (can't
     tell), and `why`, a few words. `mode` is Claude Code's permission mode as the launch
-    runs it, where the answer read one. `lacks_only_folder`: a Claude Code launch whose
+    runs it, where the answer read one. `lacks_only_dir`: a Claude Code launch whose
     shell sends, but that can't write a words file in the folder for them unasked."""
 
     sends: bool | None
     why: str
     mode: str | None = None
-    lacks_only_folder: bool = False
+    lacks_only_dir: bool = False
 
     @property
     def needs_tools(self) -> bool:
@@ -209,25 +209,25 @@ def on_acp_host() -> Answer:
 
 def answer(harness: str, *, cwd, env: Mapping[str, str], command: str | None,
            flags=(), options: Mapping | None = None, platform: str | None = None,
-           read=None, folder=None) -> Answer:
+           read=None, files_dir=None) -> Answer:
     """Whether an agent of `harness` launched in `cwd` with the environment `env` can send
     from its shell (see the module's text). `command` is the comms command its start text
     names (None: this install has no `moxi` script). `flags` are a Claude Code or Pi
     launch's own words; `options` a Codex launch's thread parameters, as the wrapper will pass
     them, or an OpenCode launch's options (its agent as `default_agent`). `platform`
-    stands in for `sys.platform`, `read` for the launcher's `saved_asking`, `folder` for
-    the folder words files go in: a preview names the scratch folder its launch will have,
-    which isn't there yet. Never raises."""
+    stands in for `sys.platform`, `read` for the launcher's `saved_asking`, `files_dir`
+    for the folder words files go in: a preview names the scratch folder its launch will
+    have, which isn't there yet. Never raises."""
     try:
         return _answer(harness, cwd=cwd, env=dict(env or {}), command=command,
                        flags=list(flags or ()), options=dict(options or {}),
-                       platform=platform or sys.platform, read=read, folder=folder)
+                       platform=platform or sys.platform, read=read, files_dir=files_dir)
     except Exception as exc:                                     # noqa: BLE001
         return _unsure(f"the check of its settings failed ({type(exc).__name__})")
 
 
 def _answer(harness, *, cwd, env, command, flags, options, platform, read,
-            folder) -> Answer:
+            files_dir) -> Answer:
     tools_env = _turns_tools_env()
     if (env.get(tools_env) or "").strip():
         return _unsure(f"its launch limits its tools ({tools_env})")
@@ -241,8 +241,8 @@ def _answer(harness, *, cwd, env, command, flags, options, platform, read,
     unread = tuple(getattr(reading, "unread", ()) or ())
     if unread:
         return _unsure(f"a settings file can't be read ({_unread_text(unread[0])})")
-    place = _MessageFolder(message_dir.unstamped_dir(env) if folder is None
-                           else Path(folder), will_be=folder is not None)
+    place = _FilesDir(message_dir.unstamped_dir(env) if files_dir is None
+                           else Path(files_dir), will_be=files_dir is not None)
     if harness == "claude":
         return _claude(reading, cwd=cwd, env=env, command=command, flags=flags,
                        platform=platform, place=place)
@@ -303,7 +303,7 @@ def _table(value) -> Mapping:
 # ------------------------------------------------------------------- the folder's place
 
 @dataclass(frozen=True)
-class _MessageFolder:
+class _FilesDir:
     """The folder the launch's words files go in: its `path`, None for the working
     folder, and whether it is one the launch `will_be` given, so it needn't be there."""
 
@@ -454,7 +454,7 @@ def _claude(reading, *, cwd, env, command, flags, platform, place) -> Answer:
                        "allow rule isn't shown to fit", mode)
     if (mode == ACCEPT_EDITS or blocks_outside) \
             and not place.lies_in(launch["add_dirs"], cwd):
-        return Answer(sends=False, why=place.why_not, mode=mode, lacks_only_folder=True)
+        return Answer(sends=False, why=place.why_not, mode=mode, lacks_only_dir=True)
     return _yes(f"Claude Code's mode {mode} runs it", mode)
 
 
@@ -785,8 +785,8 @@ def _opencode(reading, *, env, options, platform, place) -> Answer:
     return _yes("nothing in its settings asks or denies")
 
 
-def _opencode_writes_in(folder: Path, rules, agent: str, *, env, platform) -> bool | None:
-    """Whether OpenCode's agent `agent` writes a file directly in `folder`, outside its
+def _opencode_writes_in(files_dir: Path, rules, agent: str, *, env, platform) -> bool | None:
+    """Whether OpenCode's agent `agent` writes a file directly in `files_dir`, outside its
     project, without asking; None where that can't be told.
 
     For such a file OpenCode asks its permission `external_directory` about the text
@@ -797,7 +797,7 @@ def _opencode_writes_in(folder: Path, rules, agent: str, *, env, platform) -> bo
     files are merged key by key, and a later file can replace a rule or a whole table: they
     count only where every rule on the permission fits and allows."""
     asked = {f"{path}/*".replace("\\", "/")
-             for path in (str(folder), os.path.realpath(folder))}
+             for path in (str(files_dir), os.path.realpath(files_dir))}
 
     def verdict(who, text) -> str | None:
         """`allow`, `ask`, `deny`, "" for no rule that fits, None for can't tell."""

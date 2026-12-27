@@ -278,9 +278,9 @@ def test_codex_keeps_tools_if_its_shell_overrides_the_claim_socket(project, tmp_
     assert "MOXI_COMMS_CLAIM_SOCKET" in launch.tools_lines()[0]
 
 
-def writable(*folders) -> list[str]:
+def writable(*dirs) -> list[str]:
     return ["--option", "sandbox_workspace_write.writable_roots="
-            + json.dumps([str(f) for f in folders])]
+            + json.dumps([str(f) for f in dirs])]
 
 
 def test_a_codex_launch_with_the_network_on_sends_from_its_shell(project):
@@ -604,25 +604,25 @@ PLACES = [
 
 @pytest.mark.usefixtures("judged_as_linux", "opencode_found")
 @pytest.mark.parametrize("is_served", [True, False], ids=["served", "not-served"])
-@pytest.mark.parametrize("folder", ["own", "inherited", "none"])
+@pytest.mark.parametrize("whose_dir", ["own", "inherited", "none"])
 @pytest.mark.parametrize("harness, words, before, own, inherited, none", PLACES,
                          ids=[f"{r[0]}-{' '.join(r[1][:2]) or 'plain'}" for r in PLACES])
-def test_each_launch_is_told_a_folder_it_writes_in(
+def test_each_launch_is_told_a_dir_it_writes_in(
         claude, pi, project, monkeypatch, capsys, request, harness, words, before, own,
-        inherited, none, folder, is_served):
+        inherited, none, whose_dir, is_served):
     scratch = project.parent / "scratch"
-    if folder == "none":
+    if whose_dir == "none":
         monkeypatch.delenv("MOXI_LAUNCHER_SCRATCH")
     monkeypatch.setenv(STAMP, "cwd")    # another session's, which no launch takes over
-    given_folder = folder == "own"
+    gets_dir = whose_dir == "own"
     endpoint = served() if is_served else not_served()
     cmd = []
     if harness == "claude":
-        added = [f"--add-dir={scratch}"] if given_folder else []
+        added = [f"--add-dir={scratch}"] if gets_dir else []
         _code, seen, _out = claude(*words, *added, endpoint=endpoint, capsys=capsys)
         env, cmd = seen["env"], seen["cmd"]
     elif harness == "codex":
-        added = writable(scratch) if given_folder and "read-only" not in words else []
+        added = writable(scratch) if gets_dir and "read-only" not in words else []
         launch = codex_plan(*words, *added, cwd=project, endpoint=endpoint)
     elif harness == "pi":
         _code, asked, _out = pi(endpoint=endpoint, capsys=capsys)
@@ -639,7 +639,7 @@ def test_each_launch_is_told_a_folder_it_writes_in(
         env, has_tools = launch.env(), launch.gives_tools
     now = TOOLS if has_tools else CWD if env.get(STAMP) == "cwd" else OUTSIDE
     assert not (has_tools and STAMP in env)
-    wanted = {"own": own, "inherited": inherited, "none": none}[folder]
+    wanted = {"own": own, "inherited": inherited, "none": none}[whose_dir]
     assert now == wanted[0 if is_served else 1]
     # Nothing that sent before asks now: served, a launch has the tools or its shell; not
     # served, its shell, with a folder it writes in or the working folder as before.
@@ -663,7 +663,7 @@ def test_asked_for_tools_bring_no_allow_rules_as_before(claude, capsys):
     assert bash_rules(seen["cmd"]) == []
 
 
-def test_a_tool_in_its_own_terminal_keeps_the_working_folder(project):
+def test_a_tool_in_its_own_terminal_keeps_the_working_dir(project):
     args = acp_wrapper.terminal_args(
         ["--harness", "antigravity", "--name", NAME, "--cwd", str(project), "--", "agy"])
     launch = acp_wrapper.plan(args, check_profile=lambda _h, _m: None,

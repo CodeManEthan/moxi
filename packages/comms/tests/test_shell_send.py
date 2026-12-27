@@ -812,8 +812,8 @@ def test_a_fake_reading_is_judged_as_the_real_one(env, project):
 
 # ================================================================ the folder for words files
 
-def add_dir(*folders):
-    return ["--add-dir", *map(str, folders)]
+def add_dir(*dirs):
+    return ["--add-dir", *map(str, dirs)]
 
 
 ACCEPT = ["--permission-mode", "acceptEdits"]
@@ -845,18 +845,18 @@ def scratch(env) -> Path:
     (lambda at, other: ["--", *add_dir(at)], False),
 ], ids=["itself", "above", "several-values", "repeated", "joined", "unresolved", "none",
         "another", "below", "same-start", "after-the-separator"])
-def test_accept_edits_sends_only_with_the_folder_among_its_add_dirs(
+def test_accept_edits_sends_only_with_the_dir_among_its_add_dirs(
         env, project, tmp_path, scratch, words, sends):
     other = tmp_path / "other"
-    for folder in (other, scratch / "below", Path(f"{scratch}-more")):
-        folder.mkdir()
+    for files_dir in (other, scratch / "below", Path(f"{scratch}-more")):
+        files_dir.mkdir()
     got = judged(env, project, [*ACCEPT, *words(scratch, other)])
-    assert got.sends is sends and got.lacks_only_folder is not sends
+    assert got.sends is sends and got.lacks_only_dir is not sends
     if not sends:
         assert got.why == f"it can't write a message file in {scratch} unasked"
 
 
-def test_an_add_dir_is_read_from_the_working_folder_and_through_links(env, project, tmp_path,
+def test_an_add_dir_is_read_from_the_working_dir_and_through_links(env, project, tmp_path,
                                                                       scratch):
     assert judged(env, project, [*ACCEPT, *add_dir(os.path.join("..", "scratch"))]).sends
     try:
@@ -871,20 +871,20 @@ def test_an_add_dirs_case_goes_by_the_disks_own_rule(env, project, scratch):
     assert judged(env, project, [*ACCEPT, *add_dir(shouted)]).sends is shouted.exists()
 
 
-def test_a_scratch_folder_of_another_launch_is_judged_by_this_ones_add_dirs(env, project,
+def test_a_scratch_dir_of_another_launch_is_judged_by_this_ones_add_dirs(env, project,
                                                                             tmp_path):
     own = tmp_path / "own"
     own.mkdir()
     assert not judged(env, project, [*ACCEPT, *add_dir(own)]).sends
 
 
-def test_without_the_launchers_folder_comms_own_is_the_place(env, home, project):
+def test_without_the_launchers_dir_comms_own_is_the_place(env, home, project):
     from moxi_comms import message_dir
 
     del env["MOXI_LAUNCHER_SCRATCH"]
     own = message_dir.own_dir(env)
     got = judged(env, project, ACCEPT)
-    assert got.sends is False and str(own) in got.why and got.lacks_only_folder
+    assert got.sends is False and str(own) in got.why and got.lacks_only_dir
     assert not own.exists(), "asking makes nothing"
     assert judged(env, project, [*ACCEPT, *add_dir(home)]).sends, "it would lie under it"
     assert not judged(env, project, [*ACCEPT, *add_dir(own)]).sends, \
@@ -898,7 +898,7 @@ def test_another_sessions_stamp_changes_nothing(env, project, scratch):
     assert judged(env, project, [*ACCEPT, *add_dir(scratch)]).sends
 
 
-def test_with_no_folder_at_all_the_working_folder_is_judged(env, project, monkeypatch):
+def test_with_no_dir_at_all_the_working_dir_is_judged(env, project, monkeypatch):
     from moxi_comms import message_dir
 
     monkeypatch.setattr(message_dir, "unstamped_dir", lambda env: None)
@@ -909,9 +909,9 @@ def test_with_no_folder_at_all_the_working_folder_is_judged(env, project, monkey
 def test_only_a_launch_that_lacks_nothing_else_says_so(env, project):
     for flags in ([], [*ACCEPT, "--disallowedTools", "Bash"], [*ACCEPT, "--tools", "Read"]):
         got = judged(env, project, flags)
-        assert got.needs_tools and not got.lacks_only_folder
+        assert got.needs_tools and not got.lacks_only_dir
     assert not shell_send.answer("claude", cwd=project, env=env, command=SPACED,
-                                 flags=ACCEPT, platform="linux").lacks_only_folder
+                                 flags=ACCEPT, platform="linux").lacks_only_dir
 
 
 @pytest.mark.parametrize("where", ["user", "project", "launch"])
@@ -933,11 +933,11 @@ def test_that_setting_switched_off_binds_nothing(env, home, project):
     assert judged(env, project, BYPASS).sends
 
 
-def test_a_folder_a_launch_will_have_needs_not_be_there(env, project, tmp_path):
+def test_a_dir_a_launch_will_have_needs_not_be_there(env, project, tmp_path):
     later = tmp_path / "later"
-    assert judged(env, project, [*ACCEPT, *add_dir(later)], folder=later).sends
+    assert judged(env, project, [*ACCEPT, *add_dir(later)], files_dir=later).sends
     assert not judged(env, project, [*ACCEPT, *add_dir(later)]).sends
-    assert not judged(env, project, ACCEPT, folder=later).sends
+    assert not judged(env, project, ACCEPT, files_dir=later).sends
 
 
 @pytest.mark.parametrize("roots, sends", [
@@ -945,7 +945,7 @@ def test_a_folder_a_launch_will_have_needs_not_be_there(env, project, tmp_path):
     (lambda at: ["/nowhere", str(at)], True), (lambda at: [], False),
     (lambda at: [str(at / "below")], False), (lambda at: "no list", False),
 ], ids=["itself", "above", "second", "none", "below", "no-list"])
-def test_workspace_write_sends_only_with_the_folder_among_its_roots(env, project, scratch,
+def test_workspace_write_sends_only_with_the_dir_among_its_roots(env, project, scratch,
                                                                     roots, sends):
     (scratch / "below").mkdir()
     options = {"sandbox": "workspace-write", "config": {"sandbox_workspace_write": {
@@ -963,7 +963,7 @@ def outside(env, project, rules=None, **more):
                              options={"permission": {**permission, **more}})
 
 
-def test_opencode_sends_only_where_a_rule_allows_the_folder(env, project, scratch, tmp_path):
+def test_opencode_sends_only_where_a_rule_allows_the_dir(env, project, scratch, tmp_path):
     at = scratch.as_posix()
     assert outside(env, project).sends is False, "it asks by itself"
     assert outside(env, project, "allow").sends
@@ -1038,7 +1038,7 @@ def test_opencodes_wildcards(text, pattern, platform, fits):
 
 
 @pytest.mark.usefixtures("pi_shell_available")
-def test_pi_writes_in_either_folder(env, project):
+def test_pi_writes_in_either_dir(env, project):
     assert pi(env, project).sends
     del env["MOXI_LAUNCHER_SCRATCH"]
     assert pi(env, project).sends

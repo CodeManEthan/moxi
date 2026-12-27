@@ -281,7 +281,7 @@ with `moxi comms`, and its start text is the shell form. A launch the daemon ser
 tools to is as it would be with no tools at all, whatever it asks.
 
 To send from its shell an agent must also be able to write a message file unasked, in the
-folder comms names for it (see [Where a message file goes](#where-a-message-file-goes)).
+folder comms names for it (see "Where a message file goes").
 
 Before each launch the wrapper reads the launch's own words and the harness's saved
 settings, as the launcher reads them (its interface 18), from the user's, the

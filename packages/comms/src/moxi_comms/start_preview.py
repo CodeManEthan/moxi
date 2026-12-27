@@ -443,9 +443,9 @@ def _claude_flags(request) -> list[str]:
     the launcher adds to its `add_dir`. An empty list is a row nobody set."""
     settings = request.settings
     scratch = _launch_scratch(request)
-    folders = [*_words(_setting(settings, "add_dir")),
-               *([] if scratch is None else [str(scratch)])]
-    flags = [f"--add-dir={folder}" for folder in folders]
+    add_dirs = [*_words(_setting(settings, "add_dir")),
+                *([] if scratch is None else [str(scratch)])]
+    flags = [f"--add-dir={add_dir}" for add_dir in add_dirs]
     mode = _setting(settings, "permission_mode")
     if mode:
         flags += ["--permission-mode", str(mode)]
@@ -511,7 +511,7 @@ def gives_tools(way: str, request, *, served: bool):
     comms, _class = _comms_of(way, request)
     env = dict(request.env)
     answer = functools.partial(shell_send.answer, cwd=request.cwd, env=env, command=comms,
-                               folder=_launch_scratch(request))
+                               files_dir=_launch_scratch(request))
     if way == _CODEX:
         found = answer("codex", options=_codex_options(request, served=served))
     elif way == _OPENCODE:

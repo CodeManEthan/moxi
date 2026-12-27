@@ -76,13 +76,13 @@ def named_in(text: str) -> str:
 
 # ----------------------------------------------------------------------------- the folder
 
-def test_the_folder_is_the_launchers_scratch_folder_else_comms_own(env, scratch):
+def test_the_dir_is_the_launchers_scratch_dir_else_comms_own(env, scratch):
     assert message_file_dir() == scratch == api.message_file_dir()
     assert message_file_dir({**os.environ, SCRATCH: ""}) == paths.message_files_dir()
 
 
 @pytest.mark.parametrize("value", ["gone", "file", "link", "relative"])
-def test_a_scratch_folder_that_is_no_real_folder_is_passed_over(env, tmp_path, value,
+def test_a_scratch_dir_that_is_no_real_dir_is_passed_over(env, tmp_path, value,
                                                                 monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "real").mkdir()
@@ -100,7 +100,7 @@ def test_a_scratch_folder_that_is_no_real_folder_is_passed_over(env, tmp_path, v
         paths.message_files_dir()
 
 
-def test_asking_makes_nothing_and_naming_makes_a_private_folder(env):
+def test_asking_makes_nothing_and_naming_makes_a_private_dir(env):
     own = message_file_dir()
     assert own == paths.message_files_dir() and not own.exists()
     new = new_message_file()
@@ -111,7 +111,7 @@ def test_asking_makes_nothing_and_naming_makes_a_private_folder(env):
     assert files.is_private(own)
 
 
-def test_the_stamp_means_the_working_folder(env, scratch):
+def test_the_stamp_means_the_working_dir(env, scratch):
     stamped = {**os.environ, STAMP: "cwd"}
     assert message_file_dir(stamped) is None
     new = new_message_file(stamped)
@@ -123,7 +123,7 @@ def test_the_launchers_variable_is_the_launchers_own():
     assert message_dir.LAUNCHER_SCRATCH_ENV == scratch_mod.SCRATCH_ENV == SCRATCH
 
 
-def test_the_folder_is_declared_and_so_is_the_stamp():
+def test_the_dir_is_declared_and_so_is_the_stamp():
     row = module.STORES["message-files"]
     assert (row["root"], row["path"], row["private"]) == ("cache", "message-files", True)
     assert STAMP in module.SESSION_ENV and STAMP in module.INTERNAL_ENV
@@ -138,7 +138,7 @@ def test_two_names_are_two_files(env):
 
 @pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid")
                     or os.geteuid() == 0, reason="needs a folder this account can't write")
-def test_where_no_folder_can_be_made_the_name_is_one_for_the_working_folder(
+def test_where_no_dir_can_be_made_the_name_is_one_for_the_working_dir(
         env, tmp_path, monkeypatch):
     shut = tmp_path / "shut"
     shut.mkdir(mode=0o500)
@@ -150,7 +150,7 @@ def test_where_no_folder_can_be_made_the_name_is_one_for_the_working_folder(
     assert not new_message_file().outside, "a scratch folder that can't be written"
 
 
-def test_with_no_home_the_help_names_the_working_folder(env, monkeypatch):
+def test_with_no_home_the_help_names_the_working_dir(env, monkeypatch):
     def nowhere(_env=None):
         raise RuntimeError("no home")
 
@@ -175,7 +175,7 @@ def aged(path: Path, age_s: float) -> Path:
     return path
 
 
-def test_naming_a_file_removes_old_ones_comms_named_from_its_own_folder_alone(
+def test_naming_a_file_removes_old_ones_comms_named_from_its_own_dir_alone(
         env, scratch, monkeypatch):
     name = f"{PREFIX}{'0a' * 8}.json"
     kept = aged(write(scratch / name), 10 * 86400)
@@ -187,12 +187,12 @@ def test_naming_a_file_removes_old_ones_comms_named_from_its_own_folder_alone(
     young = aged(write(own / f"{PREFIX}{'1b' * 8}.json"), 3600)
     others = [aged(write(own / other), 2 * 86400)
               for other in ("message.json", f"{PREFIX}mine.json", f"{name}.bak")]
-    folder = own / f"{PREFIX}{'2c' * 8}.json"
-    folder.mkdir()
-    aged(folder, 2 * 86400)
+    inner_dir = own / f"{PREFIX}{'2c' * 8}.json"
+    inner_dir.mkdir()
+    aged(inner_dir, 2 * 86400)
     new_message_file()
     assert not old.exists()
-    assert young.exists() and folder.is_dir() and all(o.exists() for o in others)
+    assert young.exists() and inner_dir.is_dir() and all(o.exists() for o in others)
 
 
 # --------------------------------------------------------------- the help and the refusals
@@ -207,14 +207,14 @@ def test_the_help_names_a_new_file_outside_the_project_each_time(env, scratch, v
     assert "write it into the working folder" not in " ".join(first.split())
 
 
-def test_building_the_parser_or_another_verb_makes_no_folder(env, capsys):
+def test_building_the_parser_or_another_verb_makes_no_dir(env, capsys):
     cli.build_parser()
     with pytest.raises(SystemExit):
         cli.main(["whois", "--help"])
     assert not paths.message_files_dir().exists()
 
 
-def test_a_stamped_session_is_told_the_working_folder(env, scratch, monkeypatch, rig):
+def test_a_stamped_session_is_told_the_working_dir(env, scratch, monkeypatch, rig):
     monkeypatch.setenv(STAMP, "cwd")
     shown = help_of("send")
     assert "/" not in named_in(shown) and "delete yours after the send" in shown
@@ -264,7 +264,7 @@ def test_a_replys_file_is_removed_too(rig, reviewer, scratch):
     assert code == 0 and not path.exists(), out
 
 
-def test_a_relative_path_is_read_from_the_working_folder(rig, reviewer, scratch, tmp_path,
+def test_a_relative_path_is_read_from_the_working_dir(rig, reviewer, scratch, tmp_path,
                                                          monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
@@ -357,7 +357,7 @@ def test_a_removal_that_fails_is_one_note_and_the_send_stands(rig, reviewer, scr
     assert out.splitlines()[-1].startswith("sent ")
 
 
-def test_two_sessions_with_comms_own_folder_keep_their_files_apart(rig, reviewer, env):
+def test_two_sessions_with_comms_own_dir_keep_their_files_apart(rig, reviewer, env):
     mine, theirs = (write(Path(new_message_file().path), text)
                     for text in ("mine", "theirs"))
     code, out = send(rig, mine)

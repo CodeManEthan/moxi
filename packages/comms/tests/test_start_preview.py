@@ -733,10 +733,10 @@ def kinds(harness: str, **kw) -> set:
 @pytest.fixture
 def accepts(tmp_path, monkeypatch) -> dict:
     """The rows of a Claude Code launch in `acceptEdits` that may write a words file."""
-    folder = tmp_path / "scratch"
-    folder.mkdir()
-    monkeypatch.setenv("MOXI_LAUNCHER_SCRATCH", str(folder))
-    return {"permission_mode": "acceptEdits", "add_dir": [str(folder)]}
+    scratch_dir = tmp_path / "scratch"
+    scratch_dir.mkdir()
+    monkeypatch.setenv("MOXI_LAUNCHER_SCRATCH", str(scratch_dir))
+    return {"permission_mode": "acceptEdits", "add_dir": [str(scratch_dir)]}
 
 
 def claude_gives(mode: str | None, *flags) -> bool:
@@ -1021,7 +1021,7 @@ def test_a_launchers_preview_gives_the_launchs_answer(launched, harness, rows, g
     ("claude", {}, True), ("claude", {"permission_mode": "acceptEdits"}, False),
     ("codex", {}, False), ("codex", {"sandbox": "read-only"}, True),
     ("opencode", {}, True), ("pi", {}, False)])
-def test_a_launchers_launch_without_tools_keeps_the_working_folder_only_where_it_must(
+def test_a_launchers_launch_without_tools_keeps_the_working_dir_only_where_it_must(
         launched, harness, rows, keeps):
     _previewed, run = launched(harness, rows)
     env = run(is_served=False)
@@ -1033,7 +1033,7 @@ def test_a_launchers_launch_without_tools_keeps_the_working_folder_only_where_it
     ('sandbox_workspace_write = { writable_roots = ["/mine"] }\n', False),
     ("this is no TOML\n", True),
 ], ids=["kept-beside-the-scratch-folder", "unreadable-leaves-it-out"])
-def test_the_persons_own_codex_folders_count_as_at_the_launch(launched, text, given):
+def test_the_persons_own_codex_dirs_count_as_at_the_launch(launched, text, given):
     config = Path(os.environ["HOME"]) / ".codex/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(text, encoding="utf-8")
