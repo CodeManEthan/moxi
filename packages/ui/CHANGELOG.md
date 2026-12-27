@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A press in Home's Pinned list counts while the one before it is still being saved.
+  Unpin, `Alt+Up`, `Alt+Down` and dragging a row run in the order they were pressed. A
+  move uses the order as it stands when its turn comes, so `Alt+Down` three times moves
+  a pin three places. A press for a pin that has gone is left out, and a refusal still
+  shows its message while the presses after it go on.
+
 - In a simulated small install, Could add uses the core catalogue to include hidden
   dependencies and leaves out the list when their requirements are unknown.
 
