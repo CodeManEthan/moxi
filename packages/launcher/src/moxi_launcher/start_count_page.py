@@ -141,7 +141,7 @@ def read_start_texts(call: Any) -> dict[str, Any]:
             return _texts(state="error", detail=str(pagehandlers._refusal(exc)["problem"]),
                           why=WHY_FAILED)
         except Exception as exc:
-            pagehandlers._log_once(exc, "reading the start texts failed")
+            pagehandlers._log_once(exc, "reading the start texts failed", with_traceback=False)
             return _texts(state="error", detail=pagehandlers.UNEXPECTED.format(
                 type(exc).__name__), why=WHY_FAILED)
 
@@ -240,25 +240,23 @@ def _in_own_dir(launch: Mapping[str, Any]) -> dict[str, Any]:
     return {**launch, "values": values, "leave_out": leave_out}
 
 
-def _asked(launch: Mapping[str, Any], *, in_own_dir: bool) -> tuple[_Kept, str | None]:
-    """Ask the packages about `launch`: the count to keep, and its problem or None. Raises
-    a refusal on the way."""
+def _asked(launch: Mapping[str, Any], *, in_own_dir: bool) -> _Kept:
+    """Ask the packages about `launch`. Raises a refusal on the way."""
     body = _in_own_dir(launch) if in_own_dir else dict(launch)
     request, _ = pagehandlers.launch_request(body, str(uuid.uuid4()))
     is_home = False
     try:
-        job.placed(request)
+        job.placed(request, read_only_log=True)
     except job.NoPlace:
         request = replace(request, cwd=pagehandlers._home())
         is_home = True
-    composition = api.preview(request)
+    composition = api.preview(request, read_only_log=True)
     asked = api.start_count(request, composition)
     env = api.child_env(request, composition)
     cwd = str(getattr(asked.parts, "cwd", "") or "")
-    kept = _Kept(asked=asked, launch=launch, in_own_dir=in_own_dir,
+    return _Kept(asked=asked, launch=launch, in_own_dir=in_own_dir,
                  asked_at=time.monotonic(), harness=composition.harness, is_home=is_home,
                  cwd=cwd, home=start_count._home(env))
-    return kept, asked.problem
 
 
 def _rows(cost: Any, tokens: Any) -> list[dict[str, Any]]:
@@ -320,10 +318,10 @@ def _own(own: Any, tokens: Any, *, cwd: str, home: str | None) -> dict[str, Any]
             "this_folder_tokens": scope_tokens(THIS_DIR), "reasons": reasons}
 
 
-def _answer(kept: _Kept, count: str | None, off: Sequence[str] | None) -> dict[str, Any]:
-    """The answer of `kept` counted with `off`, under `count`."""
+def _answer(kept: _Kept, off: Sequence[str] | None) -> dict[str, Any]:
+    """The answer of `kept` counted with `off`, before an id is assigned."""
     shown = pagehandlers.harness_name(kept.harness)
-    said = {"count": count, "harness_name": shown, "is_home": kept.is_home,
+    said = {"harness_name": shown, "is_home": kept.is_home,
             "not_counted": start_count.not_counted(shown)}
     cost, problem = kept.asked.counted(off)
     if cost is None:
@@ -348,9 +346,12 @@ def start_count_now(body: Mapping[str, Any]) -> dict[str, Any]:
     count = body.get("count") or None
     kept = _kept_for(count, launch, in_own_dir=in_own_dir)
     if kept is None:
-        kept, problem = _asked(launch, in_own_dir=in_own_dir)
-        count = None if problem is not None else _keep(kept)
-    return _answer(kept, count, off)
+        count = None
+        kept = _asked(launch, in_own_dir=in_own_dir)
+    answer = _answer(kept, off)
+    if answer["state"] == "up":
+        answer["count"] = count or _keep(kept)
+    return answer
 
 
 def count_start(call: Any) -> dict[str, Any]:
@@ -362,7 +363,7 @@ def count_start(call: Any) -> dict[str, Any]:
             return _counted(state="error", detail=str(pagehandlers._refusal(exc)["problem"]),
                             why=WHY_REFUSED)
         except Exception as exc:
-            pagehandlers._log_once(exc, "counting a launch's start failed")
+            pagehandlers._log_once(exc, "counting a launch's start failed", with_traceback=False)
             return _counted(state="error", detail=pagehandlers.UNEXPECTED.format(
                 type(exc).__name__), why=WHY_FAILED)
 

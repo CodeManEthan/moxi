@@ -2971,7 +2971,7 @@ def _left_out(names: Sequence[str], typed: Mapping[str, object]) -> frozenset[st
 def resolve(request, *, presets: Presets | None = None,
             env: Mapping[str, str] | None = None,
             available: Callable[[str], bool] | None = None,
-            draw_name: bool = True) -> Resolved:
+            draw_name: bool = True, read_only_log: bool = False) -> Resolved:
     """Resolve one launch's values: shipped defaults, then `[defaults]`, then the one
     preset named, then the flags typed (`layered`), each row the request leaves out
     holding its shipped default, except that a seat or Codex launch that sets no
@@ -2985,7 +2985,8 @@ def resolve(request, *, presets: Presets | None = None,
     the launch itself, and still records the sequence's key. It resolves as that launch
     will all the same: with no `sequence_identity` it fills no name, but every decision
     that turns on a comms name (the mode, the posture brief, the headless rows, the
-    children's parent name, the links) sees one (`_STAND_IN`).
+    children's parent name, the links) sees one (`_STAND_IN`). With `read_only_log`,
+    the sequence's name lookup reads the launch log without migrating it.
     Then `_settle_recycle`: a relaunch set for a launch that
     can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
     relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
@@ -3063,7 +3064,7 @@ def resolve(request, *, presets: Presets | None = None,
         harness, target, identity, preset=preset, project=project, values=values,
         sources=sources, warnings=warnings, env=env, available=avail,
         sequence_identity=getattr(request, "sequence_identity", None),
-        draw_name=draw_name)
+        draw_name=draw_name, read_only_log=read_only_log)
     warnings += more
     identity = values.get("identity") or None
     # The name every decision below sees; the stand-in is never recorded or launched.
@@ -3153,6 +3154,7 @@ def _settle_identity_and_mode(
         env: Mapping[str, str] | None, available: Callable[[str], bool],
         sequence_identity: str | None = None,
         draw_name: bool = True,
+        read_only_log: bool = False,
 ) -> tuple[str, bool, list[str], str | None, bool]:
     """Fill a comms name for a fresh project preset launch that sets none: the request's
     already-drawn `sequence_identity`, else the next free name, checked in the scope the
@@ -3182,7 +3184,8 @@ def _settle_identity_and_mode(
         candidate = sequence_identity
         if candidate is None and draw_name:
             candidate, _ = agent_names.next_name(preset, project=own, env=env,
-                                                 available=available, scope=scope)
+                                                 available=available, scope=scope,
+                                                 read_only_log=read_only_log)
         if candidate is not None or not draw_name:
             try:
                 mode, turns, more = mode_of(harness, target, identity=candidate or _STAND_IN,

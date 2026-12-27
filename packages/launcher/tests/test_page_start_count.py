@@ -16,16 +16,19 @@ import dataclasses
 import json
 import logging
 import os
+import sqlite3
 import threading
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
 from moxi_dev.testing import toml_string
 from test_page import get, loopback, post, write_presets
+from test_page_name import settings_file
 
-from moxi_launcher import (api, first, page, pagehandlers, presets, slots, start_count,
-                           start_count_page)
+from moxi_launcher import (api, first, live, page, pagehandlers, presets, slots, start_count,
+                           start_count_page, store)
 
 turns = first.turns_api(quiet=True)
 PREVIEWS = "moxi.turns.start_previews"
@@ -242,6 +245,33 @@ def asks_again(body, old, asked):
     return said
 
 
+def test_a_failed_cost_has_no_count_id(work, asked, monkeypatch):
+    def fail(*_a, **_kw):
+        raise RuntimeError("the parts could not be counted")
+
+    monkeypatch.setattr(turns, "start_cost", fail)
+    said = count({"launch": launch(work)})
+    assert len(asked) == 1
+    assert (said["why"], said["detail"], said["count"]) == (
+        "failed", "the count failed (RuntimeError)", None)
+
+
+def test_failed_costs_leave_a_successful_count_in_place(work, asked, monkeypatch):
+    body = launch(work)
+    valid = up(count({"launch": body}))["count"]
+
+    def fail(*_a, **_kw):
+        raise RuntimeError("the parts could not be counted")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(turns, "start_cost", fail)
+        for one in range(start_count_page.KEPT_MAX):
+            assert count({"launch": launch(work, model=f"m{one}")})["why"] == "failed"
+    before = len(asked)
+    assert up(count({"launch": body, "count": valid}))["count"] == valid
+    assert len(asked) == before
+
+
 def test_an_id_that_is_gone_asks_again_and_gives_a_new_one(work, asked, monkeypatch):
     body = launch(work)
     first_id = up(count({"launch": body}))["count"]
@@ -321,10 +351,8 @@ def test_no_answer_and_no_log_line_holds_a_start_text(work, monkeypatch, caplog)
         "Toys", "Toys' tools"}
     assert said["own"]["this_folder_tokens"] > 0
     shown = json.dumps([said, texts])
-    logged = "\n".join(f"{record.getMessage()} {record.exc_text or ''}"
-                       for record in caplog.records)
     for mark in marks:
-        assert mark not in shown and mark not in logged
+        assert mark not in shown and mark not in caplog.text
 
 
 # -- turns absent or older, refusals and failures ------------------------------------------
@@ -389,7 +417,7 @@ def test_a_refusal_is_said_with_its_problem(work, asked):
     assert asked == []
 
 
-def test_a_count_that_raises_and_a_handler_that_raises_are_failed(work, monkeypatch, caplog):
+def test_collecting_parts_that_raises_is_failed(work, monkeypatch):
     def start_parts(request, **_kw):
         raise RuntimeError("words no answer shows")
     monkeypatch.setattr(turns, "start_parts", start_parts)
@@ -397,20 +425,67 @@ def test_a_count_that_raises_and_a_handler_that_raises_are_failed(work, monkeypa
     assert (said["why"], said["detail"], said["count"]) == (
         "failed", "the count failed (RuntimeError)", None)
 
-    def preview(request, **_kw):
-        raise KeyError("words no answer shows")
-    monkeypatch.setattr(api, "preview", preview)
-    caplog.set_level(logging.ERROR)
-    said = count({"launch": launch(work)})
-    assert (said["why"], said["detail"]) == ("failed",
-                                             pagehandlers.UNEXPECTED.format("KeyError"))
-    assert "words no answer shows" not in json.dumps(said)
-    assert [record.getMessage() for record in caplog.records] == [
-        "counting a launch's start failed (KeyError)"]
-    monkeypatch.setattr(turns, "start_plan", lambda *_a, **_kw: 1 / 0)
-    texts = get("/api/start-texts")[1]
-    assert (texts["why"], texts["detail"], texts["names"]) == (
-        "failed", pagehandlers.UNEXPECTED.format("ZeroDivisionError"), [])
+
+@pytest.mark.parametrize("route, what", [
+    ("/api/start-count", "counting a launch's start failed"),
+    ("/api/start-texts", "reading the start texts failed"),
+])
+def test_handler_errors_log_only_the_operation_and_type(work, monkeypatch, caplog, route, what):
+    marker = "SYNTHETIC-START-TEXT-MARKER"
+
+    def fail(*_a, **_kw):
+        raise RuntimeError(marker)
+
+    if route == "/api/start-count":
+        monkeypatch.setattr(api, "preview", fail)
+        said = count({"launch": launch(work)})
+        assert said["count"] is None
+    else:
+        monkeypatch.setattr(turns, "start_plan", fail)
+        status, said, _ = get(route)
+        assert status == 200 and said["names"] == []
+    assert (said["why"], said["detail"]) == (
+        "failed", pagehandlers.UNEXPECTED.format("RuntimeError"))
+    assert marker not in json.dumps(said)
+    assert f"{what} (RuntimeError)" in caplog.text
+    assert marker not in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+@pytest.mark.parametrize("version", [1, len(store.STEPS) - 1])
+@pytest.mark.parametrize("by_preset", [False, True], ids=["instance", "project-preset"])
+def test_count_uses_live_names_without_migrating_the_log(work, asked, monkeypatch, version,
+                                                       by_preset):
+    db = store.path()
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "STEPS", store.STEPS[:version])
+        with closing(store.connect()) as conn:
+            conn.execute(
+                "INSERT INTO launches (request_id, created_at, actor, harness, target, cwd, "
+                "identity, values_json, argv_json, env_json, posture, pid, state, updated_at) "
+                "VALUES (?, ?, 'test', 'claude', 'terminal', ?, 'desk-lead', ?, '[]', '{}', "
+                "'default', 321, 'running', ?)",
+                ("old", store.now(), str(work), json.dumps({"name": "work-1"}), store.now()))
+    before = db.read_bytes()
+    monkeypatch.setattr(live, "alive_now", lambda: lambda _row: True)
+    body = launch(work)
+    if by_preset:
+        write_presets('[project.desk]\nharness = "claude"\n')
+        monkeypatch.setattr(slots, "links", lambda name: name == "comms")
+        monkeypatch.setattr(presets, "comms_api", SimpleNamespace)
+        body["project_preset"] = "desk"
+    else:
+        settings_file('[name]\ntemplate = "<project>-<instance>"\n')
+
+    assert up(count({"launch": body}))["count"]
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == version
+    assert db.read_bytes() == before
+    [request] = asked
+    if by_preset:
+        assert request.name == "desk-helper"
+    else:
+        assert request.settings["name"] == "work-2"
 
 
 def test_a_broken_presets_file_is_said_by_both_routes(work):

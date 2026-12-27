@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The page's start count reads older launch logs without migrating them and keeps an id
+  only after the figures are ready. Both start routes log unexpected failures by type.
 - The launcher's page server adds `GET /api/start-texts`, the start texts a launch's
   switches can take away and what `[defaults]` leaves out, asking no package, and
   `POST /api/start-count`, turns' start count of a launch not saved yet, a folder of its
