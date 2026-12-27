@@ -1,0 +1,29 @@
+{
+  "tip": "279bec9ef2aafd466017f59a85267fa594c12059",
+  "base": "2d71795e060f881eee30be609b0be9df4266873d",
+  "command": "uv run --locked moxi-dev check --base 2d71795e060f881eee30be609b0be9df4266873d",
+  "exit": 1,
+  "packages": {
+    "moxi": "failed",
+    "launcher": "passed"
+  },
+  "failed_ids": [
+    "packages/moxi/tests/test_terminal_walk.py::test_live_a_run_whose_starter_ended_is_not_a_persons[shared]",
+    "packages/moxi/tests/test_terminal_walk.py::test_live_a_run_whose_starter_ended_is_not_a_persons[own]"
+  ],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[12-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 203,
+    "launcher": 9
+  },
+  "duration_s": 1727,
+  "failure_text": {
+    "packages/moxi/tests/test_terminal_walk.py::test_live_a_run_whose_starter_ended_is_not_a_persons[shared]": "        \"\"\"Nothing above the run shows an agent and its environment holds no mark, yet the\n        walk doesn't let it record: its starter has ended.\"\"\"\n        import json\n    \n        marks = {mark for row in harnesses.built_in().values() for mark in row.tool_marks}\n        env = {k: v for k, v in os.environ.items() if k not in {*marks, _mark.STARTED_BY_ENV}}\n        done = subprocess.run([sys.executable, \"-c\", _STARTER, _CUT_OFF, session], env=env,\n                              capture_output=True, text=True, timeout=90)\n        assert done.stdout.strip(), done.stderr\n        got = json.loads(done.stdout.strip().splitlines()[-1])\n>       assert got is not None and got[\"reason\"] == \"cut\", (got, done.stderr)\n                                   ^^^^^^^^^^^^^\nE       KeyError: 'reason'\n\ntests/test_terminal_walk.py:890: KeyError",
+    "packages/moxi/tests/test_terminal_walk.py::test_live_a_run_whose_starter_ended_is_not_a_persons[own]": "        \"\"\"Nothing above the run shows an agent and its environment holds no mark, yet the\n        walk doesn't let it record: its starter has ended.\"\"\"\n        import json\n    \n        marks = {mark for row in harnesses.built_in().values() for mark in row.tool_marks}\n        env = {k: v for k, v in os.environ.items() if k not in {*marks, _mark.STARTED_BY_ENV}}\n        done = subprocess.run([sys.executable, \"-c\", _STARTER, _CUT_OFF, session], env=env,\n                              capture_output=True, text=True, timeout=90)\n        assert done.stdout.strip(), done.stderr\n        got = json.loads(done.stdout.strip().splitlines()[-1])\n>       assert got is not None and got[\"reason\"] == \"cut\", (got, done.stderr)\n                                   ^^^^^^^^^^^^^\nE       KeyError: 'reason'\n\ntests/test_terminal_walk.py:890: KeyError",
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[12-hour]": "            found.get_by_role(\"button\", name=\"Save template\").click()\n        expect(found).to_have_count(0)\n>       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261227-0846-fresh-1 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261227-0846-fresh-1\">\u2026</button>\nE              - unexpected value \"Title: 20261227-0846-fresh-1\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261227-0846-fresh-1\"': 20261227-0846-fresh-1\n\ntests/test_browser_home_title.py:151: AssertionError"
+  },
+  "notes": "All static steps passed. The new test_live_a_run_whose_starter_ended_is_not_a_persons (both params) fails with KeyError 'reason' and failed its rerun alone too. The launcher title test failed once and passed alone. git 2.43.0 (PPA blocked); browser tests ran with preinstalled Chromium 1243 linked as 1248."
+}
