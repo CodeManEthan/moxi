@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
+  mentions Grok's own questions, such as the folder trust prompt, when the dashboard
+  does not get ready.
+
 - A stopped Codex session's patch can add a words file only at a new destination.
 
 - A stopped session may run comms' message verbs as the exact comms command comms
