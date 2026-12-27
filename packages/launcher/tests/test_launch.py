@@ -460,6 +460,25 @@ def test_a_launch_records_the_asking_runs_unit(
     assert env["MOXI_RUN_UNIT"] == f"{unit} 42 100.0"
 
 
+def test_a_queue_reuse_fork_records_the_asking_runs_unit(work, harness, monkeypatch):
+    monkeypatch.setattr(targets.Headless, "start",
+                        lambda self, launch: targets.Started("started", 0))
+    parent = replace(request(work, target="headless", brief="Build the base."),
+                     stable_prefix=True)
+    api.launch(parent)
+    fork = replace(parent, request_id="r2", session_id=None, actor="queue",
+                   queued=True, reuse=api.Reuse(SID, "fork"))
+    env = {key: value for key, value in os.environ.items() if key != "MOXI_LAUNCHER_REQUEST"}
+    env["MOXI_RUN_UNIT"] = "launcher/queue 42 100.0"
+    monkeypatch.setattr(proc, "alive", lambda ident: ident == proc.ProcId(42, 100.0))
+
+    api.launch(fork, env=env)
+
+    launched = row("r2")
+    assert launched.fork_of == SID
+    assert launched.values.get("run_unit") == "launcher/queue"
+
+
 @pytest.mark.parametrize("parent", ["parent-request", ""])
 def test_a_launch_from_a_session_does_not_look_up_the_unit(
         work, harness, no_exec, monkeypatch, parent):

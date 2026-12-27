@@ -992,8 +992,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         identity=resolved.identity, preset_kind=resolved.preset_kind,
         preset_name=resolved.preset_name, project_key=resolved.project_key))
     recorded = _recorded(request, resolved, values, lead=found_lead)
-    if (remote is None and REQUEST_ENV not in caller and reuse_parent is None
-            and not getattr(request, "replay", False)):
+    if remote is None and REQUEST_ENV not in caller and not getattr(request, "replay", False):
         if (unit := _asking_run_unit(caller)) is not None:
             recorded = {**recorded, store.RUN_UNIT: unit}
     conn = store.connect(env=env)
@@ -1674,22 +1673,9 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: person's API key, which each launch works out from its own environment, and the
 #: launch's lead (`lead.LEAD`), which goes back on its own field (`Replayed.lead`) and a
 #: fork never takes. The unit belongs to the original launch alone.
-_NOT_REPLAYED = (
-    "filled",
-    "mode",
-    "needs_guards",
-    "not_applied",
-    "off_posture",
-    "round_step",
-    "sources",
-    "stamps",
-    NAME_SEQUENCE,
-    lead_mod.LEAD,
-    own_key.RECORD,
-    presets.INBOX,
-    presets.MODE_FROM_DEFAULTS,
-    store.RUN_UNIT,
-)
+_NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
+                 presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
+                 "round_step", NAME_SEQUENCE, own_key.RECORD, lead_mod.LEAD, store.RUN_UNIT)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
