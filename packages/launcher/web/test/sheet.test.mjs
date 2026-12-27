@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { panelFields } from "../src/options-model.ts";
 import { parsePresets } from "../src/panel.ts";
 import {
   adoptForms, applyAnswer, askRemove, attachChild, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName,
@@ -154,6 +155,47 @@ test("find matches a row's label across groups and misses a row the sheet does n
   assert.deepEqual(found.map((line) => line.name), ["handoff"]);
   assert.equal(found[0].where, "Seat › Instructions");
   assert.equal(sheetMatches(sheet, "secret").length, 0);
+});
+
+/** A sheet whose catalog offers Start texts left out beside Instructions. */
+function offSheet(extra = []) {
+  const listed = [
+    field("instructions", { group: "seat", sub: "Instructions", label: "Instructions" }),
+    field("start_text_off", {
+      type: "list", group: "seat", sub: "Instructions", label: "Start texts left out",
+      doc: "Texts the agent starts without.",
+    }),
+    ...extra,
+  ];
+  const held = preset("seat", "planner", { harness: "claude", start_text_off: ["memory", "notes"] });
+  const filled = form([
+    row("harness", "claude", "preset"),
+    row("instructions", "", "shipped"),
+    row("start_text_off", ["memory", "notes"], "preset"),
+  ]);
+  const choice = { kind: "seat", name: "planner" };
+  return adoptForms(openSheet(held), presentFields(listed, filled, choice), filled, filled, false);
+}
+
+test("the sheet leaves start_text_off out of its groups and find still matches that one row", () => {
+  const sheet = offSheet();
+  const lines = sheetBlocks(sheet).flatMap((block) => block.subs.flatMap((sub) => sub.lines));
+  assert.equal(lines.some((line) => line.name === "start_text_off"), false);
+  const seat = sheetBlocks(sheet).find((block) => block.key === "seat");
+  const words = seat.subs.flatMap((sub) => sub.words).map((word) => word.text);
+  assert.equal(words.some((text) => text.includes("Start texts")), false);
+  assert.equal(panelFields(sheet.fields).some((item) => item.name === "start_text_off"), true);
+  for (const query of ["start texts", "start_text_off", "starts without", "start"]) {
+    const found = sheetMatches(sheet, query);
+    assert.deepEqual(found.map((line) => line.name), ["start_text_off"], query);
+    assert.equal(found[0].where, "Seat › Instructions");
+  }
+  assert.deepEqual(sheetMatches(sheet, "").map((line) => line.name), []);
+
+  const alone = offSheet().fields.filter((item) => item.name !== "instructions");
+  const only = { ...offSheet(), fields: alone };
+  assert.equal(sheetBlocks(only).some((block) => block.key === "seat"), false);
+  assert.equal(sheetMatches(only, "start_text_off")[0].where, "Seat › Instructions");
 });
 
 test("a save sends the preset's rows as shown, not the layers under it, and keeps a withheld text", () => {

@@ -1373,10 +1373,11 @@ own environment.
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
-launch that doesn't set it starts as it always does. In New agent, switch a text off in
-**At its start** to leave it out. The form saves the whole list when it differs from your
-defaults, including an empty list when you switch everything back on. In a preset it is
-a list, and on the command line one name each time:
+launch that doesn't set it starts as it always does. In New agent, and on a saved agent's
+side sheet, switch a text off in **At its start** to leave it out. The presets file still
+holds a list, and the command line still takes one name. The form saves the whole list
+when it differs from your defaults, including an empty list when you switch everything
+back on.
 
 ```toml
 [seat.reviewer]
@@ -5014,9 +5015,15 @@ field. `+ New project preset` and `+ New seat preset`, at the foot, open the she
 preset that does not exist yet. The sheet is the same form as Options, opened for the
 preset. A Preset group comes first: the name, the project, a seat's home and its comms
 identity, and, for a new preset, `Start from`, which copies your defaults or another
-preset of the same kind into the new one. Then every row of the preset's harness,
-including the place, the brief and the handoff. A row your defaults or the preset set
-says so under the row, and a row the preset sets offers `Clear`. Where projects is
+preset of the same kind into the new one. Under that group, once the form is in, **At its
+start** shows what each package adds at the agent's start, a switch where one is
+possible, and a total that follows the switches and the tool the sheet is set to. Your
+own instruction files are a line of their own, outside that total. The part takes the
+place of the Start texts left out row. Options, and a child preset's sheet, keep that
+list as a row. The line under the part says where the list came from, and `Clear` drops
+it. Then every row of the preset's harness, including the place, the brief and the
+handoff. A row your defaults or the preset set says so under the row, and a row the
+preset sets offers `Clear`. Where projects is
 installed, a project preset shows its agent names on a line with no field to edit: the
 names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
 would take (see "Project preset agent names"). The line lists the project's lead and

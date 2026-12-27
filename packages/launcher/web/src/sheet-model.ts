@@ -7,8 +7,12 @@
 // new preset also offers Start from, which copies another preset of the same kind, or
 // starts from the user's defaults with no rows set. Then every catalog row of the
 // preset's harness, in the catalog's groups, including the rows the Options panel leaves
-// out (the place, the first turn, the harness's own group). A group or a row the catalog
-// gains later arrives here with the others; nothing here is a fixed list of row names.
+// out (the place, the first turn, the harness's own group), except `start_text_off`.
+// The page draws the start-cost part in that row's place, so the groups and their
+// summaries leave it out. A subgroup or a group that then holds nothing is left out.
+// The find field still matches that row's label, name and doc, as that one row. A group
+// or a row the catalog gains later arrives here with the others; nothing here is a fixed
+// list of row names.
 // The launch's mode does not decide: a preset can set any row the install shows.
 //
 // A row says where its value came from. Shipped says nothing. The preset's own rows offer
@@ -509,8 +513,8 @@ export function leadLines(sheet: Sheet): SheetLine[] {
   return lines;
 }
 
-function looseFields(sheet: Sheet): PanelField[] {
-  return sheet.fields.filter((field) => inSheet(field) && said(field.group) === ""
+function looseFields(fields: readonly PanelField[]): PanelField[] {
+  return fields.filter((field) => inSheet(field) && said(field.group) === ""
     && !(LEAD_ROWS as readonly string[]).includes(field.name));
 }
 
@@ -537,16 +541,19 @@ function subOf(name: string, lines: SheetLine[]): SheetSub {
 }
 
 /** The Preset group, then the harness's group, then the Options panel's groups, then any
- * group those lists lack. A subgroup a listed group lacks follows the listed ones. */
-export function sheetBlocks(sheet: Sheet): SheetBlock[] {
-  const loose = looseFields(sheet).map((field) => lineFor(sheet, field));
+ * group those lists lack. A subgroup a listed group lacks follows the listed ones.
+ * `drawStart` keeps `start_text_off` for the find field. Otherwise that row is left out,
+ * and a subgroup or a group that then holds nothing is left out with it. */
+function blocksOf(sheet: Sheet, drawStart: boolean): SheetBlock[] {
+  const fields = drawStart ? sheet.fields : sheet.fields.filter((field) => field.name !== START_TEXT_OFF);
+  const loose = looseFields(fields).map((field) => lineFor(sheet, field));
   const lead = leadLines(sheet);
   const presetLines = [...lead, ...loose];
   const blocks: SheetBlock[] = [{
     key: "preset", title: PRESET_GROUP, subs: [subOf("", presetLines)], words: wordsOf(presetLines),
   }];
   const grouped = new Map<string, PanelField[]>();
-  for (const field of sheet.fields) {
+  for (const field of fields) {
     if (!inSheet(field) || (LEAD_ROWS as readonly string[]).includes(field.name)) continue;
     const key = said(field.group);
     if (key === "") continue;
@@ -573,6 +580,7 @@ export function sheetBlocks(sheet: Sheet): SheetBlock[] {
       if (rows.length === 0) continue;
       subs.push(subOf(name, rows.map((field) => lineFor(sheet, field))));
     }
+    if (subs.length === 0) continue;
     const lines = subs.flatMap((sub) => sub.lines);
     const title = key === MODEL_GROUP ? HARNESS_GROUP : known?.title ?? titled(key);
     blocks.push({ key, title, subs, words: wordsOf(lines) });
@@ -580,17 +588,24 @@ export function sheetBlocks(sheet: Sheet): SheetBlock[] {
   return blocks;
 }
 
+/** The Preset group, then the harness's group, then the Options panel's groups, then any
+ * group those lists lack. `start_text_off` is left out: the page draws the part there. */
+export function sheetBlocks(sheet: Sheet): SheetBlock[] {
+  return blocksOf(sheet, false);
+}
+
 function titled(key: string): string {
   const words = key.replace(/-/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** The rows the find field matches, in the sheet's order. An empty query matches nothing. */
+/** The rows the find field matches, in the sheet's order. An empty query matches nothing.
+ * `start_text_off` matches on its label, its name or its doc, as one row. */
 export function sheetMatches(sheet: Sheet, query: string): SheetLine[] {
   const asked = query.trim().toLowerCase();
   if (asked === "") return [];
   const out: SheetLine[] = [];
-  for (const block of sheetBlocks(sheet)) {
+  for (const block of blocksOf(sheet, true)) {
     for (const sub of block.subs) {
       for (const line of sub.lines) {
         const texts = [line.label, line.name, said(line.field.doc)];
