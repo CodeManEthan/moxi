@@ -1,0 +1,17 @@
+{
+  "tip": "568fbb0c61da594bbe844f8db2c41f47a96f3a83",
+  "base": "5003da1576b059a22d1f988f7a446386800c00be",
+  "command": "uv run --locked moxi-dev check --base 5003da1576b059a22d1f988f7a446386800c00be",
+  "exit": 0,
+  "packages": {
+    "usage": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "usage": 5
+  },
+  "duration_s": 705,
+  "notes": "git 2.43.0 (git-core PPA blocked by sandbox network); Chromium linked from preinstalled 1243 build as 1248. usage: 3492 passed, 5 skipped."
+}
