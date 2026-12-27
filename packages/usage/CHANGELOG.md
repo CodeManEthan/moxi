@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A words-file write in the message-file folder counts toward hand-in once the session
+  record shows it succeeded, even if its file is still on disk.
+
 - A stopped session may also write a words file for `moxi comms send --message-file` where
   comms has it go: a new `.json` file directly in the folder comms names for the session's
   message files, with `Write`, or added with `apply_patch` on Codex. Nothing else may be

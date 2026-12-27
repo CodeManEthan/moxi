@@ -99,11 +99,12 @@ program written for it.
 The operator's words reach a message from a shell only through a message file
 (`--message-file`), whose fixed mark is refused when whatever wrote the file changed it,
 since what changed the mark may have changed the words. No refusal or log line quotes
-the file. The file goes outside the project: in the scratch folder the launcher made for
+the file. The file goes in the scratch folder the launcher made for
 the launch, else in a folder of comms' own that only your user can open
 (`CACHE/comms/message-files`). After a send that was posted comms removes it, and removes
-nothing but the regular file it read, directly in that folder; in its own folder it also
-removes files it named that are older than a day. comms gives no agent a permission to
+nothing but the regular file it read, directly in that folder. A file in the working
+folder itself stays. Help also removes files comms named in its own folder more than a
+day ago. comms gives no agent a permission to
 write there: a launch that can't is told a file in its working folder, or gets the tools.
 The words still count only as the sender's credential does (see the README's
 "The operator's words in a message").

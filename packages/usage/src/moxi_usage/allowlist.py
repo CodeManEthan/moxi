@@ -502,6 +502,13 @@ def _words_file(p: str, cwd: object, roots: object,
     got = _inside(p, base, handoff_roots)
     if got is None:
         places = _abs_roots(words_dir()) if words_dir is not None else []
+        if places and isinstance(cwd, str) and os.path.isabs(cwd):
+            try:
+                if os.path.samefile(cwd, places[0]):
+                    places = []
+            except OSError:
+                if _same(_real(cwd), _real(places[0])):
+                    places = []
         got = _directly_in(joined, places[0]) if places else None
         if got is None:
             also = f" and not directly in the message-file folder {places[0]!r}" \

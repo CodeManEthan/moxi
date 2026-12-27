@@ -376,10 +376,16 @@ def _codex_options(request, *, served: bool) -> dict:
     """The thread parameters a previewed Codex launch runs with
     (`codex_wrapper.preview_options`). Raises `codex_wrapper.Refused` for rows the host
     refuses."""
+    from . import message_dir
     from .adapters import codex_wrapper
 
     settings = request.settings
     config = _words(_setting(settings, "config"))
+    if (scratch := _launch_scratch(request)) is not None:
+        _flag, item = codex_wrapper.option(
+            ["shell_environment_policy", "set", message_dir.LAUNCHER_SCRATCH_ENV],
+            str(scratch))
+        config = [*config, item]
     if roots := _codex_roots(request):
         # Before the row's own items, as the launcher writes them: one of those wins.
         _flag, item = codex_wrapper.option(["sandbox_workspace_write", "writable_roots"],

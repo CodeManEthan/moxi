@@ -241,14 +241,18 @@ def _answer(harness, *, cwd, env, command, flags, options, platform, read,
     unread = tuple(getattr(reading, "unread", ()) or ())
     if unread:
         return _unsure(f"a settings file can't be read ({_unread_text(unread[0])})")
-    place = _FilesDir(message_dir.unstamped_dir(env) if files_dir is None
-                           else Path(files_dir), will_be=files_dir is not None)
+    if files_dir is None:
+        place = _FilesDir(message_dir.unstamped_dir(env, cwd=cwd))
+    else:
+        same_as_cwd = message_dir.same_dir(files_dir, cwd or os.curdir)
+        place = _FilesDir(None if same_as_cwd else Path(files_dir), will_be=True)
     if harness == "claude":
         return _claude(reading, cwd=cwd, env=env, command=command, flags=flags,
                        platform=platform, place=place)
     if harness == "codex":
+        scratch = message_dir.launcher_scratch(env, must_exist=not place.will_be)
         return _codex(reading, cwd=cwd, command=command, options=options,
-                      platform=platform, place=place)
+                      platform=platform, place=place, scratch=scratch)
     if harness == "opencode":
         return _opencode(reading, env=env, options=options, platform=platform,
                          place=place)
@@ -581,7 +585,7 @@ def allow_rules(command: str) -> list[str]:
 
 # ---------------------------------------------------------------------------- Codex
 
-def _codex(reading, *, cwd, command, options, platform, place) -> Answer:
+def _codex(reading, *, cwd, command, options, platform, place, scratch) -> Answer:
     requirements = next((f for f in reading.files
                          if f.source == "managed" and Path(f.file).name == "requirements.toml"),
                         None)
@@ -602,7 +606,7 @@ def _codex(reading, *, cwd, command, options, platform, place) -> Answer:
     for where, table in _codex_tables(reading, project_dirs, Path(requirements.file).parent,
                                       options):
         for part in (table, *_table(table.get("profiles")).values()):
-            why = _codex_shell_gap(_table(part), platform)
+            why = _codex_shell_gap(_table(part), platform, scratch, will_be=place.will_be)
             if why:
                 return _unsure(f"{where} {why}")
     known = {Path(f.file).resolve() for f in reading.files if f.rules_only}
@@ -665,7 +669,7 @@ def _codex_tables(reading, project_dirs, system_dir, options):
             continue
 
 
-def _codex_shell_gap(table: Mapping, platform: str) -> str | None:
+def _codex_shell_gap(table: Mapping, platform: str, scratch, *, will_be: bool) -> str | None:
     """What in a Codex config `table` can leave the agent without a shell, or its shell
     without comms' variables; None for nothing."""
     if table.get("project_root_markers", [".git"]) != [".git"]:
@@ -677,8 +681,12 @@ def _codex_shell_gap(table: Mapping, platform: str) -> str | None:
     if isinstance(policy, Mapping) and all(
             _codex_keeps_env(key, value) for key, value in policy.items()):
         changed = policy.get("set", {})
-        for name in changed:
+        for name, value in changed.items():
             key = name.upper() if platform == "win32" else name
+            if key == message_dir.LAUNCHER_SCRATCH_ENV:
+                stamped = message_dir.launcher_scratch({key: value}, must_exist=not will_be)
+                if scratch is None or stamped is None or not message_dir.same_dir(scratch, stamped):
+                    return f"can replace {name} in its shell environment"
             if key in CODEX_SEND_ENV_KEYS or key.startswith(CODEX_SEND_ENV_PREFIXES):
                 return f"can replace {name} in its shell environment"
         return None

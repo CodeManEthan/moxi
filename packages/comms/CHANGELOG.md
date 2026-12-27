@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A message-file refusal names a fresh path and leaves drafts alone. Comms preserves
+  replacement drafts during cleanup and skips automatic cleanup in the working folder.
+  Codex keeps the comms tools when its shell policy can redirect the scratch stamp.
+
 - A message file (`--message-file`) goes outside the project and is removed once it is
   sent, so it no longer leaves a checkout unclean. The help and the refusals print the
   full path of a new file: in the launch's scratch folder, where the launcher made one,

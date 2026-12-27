@@ -3027,3 +3027,34 @@ def test_hand_in_counts_a_words_file_in_the_place_comms_names(where, messages, t
                            record_path=record.path())
         assert [(step.call_id, step.kind) for step in got.steps] == \
             [(call_id, "write") for call_id in ids]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("why", ["wrapper-keeps-cwd", "already-exists", "no-result-yet"])
+def test_hand_in_uses_the_guards_words_file_outcome(where, messages, tmp_path, harness, why):
+    live = dict(messages.env)
+    draft = os.path.join(messages.dir, "words.json")
+    if why == "wrapper-keeps-cwd":
+        live["MOXI_COMMS_MESSAGE_FILE_DIR"] = "cwd"
+    else:
+        Path(draft).write_text("{}", encoding="utf-8")
+    if harness == "claude":
+        latch()
+        run = Claude(tmp_path / "projects")
+        reason = written(where, draft, live)
+        call_id = run.use("Write", {"file_path": draft, "content": "{}"}, result=False)
+        if why != "no-result-yet":
+            run.t.tool_result(call_id, reason, is_error=True)
+    else:
+        codex_latch()
+        run = Rollout(tmp_path / "codex")
+        reason = stop.decide(codex_call(where, "apply_patch", {"command": patch(draft)},
+                                       env=live))
+        call_id = run.use("apply_patch", patch(draft), kind="custom_tool_call", result=False)
+        if why != "no-result-yet":
+            run.r.tool_output(call_id, f"Tool call blocked by PreToolUse hook: {reason}")
+    assert reason and ("outside the hand-off roots" if why == "wrapper-keeps-cwd"
+                       else "already exists") in reason
+    got = stop.hand_in(SESSION, harness=harness, stamps=messages.env, cwd=where.work,
+                       record_path=run.path())
+    assert got.seen and got.steps == ()

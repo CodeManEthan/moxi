@@ -1658,11 +1658,13 @@ def check_limit(words) -> float | None:
 
 
 def _step_kind(tool: str, tool_input, cwd, roots, listed, home,
-               stamped: str | None = None, ask_dir=None) -> tuple[str, float | None] | None:
+               stamped: str | None = None, ask_dir=None, *,
+               completed_write: bool = False) -> tuple[str, float | None] | None:
     """(kind, limit) of a call the stop would let a stopped run make; None for one it
     would refuse and for a `Read`. `stamped` is the run's stamped comms command, `ask_dir`
-    its `words_dir`. The call was made already, so a words file it wrote counts whether or
-    not it is still there."""
+    its `words_dir`. A recorded result that succeeded can count a new words file even
+    if the file is still there. A call outside the hand-in roots needs that result:
+    the wrapper can pick a different place from the one in the launch record."""
     from collections.abc import Mapping
 
     if tool == "comms":
@@ -1675,8 +1677,9 @@ def _step_kind(tool: str, tool_input, cwd, roots, listed, home,
     from .allowlist import AND, allowed, lex
 
     ok, _why = allowed(tool, tool_input, cwd, handoff_roots=roots, work_roots=(),
-                       commands=listed, home=home, words_files=True, words_dir=ask_dir,
-                       recorded=True)
+                       commands=listed, home=home, words_files=True,
+                       words_dir=ask_dir if completed_write else None,
+                       recorded=completed_write)
     if not ok:
         return None
     if tool != "Bash":
@@ -1718,8 +1721,8 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
     home = session_env.get("HOME")
     roots, listed = hand_in_roots(session_env), commands(env, session_env)
     stamped, ask_dir = comms_command(session_env), words_dir(session_env)
-    calls, ends, where = [], {}, None
-    kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ()) \
+    calls, results, refused_lines, where = [], {}, set(), None
+    kinds = ("tool_call", "tool_result") + (("marker", "hook") if harness == "codex" else ()) \
         + (("message",) if harness == OPENCODE else ())
     try:
         for record in sessions.records(source, kinds=kinds):
@@ -1730,8 +1733,13 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
                 where = said or where
             elif record.kind == "message":
                 where = _opencode_cwd(record) or where
+            elif record.kind == "hook":
+                if record.outcome == "refused" and record.event == "PreToolUse":
+                    refused_lines.add(record.at.get("line"))
             elif record.kind == "tool_result":
-                ends.setdefault(record.call_id, _time(record.time))
+                results.setdefault(record.call_id, (_time(record.time),
+                                                     record.is_error is True,
+                                                     record.at.get("line")))
             else:
                 calls.append((record, where))
     except (sessions.Unreadable, OSError) as exc:
@@ -1753,15 +1761,16 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
         if here is None and view[0] != "comms":
             return HandIn(session_id, harness, seen=False, path=path,
                           reason="the record names no folder a call runs in")
+        call_id = record.call_id if isinstance(record.call_id, str) else ""
+        ended, failed, line = results.get(call_id, (None, False, None))
+        completed_write = call_id in results and not failed and line not in refused_lines
         found = _step_kind(view[0], view[1], here, roots, listed, home, stamped,
-                           ask_dir)
+                           ask_dir, completed_write=completed_write)
         if found is None:
             continue
         start = _time(record.time)
-        call_id = record.call_id if isinstance(record.call_id, str) else ""
-        ended = None
-        if call_id in ends:
-            ended = ends[call_id] if ends[call_id] is not None else (start or 0.0)
+        if ended is None and call_id in results:
+            ended = start or 0.0
         steps.append(HandInStep(call_id, view[0], found[0], start, ended, found[1]))
     if not known:
         return HandIn(session_id, harness, seen=False, path=path,

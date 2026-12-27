@@ -1001,6 +1001,19 @@ def test_a_new_words_file_goes_directly_in_the_message_file_place(message_dir, h
 
 
 @pytest.mark.parametrize("how", ["write", "add"])
+def test_the_extra_message_file_place_excludes_the_working_dir(message_dir, how):
+    m = message_dir
+    judge = getattr(m, how)
+    new = os.path.join(m.work, "words.json")
+    ok, reason = judge(new, words_dir=lambda: m.work)
+    assert not ok and "outside the hand-off roots" in reason
+    child_dir = os.path.join(m.work, "messages")
+    os.mkdir(child_dir)
+    assert judge(os.path.join(child_dir, "words.json"),
+                 words_dir=lambda: child_dir) == (True, "")
+
+
+@pytest.mark.parametrize("how", ["write", "add"])
 def test_the_message_file_place_need_not_be_there_yet(message_dir, how):
     m = message_dir
     os.rmdir(m.messages)

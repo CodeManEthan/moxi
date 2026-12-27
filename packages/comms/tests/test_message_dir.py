@@ -195,6 +195,41 @@ def test_naming_a_file_removes_old_ones_comms_named_from_its_own_dir_alone(
     assert young.exists() and inner_dir.is_dir() and all(o.exists() for o in others)
 
 
+@pytest.mark.parametrize("place", ["scratch", "scratch-via-link", "cache"])
+def test_the_working_dir_is_never_used_for_automatic_removal(
+        env, rig, reviewer, scratch, tmp_path, monkeypatch, place):
+    work_dir = scratch
+    if place == "scratch-via-link":
+        alias = tmp_path / "alias"
+        try:
+            alias.symlink_to(scratch, target_is_directory=True)
+        except OSError:
+            pytest.skip("creating a directory symlink is unavailable")
+        work_dir = alias
+    if place == "cache":
+        monkeypatch.delenv(SCRATCH)
+        work_dir = Path(new_message_file().path).parent
+    monkeypatch.chdir(work_dir)
+    assert Path(named_in(help_of("send"))).parent == Path(".")
+    draft = aged(write(Path.cwd() / f"{PREFIX}{'ef' * 8}.json"), 2 * 86400)
+    assert send(rig, draft)[0] == 0
+    assert draft.is_file()
+    assert not new_message_file().outside and draft.is_file()
+
+
+@pytest.mark.parametrize("place", ["scratch", "cache"])
+def test_a_message_dir_below_the_working_dir_is_still_used(
+        env, rig, reviewer, scratch, monkeypatch, place):
+    if place == "cache":
+        monkeypatch.delenv(SCRATCH)
+    selected = Path(new_message_file().path).parent
+    monkeypatch.chdir(selected.parent)
+    draft = write(Path(named_in(help_of("send"))))
+    assert draft.parent == selected
+    assert send(rig, draft)[0] == 0
+    assert not draft.exists()
+
+
 # --------------------------------------------------------------- the help and the refusals
 
 @pytest.mark.parametrize("verb", ["send", "reply"])
@@ -203,7 +238,7 @@ def test_the_help_names_a_new_file_outside_the_project_each_time(env, scratch, v
     assert Path(named_in(first)).parent == scratch
     assert named_in(first) != named_in(second)
     assert "\\" not in named_in(first)
-    assert "Each message gets its own file" in first and "outside the project" in first
+    assert "Each message gets its own file" in first and "message-file folder" in first
     assert "write it into the working folder" not in " ".join(first.split())
 
 
@@ -228,6 +263,22 @@ def test_a_refusal_names_a_new_file_there(rig, reviewer, scratch, tmp_path):
     bad.write_text("{}", encoding="utf-8")
     code, out = send(rig, bad)
     assert code == 2 and Path(named_in(out)).parent == scratch, out
+
+
+def test_a_refusal_names_a_replacement_without_sweeping_old_drafts(rig, reviewer, env):
+    own = Path(new_message_file().path).parent
+    refused = own / f"{PREFIX}{'01' * 8}.json"
+    refused.write_text("{broken", encoding="utf-8")
+    other = write(own / f"{PREFIX}{'02' * 8}.json")
+    for draft in (refused, other):
+        aged(draft, 2 * 86400)
+    code, out = send(rig, refused)
+    assert code == 2 and "isn't one JSON object" in out
+    assert Path(named_in(out.removeprefix(f"--message-file {refused}: "))).parent == own
+    assert refused.read_text(encoding="utf-8") == "{broken"
+    assert other.is_file()
+    help_of("send")
+    assert not refused.exists() and not other.exists()
 
 
 def test_a_refusal_quotes_the_path_for_a_shell(env, tmp_path, monkeypatch):
@@ -350,11 +401,62 @@ def test_a_removal_that_fails_is_one_note_and_the_send_stands(rig, reviewer, scr
     def refuse(_step):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(message_dir, "files", SimpleNamespace(windows_retry=refuse))
+    monkeypatch.setattr(message_dir, "files", SimpleNamespace(
+        private_dir=message_dir.files.private_dir, windows_retry=refuse))
     code, out = send(rig, path)
     assert code == 0 and path.exists(), out
     assert out.count("NOTE: ") == 1 and "Permission denied" in out.splitlines()[0]
     assert out.splitlines()[-1].startswith("sent ")
+
+
+@pytest.mark.parametrize("case", ["first-attempt", "retry", "another-draft"])
+def test_a_draft_replaced_after_the_identity_check_is_preserved(
+        rig, reviewer, scratch, monkeypatch, case):
+    path = write(scratch / "m.json", "sent")
+    next_draft = write(scratch / "next.json", "unsent")
+    attempts = []
+
+    def replace_then_run(step):
+        if not attempts:
+            attempts.append(step)
+            if case == "retry":
+                def sharing_violation(*_args, **_kwargs):
+                    raise PermissionError("file is in use")
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(os, "unlink", sharing_violation)
+                    patch.setattr(os, "rename", sharing_violation)
+                    patch.setattr(os, "replace", sharing_violation)
+                    with pytest.raises(PermissionError, match="file is in use"):
+                        step()
+            os.replace(next_draft, path)
+            result = step()
+            if case == "another-draft":
+                write(path, "newer")
+            return result
+        return step()
+
+    monkeypatch.setattr(message_dir, "files", SimpleNamespace(
+        private_dir=message_dir.files.private_dir, windows_retry=replace_then_run))
+    code, out = send(rig, path)
+    assert code == 0 and path.exists(), out
+    if case == "another-draft":
+        assert message_file.read(path).text == "newer"
+        kept, = scratch.glob(".comms-sent-*/m.json")
+        assert message_file.read(kept).text == "unsent"
+        assert str(kept) in out
+    else:
+        assert message_file.read(path).text == "unsent"
+    assert bodies(rig) == ["sent"]
+
+
+def test_a_file_without_a_reliable_identity_stays(scratch, monkeypatch):
+    draft = write(scratch / "m.json")
+    info = draft.stat()
+    identity = (0, 0, info.st_size, info.st_mtime_ns)
+    monkeypatch.setattr(message_dir, "identity_of", lambda _info: identity)
+    assert message_dir.remove_sent(draft, identity) is False
+    assert draft.is_file()
 
 
 def test_two_sessions_with_comms_own_dir_keep_their_files_apart(rig, reviewer, env):

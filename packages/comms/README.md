@@ -1393,12 +1393,14 @@ count as the operator's:` and why.
 ### Where a message file goes
 
 `moxi comms send --help`, `moxi comms reply --help` and every refusal of a message file
-print the full path of a new file, another each time. It lies outside the project, so a
-checkout stays clean:
+print a fresh path:
 
 - in the launch's scratch folder, where the launcher made one (`MOXI_LAUNCHER_SCRATCH`);
-- else in comms' own private folder, `CACHE/comms/message-files`. Files comms named there
-  that are older than a day are removed when it names the next one.
+- else in comms' own private folder, `CACHE/comms/message-files`. Help removes files
+  comms named there more than a day ago. Refusals leave drafts in place.
+
+If the selected folder is the working folder itself, comms uses the working-folder
+instructions below. A scratch or cache folder below it still works as usual.
 
 Once the message is posted, comms removes the file and says so. Each file is sent once:
 name both recipients in one send, or write a new file for the second. comms removes only

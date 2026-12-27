@@ -882,6 +882,7 @@ def test_without_the_launchers_dir_comms_own_is_the_place(env, home, project):
     from moxi_comms import message_dir
 
     del env["MOXI_LAUNCHER_SCRATCH"]
+    env["MOXI_HOME"] = str(home / "moxi")
     own = message_dir.own_dir(env)
     got = judged(env, project, ACCEPT)
     assert got.sends is False and str(own) in got.why and got.lacks_only_dir
@@ -901,7 +902,7 @@ def test_another_sessions_stamp_changes_nothing(env, project, scratch):
 def test_with_no_dir_at_all_the_working_dir_is_judged(env, project, monkeypatch):
     from moxi_comms import message_dir
 
-    monkeypatch.setattr(message_dir, "unstamped_dir", lambda env: None)
+    monkeypatch.setattr(message_dir, "unstamped_dir", lambda env, *, cwd=None: None)
     assert judged(env, project, ACCEPT).sends
     assert shell_send.answer("opencode", cwd=project, env=env, command=BARE).sends
 
@@ -954,6 +955,30 @@ def test_workspace_write_sends_only_with_the_dir_among_its_roots(env, project, s
     assert got.sends is sends
     assert shell_send.answer("codex", cwd=project, env=env, command=BARE,
                              options=full_access()).sends
+
+
+@pytest.mark.parametrize("matches", [False, True], ids=["redirected", "launchers-stamp"])
+def test_codex_reach_accounts_for_the_scratch_path_in_the_tool_shell(
+        env, project, scratch, tmp_path, matches):
+    from moxi_comms import message_dir
+    from moxi_comms.adapters import codex_wrapper
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    shell_dir = scratch if matches else other_dir
+    _flag, stamp = codex_wrapper.option(
+        ["shell_environment_policy", "set", "MOXI_LAUNCHER_SCRATCH"], str(shell_dir))
+    _flag, roots = codex_wrapper.option(
+        ["sandbox_workspace_write", "writable_roots"], [str(scratch)])
+    options = codex_wrapper.preview_options(
+        "workspace-write", ["sandbox_workspace_write.network_access=true", roots, stamp],
+        served=True)
+    shell_env = {**env, **options["config"]["shell_environment_policy"]["set"]}
+    assert message_dir.message_file_dir(shell_env) == shell_dir
+    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options)
+    assert got.sends is (True if matches else None)
+    if not matches:
+        assert "MOXI_LAUNCHER_SCRATCH" in got.why
 
 
 def outside(env, project, rules=None, **more):
@@ -1022,6 +1047,7 @@ def test_opencodes_rules_from_two_files_count_only_where_all_allow(env, home, pr
 
 def test_opencodes_home_in_a_pattern(env, project):
     del env["MOXI_LAUNCHER_SCRATCH"]
+    env["MOXI_HOME"] = str(Path(env["HOME"]) / "moxi")
     for start in ("~", "$HOME"):
         assert outside(env, project, {f"{start}/*": "allow"}).sends, start
         assert outside(env, project, {f"{start}/elsewhere/*": "allow"}).sends is False, start

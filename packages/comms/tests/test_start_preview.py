@@ -927,6 +927,9 @@ LAUNCHES = [
     ("codex", {}, True),
     ("codex", {"config": ["sandbox_workspace_write.network_access=true"]}, False),
     ("codex", {"config": ["sandbox_workspace_write.network_access=true",
+                          'shell_environment_policy.set.MOXI_LAUNCHER_SCRATCH="/elsewhere"']},
+     False),
+    ("codex", {"config": ["sandbox_workspace_write.network_access=true",
                           'sandbox_workspace_write.writable_roots=["/elsewhere"]']}, True),
     ("codex", {"sandbox": "read-only"}, True),
     ("codex", {"sandbox": "danger-full-access"}, False),
@@ -1002,9 +1005,15 @@ def launched(tmp_path, monkeypatch, lookups):
     return compose
 
 
+def require_launch_host(harness):
+    if harness == "codex" and not moxi_turns.codex_host_available():
+        pytest.skip("turns' Codex host is unavailable")
+
+
 @pytest.mark.parametrize("harness, rows, given", LAUNCHES,
                          ids=[f"{h}-{json.dumps(r)[1:-1] or 'plain'}" for h, r, _ in LAUNCHES])
 def test_a_launchers_preview_gives_the_launchs_answer(launched, harness, rows, given):
+    require_launch_host(harness)
     previewed, run = launched(harness, rows)
     scratch = Path(previewed.env["MOXI_LAUNCHER_SCRATCH"])
     assert not scratch.exists()
@@ -1023,6 +1032,7 @@ def test_a_launchers_preview_gives_the_launchs_answer(launched, harness, rows, g
     ("opencode", {}, True), ("pi", {}, False)])
 def test_a_launchers_launch_without_tools_keeps_the_working_dir_only_where_it_must(
         launched, harness, rows, keeps):
+    require_launch_host(harness)
     _previewed, run = launched(harness, rows)
     env = run(is_served=False)
     assert "MOXI_COMMS_MCP_URL" not in env
@@ -1034,6 +1044,7 @@ def test_a_launchers_launch_without_tools_keeps_the_working_dir_only_where_it_mu
     ("this is no TOML\n", True),
 ], ids=["kept-beside-the-scratch-folder", "unreadable-leaves-it-out"])
 def test_the_persons_own_codex_dirs_count_as_at_the_launch(launched, text, given):
+    require_launch_host("codex")
     config = Path(os.environ["HOME"]) / ".codex/config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(text, encoding="utf-8")

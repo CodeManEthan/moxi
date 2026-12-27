@@ -664,7 +664,7 @@ def test_only_the_store_package_calls_moxi_store_connect():
     for path in SRC.rglob("*.py"):
         if (SRC / "store") in path.parents:
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if pattern.search(line):
                 found.append(f"{path.relative_to(SRC)}:{number}: {line.strip()}")
     assert found == []

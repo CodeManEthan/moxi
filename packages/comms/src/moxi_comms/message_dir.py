@@ -4,7 +4,7 @@ removal once it is sent.
 `moxi comms send --message-file` reads a file its sender writes first
 (`message_file.py`). In the working folder that file would stay behind, and a project's
 checkout would hold a file nobody meant to keep. So `message_file_dir(env)` names a
-folder outside the project:
+scratch or cache folder:
 
   * the launch's own scratch folder, where the launcher made one: `MOXI_LAUNCHER_SCRATCH`,
     when it is the absolute path of a real folder that is there;
@@ -15,9 +15,9 @@ folder outside the project:
     (`adapters.shell_send`). None too where no home folder places comms' own.
 
 Asking makes nothing. `new_message_file` names one new file there for a help or a
-refusal, and only it makes comms' own folder. It then also removes, from comms' own
-folder alone, regular files older than `KEEP_S` that carry a name it gave. Where the
-folder can't be made or written, it names a file in the working folder.
+refusal, and only it makes comms' own folder. Help removes regular files in comms' own
+folder that are older than `KEEP_S` and carry a name it gave. Where the folder is the
+working folder itself or can't be made or written, it names a file in the working folder.
 
 `remove_sent` removes a file whose message was posted, and only one that lies directly in
 the folder: never a link, a folder, a file further down or one anywhere else, and never a
@@ -32,6 +32,7 @@ import secrets
 import shlex
 import stat
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -100,27 +101,41 @@ def own_dir(env=None) -> Path | None:
         return None
 
 
-def unstamped_dir(env=None) -> Path | None:
+def same_dir(left, right) -> bool:
+    """Whether two paths name the same folder, using the disk's own rule for case when
+    both exist. A preview can name a scratch folder that is yet to be made."""
+    try:
+        return os.path.samefile(left, right)
+    except OSError:
+        return os.path.normcase(os.path.realpath(left)) == \
+            os.path.normcase(os.path.realpath(right))
+
+
+def unstamped_dir(env=None, *, cwd=None) -> Path | None:
     """`message_file_dir` with the wrapper's stamp left out: the folder a launch's test
     asks about before it stamps."""
-    return launcher_scratch(env) or own_dir(env)
+    found = launcher_scratch(env) or own_dir(env)
+    return None if found is not None and same_dir(found, cwd or os.curdir) else found
 
 
-def message_file_dir(env=None) -> Path | None:
+def message_file_dir(env=None, *, cwd=None) -> Path | None:
     """The folder a session with the environment `env` (this process's without one) writes
-    its message files in, or None for its working folder. Makes nothing."""
+    its message files in, or None for its working folder. `cwd` is the session's
+    working folder (this process's without one). Makes nothing."""
     env = os.environ if env is None else env
     if env.get(MESSAGE_FILE_DIR_ENV) == MESSAGE_FILE_CWD:
         return None
-    return unstamped_dir(env)
+    return unstamped_dir(env, cwd=cwd)
 
 
-def new_message_file(env=None, *, encoding: str | None = None) -> NewMessageFile:
+def new_message_file(env=None, *, encoding: str | None = None, sweep: bool = True,
+                     cwd=None) -> NewMessageFile:
     """A name for a new message file, another at every call. It makes comms' own folder
     where that is the one. `encoding` is the output's that will show the name: a path
-    that output might not show as it is gives a name in the working folder."""
+    that output might not show as it is gives a name in the working folder. A refusal
+    sets `sweep=False` to leave all drafts in place."""
     name = f"{PREFIX}{secrets.token_hex(8)}{SUFFIX}"
-    ready = _ready_dir(env)
+    ready = _ready_dir(env, sweep=sweep, cwd=cwd)
     if ready is not None:
         path = (ready / name).as_posix()
         if path.isprintable() and (path.isascii() or _is_utf8(encoding)):
@@ -132,15 +147,16 @@ def _is_utf8(encoding: str | None) -> bool:
     return (encoding or "utf-8").lower().replace("_", "-") in ("utf-8", "utf8", "utf-8-sig")
 
 
-def _ready_dir(env) -> Path | None:
+def _ready_dir(env, *, sweep: bool, cwd) -> Path | None:
     """`message_file_dir`, there and writable by this process, or None."""
-    found = message_file_dir(env)
+    found = message_file_dir(env, cwd=cwd)
     if found is None:
         return None
     try:
         if found == own_dir(env):
             files.private_dir(found)
-            _remove_old(found)
+            if sweep:
+                _remove_old(found)
         return found if files.writable(found) else None
     except (OSError, RuntimeError, ValueError):
         return None
@@ -174,35 +190,70 @@ def remove_sent(path, identity, env=None, *, cwd=None) -> bool | str:
     whose message was posted: True when it is gone by this call, False when it isn't one
     to remove (see the module's text), or why it couldn't be removed. `identity` is the
     `identity_of` of the file that was read."""
-    kept = message_file_dir(env)
-    if kept is None or identity is None:
+    kept = message_file_dir(env, cwd=cwd)
+    if kept is None or identity is None or not identity[1]:
         return False
     where = Path(path)
     if not where.is_absolute():
         where = Path(cwd if cwd is not None else os.getcwd()) / where
     try:
-        if not os.path.samefile(where.parent, kept) \
-                or not stat.S_ISREG(os.lstat(where).st_mode):
+        kept = kept.resolve()
+        if not os.path.samefile(where.parent, kept) or same_dir(kept, cwd or os.curdir):
             return False
-        # Read as the send read it, through a descriptor: on Windows the two ways of
-        # asking for a file's facts need not agree.
-        fd = os.open(where, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-        try:
-            now = identity_of(os.fstat(fd))
-        finally:
-            os.close(fd)
-        if now != identity:
+        where = kept / where.name
+        if _regular_identity(where) != identity:
             return False
     except (OSError, ValueError):
         return False
     try:
-        files.windows_retry(lambda: os.unlink(where))
+        holding_dir = Path(tempfile.mkdtemp(prefix=".comms-sent-", dir=kept))
+        try:
+            files.private_dir(holding_dir)
+            return _remove_captured(where, holding_dir / where.name, identity)
+        finally:
+            try:
+                holding_dir.rmdir()
+            except OSError:
+                pass  # A draft there may still need to be recovered.
     except FileNotFoundError:
         return False
     except OSError as exc:
         return exc.strerror or type(exc).__name__
-    return True
+
+
+def _regular_identity(path: Path) -> tuple[int, int, int, int] | None:
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        return None
+    # Use the same stat as the read. On Windows lstat can omit the device and inode.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
+        return identity_of(info) if stat.S_ISREG(info.st_mode) else None
+    finally:
+        os.close(fd)
+
+
+def _remove_captured(where: Path, captured: Path, identity) -> bool | str:
+    """Move the entry into a private folder in one rename, then verify the captured file.
+    A retry of the rename may capture something else. Restore it without replacing
+    anything written since the move, or give its recovery path."""
+    files.windows_retry(lambda: os.rename(where, captured))
+    why = None
+    try:
+        if _regular_identity(captured) == identity:
+            files.windows_retry(captured.unlink)
+            return True
+    except OSError as exc:
+        why = exc.strerror or type(exc).__name__
+    try:
+        if not stat.S_ISREG(captured.lstat().st_mode):
+            return f"a draft was kept at {captured}"
+        files.windows_retry(lambda: os.link(captured, where, follow_symlinks=False))
+        files.windows_retry(captured.unlink)
+    except OSError:
+        return f"a draft was kept at {captured}"
+    return why or False
 
 
 def output_encoding(out=None) -> str:
@@ -223,6 +274,7 @@ __all__ = [
     "output_encoding",
     "own_dir",
     "remove_sent",
+    "same_dir",
     "unstamped_dir",
     # keep-sorted end
 ]

@@ -268,7 +268,9 @@ def test_codex_reaches_the_config_layers_the_host_loads(project, tmp_path, layer
 
 
 @pytest.mark.usefixtures("judged_as_linux")
-def test_codex_keeps_tools_if_its_shell_overrides_the_claim_socket(project, tmp_path):
+def test_codex_keeps_tools_if_its_shell_overrides_the_claim_socket(
+        project, tmp_path, monkeypatch):
+    monkeypatch.setenv("MOXI_LAUNCHER_SCRATCH", str(tmp_path))
     flags = ["--sandbox", "danger-full-access", "--option",
              f"shell_environment_policy.set.MOXI_LAUNCHER_SCRATCH={json.dumps(str(tmp_path))}"]
     assert not codex_plan(*flags, cwd=project).gives_tools

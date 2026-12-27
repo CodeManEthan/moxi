@@ -360,7 +360,7 @@ def _take_message_file(args, ctx: Context):
     try:
         taken = message_file.read(path, new_file=functools.partial(
             message_dir.new_message_file, ctx.env,
-            encoding=message_dir.output_encoding(ctx.out)))
+            encoding=message_dir.output_encoding(ctx.out), sweep=False))
     except message_file.FileRefused as exc:
         log.info("message file refused: %s", exc.code)
         ctx.say(f"--message-file {path}: {exc} Nothing was sent.")
@@ -375,7 +375,7 @@ def _take_message_file(args, ctx: Context):
 MESSAGE_FILE_REMOVED = ("the message file was sent and is removed; write a new one for "
                         "another message")
 MESSAGE_FILE_LEFT = ("NOTE: the message was sent, but its message file could not be removed "
-                     "({why}); delete it yourself")
+                     "({why})")
 
 
 def _remove_message_file(args, ctx: Context, result: sending.SendResult, taken) -> None:
@@ -1731,7 +1731,7 @@ def _message_file_epilog(verb: str, new) -> str:
     more = ("For a second recipient, name\nboth in one send or write a new file."
             if verb == "send" else "For another reply, write\na new file.")
     if new.outside:
-        where, after = "to this new file, outside the project", (
+        where, after = "to this new file in the message-file folder", (
             "Each message gets its own file, and each file is sent once: this help names a\n"
             f"new one each time, and comms removes it after the send. {more}\n"
             "comms removes no file that lies anywhere else.\n")
