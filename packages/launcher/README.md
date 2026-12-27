@@ -1373,8 +1373,10 @@ own environment.
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
-launch that doesn't set it starts as it always does. In a preset it is a list, and on the
-command line one name each time:
+launch that doesn't set it starts as it always does. In New agent, switch a text off in
+**At its start** to leave it out. The form saves the whole list when it differs from your
+defaults, including an empty list when you switch everything back on. In a preset it is
+a list, and on the command line one name each time:
 
 ```toml
 [seat.reviewer]
@@ -5574,6 +5576,12 @@ Settings`. The form waits at most 10 seconds for each of the two reads it makes 
 opens, then goes on as if that read failed. A save has no time limit; while it is out the
 form says so. Cancel always closes the form and the save goes on: its outcome, with the
 agent's name, comes on the line under the row, and never changes a form opened after it.
+
+**At its start** shows what each package adds and updates Moxi's estimated total when you
+change a switch. Your own instruction files appear on a separate line outside that total.
+You can save while a count is running or after a count fails. If the form can't read the
+list of start texts, it uses your defaults and offers **Try again**.
+
 The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
 log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.

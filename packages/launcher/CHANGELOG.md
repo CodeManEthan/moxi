@@ -16,6 +16,9 @@
   `/m/ui/box/name/<name>` of a project of kind `agent` that is no seat's now puts the line
   on that project. Nothing links to the new addresses yet. They need the moxi-ui released
   with this launcher, whose shell shows them as Home.
+- New agent shows each package's estimated start cost, switches for start texts and a
+  total that updates when you use them. Your own instruction files have a separate
+  estimate. Saving the agent keeps your switch choices even while the count runs.
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.
