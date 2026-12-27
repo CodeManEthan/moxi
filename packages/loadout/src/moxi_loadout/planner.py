@@ -223,6 +223,8 @@ class Plan:
     copies: set[str] | None = None
     #: The harness table's names, in its order: the harnesses every item is planned for.
     harnesses: list[str] = field(default_factory=list)
+    #: The core's harness table, by name, whose folders win over loadout's own.
+    table: dict = field(default_factory=dict)
     #: Each project section's root, by the section's name, for those that resolved.
     roots: dict[str, str] = field(default_factory=dict)
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
@@ -301,12 +303,12 @@ def build(manifest: Manifest, machine, data: dict, *,
     from moxi import place
 
     rows, skipped = place.harnesses()
-    # A harness the core's table has no folder for (Pi) is loadout's own adapter row, and
+    # A harness the core's table has no folder for (Pi, Grok) is loadout's own adapter row, and
     # its placements get an explicit destination (`harness.place_dir`).
     every = takes.names(rows)
     given = [h for h in every if h not in absent]
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=every, project_dirs=dict(machine.project_dirs), absent=absent,
+                harnesses=every, table=rows, project_dirs=dict(machine.project_dirs), absent=absent,
                 scope=scope, planned=planned or {})
     plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
@@ -538,7 +540,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
             return want
         held = False
     if root is None:
-        dest = _own_dest(harness, kind, filename)
+        dest = _own_dest(plan, harness, kind, filename)
     else:
         project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
         if project_dir is None:
@@ -595,16 +597,16 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
     want.item = Item(want.source, want.harness, skill,
-                     dest=_own_dest(want.harness, "skill", skill))
+                     dest=_own_dest(plan, want.harness, "skill", skill))
     return want
 
 
-def _own_dest(harness: str, kind: str, filename: str) -> Path | None:
+def _own_dest(plan: Plan, harness: str, kind: str, filename: str) -> Path | None:
     """Where `filename` goes at user scope for a harness loadout places for by itself;
     None where the core's harness table gives the folder."""
     from moxi_loadout import harness as hz
 
-    place_dir = hz.place_dir(harness, kind)
+    place_dir = hz.place_dir(harness, kind, plan.table)
     return None if place_dir is None else place_dir / filename
 
 

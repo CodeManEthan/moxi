@@ -659,6 +659,7 @@ def test_items_give_descriptions_changes_and_an_uncommitted_mark(site, tree):
 
 def test_item_gives_the_document_files_forms_and_commits(site, tree):
     kit.use_pi()
+    kit.use_grok()
     body = read("/api/item", "section=user&kind=skill&name=review")
     assert (body["section"], body["kind"], body["name"]) == ("user", "skill", "review")
     assert "name: review" in body["text"] and body["text_truncated"] is False
@@ -1019,7 +1020,7 @@ def test_view_names_the_harnesses_on_this_machine_by_their_homes(lo, monkeypatch
     assert harness.present(table) == [h for h in table if h == "claude"]
     codex.mkdir()
     body = read("/api/view")
-    assert body["harnesses"] == [*table, "pi"]
+    assert body["harnesses"] == [*table, "pi", "grok"]
     assert body["present"] == [h for h in table if h in ("claude", "codex")]
     assert harness.present(["kestrel", "codex"]) == ["kestrel", "codex"]
 

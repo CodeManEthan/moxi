@@ -26,6 +26,7 @@ places (`moxi.paths.home`):
 - Pi: `$PI_CODING_AGENT_DIR`, else `~/.pi/agent`, as `moxi.paths.pi_agent_dir`
   resolves Pi's own path forms: `mcp.json`, `AGENTS.md` and `skills/`. Pi has no agent,
   hook or permission-rule form in loadout.
+- Grok: `$GROK_HOME`, else `~/.grok`: `config.toml`, `AGENTS.md`, `skills/` and `agents/`.
 
 Which harnesses there are, and the names of their files, is `moxi_loadout.takes`'s table.
 
@@ -109,11 +110,15 @@ def home(harness: str, env: Mapping[str, str] | None = None) -> Path:
     return found
 
 
-def place_dir(harness: str, kind: str) -> Path | None:
+def place_dir(harness: str, kind: str, table: Mapping = {}) -> Path | None:
     """The folder of `harness`'s that loadout places `kind` into by itself at user scope
-    (its row's `place_dirs`); None where the core's harness table says."""
+    (its row's `place_dirs`); None where the core's harness `table` (`moxi.place.harnesses`)
+    says: a row of the user's own that names a folder for the kind wins. Pi's folder is
+    always its own."""
     row = takes.ROWS.get(harness)
     if row is None or kind not in row.place_dirs:
+        return None
+    if harness != "pi" and harness in table and table[harness].harness_dir(kind) is not None:
         return None
     return home(harness) / row.place_dirs[kind]
 
@@ -163,8 +168,9 @@ def shown(names: Iterable[str], rows: Iterable[tuple[str | None, str, str | None
 
 
 def settings_file(harness: str) -> Path | None:
-    """The JSON file a harness's hooks and settings go in: Claude's `settings.json`,
-    Codex's `hooks.json`, OpenCode's `opencode.json`; Pi's MCP-only file is `mcp.json`."""
+    """The file a harness's hooks and settings go in: Claude's `settings.json`, Codex's
+    `hooks.json`, OpenCode's `opencode.json`, Grok's `config.toml`; Pi's MCP-only file is
+    `mcp.json`."""
     row = takes.ROWS.get(harness)
     return None if row is None else home(harness) / row.settings_name
 

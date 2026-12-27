@@ -88,9 +88,10 @@ import shutil
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from moxi import place
 from moxi.exit import ERROR, REFUSED
 
-from moxi_loadout import globalfile
+from moxi_loadout import borrowed, globalfile
 from moxi_loadout import harness as hz
 from moxi_loadout import hook_reach, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
@@ -1500,7 +1501,23 @@ def rows(run: Run) -> list[Row]:
 def sourced_rows(run: Run) -> list[tuple[Row, Action | None]]:
     """`rows`, each with the action it was read from (None for a row the run states
     without one: an item switched off, or one that can't be built)."""
-    return [(r, None) for r in run.rows] + [(row(a), a) for a in run.actions if _shown(a)]
+    return [(_with_borrowed(run, r), None) for r in run.rows] + [(row(a), a) for a in run.actions if _shown(a)]
+
+
+def _with_borrowed(run: Run, r: Row) -> Row:
+    """`r`, a row the run states without an action. Where its harness takes no item of the
+    kind and yet runs the copy loadout placed for another one, the reason says so."""
+    if not r.unsupported or not (borrows := borrowed.read_by(r.harness, r.kind)):
+        return r
+    file = hz.settings_file(borrows.owner)
+    for a in run.actions:
+        e = a.entry
+        if e is not None and e.item == f"{r.kind}:{r.name}" and e.harness == borrows.owner \
+                and place.target_key(e.file) == place.target_key(file) \
+                and row(a).state in ("ok", "partly"):
+            return replace(r, reason=f"{r.reason}, but {r.harness} runs the copy in "
+                                     f"{borrows.owner}'s {file.name} by itself")
+    return r
 
 
 def covers(scope, a: Action) -> bool:
@@ -1584,7 +1601,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         a.done, a.written = lead.done, lead.written
     _record(run, data, scope)
     return [row(a) for a in run.actions if covers(scope, a) and _shown(a)] + [
-        r for r in run.rows if _row_covered(scope, r)]
+        _with_borrowed(run, r) for r in run.rows if _row_covered(scope, r)]
 
 
 def _todo(run: Run, scope) -> tuple[list[Action], list[tuple[Action, Action]]]:

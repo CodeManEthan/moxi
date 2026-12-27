@@ -194,10 +194,23 @@ CODEX_TOOLS = (
 
 
 @dataclass(frozen=True)
+class Borrows:
+    """What a harness reads of another's own files by itself. `owner` is that harness and
+    `owner_dir` the one place it reads them in, whatever the owner's variable says. `key` is
+    the switch that stops it, under `[compat.<owner>]` in its `config.toml`, and `env` the
+    variable that wins over the key; `moxi_loadout.borrowed` reads both."""
+
+    owner: str
+    owner_dir: str
+    key: str
+    env: str
+
+
+@dataclass(frozen=True)
 class Takes:
     """One harness's row.
 
-    `settings_name` is the JSON file its hooks and settings go in and `global_name` its
+    `settings_name` is the file its hooks and settings go in and `global_name` its
     global text, both in its home (`moxi_loadout.harness.home`). `agent` is how it takes
     an agent file, and `agent_suffix` how that file's name ends there. `hook`,
     `permissions` and `mcp` are how it takes those kinds. `global_form` is how it gets
@@ -220,7 +233,9 @@ class Takes:
     there; none where hooks are Claude's own. `event_values` holds, for an event whose
     matcher is asked of a value, the values shown, where they aren't all of Claude's;
     `hook_limits` the seconds after which it stops an event's hook whatever the item asks.
-    `hook_trust` says that it skips a hook until the person has trusted it."""
+    `hook_trust` says that it skips a hook until the person has trusted it.
+
+    `borrows` says, by kind, which of another harness's files it reads by itself."""
 
     name: str
     settings_name: str
@@ -240,6 +255,7 @@ class Takes:
     event_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     hook_limits: Mapping[str, int] = field(default_factory=dict)
     hook_trust: bool = False
+    borrows: Mapping[str, Borrows] = field(default_factory=dict)
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -284,6 +300,15 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           mcp=Kind("pi-servers"),
           place_dirs={"skill": "skills"},
           presence_dirs=(".",)),
+    Takes("grok", "config.toml", "AGENTS.md",
+          agent=Kind(None, "loadout doesn't place agent files for Grok yet"),
+          hook=Kind(None, "loadout doesn't place hooks for Grok yet"),
+          permissions=Kind(None, "loadout doesn't write permission rules for Grok yet"),
+          mcp=Kind(None, "loadout doesn't write MCP servers for Grok yet"),
+          place_dirs={"skill": "skills", "agent": "agents"},
+          presence_dirs=(".",),
+          borrows={"hook": Borrows("claude", "~/.claude", "hooks",
+                                   "GROK_CLAUDE_HOOKS_ENABLED")}),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.
@@ -303,5 +328,5 @@ def with_own_keys(kind: str) -> list[str]:
     return [row.name for row in ROWS.values() if row.kind(kind).own_keys is not None]
 
 
-__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Kind", "Tool", "Takes",
+__all__ = ["CLAUDE_ALIASES", "CLAUDE_ONLY", "CLAUDE_VALUES", "MCP", "Borrows", "Kind", "Tool", "Takes",
            "ROWS", "TOML_HARNESS", "names", "with_own_keys"]
