@@ -66,7 +66,7 @@ import type { PinAnswer } from "./pin.ts";
 import type { Count } from "./home-count-model.ts";
 import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
-  DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
+  DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, PHONE_PX, RIGHT_DEFAULT, RIGHT_MAX,
   RIGHT_MIN, bothKey, canOpen, clampWidth, intent, isFilter, keysOn, layout, nudge, panelKey, readKept,
   readSections, stripCount, stripIndex, toggleTip, windowKind, writeKept,
 } from "./panel-model.ts";
@@ -138,7 +138,7 @@ export const BAND_STORAGE = "moxi-ui-band";
 
 /** The widths at which the band starts hidden on every page, opened by the page-name
  * button, and keeps no choice; shell.css lays it out one name per line there. */
-export const NARROW_BAND = "(max-width: 720px)";
+export const NARROW_BAND = `(max-width: ${PHONE_PX}px)`;
 
 /** Whether the band is shown for a choice `stored` in `BAND_STORAGE`, at a phone's width
  * or wider (`narrow`), in the window form or not: wider than a phone and outside the
@@ -1286,14 +1286,18 @@ export function boot(deps: ShellDeps): void {
   /** The band as the width and the person's choice leave it. */
   const settle = (): void => setOpen(bandStartsShown(chosen, narrow.matches, inWindowForm()));
   let wasNarrow = narrow.matches;
+  const settleWidth = (): boolean => {
+    if (wasNarrow === narrow.matches) return false;
+    wasNarrow = narrow.matches;
+    settle();
+    return true;
+  };
+  narrow.addEventListener("change", settleWidth);
   addEventListener("resize", () => {
-    // The band takes room above the frame. Settle it before handing off the scroll.
-    if (wasNarrow === narrow.matches) {
-      sides.draw();
-    } else {
-      wasNarrow = narrow.matches;
-      settle();
-    }
+    if (settleWidth()) return;
+    // Resize can reach the new width before the query does. Let its change settle
+    // the band before drawing the sides and handing off the scroll.
+    if (wasNarrow === (window.innerWidth <= PHONE_PX)) sides.draw();
   });
 
   const go = (): void => {

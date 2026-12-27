@@ -271,6 +271,18 @@ def test_home_keeps_the_piece_in_its_spot_through_layout_changes(render_shell, u
             assert page.evaluate(f"() => ({scroller})().scrollTop") == 90, page.viewport_size
 
     if change == "resize":
+        page.evaluate("""() => {
+          const shell = document.getElementById("moxi-shell");
+          const band = document.getElementById("moxi-pages");
+          let withSides = shell.hasAttribute("data-panels");
+          window.resizeHandoffs = [];
+          window.addEventListener("moxi-page-frame", () => {
+            const hasSides = shell.hasAttribute("data-panels");
+            if (hasSides === withSides) return;
+            withSides = hasSides;
+            window.resizeHandoffs.push({hasSides, bandHidden: band.hidden});
+          });
+        }""")
         for width in (700, 1280, 390, 1440):
             page.set_viewport_size({"width": width, "height": 900})
             if width > 720:
@@ -278,6 +290,12 @@ def test_home_keeps_the_piece_in_its_spot_through_layout_changes(render_shell, u
             else:
                 expect(_needs(page)).to_have_count(0)
             kept()
+        assert page.evaluate("window.resizeHandoffs") == [
+            {"hasSides": False, "bandHidden": True},
+            {"hasSides": True, "bandHidden": False},
+            {"hasSides": False, "bandHidden": True},
+            {"hasSides": True, "bandHidden": False},
+        ]
     elif change == "right block":
         page.evaluate("window.announceParts", ["feed"])
         expect(_needs(page)).to_be_visible()
