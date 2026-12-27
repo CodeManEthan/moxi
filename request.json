@@ -1,0 +1,37 @@
+{
+  "name": "box-focus-b1",
+  "commit": "64dee9d162682a38ae8a683e3135788821d17709",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "chromium",
+      "limit_minutes": 45,
+      "steps": [
+        {
+          "package": "launcher",
+          "files": [
+            "tests/test_browser_agents.py",
+            "tests/test_browser_home_band.py"
+          ],
+          "engine": "chromium",
+          "workers": 4
+        }
+      ]
+    },
+    {
+      "name": "firefox",
+      "limit_minutes": 45,
+      "steps": [
+        {
+          "package": "launcher",
+          "files": [
+            "tests/test_browser_agents.py",
+            "tests/test_browser_home_band.py"
+          ],
+          "engine": "firefox",
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}

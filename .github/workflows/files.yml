@@ -1,0 +1,109 @@
+# Named test files, at one commit, on GitHub's Windows or macOS: a run asked for with
+# `tools/ci/files.py start`, whose docstring says what a request holds and when a run is
+# green.
+# It runs on a push to a ci-full/files- branch alone. The pushed commit holds the request,
+# the program, this file and a .public-paths, and no other workflow, so none starts beside
+# it; its one parent is the commit to test. Each start pushes a branch of its own.
+# The first job, rows, reads the request on Linux and gives the matrix its rows: each
+# job's name, its runner, and the minutes GitHub lets it run, 15 more than the request's
+# limit, which the program holds itself. A refused request fails that job, and no other
+# starts.
+# Each job keeps the request and the program outside the checkout and then checks out the
+# tested commit, so the tests run in that commit's own tree with nothing added. No value
+# of a request but a row's reaches an expression, and none reaches a shell's line: the
+# job's name goes in by its environment.
+# Every job runs on GitHub's hosted runners; the variable MOXI_MAC_RUNNER moves a macOS
+# job as it does every other workflow's (ci.yml says how).
+# Actions are pinned to a release commit, with its version beside it.
+
+name: files
+
+on:
+  push:
+    branches: ["ci-full/files-*"]
+
+permissions:
+  contents: read
+
+env:
+  # GitHub's runners are slower than the machine the timed tests' budgets were set on:
+  # every upper bound of a timed test is multiplied by this factor.
+  MOXI_TEST_TIMED_SLACK: "2"
+
+jobs:
+  rows:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      jobs: ${{ steps.rows.outputs.jobs }}
+    steps:
+      # The request's commit and its parent, the tested one, which the checks read.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.12.19"
+          require-checksums: "true"
+          python-version: "3.12"
+      - name: the request's jobs
+        id: rows
+        run: uv run --no-project --python 3.12 python tools/ci/files.py rows
+
+  files:
+    needs: rows
+    if: ${{ !github.event.deleted }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.rows.outputs.jobs) }}
+    name: files (${{ matrix.name }})
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MOXI_MAC_RUNNER == 'mac-1' && fromJSON('["self-hosted","macOS","ARM64","moxi-mac-1"]') || matrix.os }}
+    timeout-minutes: ${{ matrix.limit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      # The request commit's files are all taken out first: a file both commits hold alike
+      # would otherwise stay as the request commit, which has no .gitattributes, wrote it.
+      - name: keep the request and the program, and check out the tested commit
+        shell: bash
+        run: |
+          cp tools/ci/files.py request.json "$RUNNER_TEMP/"
+          git rm -rfq .
+          git checkout --force --detach "HEAD^"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.12.19"
+          require-checksums: "true"
+          python-version: "3.12"
+      # Every job that runs a package's tests sets Node up from .nvmrc, so no package's
+      # tests depend on whether the runner has Node: some fail without it, others skip.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - name: install tmux, which the slots tests drive
+        if: runner.os == 'macOS'
+        run: brew install tmux
+      # macOS's own TMPDIR is long, under /var/folders: a socket under the tests' temp
+      # root exceeds Unix sockets' path limit, and the short path the code falls back
+      # to, in /private/tmp, is outside the test fence. With TMPDIR=/tmp the temp root
+      # and its sockets stay short and inside it.
+      - name: keep the temp root short
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=/tmp" >> "$GITHUB_ENV"
+      - name: the request's steps
+        shell: bash
+        env:
+          JOB: ${{ matrix.name }}
+        run: >-
+          uv run --no-project --python 3.12 python "$RUNNER_TEMP/files.py"
+          run --job "$JOB" --request "$RUNNER_TEMP/request.json" --to "$RUNNER_TEMP/kept"
+      - name: the log, the JUnit files and the failed browser tests' traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: files-${{ matrix.name }}
+          path: ${{ runner.temp }}/kept
+          if-no-files-found: ignore
