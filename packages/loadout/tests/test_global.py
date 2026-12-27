@@ -625,47 +625,75 @@ def test_grok_ignores_missing_imports_addresses_and_code_examples(lo):
     assert _grok_global(install.install()).state == "ok"
 
 
-@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
-def test_grok_sees_an_import_between_stray_backticks_in_separate_paragraphs(lo, global_mode):
+def _grok_import_rows(lo, global_mode, text):
     kit.use_grok()
     mode(lo, global_mode)
     claude = harness.global_file("claude")
     import_dir = lo if global_mode == "managed" else claude.parent
     import_dir.mkdir(parents=True, exist_ok=True)
     (import_dir / "extra.md").write_text("Imported text.\n", encoding="utf-8")
-    (lo / "global.md").write_text(
-        f"{TEXT}Press ` to quote.\n\n@extra.md\n\nThen ` again.\n", encoding="utf-8")
-    for out in (install.install(), install.status()):
-        row = _grok_global(out)
-        assert row.state == "partly" and "only Claude follows" in row.reason
+    (lo / "global.md").write_bytes((TEXT + text).encode("utf-8"))
+    return _grok_global(install.install()), _grok_global(install.status())
 
 
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
 @pytest.mark.parametrize("text", [
-    "Press ` to quote.\n# A heading\n@extra.md\nThen ` again.\n",
-    "Press ` to quote.\n- @extra.md\n- Then ` again.\n",
-    "Press ` to quote.\n> @extra.md\nThen ` again.\n",
-    "Press ` to quote.\n```\ncode\n```\n@extra.md\nThen ` again.\n",
+    pytest.param("Press ` to quote.\r\n\r\n@extra.md\r\n\r\nThen ` again.\r\n", id="blank-crlf"),
+    pytest.param("Press ` to quote.\n# A heading\n@extra.md\nThen ` again.\n", id="heading"),
+    pytest.param("Press ` to quote.\n- @extra.md\n- Then ` again.\n", id="list"),
+    pytest.param("Press ` to quote.\n> @extra.md\nThen ` again.\n", id="quote"),
+    pytest.param("Press ` to quote.\n```\ncode\n```\n@extra.md\nThen ` again.\n", id="after-fence"),
+    pytest.param("Press `\n---\n@extra.md\nThen `", id="setext-dashes"),
+    pytest.param("Press `\n===\n@extra.md\nThen `", id="setext-equals"),
+    pytest.param("Press `\n***\n@extra.md\nThen `", id="thematic-asterisks"),
+    pytest.param("Press `\n___\n@extra.md\nThen `", id="thematic-underscores"),
+    pytest.param("A paragraph.\n\n    code `\n\n@extra.md `", id="after-indented-code"),
+    pytest.param("    See @extra.md", id="indented-code"),
+    pytest.param("Type \\` to quote.\n@extra.md\nThen `", id="escaped-across-lines"),
+    pytest.param("Type \\` and see @extra.md before `.", id="escaped-opening"),
+    pytest.param("Use x` and see @extra.md before `.", id="opening-after-word"),
+    pytest.param("Use ` and see @extra.md before `x.", id="closing-before-word"),
+    pytest.param("> a `\n>\n> @extra.md b `", id="empty-quote-line"),
+    pytest.param("> a `\n>> @extra.md\n>> `", id="nested-quote"),
+    pytest.param("> # a `\n> @extra.md `", id="quoted-heading"),
+    pytest.param("> - a `\n> - @extra.md b `", id="quoted-list"),
+    pytest.param("- one\n    - two `\n    - @extra.md x`", id="nested-list"),
+    pytest.param("> Run `git\nlog` and see @extra.md in `x`.", id="wrapped-quote"),
+    pytest.param("Since `version\n2019. 1` see @extra.md in `x`.", id="wrapped-numeral"),
+    pytest.param("```x``` is code.\n\n@extra.md", id="inline-triple-backticks"),
+    pytest.param("- a\n\n  ```\n  code\n\nSee @extra.md", id="unclosed-list-fence"),
+    pytest.param("- a\n\n  ```\n  code\n\nSee @extra.md\n\n```\nc\n```", id="dedented-list-fence"),
+    pytest.param("  ```\n  @extra.md\n```", id="dedented-close"),
+    pytest.param("``` @extra.md\ncode", id="unclosed-fence-opening"),
+    pytest.param("```\n@extra.md\n~~~\n``\n``` trailing text", id="no-valid-close"),
+    pytest.param("> ```\n> @extra.md\n> ```", id="quoted-fence"),
+    pytest.param("    ```\n    @extra.md\n    ```", id="deep-fence"),
+    pytest.param("`See\n@extra.md` done.\n", id="multiline-span"),
+    pytest.param("``See\n@extra.md`` done.\n", id="multiline-double-span"),
+    pytest.param("Run `a\n@extra.md b` now", id="multiline-span-with-text"),
 ])
-def test_grok_sees_an_import_a_block_past_a_stray_backtick(lo, text):
-    kit.use_grok()
-    mode(lo, "managed")
-    (lo / "extra.md").write_text("Imported text.\n", encoding="utf-8")
-    (lo / "global.md").write_text(TEXT + text, encoding="utf-8")
-    row = _grok_global(install.install())
-    assert row.state == "partly" and "only Claude follows" in row.reason
+def test_grok_sees_an_import_outside_plain_code(lo, global_mode, text):
+    for row in _grok_import_rows(lo, global_mode, text):
+        assert row.state == "partly" and not row.mendable
+        assert "only Claude follows" in row.reason
 
 
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
 @pytest.mark.parametrize("text", [
-    "`See\n@extra.md` done.\n",
-    "``See\n@extra.md`` done.\n",
-    "See `@extra.md` done.\n",
+    pytest.param("See `@extra.md` done.\n", id="inline"),
+    pytest.param("See ``a ` @extra.md`` done.", id="inline-double"),
+    pytest.param("(`@extra.md`)", id="inline-parentheses"),
+    pytest.param("- `cat @extra.md`: x", id="inline-in-list"),
+    pytest.param("**`@extra.md`**", id="inline-bold"),
+    pytest.param("a ` q\n`@extra.md`", id="inline-after-stray-backtick"),
+    pytest.param("```\r\n@extra.md\r\n```\r\n", id="fenced-crlf"),
+    pytest.param("~~~md\n@extra.md\n~~~", id="tilde-fence"),
+    pytest.param("```py\n@extra.md\n````  \nx", id="longer-close"),
+    pytest.param("  ```\n  @extra.md\n\n   ```", id="indented-fence"),
 ])
-def test_grok_ignores_an_import_in_a_code_span_of_one_paragraph(lo, text):
-    kit.use_grok()
-    mode(lo, "managed")
-    (lo / "extra.md").write_text("Imported text.\n", encoding="utf-8")
-    (lo / "global.md").write_text(TEXT + text, encoding="utf-8")
-    assert _grok_global(install.install()).state == "ok"
+def test_grok_ignores_an_import_in_plain_code(lo, global_mode, text):
+    for row in _grok_import_rows(lo, global_mode, text):
+        assert row.state == "ok"
 
 
 def test_grok_places_its_text_when_claudes_home_is_elsewhere(lo, monkeypatch):
