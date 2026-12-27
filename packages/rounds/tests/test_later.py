@@ -3,6 +3,7 @@ the look that brings an item back."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
@@ -367,12 +368,85 @@ def test_add_with_a_project_has_no_round(lists):
     assert put(target=PROJ, until=("round:proj-a/x",)).item.round is None
 
 
-def test_words_that_only_name_a_stage_are_refused_with_what_to_write(lists):
-    for text in ("B7", "proj-a/x:B3"):
-        with pytest.raises(BadArgument) as raised:
-            put(text)
-        assert "--until" in raised.value.fix
-        assert "later stage" not in f"{raised.value.reason} {raised.value.fix}"
+def test_a_stage_in_place_of_words_is_an_item_that_starts_it(lists):
+    alone = put("B2", until=())
+    assert (alone.item.stage, alone.item.text, alone.item.until) == (
+        "proj-a/x:B2", "start proj-a/x:B2", ())
+    assert alone.event["stage"] == "proj-a/x:B2"
+    events.check(later.ADDED, {"id": "D1", "text": "start proj-a/x:B2", "until": [],
+                               "machine": HERE, "stage": "proj-a/x:B2"})
+    full = later.add(PROJ, "proj-a/x:B3", until=["2d"], by="scout", machine=HERE)
+    assert (full.item.stage, full.item.round) == ("proj-a/x:B3", None)
+    assert later.data(full.item, PROJ, NOW_S)["stage"] == "proj-a/x:B3"
+    assert later.body(full.item)["stage"] == "proj-a/x:B3"
+
+
+def test_a_stage_to_start_is_refused_when_not_planned_named_twice_or_of_no_round(
+        lists, add_project):
+    from moxi_rounds.errors import Refused
+
+    for text in ("B7", "proj-a/x:B9"):
+        with pytest.raises(Refused) as raised:
+            put(text, until=())
+        [unmet] = raised.value.unmet
+        assert "its stages are B1, B2, B3" in unmet.reason
+        assert unmet.fix == "moxi rounds show proj-a/x"
+    log.append(lists, "build.commissioned", {"stage": "B1", "build": "b1"}, by="planner")
+    with pytest.raises(Refused) as raised:
+        put("B1", until=())
+    assert "has a build" in raised.value.unmet[0].reason
+    put("B2", until=())
+    with pytest.raises(Refused) as raised:
+        put("proj-a/x:B2", until=(), target=PROJ)
+    assert "D1 of proj-a starts proj-a/x:B2 already" in raised.value.unmet[0].reason
+    assert "later wait proj-a D1" in raised.value.unmet[0].fix
+    with pytest.raises(BadArgument) as raised:
+        put("B2", until=(), target=PROJ)
+    assert "no round" in raised.value.reason
+
+
+@pytest.mark.parametrize(("target", "text", "first_target", "first_text"), [
+    ("proj-b", "proj-a/x:B2", "proj-a/x", "B2"),
+    ("proj-a/x", "B2", "proj-b", "proj-a/x:B2"),
+    ("proj-a", "x:B2", "proj-b", "proj-a/x:B2"),
+])
+def test_a_second_item_for_a_stage_is_refused_across_project_lists(
+        lists, add_project, tmp_path, target, text, first_target, first_text):
+    from moxi_rounds.errors import Refused
+
+    add_project("proj-b", notes_root=tmp_path / "other-notes")
+    first = put(first_text, until=("2d",), target=first_target)
+
+    with pytest.raises(Refused) as raised:
+        put(text, until=("3d",), target=target)
+
+    [unmet] = raised.value.unmet
+    assert unmet.reason.startswith(f"D1 of {first.project} starts proj-a/x:B2 already: ")
+    assert f"moxi rounds later wait {first.project} D1 --until WAIT" in unmet.fix
+    assert [(project, one.id) for project, one in later.gather(None)[0]] == [
+        (first.project, "D1")]
+
+
+def test_an_unreadable_other_projects_log_does_not_refuse_a_new_stage_item(
+        lists, add_project, tmp_path):
+    notes_dir = tmp_path / "other-notes"
+    add_project("proj-b", notes_root=notes_dir)
+    path = log.project_log(notes_dir / "rounds")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not JSON\n", encoding="utf-8")
+
+    assert put("B2", until=()).item.stage == "proj-a/x:B2"
+
+
+def test_here_moves_an_item_that_starts_a_stage_and_keeps_its_waits(lists):
+    put("B2", until=("2d",))
+    put()
+    moved = later.wait(PROJ, "D1", until=[], here=True, by="scout", machine=THERE)
+    assert moved.item.machine == THERE and len(moved.item.until) == 1
+    assert moved.item.until == later.read(PROJ)[1].find("D1").until
+    with pytest.raises(BadArgument) as raised:
+        later.wait(PROJ, "D2", until=[], here=True, by="scout")
+    assert "names none" in raised.value.reason and "--until" in raised.value.fix
 
 
 def test_add_needs_a_wait_code_can_read(lists):
@@ -501,6 +575,20 @@ def test_both_helps_say_a_small_fault_goes_on_the_small_fix_list(capsys):
         assert "A small fault never goes here, also when it has to wait for a build" in flat
         assert "moxi rounds fix add PROJECT NAME" in flat and "--after ROUND:B<n>" in flat
         assert "If it keeps no such list, mend the fault now." in flat
+
+
+def test_the_skill_says_to_write_the_item_and_which_list_takes_a_small_fault():
+    from importlib import resources
+
+    text = (resources.files("moxi_rounds") / "skills" / "moxi-rounds" / "SKILL.md"
+            ).read_text(encoding="utf-8")
+    section = " ".join(text.split("## Putting work off", 1)[1].split("\n## ")[0].split())
+    assert "write the item" in section and "quote its id" in section
+    assert "A small fault never goes on the put-off list, also when it has to wait" in section
+    assert "small-fix list (`moxi rounds fix add`, with `--after` for the build)" in section
+    assert "or where the project keeps its small faults" in section
+    assert {*re.findall(r"--[a-z][a-z-]*", section)} == {"--after"}
+    assert "If it keeps no such list, mend the fault now." in section
 
 
 def test_add_prints_the_id_what_it_waits_for_and_who_hears(lists, capsys):

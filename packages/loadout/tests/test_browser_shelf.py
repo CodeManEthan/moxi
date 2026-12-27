@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import loadout_kit
 import page_kit as kit
 from moxi_loadout import copyback
 import pytest
@@ -65,7 +66,12 @@ def test_shelf_leads_with_needs_and_groups_every_source(world):
     expect(needs.locator('[data-line="others"]')).to_have_text(
         re.compile(r"^The other \d+ are placed as you chose$"))
     expect(needs.locator('[data-line="counts"]')).to_have_count(0)
-    expect(needs.locator(".prob")).to_have_count(2)
+    expect(needs.locator(".prob")).to_have_count(3)
+    # Codex runs a hook only once the person has trusted it there.
+    hook = needs.locator('.prob[data-word="holds partly"]')
+    expect(hook.locator('[data-line="sentence"]')).to_have_text(
+        "The hook guard-rm is in place and holds only partly")
+    expect(hook.locator('[data-line="fix"]')).to_contain_text("type /hooks and trust it there")
     expect(panel.get_by_role("heading", name="Yours")).to_be_visible()
     expect(panel.get_by_role("heading", name=re.compile("Held by projects"))).to_be_visible()
     expect(kit.shelf_row(panel, "tidy-notes")).to_contain_text("A skill.")
@@ -92,7 +98,8 @@ def test_an_item_that_holds_partly_says_so_and_what_mends_it(world):
     path.write_text(json.dumps(config), encoding="utf-8")
     kit.moxi(world.shell, "loadout", "install", "--user", check=False)
     panel = kit.open_page(world.page)
-    problem = panel.locator('[data-group="placed"] .prob[data-word="holds partly"]')
+    problem = panel.locator('[data-group="placed"] .prob[data-word="holds partly"]').filter(
+        has_text="no-push")
     expect(problem.locator('[data-line="sentence"]')).to_have_text(
         "The permission rule no-push is in place and holds only partly")
     expect(problem.locator('[data-line="fix"]')).to_contain_text("move yours above it")
@@ -343,6 +350,15 @@ def test_a_kept_line_stays_until_dismissed_and_never_takes_the_copy(world):
     assert copy.exists()
 
 
+def test_another_harnesss_agent_says_why_it_cant_move_in(world):
+    loadout_kit.agent(world.home / ".codex" / "agents" / "loose-agent.md", "loose-agent")
+    panel = kit.open_page(world.page)
+    press(kit.shelf_row(panel.locator('[data-shelf-section="strays"]'), "loose-agent"))
+    pane = panel.locator('[slot="pane"]')
+    expect(pane.locator('[data-line="not-taken"]')).to_contain_text("its limits would be lost")
+    expect(pane.get_by_role("button", name="Move into your loadout…")).to_have_count(0)
+
+
 def test_move_in_lists_a_stray_for_every_harness(world):
     stray = world.home / ".claude" / "skills" / "loose-end"
     stray.mkdir(parents=True)
@@ -548,6 +564,18 @@ def with_long_names(world) -> None:
         '"release-checklist"]', f'"release-checklist", "{LONG}"]', 1), encoding="utf-8")
 
 
+def with_a_limited_agent(world) -> None:
+    """An agent that may only read, placed for the user: what Codex can't take away from it
+    and what a project can add to it in OpenCode are the longest reasons the page shows."""
+    (world.dir / "agents" / "site-reader.md").write_text(
+        "---\nname: site-reader\ndescription: Reads the site.\ntools: Read, Grep, Glob\n---\n"
+        "You read.\n", encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "add", "agent", "site-reader", "--user", check=False)
+    states = {row["harness"]: row["state"] for row in kit.status(world.shell)["rows"]
+              if (row["scope"], row["kind"], row["name"]) == ("user", "agent", "site-reader")}
+    assert (states["codex"], states["opencode"]) == ("partly", "partly"), states
+
+
 def focused_row(panel) -> str | None:
     """The name of the shelf row that has the focus, if a row has it."""
     return panel.evaluate("""(page) => {
@@ -646,7 +674,7 @@ def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_ch
     panel = kit.open_page(world.page)
     expect(kit.shelf_row(panel, LONG).locator(".c-does")).to_have_text(LONG_DOES)
     expect(panel.locator(f'[data-unlisted*="{UNLISTED}"]')).to_have_count(1)
-    expect(panel.locator('[data-group="placed"] .prob')).to_have_count(3)
+    expect(panel.locator('[data-group="placed"] .prob')).to_have_count(4)
     ui_clip_check(world.page)
     # With the long skill open, at the desk's widths: in a phone's pane the kit's four
     # `Read it as` tabs scroll sideways, as the kit's tabs do.
@@ -662,12 +690,25 @@ def test_no_text_is_cut_with_long_names_and_with_the_pane_open(world, ui_clip_ch
     expect(frame).to_have_attribute("open", "")
 
 
+def test_the_long_reasons_of_a_limited_agent_are_shown_whole(world, ui_clip_check):
+    with_a_limited_agent(world)
+    panel = kit.open_page(world.page)
+    ui_clip_check(world.page)
+    # With the agent open, at the desk's widths, since an agent has the tabs too.
+    press(kit.chevron(kit.shelf_row(panel, "site-reader")))
+    pane = panel.locator('[slot="pane"]')
+    expect(pane).to_contain_text("nothing in codex takes")
+    ui_clip_check(world.page, widths=(1280, 1440, 1920))
+    expect(pane).to_contain_text("nothing in codex takes")
+
+
 # The Loadout page's render test: every section, with needs, the folder's lines, long names
 # and descriptions; then with an item open in the pane (a hook: no `Read it as` tabs, which
 # scroll sideways in a phone's pane).
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
+    with_a_limited_agent(world)
     with_long_names(world)
     stray = world.home / ".claude" / "skills" / "loose-end"
     stray.mkdir(parents=True)

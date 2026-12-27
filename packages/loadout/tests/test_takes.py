@@ -65,8 +65,22 @@ def test_a_kind_a_harness_does_not_take_says_so():
     for row in takes.ROWS.values():
         for kind in ("agent", "hook", "permissions", "mcp"):
             assert (row.kind(kind).form is None) == bool(row.kind(kind).off), (row.name, kind)
-        if not all(row.kind(kind).confirmed for kind in ("hook", "permissions", "mcp")):
-            assert row.unconfirmed, row.name
+
+
+def test_a_harness_that_gets_a_made_agent_file_names_its_tools():
+    for row in takes.ROWS.values():
+        assert bool(row.tools) == (row.agent.form in convert.CONVERTERS), row.name
+        own = [name for tool in row.tools if not tool.part for name in tool.names]
+        assert len(own) == len(set(own)), row.name
+
+
+def test_a_tools_names_in_claude_are_the_ones_the_table_uses():
+    for row in takes.ROWS.values():
+        for tool in row.tools:
+            assert not set(tool.claude) & (
+                set(takes.CLAUDE_ALIASES) | takes.CLAUDE_ONLY), tool
+            # Only a call that reaches a hook can arrive otherwise than in Claude.
+            assert tool.hook_names or not tool.hook_gap, tool
 
 
 #: Where a harness's name stands in a tuple, list, set or dict outside the table, by file

@@ -156,7 +156,7 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
                   notes=("codex agent rev: dropped model",)),
             _want("user", "agent", "rev", "codex", source=source, generated=(
                 "/g/rev.toml", b"name = 'rev'\n", None), notes=(
-                "codex agent rev: dropped model", "codex agent rev: dropped tools",
+                "codex agent rev: dropped model", "codex agent rev: dropped color",
                 "codex agent other: dropped model")),
         ]),
         outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
@@ -164,7 +164,7 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(itemfacts, "codex_agents_off", lambda: False)
     forms = {form["harness"]: form for form in itemfacts._forms(done, "user", "agent", "rev", source)}
     assert forms["claude"]["losses"] == []
-    assert forms["codex"]["losses"] == ["dropped model", "dropped tools"]
+    assert forms["codex"]["losses"] == ["dropped model", "dropped color"]
     assert forms["codex"]["text"] == "name = 'rev'\n"
     assert forms["claude"]["text"].endswith("Review.\n")
     assert (forms["opencode"]["state"], forms["opencode"]["text"]) == ("not-given", None)

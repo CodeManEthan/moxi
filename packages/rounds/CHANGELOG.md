@@ -14,6 +14,22 @@
   `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
   decision's follow-up.
 
+- Rounds' doctor rows come in a few seconds with hundreds of long round logs. The
+  leftovers row reads only the logs that name a folder still on this machine, and the
+  queue file is parsed once. The index row holds every log against the bytes the index
+  was made from, works out the 50 logs written last again, and says so. A lane's
+  preflight that a check got through there in the last 12 hours is not run again: the
+  row says when it passed.
+- Put-off builds still start on the writing machine after another machine sends the
+  notice. The start limit applies across repeated looks in one queue tick, and adding
+  a second open item for the same stage identifies the existing item across projects.
+- `moxi rounds later add ROUND B7` puts off a build: once its waits came and the stage
+  is all planned, its brief given ahead, the queue's next tick starts it with the
+  self-start's own steps, also with `start_when_ready` off. Only the tick starts it, up to
+  `drive.per_tick`; a parked stage starts nothing until its release, and what is missing
+  is told once. `later wait PROJECT D4 --here` moves such an item to this machine. A
+  question parked until a stage that left its plan, or until a round that was dropped,
+  now reads as open.
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as

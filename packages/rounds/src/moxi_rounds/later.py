@@ -1,16 +1,17 @@
 """Put-off work: a project's list of what is put off, each with what it waits for.
 
 An *item* is one thing put off. It holds its id `D<n>` (one count per project), what is
-put off in words, its *waits*, the round it came from, an owner if one was named, its
-writer, time and machine, and, where the user asked for the work, the pointer to where
-they said so (`record`). An item is *waiting*, *due* (its wait came, never can, or
-can't be read) or *ended*: done, removed, or started.
+put off, its *waits*, the round it came from, an owner if named, its writer, time and
+machine, and, where the user asked for the work, the pointer to where they said so
+(`record`). An item is *waiting*, *due* (its wait came, never can, or can't be read)
+or *ended*: done, removed, or started.
 
 **The list** is kept in the project's own log, beside the small fixes', never in a
 round's, so a round's close or drop takes no item with it and no item holds a close. It
 is these events and nothing else:
 
-    later.added    the item, as above, with `landed_stage` for a landing reminder
+    later.added    the item, as above, with `stage` for a build to start or
+                   `landed_stage` for a landing reminder
     later.unread   a wait can't be read (`read` false), or can again (`read` true)
     later.due      the item is due: `why` (`come`, `never`, `unread`, `landed`) and the `reason`
     later.taken    another machine took the item over to send its message
@@ -32,7 +33,10 @@ names no item the list holds, or one the item's state does not take, changes not
 over every project reads the index and opens no log while no item is open.
 
 **The writes.** `add` puts an item on the list of a project, or of a round's project
-with that round as its own; `wait` sets what it waits for again; `done` and `remove` end
+with that round as its own; one that names a stage in place of words is the leave to
+start that stage once it is all planned (`starting.planned`), which only the queue's tick
+does (`later_look`); `wait` sets what it waits for again, or with `here` moves an item that
+names a stage to this machine; `done` and `remove` end
 it. Each writes one event under the project's lock through `write.record`, after its
 gates read the list as the lock found it. `add` and `wait` read each wait first and
 refuse one that has come or can never come, since there is nothing to wait for then.
@@ -45,6 +49,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 
 # keep-sorted start
@@ -170,7 +175,8 @@ class Item:
     `waits_at` and `waits_n` the time and log line that set it, `machine` the machine it
     belongs to; `due_at`, `why` and `reason` say since when and why it is
     due; `unread` maps each wait that can't be read to when that was first written;
-    `taken_by` is the machine that took it over and `taken_at` when; `tellings` are
+    `taken_by` is the machine that took it over and `taken_at` when; `stage` is the
+    stage an item starts, `<project>/<slug>:B<n>`, None for words; `tellings` are
     its messages since `waits_at`, oldest first; `passed` the names it passed over
     since then, because they can't get mail; `told` what was delivered of it since then
     (`TOLD_DUE`, a dropped build's line). `landed_stage` identifies the stage whose
@@ -198,6 +204,7 @@ class Item:
     told: tuple[str, ...] = ()
     ended: Ended | None = None
     waits_n: int = 0
+    stage: str | None = None
     landed_stage: str | None = None
 
     @property
@@ -288,6 +295,8 @@ def fold(events: Iterable[Mapping], *, seeds: Iterable[Item] = ()) -> Listing:
         item = found.get(item_id) if isinstance(item_id, str) else None
         if kind == ADDED:
             if is_id(item_id) and item is None:
+                stage = event.get("stage")
+                landed_stage = _said(event.get("landed_stage"))
                 found[item_id] = Item(
                     id=item_id, text=str(event.get("text") or ""),
                     until=_strings(event.get("until")), round=_said(event.get("round")),
@@ -295,7 +304,8 @@ def fold(events: Iterable[Mapping], *, seeds: Iterable[Item] = ()) -> Listing:
                     at=at, machine=str(event.get("machine") or ""),
                     record=_said(event.get("record")), waits_at=at,
                     waits_n=int(event.get("n") or 0),
-                    landed_stage=_said(event.get("landed_stage")))
+                    stage=stage if landed_stage is None and needs.is_need(stage) else None,
+                    landed_stage=landed_stage)
             continue
         if kind == TELLING:
             _telling(found, tellings, event, at)
@@ -389,6 +399,10 @@ def body(item: Item) -> dict:
     found = {"state": item.state, "text": item.text, "until": list(item.until),
              "round": item.round, "owner": item.owner, "machine": item.acting_machine,
              "at": item.at, "waits_at": item.waits_at}
+    if item.stage is not None:
+        found["stage"] = item.stage
+    if item.landed_stage is not None:
+        found["landed_stage"] = item.landed_stage
     if item.due_at is not None:
         found.update(due_at=item.due_at, why=item.why, reason=item.reason)
     return found
@@ -469,7 +483,7 @@ def data(item: Item, project: str, now_s: float) -> dict:
              "record": item.record, "waits_at": item.waits_at,
              "age_s": age_s(item.waits_at or item.at, now_s),
              "due_at": item.due_at, "why": item.why, "reason": item.reason,
-             "told": list(item.told)}
+             "told": list(item.told), "stage": item.stage, "landed_stage": item.landed_stage}
     if item.ended is not None:
         found["ended"] = {"how": item.ended.how, "record": item.ended.record,
                           "reason": item.ended.reason, "by": item.ended.by,
@@ -718,16 +732,6 @@ def _wait_unmet(wait: str, *, settings, now_s, again: str) -> Unmet | None:
                  f"do it now, or name another wait: {again}")
 
 
-def _named_stage(text: str) -> str | None:
-    """The stage `text` names, alone or with its round, or None for words."""
-    given = text.strip()
-    if _STAGE.fullmatch(given):
-        return given
-    if needs.is_need(given):
-        return given
-    return None
-
-
 def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | None = None,
         record: str | None = None, settings=None, at: str | None = None,
         now_s: float | None = None, machine: str | None = None,
@@ -738,9 +742,17 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     of it first, `record` where the user asked for the work. The item belongs to
     `machine`, this one when left out.
 
-    Raises `BadArgument` for words that are only a stage, no words, no wait, a wait
-    code can't read, an owner's name or a record of no right shape; `Refused` for a wait
-    that isn't there, has come or can never come, and for the same words open in the
+    A `text` that is a stage (`B<n>` of the round `target`, `<slug>:B<n>` in
+    the target's project, or `<project>/<slug>:B<n>`)
+    names a build to start in place of words: the item is the leave to start it once
+    its waits came and it is all planned, and it may wait for nothing more (`until`
+    empty).
+
+    Raises `BadArgument` for no words, no wait for words, a wait code can't read, a
+    stage named alone outside a round, an owner's name or a record of no right shape;
+    `Refused` for a wait that isn't there, has come or can never come, a stage to start
+    that isn't in its round's plan, stands for a child round or has a build, a second
+    open item for one stage across project lists, and for the same words open in the
     list from the same round (the refusal names that item)."""
     import time
 
@@ -748,11 +760,6 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
         raise BadArgument("an item says in words what is put off",
                           "give the words: moxi rounds later add PROJECT|ROUND TEXT "
                           "--until WAIT")
-    if _named_stage(text) is not None:
-        raise BadArgument(f"{text.strip()!r} names a stage, not the work put off",
-                          "say in words what is put off, and give the stage it waits for "
-                          f"with --until: moxi rounds later add {target} \"TEXT\" --until "
-                          f"{text.strip()}")
     if owner is not None:
         leads.check(owner, f"moxi rounds later add {target} TEXT --until WAIT --owner NAME")
     if record is not None:
@@ -764,9 +771,11 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     settings = own.load() if settings is None else settings
     now_s = time.time() if now_s is None else now_s
     home, round_name = _target(target, settings)
+    stage = _stage_named(text.strip(), home.project, round_name, target, settings)
     again = f"moxi rounds later add {target} \"{text.strip()}\" --until WAIT"
-    kept = _waits(until, round_name, settings=settings, now_s=now_s, again=again)
-    words = text.strip()
+    kept = (() if stage is not None and not until
+            else _waits(until, round_name, settings=settings, now_s=now_s, again=again))
+    words = text.strip() if stage is None else f"start {stage}"
     made: list[str] = []
 
     def not_twice(view):
@@ -788,10 +797,23 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
             fields["owner"] = owner
         if record is not None:
             fields["record"] = record
+        if stage is not None:
+            fields["stage"] = stage
         return write.Entry(ADDED, fields, log=write.PROJECT)
 
-    written = write.record(write.Where(home.project, home.rounds_dir), by=by,
-                           gates=[not_twice], event=entry, wait_s=wait_s, at=at)
+    gates = [not_twice]
+    held = nullcontext()
+    if stage is not None:
+        gates = [lambda view: _startable(stage, settings=settings),
+                 lambda view: _stage_duplicate(stage, settings=settings, now_s=now_s)]
+        # Take the named round's lock first, even when the item goes in another log.
+        # Adds for the same stage share this lock, as does a commission of the stage.
+        name, _ = needs.split(stage)
+        project, slug = folders.split(name)
+        held = write._lock(write.round_lock(project, slug), wait_s)
+    with held:
+        written = write.record(write.Where(home.project, home.rounds_dir), by=by,
+                               gates=gates, event=entry, wait_s=wait_s, at=at)
     return _changed(home, made[-1], written)
 
 
@@ -839,6 +861,66 @@ def landed_entries(listing: Listing, name: str, stage: str, *, owed: str,
     entries.append(write.Entry(DUE, {"id": item_id, "why": LANDED, "reason": f"{stage} landed"},
                                log=write.PROJECT))
     return entries
+
+
+def _stage_named(named: str, project: str, round_name: str | None, target: str,
+                 settings) -> str | None:
+    """The stage an item starts, named in full, or None for words. Raises
+    `BadArgument` for a stage named alone outside a round."""
+    if _STAGE.fullmatch(named):
+        if round_name is None:
+            raise BadArgument(f"{named} names a stage of no round",
+                              f"name the round: moxi rounds later add {target}/<slug> "
+                              f"{named}, or give it as <project>/<slug>:{named}")
+        return f"{round_name}:{named}"
+    local = f"{project}/{named}"
+    if needs.is_need(local):
+        return local
+    if not needs.is_need(named):
+        return None
+    name, stage = needs.split(named)
+    project, slug = folders.split(name)
+    return f"{folders.home(project, settings).project}/{slug}:{stage}"
+
+
+def _stage_duplicate(stage: str, *, settings, now_s: float) -> Unmet | None:
+    """An open item for this stage in any readable project list."""
+    rows, _unread = gather(None, settings=settings)
+    for project, one in rows:
+        if one.stage == stage:
+            return Unmet(f"{one.id} of {project} starts {stage} already: "
+                         f"{line(one, now_s)}",
+                         f"set what it waits for again: moxi rounds later wait "
+                         f"{project} {one.id} --until WAIT")
+    return None
+
+
+def _startable(stage: str, *, settings) -> Unmet | None:
+    """Why the stage `stage` can't be one an item starts: its round can't be read or has
+    ended, or the stage isn't in its plan, stands for a child round or has a build."""
+    from . import stages as plan
+
+    name, stage_id = needs.split(stage)
+    show = f"moxi rounds show {name}"
+    try:
+        folded = needs.round_state(needs.log_of(name, settings=settings))
+    except UnfencedTest:
+        raise
+    except RoundsError as exc:
+        return Unmet(f"{name} can't be read: {exc.reason}", show)
+    if folded.status != states.OPEN:
+        return Unmet(f"{name} has ended ({folded.status}), so {stage_id} won't start", show)
+    in_plan, said = reaching.stage_in_plan(name, stage_id, settings=settings)
+    if not in_plan:
+        return Unmet(said, show)
+    found = plan.find(folded, stage_id)
+    if found is not None and found.round is not None:
+        return Unmet(f"{stage_id} stands for the round {found.round}, which has no build",
+                     f"moxi rounds next {found.round}")
+    if plan.build_of(folded, stage_id) is not None:
+        return Unmet(f"{stage_id} of {name} has a build that is open or finished, so "
+                     "there is nothing left to start", show)
+    return None
 
 
 def _changed(home: folders.Home, item_id: str, written) -> Changed:
@@ -891,13 +973,15 @@ def _one(home: folders.Home, item_id: str, *, by: str, at: str | None, wait_s: f
     return _changed(home, item_id, written)
 
 
-def wait(target: str, item_id: str, *, until: Sequence[str], by: str, settings=None,
-         at: str | None = None, now_s: float | None = None, machine: str | None = None,
-         wait_s: float = write.WAIT_S) -> Changed:
+def wait(target: str, item_id: str, *, until: Sequence[str], by: str, here: bool = False,
+         settings=None, at: str | None = None, now_s: float | None = None,
+         machine: str | None = None, wait_s: float = write.WAIT_S) -> Changed:
     """Set what the item `item_id` of the project `target` waits for again: it waits
     anew, its messages count from here, and it belongs to `machine`, this one when left
-    out. A stage named alone is of the item's round. Raises as `add` does for the waits,
-    and `Refused` for an item not on the list or ended."""
+    out. A stage named alone is of the item's round. With `here` and no `until`, an item
+    that names a stage keeps its waits, unread, and only moves to this machine, which
+    then starts it. Raises as `add` does for the waits, `BadArgument` for `here` on an
+    item of words, and `Refused` for an item not on the list or ended."""
     import time
 
     settings = own.load() if settings is None else settings
@@ -906,8 +990,12 @@ def wait(target: str, item_id: str, *, until: Sequence[str], by: str, settings=N
     _, listing = read(home.project, settings=settings)
     known = listing.find(item_id)
     again = f"moxi rounds later wait {home.project} {item_id} --until WAIT"
-    kept = _waits(until, known.round if known else None, settings=settings, now_s=now_s,
-                  again=again)
+    if here and known is not None and known.stage is None:
+        raise BadArgument(f"--here moves an item that starts a build, and {item_id} of "
+                          f"{home.project} names none", f"set what it waits for: {again}")
+    kept = (known.until if here and not until and known is not None
+            else _waits(until, known.round if known else None, settings=settings,
+                        now_s=now_s, again=again))
     return _one(home, item_id, by=by, at=at, wait_s=wait_s, gate=lambda item: None,
                 entry=lambda item: write.Entry(WAITS, {
                     "id": item_id, "until": list(kept),

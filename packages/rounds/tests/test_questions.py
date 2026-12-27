@@ -145,6 +145,35 @@ def test_a_round_is_closed_once_its_log_holds_its_closing(tmp_path, add_project)
     assert questions.current(question, found) == "open"
 
 
+def test_a_question_parked_until_a_stage_that_left_the_plan_reads_and_lists_open():
+    waiting = [asked(1), event(2, "stage.declared", id="B1"),
+               event(3, "stage.declared", id="B2"), parked(4, until="B2")]
+    left = state.fold([*waiting, event(5, "ruling.recorded", id="C9", text="B2 goes",
+                                       record="comms:1", rules="unstage:B2")])
+
+    assert questions.left_stages(left) == {"B2"}
+    assert questions.current(left.questions[0], left) == "open"
+    [(_id, body)] = list(questions.waiting(left))
+    assert body["reached"] is True and questions.listed(body) == "open"
+
+
+def test_a_question_parked_until_a_dropped_round_reads_and_lists_open(tmp_path,
+                                                                      add_project):
+    add_project("proj-a", notes_root=tmp_path / "notes")
+    opening.open_round("proj-a/b-round", description="a placeholder round",
+                       by="planner", flow="fix")
+    found = state.fold([asked(1), parked(2, until="round:proj-a/b-round")])
+    [(_id, body)] = list(questions.waiting(found))
+    assert questions.listed(body) == "parked"
+
+    log.append(log.round_log(tmp_path / "notes" / "rounds" / "b-round"), "round.dropped",
+               {"record": "comms:1"}, by="planner")
+
+    assert questions.is_closed("proj-a/b-round")
+    assert questions.current(found.questions[0], found) == "open"
+    assert questions.listed(body) == "open"
+
+
 @pytest.mark.parametrize("name", ["proj-a/never-opened", "proj-b/b-round", "not a name"])
 def test_a_round_that_cant_be_found_is_not_closed(tmp_path, add_project, name):
     add_project("proj-a", notes_root=tmp_path / "notes")

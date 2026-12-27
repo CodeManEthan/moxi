@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from pathlib import Path
 
 import loadout_kit as kit
 import pytest
+from moxi import paths
 from moxi_dev.testing import toml_string
 
 from moxi_loadout import cli, displaced, install, strays
@@ -132,6 +134,33 @@ def test_take_refuses_a_toml_agent_outside_codex_and_a_name_in_the_other_form(lo
     with pytest.raises(strays.Refused, match="holds agent helper already"):
         strays.take(target)
     assert not os.path.lexists(lo / "agents" / "helper.toml")
+
+
+def other_agent(harness: str) -> Path:
+    """An agent file that stands in `harness`'s agents folder and loadout didn't place."""
+    if harness == "opencode":
+        from moxi import config
+
+        config.add_item("moxi", "harnesses", {"name": "opencode",
+                                              "skills": "~/.config/opencode/skills",
+                                              "agents": "~/.config/opencode/agents"}, by="test")
+        return kit.agent(paths.home() / ".config" / "opencode" / "agents" / "mine.md", "mine")
+    return kit.agent(kit.codex_agents() / "mine.md", "mine")
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_take_refuses_another_harnesss_agent_which_stays_a_stray(lo, capsys, harness):
+    target = other_agent(harness)
+    text = target.read_text()
+    assert os.fspath(target) in paths_of(install.status())
+    manifest = (lo / "loadout.toml").read_text()
+    assert cli.main(["take", os.fspath(target)]) == 3
+    said = capsys.readouterr().err
+    assert f"it is an agent of {harness}'s" in said and "its limits would be lost" in said
+    assert target.read_text() == text and (lo / "loadout.toml").read_text() == manifest
+    assert not os.path.lexists(lo / "agents" / "mine.md")
+    kept = strays.move_aside(target)
+    assert not target.exists() and Path(kept["copy"]).read_text() == text
 
 
 def test_take_refuses_a_path_that_is_no_stray_and_a_name_loadout_holds(lo, tmp_path):

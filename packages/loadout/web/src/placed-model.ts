@@ -12,7 +12,7 @@
 import type { View, ViewRow, ViewSection } from "./feed.ts";
 import { needsYou } from "./feed.ts";
 import {
-  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, restsOff, scopeOf,
+  harnessCounts, isRulesRow, itemKey, itemsView, refusedNames, restsOff, scopeOf, shortOf,
 } from "./items-model.ts";
 import type { HarnessCount, ItemsView } from "./items-model.ts";
 import {
@@ -149,6 +149,8 @@ function sentenceOf(kind: Kind, word: string, row: ViewRow, sectionLabel: string
     case "would be committed": return `git would commit ${lower(subject)} in ${sectionLabel}`;
     case "can't be read": return `${subject} can't be read from your folder`;
     case "holds partly": return `${subject} is in place and holds only partly`;
+    // A hook whose matcher finds nothing there, though another way to write it would.
+    case "off": return `${subject} gets none of its calls in ${harnesses}`;
     default: return `${subject} reads ${word}`;
   }
 }
@@ -336,11 +338,11 @@ export function verdictLine(problems: readonly Problem[]): string {
 }
 
 /** The line over the problems: `N placements need you`, a placement being one item for one
- * harness, listed and not turned off, that isn't placed or holds partly where they can
- * mend it; the verdict's words when none is
- * short and something else needs the user (a removal, an edited ignore file). */
+ * harness, listed and not turned off, that isn't placed, or that holds partly or gets no
+ * call where they can mend it; the verdict's words when none is short and something else
+ * needs the user (a removal, an edited ignore file). */
 export function needsLine(problems: readonly Problem[], counts: readonly HarnessCount[]): string {
-  const short = counts.reduce((sum, count) => sum + count.listed - count.placed, 0);
+  const short = shortOf(counts);
   if (problems.length === 0 || short === 0) return verdictLine(problems);
   return `${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`;
 }

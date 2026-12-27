@@ -1390,12 +1390,17 @@ def _declare_later(verbs) -> None:
     forms = parser.add_subparsers(dest="form", metavar="FORM")
 
     said = ("Put work off until what it waits for has come. It prints the item's id, what "
-            "it waits for and who will hear. " + LATER_WHICH_LIST)
+            "it waits for and who will hear. A stage (B<n> of the round, or "
+            "<project>/<slug>:B<n>) may stand in for the words: once its waits came and it "
+            "is all planned, its brief given ahead with mark --start-queued --brief, the "
+            "queue's next tick starts it, with start_when_ready off too; --until is then "
+            "optional. " + LATER_WHICH_LIST)
     add = forms.add_parser("add", help=said, description=said)
     add.add_argument("target", metavar="PROJECT|ROUND",
                      help="the project, or a round <project>/<slug>, which becomes the "
                           "item's round")
-    add.add_argument("text", metavar="TEXT", help="what is put off, in words")
+    add.add_argument("text", metavar="TEXT|STAGE",
+                     help="what is put off, in words, or the stage to start")
     _until(add)
     add.add_argument("--owner", metavar="NAME",
                      help="the comms name that hears of it first (default: its round's "
@@ -1411,6 +1416,9 @@ def _declare_later(verbs) -> None:
     wait = forms.add_parser("wait", help=said, description=said)
     _item(wait)
     _until(wait)
+    wait.add_argument("--here", action="store_true",
+                      help="for an item that starts a build: move it to this machine, "
+                           "which then starts it; with no --until it keeps its waits")
     _writes(wait)
 
     said = "End an item as done, with what shows it."
@@ -1446,8 +1454,8 @@ def _declare_later(verbs) -> None:
 
 def _until(parser) -> None:
     parser.add_argument("--until", metavar="WAIT", action="append", default=[],
-                        required=True,
-                        help="what it waits for; given again, it waits for all: a build "
+                        help="what it waits for (needed for words); given again, it "
+                             "waits for all: a build "
                              "<project>/<slug>:B<n> (B<n> alone in the item's round), "
                              "installed:<project>/<slug>:B<n> for a build installed here, "
                              "round:<project>/<slug> for a round's close, a switch "
@@ -1477,8 +1485,9 @@ def _later(args, out) -> int:
         done = later.add(args.target, args.text, until=args.until, owner=args.owner,
                          record=args.record, by=_actor(args))
         item = done.item
-        print(f"added: {done.project} {item.id}, waiting for {later.waits_said(item)}",
-              file=out)
+        print(f"added: {done.project} {item.id}, waiting for {later.waits_said(item)}"
+              + ("" if item.stage is None else f", then starts {item.stage} once it is "
+                 "all planned, at the queue's next tick"), file=out)
         print(f"  hears of it when due: {later.hears_at_add(item, done.project)}", file=out)
         if any(one.startswith("installed:") for one in item.until) \
                 and not later.installs_seen(done.project):
@@ -1487,7 +1496,8 @@ def _later(args, out) -> int:
                   file=out)
     else:
         if args.form == "wait":
-            done = later.wait(args.target, args.item_id, until=args.until, by=_actor(args))
+            done = later.wait(args.target, args.item_id, until=args.until,
+                              here=args.here, by=_actor(args))
             said = f"waiting for {later.waits_said(done.item)}"
         elif args.form == "done":
             done = later.done(args.target, args.item_id, record=args.record,

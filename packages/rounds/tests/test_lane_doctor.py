@@ -16,6 +16,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -305,6 +306,46 @@ def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far, git
     assert row.fix.endswith("[projects.proj-a.lanes.far]'s preflight")
 
 
+def test_a_preflight_a_check_got_through_there_lately_is_not_run_again(far, git_repo):
+    from moxi_rounds import preflight_passes
+
+    failing = line("raise SystemExit(3)")
+    far.configure(preflight=[failing])
+    far.holds_repo(git_repo)
+    preflight_passes.passed("far", "far-test", "proj-a", [failing])
+
+    row = lane_row()
+
+    assert row.state == "ok", row
+    assert "the preflight of proj-a is not run again: a check got through it there at " \
+        in row.detail
+
+    far.configure(preflight=[failing, line("print('new')")], recorded=False)
+    row = lane_row()
+    assert row.state == "warn" and "proj-a's preflight fails" in row.detail
+
+
+def test_a_kept_preflight_pass_stands_for_its_lines_host_and_hours_alone():
+    from moxi_rounds import preflight_passes as passes
+
+    passes.passed("far", "far-test", "proj-a", ["one", "two"])
+    now = time.time()
+    assert passes.stands("far", "far-test", "proj-a", ["one", "two"], now=now + 60)
+    assert passes.stands("far", "far-test", "proj-a", ["one"], now=now + 60) is None
+    assert passes.stands("far", "other", "proj-a", ["one", "two"], now=now + 60) is None
+    late_s = now + passes.STANDS_S + 60
+    assert passes.stands("far", "far-test", "proj-a", ["one", "two"], now=late_s) is None
+
+    passes.failed("far", "far-test", "proj-a")
+    assert passes.stands("far", "far-test", "proj-a", ["one", "two"], now=now) is None
+    passes.failed("far", "far-test", "proj-a")
+
+    where = passes.path("far", "far-test", "proj-a")
+    for kept in ("not json", "[]", '{"lines": ["one"], "at": 5}'):
+        where.write_text(kept, encoding="utf-8")
+        assert passes.stands("far", "far-test", "proj-a", ["one"], now=now) is None
+
+
 #: A preflight line that passes only in a tree of the test repo: it reads a file `main`
 #: tracks.
 NEEDS_TREE = line("open('README').read()")
@@ -468,7 +509,7 @@ def test_all_other_rows_come_while_the_leftovers_scan_is_blocked(one_ready_lane,
     release = threading.Event()
     caller = threading.current_thread()
 
-    def scan(*, settings):
+    def scan(*, settings, readable):
         assert threading.current_thread() is not caller
         started.set()
         assert release.wait(PROC_WAIT_S)
