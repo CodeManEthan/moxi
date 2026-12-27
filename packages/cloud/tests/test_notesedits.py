@@ -3257,6 +3257,37 @@ def test_a_settled_note_is_named_after_an_abort_from_another_branch_that_has_the
     assert "notes/a.md" in session.memory.refused
 
 
+def test_a_new_note_a_branch_keeps_comes_home_after_an_abort_though_deleted_before(session):
+    session.look()
+    session.run([*PICKS, "write n.md new", "git add -A",
+                 "git -c core.editor=true cherry-pick --continue", "look", *KEEP,
+                 "delete n.md", "look"])
+    assert "n.md" not in session.at_home()
+    session.run(["git cherry-pick --abort", "git commit -q --allow-empty -m more", "look"])
+    assert session.at_home()["n.md"] == "new"
+
+
+@pytest.mark.parametrize("change", ["rm -q", "checkout -q origin/older --"])
+@pytest.mark.parametrize("pull, then", [
+    (REBASE, []), (REBASE, ["git commit -q --allow-empty -m more"]), (REBASE, [MERGE]),
+    (REBASE.replace("--rebase", "--rebase --autostash"), [])],
+    ids=["the abort alone", "a commit", "a pull that stops", "an autostash"])
+def test_a_note_changed_elsewhere_in_a_stopped_rebase_is_named_after_the_abort(
+        session, change, pull, then):
+    session.look()
+    session.run([MINE, COMMIT, "git branch kept", "write b.md open", "look", "upstream a=ua"])
+    if "--autostash" not in pull:
+        session.run([STASH, "look"])
+    session.run([pull, "look", "git checkout -qf kept", "look", f"git {change} notes/k.md", COMMIT,
+                 "look"])
+    changed = session.at_home().get("k.md")
+    assert changed != START["k.md"]
+    session.run([ABORT, *then, "look"])
+    assert session.at_home().get("k.md") == changed
+    assert session.memory.refused["notes/k.md"] == git(
+        session.path, "rev-parse", "HEAD:notes/k.md").stdout.decode().strip()
+
+
 def test_a_log_that_lost_the_last_line_read_is_another_clone(session):
     session.run([MINE, COMMIT, "look"])
     log = session.clone.log

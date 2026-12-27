@@ -1020,6 +1020,11 @@ class _Judge:
                 self.is_commands = not self._is_elsewhere() and (
                     not opening or note not in look.unstaged)
                 self._judge_file(note)
+        # However a note was judged, the row names each whose file has a text home hasn't got.
+        for note, state in self.now.items():
+            if (state not in (None, self.home.texts.get(note)) and note not in waits
+                    and not self.home.holder(note, state)):
+                self.refused[note] = state
         unread = set() if self.is_quiet else (set(was.unread) & look.waits) | set(look.changing)
         return Memory(
             base=was.base, lines=look.line_count, last_line=look.last_line, head=look.head,
