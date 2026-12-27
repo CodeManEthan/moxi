@@ -17,7 +17,7 @@ import pytest
 from moxi_dev.testing import toml_string
 
 import moxi.store
-from moxi import modules
+from moxi import modules, times
 from moxi.paths import Layout
 from moxi_sessions import api as sessions
 from moxi_usage import doctor, index, models, notices, readings, store
@@ -565,16 +565,26 @@ def test_one_model_with_a_fresh_snapshot_is_told_the_row_for_it(own_table):
 
 
 
-def test_with_more_requests_than_it_looks_at_the_row_says_since_when(monkeypatch):
-    put_requests(request("r1", "older-1", ts=NOW - 3 * DAY),
-                 request("r2", "mystery-1", ts=NOW - 2 * DAY),
-                 request("r3", "mystery-2", ts=NOW - DAY))
-    monkeypatch.setattr(doctor, "SEEN_MAX", 3)
-    assert "3 of the models seen in the last 30 days lack" in row("models.unpriced").detail
-    monkeypatch.setattr(doctor, "SEEN_MAX", 2)
-    found = row("models.unpriced")
-    assert "2 of the models seen in the newest 2 requests since 2026-10-" in found.detail
-    assert "older-1" not in found.detail and "mystery-1" in found.detail
+def test_the_models_row_dates_the_oldest_request_within_the_cap(own_table):
+    oldest_at = NOW - 2 * DAY
+    conn = store.open_index()
+    try:
+        insert = ("INSERT INTO requests (file_id, key, seq, ts, model, sidechain, synthetic, won)"
+                  " VALUES (?, ?, ?, ?, ?, 0, 0, 1)")
+        with moxi.store.transaction(conn):
+            file_id = store.upsert_file(conn, lane="claude", path="/p/a.jsonl", touched=set(),
+                                        harness="claude", rank=0, kind="main", read_at=NOW)
+            conn.executemany(insert, ((file_id, seq, seq, oldest_at + seq, "acme-coder-1")
+                                      for seq in range(100_000)))
+        priced = "(1) has a price, a cache-read price and a window"
+        assert row("models.unpriced").detail == f"every model seen in the last 30 days {priced}"
+
+        conn.execute(insert, (file_id, 100_000, 100_000, oldest_at - DAY, "older-1"))
+        assert row("models.unpriced").detail == (
+            f"every model seen in the newest 100,000 requests since {times.moment(oldest_at)} "
+            f"{priced}")
+    finally:
+        conn.close()
 
 
 # --- index -------------------------------------------------------------------------------
@@ -879,6 +889,26 @@ def test_the_requests_are_counted_from_small_indexes_as_the_whole_status_does():
         steps = [found[3] for found in
                  conn.execute(f"EXPLAIN QUERY PLAN {statements[0]}")]
         assert all("COVERING INDEX" in step for step in steps if "requests" in step), steps
+    finally:
+        conn.close()
+
+
+def test_the_request_counts_match_the_whole_status_after_a_file_is_deleted():
+    from moxi_usage import reports
+
+    conn = store.open_index()
+    try:
+        write_requests(conn, "/one.jsonl", [1, 2], first_ts=1.0)
+        write_requests(conn, "/copy.jsonl", [2, 3], first_ts=9.0)
+        assert doctor._requests_counted(conn, 60) == (4, 1)
+        copy = store.get_file(conn, lane="claude", path="/copy.jsonl")
+        touched: set[int] = set()
+        with moxi.store.transaction(conn):
+            assert store.delete_files(conn, [copy["id"]], touched=touched) == 1
+            store.claim(conn, touched)
+        total = reports.status(conn).total
+        assert doctor._requests_counted(conn, 60) == (total["requests"], total["duplicates"]) \
+            == (2, 0)
     finally:
         conn.close()
 

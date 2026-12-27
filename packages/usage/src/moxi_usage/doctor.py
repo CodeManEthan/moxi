@@ -330,12 +330,12 @@ def unpriced_row(table: Any, found: IndexOpen, *, now: float,
 def _seen_words(conn: sqlite3.Connection, *, now: float) -> str:
     """What `unpriced_row` looked at: the last `SEEN_DAYS` days, or the newest `SEEN_MAX`
     requests and since when, where those days hold more. Read from the time index."""
-    past = conn.execute(
+    boundary = conn.execute(
         "SELECT ts FROM requests WHERE won = 1 AND ts >= ? ORDER BY ts DESC"
-        " LIMIT 1 OFFSET ?", (now - SEEN_DAYS * _DAY, SEEN_MAX)).fetchone()
-    if past is None:
+        " LIMIT 2 OFFSET ?", (now - SEEN_DAYS * _DAY, SEEN_MAX - 1)).fetchall()
+    if len(boundary) < 2:
         return f"the last {SEEN_DAYS} days"
-    return f"the newest {SEEN_MAX:,} requests since {_moment(past[0])}"
+    return f"the newest {SEEN_MAX:,} requests since {_moment(boundary[0][0])}"
 
 
 #: What `unpriced_row` finds a model lacks: a price; a cache-read price of its row's own,
@@ -423,7 +423,11 @@ def _status(found: IndexOpen) -> tuple[Any, str | None]:
 def _requests_counted(conn: sqlite3.Connection, limit_s: float) -> tuple[int, int] | None:
     """How many requests the index holds, and how many of them are copies, each counted
     from a small index of the table; None when that takes longer than `limit_s`, as it
-    may with the index not in memory."""
+    may with the index not in memory.
+
+    The store enforces the foreign key to files and cascades deletions, so counting
+    requests alone covers the same rows as joining them to files.
+    """
     import sqlite3
     import threading
 
