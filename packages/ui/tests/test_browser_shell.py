@@ -878,11 +878,12 @@ def test_the_current_page_is_in_the_accent_at_600_with_an_underline_that_moves_n
 
 
 def test_the_band_wraps_the_same_on_every_page(ui_page):
-    ui_page.set_viewport_size({"width": 900, "height": 800})
+    # Narrow enough that the names wrap in every system's font, and wider than a phone.
+    ui_page.set_viewport_size({"width": 740, "height": 800})
     band = _band(ui_page)
     expect(band).to_be_visible()
     first = ui_page.evaluate(_NAME_BOXES)["boxes"]
-    assert len({box["top"] for box in first}) >= 2, "the band wraps at 900 px"
+    assert len({box["top"] for box in first}) >= 2, "the band wraps at 740 px"
     for name in ("Fixture", "Modules", "Home"):
         band.locator("a", has_text=name).first.click()
         expect(band.locator("a[aria-current=page]")).to_have_text(name)
