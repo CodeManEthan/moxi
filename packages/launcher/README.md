@@ -866,15 +866,15 @@ stays.
 It then prints what the agent would read at its start, counted by turns before the
 launch: turns asks each installed package what it would give (its start preview, the
 launcher's own among them), shares the start text's room as a real start does and adds
-it up. It is an estimate, at 4 characters a token:
+it up. The estimate uses 3 characters a token on Claude Code and 4 on other tools.
 
 ```text
-at its start, about 470 tokens on claude (estimate; start text 380 of 2,380):
-  comms         about 270  how it uses its mail
-  memory        about 70   past sessions and how to search them; grows to about 300
-  launcher      about 60   its name and instructions
-  launcher      about 45   its helpers' instructions; the helpers it can start
-  comms' tools  about 30   its six message tools, once comms runs; about 1,160 more on first use
+at its start, about 630 tokens on claude (estimate; start text 510 of 3,170):
+  comms         about 360  how it uses its mail
+  memory        about 95   past sessions and how to search them; grows to about 400
+  launcher      about 80   its name and instructions
+  launcher      about 60   its helpers' instructions; the helpers it can start
+  comms' tools  about 40   its six message tools, once comms runs; about 1,550 more on first use
 off for every agent: remote, rounds, turns
 your own instruction files: none
 not counted: Claude Code's own prompt and tools, other tools' servers
@@ -5575,7 +5575,7 @@ phone's gateway's. Both answer `state`, `detail` and `why`: null, or `no-turns`,
 
 `GET /api/start-texts` asks no package: `names`, the entries of turns' start plan in
 order, each `{name, label, fixed}` (`fixed` is `always there` for `launcher`, null for
-the rest), empty without turns at interface 17; and `off`, the names `[defaults]` leaves
+the rest), empty without turns at interface 18; and `off`, the names `[defaults]` leaves
 out.
 
 `POST /api/start-count` counts a launch not saved yet. Its body is `launch`, the launch
@@ -5762,7 +5762,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 17, `preview`'s estimate of what a launch's agent reads at its start, at 4 characters a token, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
