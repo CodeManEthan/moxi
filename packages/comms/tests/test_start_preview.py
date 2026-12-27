@@ -942,8 +942,8 @@ def launched(tmp_path, monkeypatch, lookups):
     """(the launcher's request to a preview, a way to run the same launch's wrapper) for a
     launch's rows, its scratch folder made only for the run."""
     api = pytest.importorskip("moxi_launcher.api")
+    start_count = pytest.importorskip("moxi_launcher.start_count")
     from moxi_dev.testing import console_script
-    from moxi_launcher import start_count
 
     fakes = tmp_path / "bin"
     fakes.mkdir()
