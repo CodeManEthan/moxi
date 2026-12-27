@@ -113,7 +113,7 @@ def _lay(node, before: dict, after: dict) -> dict:
     out = {}
     for key in before:
         if key not in after:
-            del node[key]
+            _drop(node, key)
     for key, value in after.items():
         old = before.get(key)
         out[key] = value
@@ -130,7 +130,7 @@ def _lay(node, before: dict, after: dict) -> dict:
             if old != value:
                 out[key] = _relist(node[key], old, value)
         elif old != value or type(old) is not type(value):
-            del node[key]
+            _drop(node, key)
             _put(node, key, value)
     return out
 
@@ -138,16 +138,47 @@ def _lay(node, before: dict, after: dict) -> dict:
 def _put(node, key: str, value) -> None:
     from moxi.files import toml_item
 
-    try:
+    body = _inline_body(node)
+    if body is None:
         node[key] = toml_item(value)
-    except ValueError:   # inside an inline table every table is one
-        node[key] = toml_item(value, inline=True)
+        return
+    # Add the new key before the whitespace at the closing brace.
+    end = len(body)
+    while end and body[end - 1][0] is None and not body[end - 1][1].as_string().strip():
+        end -= 1
+    padding = body[end:]
+    del body[end:]
+    node[key] = toml_item(value, inline=True)
+    body.extend(padding)
+
+
+def _drop(node, key: str) -> None:
+    body = _inline_body(node)
+    if body is None:
+        del node[key]
+        return
+    item = node[key]
+    position = next((i for i, (_, value) in enumerate(body) if value is item), None)
+    del node[key]
+    if position is None:
+        return
+    # The editor leaves a removed key's separator behind as whitespace.
+    left = next((i for i in range(position - 1, -1, -1) if body[i][0] is not None), None)
+    right = next((i for i in range(position + 1, len(body)) if body[i][0] is not None), None)
+    start, end = (left + 1, position) if left is not None else (position + 1, right)
+    if end is not None:
+        body[start:end] = [body[position]] * (end - start)
+
+
+def _inline_body(node):
+    """The editor's key and whitespace slots for an inline table."""
+    if hasattr(node, "as_string") and node.as_string().startswith("{"):
+        return node.value.body
+    return None
 
 
 def _relist(array, before: list, after: list) -> list:
-    """Take the members `after` lacks out of `array` and add those it has more. In a list of
-    several lines they go first, so that no line of the person's changes, not even by the
-    comma a new last member would need before it."""
+    """Remove unwanted members and put new ones first so the last member's comma stays."""
     left, kept, gone = list(after), [], []
     for i, member in enumerate(before):
         if member in left:
@@ -155,15 +186,32 @@ def _relist(array, before: list, after: list) -> list:
             kept.append(member)
         else:
             gone.append(i)
+    one_line = "\n" not in array.as_string()
     for i in reversed(gone):
-        del array[i]
-    if kept and "\n" in array.as_string():
+        if one_line:
+            _drop_list_member(array, i)
+        else:
+            del array[i]
+    if kept:
         for i, member in enumerate(left):
             array.insert(i, member)
         return left + kept
     for member in left:
         array.append(member)
     return kept + left
+
+
+def _drop_list_member(array, position: int) -> None:
+    """Remove one value without changing its neighbours' indentation or trailing comma."""
+    groups = array._value
+    following = groups[array._index_map[position] + 1:]
+    indent = following[0].indent if following else None
+    last = groups[-1]
+    comma = last.comma
+    del array[position]
+    if following:
+        following[0].indent = indent
+    last.comma = comma
 
 
 def _settled(old_text: str, new_text: str) -> str:
@@ -194,12 +242,15 @@ def _settled(old_text: str, new_text: str) -> str:
             if lost[line] > 0:
                 lost[line] -= 1
                 lines.append(line)
-        out += [line + end for line in lines] + header
-    text = "\n".join(out).rstrip("\r\n")
+        endings = {line.partition("=")[0]: original[len(line):]
+                   for line, original in zip(bare[i1:i2], old[i1:i2], strict=True) if "=" in line}
+        out += [line + endings.get(line.partition("=")[0], end) for line in lines] + header
+    joined = "\n".join(out)
+    text = joined.rstrip("\r\n")
     if not text:
-        return ""
+        return joined.removesuffix("\r")
     held = old_text.rstrip("\r\n")
-    return text + (old_text[len(held):] if held else "\n")
+    return text + (old_text[len(held):] if held else end + "\n")
 
 
 def _is_comment(line: str) -> bool:

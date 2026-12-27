@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Loadout keeps your spacing, commas and line endings when it edits Grok's settings.
 - Loadout can remove its last Grok MCP server while keeping your empty server table.
 - Loadout reports malformed Grok permission rules without interrupting install or status.
 - If you use Grok, the next `moxi loadout install` gives it your skills, agents,

@@ -16,11 +16,14 @@ SERVER = {"command": "uv", "args": ["run", "x"], "env": {"K": "${K}"}}
 
 FILES = {
     "none": "",
+    "blank": "\n\n",
     "comment": "# mine\n",
     "sections": "# top\nmodel = 'x'\n\n[ui]   # look\ntheme = \"a\" # why\n",
     "no newline at the end": "[ui]\ntheme = 1",
     "blank lines at the end": "[ui]\ntheme = 1\n\n\n",
     "rules": "[permission]\nallow = [\"Bash\"]\n\n[ui]\nx = 1\n",
+    "padded rules": '[permission]\nallow = [ "Bash" ] # keep\n',
+    "trailing comma": '[permission]\nallow = [ "Bash",]\n',
     "rules in lines": "[permission] # p\nallow = [\n    # mine\n    \"Bash\", # a\n    \"Grep\"\n]\n"
                       "# after\n[ui]\nx = 1\n",
     "commas in front": "[permission]\nallow = [ # why\n  \"Bash\"\n  , \"Grep\"]\n",
@@ -98,6 +101,42 @@ def test_lines_with_other_endings_keep_theirs(tmp_path):
     path.write_bytes(b"[ui]\r\na = 1\nb = 2\r\n")
     _written(path, _add)
     assert path.read_bytes().startswith(b"[ui]\r\na = 1\nb = 2\r\n")
+
+
+def test_edited_one_line_list_keeps_its_own_ending(tmp_path):
+    path = tmp_path / "config.toml"
+    before = b'[permission]\nallow = ["Bash"] # mine\r\n[ui]\nx = 1\n'
+    path.write_bytes(before)
+    made = _made(_written(path, _add))
+    line, = [line for line in path.read_bytes().splitlines(keepends=True)
+             if line.startswith(b"allow =")]
+    assert line.endswith(b" # mine\r\n")
+    _written(path, _take_out(made))
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("first", ["one", "two"])
+def test_separate_inline_edits_keep_the_original_spacing(tmp_path, first):
+    path = tmp_path / "config.toml"
+    before = b'permission = { allow=["Bash"] }\nmcp_servers={mine={command="mine"}}\n'
+    path.write_bytes(before)
+
+    for name in ("one", "two"):
+        rule = ["permission", "allow", name]
+        key = ["mcp_servers", name]
+        def add(doc):
+            _edit(doc, Action(_entry(rule, name), None, "add"))
+            _edit(doc, Action(_entry(key, SERVER), None, "add"))
+        _written(path, add)
+
+    for name in (first, "two" if first == "one" else "one"):
+        def remove(doc):
+            for kind, key in (("permission", ["permission", "allow", name]),
+                              ("grok-mcp", ["mcp_servers", name])):
+                _edit(doc, Action(None, {"kind": kind, "key": key}, "remove"))
+        _written(path, remove)
+
+    assert path.read_bytes() == before
 
 
 def test_what_the_person_put_in_loadouts_section_stays(tmp_path):
