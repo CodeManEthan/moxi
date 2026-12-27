@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Loadout reports temporary file errors when it prepares a change to Grok's settings.
 - The module description, example manifest and setup prompt now include Grok.
 - The page checks whether Grok would read the same Claude files as in your terminal
   before it applies a change.

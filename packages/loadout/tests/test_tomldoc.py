@@ -210,3 +210,19 @@ def test_an_edit_that_would_change_the_rest_is_refused(tmp_path, monkeypatch):
     _add(doc)
     with pytest.raises(harness.Refused, match="without changing the rest"):
         doc.dumps()
+
+
+def test_temporary_edit_io_failure_is_reported(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    before = b"[ui]\nx = 1\n"
+    path.write_bytes(before)
+
+    def denied(**kwargs):
+        raise PermissionError("temp directory is read-only")
+
+    monkeypatch.setattr("moxi_loadout.tomldoc.tempfile.TemporaryDirectory", denied)
+    doc = TomlDoc(path)
+    _add(doc)
+    with pytest.raises(harness.Refused, match="temporary TOML edit failed.*temp directory is read-only"):
+        doc.dumps()
+    assert path.read_bytes() == before

@@ -58,6 +58,8 @@ class TomlDoc(hz.Doc):
         try:
             text, want = _edited(self._text, self._read, self.data)
             same = tomllib.loads(text) == want
+        except OSError as exc:
+            raise hz.Refused(f"temporary TOML edit failed for {self.path} ({exc})") from exc
         except Exception:  # noqa: BLE001 - whatever the editor can't do leaves the file alone
             same = False
         if not same:
