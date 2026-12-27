@@ -210,9 +210,9 @@ test("a closed side is as wide as the theme's strip", () => {
 });
 
 /** A key press: `key` typed with the modifiers named, AltGraph on only when `altGraph`. */
-function pressed(key, { ctrl = false, meta = false, alt = false, shift = false, altGraph = false } = {}) {
+function pressed(key, { ctrl = false, meta = false, alt = false, shift = false, altGraph = false, repeat = false } = {}) {
   return {
-    key, ctrlKey: ctrl, metaKey: meta, altKey: alt, shiftKey: shift,
+    key, ctrlKey: ctrl, metaKey: meta, altKey: alt, shiftKey: shift, repeat,
     getModifierState: (name) => name === "AltGraph" && altGraph,
   };
 }
@@ -249,6 +249,13 @@ test("Alt and Shift are not read, so Option's characters act, and Meta is refuse
   assert.equal(panelKey(pressed("[", { meta: true }), on), null);
   assert.equal(panelKey(pressed("p", { meta: true, alt: true }), on), null);
   assert.equal(panelKey(pressed("]", { meta: true, ctrl: true, altGraph: true }), on), null);
+});
+
+test("a held key acts once: its repeats are refused", () => {
+  for (const key of ["[", "]", "\\", "p", "P"]) {
+    assert.notEqual(panelKey(pressed(key), on), null, key);
+    assert.equal(panelKey(pressed(key, { repeat: true }), on), null, key);
+  }
 });
 
 test("no key acts in a text field or with the setting off", () => {

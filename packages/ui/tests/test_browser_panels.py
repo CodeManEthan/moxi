@@ -1118,6 +1118,35 @@ def test_a_key_typed_in_a_text_field_goes_to_the_field(ui_page):
     _expect_poses(ui_page, "docked", "strip")
 
 
+def test_a_held_key_acts_once_and_none_acts_in_a_modal_dialog(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    _calm(ui_page)
+    # Down again without an up is the browser's repeat of a held key.
+    for _ in range(4):
+        ui_page.keyboard.down("[")
+    ui_page.keyboard.up("[")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.locator("moxi-ui-home").locator(".spot").evaluate(
+        """(section) => {
+          const dialog = document.createElement("dialog");
+          dialog.dataset.over = "";
+          dialog.append(document.createElement("button"));
+          section.firstElementChild.append(dialog);
+          dialog.showModal();
+        }""")
+    dialog = ui_page.locator("moxi-ui-home").locator("dialog[data-over]")
+    expect(dialog.locator("button")).to_be_focused()
+    for key in ("[", "]", "\\"):
+        ui_page.keyboard.press(key)
+    _expect_poses(ui_page, "strip", "strip")
+    dialog.evaluate("(node) => { node.close(); node.remove(); }")
+    _calm(ui_page)
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "docked", "strip")
+
+
 def test_escape_closes_the_options_panel_before_a_side_lying_under_it(ui_page):
     _open(ui_page, 1024)
     _seed(ui_page, 0)

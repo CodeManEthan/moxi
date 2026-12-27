@@ -48,9 +48,9 @@
 //
 // The panel keys (`panelKey`): `[` opens or closes the left side, `]` the right, `\` closes
 // both or brings back what was open, and `P` presses the focused row's `<moxi-ui-pin>`, or
-// unpins a focused row of Pinned. They act outside text fields only, and only while the
-// root's `data-panel-keys` is not `off` (`panels.keys`); then the toggles' tooltips name
-// them. While the launch box's options panel is open, `]` does nothing and `\` takes the
+// unpins a focused row of Pinned. They act outside text fields and modal dialogs only,
+// once for a key held down, and only while the root's `data-panel-keys` is not `off`
+// (`panels.keys`); then the toggles' tooltips name them. While the launch box's options panel is open, `]` does nothing and `\` takes the
 // left side alone.
 
 import { arrangeChildren } from "./child-order.ts";
@@ -370,6 +370,12 @@ const PIN_ROWS = "li, tr, [role=row], [role=listitem], moxi-ui-row";
 
 /** A `<moxi-ui-pin>`, as `P` presses it. */
 type PinControl = Element & { toggle?: () => Promise<void> };
+
+/** Whether a key event's composed `path` passes through an open modal dialog, which keeps
+ * the page behind it still. */
+function inModal(path: readonly EventTarget[]): boolean {
+  return path.some((node) => node instanceof HTMLDialogElement && node.matches(":modal"));
+}
 
 /** The first `<moxi-ui-pin>` in `row` or in what its slots show. */
 function pinIn(row: Element): PinControl | null {
@@ -1059,7 +1065,7 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
     const focus = path[0];
     const key = panelKey(event, { on: keysOn(document.documentElement.dataset.panelKeys),
                                   typing: focus instanceof Element && isTextField(focus) });
-    if (key === null) return;
+    if (key === null || inModal(path)) return;
     if (key === "pin") {
       if (!pinned.pinKey(path)) {
         const control = rowPin(path);

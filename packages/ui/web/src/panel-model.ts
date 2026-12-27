@@ -334,18 +334,20 @@ export interface PanelPress {
   key: string;
   ctrlKey: boolean;
   metaKey: boolean;
+  /** Whether the key is held down and this press repeats it. */
+  repeat: boolean;
   getModifierState(name: string): boolean;
 }
 
 /**
  * The panel key `pressed` is, or null. It matches the typed character, so a layout that
  * types `[` with AltGr or with Option gives `[`. Null while the keys are off (`on`
- * false) or a field is typed in, with Meta held, and with Ctrl held unless AltGraph is
- * on, since Windows reports AltGr as Ctrl and Alt. Alt and Shift are not read: macOS
- * reports Option as Alt, and Shift types `P`.
+ * false) or a field is typed in, for the repeats of a held key, with Meta held, and with
+ * Ctrl held unless AltGraph is on, since Windows reports AltGr as Ctrl and Alt. Alt and
+ * Shift are not read: macOS reports Option as Alt, and Shift types `P`.
  */
 export function panelKey(pressed: PanelPress, { on, typing }: { on: boolean; typing: boolean }): PanelKey | null {
-  if (!on || typing || pressed.metaKey) return null;
+  if (!on || typing || pressed.repeat || pressed.metaKey) return null;
   if (pressed.ctrlKey && !pressed.getModifierState("AltGraph")) return null;
   return PANEL_KEYS.get(pressed.key) ?? null;
 }

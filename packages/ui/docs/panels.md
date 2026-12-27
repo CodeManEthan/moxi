@@ -95,8 +95,8 @@ focus. A row is a list item, a table row, a `role="row"` or `role="listitem"`, o
 does. `P` acts on any page the shell draws, and on a row with no control it does nothing.
 
 The keys match the character typed, so a layout that types `[` with AltGr or with
-Option works. They act outside text fields only: not in a text input, a text area, a list
-box or editable text. A key with Ctrl held is left to the browser unless AltGraph is on,
+Option works. A key held down acts once. They act outside text fields only: not in a text
+input, a text area, a list box or editable text, and not in an open modal dialog. A key with Ctrl held is left to the browser unless AltGraph is on,
 since Windows reports AltGr as Ctrl and Alt; a key with Meta held is left to the browser.
 Alt and Shift are not read, since macOS reports Option as Alt. So Ctrl+[, Ctrl+P and
 Cmd+P keep their own meaning. A key with nothing to act on, such as `[` with no left side
