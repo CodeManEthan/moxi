@@ -5096,7 +5096,7 @@ where it started, or why it failed or was refused. A terminal launch is not run:
 command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
 An address opens the same box on one thing and applies no preset, unless it names a
-seat's comms name.
+seat's comms name or a preset. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5109,8 +5109,51 @@ can't be pressed twice. A session the launcher never launched leaves the button 
 says `Nothing to resume`. `/m/ui/box/name/<name>` fills the identity with that comms name,
 ready to launch. A name that is a seat's identity (its `identity` row, or, for a name
 with no scope, the one seat with that name in any scope) opens that seat instead, with
-its preset and its place, as a pick of it in the seat palette does. `/m/ui/box/project/<key>` puts the line on that project. The id is one
-path segment, encoded. The shell shows the address as Home.
+its preset and its place, as a pick of it in the seat palette does. A name that is no
+seat's but the key of a project of kind `agent` puts the line on that project beside the
+name. `/m/ui/box/project/<key>` puts the line on that project.
+`/m/ui/box/seat/<seat preset>` puts that seat preset and its place on, by the preset's own
+name; a seat that sets no `identity` fills its own name as the comms name.
+`/m/ui/box/preset/<project preset>` puts that project preset and its place on, and the
+launch takes the project's next free name; `/m/ui/box/preset/<project preset>:<name>`
+fills `<name>` as the comms name instead. A bare colon separates the preset key from the
+comms name. A preset that isn't there says so in one line in the box (`No seat
+preset is named planner.`, `No project preset is named crew.`), and the rest of the box is
+as on Home; when the presets file can't be read, the line says that, with the problem's
+words, and the address is followed once a later read works, unless something was picked
+meanwhile.
+
+`/m/ui/box/again/<request id>` is the box on one earlier launch, to run it again. A line
+at the top names it (`Run again` and the words of a past session's line, or its id when
+the launcher has no entry for it), the place shows where it runs, and above the button
+stands what the `Run again` card shows: the prompt whole, harness, model and effort, the
+preset, where it ran, the permission rows off the defaults (a value that can do harm
+first, in the warning colour) and what this install no longer offers. The button says
+what a press does by the button's default place (`Run again in slot 3`, `Run again in a
+new slot`, `Run again headless`, `Run again on the Sessions page`, or `Copy command` for
+your terminal), and is off until the targets and the launch have been read. A press sends
+that launch's request, as the card's `Run again` does, and nothing from the box: the text
+box and `+` are off there. What is drawn is read again when the default place changes, on
+a new launch and when the tab is shown, and at the press when it is old; an answer that
+changed is drawn and the box waits for another press. The launcher checks the resolution
+again before starting, for Run again and for a preset opened by address. A launch that
+can't run again says why (`Can't run again: ...`) with the button off.
+
+`/m/ui/box/edit-seat/<seat preset>`, `/m/ui/box/edit-preset/<project preset>` and
+`/m/ui/box/edit-helper/<helper>` open Home with that preset's or helper's side sheet, as
+its palette's Edit does, `/m/ui/box/new/project-preset` and `/m/ui/box/new/helper` an empty one, and
+`/m/ui/box/new/helper/<helper>` a new helper filled from a shipped one, saved under a new
+name. The sheet opens once the presets and the catalog have both been read; the box
+beside it applies no preset. One that isn't there says so in the box (`No helper is named
+tidy.`), as does a helper name two modules ship and a copy of the user's own helper
+(`Only a helper that comes with a module can be copied.`). The address stays when the
+sheet is closed or saved.
+
+In box addresses, ASCII letters, digits, dots, underscores and hyphens can be written
+as they are. A whole `.` or `..` segment uses `~2E` for each dot. Write other characters
+as one tilde and two uppercase hex digits per UTF-8 byte, as in
+`/m/ui/box/preset/crew:ops~3A2` for the preset `crew` and the comms name `ops:2`.
+These addresses need the moxi-ui released with this launcher.
 
 `Preview`, the last entry of the button's menu, previews the launch the button would
 start where it points, without starting it, and shows the whole preview under the

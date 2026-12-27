@@ -3,13 +3,13 @@
     moxi comms send <name[,name...]> "text"   --posture none|optional|once|open
                                          [--cap N | --no-cap] [--standing]
                                          [--reply-to ID] [--audience NAME] [--held]
-                                         [--interrupt] [--expires DURATION|never]
+                                         [--steer] [--expires DURATION|never]
                                          [--new] [--new-name] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
     moxi comms reply <message-id> "text"      [--posture none|optional|once|open]
                                          [--cap N | --no-cap] [--standing]
-                                         [--audience NAME] [--held] [--interrupt]
+                                         [--audience NAME] [--held] [--steer]
                                          [--expires DURATION|never] [--check]
                                          [--ask SENTENCE]... [--asks REF,...]
                                          [--on ROUND|PROJECT]
@@ -154,7 +154,7 @@ wakes it for this message alone. It holds a warm recipient too. It reads the rec
 caches like any send and is accepted for every recipient; to the operator it is ignored,
 with a NOTE.
 
-`--interrupt` asks the daemon, in the same `session` read, whether each bound recipient's
+`--steer` asks the daemon, in the same `session` read, whether each bound recipient's
 session would take this sender's message mid-turn, by what its adapter told. A recipient
 it answers no for gets a NOTE that the message waits until the turn ends; the message is
 posted all the same, exit 0. Where the adapter told nothing, nothing is said.
@@ -253,7 +253,7 @@ def cmd_send_under(args, ctx: Context, tags) -> int:
     """`moxi comms send --as NAME TO TEXT`: a send under NAME, a send-only name a program
     registered with `moxi comms send-only add`, with no claim socket: its token is read
     through this process's credential chain, as `api.send_under` does. The posture is
-    always `none`; `--expires`, `--interrupt` and `--check` combine with it, and every
+    always `none`; `--expires`, `--steer` and `--check` combine with it, and every
     other send flag is a usage error."""
     for field_name, flag in _NOT_WITH_AS:
         if getattr(args, field_name, None):
@@ -1652,11 +1652,10 @@ CAP_HELP = ("on an open thread you opened: close it after N replies. On the send
 NO_CAP_HELP = ("on an open thread you opened: no reply limit (it still closes after an "
                "hour with no message). On the send, or on any reply of yours in the thread")
 
-INTERRUPT_HELP = ("go into the recipient's running turn where its harness can take it "
-                  "there, instead of waiting for the turn to end. A recipient whose cache "
-                  "is cold still gets it at its next release point. The recipient's "
-                  "setup decides who may, and the send says when this one can't. Not "
-                  "with --held")
+STEER_HELP = ("go into the recipient's running turn where its harness can take it "
+              "there, instead of waiting for the turn to end. A recipient whose cache is "
+              "cold still gets it at its next release point. The recipient's setup "
+              "decides who may, and the send says when this one can't. Not with --held")
 EXPIRES_HELP = ("drop the message undelivered if it still waits after this long: a whole "
                 "number with s, m, h or d (30m, 6h, 3d), or never. The default is the "
                 "config's [delivery] expiry (24h). The sender is not told")
@@ -1757,6 +1756,52 @@ class _ExampleHelpFormatter(argparse.HelpFormatter):
         if "\n" in text:
             return "".join(indent + line for line in text.splitlines(keepends=True))
         return super()._fill_text(text, width, indent)
+
+
+def _steer_options(parser) -> None:
+    """`--steer`, and `--interrupt`, which means the same and is left out of the help.
+    Both set `interrupt`, the typed wish to steer (`sending._send_checks`)."""
+    parser.add_argument("--steer", dest="interrupt", action="store_true", help=STEER_HELP)
+    parser.add_argument("--interrupt", dest="interrupt", action="store_true",
+                        help=argparse.SUPPRESS)
+
+
+#: A shortened flag that begins two flags of `send` and `reply`, which argparse would
+#: refuse as ambiguous, and the one flag it is read as.
+_SHORT_FLAGS = {"--st": "--standing"}
+
+
+def _keep_short_flags(parser) -> None:
+    """Read each shortened flag of `_SHORT_FLAGS` as its flag in `parser`'s arguments, up
+    to a `--`: `--st` begins both `--standing` and `--steer`, and is `--standing`."""
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        if args is not None:
+            args = list(args)
+            for at, item in enumerate(args):
+                if item == "--":
+                    break
+                if item in _SHORT_FLAGS:
+                    args[at] = _SHORT_FLAGS[item]
+        return known(args, namespace)
+
+    parser.parse_known_args = parse_known_args
+
+
+def _flag_as_term(parser) -> None:
+    """Read `help`'s one word as the term when it is written as a flag (`--steer`): the
+    glossary names flags among its words. The parser reads `-h`, `--help` and its
+    abbreviations as help flags."""
+    known = parser.parse_known_args
+
+    def parse_known_args(args=None, namespace=None):
+        if (args is not None and len(args) == 1 and args[0].startswith("--")
+                and not "--help".startswith(args[0])):
+            args = ["--", args[0]]
+        return known(args, namespace)
+
+    parser.parse_known_args = parse_known_args
 
 
 def _exact_help(parser, verb: str) -> None:
@@ -1884,7 +1929,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="hold the message until the recipient's next turn, or until its "
                         "session starts, is cleared or is compacted; nothing wakes it for "
                         "this message")
-    s.add_argument("--interrupt", action="store_true", help=INTERRUPT_HELP)
+    _steer_options(s)
     s.add_argument("--expires", metavar="DURATION", help=EXPIRES_HELP)
     s.add_argument("--posture", choices=machine_line.POSTURES,
                    help="required on a new message: what you want back. none: no reply "
@@ -1907,10 +1952,11 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     s.add_argument("--as", dest="as_name", metavar="NAME",
                    help="send under NAME, a send-only name registered with `moxi comms "
                         "send-only add`, from outside every session; the posture is "
-                        "none, and only --expires, --interrupt and --check go with it")
+                        "none, and only --expires, --steer and --check go with it")
     s.set_defaults(func=cmd_send)
     _exact_help(s, "send")
     _text_after_flags(s)
+    _keep_short_flags(s)
 
     r = sub.add_parser("reply", help="answer a message",
                        formatter_class=_ExampleHelpFormatter)
@@ -1930,7 +1976,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="hold the message until the recipient's next turn, or until its "
                         "session starts, is cleared or is compacted; nothing wakes it for "
                         "this message")
-    r.add_argument("--interrupt", action="store_true", help=INTERRUPT_HELP)
+    _steer_options(r)
     r.add_argument("--expires", metavar="DURATION", help=EXPIRES_HELP)
     r.add_argument("--posture", choices=machine_line.POSTURES,
                    help="leave it out: a reply takes its posture from the message it "
@@ -1942,6 +1988,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
     r.set_defaults(func=cmd_reply, reply_to=None)
     _exact_help(r, "reply")
     _text_after_flags(r)
+    _keep_short_flags(r)
 
     dl = sub.add_parser("remove", help="withdraw a message you sent from every recipient "
                                        "that hasn't had it yet")
@@ -1969,6 +2016,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                    help="the word, as you saw it — marks resolve with or without "
                         "their punctuation ((unverified), [no reply], re:)")
     g.set_defaults(func=cmd_help)
+    _flag_as_term(g)
 
     w = sub.add_parser("whois", help="read the card an identity wrote about itself")
     w.add_argument("name",

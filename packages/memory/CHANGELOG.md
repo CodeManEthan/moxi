@@ -16,6 +16,14 @@
   switch is config `ingest.old_sessions`, on by default. While it is off, new turns in a
   Codex fork of an old thread are missing, as are those of a fork whose first thread can't
   be found.
+- `moxi memory old-sessions remove` takes what was read of old sessions out of memory once
+  they are off, and `disable --remove` does both. It says how many sessions go and how many of
+  them can't be read again, and asks first; without a person at a terminal it needs `--yes`.
+  Newer sessions stay, also those whose files are gone, but for two things of Codex: a
+  session forked from an older one, which can hold copied lines of it and is left out until
+  old sessions are read, and lines whose age can't be told in a session without a file. It
+  names the memory snapshots and exports that still hold old sessions and leaves them. It
+  is finished after a held lock or a kill, and `enable` calls it off.
 - An update starts no read of old sessions that you hadn't started: where none had begun,
   it turns `ingest.old_sessions` off, and setup says so and names the command that turns it
   on. Where one had begun it stays on.

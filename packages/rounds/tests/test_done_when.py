@@ -1208,3 +1208,51 @@ def test_design_kit_adds_the_round_line_only_where_two_builds_are_planned():
     two = "```toml rounds\n" + stage("B1") + "\n\n" + stage("B2") + "\n```\n"
     assert design_kit.with_round_line(one) == one
     assert design_kit.ROUND_LINE in design_kit.with_round_line(two)
+
+
+# -- a wait told when it comes -----------------------------------------------------------
+
+def test_a_wait_on_a_date_is_told_to_the_rounds_lead_once_after_it_comes(opened, capsys,
+                                                                          monkeypatch):
+    import time
+
+    from test_later import Comms
+
+    from moxi_rounds import later, later_look, leads
+
+    path, tree = opened(done_when=LINE)
+    leads.mark(ROUND, "lead-x", by="planner")
+    checking.check(ROUND, "B1", by="coder")
+    file = report(path, tree.rev(), *answered("wait", "2d"))
+    assert main(["verdict", ROUND, str(file), "--as", "critic"]) == 0
+    assert "code can't read this wait" not in capsys.readouterr().out
+    monkeypatch.setattr(later, "_queue_owner", lambda: None)
+    comms, now_s = Comms(), time.time()
+
+    later_look.look(comms=comms, now_s=now_s + 3600, say=lambda line: None)
+    assert comms.calls == []
+    for hours in (49, 50, 72):
+        later_look.look(comms=comms, now_s=now_s + hours * 3600, say=lambda line: None)
+
+    [call] = comms.calls
+    assert call["to"] == ["lead-x"]
+    assert call["text"].startswith(f"Done-when waits of {ROUND} for lead-x:")
+    assert "- B1.W1 (2d)" in call["text"]
+    assert f"moxi rounds mark {ROUND} B<n>.W<k> --done --record PTR" in call["text"]
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1"]
+
+
+def test_a_wait_in_other_words_prints_the_forms_it_could_take_and_is_refused_nothing(
+        opened, capsys):
+    from moxi_rounds import reaching
+
+    path, tree = opened(done_when=LINE)
+    checking.check(ROUND, "B1", by="coder")
+    file = report(path, tree.rev(), *answered("wait", UNTIL))
+
+    assert main(["verdict", ROUND, str(file), "--as", "critic"]) == 0
+
+    out = capsys.readouterr().out
+    assert "code can't read this wait, so no look tells the lead when it comes" in out
+    assert reaching.FORMS in out
+    assert [one.key for one in waits.open_of(folded_log(path))] == ["B1.W1"]

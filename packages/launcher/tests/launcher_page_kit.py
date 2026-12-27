@@ -662,6 +662,41 @@ def open_home(page: Any) -> Any:
     return piece
 
 
+#: Whether the page, or the shell's panel, scrolls sideways.
+SIDEWAYS = """() => [document.documentElement, document.querySelector('#moxi-panel')]
+  .filter(Boolean).some((box) => box.scrollWidth > box.clientWidth + 1)"""
+#: A control that is shown and can be pressed.
+PRESSABLE = ("button:visible:not([disabled]), input:visible:not([disabled]), "
+             "select:visible:not([disabled]), textarea:visible:not([disabled])")
+
+
+def fits_narrow(page: Any, scope: Any, width: int = 390, *, covered: bool = False) -> None:
+    """At `width`, the page doesn't scroll sideways, the clipped-text check passes, and every
+    control in `scope` that is shown and on can be brought into view and pressed. `covered`:
+    a sheet fills the page, so the check leaves the shell's band as it is, its button under
+    the sheet, and reads a page tall enough to show the whole sheet: its frame hides what
+    its body holds past the fold, which the check would count as cut."""
+    check_clipped = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").check_clipped
+    assert not page.evaluate(SIDEWAYS)
+    controls = scope.locator(PRESSABLE).all()
+    assert controls, "no control to press"
+    for control in controls:
+        control.scroll_into_view_if_needed()
+        box = control.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (control, box)
+        control.click(trial=True)
+    # Back at the top, so nothing the presses scrolled past is read as cut.
+    scope.evaluate("(top) => [top, ...top.querySelectorAll('*')].forEach((box) => { box.scrollTop = 0; })")
+    height = 900
+    if covered:
+        # What the sheet's scrolling boxes hold past their fold, on top of the window now.
+        hidden = scope.evaluate("(top) => [top, ...top.querySelectorAll('*')]"
+                                ".reduce((sum, box) => sum + Math.max(0, box.scrollHeight - box.clientHeight), 0)")
+        height = page.viewport_size["height"] + hidden + 50
+    check_clipped(page, widths=(width,), toggle_band=not covered, height=height)
+    assert not page.evaluate(SIDEWAYS)
+
+
 def expect_chip(chip: Any, words: str | re.Pattern[str]) -> None:
     """The box's harness and model chip `chip` reads `words` (its words and the `▾`), read
     again until it does. The chip's words are its text as the page renders it: the harness

@@ -1335,6 +1335,32 @@ def test_the_job_launches_without_the_rows_its_request_leaves_out(work, harness)
     assert "opus" not in harness.one()["argv"]
 
 
+@pytest.mark.parametrize("table", ["[defaults]", "[seat.planner]"])
+def test_a_page_launch_job_refuses_changed_values_after_the_request_was_accepted(
+        work, harness, monkeypatch, table):
+    def save(model: str):
+        write_presets(f'{table}\ncwd = {toml_string(work)}\nmodel = "{model}"\n')
+
+    save("opus")
+    body = {"values": {"target": "headless", "brief": BRIEF}}
+    if table == "[seat.planner]":
+        body["seat"] = "planner"
+    body["form_version"] = pagehandlers.form(seat=body.get("seat"))["form_version"]
+    shown = previewed(body)
+    assert not shown["refused"], shown
+    assert "opus" in shown["argv"], shown
+    spawned = Spawned()
+    monkeypatch.setattr(pagehandlers, "_spawn", spawned)
+    status, _ = post("/api/launch", {**body, "ticket": shown["ticket"],
+                                     "resolution": shown["resolution"]})
+    assert status == 202
+    request_id = shown["request_id"]
+    save("sonnet")
+    assert job.run_request(request_id) == "refused"
+    assert requested(request_id)["refused"]["code"] == "resolution-changed"
+    assert row(request_id) is None and harness.runs() == []
+
+
 def test_a_request_leaving_out_the_only_place_is_refused_no_cwd(work, harness):
     write_presets(f'[defaults]\ncwd = {toml_string(work)}\n')
     path = request_file(typed={"target": "headless", "brief": BRIEF}, left_out=["cwd"])

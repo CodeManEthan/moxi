@@ -14,7 +14,7 @@ here; a `register` on the daemon socket never causes a spawn.
     directors = ["main"]               # THIS agent's declared directors (authority)
     # takes_policy_directors = false   # none of the box's [policy] directors
     # steered_by = "director"         # who may steer a running turn: anyone, director
-    #                                  # or nobody; absent, every sender
+    #                                  # or nobody; absent, director
     # model   = "opencode/minimax-m3.1-flash-free"   # the launch default; a list names
     #                                                # the fallbacks after it, in order
     # session_file = ".../opencode/coder@proj-a.json"
@@ -46,7 +46,7 @@ token-shaped key is a hard stop. `[opencode.defaults]` holds the launch `model` 
 `session_file` names one identity's own things, and `directors`,
 `takes_policy_directors` and `steered_by` are one agent's own grant.
 
-`steered_by` says whose message, sent with `--interrupt`, would go into the agent's
+`steered_by` says whose message, sent with `--steer`, would go into the agent's
 running turn: `anyone`, `director` or `nobody`, as `--steered-by` says it on the `--name`
 form. It defaults to `director`; any other value is refused. The row's
 `directors` lead it. A row with no director of its own is led by the

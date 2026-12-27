@@ -23,11 +23,11 @@ untouched. Both commands share the plan, the bind, the claim, the 15 s wait and 
 codes.
 
 `--steered-by anyone|director|nobody` and `--lead NAME` are comms' own options on both,
-as on the other wrappers (`session.add_steering_flags`): who may steer the session's
-running turn (`directors.may_steer`), and who leads it where the launch declares no
-director. Without `--lead`, a launch typed in an agent's shell is led by that agent
-(`session.lead_for`). The wrapper finds the lead in `plan` before anything starts.
-Neither option goes to the host. Both reach the
+as on the other wrappers (`session.add_steering_flags`): who may steer the session, whose
+message sent with `--steer` goes into its running turn (`directors.may_steer`), and
+who leads it where the launch declares no director. Without `--lead`, a launch typed in
+an agent's shell is led by that agent (`session.lead_for`). The wrapper finds the lead
+in `plan` before anything starts. Neither option goes to the host. Both reach the
 adapter and the session's environment (`MOXI_COMMS_STEERED_BY`, `MOXI_COMMS_LEAD`), and
 the plan prints who they come to. On `acp` a message goes in mid-turn only where turns'
 ACP host offers `steer`, which it does for a harness whose profile has `steer` or

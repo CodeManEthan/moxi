@@ -1,7 +1,7 @@
 // The Services page's address, with no DOM so the Node tests can drive it.
 //
 // The address is the route after `/m/services/`: `""` the page with nothing opened,
-// `row/<id>` a row opened, `add` and `adopt` the panel on that way, `project/<key>` the
+// `row/<id>` a row opened, `log/<id>` its full log, `add` and `adopt` the panel on that way, `project/<key>` the
 // filter line (with projects installed), and `project/<key>/row/<id>` both. A row's id is
 // written as the CLI takes it: a bare name for the user's row, `<module>/<name>` for Moxi's.
 // One thing is open at a time. The page writes the address with `history.replaceState`
@@ -66,6 +66,12 @@ export function rowRoute(id: string): string {
   const [module, ...name] = id.split("/");
   const words = module === HIS && name.length ? name : [module, ...name];
   return words.map(encodeURIComponent).join("/");
+}
+
+/** The row named by a full-log route. */
+export function logRow(route: string): string | null {
+  const parts = route.replace(/^\/+|\/+$/g, "").split("/");
+  return parts[0] === "log" ? rowId(parts.slice(1)) : null;
 }
 
 /** The route of `address`. The panel is one thing open on its own. */

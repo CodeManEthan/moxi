@@ -23,7 +23,8 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `person`); interface 14 is 13 plus what a send that asks to steer is told
 #: (`api.Recipient.steers`) and who may steer each agent (`api.Agent`'s and
 #: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
+#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -182,8 +183,8 @@ PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
 #: may place, its row on Home, which says how much mail waits for names no session
 #: holds and, on the desk, which asks to the operator it counts, its facts for Home, which
-#: say which names wait on the operator's reply, and its send box, which any page may
-#: place for one address (desk only).
+#: say which names wait on the operator's reply, its feed of asks on Home's right side,
+#: and its send box, which any page may place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -193,6 +194,9 @@ COMPONENTS = {
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
              "doc": "Mail waiting for names no session runs, and the asks to you it counts"},
+    "panel-feed": {"script": "panel-feed.js", "title": "Comms", "contract": 1,
+                   "place": "block", "panel": "right", "order": 200,
+                   "doc": "Asks to you, for the feed on Home's right side"},
     "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
              "doc": "A message to one address as the operator, checked before it is sent",
              "attributes": {

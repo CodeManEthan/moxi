@@ -139,7 +139,7 @@ def test_seats_says_a_name_whose_session_takes_no_steer_takes_interrupt_mail_at_
     info = answer(bindings=(REVIEWER, told), waiting={}, unanswered=[])
     assert roster_view.render_agents(info, seats=True, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
-        "coder@proj-a             chosen     adapter opencode, interrupt delivers at idle")
+        "coder@proj-a             chosen     adapter opencode, takes no message mid-turn")
     assert roster_view.render_agents(info, now=NOW) == (
         "reviewer@proj-b          chosen     adapter codex\n"
         "coder@proj-a             chosen     adapter opencode")

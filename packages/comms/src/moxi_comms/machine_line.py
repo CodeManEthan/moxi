@@ -46,7 +46,8 @@ Grammar:
   * ``[interrupt]`` is the INTERRUPT MARK: the sender asks that the message go into a
     running turn where the recipient's harness can take it there, rather than wait for
     the turn's end. It doesn't get past the cache hold: a held recipient gets it at a
-    release point like any other mail. The send verb writes it (``--interrupt``).
+    release point like any other mail. The send verb writes it (``--steer``); a frame
+    line shows it as ``[steered]`` where the message went into a running turn.
   * ``[expires:<t>]`` is the EXPIRY: a whole-second Unix time after which the message
     is never handed to a model. A row still waiting then is dropped, and the sender is
     told nothing. A line without it never expires. The send verb writes it from
@@ -103,8 +104,12 @@ COLD_AT_PREFIX = "[cold-at:"
 #: live. Never "no reading": that is a line with no token at all.
 COLD_AT_LIVE = "-"
 
-#: The interrupt mark, right after the cold-at.
+#: The interrupt mark, right after the cold-at: the stored mark of a message sent to
+#: steer.
 INTERRUPT_TOKEN = "[interrupt]"
+#: What a frame line shows for a message that carries the interrupt mark and was handed
+#: into a running turn. Never written on line zero.
+STEERED_MARK = "[steered]"
 #: The expiry token: `[expires:<unix second>]`, after the interrupt mark.
 EXPIRES_PREFIX = "[expires:"
 

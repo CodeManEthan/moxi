@@ -7,7 +7,8 @@ Everything here but `write_prompt` is pure: values in, text, argv and environmen
 environment every `CLAUDE*` name but the user's own Claude configuration and sign-in
 (`CLAUDE_KEEP`), `AI_AGENT`, and every name and prefix the installed modules declare in
 `SESSION_ENV` (`moxi.modules.session_env()`) is removed, so a launch made from inside a
-session carries none of that session's stamps. Then the launch's own
+session carries none of that session's stamps. The core's `MOXI_RUN_UNIT` mark is also
+removed. Then the launch's own
 stamps go in: `MOXI_LAUNCHER_REQUEST` always, `MOXI_TURNS_COMMANDS=exit` when turns is
 installed, the launch additions' environment, usage's warning mark and notes' directory
 when those rows are set, this machine's safety limit on context while it is on
@@ -801,15 +802,19 @@ def scratch_root_problem(root: Path | None = None) -> str | None:
 
 def scrub(env: Mapping[str, str], session_env: frozenset[str] | set[str] = frozenset(),
           *, is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """A copy of `env` without any session's stamps.
+    """A copy of `env` without the unit's run mark or any session's stamps.
 
     The core's `scrub_claude` removes every `CLAUDE*` name but the user's configuration
     and sign-in (`CLAUDE_KEEP`), and `AI_AGENT`; then each name in `session_env`, the
     modules' `SESSION_ENV` keys, where a key ending in `_` is a prefix, is removed.
     """
+    from moxi import units
+
     norm = str.upper if is_windows else (lambda name: name)
     prefixes = tuple(norm(n) for n in session_env if n.endswith("_"))
     names = {norm(n) for n in session_env if not n.endswith("_")}
+    if (unit_stamp := getattr(units, "RUN_UNIT_ENV", None)) is not None:
+        names.add(unit_stamp)
 
     def scrubbed(name: str) -> bool:
         name = norm(name)

@@ -436,3 +436,94 @@ def test_a_fork_child_shows_its_context_rows_off_and_a_fresh_child_takes_them(ui
     expect(turns).to_be_enabled()
     expect(sheet.locator('[data-off-note="context"]')).to_have_count(0)
     expect(sheet.locator('[data-row="context_turns"] .off-line')).to_have_count(0)
+
+
+CATALOG = "/m/launcher/api/catalog"
+
+
+def opened_after_presets(page, path: str):
+    """The box opened through the address `path`, its catalog read held back until the presets
+    are read and drawn, and no side sheet open before the catalog answers."""
+    held = []
+
+    def hold(route) -> None:
+        held.append(route)
+
+    page.route(f"**{CATALOG}", hold)
+    page.goto(path)
+    piece = kit.home_prompt(page)
+    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_be_visible()
+    wait_for(lambda: page.wait_for_timeout(20) or len(held) >= 1, PROC_WAIT_S, what="the catalog read")
+    expect(piece.locator("aside.panel")).to_have_count(0)
+    for route in held:
+        route.continue_()
+    page.unroute(f"**{CATALOG}")
+    return piece
+
+
+def test_a_shipped_helpers_address_opens_its_sheet_and_its_copy_saves_under_a_new_name(ui_page, preset_file):
+    piece = opened_after_presets(ui_page, f"/m/ui/box/edit-helper/{CHILD}")
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet.locator(".ph b")).to_have_text(f"Child preset {CHILD}")
+    expect(sheet.get_by_label("Lifetime", exact=True)).to_have_value("until-report")
+    expect(piece.locator('.where [data-item="seat-preset"] button.pre')).to_contain_text("none")
+    sheet.get_by_role("button", name="Close").click()
+    expect(sheet).to_have_count(0)
+    expect(piece.locator("textarea")).to_be_focused()
+
+    piece = opened_after_presets(ui_page, f"/m/ui/box/new/helper/{CHILD}")
+    expect(sheet.locator(".ph b")).to_have_text(f"Copy of child preset {CHILD}")
+    expect(sheet.get_by_label("Start from", exact=True)).to_have_value(CHILD)
+    expect(sheet.get_by_label("Preset name")).to_have_value("")
+    sheet.get_by_label("Preset name").fill("mine")
+    sheet.get_by_role("button", name="Create child preset").click()
+    expect(sheet).to_have_count(0)
+    assert read(preset_file)["child"]["mine"] == {"from": CHILD}
+    assert ui_page.url.endswith(f"/m/ui/box/new/helper/{CHILD}")
+
+
+def test_a_new_helpers_address_opens_an_empty_sheet(ui_page, preset_file):
+    piece = opened_after_presets(ui_page, "/m/ui/box/new/helper")
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet.locator(".ph b")).to_have_text("New child preset")
+    expect(sheet.get_by_label("Preset name")).to_have_value("")
+    sheet.press("Escape")
+    expect(sheet).to_have_count(0)
+
+
+def test_the_users_own_helper_opens_by_its_address_and_is_not_offered_as_a_copy(ui_page, preset_file):
+    preset_file.write_text(f'[child.mine]\nfrom = "{CHILD}"\nhold_s = 30\n\n' + PRESETS)
+    piece = opened_after_presets(ui_page, "/m/ui/box/edit-helper/mine")
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet.locator(".ph b")).to_have_text("Child preset mine")
+    expect(sheet.locator('[data-row="hold_s"] input')).to_have_value("30")
+
+    piece = opened_after_presets(ui_page, "/m/ui/box/new/helper/mine")
+    expect(piece.locator('[data-line="address"]')).to_have_text(
+        "Only a helper that comes with a module can be copied.")
+    expect(sheet).to_have_count(0)
+
+
+@pytest.mark.parametrize("address", ["edit-helper/tidy", "new/helper/tidy"])
+def test_a_helpers_address_whose_helper_is_gone_says_so_and_opens_no_sheet(ui_page, preset_file, address):
+    piece = opened_after_presets(ui_page, f"/m/ui/box/{address}")
+    expect(piece.locator('[data-line="address"]')).to_have_text("No helper is named tidy.")
+    expect(piece.locator("aside.panel")).to_have_count(0)
+
+
+def test_an_encoded_helper_copy_id_is_read_on_load_and_reload(ui_page, preset_file):
+    # The catalog accepts helper keys made of letters, digits, dots, underscores and hyphens.
+    piece = opened_after_presets(ui_page, "/m/ui/box/new/helper/tidy~3A~2F~20~7E~25~C3~A9")
+    line = piece.locator('[data-line="address"]')
+    expect(line).to_have_text("No helper is named tidy:/ ~%é.")
+    assert ui_page.reload().status == 200
+    expect(line).to_have_text("No helper is named tidy:/ ~%é.")
+
+
+@pytest.mark.parametrize("address", [f"edit-helper/{CHILD}", "new/helper", f"new/helper/{CHILD}"])
+def test_each_helpers_sheet_opened_by_its_address_fits_a_narrow_window(ui_page, preset_file, address):
+    ui_page.set_viewport_size({"width": 390, "height": 844})
+    piece = opened_after_presets(ui_page, f"/m/ui/box/{address}")
+    sheet = piece.locator('[data-sheet="child"]')
+    expect(sheet).to_be_visible()
+    kit.fits_narrow(ui_page, sheet, covered=True)
