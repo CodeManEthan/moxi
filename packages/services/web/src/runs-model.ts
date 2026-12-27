@@ -248,14 +248,16 @@ export function closedLaunch(row: LaunchRow, launches: readonly Launch[],
 }
 
 /** The session launched during `run`, the newest when there are several, or null when
- * none falls in the run. A run with no end takes the newest launch at or after it started.
- * Both ends of a finished run are included. */
+ * none falls in the run. The gate truncates the start to a whole second, so a finished
+ * run can end up to a second later than the recorded start plus its duration. The next
+ * run's start belongs to that run. */
 export function runLaunch(run: RunSpan, launches: readonly Launch[],
-                          sessionsInstalled: boolean): RunLaunch | null {
+                          sessionsInstalled: boolean, nextAt: string | null = null): RunLaunch | null {
   const start = epochOf(run.at);
   if (start === null) return null;
-  const end = run.seconds === null ? null : start + run.seconds;
-  const inside = launches.filter((launch) => launch.started >= start && (end === null || launch.started <= end))
+  const next = epochOf(nextAt) ?? Infinity;
+  const end = run.seconds === null ? next : Math.min(start + run.seconds + 1, next);
+  const inside = launches.filter((launch) => launch.started >= start && launch.started < end)
     .sort((a, b) => b.started - a.started);
   const newest = inside[0];
   if (newest === undefined) return null;

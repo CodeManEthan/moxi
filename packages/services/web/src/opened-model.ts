@@ -344,12 +344,12 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
       : (opened.launches ?? []).filter((launch) => launch.runUnit === row.id);
     lines.push({
       label: "Last runs", text: null,
-      more: [...one.runs].reverse().map((run) => {
+      more: one.runs.map((run, index, runs) => {
         const words = runWords(run, when);
         if (mine === null) return words;
-        const named = runLaunch(run, mine, opened.sessions === true);
+        const named = runLaunch(run, mine, opened.sessions === true, runs[index + 1]?.at);
         return named === null ? words : { text: words, name: named.name, link: named.link, tail: named.tail };
-      }),
+      }).reverse(),
     });
   }
   if (row.launches_session) {

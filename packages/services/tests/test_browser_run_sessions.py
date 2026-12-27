@@ -241,6 +241,67 @@ def test_usage_is_paged_until_the_wanted_session_is_found(desk, ui_contexts):
     assert all("top=500" in url for url in usage_reads(found)), found
 
 
+@pytest.mark.parametrize("stop", ["timeout", "newest-run", "closed-page"])
+def test_a_stale_usage_read_stops_requesting_pages(desk, ui_contexts, stop):
+    page = ui_contexts(desk).pages[0]
+    page.clock.install(time=datetime.fromtimestamp(NOW, timezone.utc))
+    page.add_init_script("""
+        const fetchPage = window.fetch;
+        const skips = [];
+        let requested, release;
+        window.firstUsageRequest = new Promise(resolve => { requested = resolve; });
+        const firstPage = new Promise(resolve => { release = resolve; });
+        const usagePage = (session_id, more) => ({
+            status: 200,
+            headers: new Headers({"Content-Type": "application/json"}),
+            text: async () => JSON.stringify({
+                rows: [{harness: "claude", session_id, cost: 0.6, complete: true}],
+                more,
+            }),
+        });
+        window.finishFirstUsagePage = () => new Promise(resolve => {
+            release(usagePage("unrelated", 1));
+            // The next task runs after the released response's promise chain.
+            const {port1, port2} = new MessageChannel();
+            port1.onmessage = () => {
+                port1.close();
+                port2.close();
+                resolve(skips);
+            };
+            port2.postMessage(null);
+        });
+        window.fetch = (target, init) => {
+            const url = new URL(target, location.origin);
+            if (url.pathname !== "/m/usage/api/sessions") return fetchPage(target, init);
+            skips.push(url.searchParams.get("skip"));
+            if (skips.length !== 1) return Promise.resolve(usagePage("s-live", 0));
+            requested();
+            return firstPage;
+        };
+    """)
+    page.route(LAUNCHER, lambda route: route.fulfill(json={"sessions": [LAUNCHES["sessions"][0]]}))
+    body = get(desk, "api/rows")
+    page.route("**/m/services/api/rows", lambda route: route.fulfill(json=body))
+    page.route(re.compile(r".*/m/ui/api/push\?topics=.*services\.rows.*"), lambda route: route.abort())
+    panel = panel_of(page)
+    page.evaluate("() => window.firstUsageRequest")
+
+    week = row(panel, WEEK).locator('[data-line="launch"]')
+    expected_skips = ["0"]
+    if stop == "timeout":
+        page.clock.fast_forward(2_000)
+        expect(week).to_have_text("last started Live notes")
+    elif stop == "newest-run":
+        next(item for item in body["rows"] if item["id"] == WEEK)["last_run"]["at"] = iso(NOW - 1)
+        page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        expect(week).to_have_text("last started Live notes · $0.60 this week")
+        expected_skips.append("0")
+    else:
+        panel.evaluate("el => el.remove()")
+
+    assert page.evaluate("() => window.finishFirstUsagePage()") == expected_skips
+
+
 def test_the_list_is_read_again_only_when_a_newest_run_changes(desk, ui_contexts):
     page = ui_contexts(desk).pages[0]
     found = watch(page)

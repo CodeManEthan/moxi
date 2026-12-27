@@ -104,6 +104,14 @@ test("a finished run names the newest launch between its start and its end, both
   assert.equal(runLaunch(run, [launch({ started: start + 31, name: "after" })], true), null);
 });
 
+test("a short run includes a launch late in its final second", () => {
+  const run = { at: "2026-11-03T10:00:00Z", seconds: 0.4 };
+  const launches = parseLaunches({ sessions: [
+    { run_unit: "services/week", started_at: "2026-11-03T10:00:00.900123Z", name: "Week notes" },
+  ] });
+  assert.equal(runLaunch(run, launches, false)?.name, "Week notes");
+});
+
 test("a run that has not ended names its newest launch from the start on", () => {
   const run = { at: "2026-11-03T10:00:00Z", seconds: null };
   const start = Date.parse(run.at) / 1000;

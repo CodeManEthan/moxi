@@ -91,6 +91,22 @@ test("a timer's State, Last runs and Usage", () => {
   assert.equal(runWords({ at: null, result: "unreadable", exit: null, seconds: null }, WHEN), "can't be read");
 });
 
+test("close runs of a timer each name their own session once", () => {
+  const t = timer({ launches_session: true });
+  const runs = [
+    { at: "2026-11-03T10:00:00Z", result: "ran", exit: 0, seconds: 0.4 },
+    { at: "2026-11-03T10:00:01Z", result: "ran", exit: 0, seconds: 0.4 },
+  ];
+  const start = Date.parse(runs[0].at) / 1000;
+  const launches = [
+    { runUnit: t.id, started: start + 0.9, name: "First notes", harness: null, sessionId: null },
+    { runUnit: t.id, started: start + 1.2, name: "Second notes", harness: null, sessionId: null },
+  ];
+  const lines = openedLines(t, one({ runs }), null, WHEN, { ...DESK, launches });
+  assert.deepEqual(line(lines, "Last runs").more.map(({ name, tail }) => [name, tail]),
+                   [["Second notes", ""], ["First notes", ""]]);
+});
+
 test("Moxi's row: its check, Switch, Unit, and the foot's links", () => {
   const m = moduleRow({ verdict: verdict("ok", "running"), has_settings: true, flag: true,
                         checked: { state: "ok", line: "watching 3 caches", at: "2026-11-03T11:58:00Z" } });

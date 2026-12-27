@@ -638,17 +638,19 @@ export class ServicesPage extends LitElement {
     void this.#fetchLaunches(this.#launchGen, value.rows);
   }
 
-  /** One launcher read, then usage's pages, each given `NAMES_WAIT_MS`. A launcher read
-   * that fails or is late leaves the rows as they were. A usage read that fails or is
-   * late keeps the sessions' names and shows no cost. */
+  /** One launcher read, then usage's pages. Launcher gets `NAMES_WAIT_MS` and usage
+   * shares a second wait of that length across all its pages. A launcher read that
+   * fails or is late leaves the rows as they were. A usage read that fails or is late
+   * keeps the sessions' names and shows no cost. */
   async #fetchLaunches(gen: number, rows: Row[]): Promise<void> {
+    const current = (): boolean => gen === this.#launchGen && this.isConnected;
     const within = <V>(read: Promise<V | null>): Promise<V | null> => Promise.race([
       read.catch(() => null),
       new Promise<null>((done) => { setTimeout(() => done(null), NAMES_WAIT_MS); }),
     ]);
     const body = await within(api("launcher", RUN_SESSIONS_PATH)
       .then((answer) => (answer.status === 200 ? answer.data : null)));
-    if (gen !== this.#launchGen || !this.isConnected) return;
+    if (!current()) return;
     const launches = body === null ? null : parseLaunches(body);
     if (launches === null) return;
     const marked = new Set(rows.filter(showsLaunchFacts).map((row) => row.id));
@@ -656,20 +658,24 @@ export class ServicesPage extends LitElement {
     let costs: ReadonlyMap<string, SessionSum> | null = null;
     if (wanted.size > 0 && installed("usage")) {
       const window = usageWindow(Date.now());
-      costs = await within(this.#readUsage(window.since, window.until, wanted));
-      if (gen !== this.#launchGen || !this.isConnected) return;
+      const deadline = performance.now() + NAMES_WAIT_MS;
+      costs = await within(this.#readUsage(window.since, window.until, wanted,
+                                           () => current() && performance.now() < deadline));
+      if (!current()) return;
     }
     this.#launches = { launches, costs };
     this.requestUpdate();
   }
 
   /** usage's sessions, from the first page, until every wanted session is found or the
-   * pages end. Null when a page fails. */
-  async #readUsage(since: string, until: string, wanted: ReadonlySet<string>): Promise<Map<string, SessionSum> | null> {
+   * pages end. Null when a page fails or the read can no longer ask for another page. */
+  async #readUsage(since: string, until: string, wanted: ReadonlySet<string>,
+                   mayRead: () => boolean): Promise<Map<string, SessionSum> | null> {
     const found = new Map<string, SessionSum>();
     const seen = new Set<string>();
     let skip = 0;
     for (;;) {
+      if (!mayRead()) return null;
       const answer = await api("usage", usagePath(since, until, skip));
       if (answer.status !== 200) return null;
       const page = parseUsagePage(answer.data);
