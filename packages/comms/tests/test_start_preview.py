@@ -176,10 +176,11 @@ def wrapper_text(which: str, monkeypatch, cwd, *words, harness=None) -> str:
 
 def bound(bind_answered, harness: str, *, scope=None):
     """The name bound as the harness's adapter binds it at a start."""
+    from moxi_comms.client import steering
     from moxi_comms.scoping import GLOBAL
 
     return bind_answered(name=NAME, scope=scope or GLOBAL,
-                         adapter=acp.kind_for(harness))[0]
+                         adapter=acp.kind_for(harness), steering=steering("director", None))[0]
 
 
 # =========================================================================== the table

@@ -291,6 +291,11 @@ def standing_of(author: dict, directors=(), *, policy=()) -> Standing:
 
 # ------------------------------------------------------------------------ the steering
 
+def launch_steered_by(steered_by: str | None) -> str:
+    """The steering setting to stamp at launch. An omitted setting defaults to director."""
+    return DIRECTOR if steered_by is None else steered_by
+
+
 def may_steer(author: dict, steered_by: str | None, *, directors=(), policy=(),
               lead: str | None = None, from_helper: bool = False,
               has_operator_words: bool = False) -> bool:

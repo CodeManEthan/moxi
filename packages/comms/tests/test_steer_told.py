@@ -29,6 +29,7 @@ from test_steered_acp import acp_launched, planned  # noqa: F401 -- `acp_launche
 from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are fixtures
     LEAD,
     OTHER,
+    SESSION,
     WORKER,
     _warm,
     after_the_turn,
@@ -37,7 +38,7 @@ from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are 
     launched,
     steered,
 )
-from test_steered_launch import _outside_any_session  # noqa: F401 -- a fixture
+from test_steered_launch import _outside_any_session, wrapped  # noqa: F401 -- fixtures
 from test_terminal_session import Played, Ticks, told  # noqa: F401 -- `told` is one
 
 from moxi_comms import api, cache, daemon as daemon_mod, delivered, machine_line, sending
@@ -473,19 +474,41 @@ def test_the_daemons_answer_and_the_adapters_act_agree_for_each_sender(rig, laun
 
 # ---------------------------------------------------------- the whole way, in a turn
 
-def test_in_a_running_turn_the_note_and_the_adapter_agree(rig, launched):
-    at = launched("claude", steered_by="director", lead=LEAD)
+def test_in_a_running_turn_the_note_and_the_adapter_agree(
+        rig, launched, wrapped, mcp_planner):  # noqa: F811
+    at = launched("claude", of=wrapped("claude", f"--lead={LEAD}").of)
     assert wait_until(lambda: bound(rig, WORKER).takes_steer is True)
+    expected_note = DIRECTOR_NOTE.format(name=WORKER)
+    code, out = interrupt_out(rig, WORKER, "--check")
+    assert code == 0 and notes_of(out) == [expected_note]
+    tool = tool_send(rig, [WORKER], interrupt=True)
+    assert not tool.is_error
+    assert tool.structured_content["notes"] == [expected_note]
+    assert tool.structured_content["recipients"][0]["steers"] is False
     code, out = rig.send(WORKER, "from another agent", "--interrupt",
                          sender={"name": "herald", "scope": "proj-a"})
-    assert code == 0 and notes_of(out) == [DIRECTOR_NOTE.format(name=WORKER)]
-    assert is_waiting(at)
+    assert code == 0 and notes_of(out) == [expected_note]
+    assert is_waiting(at, 2)
     code, out = rig.send(WORKER, "from the lead", "--interrupt",
                          sender={"name": "lead", "scope": "proj-a"})
     assert code == 0 and notes_of(out) == []
     no_promise(out)
     steered(at, "from the lead")
-    after_the_turn(at, "from another agent", before=1)
+    after_the_turn(at, "look", "from another agent", before=1)
+
+
+def test_a_replaced_adapter_without_a_stamp_steers_and_gives_no_note(
+        rig, launched, wrapped):  # noqa: F811
+    from moxi_comms.adapters import respawn
+
+    env = wrapped("claude").env
+    assert env.pop(api.STEERED_BY_ENV) == "director"
+    old_session = respawn.session_of(SESSION, env)
+    assert old_session.steered_by is None
+    at = launched("claude", of=old_session)
+    code, out = interrupt_out(rig, WORKER, text="from another agent")
+    assert code == 0 and notes_of(out) == []
+    steered(at, "from another agent")
 
 
 def test_an_opencode_session_is_named_in_the_note(rig, monkeypatch, tmp_path):
