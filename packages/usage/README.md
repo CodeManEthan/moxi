@@ -176,10 +176,12 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   dashboard, so its reader is not a quiet usage command. Once every
   `limits.grok_pull_after_s` seconds (3600, at least 900), usage starts Grok's whole
   interactive dashboard (`grok dashboard`) in the background, off-screen, on a private
-  terminal, with Grok's self-update turned off. It types `/usage`, reads the weekly
-  percent and reset, closes the window and quits Grok. It sends no prompt and starts no
-  session. A Grok that was never signed in opens a sign-in page when it starts, so usage
-  starts no Grok process until it finds a sign-in: Grok's sign-in file (`auth.json` in
+  terminal, with Grok's self-update turned off. Usage sets `GROK_FOLDER_TRUST=0` so Grok
+  trusts usage's own empty `commands/` folder for that launch alone, without saving a
+  trust record. It types `/usage`, reads the weekly percent and reset, closes the window
+  and quits Grok. It sends no prompt and starts no session. A Grok that was never signed
+  in opens a sign-in page when it starts, so usage starts no Grok process until it finds
+  a sign-in: Grok's sign-in file (`auth.json` in
   `GROK_HOME`, else `~/.grok`), or `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` set. It looks
   only at whether the file is there and never opens it, so a sign-in that has run out
   still counts as one. With none, the row keeps its stored figures and says Grok isn't
@@ -1069,7 +1071,12 @@ compared as text, in the session shell's own form: `/path/moxi comms send ...`,
 `moxi` by any other path is refused; a `.json` words file for `moxi comms send
 --message-file` written with `Write` under the handoff or round folder, and on Codex
 added by `apply_patch` (no other file type, no `Edit` of one, and nothing in the project
-folders); `moxi launcher handoff dir`;
+folders); a new `.json` words file, written the same ways, directly in the folder comms
+names for the session's message files (`moxi comms send --help` prints it), and nothing
+else there: no other file type, no `Edit` or `Read`, no file that is there already, no
+link and no folder below (with no comms, with one that names no such folder, or in a
+session whose message files go in its working folder, a words file goes only under the
+handoff or round folder); `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
 folder; and Claude's `Skill` and `ToolSearch`, which load a skill (the handoff skill) or a
 held-back tool (comms' own) and act on nothing themselves. A tool `ToolSearch` loads is

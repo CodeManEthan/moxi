@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Finish reports a landing reminder write error and carries on. A retry completes
+  a partially written reminder under the same item ID.
+
+- A landed build that leaves something puts one item, due at once, on its project's
+  put-off list: what its hand-in says is still owed and the findings its checker left
+  for later. Its lead gets one message, which says that small faults go on the
+  small-fix list. A build that leaves nothing gets no item. A done-when wait whose
+  `until` is a build, a round, an install, a switch, a question or a date is told to
+  its round's lead when it comes; one in other words gets the forms that can be read.
+  `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
+  decision's follow-up.
 - Build timing keeps readable landings and stretches when a passing check's time
   cannot be read. The build clock starts at the first builder claim, or at commission
   if there is no claim. Landing times with ISO offsets count by their UTC instant.
@@ -42,6 +53,15 @@
   figure where `memory_cap.checks` is on. Both are read when a run starts, so builds
   commissioned earlier take them too, and they fill `{memory_mib}` and `{workers}` in the
   command. A run that declares no `memory_mib` still runs only alone.
+- The Rounds page opens on Right now: what waits on the operator (questions, decisions,
+  jobs and switches, each with its button), what is stuck and what is running, read from
+  the board's `doing`, in place of the waiting line; then how many builds wait their turn
+  and how many are parked. The running list is never folded. A round's card lists its
+  switches, and `switch/<project>/<slug>/<id>` opens the card at one. Running builds
+  show the worker's session and activity when known, and say why a check or the merge
+  queue sent work back. Last acted on follows the waiting-turn sentence. The phone
+  shows the lists, jobs and switches read only.
+
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as

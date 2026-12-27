@@ -70,7 +70,10 @@ With no latch it allows. Latched, it allows only:
   one command passing the allowlist's lexer;
 * a words file for `moxi comms send --message-file`: `Write` of a `.json` file under a
   hand-in root, and Codex's `apply_patch` adding one there (no `Edit` of one, no other
-  type, nothing in the project's own folders). A refused file write's reason names it;
+  type, nothing in the project's own folders); and a new `.json` file, written the same
+  ways, directly in the folder comms names for the session's message files
+  (`message_file_dir`), where nothing else may be written or read. A refused file write's
+  reason says where one may go;
 * the tools `WRAP_UP_TOOLS` (Claude's; Codex has neither): `Skill`, so a handoff skill
   can be loaded, and `ToolSearch`, so comms' MCP tools can be loaded where Claude Code
   holds them back. Neither acts on its
@@ -617,7 +620,8 @@ def decide(call, *, env=None) -> str | None:
     tool, tool_input = view(harness, tool, getattr(call, "input", None))
     ok, why = allowed(tool, tool_input, getattr(call, "cwd", None),
                       handoff_roots=hand_in_roots(session_env), work_roots=(),
-                      commands=commands(env, session_env), home=home, words_files=True)
+                      commands=commands(env, session_env), home=home, words_files=True,
+                      words_dir=words_dir(session_env))
     if ok:
         return None
     if tool == "Bash" and isinstance(tool_input, Mapping) and comms_verb(
@@ -1247,6 +1251,36 @@ def _comms_command_env() -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def message_file_dir(session_env) -> str | None:
+    """The folder the session with the environment `session_env` writes its message files
+    in, as comms answers it, or None: no environment, no comms here or one that names no
+    such folder, the working folder, or an answer that is no absolute path."""
+    if not session_env:
+        return None
+    from moxi import modules
+
+    found = modules.load("comms", interface=COMMS_INTERFACE)
+    ask = getattr(found.api, "message_file_dir", None) if found.ok else None
+    if not callable(ask):
+        return None
+    try:
+        place = ask(session_env)
+        place = None if place is None else os.fspath(place)
+    except Exception:  # noqa: BLE001 - a comms that can't answer names no folder
+        _warn("message-file-dir", "comms could not name the message-file folder; a words "
+                                  "file goes under a hand-in root only", exc_info=True)
+        return None
+    return place if isinstance(place, str) and os.path.isabs(place) else None
+
+
+def words_dir(session_env):
+    """`message_file_dir` for `session_env` as the allowlist asks it: a function that asks
+    comms at its first call only."""
+    import functools
+
+    return functools.cache(lambda: message_file_dir(session_env))
+
+
 # --- skills -----------------------------------------------------------------------------
 
 #: One part of a skill's name (`handoff`, either part of `plugin:skill`).
@@ -1624,9 +1658,13 @@ def check_limit(words) -> float | None:
 
 
 def _step_kind(tool: str, tool_input, cwd, roots, listed, home,
-               stamped: str | None = None) -> tuple[str, float | None] | None:
+               stamped: str | None = None, ask_dir=None, *,
+               completed_write: bool = False) -> tuple[str, float | None] | None:
     """(kind, limit) of a call the stop would let a stopped run make; None for one it
-    would refuse and for a `Read`. `stamped` is the run's stamped comms command."""
+    would refuse and for a `Read`. `stamped` is the run's stamped comms command, `ask_dir`
+    its `words_dir`. A recorded result that succeeded can count a new words file even
+    if the file is still there. A call outside the hand-in roots needs that result:
+    the wrapper can pick a different place from the one in the launch record."""
     from collections.abc import Mapping
 
     if tool == "comms":
@@ -1639,7 +1677,9 @@ def _step_kind(tool: str, tool_input, cwd, roots, listed, home,
     from .allowlist import AND, allowed, lex
 
     ok, _why = allowed(tool, tool_input, cwd, handoff_roots=roots, work_roots=(),
-                       commands=listed, home=home, words_files=True)
+                       commands=listed, home=home, words_files=True,
+                       words_dir=ask_dir if completed_write else None,
+                       recorded=completed_write)
     if not ok:
         return None
     if tool != "Bash":
@@ -1680,9 +1720,9 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
     session_env = stamps
     home = session_env.get("HOME")
     roots, listed = hand_in_roots(session_env), commands(env, session_env)
-    stamped = comms_command(session_env)
-    calls, ends, where = [], {}, None
-    kinds = ("tool_call", "tool_result") + (("marker",) if harness == "codex" else ()) \
+    stamped, ask_dir = comms_command(session_env), words_dir(session_env)
+    calls, results, refused_lines, where = [], {}, set(), None
+    kinds = ("tool_call", "tool_result") + (("marker", "hook") if harness == "codex" else ()) \
         + (("message",) if harness == OPENCODE else ())
     try:
         for record in sessions.records(source, kinds=kinds):
@@ -1693,8 +1733,13 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
                 where = said or where
             elif record.kind == "message":
                 where = _opencode_cwd(record) or where
+            elif record.kind == "hook":
+                if record.outcome == "refused" and record.event == "PreToolUse":
+                    refused_lines.add(record.at.get("line"))
             elif record.kind == "tool_result":
-                ends.setdefault(record.call_id, _time(record.time))
+                results.setdefault(record.call_id, (_time(record.time),
+                                                     record.is_error is True,
+                                                     record.at.get("line")))
             else:
                 calls.append((record, where))
     except (sessions.Unreadable, OSError) as exc:
@@ -1716,14 +1761,16 @@ def hand_in(session_id: str, *, harness: str, stamps=None, cwd: str | None = Non
         if here is None and view[0] != "comms":
             return HandIn(session_id, harness, seen=False, path=path,
                           reason="the record names no folder a call runs in")
-        found = _step_kind(view[0], view[1], here, roots, listed, home, stamped)
+        call_id = record.call_id if isinstance(record.call_id, str) else ""
+        ended, failed, line = results.get(call_id, (None, False, None))
+        completed_write = call_id in results and not failed and line not in refused_lines
+        found = _step_kind(view[0], view[1], here, roots, listed, home, stamped,
+                           ask_dir, completed_write=completed_write)
         if found is None:
             continue
         start = _time(record.time)
-        call_id = record.call_id if isinstance(record.call_id, str) else ""
-        ended = None
-        if call_id in ends:
-            ended = ends[call_id] if ends[call_id] is not None else (start or 0.0)
+        if ended is None and call_id in results:
+            ended = start or 0.0
         steps.append(HandInStep(call_id, view[0], found[0], start, ended, found[1]))
     if not known:
         return HandIn(session_id, harness, seen=False, path=path,
@@ -1837,6 +1884,7 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "hand_in",
            "hand_in_roots",
            "has_commit_switch",
+           "message_file_dir",
            "read_head",
            "stop_state",
            "timeout_limit",
@@ -1845,4 +1893,5 @@ __all__ = ["GUARD_ID", "NAME", "DENY_TEXT_KEY", "STATE_DIR", "SCHEMA", "COMMS_TO
            "RELAUNCH",
            "Rereads",
            "handoff_roots",
-           "way_out"]
+           "way_out",
+           "words_dir"]

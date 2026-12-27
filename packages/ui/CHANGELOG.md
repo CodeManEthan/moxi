@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
+  fresh load and reload. Malformed box addresses show "Nothing is here".
+- More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
+  `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
+  `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and
+  `project`. The shell names them Home and the launcher's box reads them; any other path
+  under `box` is still not Home.
 - In a simulated small install, Could add uses the core catalogue to include hidden
   dependencies and leaves out the list when their requirements are unknown.
 

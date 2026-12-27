@@ -140,7 +140,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n>.W<k> --done --record PTR` | a waiting item is done, with a pointer to the report, commit or message that shows it |
 | `moxi rounds mark ROUND N<n> --done [--record PTR]` | a switch's step is done: a keyed switch is read on this machine and needs `--record` only when the read can't show it; an install step is read from this environment's source record and refused while that record does not carry the landing, and `--record` marks one installed elsewhere; a keyless switch that is not an install step needs `--record` (see Switches) |
 | `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` | the lead's repair of a waiting item that is agents' work filed as the operator's, once the build whose report declared it has ended, PTR pointing to where the lead wrote why; it stays open and holds the close until `--done`, and is listed as agents' work |
-| `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
+| `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it; an accept whose follow-up is filed names it, `--record PROJECT:D<n>`, an item that project's put-off list holds |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
 | `moxi rounds mark ROUND thread:NAME --close\|--accept-risk --record PTR` | the lead's decision on a design that was sent back twice in a row |
 | `moxi rounds mark ROUND B<n> --kind KIND [--unblocks REF] \| --level LEVEL \| --rank N --reason TEXT [--record PTR]` | change the kind of a stage's open build and the level it gives, its level alone, or its rank, as a lead or the operator, never its own builder; a member waiting in the merge queue moves at once, and a level that asks the operator puts its question first (see Urgency levels and kinds) |
@@ -697,6 +697,34 @@ asked for (`add --record PTR`) goes only with a pointer to where they said it ca
 An item that starts a build ends as `started` once its stage has a build.
 `later wait` is no end: the item waits anew, and its messages count from there. When a
 round closes, its close line names the items that stay open.
+
+**What a build leaves.** What holds a round's close stays what it is, so a stage, a
+switch, a question and a waiting item are never copied onto the list. What holds nothing
+once a build has landed becomes one item, due at once, written by the finish in the same
+write as `finish.done`: what the build's newest hand-in says is still `owed`, in its own
+words, and the open findings its checker left for `later`, by key ("B7 landed. Its
+builder says this is still owed: ... Its checker left ... for later.").
+`owed: none`, or a hand-in with no block, is nothing, and a build that leaves nothing
+writes no item and brings no message. A finish run again, or cut off and taken up,
+writes no second item. The item never refuses, holds or shrinks the finish: where it
+can't be made, `finish.done` is written without it and the finish says why, with the
+`later add` to write it by hand. Its message says that a small fault among what the
+build leaves goes on the small-fix list (`moxi rounds fix add PROJECT NAME ...`), never
+on this one, also where the project keeps its small faults elsewhere or keeps no such
+list. Today the finish's gate refuses a build with any open finding, so only `owed` is
+written until a finding left for later may stay open at the landing.
+
+A done-when wait (`B7.W1`) holds the round's close and stays the waiting item it is.
+When its `until` is a wait this table reads, a span counted from when it was recorded,
+the look tells the round's lead when it comes, once; its `later.due`, `later.telling`
+and `later.told` go in the round's own log under its key, and it belongs to the machine
+its build was made on. The look finds such rounds with one more query of the index,
+open rounds only. For an `until` in other words, `verdict` and `mark --done-when wait`
+print the forms that can be read, and refuse nothing.
+
+A minor decision accepted with a promised follow-up names the filed task as its pointer:
+`moxi rounds mark ROUND B7.M2 --accept --record PROJECT:D4`, refused where that
+project's list holds no such item.
 
 **Where it is seen.** `moxi rounds later list` shows the due items first, then the
 waiting ones with what they wait for and their age, of one project, one round or every
@@ -6364,13 +6392,39 @@ every open round as one line of its steps, the steps in columns lined up across 
 with a line under it for each build in flight. Reading it writes nothing; at a desk the
 operator answers from it (see Acting from the page). Top to bottom:
 
-- **Waiting on you.** The questions, decisions and jobs that wait on the operator,
-  counted with the number of rounds they are in, or `Nothing waits on you.` `Go through
-  in order` opens each item in turn at its marker: rounds in the board's order, and in
-  each its questions, decisions and jobs, then the project-level items. The arrow keys
-  and `j`/`k` move, Esc closes. A decision that
-  `list --waiting` says is not put to the operator is not counted, here or in a round's
-  line.
+- **Right now**, three lists under the line `A round is one piece of work: first a
+  design, then the builds that make it.` Each heading is a number and its words.
+  - **Waiting on you**: every question, decision, job and switch that waits on the
+    operator, each a card with its own words, its round, what it holds (`holds
+    phone-layout`, `holds 4 builds`) and a button: `Answer`, `Decide` or `Open`, whose
+    popover hangs from the card. A switch opens its round's card at that switch. The
+    order: questions that hold a build, decisions, other questions, jobs, switches,
+    oldest first in each. A decision that `list --waiting` says is not put to the
+    operator is left out. With two or more questions, decisions or jobs, `Go through
+    in order` opens them in board order, then the project-level items. Use the arrow
+    keys or `j`/`k` to move and Esc to close. When the full board has no asks, it says
+    `Nothing waits on you.`
+  - **Stuck**: each build or design with nothing recorded for 12 hours that is not in
+    the merge queue, parked or held by a question, the longest silence first: its name,
+    a red sentence (`Its check failed 13h ago`, `It was sent back from the merge queue
+    13h ago`, `Nothing has happened for 5d`), its round and `Open`, which opens its
+    step's record. A job of the operator's for the build is linked under it.
+  - **Running**: every other started build and unfinished design, by commission time,
+    with the words of its step (`being built`, `waiting for its check`, ...; a design is
+    `being written`). A check failure or rejection from the merge queue appears beside
+    the step. The list is never folded; with more than twelve it stands under the
+    other two over the whole width, in columns. With turns installed a row shows the
+    moving mark while its worker's session works, or `nobody is on it now`.
+
+  The first two show five, then `Show all N`. Where each build stands is the board's
+  `doing`. During the first read, a list with nothing to show says `still reading`.
+  Asks show as soon as the server has them. A build's name opens its current worker's
+  session where known, and a round's name scrolls to its line. Under the lists, `6 more are waiting
+  their turn.` and `2 are parked.` count the builds not started and the parked ones;
+  `Show them` lists each with its round and why it waits (`next`, `after page-frame`, `waits on
+  your answer`, `waits for another round`, `waits for its design`, `parked`).
+  A child round counts once until it has planned builds. Those builds count individually
+  while the child round is open.
 - **Last acted on.** The ten builds with the newest recorded step, across projects and
   closed rounds, each with a small rail of its stage and the step its build is on, with
   that step's state: `check owed`, `verify waits`, `finish not due`, or `landed` or
@@ -6379,6 +6433,7 @@ operator answers from it (see Acting from the page). Top to bottom:
   in its place, `check failed`, `CI red` or `sent back`, and its rail keeps the red
   mark. A card opens its build's current step, with the stage's five steps as tabs, and
   `Show its line on the board`.
+- **Unresolved queue notices and draft answers** appear below the strip when present.
 - **Open rounds**, with chips for `Your turn`, `Stuck`, `Moving` and `Wrapping up`, a
   project picker and `Key`. The rounds are grouped in that order. A round's line holds
   its slug, its stage and branch, its markers, where it is as short codes, and an age:
@@ -6416,7 +6471,11 @@ the operator opens the question, decision or job, with the answers it takes. A r
 line's where-it-is codes open its card, which counts what the finishes of its builds left
 behind (`left at finish`) when they left anything; `moxi rounds show` lists each one.
 Whatever is open is in the page's address, so a link reopens it and Back closes it. An
-address that names something no longer open says so at the foot.
+address that names something no longer open says so at the foot. A round's card lists
+the round's switches that wait on the operator: what each is, how it is done and the
+command that records it. `switch/<project>/<slug>/<id>` opens the card at that switch,
+including in the phone's read-only sheet. The phone also opens a stuck build's job in
+a read-only sheet.
 
 With turns installed, an owed build step is marked moving while its current recorded
 worker is busy, or stalled once that worker has ended or gone idle. An absent worker is
@@ -6518,8 +6577,9 @@ most first, then the rest, newest log first, with the open builds read beside th
 round with an open build is read once they are in. Meanwhile `reading` comes with
 `so_far`: what waits on the operator, what of it is counted, the closed rounds and the
 queue notices, whole, and every row made by the time of the answer with their columns,
-which have no counts, stalls or holds yet. The page draws them under the count on the desk (the phone shows
-the count alone), and what is pressed there opens once the board is whole; Home's
+which have no counts, stalls or holds yet. The desk shows the asks and the first rows
+under the reading count, and the phone shows the asks under the count. A record clicked
+during the first read opens once the board is whole. Home's
 questions row reports from `so_far`'s `counted`, and unread before it comes. The whole
 board has the listing's order, whatever order the rounds were read in.
 

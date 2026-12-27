@@ -48,7 +48,8 @@ setup on (Old sessions, below).
 | `moxi memory ingest [--all]` | ask for a catch-up walk in the background, or with `--all` a read of every transcript from its start, and return at once |
 | `moxi memory reindex [--relabel]` | ask for a rebuild of the index in the background, and return at once (below) |
 | `moxi memory old-sessions enable` | read sessions from before memory was set up too, starting in the background now (below) |
-| `moxi memory old-sessions disable` | leave sessions from before memory was set up out from now on; what was read stays (below) |
+| `moxi memory old-sessions disable [--remove]` | leave sessions from before memory was set up out from now on; what was read stays, unless `--remove` takes it out too (below) |
+| `moxi memory old-sessions remove [--yes]` | once they are off, take what was read of them out of memory (below) |
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
@@ -66,7 +67,8 @@ one that can't be read, no session table to list from, or one that can't be read
 name that didn't come in time, an export or import refused, an export whose commit or push
 failed, an ingest or reindex while the index came from an export or before memory was set
 up, a reindex that would lose old sessions from an index it can't read (Old sessions, below),
-and old sessions turned on whose read couldn't be started; 2 bad arguments, a
+old sessions turned on whose read couldn't be started, and a removal of old sessions that
+couldn't be started, or needs `--yes`; 2 bad arguments, a
 setting memory can't use, or a list asked for with no option where comms gives no name and
 the folder is in no project; 3 a snapshot cut refused.
 
@@ -312,7 +314,9 @@ asks, `reindex` says that it redacts every row again, drops no session and no ro
 source it can't read to its end, keeps those rows redacted again and trimmed at their
 stored cuts, that a row of a source it reads to its end which the source no longer gives
 still leaves (unless its session has a source it can't read), and that a later
-`reindex` drops what a rebuild drops. The version rebuild is described under Redaction.
+`reindex` drops what a rebuild drops. While old sessions are to be taken out (Old sessions,
+below), it says that those go and which rows of a source it can't read stay. The version
+rebuild is described under Redaction.
 
 ### Old sessions
 
@@ -322,6 +326,7 @@ unless you turn them off; new sessions are read either way.
 ```sh
 moxi memory old-sessions disable
 moxi memory old-sessions enable
+moxi memory old-sessions remove
 ```
 
 **The date.** memory records when its setup first ran and never moves that date: a rebuild,
@@ -333,6 +338,36 @@ ended session, the timer, `ingest --all`, `reindex`. A session that crosses the 
 read from it on. A read of old sessions that is running stops by itself, as a rule within
 seconds; a rebuild that is running is dropped, and the index in use stays. What was read
 earlier stays and can still be searched, and `disable` says how many sessions that is.
+
+**`remove`** takes what was read of old sessions out of memory. It works only while they are
+off; `disable --remove` turns them off and takes them out. Your session files stay as they
+are. It first says how many sessions hold something old, and how many of those have no file
+memory can read now (it is gone, compressed, or in a folder that doesn't answer or that
+memory may not open), so that `enable` couldn't bring them back while that is so. Then it
+asks. Where no person is at a terminal it needs `--yes`. The names and folders in the list
+of sessions go too, also of an old session the index holds nothing of.
+
+It builds a new index in the background from your newer sessions and switches to it. Until
+then a search still finds the old ones, and `moxi memory status` shows how far it is. If the
+work is cut off, it is done again after the next session ends. `enable` before it is done
+calls it off, and so does an import. Over an index that is damaged in part it starts nothing,
+and says how to build the index anew. Until it is done, `moxi memory reindex` builds no index
+of its own, which would drop the newer sessions whose files are gone: this one answers it, and
+derives the labels again where you gave `--relabel`.
+
+- **A newer session stays,** also when its file is gone. A session that crosses the date
+  keeps its lines from the date on.
+- **A newer Codex session forked from an older one** is left out all the same, though its file
+  is there, and so is a fork whose first session can't be found. Such a fork can hold copied
+  lines of the older one, dated as of the copy, so all of it goes, the turns said since
+  included. The question doesn't count these. `enable` reads them again.
+- **A Codex session without a file it can read** can lose newer lines as well: Codex gives a
+  line copied into a fork the time of the copy, so memory goes by the time in its turn's id,
+  and a line whose turn has none goes. The question says how many newer sessions that is.
+- **Memory snapshots and exports** keep what they hold. The command names each snapshot, and
+  each export folder in config `export.dirs`, that still holds old sessions.
+- **The old index's file** is deleted at the switch. While a program has it open it stays on
+  the disk until the next read after that.
 
 **`enable`** starts a walk in the background that reads everything left out. Setting
 `ingest.old_sessions` with `moxi config set` turns the same switch, but starts nothing: the
@@ -352,7 +387,8 @@ of its session. A copy is as old as what it was copied from, so while old sessio
 `enable` reads all of these.
 
 **A rebuild with old sessions off** reads the sessions from the date on and keeps what the
-index holds from before it, whether or not the transcript is still there. A newer session
+index holds from before it, whether or not the transcript is still there, unless you asked
+for it to be taken out (`remove`, above). A newer session
 whose transcript is gone leaves, as in any rebuild. An import brings the sessions its export
 holds, old ones too.
 
@@ -1265,8 +1301,8 @@ reindex`, a deleted session's rows stay searchable, though `moxi sessions read` 
 longer open it.
 
 - **With old sessions off, a rebuild drops no old session.** Everything the index holds from
-  before memory was set up stays, its transcript gone or not, unless the index is damaged
-  (Old sessions, above).
+  before memory was set up stays, its transcript gone or not, unless the index is damaged or
+  you ran `moxi memory old-sessions remove` (Old sessions, above).
 
 - **A folder that doesn't answer keeps its harness's sessions.** While one folder of a
   harness is offline, or keeps an error such as a file memory may not read, no rebuild

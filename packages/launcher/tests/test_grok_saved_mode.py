@@ -163,6 +163,9 @@ class Table:
     def parent(self, pid):
         return self.procs[pid].parent
 
+    def session(self, pid):
+        return None
+
     def slots_loose(self):
         return False
 

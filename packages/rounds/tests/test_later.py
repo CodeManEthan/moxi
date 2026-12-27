@@ -1261,3 +1261,43 @@ def test_the_tick_looks_before_any_switch_and_a_finish_only_marks(lists, monkeyp
     monkeypatch.setattr(driving, "_quiet", lambda *a, **k: None)
     driving.after_finish(f"{PROJ}/x", "B3", by="lander")
     assert len(seen) == 1 and (paths.state_dir() / later_look.MARK_FILE).exists()
+
+
+# -- what a landed build leaves ----------------------------------------------------------
+
+def landed_item(owed="a run on the Mac", left=("B7.L2", "B7.L5")):
+    fields = {"text": later.landed_text("B7", owed, left), "until": ["proj-a/x:B7"],
+              "round": "proj-a/x"}
+    return later.fold([added(**fields), event(2, later.DUE, id="D1", why=later.LANDED,
+                                              reason="B7 landed")]).find("D1")
+
+
+def test_a_landed_builds_item_names_what_is_owed_and_the_findings_left_for_later():
+    item = landed_item()
+    assert item.text == ("B7 landed. Its builder says this is still owed: a run on the "
+                         "Mac. Its checker left B7.L2 and B7.L5 for later.")
+    assert (item.state, later.is_landed(item)) == (later.DUE_STATE, True)
+    assert landed_item(owed="", left=("B7.L2",)).text == (
+        "B7 landed. Its checker left B7.L2 for later.")
+    assert later.landed_entries(later.Listing(), "proj-a/x", "B7", owed="", left=(),
+                                machine=HERE) == []
+    held = later.Listing(items=(item,))
+    assert later.landed_entries(held, "proj-a/x", "B7", owed="more", left=(),
+                                machine=HERE) == []
+    [add_, due] = later.landed_entries(held, "proj-a/x", "B8", owed="more", left=(),
+                                       machine=HERE)
+    assert (add_.fields["id"], due.fields["why"]) == ("D2", later.LANDED)
+
+
+def test_the_message_of_a_landed_builds_item_says_small_faults_go_on_the_small_fix_list():
+    from moxi_rounds import later_look
+
+    told = [(later.TOLD_DUE, "B7 landed")]
+    text = later_look.text_of(PROJ, "lead-x", [(landed_item(), told)], again=False,
+                              first=None)
+    assert "small-fix list, never on the put-off list" in text
+    assert f"moxi rounds fix add {PROJ} NAME" in text
+    assert "keeps its small faults elsewhere or keeps no such list" in text
+    plain = later.fold([added()]).find("D1")
+    assert "fix add" not in later_look.text_of(PROJ, "lead-x", [(plain, told)],
+                                               again=False, first=None)

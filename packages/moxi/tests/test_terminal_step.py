@@ -221,6 +221,71 @@ def test_another_writers_version_is_rewritten(fence, walks, typed, console):
     assert recorded()["moxi"] == terminal.version() and walks.calls == 1
 
 
+@pytest.fixture
+def account(monkeypatch, tmp_path):
+    """The record's path in a stand-in for the account's own folder, with no test kit's
+    anchor set."""
+    monkeypatch.delenv(paths.ANCHOR_HOME_ENV)
+    home = tmp_path / "account"
+    if WINDOWS:
+        from moxi import _win
+
+        monkeypatch.setattr(_win, "known_folder", lambda name: str(home))
+    else:
+        monkeypatch.setattr(paths, "_account_home", lambda: str(home))
+    path = paths.terminal_record()
+    assert path.is_relative_to(home)
+    return path
+
+
+def test_the_kits_writer_refuses_the_accounts_real_record(fence, account, monkeypatch):
+    """With a home of its own and no anchor, a program that calls the writer still
+    reaches the account's real record, and is refused."""
+    monkeypatch.setattr(paths, "real_terminal_record", lambda: account)
+    monkeypatch.setenv("HOME", str(account.parent / "scratch"))
+    for path in (None, account, account.parent / ".." / account.parent.name / account.name):
+        with pytest.raises(PermissionError, match=paths.ANCHOR_HOME_ENV):
+            terminal.write(path=path)
+    monkeypatch.setenv(paths.ANCHOR_HOME_ENV, str(account.parents[4 if not WINDOWS else 3]))
+    assert paths.terminal_record() == account
+    with pytest.raises(PermissionError):
+        terminal.write()
+    assert not account.exists()
+
+
+def test_the_real_record_is_the_accounts_own_whatever_a_test_sets(fence, account):
+    """No variable moves it and no patch stands in for it: it is where the account itself
+    keeps the record, and None where the account has no folder."""
+    from moxi import _guard
+
+    real = paths.real_terminal_record()
+    assert real != account and real.name == account.name
+    base = _guard.SHELL_FN("local") if WINDOWS else _guard.ACCOUNT_HOME_FN()
+    assert real.is_relative_to(base)
+
+
+def test_an_unplaced_account_has_no_real_record(fence, monkeypatch):
+    from moxi import _guard
+
+    def refused(name):
+        raise OSError("no folder")
+
+    monkeypatch.setattr(_guard, "SHELL_FN" if WINDOWS else "ACCOUNT_HOME_FN",
+                        refused if WINDOWS else lambda: None)
+    assert paths.real_terminal_record() is None
+    assert terminal.write({"HOME": "/x"}) == paths.terminal_record()
+
+
+def test_the_kits_writer_writes_any_other_path(fence, account, tmp_path):
+    path = terminal.write({"HOME": "/x"}, path=tmp_path / "copy.json")
+    assert terminal.read(path).env == {"HOME": "/x"} and not account.exists()
+
+
+def test_the_step_writes_the_accounts_real_record(fence, walks, typed, console, account):
+    console("modules")
+    assert terminal.last.kind == terminal.WRITTEN and terminal.last.path == account
+
+
 @pytest.mark.parametrize("data", [b"{", b'{"format": 2, "moxi": "9"}', b"[]"])
 def test_a_record_that_doesnt_read_is_replaced(fence, walks, typed, console, data):
     files.atomic_write(paths.terminal_record(), data)

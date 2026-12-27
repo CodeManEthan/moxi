@@ -14,7 +14,8 @@ const body = (form, answer = null, asks = false, times = UTC) => addBody(form, a
 
 /** `/api/unit`'s answer, with `fields` laid over a found service on systemd. */
 const unit = (fields = {}) => ({
-  found: true, kind: "daemon", asks_kind: false, enabled: true, active: true, wraps: false, refused: null, ...fields,
+  adopted_schedule: null, found: true, kind: "daemon", asks_kind: false, enabled: true, active: true, wraps: false,
+  refused: null, ...fields,
 });
 
 test("a written row starts off unless he turns it on", () => {
@@ -96,6 +97,8 @@ test("/api/unit's answer is read, and the route asks a kind only where told to",
                    unit({ found: null, kind: null, enabled: null, active: null }));
   assert.equal(parseUnit({ ...unit(), wraps: null }), null);
   assert.equal(parseUnit({ ...unit(), kind: "socket" }), null);
+  const schedule = { every: null, at: ["03:15"], days: [], text: null };
+  assert.deepEqual(parseUnit(unit({ kind: "timer", adopted_schedule: schedule })).adopted_schedule, schedule);
   assert.equal(unitRoute(" a b.service ", null), "api/unit?ref=a%20b.service");
   assert.equal(unitRoute("com.x", "timer"), "api/unit?ref=com.x&kind=timer");
   const form = { ...emptyForm("adopt"), adoptAs: "timer" };

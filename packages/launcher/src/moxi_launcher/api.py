@@ -332,6 +332,7 @@ from . import first
 from . import handoffs
 from . import identity
 from . import key_helper
+from . import launch_resolution
 from . import lead as lead_mod
 from . import live
 from . import memory_seat
@@ -752,6 +753,8 @@ class LaunchRequest:
     queue_dirs_line: str | None = None
     #: Where `extra` came from, for a refusal that must name it.
     extra_source: str = "the API"
+    #: The version Home showed, checked against the resolution that actually starts.
+    resolution: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -951,6 +954,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             declaration, launch_name(resolved),
             nameless_ok=bool(getattr(request, "declaration_nameless_ok", False)))
         _check_declaration(declaration, declared_check, env)
+    unnamed = resolved
     resolved = _named(request, resolved, env)
     found_lead = lead_mod.find(request, resolved, env=caller)
 
@@ -969,6 +973,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         return targets.runnable(made, made_env), made_env, located
 
     composition, launch_env, located = composed()
+    expected = getattr(request, "resolution", None)
+    if expected is not None and launch_resolution.version(unnamed, composition) != expected:
+        raise launch_resolution.Changed()
     target = targets.get(composition.target)
     reading = None
     key_refusal = key_helper.refusal(composition, launch_env)
@@ -991,13 +998,16 @@ def launch(request, *, env: Mapping[str, str] | None = None,
     handoff_key = handoffs.key_of_row(SimpleNamespace(
         identity=resolved.identity, preset_kind=resolved.preset_kind,
         preset_name=resolved.preset_name, project_key=resolved.project_key))
+    recorded = _recorded(request, resolved, values, lead=found_lead)
+    if remote is None and REQUEST_ENV not in caller and not getattr(request, "replay", False):
+        if (unit := _asking_run_unit(caller)) is not None:
+            recorded = {**recorded, store.RUN_UNIT: unit}
     conn = store.connect(env=env)
     try:
         inserted = store.insert(
             conn, request_id=ids.request_id, by=_actor(ids, caller),
             harness=composition.harness, target=composition.target,
-            cwd=str(values["cwd"]), values=_with_remote(
-                _recorded(request, resolved, values, lead=found_lead), remote),
+            cwd=str(values["cwd"]), values=_with_remote(recorded, remote),
             argv=composition.argv,
             env=composition.env, posture=str(resolved.posture or ""),
             session_id=session_id, slot=_slot_named(values),
@@ -1130,13 +1140,22 @@ def preview(request, *, env: Mapping[str, str] | None = None,
     preview reads of it (`start_preview.LaunchStart`). With `read_only_log`, name
     lookups read the launch log without migrating it. It counts nothing: `start_count`
     does."""
+    return preview_resolution(request, env=env, read_only_log=read_only_log)[0]
+
+
+def preview_resolution(request, *, env: Mapping[str, str] | None = None,
+                       preset_book: presets.Presets | None = None,
+                       read_only_log: bool = False) -> tuple[Composition, str | None]:
+    """The preview and, with a supplied preset reading, the version of its resolution."""
     from . import children, start_preview, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env, rewritten_allowed=False, read_only_log=read_only_log)
+    resolved = _resolve(request, env, rewritten_allowed=False, preset_book=preset_book,
+                        read_only_log=read_only_log)
+    unnamed = resolved
     reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env, read_only_log=read_only_log)
     caller = dict(os.environ if env is None else env)
@@ -1157,9 +1176,11 @@ def preview(request, *, env: Mapping[str, str] | None = None,
     seat = tuple(f"start context: {line}" for line in lines)
     begun = start_preview.launch_start(composition, resolved,
                                        is_fork=bool(_fork_of(request)))
-    return dataclasses.replace(
+    composed = dataclasses.replace(
         composition, start_plan=start, launch_start=begun,
         warnings=_warnings(resolved, composition) + seat)
+    version = launch_resolution.version(unnamed, composed) if preset_book is not None else None
+    return composed, version
 
 
 def start_count(request, composition: Composition, *,
@@ -1324,6 +1345,16 @@ def _with_remote(values: Mapping[str, object], remote: Remote | None
 # -- the parts ----------------------------------------------------------------------------
 
 
+def _asking_run_unit(caller: Mapping[str, str]) -> str | None:
+    """The caller's live unit run, if the core can read it."""
+    try:
+        from moxi import units
+
+        return units.run_unit(caller)
+    except Exception:  # noqa: BLE001 -- attribution is optional, even on an older core
+        return None
+
+
 def _extra_source(request, resolved) -> str:
     """Where the resolved pass-through words came from, in refusal wording."""
     source = resolved.sources.get(catalog.EXTRA)
@@ -1448,11 +1479,13 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 
 def _resolve(request, env: Mapping[str, str] | None = None, *,
              draw_name: bool = True, rewritten_allowed: bool = True,
+             preset_book: presets.Presets | None = None,
              read_only_log: bool = False):
     if getattr(request, "replay", False):
         return _replayed(request, env)
     resolved = accounts.apply(
-        presets.resolve(request, env=env, draw_name=draw_name, read_only_log=read_only_log), env,
+        presets.resolve(request, env=env, draw_name=draw_name,
+                        read_only_log=read_only_log, presets=preset_book), env,
         choice=getattr(request, "account_choice", None),
         caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),
@@ -1664,10 +1697,10 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: which a replay keeps or replaces but never draws, the record that a run billed the
 #: person's API key, which each launch works out from its own environment, and the
 #: launch's lead (`lead.LEAD`), which goes back on its own field (`Replayed.lead`) and a
-#: fork never takes.
+#: fork never takes. The unit belongs to the original launch alone.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
                  presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
-                 "round_step", NAME_SEQUENCE, own_key.RECORD, lead_mod.LEAD)
+                 "round_step", NAME_SEQUENCE, own_key.RECORD, lead_mod.LEAD, store.RUN_UNIT)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1859,7 +1892,7 @@ def child_comms_name(row: store.LaunchRow,
     return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
-def _forked(request: ReplayRequest) -> Replayed:
+def _forked(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
     preset, start posture, brief or handoff. A fork made by hand takes a comms name of
@@ -1919,6 +1952,8 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
+    if identity_ is not None and _comms_tools_unrecorded(row, env):
+        values.setdefault(catalog.COMMS_TOOLS, True)
     own_settings = request.child is not None and "settings" in dict(request.child.rows)
     passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
         row.harness, mode, values, row.cwd, recorded_settings=not own_settings)
@@ -1955,7 +1990,7 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
     row's `mode_from_defaults` mark is kept, and asks again whether a person makes the
     replay (`_saved_mode_again`). A fork's are `_forked`'s."""
     if request.fork_of:
-        return _forked(request)
+        return _forked(request, env)
     row = request.row
     if request.relaunch_of and request.resume_of:
         raise ValueError("a replay is a relaunch or a resume, not both")
@@ -1981,6 +2016,8 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         warnings.append(f"identity {identity} is ignored: comms is not installed")
         identity = scope = None
         values["identity"], values["scope"] = "", ""
+    if identity and _comms_tools_unrecorded(row, env):
+        values[catalog.COMMS_TOOLS] = True
     for name in _OPTION_ROWS:
         dropped = _unoffered_option(harness, target, values, name)
         if dropped is not None:
@@ -2031,6 +2068,15 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         replacing_pane=row.pane_id if request.replacing else None,
         passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
+
+
+def _comms_tools_unrecorded(row: store.LaunchRow,
+                            env: Mapping[str, str] | None) -> bool:
+    """Whether a replay of `row` turns `comms_tools` on though the row doesn't hold it. A
+    launch with a comms name records it on or off, so one without was made before it was there:
+    its replay takes what a new launch of its preset would (`presets.comms_tools_now`)."""
+    return (catalog.COMMS_TOOLS not in row.values
+            and presets.comms_tools_now(row.preset_kind, row.preset_name, env=env))
 
 
 def _saved_mode_again(request: ReplayRequest, values: Mapping[str, object], *,

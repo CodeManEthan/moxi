@@ -4,8 +4,9 @@ A view answers `read(pid)` with a `Proc`, or raises `Gone` (there is no such pro
 ended, or the system hides it) or `Unread` (the system lets this account read it, and the
 read failed anyway). `parent(pid)` re-reads one parent pid, which the walk asks when a
 parent was gone, to tell a parent that ended (its child has a new parent now) from one
-the system hides (the child's parent is unchanged). `slots_loose()` says whether slots'
-tmux server can run outside a unit here.
+the system hides (the child's parent is unchanged). `session(pid)` is the pid of the
+first process of a process's session, or None where that shows nothing. `slots_loose()`
+says whether slots' tmux server can run outside a unit here.
 
 - **Linux** reads `/proc/<pid>`: `stat` for the parent and start time, `cmdline`,
   `environ` and `cgroup`. A process whose `/proc/<pid>` another uid owns is shielded: it
@@ -21,7 +22,7 @@ tmux server can run outside a unit here.
   command line, environment and image through psutil. A process psutil is refused is
   shielded.
 
-A test hands the walk its own view, with the same three methods and `windows`.
+A test hands the walk its own view, with the same four methods and `windows`.
 """
 
 from __future__ import annotations
@@ -93,6 +94,17 @@ class _View:
         from moxi import proc
 
         return proc.parent(pid)
+
+    def session(self, pid: int) -> int | None:
+        """The pid of the first process of `pid`'s session; None on Windows, for a
+        process that is gone, and where that first process is outside this pid namespace
+        (the system says 0)."""
+        if sys.platform == "win32":
+            return None
+        try:
+            return os.getsid(pid) or None
+        except OSError:
+            return None
 
     def slots_loose(self) -> bool:
         """Whether slots is installed and its server doesn't run as a unit here: no
