@@ -96,6 +96,58 @@ def test_the_maps_of_a_process_give_each_file_once_and_a_deleted_one_by_its_name
                                                "/work/gone.so", str(there)]
 
 
+@pytest.mark.parametrize(("name", "expected"), [
+    pytest.param(r"/work/line\012break.so", [r"/work/line\012break.so", "/work/line\nbreak.so"],
+                 id="newline or literal escape"),
+    pytest.param(r"/work/line\012break.so (deleted)",
+                 [r"/work/line\012break.so", "/work/line\nbreak.so"], id="deleted newline"),
+    pytest.param("/work/ends.so ", ["/work/ends.so "], id="trailing space"),
+    pytest.param("/work/ends.so\t", ["/work/ends.so\t"], id="trailing tab"),
+    pytest.param("/work/ends.so\r", ["/work/ends.so\r"], id="trailing carriage return"),
+])
+def test_the_maps_preserve_ambiguous_escapes_and_trailing_whitespace(name, expected):
+    line = f"7f0000000000-7f0000001000 r--p 00000000 00:1f 257   {name}\n"
+
+    assert owned._mapped_in(line.encode()) == expected
+
+
+def test_maps_match_a_path_with_literal_escapes_and_newlines(tmp_path, monkeypatch):
+    place = tmp_path / ("line\nbreak" + r"\012literal")
+    spelling = str(place / "lib.so").replace("\n", r"\012")
+    line = f"7f0000000000-7f0000001000 r--p 00000000 00:1f 257 {spelling}\n"
+    table = [(7, "mapped", tuple(owned._mapped_in(os.fsencode(line)))),
+             (9, "other", (spelling,))]
+    monkeypatch.setattr(owned, "process_table", lambda **_how: table)
+
+    assert owned.Processes().using([place]) == [f"pid 7 (mapped): {spelling}"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux has maps")
+@pytest.mark.parametrize("filename", [
+    pytest.param("line\nbreak.so", id="newline"),
+    pytest.param("ends.so ", id="trailing space"),
+])
+def test_the_mapped_files_of_a_process_keep_unusual_filenames(tmp_path, filename):
+    path = tmp_path / filename
+    path.write_bytes(b"mapped text")
+    code = ("import mmap, sys; "
+            "held = open(sys.argv[1], 'rb'); "
+            "seen = mmap.mmap(held.fileno(), 0, access=mmap.ACCESS_READ); held.close(); "
+            "print('up', flush=True); sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-P", "-c", code, str(path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout.readline() == "up\n"
+            processes = owned.Processes(reads=(owned.mapped_files,))
+            assert any(one.startswith(f"pid {process.pid} (")
+                       for one in processes.using([tmp_path]))
+            assert any(one.startswith(f"pid {process.pid} (") and one.endswith(f": {path}")
+                       for one in processes.using([path]))
+        finally:
+            process.stdin.close()
+            process.wait(timeout=10)
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux has maps")
 def test_the_maps_name_the_files_psutil_does():
     import psutil

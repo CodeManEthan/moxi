@@ -81,6 +81,17 @@ class Processes:
     def _at_or_under(self, at_dir: str) -> Iterator[tuple[int, int]]:
         """Where in the table each path stands that is `at_dir` or starts with it and a
         separator: its process's index, and its own among that process's paths."""
+        yield from self._path_indices(at_dir)
+        if "\n" in at_dir and _MAPS_NEWLINE in at_dir:
+            # A name can mix literal escapes and newlines. Match the maps spelling
+            # of the query without listing every possible spelling of each mapping.
+            table = self._read()
+            encoded = at_dir.replace("\n", _MAPS_NEWLINE)
+            for process_i, path_i in self._path_indices(encoded):
+                if isinstance(table[process_i][2][path_i], _AmbiguousMapsPath):
+                    yield process_i, path_i
+
+    def _path_indices(self, at_dir: str) -> Iterator[tuple[int, int]]:
         if self._sorted is None:
             self._sorted = sorted(
                 (_folded(path), process_i, path_i)
@@ -172,19 +183,37 @@ def mapped_files(process) -> list[str]:
 
 #: What the system adds to the name of a mapped file that has been deleted.
 _GONE = " (deleted)"
+_MAPS_NEWLINE = r"\012"
+
+
+class _AmbiguousMapsPath(str):
+    """The maps spelling of a path with multiple possible newline escapes."""
 
 
 def _mapped_in(maps: bytes) -> list[str]:
-    """The files the text of a process's `maps` names, each once, in its order. A
-    deleted file is named as it was, unless a file is there under the longer name."""
+    """Paths in a process's `maps`, each once, with both readings of a newline escape.
+    A deleted file is named as it was, unless a file is there under the longer name."""
     named: dict[str, None] = {}
     for line in maps.split(b"\n"):
         fields = line.split(None, 5)
         if len(fields) == 6:
-            named[os.fsdecode(fields[5].strip())] = None
-    return list(dict.fromkeys(
-        path.removesuffix(_GONE) if path.endswith(_GONE) and not os.path.lexists(path)
-        else path for path in named))
+            named[os.fsdecode(fields[5])] = None
+    paths: dict[str, None] = {}
+    for path in named:
+        spelling = _without_deleted_suffix(path)
+        escapes = path.count(_MAPS_NEWLINE)
+        if escapes > 1:
+            spelling = _AmbiguousMapsPath(spelling)
+        paths[spelling] = None
+        if escapes:
+            paths[_without_deleted_suffix(path.replace(_MAPS_NEWLINE, "\n"))] = None
+    return list(paths)
+
+
+def _without_deleted_suffix(path: str) -> str:
+    if path.endswith(_GONE) and not os.path.lexists(path):
+        return path.removesuffix(_GONE)
+    return path
 
 
 def argument_words(process) -> list[str]:
