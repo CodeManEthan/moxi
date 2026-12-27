@@ -11,6 +11,9 @@ from moxi_loadout import borrowed, globalfile
 from moxi_loadout import harness as hz
 from moxi_loadout.planner import ERROR, FINE, GLOBAL_KIND, OWNER, Plan, Row, _global_items
 
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_IMPORT = re.compile(r"""^@((?:\\ |[^\s\\'"`])+)(?=\s|$)""")
+
 
 def claude_file() -> Path | None:
     """The account's Claude file Grok reads, independent of Claude's configured home."""
@@ -40,6 +43,30 @@ def _count(text: str, part: str) -> int:
     return len(found.findall(text)) if found else 0
 
 
+def _has_import(text: str, import_dir: Path) -> bool:
+    """Find a line that starts with a Claude import and points to a file."""
+    fence = ""
+    for line in text.splitlines():
+        marker = _FENCE.match(line)
+        if marker:
+            start, rest = marker.groups()
+            if not fence:
+                fence = start
+            elif start.startswith(fence) and not rest.strip():
+                fence = ""
+            continue
+        if fence or (match := _IMPORT.match(line)) is None:
+            continue
+        spelling = match[1].replace("\\ ", " ")
+        path = hz._home(None) / spelling[2:] if spelling.startswith("~/") else import_dir / spelling
+        try:
+            if path.is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
 @dataclass(frozen=True)
 class Reading:
     """The shared and harness-specific text that reaches Grok in its current files."""
@@ -56,7 +83,7 @@ class Reading:
     def borrows(self) -> bool:
         return bool(_count(self.claude_text, self.shared))
 
-    def row(self, base: Row, *, pending: Row | None = None) -> Row:
+    def row(self, base: Row, *, import_dir: Path, pending: Row | None = None) -> Row:
         """Describe what reaches Grok, keeping a write refusal or an outstanding removal."""
         from moxi import place
 
@@ -103,6 +130,9 @@ class Reading:
             return replace(pending, reason=". ".join(reasons))
         if base.state not in FINE and not self.borrows and not reasons:
             return base
+        has_import = _has_import(self.shared, import_dir)
+        if has_import:
+            reasons.append("only Claude follows @ imports in global.md")
         state = "partly" if reasons and (not self.borrows or len(reasons) > 1) else "ok"
         if mendable:
             reasons.append("To stop borrowing, set agents = false under [compat.claude] "
@@ -110,7 +140,7 @@ class Reading:
                            "then run moxi loadout install")
         return replace(base, state=state, reason=". ".join(reasons) or base.reason,
                        target=str(self.claude if self.borrows else self.grok), code=0,
-                       mendable=mendable)
+                       mendable=mendable and not has_import)
 
 
 def reading(source: str | os.PathLike) -> Reading:

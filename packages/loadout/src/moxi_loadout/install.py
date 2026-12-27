@@ -252,7 +252,9 @@ def _grok_global_row(plan, sourced):
                        default=(default, ("entry", None)))
     pending = next((r for r, src in here if r.state == "stale"
                     and (_removal(src) or src[0] == "applied") and reading.borrows), None)
-    row = reading.row(base, pending=pending)
+    import_dir = hz.global_file("claude").parent if plan.manifest.global_mode == "if-absent" \
+        else Path(source).parent
+    row = reading.row(base, import_dir=import_dir, pending=pending)
     return [(r, src) for r, src in sourced if (r, src) not in here] + [(row, origin)]
 
 

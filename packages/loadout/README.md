@@ -94,9 +94,10 @@ and `moxi loadout status` says what has drifted.
    Claude's part or skips `global.grok.md`. Set `agents = false` under
    `[compat.claude]` in Grok's `config.toml`, or set `GROK_CLAUDE_AGENTS_ENABLED=false`, to give Grok its own
    placement. Grok gets its own placement when the file it reads from Claude only has
-   an `@` import for the shared text. Use absolute paths for
-   `@` imports in the global text, since a relative one resolves against the file Claude
-   reads. `global show --diff` previews the next install and names each harness's parts.
+   an `@` import for the shared text. Only Claude follows `@` imports in the global text.
+   Grok and Codex receive the import line as written. Use absolute paths for these
+   imports, since a relative path resolves against the file Claude reads.
+   `global show --diff` previews the next install and names each harness's parts.
 6. No placement lands where git would commit it. In a project tree it writes a
    `.gitignore` of its own, which ignores itself, before it places anything there; where
    a `.gitignore` of yours would leave a target committed, the target is not placed and

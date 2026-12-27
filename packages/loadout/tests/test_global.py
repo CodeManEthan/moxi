@@ -586,6 +586,43 @@ def test_grok_does_not_count_a_claude_at_line_as_the_shared_text(lo):
     assert claude.read_text() == f"@{lo / 'global.md'}\n"
 
 
+@pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "home"])
+def test_grok_names_a_real_import_in_the_shared_instructions(lo, global_mode, spelling):
+    kit.use_grok()
+    mode(lo, global_mode)
+    claude = harness.global_file("claude")
+    import_dir = lo if global_mode == "managed" else claude.parent
+    import_dir.mkdir(parents=True, exist_ok=True)
+    target = import_dir / "extra instructions.md"
+    if spelling == "home":
+        target = claude.parent.parent / target.name
+        entry = f"~/{target.name}"
+    else:
+        entry = target.as_posix() if spelling == "absolute" else target.name
+    entry = entry.replace(" ", "\\ ")
+    (lo / "global.md").write_text(f"{TEXT}@{entry}\n", encoding="utf-8")
+    target.write_text("Imported text.\n", encoding="utf-8")
+    for out in (install.install(), install.status()):
+        row = _grok_global(out)
+        assert row.state == "partly" and not row.mendable
+        assert "only Claude follows" in row.reason
+        assert all(row.state == "ok" for row in out.rows
+                   if row.kind == "global" and row.harness == "codex")
+        written = Path(row.target).read_text(encoding="utf-8")
+        assert f"@{entry}" in written and "Imported text." not in written
+
+
+def test_grok_ignores_a_missing_import_and_a_fenced_example(lo):
+    kit.use_grok()
+    mode(lo, "managed")
+    (lo / "exists.md").write_text("Example text.\n", encoding="utf-8")
+    (lo / "global.md").write_text(
+        f"{TEXT}@missing.md\n```markdown\n@exists.md\n```\n", encoding="utf-8"
+    )
+    assert _grok_global(install.install()).state == "ok"
+
+
 def test_grok_places_its_text_when_claudes_home_is_elsewhere(lo, monkeypatch):
     kit.use_grok()
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(lo / "claude-elsewhere"))
