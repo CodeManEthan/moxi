@@ -9,6 +9,7 @@ network. The program is the repository's, not the package's; an sdist has no `to
 from __future__ import annotations
 
 import copy
+import ctypes
 import dataclasses
 import importlib.util
 import json
@@ -436,6 +437,117 @@ def test_a_step_past_the_limit_is_ended_with_its_child_and_none_follows(run, tmp
         for pid in pids:
             if is_running(pid):
                 psutil.Process(pid).kill()
+
+
+#: A process that starts another out of its job object, names it in the file it is given,
+#: and stays.
+LEAVING = """
+import os, subprocess, sys, time
+quiet = subprocess.DEVNULL
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
+                         stdin=quiet, stdout=quiet, stderr=quiet,
+                         creationflags=subprocess.CREATE_BREAKAWAY_FROM_JOB)
+with open(sys.argv[1] + ".new", "w") as fh:
+    fh.write(str(child.pid))
+os.replace(sys.argv[1] + ".new", sys.argv[1])
+time.sleep(300)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows' own")
+def test_on_windows_a_step_s_process_can_start_one_outside_its_job(run, tmp_path,
+                                                                   monkeypatch):
+    pid_file = tmp_path / "pid"
+    # The venv's python.exe puts the Python it starts in a job of its own; this one is
+    # in the step's job alone.
+    monkeypatch.setattr(FILES, "step_command", lambda step, report, traces_dir: [
+        sys._base_executable, "-c", LEAVING, str(pid_file)])
+    ran = run([pytest_step("test_green.py")], limit_s=8)
+    assert pid_file.is_file(), ran.text
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        assert ran.lines[-2:] == ["cut: step 1 (one) after 0 minutes", "ended r=1"]
+        assert is_running(pid)
+    finally:
+        if is_running(pid):
+            psutil.Process(pid).kill()
+
+
+@pytest.fixture
+def in_a_job(monkeypatch):
+    """The program as on Windows, with stand-ins for Windows' calls, on every system.
+    Gives the commands started suspended, the closed handles, and what fails: the name of
+    a call by its reason."""
+    suspended: list[subprocess.Popen] = []
+    closed: list[int] = []
+    fails: dict[str, str] = {}
+    popen = subprocess.Popen
+
+    def start(*args, creationflags=0, **more):
+        if creationflags != 0x4:
+            return popen(*args, creationflags=creationflags, **more)
+        # Only Windows can start a process suspended.
+        proc = popen(*args, creationflags=0x4 if sys.platform == "win32" else 0, **more)
+        suspended.append(proc)
+        return proc
+
+    def call(name):
+        def called(*_args):
+            if name in fails:
+                raise OSError(fails[name])
+        return called
+
+    monkeypatch.setattr(FILES, "ON_WINDOWS", True)
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(FILES, "_make_job", lambda: 7)
+    monkeypatch.setattr(FILES, "_close_handle", closed.append)
+    for name in ("_put_in_job", "_resume", "_end_job"):
+        monkeypatch.setattr(FILES, name, call(name))
+    yield suspended, closed, fails
+    for proc in suspended:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+STAYS = [sys.executable, "-c", "import time; time.sleep(300)"]
+
+
+@pytest.mark.parametrize("name", ["_put_in_job", "_resume"])
+def test_a_command_that_can_t_be_put_in_its_job_is_ended_and_red(run, monkeypatch, in_a_job,
+                                                                 name):
+    suspended, closed, fails = in_a_job
+    fails[name] = "no room"
+    monkeypatch.setattr(FILES, "step_command", lambda step, report, traces_dir: STAYS)
+    ran = run([pytest_step("test_green.py")])
+    [proc] = suspended
+    assert proc.returncode is not None and closed == [7]
+    assert f"{sys.executable} can't be started (no room)" in ran.lines
+    assert any(line.startswith("red: step 1 (one): exit 127, and no JUnit file")
+               for line in ran.lines)
+    assert (ran.status, ran.lines[-1]) == (1, "ended r=1")
+
+
+def test_a_job_that_can_t_be_ended_is_said_and_its_command_is_ended(tmp_path, in_a_job):
+    suspended, closed, fails = in_a_job
+    fails["_end_job"] = "not allowed"
+    log = FILES.Log(tmp_path / "log.txt")
+    try:
+        assert FILES.run_command(log, STAYS, tmp_path, time.monotonic() + 1) is None
+    finally:
+        log.close()
+    [proc] = suspended
+    assert proc.returncode is not None and closed == [7]
+    assert (f"what process {proc.pid} started may go on (not allowed)"
+            in (tmp_path / "log.txt").read_text(encoding="utf-8").splitlines())
+
+
+@pytest.mark.skipif(sys.maxsize <= 2**32, reason="the sizes of a 64-bit system")
+def test_windows_structures_have_windows_sizes():
+    assert ctypes.sizeof(FILES._BasicLimits) == 64
+    assert ctypes.sizeof(FILES._ExtendedLimits) == 144
+    assert ctypes.sizeof(FILES._ThreadEntry) == 28
+    assert (FILES._BasicLimits.flags.offset, FILES._ThreadEntry.process_id.offset) == (16, 12)
 
 
 def exits(status: int, *said: str) -> list[str]:

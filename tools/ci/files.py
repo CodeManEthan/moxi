@@ -42,9 +42,10 @@ couldn't be put in. It is red too when one of the files it names ran no test, wh
 others did: a file with no test in it, with none that `only` or the `engine` leaves, or
 with every test skipped. The reason is a line of its own that starts `red: ` and names each
 file that ran no test. The job's
-`limit_minutes` counts from the first command `run` starts. Past it the step's process
-tree is ended, the log says `cut: <step> after <n> minutes`, and the steps after it don't
-run.
+`limit_minutes` counts from the first command `run` starts. Past it the step is ended with
+what it started, all but a process that left the step's process group (on Windows, its job
+object) on purpose; the log says `cut: <step> after <n> minutes`, and the steps after it
+don't run.
 
 `start` and `remove` push through the repository's own hooks, to the remote that is the
 repository `gh` names for the checkout; a hook that refuses stops them with its words
@@ -62,6 +63,8 @@ from __future__ import annotations
 
 import argparse
 import codecs
+import ctypes
+import functools
 import json
 import os
 import re
@@ -743,8 +746,10 @@ BROWSERS_S = 600
 #: How long the output of a process that ended is still read, in seconds: a process it
 #: left behind can hold the pipe open.
 DRAIN_S = 10
-#: How long an ended process tree has to be gone, in seconds.
+#: How long an ended process has to be gone, in seconds.
 END_S = 30
+#: Whether each command is started in a job object, as Windows needs; a test replaces it.
+ON_WINDOWS = os.name == "nt"
 
 
 class Log:
@@ -776,23 +781,181 @@ class Log:
         self._fh.close()
 
 
-def _end_tree(proc: subprocess.Popen[bytes]) -> None:
-    """End the process this program started and what it started: on Windows the tree
-    under its process id, elsewhere the process group made for it."""
-    if os.name == "nt":
-        taskkill = shutil.which("taskkill") or "taskkill"
+# Windows' names and numbers for its calls below. The structures use types of a fixed size,
+# so they are laid out alike on every 64-bit system.
+_CREATE_SUSPENDED = 0x4
+_EXTENDED_LIMITS = 9
+_BREAKAWAY_OK = 0x800
+_SET_QUOTA_AND_TERMINATE = 0x100 | 0x1
+_SNAPSHOT_THREADS = 0x4
+_SUSPEND_RESUME = 0x2
+_NO_SNAPSHOT = ctypes.c_void_p(-1).value
+_NOT_RESUMED = 0xFFFFFFFF
+
+
+class _BasicLimits(ctypes.Structure):
+    """Windows' JOBOBJECT_BASIC_LIMIT_INFORMATION."""
+
+    _fields_ = [("process_user_time", ctypes.c_int64), ("job_user_time", ctypes.c_int64),
+                ("flags", ctypes.c_uint32), ("least_working_set", ctypes.c_size_t),
+                ("most_working_set", ctypes.c_size_t), ("most_processes", ctypes.c_uint32),
+                ("affinity", ctypes.c_size_t), ("priority_class", ctypes.c_uint32),
+                ("scheduling_class", ctypes.c_uint32)]
+
+
+class _ExtendedLimits(ctypes.Structure):
+    """Windows' JOBOBJECT_EXTENDED_LIMIT_INFORMATION."""
+
+    _fields_ = [("basic", _BasicLimits), ("io_counters", ctypes.c_uint64 * 6),
+                ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+                ("peak_process_memory", ctypes.c_size_t),
+                ("peak_job_memory", ctypes.c_size_t)]
+
+
+class _ThreadEntry(ctypes.Structure):
+    """Windows' THREADENTRY32."""
+
+    _fields_ = [("size", ctypes.c_uint32), ("usage", ctypes.c_uint32),
+                ("thread_id", ctypes.c_uint32), ("process_id", ctypes.c_uint32),
+                ("base_priority", ctypes.c_int32), ("delta_priority", ctypes.c_int32),
+                ("flags", ctypes.c_uint32)]
+
+
+@functools.cache
+def _kernel32() -> ctypes.CDLL:
+    """Windows' calls the job objects need, with their argument and result types."""
+    dll = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle, pointer, number, truth = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+                                      ctypes.c_int)
+    entry = ctypes.POINTER(_ThreadEntry)
+    for name, gives, *takes in (
+            ("CloseHandle", truth, handle),
+            ("CreateJobObjectW", handle, pointer, ctypes.c_wchar_p),
+            ("SetInformationJobObject", truth, handle, ctypes.c_int, pointer, number),
+            ("AssignProcessToJobObject", truth, handle, handle),
+            ("TerminateJobObject", truth, handle, number),
+            ("OpenProcess", handle, number, truth, number),
+            ("CreateToolhelp32Snapshot", handle, number, number),
+            ("Thread32First", truth, handle, entry),
+            ("Thread32Next", truth, handle, entry),
+            ("OpenThread", handle, number, truth, number),
+            ("ResumeThread", number, handle)):
+        call = getattr(dll, name)
+        call.restype, call.argtypes = gives, takes
+    return dll
+
+
+def _windows_error(what: str) -> OSError:
+    code = ctypes.get_last_error()
+    return OSError(0, f"{what} failed: {ctypes.FormatError(code)}", None, code)
+
+
+def _close_handle(handle: int) -> None:
+    _kernel32().CloseHandle(handle)
+
+
+def _make_job() -> int:
+    """The handle of a new job object, whose processes may start one outside it, as a
+    detached start of Moxi's does. Closing the handle ends none of them."""
+    job = _kernel32().CreateJobObjectW(None, None)
+    if not job:
+        raise _windows_error("making a job object")
+    limits = _ExtendedLimits()
+    limits.basic.flags = _BREAKAWAY_OK
+    if not _kernel32().SetInformationJobObject(job, _EXTENDED_LIMITS, ctypes.byref(limits),
+                                               ctypes.sizeof(limits)):
+        error = _windows_error("setting the job object's limits")
+        _close_handle(job)
+        raise error
+    return job
+
+
+def _put_in_job(job: int, pid: int) -> None:
+    process = _kernel32().OpenProcess(_SET_QUOTA_AND_TERMINATE, 0, pid)
+    if not process:
+        raise _windows_error(f"opening process {pid}")
+    try:
+        if not _kernel32().AssignProcessToJobObject(job, process):
+            raise _windows_error(f"putting process {pid} in its job object")
+    finally:
+        _close_handle(process)
+
+
+def _resume(pid: int) -> None:
+    """Resume the one thread of the suspended process `pid`, found among all threads,
+    since `subprocess` keeps no handle of it."""
+    kernel32 = _kernel32()
+    snapshot = kernel32.CreateToolhelp32Snapshot(_SNAPSHOT_THREADS, 0)
+    if not snapshot or snapshot == _NO_SNAPSHOT:
+        raise _windows_error("listing the threads")
+    try:
+        entry = _ThreadEntry(size=ctypes.sizeof(_ThreadEntry))
+        found = kernel32.Thread32First(snapshot, ctypes.byref(entry))
+        while found and entry.process_id != pid:
+            found = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+    finally:
+        _close_handle(snapshot)
+    if not found:
+        raise OSError(f"process {pid} has no thread to resume")
+    thread = kernel32.OpenThread(_SUSPEND_RESUME, 0, entry.thread_id)
+    if not thread:
+        raise _windows_error(f"opening the thread of process {pid}")
+    try:
+        if kernel32.ResumeThread(thread) == _NOT_RESUMED:
+            raise _windows_error(f"resuming process {pid}")
+    finally:
+        _close_handle(thread)
+
+
+def _end_job(job: int) -> None:
+    if not _kernel32().TerminateJobObject(job, 1):
+        raise _windows_error("ending the job object")
+
+
+def _start(argv: Sequence[str], cwd: Path) -> tuple[subprocess.Popen[bytes], int | None]:
+    """Start `argv` in `cwd`, its output in one pipe: on Windows in a job object of its
+    own, whose handle comes second and is the caller's to close, elsewhere in a process
+    group of its own. On Windows it runs nothing before it is in the job: it starts
+    suspended, and one that can't be put there or resumed is ended, and `OSError`
+    raised."""
+    pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+             "stderr": subprocess.STDOUT}
+    if not ON_WINDOWS:
+        return subprocess.Popen(argv, cwd=cwd, start_new_session=True, **pipes), None
+    job = _make_job()
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, creationflags=_CREATE_SUSPENDED, **pipes)
         try:
-            subprocess.run([taskkill, "/PID", str(proc.pid), "/T", "/F"], check=False,
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=END_S)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+            _put_in_job(job, proc.pid)
+            _resume(proc.pid)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            proc.stdout.close()
+            raise
+    except BaseException:
+        _close_handle(job)
+        raise
+    return proc, job
+
+
+def _end_tree(log: Log, proc: subprocess.Popen[bytes], job: int | None) -> None:
+    """End the process this program started and what it started: on Windows every process
+    in its `job`, elsewhere every one in the process group made for it. A process that
+    left the job or the group on purpose goes on."""
+    if job is not None:
+        try:
+            _end_job(job)
+        except OSError as exc:
+            log.say(f"what process {proc.pid} started may go on ({exc})")
+            proc.kill()
     else:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-    if proc.poll() is None:
-        proc.kill()
+        if proc.poll() is None:
+            proc.kill()
     try:
         proc.wait(timeout=END_S)
     except subprocess.TimeoutExpired:
@@ -801,13 +964,12 @@ def _end_tree(proc: subprocess.Popen[bytes]) -> None:
 
 def run_command(log: Log, argv: Sequence[str], cwd: Path, until: float) -> int | None:
     """Run `argv` in `cwd` with its output into `log`, and return its exit status, or
-    None when it was still going at `until` (a `time.monotonic` time) and was ended with
-    everything it started."""
+    None when it was still going at `until` (a `time.monotonic` time) and was ended, as
+    `_end_tree` does. What a command that ends by itself leaves behind goes on. One that
+    can't be started, on Windows in a job object, gives 127 and the reason in `log`."""
     log.say(f"$ {shlex.join(argv)}")
     try:
-        proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                start_new_session=os.name != "nt")
+        proc, job = _start(argv, cwd)
     except OSError as exc:
         log.say(f"{argv[0]} can't be started ({exc})")
         return 127
@@ -823,15 +985,20 @@ def run_command(log: Log, argv: Sequence[str], cwd: Path, until: float) -> int |
                     return
 
     reader = threading.Thread(target=pump, daemon=True)
-    reader.start()
     try:
+        reader.start()
         status = proc.wait(timeout=max(0.0, until - time.monotonic()))
     except subprocess.TimeoutExpired:
         status = None
     finally:
-        if proc.poll() is None:
-            _end_tree(proc)
-        reader.join(DRAIN_S)
+        try:
+            if proc.poll() is None:
+                _end_tree(log, proc, job)
+        finally:
+            if job is not None:
+                _close_handle(job)
+        if reader.is_alive():
+            reader.join(DRAIN_S)
         left.set()
     return status
 
