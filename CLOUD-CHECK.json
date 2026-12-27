@@ -1,0 +1,21 @@
+{
+  "tip": "7deb5fba6e40a582f85f1e7c81f6bc3dea45ef1b",
+  "base": "93e2e2dffa3562e5655828868dd0bb560ae5ac46",
+  "command": "uv run --locked moxi-dev check --base 93e2e2dffa3562e5655828868dd0bb560ae5ac46",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "turns": "passed",
+    "statusline": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 253,
+    "turns": 44,
+    "statusline": 4
+  },
+  "duration_s": 844,
+  "notes": "All static steps and suites passed, browser tests included. git 2.43.0 (git-core PPA blocked by proxy), older than 2.54, so repo ran in fallback mode; no failures resulted."
+}
