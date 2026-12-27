@@ -12,7 +12,7 @@ import pytest
 from moxi.paths import link_target
 from moxi_dev.testing import need_symlinks, toml_string
 
-from moxi_loadout import cli, displaced, harness, install
+from moxi_loadout import cli, displaced, grok_global, harness, install
 from moxi_loadout.planner import Scope
 
 TEXT = "Be brief.\n"
@@ -815,6 +815,27 @@ def test_grok_reports_one_stale_row_when_borrowing_is_switched_back_on(lo, monke
     assert not harness.global_file("grok").exists()
 
 
+def test_grok_keeps_an_edited_copy_when_borrowing_is_switched_back_on(lo, monkeypatch):
+    from moxi import config
+
+    kit.use_grok()
+    mode(lo, "if-absent")
+    config.set_value("moxi", "skills.form", "copy", by="test")
+    monkeypatch.setenv("GROK_CLAUDE_AGENTS_ENABLED", "off")
+    assert _grok_global(install.install()).state == "ok"
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    assert claude.read_text(encoding="utf-8") == TEXT and not grok.is_symlink()
+    edited = (TEXT + "Keep my Grok instructions.\n").encode()
+    grok.write_bytes(edited)
+    monkeypatch.delenv("GROK_CLAUDE_AGENTS_ENABLED")
+
+    for outcome in (install.status(), install.install(), install.status()):
+        row = _grok_global(outcome)
+        assert (row.state, row.code, row.target) == ("modified", 3, str(grok))
+        assert row.replaceable and "reads 2 copies" in row.reason
+    assert grok.read_bytes() == edited
+
+
 @pytest.mark.parametrize("global_mode, form", [
     ("managed", "block"), ("if-absent", "link"), ("if-absent", "copy"),
 ])
@@ -906,6 +927,28 @@ def test_replacing_claudes_global_places_it_before_groks_fallback(lo):
         assert "2 copies" not in row.reason
     assert not grok.exists()
     assert claude.read_text(encoding="utf-8").count(TEXT) == 1
+
+
+def test_grok_checks_the_claude_text_it_already_borrows_before_replacement(lo, monkeypatch):
+    kit.use_grok()
+    mode(lo, "if-absent")
+    claude, grok = harness.global_file("claude"), harness.global_file("grok")
+    claude.parent.mkdir(parents=True)
+    original = (TEXT + "My Claude instructions.\n").encode()
+    claude.write_bytes(original)
+    hold_placement = grok_global.hold_placement
+    seen = []
+
+    def check_then_hold(plan, **kwargs):
+        seen.append(claude.read_bytes())
+        hold_placement(plan, **kwargs)
+
+    monkeypatch.setattr(grok_global, "hold_placement", check_then_hold)
+    out = install.install(replace=["global:global@claude"], accept_diff=True)
+    assert out.code == 0, out.text()
+    assert seen == [original]
+    assert claude.read_text(encoding="utf-8") == TEXT
+    assert _grok_global(out).target == str(claude) and not grok.exists()
 
 
 @pytest.mark.parametrize("global_mode", ["managed", "if-absent"])
