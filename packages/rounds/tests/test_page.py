@@ -188,7 +188,7 @@ def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(k
     # Only the operator's own are counted, in the listing's order.
     assert counted == {
         "questions": [{"holder": one["holder"], "id": one["id"]} for one in waiting["questions"]],
-        "decisions": [{"holder": tally, "id": "B1.M1"}], "jobs": 1, "switches": 1}
+        "decisions": [{"holder": tally, "id": "B1.M1"}], "jobs": 1, "later": 0, "switches": 1}
     assert len(counted["questions"]) == 3
     summary = listing.summary(listing.waiting(read_git=False))
     assert dict(summary.counts) == {key: len(found) if isinstance(found, list) else found
@@ -296,7 +296,7 @@ def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(ki
     assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
     assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
     assert (value["counted"], value["work"], value["doing"]) == (
-        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [], [])
+        {"questions": [], "decisions": [], "jobs": 0, "later": 0, "switches": 0}, [], [])
     assert ph._empty("2026-01-02T00:00:00Z")["counted"] == value["counted"]
 
 

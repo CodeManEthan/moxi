@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Remind the owner and project lead when due put-off work goes unanswered. Show it
+  in `list --waiting` after another interval, or when nobody can receive it.
+  `fold` and `verdict` point out prose that may need a put-off item or small fix.
+
 - Finish reports a landing reminder write error and carries on. A retry completes
   a partially written reminder under the same item ID.
 
