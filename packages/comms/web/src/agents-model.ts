@@ -96,7 +96,7 @@ export interface Owed {
   text: string;
 }
 
-/** An open ask between two agents; `read` is false while the awaited name has not read it. */
+/** An open ask by recipient; `read` is false while the books hold the recipient's row. */
 export interface Ask {
   asker: string;
   awaited: string;

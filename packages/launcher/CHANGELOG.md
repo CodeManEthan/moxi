@@ -16,6 +16,16 @@
   is off over `[defaults]`' list. The preset sheet no longer fails to save, rename or
   remove a preset that holds an empty list (it sent `""` for it, refused with 400), and
   emptying `start_text_off` where `[defaults]` gives a list writes it empty.
+- Launches that can't use comms accept and ignore `comms_tools` from presets,
+  `[defaults]`, `--comms-tools` and `--no-comms-tools`.
+- A launch row `comms_tools` (`--comms-tools` or `--no-comms-tools` for one launch, a
+  seat, a project preset or `[defaults]`; off by default) gives the agent comms' message
+  tools even where its shell can send: the launcher passes comms' wrapper `--comms-tools`
+  after the steering flags where the wrapper takes it (`COMMS_TOOLS_WRAPPERS`). Off, comms
+  decides as before. A resume, a relaunch and a fork keep it; one of a launch recorded
+  before the row was there takes what its preset or `[defaults]` says now. Beside a comms without that
+  name it passes nothing; a tool in its own terminal takes no comms tools, with a warning
+  where the launch, its seat or its project preset set the row.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name

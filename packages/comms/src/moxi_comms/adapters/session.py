@@ -33,11 +33,14 @@ directory, forks the session's adapter, and execs `claude`:
     `MOXI_COMMS_MCP_TOKEN`, with the URL the daemon answered, `MOXI_COMMS_MCP_URL`
     (`stamp_tools`); comms' contribution to turns' additions (`moxi_comms.mcp.additions`)
     then adds the server, which turns renders naming the variable, never its value, and
-    the start text is the tools form. Served and not given, nothing is stamped, the
+    the start text is the tools form. Served and not given, no token is stamped, the
     agent sends from its shell, and the launch print says so and how to give it the
     tools; in `acceptEdits` the wrapper passes comms' allow rules for the shell verbs
-    (`shell_allow_rules`) in the place of the tools' rules. Not served, nothing is
-    stamped, the session starts without the tools, and the wrapper says so in one line.
+    (`shell_allow_rules`), also beside the tools where the agent gets them only because it
+    can't write a message file outside its project unasked. Not served, the session starts
+    without the tools, and the wrapper says so in one line. A launch that ends with
+    neither the tools nor a shell shown to send is stamped to keep its message files in
+    its working folder (`stamp_message_file_dir`).
   * **turns' launch additions.** The wrapper is the one caller of
     `moxi_turns.launch_additions("claude", ...)` on this launch path: a launcher that
     goes through it adds none itself. Their words (turns' plugins as `--plugin-dir DIR`,
@@ -123,6 +126,7 @@ from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
 from ..constants import (CLAIM_SOCKET_ENV, CLAUDE_READY_WAIT_S, COMMAND_ENV, GLOBAL_ENV,
+                         MESSAGE_FILE_CWD, MESSAGE_FILE_DIR_ENV,
                          NAME_ENV, PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
 from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
@@ -206,6 +210,7 @@ INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
                        directors_mod.STEERED_BY_ENV, directors_mod.LEAD_ENV,
+                       MESSAGE_FILE_DIR_ENV,
                        "MOXI_COMMS_OPERATOR", *mcp_additions.STAMPS)
 
 
@@ -678,6 +683,16 @@ def stamp_tools(env: dict, url: str | None, *, token: str | None = None) -> bool
     return True
 
 
+def stamp_message_file_dir(env: dict, *, given: bool, answer) -> None:
+    """Stamp `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` on a launch that carries no comms tools
+    (`given`) and isn't shown to write a words file unasked in the folder comms names for
+    them (`answer`, `shell_send.answer`'s; None where it wasn't asked): it keeps writing
+    them in its working folder. Nothing for any other launch; an inherited stamp was
+    scrubbed already (`stamped_env`)."""
+    if not given and (answer is None or answer.needs_tools):
+        env[MESSAGE_FILE_DIR_ENV] = MESSAGE_FILE_CWD
+
+
 def not_given(additions, passthrough) -> list[str]:
     """The additions' words less those the passthrough already gives.
 
@@ -720,12 +735,15 @@ def not_given(additions, passthrough) -> list[str]:
 
 def shell_allow_rules(url: str | None, *, given: bool, answer, command: str | None
                       ) -> list[str]:
-    """comms' allow rules for a Claude Code launch the tools are served to and not given,
-    in `acceptEdits` (`shell_send.allow_rules`, naming `command`); none otherwise."""
+    """comms' allow rules for a Claude Code launch in `acceptEdits` the tools are served to
+    (`shell_send.allow_rules`, naming `command`), where they aren't given, or are only
+    because it can't write a words file in the folder for them: `moxi comms send` typed in
+    its shell runs unasked either way. None otherwise."""
     from . import shell_send
 
-    if url is None or given or answer is None or not command \
-            or answer.mode != shell_send.ACCEPT_EDITS:
+    if url is None or answer is None or not command \
+            or answer.mode != shell_send.ACCEPT_EDITS \
+            or (given and not answer.lacks_only_dir):
         return []
     return shell_send.allow_rules(command)
 
@@ -968,9 +986,11 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     # by the flag or by whether its shell can send (`shell_send`). Only given mints and
     # stamps the pair, before turns is asked and before the adapter forks, so both see
     # it. A dry run mints nothing; it stamps a placeholder, so its line shows the entry.
+    # The test is asked where the tools aren't served too: a launch left with neither them
+    # nor a yes keeps its words files in its working folder.
     tools_url, tools_why = tools_endpoint()
     answer = None
-    if tools_url is not None and not args.comms_tools:
+    if tools_url is None or not args.comms_tools:
         from . import shell_send
 
         answer = shell_send.answer("claude", cwd=os.getcwd(), env=env, command=session.comms,
@@ -978,6 +998,7 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
     given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
     stamp_tools(env, tools_url if given else None,
                 token=MINTED_AT_LAUNCH if args.dry_run else None)
+    stamp_message_file_dir(env, given=given, answer=answer)
     import moxi_turns
     try:
         additions = additions_for(session, env)
@@ -988,8 +1009,8 @@ def main(argv=None, prog: str = "moxi-comms-claude") -> int:
         return moxi_exit.ERROR
     if tools_url is None:
         print(f"{prog}: {tools_off(tools_why)}", file=sys.stderr)
-    # In `acceptEdits` an agent without the tools asks before a shell command that no
-    # rule allows: comms' allow rules for its verbs take the place of the tools' rules.
+    # In `acceptEdits` a shell command that no rule allows is asked about: comms' allow
+    # rules for its verbs (`shell_allow_rules`).
     added = [*additions.argv, *shell_allow_rules(tools_url, given=given, answer=answer,
                                                  command=session.comms)]
     for note in additions.notes:

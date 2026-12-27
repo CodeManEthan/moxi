@@ -17,13 +17,21 @@ from page_kit import LB
 
 # -- the table ------------------------------------------------------------------------------
 
-READS = {"/api/rows", "/api/row", "/api/unit", "/api/ends", "/api/projects",
-         page.STATUS_ROUTE, "/api/events"}
+READS = {
+    "/api/ends",
+    "/api/events",
+    "/api/log",
+    "/api/projects",
+    "/api/row",
+    "/api/rows",
+    page.STATUS_ROUTE,
+    "/api/unit",
+}
 CONFIRMED = {"/api/start", "/api/stop", "/api/restart", "/api/run", "/api/enable",
              "/api/disable", "/api/approve", "/api/decline", "/api/put-back"}
 #: The routes the phone reaches: four reads (the rows, one row, the status and the
 #: stream), the read of what a stop of slots' server ends, and the nine confirmed acts
-#: on a row: never remove, the desk's plain act, add, the unit read or the project list.
+#: on a row. The desk's plain act, add, unit, project and log routes stay at the desk.
 GATEWAY = {"/api/rows", "/api/row", page.STATUS_ROUTE, "/api/events", "/api/ends",
            "/api/start", "/api/stop", "/api/restart", "/api/run", "/api/enable",
            "/api/disable", "/api/approve", "/api/decline", "/api/put-back"}
@@ -53,8 +61,8 @@ def test_the_page_declares_its_reads_its_confirmed_acts_the_plain_act_and_add():
 def test_the_gateway_reaches_four_reads_the_slots_read_and_the_nine_confirmed_acts():
     found = routes()
     assert {p for p, r in found.items() if r["gateway"]} == GATEWAY
-    assert GATEWAY == (READS - {"/api/projects", "/api/unit"}) | CONFIRMED
-    for path in ("/api/act", "/api/add", "/api/projects", "/api/unit"):
+    assert GATEWAY == (READS - {"/api/log", "/api/projects", "/api/unit"}) | CONFIRMED
+    for path in ("/api/act", "/api/add", "/api/log", "/api/projects", "/api/unit"):
         assert found[path]["gateway"] is False, path
     # Remove is the desk's plain act alone: no route of its own.
     assert "/api/remove" not in found
@@ -124,6 +132,7 @@ def test_every_string_leaf_is_plain_only_for_a_name_an_id_a_time_or_a_word():
     plain |= {"/api/rows state", "/api/rows at", "/api/rows problems[].module",
               "/api/events rows.state", "/api/events rows.at",
               "/api/events rows.problems[].module",
+              "/api/log lines[].at",
               "/api/row runs[].at", "/api/row runs[].result",
               "/api/row unit", "/api/row units[]", "/api/unit kind",
               "/api/projects projects[].key",
@@ -151,6 +160,8 @@ def test_commands_are_redact_a_working_dir_path_and_every_sentence_redact():
                "/api/events rows.detail", "/api/events rows.problems[].reason",
                "/api/row log", "/api/unit refused", "/api/projects reason",
                "/api/ends why", "/api/ends sessions[].label",
+               "/api/log lines[].text",
+               "/api/log problem",
                "/api/status lines[]", "/api/status fix",
                "/api/row put_back.lines[].text", "/api/row put_back.notes[]",
                "/api/row restarted.line", "/api/row switch_label"}
@@ -181,7 +192,7 @@ def test_the_announcement_offers_the_page_and_imports_none_of_it():
     from moxi_services import module
 
     assert module.PAGE == "moxi_services.page:PAGE"
-    assert sorted(module.OPTIONAL) == ["comms", "launcher", "projects", "slots", "turns", "ui"]
+    assert sorted(module.OPTIONAL) == ["comms", "launcher", "projects", "secrets", "slots", "turns", "ui"]
     assert not hasattr(module, "BUDGETS")
     probe = ("import sys, moxi_services.module, moxi_services.cli, moxi_services.doctor, "
              "moxi_services.projects_link\n"

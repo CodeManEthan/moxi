@@ -98,6 +98,8 @@ export interface Line {
 
 /** What the opened row is drawn against. */
 export interface Opened {
+  /** The desk's separate log read gave lines to show. */
+  hasLog?: boolean;
   /** The phone: only the lines whose facts reach it. */
   phone: boolean;
   /** usage is installed: `Usage` links to its page. */
@@ -332,7 +334,9 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
   } else if (desk && row.kind === "daemon" && row.needed_by) {
     lines.push({ label: "Needs it", text: row.needed_by });
   }
-  if (desk && one?.log) lines.push({ label: "Log", text: null, mono: one.log, copy: true });
+  if (desk && (opened.hasLog || one?.log)) {
+    lines.push({ label: "Log", text: null, mono: one?.log ?? null, copy: true });
+  }
   if (desk && mine && row.argv !== null && row.argv.every((w) => w !== null)) {
     const on = row.flag === null ? null : !row.flag ? "off" : row.kind === "daemon" ? "on at login" : "on";
     lines.push({ label: "Command", text: null, mono: row.argv.join(" "),

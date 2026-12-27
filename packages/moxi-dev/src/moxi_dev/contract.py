@@ -44,7 +44,8 @@ finding names them:
    `prog` parameters, the `SETTINGS` schema and the skills in the `SKILLS` folder. Each
    name of `moxi.modules.KNOWN` the announcement defines is read as a literal and held to
    the checks `moxi.modules.load` runs; a name it leaves out passes, as it takes its
-   default. The `SKILLS` folder, beside the announcement in its package and written
+   default. A `SHORT_SUMMARY` is also held to at most 48 characters with no full stop at
+   its end, which the core doesn't ask of someone's own module. The `SKILLS` folder, beside the announcement in its package and written
    with `/` (a backslash fails, as POSIX reads it as part of a name), must be there;
    each skill in it (a subfolder `moxi.names.is_skill_dir` counts) is named
    `moxi-<name>` and holds a `SKILL.md` whose frontmatter `name:` is the folder name.
@@ -68,6 +69,27 @@ finding names them:
    module of a declared extra needs nothing more. A module named at run time (a loop
    variable, a parameter) is not read, so a test of that package holds such names to
    its extras.
+10. A doctor row without its words. In `src/`, each call of the core's `Row` that can be
+    `warn` or `fail` (its state isn't written out as `ok` or `off`) and each call of the
+    core's `record` must pass `problem=`; a `problem` written out in the call starts with
+    a capital, has no full stop at its end, holds no semicolon or backtick, and its fixed
+    text is at most 100 characters; a `fix` beside `problem` is not a text written out in
+    the call, which goes in parts (`fix_words=` and `fix_command=`); a `fix_command`
+    written out as a list holds no word the person must fill in (`<...>`, `...`, a word
+    all in capitals but git's `HEAD` names), no `$` and no word starting with `~`, and is
+    no string; and a helper that hands its own parameter on as `problem` gives that
+    parameter no default, so each of its callers says one. A file listed in the
+    package's `tests/rows-pending.txt` waits for its words and is not read. A listed file
+    that would pass, a listed path `src/` doesn't hold and a path listed twice are
+    findings, so the list only shrinks; a package without the list has every file read.
+    The check reads what a call writes out and follows no name: a sentence built at run
+    time, a `problem` given as None or through `**`, and a `fix` that is the package's
+    own constant (`_FIX`, `SETUP`) handed on by name all pass unseen.
+11. A catalogue row out of step with the package. A module the core's shipped catalogue
+    lists under the package's own distribution has a `requires` equal to the Moxi
+    modules the package's `[project] dependencies` name, sorted, the core and moxi-dev
+    left out. The catalogue is read from the core this environment has installed, also
+    in a staged run; a module it doesn't list (one of someone else's) is not read.
 
 `segment` findings hold a status line segment to showing only: the import-time closure of
 the announcement's `SEGMENT` module, within the module's package, may not import
@@ -84,12 +106,14 @@ supervisor under pytest; and check 6 does not apply to `shutil.which("moxi")` in
 the core declares no `moxi.modules` entry point, its import package is `moxi`, and its
 one console script is `moxi = "moxi.cli:main"`. With no announcement, any extra the core
 declares fails check 4. Check 8 does not apply to the core, which holds the helpers
-modules write through. The core's vendored copies under `src/moxi/_vendor/` are released
-libraries kept as released, so no check reads them.
+modules write through. Check 10 reads the core's own rows, where `moxi.doctor` itself
+defines `Row` and `record`, and check 11 passes it by, as the catalogue has no row for
+it. The core's vendored copies under `src/moxi/_vendor/` are released libraries kept as
+released, so no check reads them.
 
 moxi-dev, the distribution this module ships in, is the contributors' package and not a
-module: checks 1, 7 and 8 do not apply to it (it installs nothing a user runs, so it
-has no move onto the core's write helpers to track), an import of `moxi_dev` is never
+module: checks 1, 7, 8 and 11 do not apply to it (it installs nothing a user runs, so
+it has no move onto the core's write helpers to track and no catalogue row), an import of `moxi_dev` is never
 another module's internals, and with no announcement to name its `INTERNAL_ENV`, check
 5 lets it read the variables named `MOXI_TEST_<what>`, which are its own.
 """
@@ -117,7 +141,7 @@ from moxi_dev.kit_names import RUN_INPUT_ATTR, TEST_PREFIX_ENV, is_kept_moxi_nam
 
 #: The distribution and import name of the core.
 CORE = names.HARNESS
-#: The contributors' package: not a module, so checks 1, 7 and 8 pass it by.
+#: The contributors' package: not a module, so checks 1, 7, 8 and 11 pass it by.
 DEV = f"{names.HARNESS}-dev"
 #: Its import name, which another package's tests may import like any declared one.
 DEV_IMPORT = f"{names.HARNESS}_dev"
@@ -690,6 +714,11 @@ class _Source:
         self.in_src = parts[0] == "src"
         self.in_tests = parts[0] == "tests"
 
+    def absolute_module(self, node: ast.ImportFrom) -> str | None:
+        """The absolute module a `from` import node names, as `absolute` reads it."""
+        return self.absolute(_Import(node.lineno, node.module or "", (), node.level,
+                                     at_import=False))
+
     def absolute(self, imp: _Import) -> str | None:
         """The absolute module an import names; None for a relative import outside a
         package the check knows."""
@@ -740,6 +769,9 @@ class _Repo:
         if not self.core and not self.dev:
             self.check_write_sites()   # check 8
         self.check_links()             # check 9
+        self.check_rows()              # check 10
+        if not self.core and not self.dev:
+            self.check_requires()      # check 11
         return self.findings
 
     def _read_pyproject(self) -> bool:
@@ -1189,6 +1221,74 @@ class _Repo:
                          f"{target!r} installing moxi-{target}, with its OPTIONAL "
                          "sentence")
 
+    # -- check 10 ----------------------------------------------------------------------------
+
+    def check_rows(self) -> None:
+        """Each failing or warning doctor row in `src/` carries its words, but in the files
+        the package's list of waiting files names."""
+        listed = self._rows_pending()
+        for source in sorted(self.sources.values(), key=lambda s: s.path):
+            if not source.in_src:
+                continue
+            found = row_problems(source.tree, source.absolute_module,
+                                 own=source.module == DOCTOR,
+                                 consts=_string_constants(source.tree))
+            if source.path in listed:
+                if not found:
+                    self.add(ROWS_PENDING, listed[source.path], "10",
+                             f"lists {source.path}, whose doctor rows all carry their "
+                             "words now; take its line off the list")
+                continue
+            for line, message in found:
+                self.add(source.path, line, "10", message)
+        for path, line in listed.items():
+            held = self.sources.get(path)
+            if held is None or not held.in_src:
+                self.add(ROWS_PENDING, line, "10",
+                         f"lists {path}, which src/ doesn't hold; take its line off the "
+                         "list")
+
+    def _rows_pending(self) -> dict[str, int]:
+        """The files the list names, each with the line it is first named on; a path
+        named twice is a finding."""
+        raw = self.tree.read(ROWS_PENDING)
+        listed: dict[str, int] = {}
+        for number, text in enumerate((raw or b"").decode("utf-8", "replace").splitlines(),
+                                      start=1):
+            text = text.strip()
+            if not text or text.startswith("#"):
+                continue
+            if text in listed:
+                self.add(ROWS_PENDING, number, "10",
+                         f"lists {text} again (first on line {listed[text]}); remove "
+                         "this line")
+                continue
+            listed[text] = number
+        return listed
+
+    # -- check 11 ----------------------------------------------------------------------------
+
+    def check_requires(self) -> None:
+        """The core's catalogue row for this module requires what its dependencies name."""
+        if self.name is None:
+            return
+        entry = _catalogue_entry(self.name)
+        if entry is None or _normalize(entry.distribution) != self.dist:
+            return
+        wanted = sorted(self._modules_of(d for d in self.deps if d != DEV))
+        line = f"requires = {_toml_list(wanted)}"
+        if entry.requires is None:
+            self.add("pyproject.toml", 0, "11",
+                     f"the core's catalogue lists {self.name} without requires; write "
+                     f"{line} on its line in moxi's catalogue.toml, from these "
+                     "dependencies, and raise the catalogue's version")
+        elif sorted(entry.requires) != wanted:
+            self.add("pyproject.toml", 0, "11",
+                     f"the core's catalogue lists {self.name} with requires = "
+                     f"{_toml_list(sorted(entry.requires))}, and these dependencies name "
+                     f"{_toml_list(wanted)}; write {line} on its line in moxi's "
+                     "catalogue.toml and raise the catalogue's version")
+
     @staticmethod
     def _modules_of(dists: Iterable[str]) -> set[str]:
         return {m.group(1) for d in dists if (m := _MODULE_DIST.fullmatch(d))}
@@ -1323,6 +1423,17 @@ class _Repo:
             problems = [str(exc)]
         for problem in problems:
             self.add(source.path, 0, "7", f"the announcement {problem}")
+        short = self.ann("SHORT_SUMMARY")
+        if isinstance(short, str) and short.strip():
+            if len(short) > SHORT_SUMMARY_MAX_CHARS:
+                self.add(source.path, 0, "7",
+                         f"the announcement has a SHORT_SUMMARY of {len(short)} "
+                         f"characters; it is a few words, at most "
+                         f"{SHORT_SUMMARY_MAX_CHARS}")
+            if short.rstrip().endswith("."):
+                self.add(source.path, 0, "7",
+                         "the announcement ends its SHORT_SUMMARY with a full stop; it is "
+                         "a few words that read on from the module's name, with none")
 
     def _check_cli_target(self, source: _Source) -> None:
         target = self.ann("CLI")
@@ -1467,6 +1578,250 @@ class _Repo:
 
 #: A module's list of the write sites it has before moving onto the helpers (check 8).
 WRITE_SITES = "tests/write-sites.txt"
+#: A package's list of the files whose doctor rows still wait for their words (check 10).
+ROWS_PENDING = "tests/rows-pending.txt"
+#: The core's module that defines the doctor's `Row` and `record`.
+DOCTOR = "moxi.doctor"
+#: The longest `SHORT_SUMMARY` the contributors' check takes (check 7).
+SHORT_SUMMARY_MAX_CHARS = 48
+#: The longest fixed text of a `problem` written out in a call (check 10).
+PROBLEM_MAX_CHARS = 100
+#: The states a row may have without a `problem`.
+_QUIET_STATES = frozenset({"ok", "off"})
+#: Words all in capitals that are git's own names, not something to fill in.
+_GIT_NAMES = frozenset({"FETCH_HEAD", "HEAD", "MERGE_HEAD", "ORIG_HEAD"})
+_CAPITALS = re.compile(r"[A-Z][A-Z0-9_]*(/[A-Z][A-Z0-9_]*)*")
+_ANGLED = re.compile(r"<[^<>]*>")
+
+
+def _toml_list(names_: Sequence[str]) -> str:
+    return "[" + ", ".join(f'"{n}"' for n in names_) + "]"
+
+
+def _catalogue_entry(name: str):
+    """The shipped catalogue's row for module `name`, or None (no row, or a catalogue that
+    can't be read)."""
+    from moxi import catalogue
+
+    try:
+        return catalogue.shipped().get(name)
+    except (catalogue.CatalogueError, OSError):
+        return None
+
+
+def _doctor_names(tree: ast.Module, absolute, *, own: bool
+                  ) -> tuple[set[str], set[str], set[str], set[str]]:
+    """The names one file binds, anywhere in it, to the core's `Row`, to its `record`, to
+    `moxi.doctor` and to the core's package. `absolute` gives the module a `from` import
+    names; `own` is set in `moxi.doctor` itself."""
+    rows, records, modules, packages = set(), set(), set(), set()
+    if own:
+        rows.add("Row")
+        records.add("record")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            target = absolute(node)
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if target == DOCTOR and alias.name == "Row":
+                    rows.add(bound)
+                elif target == DOCTOR and alias.name == "record":
+                    records.add(bound)
+                elif target == CORE and alias.name == "doctor":
+                    modules.add(bound)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == DOCTOR and alias.asname:
+                    modules.add(alias.asname)
+                elif alias.name == CORE or (alias.name.startswith(f"{CORE}.")
+                                            and not alias.asname):
+                    packages.add(alias.asname or CORE)
+    return rows, records, modules, packages
+
+
+def _doctor_call(func: ast.AST, names_) -> str | None:
+    """`Row` or `record` when `func` is the core's, else None."""
+    rows, records, modules, packages = names_
+    if isinstance(func, ast.Name):
+        return "Row" if func.id in rows else "record" if func.id in records else None
+    if not (isinstance(func, ast.Attribute) and func.attr in ("Row", "record")):
+        return None
+    owner = func.value
+    if ((isinstance(owner, ast.Name) and owner.id in modules)
+            or (isinstance(owner, ast.Attribute) and owner.attr == "doctor"
+                and isinstance(owner.value, ast.Name) and owner.value.id in packages)):
+        return func.attr
+    return None
+
+
+def _states(node: ast.AST | None, consts: Mapping[str, str]) -> set[str] | None:
+    """The states a row's state argument can take, as far as the call writes them out;
+    None when it can't be read."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return {node.value}
+    if isinstance(node, ast.Name) and node.id in consts:
+        return {consts[node.id]}
+    if isinstance(node, ast.IfExp):
+        body, orelse = _states(node.body, consts), _states(node.orelse, consts)
+        return None if body is None or orelse is None else body | orelse
+    return None
+
+
+def _pieces(node: ast.AST) -> list[str | None] | None:
+    """A text written out in a call, as its fixed pieces with None for each part filled
+    in at run time; None when the node is no text written out."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return [v.value if isinstance(v, ast.Constant) else None for v in node.values]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _pieces(node.left), _pieces(node.right)
+        if left is not None and right is not None:
+            return left + right
+        if left is not None or right is not None:
+            return (left or [None]) + (right or [None])
+        return None
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "format" and isinstance(node.func.value, ast.Constant)
+            and isinstance(node.func.value.value, str)):
+        return [node.func.value.value]
+    return None
+
+
+def _written(node: ast.AST) -> bool:
+    """Whether a text is written out in the call: it has a fixed piece."""
+    pieces = _pieces(node)
+    return pieces is not None and any(p for p in pieces)
+
+
+def _problem_form(node: ast.AST) -> list[str]:
+    """What a `problem` written out in the call breaks of the sentence's form."""
+    pieces = _pieces(node)
+    if pieces is None or not any(p for p in pieces):
+        return []
+    fixed = "".join(p for p in pieces if p)
+    found = []
+    first, last = pieces[0], pieces[-1]
+    if first is not None and not first[:1].isupper():
+        found.append("starts with no capital")
+    if last is not None and last.rstrip().endswith("."):
+        found.append("ends with a full stop")
+    if ";" in fixed:
+        found.append("holds a semicolon")
+    if "`" in fixed:
+        found.append("holds a backtick")
+    if len(fixed) > PROBLEM_MAX_CHARS:
+        found.append(f"has {len(fixed)} characters of fixed text, past "
+                     f"{PROBLEM_MAX_CHARS}")
+    return found
+
+
+def _command_words(node: ast.AST) -> list[str]:
+    """What a `fix_command` written out in the call holds that can't run as it stands."""
+    if isinstance(node, (ast.Constant, ast.JoinedStr)) and _pieces(node) is not None:
+        return ["is a string; give it as a list of words"]
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return []
+    found = []
+    for element in node.elts:
+        pieces = _pieces(element)
+        if pieces is None:
+            continue
+        fixed = [p for p in pieces if p]
+        whole = pieces[0] if len(pieces) == 1 else None
+        if any(_ANGLED.search(p) or "..." in p for p in fixed):
+            found.append(f"holds {ast.unparse(element)}, which the person must fill in")
+        elif whole is not None and any(
+                _CAPITALS.fullmatch(part) and part not in _GIT_NAMES and len(part) > 1
+                for part in (whole, whole.split("=", 1)[-1])):
+            found.append(f"holds {ast.unparse(element)}, a word in capitals the person "
+                         "must fill in")
+        if any("$" in p for p in fixed):
+            found.append(f"holds {ast.unparse(element)}, whose $ quoting hands on as text")
+        if pieces[0] is not None and pieces[0].startswith("~"):
+            found.append(f"holds {ast.unparse(element)}, whose leading ~ quoting hands on "
+                         "as text; write the whole path")
+    return found
+
+
+def row_problems(tree: ast.Module, absolute, *, own: bool,
+                 consts: Mapping[str, str]) -> list[tuple[int, str]]:
+    """Each `(line, message)` of check 10 in one file: a failing or warning call of the
+    core's `Row`, or a call of its `record`, that is without its words or writes them out
+    in a form they don't take. `absolute` gives the module a `from` import names; `own`
+    is set in `moxi.doctor` itself.
+
+    Only what the call writes out is read. A sentence built at run time, a `problem`
+    given as None or through `**`, and a `fix` that is a constant of the package's own
+    (`_CONFIG`, `SETUP`, `_FIX`, `RESTART`) handed on by its name pass unseen: the
+    check follows no name."""
+    names_ = _doctor_names(tree, absolute, own=own)
+    if not any(names_):
+        return []
+    found: list[tuple[int, str]] = []
+
+    def visit(node: ast.AST, params: Mapping[str, bool]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                visit(child, _defaults(child.args))
+                continue
+            if isinstance(child, ast.Call):
+                kind = _doctor_call(child.func, names_)
+                if kind is not None:
+                    found.extend((child.lineno, m) for m in _call_problems(
+                        child, kind, params, consts))
+            visit(child, params)
+
+    visit(tree, {})
+    return found
+
+
+def _defaults(args: ast.arguments) -> dict[str, bool]:
+    """Each parameter of a function, and whether it has a default."""
+    positional = args.posonlyargs + args.args
+    with_default = len(args.defaults)
+    out = {a.arg: i >= len(positional) - with_default for i, a in enumerate(positional)}
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+        out[arg.arg] = default is not None
+    return out
+
+
+def _call_problems(call: ast.Call, kind: str, params: Mapping[str, bool],
+                   consts: Mapping[str, str]) -> list[str]:
+    keywords = {k.arg: k.value for k in call.keywords if k.arg is not None}
+    unseen = any(k.arg is None for k in call.keywords)
+    if kind == "Row":
+        state = keywords.get("state")
+        if state is None and len(call.args) > 2 and not any(
+                isinstance(a, ast.Starred) for a in call.args[:3]):
+            state = call.args[2]
+        states = _states(state, consts)
+        if states is not None and states <= _QUIET_STATES:
+            return []
+    what = "a failing or warning doctor row" if kind == "Row" else "a doctor record"
+    found = []
+    problem = keywords.get("problem")
+    if problem is None:
+        if not unseen:
+            found.append(f"{what} passes no problem=; give it the one plain sentence that "
+                         "says what is wrong")
+    else:
+        found += [f"{what}'s problem {why}" for why in _problem_form(problem)]
+        fix = keywords.get("fix")
+        if fix is None and kind == "Row" and len(call.args) > 4:
+            fix = call.args[4]
+        if fix is not None and _written(fix):
+            found.append(f"{what} writes its fix out beside its problem; a fix the "
+                         "package writes itself goes in parts, fix_words= and "
+                         "fix_command=")
+        if isinstance(problem, ast.Name) and params.get(problem.id):
+            found.append(f"{what} hands on the parameter {problem.id} as its problem, "
+                         f"and {problem.id} has a default; drop it, so each caller says "
+                         "one")
+    command = keywords.get("fix_command")
+    if command is not None:
+        found += [f"{what}'s fix_command {why}" for why in _command_words(command)]
+    return found
 
 _WRITE_MODE = frozenset("wax+")
 _WRITE_FLAGS = frozenset({"O_WRONLY", "O_RDWR", "O_CREAT", "O_APPEND", "O_TRUNC"})

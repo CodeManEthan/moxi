@@ -241,6 +241,13 @@ def relabel(conn: sqlite3.Connection, harness: str, session_id: str, label: str,
     return cur.rowcount > 0
 
 
+def older(conn: sqlite3.Connection, moment: float) -> set[tuple[str, str]]:
+    """The `(harness, session id)` of each session whose newest time is before `moment`.
+    Reads only."""
+    return set(conn.execute("SELECT harness, session_id FROM sessions WHERE newest < ?",
+                            (moment,)))
+
+
 def remove(conn: sqlite3.Connection, harness: str, session_id: str) -> bool:
     """Remove one session's row: an ingest child's, for a Grok helper the index once held
     as a session of its own and now files under its parent. Returns whether a row went."""
@@ -380,6 +387,7 @@ __all__ = [
     "count_agent_sessions",
     "count_project_sessions",
     "every_row",
+    "older",
     "project_sessions",
     "relabel",
     "remove",

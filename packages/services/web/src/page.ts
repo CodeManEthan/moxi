@@ -79,7 +79,7 @@ import {
   WaitClock,
 } from "/m/ui/client.js";
 
-import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from "./address.ts";
+import { logRow, NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve, rowRoute } from "./address.ts";
 import type { Address } from "./address.ts";
 
 import {
@@ -99,6 +99,8 @@ import {
   WHAT_A_SERVICE_IS, YOURS,
 } from "./list-model.ts";
 import type { HeaderSummary, KindFilter, ListShape, PageState, RowView, TileView } from "./list-model.ts";
+import { droppedLines, followLog, logLines, logPath, logStyles, parseLog } from "./log.ts";
+import type { LogLine, LogValue } from "./log.ts";
 import { approving, footLinks, openedLines, PUT_BACK_ASK, puttingBack, YOU_APPROVED } from "./opened-model.ts";
 import type { Approve, Line, One, Opened, PutBack, Restarted } from "./opened-model.ts";
 import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
@@ -299,13 +301,21 @@ interface Told {
   said: Said;
 }
 
-/** The opened row's own reads: `/api/row`, and `/api/ends` for slots' server. `seen` is
+/** The opened row's own reads: `/api/row`, `/api/log` at the desk, and `/api/ends` for slots' server. `seen` is
  * the row as the list last gave it, so a change to it reads the row again. */
 interface OpenReads {
   id: string;
   seen: string;
   one: Feed<One>;
   ends: Feed<Ends> | null;
+  log: Feed<LogValue> | null;
+}
+
+interface FullLog {
+  id: string;
+  one: Feed<One>;
+  stop: () => void;
+  value: LogValue | null;
 }
 
 /** The job the page follows; `act` is the row's act it runs, null for an add or an act
@@ -354,7 +364,7 @@ function wholeTimes(text: string) {
 }
 
 export class ServicesPage extends LitElement {
-  static styles = [kitStyles, STYLES];
+  static styles = [kitStyles, STYLES, logStyles];
 
   static properties = {
     route: { type: String },
@@ -407,6 +417,10 @@ export class ServicesPage extends LitElement {
   /** The first read's wait, for its `Reading…`. */
   #waited = new WaitClock(READING_AFTER_MS);
   #reads: OpenReads | null = null;
+  #logId: string | null = null;
+  #fullLog: FullLog | null = null;
+  #paintedLog: readonly LogLine[] | null = null;
+  #logScrollTop: number | null = null;
   /** The text whose `Copy` reads `Copied` for a while. */
   #copied: string | null = null;
   #copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -442,9 +456,10 @@ export class ServicesPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    for (const feed of [this.#rows, this.#projects, this.#job?.feed, this.#reads?.one, this.#reads?.ends]) feed?.close();
+    for (const feed of [this.#rows, this.#projects, this.#job?.feed]) feed?.close();
+    this.#dropReads();
+    this.#setLog(null);
     this.#rows = this.#projects = null;
-    this.#reads = null;
     clearTimeout(this.#copyTimer);
     this.#job = null;
     this.#stop?.();
@@ -465,11 +480,11 @@ export class ServicesPage extends LitElement {
       this.#openPending();
     }
     this.#readOpen();
+    this.#saveLogScroll();
   }
 
   /** The opened row's own reads: `/api/row` when it opens and whenever the list gives its
-   * row a new value, and `/api/ends` for slots' server when it opens. Closing it drops
-   * them. */
+   * row a new value, and the log preview and slots' ends when it opens. Closing it drops them. */
   #readOpen(): void {
     const id = this.#open;
     const row = id === null ? undefined : this.#rows?.value?.rows.find((item) => item.id === id);
@@ -492,6 +507,7 @@ export class ServicesPage extends LitElement {
       id: row.id, seen,
       one: new Feed<One>(() => api("services", `api/row${query}`), parseOne, changed),
       ends: null,
+      log: this.#phone ? null : new Feed(() => api("services", logPath(row.id, 5)), parseLog, changed),
     };
     if (row.ends_slots) {
       const ends: Feed<Ends> = new Feed<Ends>(() => api("services", `api/ends${query}`), parseEnds, () => {
@@ -503,11 +519,13 @@ export class ServicesPage extends LitElement {
     this.#reads = fresh;
     void fresh.one.refresh();
     void fresh.ends?.refresh();
+    void fresh.log?.refresh();
   }
 
   #dropReads(): void {
     this.#reads?.one.close();
     this.#reads?.ends?.close();
+    this.#reads?.log?.close();
     this.#reads = null;
   }
 
@@ -528,6 +546,8 @@ export class ServicesPage extends LitElement {
   }
 
   protected updated(): void {
+    const log = this.#logScroller();
+    if (log !== null) log.scrollTop = this.#logScrollTop ?? log.scrollHeight;
     const panel = this.renderRoot.querySelector<HTMLElement>("moxi-services-panel");
     this.toggleAttribute("data-side", panel !== null && !panel.hidden);
     const to = this.#scrollTo;
@@ -547,6 +567,14 @@ export class ServicesPage extends LitElement {
 
   /** Takes `route` as the address to open once the rows are read. */
   #take(route: string): void {
+    const id = logRow(route ?? "");
+    this.#setLog(id);
+    if (id !== null) {
+      this.#pending = null;
+      this.#setOpen(null);
+      this.#panel = null;
+      return;
+    }
     const { address, known } = parseRoute(route ?? "");
     this.#pending = address;
     this.#pendingKnown = known;
@@ -595,6 +623,7 @@ export class ServicesPage extends LitElement {
 
   /** Puts what is open in the browser's address, rewriting the entry the page is on. */
   #write(): void {
+    if (this.#logId !== null) return;
     const path = pathToWrite(this.#address(), location.pathname);
     if (path !== null) history.replaceState(history.state, "", path);
   }
@@ -944,6 +973,67 @@ export class ServicesPage extends LitElement {
 
   // -- rendering ---------------------------------------------------------------------------
 
+  #setLog(id: string | null): void {
+    if (id === this.#logId) return;
+    this.#fullLog?.one.close();
+    this.#fullLog?.stop();
+    this.#fullLog = null;
+    this.#logId = id;
+    this.#paintedLog = null;
+    this.#logScrollTop = null;
+    if (id === null || this.#phone) return;
+    const one = new Feed(() => api("services", `api/row?id=${encodeURIComponent(id)}`),
+                         parseOne, () => this.requestUpdate());
+    const stop = followLog(id, (value) => {
+      if (this.#fullLog?.id === id) {
+        this.#fullLog.value = value;
+        this.requestUpdate();
+      }
+    });
+    this.#fullLog = { id, one, stop, value: null };
+    void one.refresh();
+  }
+
+  #logScroller(): HTMLElement | null {
+    return this.renderRoot.querySelector<HTMLElement>(".log-scroll");
+  }
+
+  /** Follow new output at the bottom. Above it, keep the first visible line in place
+   * when older lines roll out of the tail. */
+  #saveLogScroll(): void {
+    const before = this.#paintedLog;
+    const after = this.#fullLog?.value?.lines ?? null;
+    this.#paintedLog = after;
+    const log = this.#logScroller();
+    if (before === null || after === null || log === null
+        || log.scrollHeight - log.clientHeight - log.scrollTop <= 1) {
+      this.#logScrollTop = null;
+      return;
+    }
+    const dropped = before === after ? 0 : droppedLines(before, after);
+    const height = Array.from(log.children).slice(0, dropped)
+      .reduce((sum, line) => sum + line.getBoundingClientRect().height, 0);
+    this.#logScrollTop = Math.max(0, log.scrollTop - height);
+  }
+
+  #logView(id: string) {
+    const full = this.#fullLog;
+    const value = full?.value;
+    const name = id.startsWith("services/") ? id.slice("services/".length) : id;
+    const command = full?.one.value?.log;
+    const back = this.#link({ text: "Back to the service", module: "services", route: `row/${rowRoute(id)}` },
+                            "log-back", "log-back");
+    return html`<section class="moxi-page log-view">
+      ${back}
+      <h1>Log for ${name}</h1>
+      ${this.#phone ? html`<p>The log is read at the desk.</p>` : html`
+        ${value?.lines.length ? html`<div class="log-scroll" role="region" aria-label="Log lines" tabindex="0">${logLines(value.lines)}</div>` : nothing}
+        ${value?.problem ? html`<p>${value.problem}</p>` : nothing}
+        ${command ? html`<div class="det">${this.#line({ label: "Log", text: null, mono: command, copy: true })}</div>` : nothing}
+      `}
+    </section>`;
+  }
+
   /** What the list and the opened row word their times against: now, ui's shared
    * formatter in the shown zone and clock, and whether that is the machine's zone. */
   #when(): When {
@@ -951,6 +1041,7 @@ export class ServicesPage extends LitElement {
   }
 
   render() {
+    if (this.#logId !== null) return keyed(this.#logId, this.#logView(this.#logId));
     const rows = this.#rows;
     if (rows === null) return nothing;
     const when = this.#when();
@@ -1163,16 +1254,22 @@ export class ServicesPage extends LitElement {
   #openedPart(row: Row) {
     const reads = this.#reads?.id === row.id ? this.#reads : null;
     const answered = reads !== null && !reads.one.loading && !(reads.ends?.loading ?? false);
+    const log = reads?.log?.value?.lines ?? [];
     const opened: Opened = {
+      hasLog: log.length > 0,
       phone: this.#phone, usage: installed("usage"),
       modulePage: components(row.module).some((item) => item.name === "page") ? row.module : null,
     };
     const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, this.#when(), opened);
     const links = footLinks(row, opened);
     const ended = this.#ended?.where === row.id ? this.#ended : null;
+    const preview = opened.hasLog ? html`<div class="log-preview" aria-label="Recent log lines">${logLines(log, { preview: true })}
+      ${this.#link({ text: "Open the full log", module: "services", route: `log/${rowRoute(row.id)}` }, "full-log")}
+    </div>` : nothing;
     return html`<div class="det" data-part="opened">
       ${lines.map((line) => line.label === "Details" ? this.#details(line)
-        : line.label === "State" && ended !== null ? html`${this.#line(line)}${this.#endedPart(row, ended)}` : this.#line(line))}
+        : line.label === "State" && ended !== null ? html`${this.#line(line)}${this.#endedPart(row, ended)}`
+        : this.#line(line, line.label === "Log" ? preview : nothing))}
       ${answered ? this.#approvePart(row, reads.one.value?.approve ?? null, reads.one.value?.put_back ?? null) : nothing}
       ${answered ? this.#restartedPart(reads.one.value?.restarted ?? null) : nothing}
       ${answered ? this.#foot(row) : nothing}
@@ -1287,7 +1384,7 @@ export class ServicesPage extends LitElement {
 
   /** One labelled line: its text, or its command in mono with `Copy`, then dim words and
    * a link at the right; a command under text goes on its own line; then its more lines. */
-  #line(line: Line) {
+  #line(line: Line, before: ReturnType<typeof html> | typeof nothing = nothing) {
     const mono = line.mono ?? null;
     const code = mono === null ? nothing : html`<span class="code"><code data-line="mono">${mono}</code>${line.copy
       ? html`<button type="button" class="copy" data-action="copy" aria-label=${`Copy ${mono}`}
@@ -1295,9 +1392,10 @@ export class ServicesPage extends LitElement {
     const first = line.text !== null;
     const runs = line.label === "Last runs";
     return html`<div class="r" data-line=${line.label}><span class="k">${line.label}</span><div class="f">
-        <p>${first ? html`<span data-line="text">${line.text}</span>` : code}${line.dim
+        ${before}
+        ${before !== nothing && mono === null ? nothing : html`<p>${first ? html`<span data-line="text">${line.text}</span>` : code}${line.dim
           ? html`<span class="d" data-line="dim"> · ${line.dim}</span>` : nothing}${line.link
-          ? html` <span class="d">·</span> ${this.#link(line.link, "line-link")}` : nothing}</p>
+          ? html` <span class="d">·</span> ${this.#link(line.link, "line-link")}` : nothing}</p>`}
         ${first && mono !== null ? html`<p>${code}</p>` : nothing}
         ${(line.more ?? []).map((more) => html`<p class=${runs ? "" : "d"} data-line="more">${more}</p>`)}
       </div></div>`;
@@ -1310,8 +1408,8 @@ export class ServicesPage extends LitElement {
   }
 
   /** A link to another page in the shell. */
-  #link(link: { text: string; module: string; route: string }, action: string) {
-    return html`<a href=${`/m/${link.module}/${link.route}`} data-action=${action}
+  #link(link: { text: string; module: string; route: string }, action: string, style = "") {
+    return html`<a href=${`/m/${link.module}/${link.route}`} data-action=${action} class=${style || nothing}
       @click=${(event: MouseEvent) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
