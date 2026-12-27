@@ -685,13 +685,13 @@ extension from the folder and is unguarded unless a launch's `-e` names it.
 
 ## The guards
 
-A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-six. Four have switches and are off until you turn one on; the other two run only in a
-session whose launch stamps their limit. `moxi install turns` asks about the four with
-switches at a terminal, suggesting the removal guard on (`[Y/n]`, so pressing Enter
-turns it on) and the kill guard, no-nested-agents guard and question mode off (`[y/N]`);
-with no one at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
-example `moxi config set turns guards.removal true`:
+A guard refuses an agent's tool call before it runs, and the agent reads why. Turns ships
+six. Four have switches. A new install turns on the removal guard without asking, even
+when nobody is at the keyboard. The kill guard, no-nested-agents guard and question mode
+start off. Updates keep your choices. The other two guards run only in a session whose
+launch stamps their limit. The install list shows the guard settings and which harnesses
+have turns' hooks. To turn the removal guard off, run
+`moxi config set turns guards.removal false`.
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
   shell command that Claude Code's own dangerous-removal check would stop for your

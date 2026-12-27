@@ -67,14 +67,18 @@ def _keep(data: dict) -> None:
         pass
 
 
-def note(kind: str, module: str, what: str) -> None:
+def note(kind: str, module: str, what: str | None) -> None:
     """Leave `what` about `module` for the install that is running: under `own` the last
-    answer about something of the person's (`yes`, `no` or `nobody`), under `set_off` a
-    switch, under `failed` a few words."""
+    answer about something of the person's (`yes`, `no` or `nobody`, cleared by None),
+    under `set_off` a switch, under `failed` a few words."""
     data = _notes()
     if not isinstance(data.get(kind), dict):
         return
-    if kind == "own":
+    if kind == "own" and what is None:
+        if module not in data[kind]:
+            return
+        del data[kind][module]
+    elif kind == "own":
         data[kind][module] = what
     else:
         data[kind].setdefault(module, []).append(what)
@@ -250,7 +254,8 @@ def _yours(lines: list[Choice], own: Mapping[str, str] | None
     headings = {
         "yes": "Yours, changed as you said",
         "no": "Yours, left as it was",
-        "nobody": "Yours. Nobody was there to ask, so it was left as it was"}
+        "nobody": "Yours. Nobody was there to ask, so it was left as it was",
+        "failed": "Yours. See the setup result above"}
     groups: dict[str, list[Choice]] = {answer: [] for answer in headings}
     for line in lines:
         answer = own.get(line.module)
@@ -357,7 +362,8 @@ def _end(request: Mapping) -> str:
                     f"{row.get('words') or ', '.join(told.get(row['module'], ())) or _UNSAID}"
                     f"; see above", row["command"], label=label(row, "run again"))
              for row in failed.values()]
-    own = notes.get("own") or {}
+    own = {name: "failed" if name in failed and answer == "yes" else answer
+           for name, answer in (notes.get("own") or {}).items()}
     if whole:
         try:
             offers, rest = choices.not_installed(module)
