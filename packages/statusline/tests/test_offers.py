@@ -174,6 +174,21 @@ def test_use_offers_again_whatever_was_recorded(own, throwaway, segments):
     assert setup.recorded()["answer"] == "switch"
 
 
+def test_an_answer_neither_1_nor_2_is_asked_again(own, segments):
+    value, _, ran = own
+    term = Terminal("n", "3", "1")
+    assert setup.use(ask=term.ask, say=term.say) == 0
+    assert term.asked == [
+        setup.DETECT_QUESTION,
+        offers.CHOICE,
+        "'3' is neither 1 nor 2; Which? [1/2] ",
+    ]
+    assert not ran.exists()
+    assert switch.is_moxis(line())
+    assert switch.saved().value == value
+    assert setup.recorded()["answer"] == "switch"
+
+
 # -- nobody at the keyboard --------------------------------------------------------------
 
 @pytest.fixture

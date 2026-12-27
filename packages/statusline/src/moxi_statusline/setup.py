@@ -96,7 +96,7 @@ def _answer(question: str, answers: tuple[str, ...], ask: Ask | None, say: Say,
     """Read one of `answers` from the terminal, with up to three tries."""
     ask = input if ask is None else ask
     prompt = question
-    expected = "yes or no" if default is not None else "1 or 2"
+    expected = "yes nor no" if default is not None else "1 nor 2"
     for _ in range(TRIES):
         try:
             text = ask(prompt).strip().lower()

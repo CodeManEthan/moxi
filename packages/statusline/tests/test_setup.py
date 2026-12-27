@@ -286,6 +286,18 @@ def test_use_asks_again_after_no_was_recorded():
     assert setup.recorded()["answer"] == "switch"
 
 
+def test_an_answer_neither_yes_nor_no_is_asked_again():
+    write_settings({})
+    term = Terminal("maybe", "yes")
+    assert setup.use(ask=term.ask, say=term.say) == 0
+    assert term.asked == [
+        setup.QUESTION,
+        "'maybe' is neither yes nor no; Use Moxi's status line in Claude Code? [Y/n] ",
+    ]
+    assert switch.is_moxis(line())
+    assert setup.recorded()["answer"] == "switch"
+
+
 def test_use_answered_no_leaves_the_line_and_records_it():
     raw = write_settings({})
     term = Terminal("no")
