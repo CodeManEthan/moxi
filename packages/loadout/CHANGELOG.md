@@ -22,8 +22,8 @@
 - On Windows, a Grok file pattern in a deny or ask shows that the rule only
   covers Grok's file tools.
 - An agent's tool hooks show which Grok names to add if a guard checks `tool_name`.
-- An agent that allows Bash now shows which denied command tools Grok still
-  gives it with the shell.
+- For an agent without a tool allowlist, Loadout names the denied command tools
+  that Grok still gives it with the shell.
 - Grok's global row reports when the shared text imports a file that only Claude reads.
 - When Grok reads extra text from Claude or misses its own part, loadout names
   Grok's switch for reading Claude's instructions.

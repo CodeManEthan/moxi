@@ -192,7 +192,8 @@ CODEX_TOOLS = (
 #: Grok's tools, as runs of 1.0.116 gave them to a subagent and to a main session. Its files
 #: spell the shell one way in `tools` and another in `disallowedTools`, and one name in
 #: `tools` that it doesn't know gives the agent every tool, so `allowed_by` holds only names
-#: a run has shown it to take. The tools that follow a command come and go with the shell.
+#: a run has shown it to take. Without a `tools` list, the tools that follow a command come
+#: and go with the shell.
 #: `search_tool` and `use_tool` find and call every MCP tool, and reach an agent whatever its
 #: `tools` says. A subagent isn't told of the skills.
 GROK_TOOLS = (

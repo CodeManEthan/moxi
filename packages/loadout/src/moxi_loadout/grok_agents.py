@@ -42,9 +42,8 @@ _HOOK_SECONDS = 600
 _HOOK_KEYS = ("if", "shell")
 _READ, _EDIT, _SHELL = "read_file", "search_replace", "run_terminal_command"
 #: What an agent with the shell can't be denied: Grok then doesn't start it.
-_SHELL_FOLLOWUPS = tuple(tool for tool in takes.GROK_TOOLS
-                         if tool.part and tool.denied_by == _SHELL)
-_WITH_SHELL = tuple(name for tool in _SHELL_FOLLOWUPS for name in tool.names)
+_WITH_SHELL = tuple(name for tool in takes.GROK_TOOLS if tool.part and tool.denied_by == _SHELL
+                    for name in tool.names)
 _MCP_NAMES = tuple(tool.names[0] for tool in takes.GROK_TOOLS if takes.MCP in tool.claude)
 #: Every name a list of allowed tools may hold without giving the agent every tool.
 _TAKEN = frozenset(tool.allowed_by for tool in takes.GROK_TOOLS if tool.allowed_by)
@@ -191,10 +190,7 @@ def _given(keys: Mapping) -> list[takes.Tool]:
             return False
         return everything or takes.MCP in tool.claude or tool.allowed_by in tools
 
-    given = [tool for tool in takes.GROK_TOOLS if gets(tool)]
-    if any(_SHELL in tool.names for tool in given):
-        given.extend(tool for tool in _SHELL_FOLLOWUPS if tool not in given)
-    return given
+    return [tool for tool in takes.GROK_TOOLS if gets(tool)]
 
 
 def _gives_all(keys: Mapping) -> bool:

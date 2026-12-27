@@ -277,18 +277,35 @@ def test_grok_gets_a_made_file_under_the_same_name(loadout):
     assert _row(install.status()).state == "ok"
 
 
-@pytest.mark.parametrize("denied", ["BashOutput", "KillShell", "TaskOutput", "TaskStop"])
-def test_grok_reports_which_denied_tool_still_comes_with_the_allowed_shell(loadout, denied):
+@pytest.mark.parametrize("tools, written", [
+    ("Bash", ["run_terminal_cmd"]),
+    ("Read, Bash", ["read_file", "run_terminal_cmd"]),
+])
+@pytest.mark.parametrize("denied", [
+    "BashOutput", "KillShell", "TaskOutput", "TaskStop",
+    "BashOutput, KillShell, TaskOutput, TaskStop",
+])
+def test_grok_shell_allowlist_excludes_command_followups(loadout, tools, written, denied):
     kit.agent(loadout / "agents" / "helper.md", "helper",
-              f"tools: Bash\ndisallowedTools: {denied}\n")
+              f"tools: {tools}\ndisallowedTools: {denied}\n")
+    for outcome in (install.install(), install.status()):
+        row = _row(outcome)
+        assert row.state == "ok", row.reason
+    head, _, _ = _placed().read_text(encoding="utf-8").removeprefix("---\n").partition("\n---\n")
+    keys = yaml.safe_load(head)
+    assert keys["tools"] == written
+    assert keys["disallowedTools"] == MCP
+
+
+@pytest.mark.parametrize("denied", ["BashOutput", "KillShell", "TaskOutput", "TaskStop"])
+def test_grok_reports_denied_command_followups_without_an_allowlist(loadout, denied):
+    kit.agent(loadout / "agents" / "helper.md", "helper", f"disallowedTools: {denied}\n")
     for outcome in (install.install(), install.status()):
         row = _row(outcome)
         assert row.state == "partly" and not row.mendable
         assert row.reason == f"nothing in grok takes {denied} away from it"
     head, _, _ = _placed().read_text(encoding="utf-8").removeprefix("---\n").partition("\n---\n")
-    keys = yaml.safe_load(head)
-    assert keys["tools"] == ["run_terminal_cmd"]
-    assert keys["disallowedTools"] == MCP
+    assert yaml.safe_load(head) == {"name": "helper", "description": "An agent."}
 
 
 def test_an_agent_without_a_description_is_blocked_and_what_stands_stays(loadout):
