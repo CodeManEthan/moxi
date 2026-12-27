@@ -245,12 +245,22 @@ def _tool_name_warnings(hooks: object, given: Collection[takes.Tool]) -> list[st
 def _hook_tool_names(matcher: str, given: Collection[takes.Tool]) -> tuple[list[str], list[str]]:
     try:
         means = matchers.meaning(matcher)
-        names = {name for tool in given if takes.MCP not in tool.claude
-                 if any(map(means, (*tool.names, *tool.hook_names)))
-                 for name in tool.names if name != _COMMAND_WAIT}
         given_names = {name for tool in given for name in tool.names}
-        names.update(name for alias, name in _COMMAND_HOOK_NAMES.items()
-                     if name in given_names and means(alias))
+        names = set()
+        for tool in given:
+            for name in tool.names:
+                if name == "use_tool":
+                    continue
+                if name == _COMMAND_WAIT:
+                    if means(name):
+                        names.add(name)
+                    continue
+                if means(name) or any(map(means, tool.hook_names)):
+                    names.add(name)
+                    continue
+                if any(mapped == name and means(alias)
+                       for alias, mapped in _COMMAND_HOOK_NAMES.items()):
+                    names.add(name)
     except (patterns.Unreadable, patterns.Unsure):
         return [], []
     listed = matchers.listed(matcher) or []

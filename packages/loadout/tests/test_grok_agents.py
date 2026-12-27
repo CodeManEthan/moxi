@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import loadout_kit as kit
 import pytest
 import yaml
@@ -216,6 +218,52 @@ def test_mcp_tool_hooks_name_the_tool_grok_sends(matcher, payload_name, own):
     assert kept.keys["hooks"] == (written if own else hook("PreToolUse", matcher, timeout=600))
 
 
+@pytest.mark.parametrize("matcher, wait_named, search_named", [
+    ("", True, True),
+    ("*", True, True),
+    (".*", True, True),
+    (".+", True, True),
+    ("^.*$", True, True),
+    (".*_.*", True, True),
+    ("Bash|.*", True, True),
+    ("search.*|wait.*", True, True),
+    ("wait.*", True, False),
+    (".*tool.*", False, True),
+    ("search_tool", False, True),
+    ("wait_commands_or_subagents", True, False),
+    ("BashOutput", False, False),
+    ("Bash", False, False),
+    ("mcp__own__ping", False, False),
+])
+@pytest.mark.parametrize("with_shell", [True, False], ids=["with-shell", "without-shell"])
+def test_broad_hooks_name_wait_and_search_tools_grok_sends(matcher, wait_named, search_named,
+                                                          with_shell):
+    written = hook("PreToolUse", matcher)
+    fields = {"hooks": written}
+    if not with_shell:
+        fields["tools"] = "Read, mcp__*"
+    kept = grok_agents.keep(fields, {}, platform="linux", env={})
+    words = _named_payloads(kept.partly)
+    assert ("wait_commands_or_subagents" in words) == (wait_named and with_shell)
+    assert ("search_tool" in words) == search_named
+    assert "use_tool" not in words
+    assert "doesn't hold" not in kept.partly
+
+
+def _named_payloads(partly: str) -> set[str]:
+    found = re.search(r"such as ([^.]+)", partly)
+    return set(found[1].replace(",", "").split()) if found else set()
+
+
+def test_broad_hook_names_no_search_tool_the_agent_is_denied():
+    written = hook("PreToolUse", "*")
+    kept = grok_agents.keep({"hooks": written, "disallowedTools": "mcp__*"}, {},
+                            platform="linux", env={})
+    words = _named_payloads(kept.partly)
+    assert "search_tool" not in words and "use_tool" not in words
+    assert "wait_commands_or_subagents" in words
+
+
 @pytest.mark.parametrize("matcher", [None, "*", ".*", "mcp__own_docs-api__.*"])
 def test_mcp_tool_hooks_describe_the_payload_for_broad_matchers(matcher):
     written = hook("PreToolUse", matcher or "")
@@ -223,7 +271,8 @@ def test_mcp_tool_hooks_describe_the_payload_for_broad_matchers(matcher):
         del written["PreToolUse"][0]["matcher"]
     kept = grok_agents.keep({"hooks": written}, {}, platform="linux", env={})
     assert "Grok sends MCP tools as server__tool in tool_name" in kept.partly
-    assert not {"search_tool", "use_tool"} & set(kept.partly.replace(",", "").split())
+    assert "use_tool" not in _named_payloads(kept.partly)
+    assert ("search_tool" in _named_payloads(kept.partly)) == (matcher != "mcp__own_docs-api__.*")
     assert "doesn't hold" not in kept.partly
 
 
