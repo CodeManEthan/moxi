@@ -1525,8 +1525,11 @@ same table.
 
 In the toolbar, the find field takes a session id or the start of one, or part of a
 folder's name or of the name the session was given in Claude Code (the one its row
-shows), in any case, from two characters on, and its matches replace the groups, as one table with no
-heading. It does not look through what was said in a session. Beside it are three
+shows), in any case, from two characters on. Those matches have no heading. When
+memory can search your typed prompts, matches found only there appear under
+`In your prompts`. Each matching row shows a `You typed:` excerpt with the matching
+words in bold. The search covers the sessions in the list. Sessions kept only in an
+archive are outside that list. Beside the find field are three
 filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
 narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
 or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
@@ -1552,7 +1555,7 @@ need), else `launched` before it has a message, else `running`; Last message is 
 of its newest message, or of its launch. A running
 session is drawn in this group only, not again under `Active recently` or its day, though
 `N more` still counts it. With a filter set the group keeps the launches whose session
-the narrowed list holds; under the find field there is no group. With nothing running
+the narrowed list holds. A find keeps those launches when it can search prompts. With nothing running
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
@@ -1994,7 +1997,9 @@ when the search didn't answer within half a second and no earlier answer for the
 words was kept. memory answers it when it is installed, through its entry point
 `moxi.sessions.typed`; without memory, or while its index can't answer, nothing is found
 by a prompt and the rest of the list is unchanged. Without `typed=1` the three carry none
-of these keys and nothing is asked. The page doesn't draw the `typed` group yet.
+of these keys and nothing is asked. The page sends `typed=1` on these reads and retries
+without it if the server refuses that query key. After a late list or page of rows,
+the page draws the answer and reads the list once more after a second.
 
 **Facts for the session's page.** The routes carry more than today's page draws:
 

@@ -19,7 +19,8 @@
 // Harness column goes, under 780 px the Project column, under 620 px the Cache column;
 // at 720 px of window and under each row is a card that shows every cell again. A group's
 // `N more`, a day's program line with its rows, and `Earlier`'s line are rows of one cell
-// in the same table. A row's problem line is turns' trouble and comms' held mail.
+// in the same table. A prompt match is a cell across the session row. A row's problem
+// line is turns' trouble and comms' held mail.
 //
 // It places what the list's model (`list.ts`) returns and decides nothing about what is
 // shown: a piece the model gives as null is not drawn, and every word comes from there.
@@ -27,7 +28,7 @@
 // 30 seconds while the tab is visible; `/api/more` for a group's `Show`, a day's program
 // line, `Earlier`, and for each read the model asks for after a newer list; `/api/folders`
 // when the Folder or the Project menu opens. The find field sends its text 250 ms after
-// the last key.
+// the last key. A late prompt search gives the list one extra read after a second.
 //
 // A row that opens has the row's chevron, named `Open <name>`, as its one control: it or a
 // click on the row's line opens the row in place, and the list keeps which rows are open.
@@ -96,12 +97,12 @@ import type { WaitingAsk } from "./asks.ts";
 import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
-import { parseFolders, parseSession } from "./list-feed.ts";
+import { parseFolders, parseSession, readWithTyped } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
-  CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
+  CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
   listPath, listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, OPEN_COLUMN, projectMenu, projectsPath, RANGE_FROM,
-  RANGE_TO, REFRESH_MS, sessionPath, shownRow, statusLine, TITLE, toggleOpen, whenMenu, whenOf,
+  RANGE_TO, REFRESH_MS, sessionPath, shownRow, statusLine, TITLE, toggleOpen, whenMenu, whenOf, YOU_TYPED,
 } from "./list.ts";
 import type {
   EmptyView, FilterKey, FilterLine, Filters, GroupView, LineView, MenuItem, RowView, RunningGroupView, RunningRowView,
@@ -122,6 +123,7 @@ import { ROSTER_PATH, ROSTER_TOPIC } from "./thread.ts";
 import type { SaidView } from "./opened.ts";
 
 const TAG = "moxi-sessions-list";
+const readListRoute = (path: string) => readWithTyped((asked) => api("sessions", asked), path);
 
 const STYLES = css`
   :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans);
@@ -180,6 +182,8 @@ const STYLES = css`
   .s-table { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 2.7fr) minmax(0, 1.3fr) minmax(0, 1.1fr)
              minmax(0, 1.2fr); }
   .s-table [slot="cell"] { overflow-wrap: anywhere; }
+  .s-table .typed-match { grid-column: 1 / -1; order: 1; padding-top: 0; font-size: var(--moxi-font-size-sm); }
+  .typed-match b { color: var(--moxi-text); }
   .c-time { font-variant-numeric: tabular-nums; }
   .c-state .moxi-state { display: inline; }
   .c-state moxi-ui-mark { margin-right: 6px; vertical-align: 1px; }
@@ -254,6 +258,11 @@ const STYLES = css`
     .s-table [slot="cell"]:not(:empty) { display: block; }
     .det .r { grid-template-columns: 76px minmax(0, 1fr) auto; }
     .det .foot { padding-left: 76px; }
+  }
+  @media (max-width: 480px) {
+    .find[data-prompts] { padding-inline: var(--moxi-space-2); }
+    .find[data-prompts] moxi-ui-icon { display: none; }
+    .find[data-prompts] input::placeholder { font-size: var(--moxi-font-size-xs); }
   }
 `;
 
@@ -382,7 +391,7 @@ export class SessionsList extends LitElement {
     this.#remembered = memory.opened;
     this.#scroll = new SavedScroll(memory.y);
     this.#landing = false;
-    this.#reader = new ListReader({ read: (path) => api("sessions", path), onChange: (change) => this.#onChange(change), times });
+    this.#reader = new ListReader({ read: readListRoute, onChange: (change) => this.#onChange(change), times });
     document.addEventListener("visibilitychange", this.#shownAgain);
     document.addEventListener("click", this.#pressed);
     for (const type of ACTS) document.addEventListener(type, this.#onAct, { capture: true, passive: true });
@@ -787,7 +796,7 @@ export class SessionsList extends LitElement {
     const reader = this.#reader;
     if ((key === "folder" || key === "project") && reader !== null) {
       const path = key === "folder" ? foldersPath : projectsPath;
-      this.#folders = new Feed<FoldersAnswer>(() => api("sessions", path(reader.query())), parseFolders,
+      this.#folders = new Feed<FoldersAnswer>(() => readListRoute(path(reader.query())), parseFolders,
                                               () => this.requestUpdate());
       void this.#folders.refresh();
     }
@@ -922,12 +931,14 @@ export class SessionsList extends LitElement {
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
-    return drawn(view.summary, filters !== null ? this.#toolbar(filters) : nothing, html`${status !== null
+    return drawn(view.summary, filters !== null ? this.#toolbar(filters, view.findHint, state.findsTyped) : nothing,
+      html`${status !== null
         ? this.#status(status) : nothing}${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
         : view.groups.length || view.running !== null ? html`<div data-part="groups">
             ${view.running !== null ? this.#runningGroup(view.running, desk) : nothing}
             ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
+      ${view.findScope !== null ? html`<p class="note" data-line="find-scope">${view.findScope}</p>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
         notice.reason !== null && !gateway() ? html`: <span data-line="reason">${notice.reason}</span>` : nothing}</p>`)}
       ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`);
@@ -950,11 +961,11 @@ export class SessionsList extends LitElement {
   }
 
   /** The toolbar: the find field, then the filters, each with its menu, and `Clear`. */
-  #toolbar(line: FilterLine) {
+  #toolbar(line: FilterLine, findHint: string, findsTyped: boolean) {
     return html`<div class="moxi-toolbar" data-part="toolbar">
-      <div class="find" data-part="find">
+      <div class="find" data-part="find" ?data-prompts=${findsTyped}>
         <moxi-ui-icon name="find"></moxi-ui-icon>
-        <input type="text" aria-label=${FIND_LABEL} placeholder=${FIND_PLACEHOLDER} autocomplete="off" spellcheck="false"
+        <input type="text" aria-label=${FIND_LABEL} placeholder=${findHint} autocomplete="off" spellcheck="false"
           .value=${live(this.#typed)} @input=${(event: Event) => this.#type((event.target as HTMLInputElement).value)}>
         ${this.#typed !== "" ? html`<button type="button" class="x" data-action="clear-find"
           @click=${() => this.#clearFind()}>${CLEAR}</button>` : nothing}
@@ -1166,6 +1177,8 @@ export class SessionsList extends LitElement {
         data-label="Cache">${row.fact !== null ? html`<span class=${row.factHeavy ? "moxi-need" : ""}>${row.fact}</span>`
         : nothing}</div><div slot="cell" role="cell" class="c-harness" data-label="Harness">${row.harnessName}${row.model
         !== null ? html`<span class="model"> · ${row.model}</span>` : nothing}${chip}</div>
+      ${row.typed !== null ? html`<div slot="cell" role="cell" class="typed-match">${YOU_TYPED} ${
+        row.typed.map((piece) => piece.match ? html`<b>${piece.text}</b>` : piece.text)}</div>` : nothing}
       ${row.open /* noqa: MX7 -- opened draws the opened row */ ? this.opened(row) : nothing}
     </moxi-ui-row>`;
   }

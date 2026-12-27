@@ -11,7 +11,7 @@ import {
   problemLine, projectMenu, projectsPath, queryOf, refresh, REST_MAX,
   rowName, rowView,
   sessionPath, SHOW, showMore, showMoreProgram, shownRow, START_ONE, subagentsLead, timeWords, toggleOpen, toggleProgram,
-  UNDATED,
+  TYPED_FIND_PLACEHOLDER, TYPED_FIND_SCOPE, typedPieces, UNDATED,
 } from "../src/list.ts";
 import { setHarnessNames } from "../src/harness-names.ts";
 
@@ -382,7 +382,7 @@ test("a row's message is the typed message: its time, You and its text, and ever
     fact: null, factHeavy: false, lead: null, leadHeavy: false, time: "19:09", saidBy: "you",
     rest: "Run the visual regression suite and report every diff over 0.5%.",
     said: { you: true, text: "Run the visual regression suite and report every diff over 0.5%.", at: at("2026-11-08 19:09") },
-    note: null, opens: true, open: false, on: TODAY, cache: null,
+    typed: null, note: null, opens: true, open: false, on: TODAY, cache: null,
   });
   assert.equal(rowView(row("s1", NOW), "2026-11-06", TODAY, false, UTC).on, "2026-11-06");
 });
@@ -569,6 +569,71 @@ test("the find field's results are one group with no label, and the days with no
   assert.equal(view.count, "31 of 62 sessions");
 });
 
+test("prompt matches have their own heading, snippets and scope even beside no named matches", () => {
+  const query = queryOf({ ...NO_FILTERS, find: "echo" }, TODAY, UTC);
+  const empty = (key) => ({ key, count: 0, rows: [], before: null });
+  const matched = { ...empty("typed"), count: 2, before: "p",
+                    rows: [row("p", NOW, { typed: { at: NOW, text: "An Echo." } })] };
+  const view = draw(stateOf([empty("found"), matched], { total: 2, finds_typed: true }, query));
+  assert.deepEqual(view.groups.map(({ label, note }) => [label, note]), [["In your prompts", null]]);
+  assert.equal(view.findHint, TYPED_FIND_PLACEHOLDER);
+  assert.equal(view.findScope, TYPED_FIND_SCOPE);
+  assert.deepEqual(view.groups[0].rows[0].typed, typedPieces("An Echo.", "echo"));
+  const state = stateOf([empty("found"), matched], { total: 2, finds_typed: true }, query);
+  const page = showMore(state, "typed");
+  assert.equal(new URLSearchParams(morePath(page, query).split("?")[1]).has("kind"), false);
+  const none = draw(stateOf([empty("found"), empty("typed")], { total: 0, finds_typed: true }, query));
+  assert.equal(none.empty.line, NO_MATCH);
+  assert.equal(none.findScope, TYPED_FIND_SCOPE);
+  const older = draw(stateOf([empty("found")], { total: 0 }, query));
+  assert.equal(older.empty.line, NO_MATCH);
+  assert.equal(older.findHint, FIND_PLACEHOLDER);
+  assert.equal(older.findScope, null);
+});
+
+for (const [reason, hasTypedShape] of [["the provider stops answering", true], ["the server uses the older shape", false]]) {
+  test(`a paged name find drops its kept excerpt when ${reason}`, () => {
+    const query = queryOf({ ...NO_FILTERS, find: "echo" }, TODAY, UTC);
+    const rows = Array.from({ length: 31 }, (_, index) => row(`echo-${index}`, NOW - index));
+    const found = { key: "found", count: rows.length, rows: rows.slice(0, 30), before: "first" };
+    const empty = { key: "typed", count: 0, rows: [], before: null };
+    const available = answer([found, empty], { total: rows.length, finds_typed: true, typed_late: false });
+    const first = refresh(null, available, query).state;
+    const match = { ...rows[30], typed: { at: NOW, text: "An Echo." } };
+    const more = showMore(first, "found");
+    const paged = addMore(first, more, { group: "found", rows: [match], before: null }).state;
+    const opened = toggleOpen(paged, keyOf(match));
+
+    const stillAvailable = refresh(opened, available, query);
+    assert.deepEqual(stillAvailable.reads, []);
+    assert.deepEqual(draw(stillAvailable.state).groups[0].rows.at(-1).typed, typedPieces("An Echo.", "echo"));
+
+    const unavailable = hasTypedShape
+      ? answer([found, empty], { total: rows.length, finds_typed: false, typed_late: false })
+      : answer([found], { total: rows.length });
+    const { state, reads } = refresh(stillAvailable.state, { ...unavailable, now: NOW + 1 }, query);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(names(state.groups[0].rows), names(rows));
+    assert.equal(state.groups[0].pages, 1);
+    assert.equal(showMore(state, "found"), null);
+    const view = draw(state);
+    assert.equal(view.findHint, FIND_PLACEHOLDER);
+    assert.equal(view.findScope, null);
+    assert.equal(view.groups[0].rows.at(-1).open, true);
+    assert.equal(view.groups[0].rows.at(-1).typed, null);
+  });
+}
+
+test("bold pieces use ASCII folding for ASCII words and Unicode folding for other words", () => {
+  const text = "…<b>RÉcho</b> &amp; <script>echo</script> Straße and STRASSE, ﬃ and FFI, aaa 🐈…";
+  const pieces = typedPieces(text, "écho echo &amp; STRASSE ffi aa 🐈");
+  assert.equal(pieces.map(({ text }) => text).join(""), text);
+  assert.deepEqual(pieces.filter(({ match }) => match).map(({ text }) => text),
+    ["Écho", "&amp;", "echo", "STRASSE", "FFI", "aaa", "🐈"]);
+  assert.deepEqual(typedPieces("STRASSE and FFI", "straße ﬃ").filter(({ match }) => match).map(({ text }) => text),
+    ["STRASSE", "FFI"]);
+});
+
 // -- the count line -----------------------------------------------------------------------------
 
 test("the count is M sessions, and N of M sessions when a filter or the find field leaves some out", () => {
@@ -614,6 +679,7 @@ test("a machine with no session reads No sessions yet, with the link only where 
   const state = stateOf([recent([])], { all: 0, total: 0, harnesses: [] });
   assert.deepEqual(draw(state), {
     count: null, summary: [], running: null, groups: [], notices: [], unlisted: null,
+    findHint: FIND_PLACEHOLDER, findScope: null,
     empty: { line: "No sessions yet.", sentence: NO_SESSIONS_SENTENCE, start: null },
   });
   assert.equal(draw(state, { launcher: true }).empty.start, "Start one from Home");
