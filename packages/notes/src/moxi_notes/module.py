@@ -42,8 +42,8 @@ QUESTIONS_YES = ("guard.home_paths",)
 TIMERS = {"snapshot": {"command": "moxi-notes-snapshot", "args": [], "every": "15m",
                        "switch": "snapshot.timer",
                        "doc": "commit a snapshot of the notes outside agent sessions"}}
-#: Asks where the notes are and what a commit does with a secret, previews the first
-#: snapshot, then registers the gates, the clean filter and the snapshot spec.
+#: Asks before taking over an occupied notes folder. For a folder setup can use, it
+#: previews the snapshot and sets up the gates, clean filter and snapshot spec.
 SETUP = "moxi_notes.setup:setup"
 #: Removes the clean filter; repo's own listener removes the pieces and the spec.
 TEARDOWN = "moxi_notes.setup:teardown"

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Loadout installs without asking about the global file. The file starts off unless
+  your manifest sets a mode. The install list shows how to change it.
 - **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
   worse: loadout now says what a harness doesn't hold, where it only left a note before or
   said nothing. In Codex that is every agent with a `tools` list, and each
