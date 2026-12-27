@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
+  too: the harnesses' `--help` commands run side by side, and the scratch row, like
+  `moxi launcher scratch list`, reads the mount table once. The rows say the same.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name

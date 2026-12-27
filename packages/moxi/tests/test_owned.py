@@ -63,6 +63,107 @@ def test_a_process_using_the_place_by_each_field_is_named(tmp_path, tie):
     assert f"pid {pid}" in users
 
 
+@pytest.mark.skipif(sys.platform == "darwin",
+                    reason="macOS shows no other process's mapped files")
+def test_the_mapped_files_of_a_process_are_named(tmp_path):
+    place = tmp_path / "a place"
+    place.mkdir()
+    (place / "held.txt").write_text("some text", encoding="utf-8")
+    code = ("import mmap, os, sys, time; held = open(sys.stdin.readline().strip(), 'rb'); "
+            "seen = mmap.mmap(held.fileno(), 0, access=mmap.ACCESS_READ); "
+            "print('up', os.getpid(), flush=True); time.sleep(60)")
+    process, pid = _started([sys.executable, "-c", code], place=place)
+    try:
+        users = _users(place, owned.mapped_files)
+    finally:
+        process.kill()
+        process.communicate(timeout=30)
+
+    assert f"pid {pid}" in users
+
+
+def test_the_maps_of_a_process_give_each_file_once_and_a_deleted_one_by_its_name(tmp_path):
+    there = tmp_path / "kept (deleted)"
+    there.write_text("", encoding="utf-8")
+    line = "7f0000000000-7f0000001000 r--p 00000000 00:1f 257 {}\n"
+    text = ("7f0000002000-7f0000003000 rw-p 00000000 00:00 0 \n"
+            + line.format("                 [stack]")
+            + line.format("/work/a b/lib.so") * 2
+            + line.format("/work/gone.so (deleted)")
+            + line.format("/work/gone.so")
+            + line.format(there))
+    assert owned._mapped_in(text.encode()) == ["[stack]", "/work/a b/lib.so",
+                                               "/work/gone.so", str(there)]
+
+
+@pytest.mark.parametrize(("name", "expected"), [
+    pytest.param(r"/work/line\012break.so", [r"/work/line\012break.so", "/work/line\nbreak.so"],
+                 id="newline or literal escape"),
+    pytest.param(r"/work/line\012break.so (deleted)",
+                 [r"/work/line\012break.so", "/work/line\nbreak.so"], id="deleted newline"),
+    pytest.param("/work/ends.so ", ["/work/ends.so "], id="trailing space"),
+    pytest.param("/work/ends.so\t", ["/work/ends.so\t"], id="trailing tab"),
+    pytest.param("/work/ends.so\r", ["/work/ends.so\r"], id="trailing carriage return"),
+])
+def test_the_maps_preserve_ambiguous_escapes_and_trailing_whitespace(name, expected):
+    line = f"7f0000000000-7f0000001000 r--p 00000000 00:1f 257   {name}\n"
+
+    assert owned._mapped_in(line.encode()) == expected
+
+
+def test_maps_match_a_path_with_literal_escapes_and_newlines(tmp_path, monkeypatch):
+    place = tmp_path / ("line\nbreak" + r"\012literal")
+    spelling = str(place / "lib.so").replace("\n", r"\012")
+    line = f"7f0000000000-7f0000001000 r--p 00000000 00:1f 257 {spelling}\n"
+    table = [(7, "mapped", tuple(owned._mapped_in(os.fsencode(line)))),
+             (9, "other", (spelling,))]
+    monkeypatch.setattr(owned, "process_table", lambda **_how: table)
+
+    assert owned.Processes().using([place]) == [f"pid 7 (mapped): {spelling}"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux has maps")
+@pytest.mark.parametrize("filename", [
+    pytest.param("line\nbreak.so", id="newline"),
+    pytest.param("ends.so ", id="trailing space"),
+])
+def test_the_mapped_files_of_a_process_keep_unusual_filenames(tmp_path, filename):
+    path = tmp_path / filename
+    path.write_bytes(b"mapped text")
+    code = ("import mmap, sys; "
+            "held = open(sys.argv[1], 'rb'); "
+            "seen = mmap.mmap(held.fileno(), 0, access=mmap.ACCESS_READ); held.close(); "
+            "print('up', flush=True); sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-P", "-c", code, str(path)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout.readline() == "up\n"
+            processes = owned.Processes(reads=(owned.mapped_files,))
+            assert any(one.startswith(f"pid {process.pid} (")
+                       for one in processes.using([tmp_path]))
+            assert any(one.startswith(f"pid {process.pid} (") and one.endswith(f": {path}")
+                       for one in processes.using([path]))
+        finally:
+            process.stdin.close()
+            process.wait(timeout=10)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="only Linux has maps")
+def test_the_maps_name_the_files_psutil_does():
+    import psutil
+
+    process, _pid = _started([sys.executable, "-c", WAITER], place=Path("/"))
+    try:
+        seen = psutil.Process(process.pid)
+        theirs = {one.path for one in seen.memory_maps() if one.path.startswith("/")}
+        ours = {path for path in owned.mapped_files(seen) if path.startswith("/")}
+    finally:
+        process.kill()
+        process.communicate(timeout=30)
+
+    assert theirs and ours == theirs
+
+
 def test_a_process_with_no_tie_to_the_place_is_not_named(tmp_path):
     place = tmp_path / "place"
     place.mkdir()
@@ -410,9 +511,12 @@ def test_tree_problem_names_nested_mount_and_other_device(tmp_path, monkeypatch)
     device = os.lstat(place).st_dev
 
     monkeypatch.setattr(owned, "_mount_table", lambda: [str(nested)])
-    assert owned.tree_problem(place, device) == (
-        f"another filesystem is mounted inside it ({nested})")
+    named = f"another filesystem is mounted inside it ({nested})"
+    assert owned.tree_problem(place, device) == named
+    mounts = owned.mount_table()
     monkeypatch.undo()
+    assert owned.tree_problem(place, device, mounts=mounts) == named
+    assert owned.tree_problem(place, device) is None
 
     real_entry_stat = owned.entry_stat
 
