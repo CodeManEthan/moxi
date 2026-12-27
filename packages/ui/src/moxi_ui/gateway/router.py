@@ -217,12 +217,12 @@ def _module_of(raw: str) -> str | None:
 
 
 def document(mount: Mount, mode: str | None = None, name: str | None = None) -> Static:
-    """The gateway's shell document: the desktop's, with its zone and clock, its root also
+    """The gateway's shell document: the desktop's, with its zone, clock and panel keys, its root also
     carrying `data-gateway`, `data-gateway-acts` and, while acts aren't mounted,
     `data-gateway-reason`, as they stand now, and its head linking the manifest."""
     mode = config.theme_mode() if mode is None else mode
     name = config.theme_palette() if name is None else name
-    attributes = {**_document.time_attributes(), "data-gateway": "on",
+    attributes = {**_document.time_attributes(), **_document.panel_attributes(), "data-gateway": "on",
                   "data-gateway-acts": "on" if mount.mounted else "off"}
     if not mount.mounted and mount.reason:
         attributes["data-gateway-reason"] = mount.reason

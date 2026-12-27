@@ -4,6 +4,7 @@ and the notice a log changed outside this machine carries."""
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 
@@ -621,6 +622,29 @@ def test_each_way_the_index_and_the_logs_differ_is_named(home):
         index.Disagreement("proj-a/a-round", "has a row in the index and no log")]
     index.rebuild([home])
     assert index.disagreements([home]) == []
+
+
+def test_only_the_newest_logs_are_compared_whole_when_asked_and_every_one_by_its_bytes(home):
+    for age_s, slug in enumerate(("a-round", "b-round", "c-round")):
+        open_round(home, slug)
+        path = log.round_log(home.rounds_dir / slug)
+        os.utime(path, (1_700_000_000 - age_s, 1_700_000_000 - age_s))
+    conn = sqlite3.connect(paths.index_file())
+    conn.execute("UPDATE rounds SET status = 'closed' WHERE slug IN ('a-round', 'b-round')")
+    conn.commit()
+    conn.close()
+
+    found = index.compared([home], newest=1)
+    assert [one.name for one in found.differ] == ["proj-a/a-round"]
+    assert (found.logs, found.whole) == (3, 1)
+
+    path = log.round_log(home.rounds_dir / "c-round")
+    log.append(path, "finish.done", {"stage": "B1", "tip": "1" * 40}, by="pilot")
+    os.utime(path, (1_600_000_000, 1_600_000_000))
+    assert [one.name for one in index.compared([home], newest=1).differ] == [
+        "proj-a/a-round", "proj-a/c-round"]
+    assert [one.name for one in index.disagreements([home])] == [
+        "proj-a/a-round", "proj-a/b-round", "proj-a/c-round"]
 
 
 def test_the_index_keeps_a_round_s_numbers_and_numbers_it_was_not_given_differ(home):

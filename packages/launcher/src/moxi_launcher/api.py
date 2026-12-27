@@ -1115,7 +1115,8 @@ def check(request, *, env: Mapping[str, str] | None = None) -> list[Refusal]:
                   filled_identity=_is_filled_identity(request, resolved))
 
 
-def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
+def preview(request, *, env: Mapping[str, str] | None = None,
+            read_only_log: bool = False) -> Composition:
     """The composition `request` would launch: argv, the stamped environment, target and
     mode. Its argv is the one `launch` records and runs: a Claude or Codex command the
     child's `PATH` finds as npm's Windows cmd-shim is what the shim itself runs
@@ -1126,7 +1127,8 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
     turns is too old to keep them whole. Its `start_plan` is then turns' start plan for
     the session, the instructions taken off first as kept text and the texts its
     `start_text_off` names left out. Its `launch_start` is what the launcher's start
-    preview reads of it (`start_preview.LaunchStart`). It counts nothing: `start_count`
+    preview reads of it (`start_preview.LaunchStart`). With `read_only_log`, name
+    lookups read the launch log without migrating it. It counts nothing: `start_count`
     does."""
     from . import children, start_preview, start_text
 
@@ -1134,9 +1136,9 @@ def preview(request, *, env: Mapping[str, str] | None = None) -> Composition:
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env, rewritten_allowed=False)
+    resolved = _resolve(request, env, rewritten_allowed=False, read_only_log=read_only_log)
     reuse_parent = _reuse_parent(request, resolved, env)
-    resolved = _named(request, resolved, env)
+    resolved = _named(request, resolved, env, read_only_log=read_only_log)
     caller = dict(os.environ if env is None else env)
     found_lead = lead_mod.find(request, resolved, env=caller)
     if getattr(request, "replay", False):
@@ -1445,11 +1447,12 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 
 
 def _resolve(request, env: Mapping[str, str] | None = None, *,
-             draw_name: bool = True, rewritten_allowed: bool = True):
+             draw_name: bool = True, rewritten_allowed: bool = True,
+             read_only_log: bool = False):
     if getattr(request, "replay", False):
         return _replayed(request, env)
     resolved = accounts.apply(
-        presets.resolve(request, env=env, draw_name=draw_name), env,
+        presets.resolve(request, env=env, draw_name=draw_name, read_only_log=read_only_log), env,
         choice=getattr(request, "account_choice", None),
         caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),
@@ -1598,7 +1601,8 @@ def _parent_name(parent: store.LaunchRow | None) -> str | None:
     return identity.shown(parent.identity, parent.scope or None)
 
 
-def _named(request, resolved, env: Mapping[str, str] | None = None):
+def _named(request, resolved, env: Mapping[str, str] | None = None, *,
+           read_only_log: bool = False):
     """`resolved` with the launch's name: as it is for a replay, which keeps its row's
     name, and for a launch whose `name` row is set; else with the name its template
     gives it (`names.chosen`), and the warning of a template the settings hold that was
@@ -1616,7 +1620,8 @@ def _named(request, resolved, env: Mapping[str, str] | None = None):
         agent=str(seat or values.get("agent") or ""), model=str(values.get("model") or ""),
         identity=str(values.get("identity") or ""), scope=str(values.get("scope") or ""))
     picked = names.chosen(settings.current(), resolved.project_key)
-    taken = _live_names(env) if "<instance>" in picked.template else frozenset()
+    taken = (_live_names(env, read_only_log=read_only_log)
+             if "<instance>" in picked.template else frozenset())
     name = names.render(picked.template, pieces, now=names.now(), taken=taken)
     named = dataclasses.replace(resolved, values=MappingProxyType({**values, "name": name}))
     if picked.warning is None:
@@ -1624,12 +1629,12 @@ def _named(request, resolved, env: Mapping[str, str] | None = None):
     return dataclasses.replace(named, warnings=(*resolved.warnings, picked.warning))
 
 
-def _live_names(env: Mapping[str, str] | None) -> frozenset[str]:
+def _live_names(env: Mapping[str, str] | None, *, read_only_log: bool = False) -> frozenset[str]:
     """The names of the live launches; none when the launch log was never made."""
     if not store.path(env).exists():
         return frozenset()
     try:
-        conn = store.connect(env=env, create=False)
+        conn = store.connect(env=env, create=False, read_only=read_only_log)
     except core_store.StoreTooNew:
         raise
     except core_store.StoreError:
@@ -1854,7 +1859,7 @@ def child_comms_name(row: store.LaunchRow,
     return f"{local}-{FORK_WORD}-{tag}{at}{domain}", row.scope or None  # noqa: MX7 -- at is the identity's @ separator
 
 
-def _forked(request: ReplayRequest) -> Replayed:
+def _forked(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
     preset, start posture, brief or handoff. A fork made by hand takes a comms name of
@@ -1914,6 +1919,8 @@ def _forked(request: ReplayRequest) -> Replayed:
         identity_ = scope = None
         mode, turns, more = presets.mode_of(row.harness, target, identity=None)
     warnings += more
+    if identity_ is not None and _comms_tools_unrecorded(row, env):
+        values.setdefault(catalog.COMMS_TOOLS, True)
     own_settings = request.child is not None and "settings" in dict(request.child.rows)
     passed_words_left_out, passed_words_kept, given, said = _drop_passed_words(
         row.harness, mode, values, row.cwd, recorded_settings=not own_settings)
@@ -1950,7 +1957,7 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
     row's `mode_from_defaults` mark is kept, and asks again whether a person makes the
     replay (`_saved_mode_again`). A fork's are `_forked`'s."""
     if request.fork_of:
-        return _forked(request)
+        return _forked(request, env)
     row = request.row
     if request.relaunch_of and request.resume_of:
         raise ValueError("a replay is a relaunch or a resume, not both")
@@ -1976,6 +1983,8 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         warnings.append(f"identity {identity} is ignored: comms is not installed")
         identity = scope = None
         values["identity"], values["scope"] = "", ""
+    if identity and _comms_tools_unrecorded(row, env):
+        values[catalog.COMMS_TOOLS] = True
     for name in _OPTION_ROWS:
         dropped = _unoffered_option(harness, target, values, name)
         if dropped is not None:
@@ -2026,6 +2035,15 @@ def _replayed(request: ReplayRequest, env: Mapping[str, str] | None = None) -> R
         replacing_pane=row.pane_id if request.replacing else None,
         passed_words_left_out=passed_words_left_out,
         passed_words_kept=passed_words_kept, settings=given)
+
+
+def _comms_tools_unrecorded(row: store.LaunchRow,
+                            env: Mapping[str, str] | None) -> bool:
+    """Whether a replay of `row` turns `comms_tools` on though the row doesn't hold it. A
+    launch with a comms name records it on or off, so one without was made before it was there:
+    its replay takes what a new launch of its preset would (`presets.comms_tools_now`)."""
+    return (catalog.COMMS_TOOLS not in row.values
+            and presets.comms_tools_now(row.preset_kind, row.preset_name, env=env))
 
 
 def _saved_mode_again(request: ReplayRequest, values: Mapping[str, object], *,

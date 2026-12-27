@@ -224,8 +224,10 @@ def now() -> datetime:
 
 def taken(conn: sqlite3.Connection) -> frozenset[str]:
     """The names of the live launches in the launch log, which `<instance>` avoids."""
-    names = (row.values.get("name") for row in live.live(conn))
-    return frozenset(str(name) for name in names if name)
+    with store.read_together(conn):
+        found = store.candidates(conn, include_child=False)
+        is_alive = live.alive_now()
+        return store.launch_names(conn, (one.request_id for one in found if is_alive(one)))
 
 
 def dir_name(cwd: str | None) -> str:

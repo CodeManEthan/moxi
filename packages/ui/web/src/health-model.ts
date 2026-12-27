@@ -4,7 +4,8 @@
 import type { Times } from "./client.ts";
 
 /** The kept doctor run, as `/m/ui/api/checks` and the topic `ui.checks` give it. Through
- * the gateway `detail`, `fix` and `error` are always null. */
+ * the gateway `detail`, `fix`, `problem`, `fix_words`, `fix_command` and `error` are
+ * always null. */
 export interface Checks {
   /** When the kept run ended; null when none is kept. */
   at: string | null;
@@ -20,7 +21,15 @@ export interface CheckRow {
   name: string;
   state: string;
   detail: string | null;
+  /** The whole remedy as one text. */
   fix: string | null;
+  /** What is wrong, in one plain sentence; null or absent from a module or a kept run
+   * that gave none. */
+  problem?: string | null;
+  /** What to do, in words. */
+  fix_words?: string | null;
+  /** The one command to run, as a line to paste. */
+  fix_command?: string | null;
   /** The module the row is about when that module was not installed at the run, on an
    * `off` row; null or absent otherwise. A page that lists modules leaves such a row out. */
   needs?: string | null;
@@ -43,6 +52,42 @@ export interface HealthEntry {
   failing: boolean;
   detail: string | null;
   fix: string | null;
+  problem: string | null;
+  fixWords: string | null;
+  fixCommand: string | null;
+}
+
+/** How a problem's fix is drawn: `words` as text, then `code` in mono with `Copy`, each
+ * null when it has none. */
+export interface FixView {
+  words: string | null;
+  code: string | null;
+}
+
+/**
+ * A problem's fix. A command comes after its words, and `Copy` takes the command alone.
+ * Words alone (the row wrote `fix` from them) are text with nothing to copy. A `fix` the
+ * row didn't write from its parts, ready-made or from a module that gives no parts, is
+ * drawn as it is, to copy, after the words when there are any.
+ */
+export function fixView(entry: HealthEntry): FixView {
+  if (entry.fixCommand !== null) return { words: entry.fixWords, code: entry.fixCommand };
+  if (entry.fix !== null && entry.fix !== entry.fixWords) return { words: entry.fixWords, code: entry.fix };
+  return { words: entry.fixWords, code: null };
+}
+
+/** A problem's first line: its sentence, else its detail; null when it has neither. */
+export function firstLine(entry: HealthEntry): string | null {
+  return entry.problem ?? entry.detail;
+}
+
+/** The detail a problem's dim line carries: none when the detail is its first line. */
+export function dimDetail(entry: HealthEntry): string | null {
+  return entry.problem !== null && entry.detail !== entry.problem ? entry.detail : null;
+}
+
+function textOrNull(value: string | null | undefined): string | null {
+  return typeof value === "string" && value ? value : null;
 }
 
 /** On the needs scale: something is broken. */
@@ -67,7 +112,9 @@ export function healthEntries(value: Checks | null): HealthEntry[] {
   for (const failing of [true, false]) {
     for (const row of value?.rows ?? []) {
       if (row.state === "ok" || row.state === "off" || isMarked(row) || (row.state === "fail") !== failing) continue;
-      out.push({ module: row.module, name: row.name, failing, detail: row.detail || null, fix: row.fix || null });
+      out.push({ module: row.module, name: row.name, failing, detail: textOrNull(row.detail), fix: textOrNull(row.fix),
+                 problem: textOrNull(row.problem), fixWords: textOrNull(row.fix_words),
+                 fixCommand: textOrNull(row.fix_command) });
     }
   }
   return out;
@@ -106,8 +153,8 @@ export function healthWords(value: Checks | null): Array<{ text: string; heavy?:
 }
 
 /**
- * The Health row's line: `healthWords`, then the first entry's detail after ` · ` and the
- * time. A text the gateway cut is left out together with its ` · `, so the phone reads the
+ * The Health row's line: `healthWords`, then the first entry's sentence, or its detail
+ * when it has none, after ` · `, and the time. A text the gateway cut is left out together with its ` · `, so the phone reads the
  * counts alone. `desk` is false on the phone, where a run that could not run opens
  * nothing: there is nothing to press. Once a run that worked is read, the line carries two
  * count figures, `failing` and `warnings`; it sends no items, so while a check fails its
@@ -123,7 +170,8 @@ export function healthLine(value: Checks | null, desk: boolean, times: Times): H
   const fails = entries.filter((entry) => entry.failing).length;
   const figures = [{ label: "failing", value: fails }, { label: "warnings", value: entries.length - fails }];
   if (entries.length === 0) return { parts, ...time, figures };
-  const detail = entries[0].detail ? [{ text: ` · ${entries[0].detail}` }] : [];
+  const first = firstLine(entries[0]);
+  const detail = first ? [{ text: ` · ${first}` }] : [];
   return { parts: [...parts, ...detail], ...time, ...(fails ? { needs: BROKEN } : {}), opens: true, figures };
 }
 

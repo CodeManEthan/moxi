@@ -29,8 +29,10 @@ FILE is UTF-8 JSON, one object, and a leading byte-order mark is allowed::
     sent.
 
 `read` answers a `MessageFile` or raises `FileRefused`. No refusal quotes what the file
-holds: each names the fault and the cure. comms reads the file where it is, relative to
-the working folder, and leaves it there.
+holds: each names the fault and a new file to write (`message_dir.new_message_file`).
+comms reads the file where it is, a relative path from the working folder, and `read`
+leaves it there. The command removes it once it is sent, where it lies in the folder of
+`message_dir`.
 """
 
 from __future__ import annotations
@@ -38,8 +40,11 @@ from __future__ import annotations
 import json
 import os
 import stat
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from .message_dir import NewMessageFile, identity_of, new_message_file
 
 #: What `mark` holds: `"q" 'a' `, then b between backticks, then
 #: ` $HOME %PATH% !x! ^ \\ é “” ж 😀`, single spaces between, é one character (U+00E9).
@@ -55,11 +60,11 @@ KEYS = ("mark", "text", "said", "asked")
 BOM = b"\xef\xbb\xbf"
 
 #: How to write the file so the words come through as they are, said in the refusals
-#: that mean whatever wrote the file changed it.
-HOW_TO_WRITE = ("Write the file whole, as one literal piece of text, in the working "
-                "folder: with your own file tool, or in bash or zsh with a here-document "
-                "whose end word is quoted (<<'EOF'). Don't put it together from pieces; "
-                "`moxi comms send --help` shows an example.")
+#: that mean whatever wrote the file changed it: `where` is `place_text`'s.
+HOW_TO_WRITE = ("Write the file whole, as one literal piece of text, to {where}: with your "
+                "own file tool, or in bash or zsh with a here-document whose end word is "
+                "quoted (<<'EOF'). Don't put it together from pieces; `moxi comms send "
+                "--help` shows an example.")
 
 #: An example file, as the help of `--message-file` prints it.
 EXAMPLE = {"mark": MARK, "text": "They said yes to B.", "said": ["Yes, B first."],
@@ -78,11 +83,23 @@ class FileRefused(ValueError):
 @dataclass(frozen=True)
 class MessageFile:
     """What one message file holds: the text (None when it gives none), the quotes (None
-    when it gives none) and the question (None when it gives none)."""
+    when it gives none) and the question (None when it gives none). `identity` is the
+    file's own, by which `message_dir.remove_sent` knows it again."""
 
     text: str | None = None
     said: tuple[str, ...] | None = None
     asked: str | None = None
+    identity: tuple[int, int, int, int] | None = field(default=None, compare=False,
+                                                       repr=False)
+
+
+def place_text(new: NewMessageFile) -> str:
+    """Where a refusal says to write a message file: `new`'s path as one shell word, and
+    in the working folder that the file is the writer's to delete."""
+    if new.outside:
+        return f"a new file, {new.quoted}"
+    return (f"a new file in the working folder, such as {new.quoted}, which you delete "
+            "after the send")
 
 
 def example(*, ascii_only: bool = False) -> str:
@@ -93,10 +110,22 @@ def example(*, ascii_only: bool = False) -> str:
     return "{" + ",\n ".join(lines) + "}"
 
 
-def read(path, *, cwd=None) -> MessageFile:
+def read(path, *, cwd=None,
+         new_file: Callable[[], NewMessageFile] | None = None) -> MessageFile:
     """The message file at `path`, relative to `cwd` (else the working folder). Raises
-    `FileRefused`."""
-    raw = _read_bytes(path, cwd)
+    `FileRefused`; `new_file` gives the file a refusal names to write instead, and is
+    called for a refusal alone."""
+
+    try:
+        return _read(path, cwd)
+    except FileRefused as exc:
+        new = new_message_file(sweep=False, cwd=cwd) if new_file is None else new_file()
+        how = HOW_TO_WRITE.format(where=place_text(new))
+        raise FileRefused(exc.code, f"{exc} {how}") from None
+
+
+def _read(path, cwd) -> MessageFile:
+    raw, identity = _read_bytes(path, cwd)
     if raw.startswith(BOM):
         raw = raw[len(BOM):]
     try:
@@ -105,23 +134,22 @@ def read(path, *, cwd=None) -> MessageFile:
         raise FileRefused(
             "not-utf8",
             f"the file isn't UTF-8 (byte {exc.start} isn't): whatever wrote it used "
-            f"another encoding, such as UTF-16 or the system's code page. {HOW_TO_WRITE}"
+            "another encoding, such as UTF-16 or the system's code page."
         ) from None
     try:
         held = json.loads(text, object_pairs_hook=_once, parse_constant=_no_constant)
     except _Twice:
-        raise FileRefused("key-twice", "a key is in the file twice: give each key once. "
-                          f"{HOW_TO_WRITE}") from None
+        raise FileRefused("key-twice", "a key is in the file twice: give each key once.") from None
     except (ValueError, RecursionError) as exc:
         where = (f" (line {exc.lineno}, column {exc.colno})"
                  if isinstance(exc, json.JSONDecodeError) else "")
         raise FileRefused(
             "not-json",
             f"the file isn't one JSON object{where}: whatever wrote it may have changed "
-            f"its quotes or backslashes. {HOW_TO_WRITE}") from None
+            "its quotes or backslashes.") from None
     if not isinstance(held, dict):
         raise FileRefused("not-object", "the file holds JSON but not one object with "
-                          f"the keys {', '.join(KEYS)}. {HOW_TO_WRITE}")
+                          f"the keys {', '.join(KEYS)}.")
     unknown = [key for key in held if key not in KEYS]
     if unknown:
         raise FileRefused("unknown-key", f"the file holds a key that isn't one of "
@@ -137,30 +165,29 @@ def read(path, *, cwd=None) -> MessageFile:
         raise FileRefused("type", "the file's said isn't a list of strings: give it as "
                           "[\"one quote\", \"another\"].")
     if "mark" not in held:
-        raise FileRefused("no-mark", f"the file has no mark: give \"mark\" with the text "
-                          f"`moxi comms send --help` shows. {HOW_TO_WRITE}")
+        raise FileRefused("no-mark", "the file has no mark: give \"mark\" with the text "
+                          "`moxi comms send --help` shows.")
     if held["mark"] != MARK:
         raise FileRefused(
             "mark-changed",
             "the file's mark isn't the mark comms gives: whatever wrote the file changed "
-            f"its text, so its words may be changed too, and nothing of it is sent. "
-            f"{HOW_TO_WRITE}")
+            "its text, so its words may be changed too, and nothing of it is sent.")
     if "said" not in held and "text" not in held:
         raise FileRefused("no-text", "the file gives neither text nor said: give text, "
                           "said, or both.")
     return MessageFile(text=held.get("text"),
                        said=None if said is None else tuple(said),
-                       asked=held.get("asked"))
+                       asked=held.get("asked"), identity=identity)
 
 
-def _read_bytes(path, cwd) -> bytes:
-    """The bytes of the regular file at `path`, at most `MAX_BYTES` of them. A pipe or a
+def _read_bytes(path, cwd) -> tuple[bytes, tuple[int, int, int, int]]:
+    """The bytes of the regular file at `path`, at most `MAX_BYTES` of them, and the
+    file's identity (`message_dir.identity_of`). A pipe or a
     device is opened without waiting on it, and refused once its kind is known."""
     name = str(path)
     if name == "-" or not name:
         raise FileRefused("not-a-file", "--message-file takes the path of a file; "
-                          "standard input is not read. Write the message to a file in "
-                          "the working folder and give its path.")
+                          "standard input is not read.")
     where = Path(name)
     if cwd is not None and not where.is_absolute():
         where = Path(cwd) / where
@@ -169,18 +196,20 @@ def _read_bytes(path, cwd) -> bytes:
                      | getattr(os, "O_BINARY", 0))
     except FileNotFoundError:
         raise FileRefused("no-file", "there is no file at that path: give the path of "
-                          "the message file, relative to the working folder.") from None
+                          "the message file (a relative one is read from the working "
+                          "folder).") from None
     except (IsADirectoryError, PermissionError):
         # Windows answers "permission denied" for a folder.
         if where.is_dir():
             raise FileRefused("not-a-file", "that path is a folder, not a file: give the "
                               "path of the message file.") from None
         raise FileRefused("unreadable", "the file can't be read: this process has no "
-                          "permission to. Write it where you can read it, in the "
-                          "working folder.") from None
+                          "permission to.") from None
     except OSError as exc:
         why = exc.strerror or type(exc).__name__
         raise FileRefused("unreadable", f"the file can't be opened ({why}).") from None
+    except ValueError:
+        raise FileRefused("not-a-file", "that path isn't a valid file name.") from None
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -203,7 +232,7 @@ def _read_bytes(path, cwd) -> bytes:
             os.close(fd)
     if len(raw) > MAX_BYTES:
         raise FileRefused("too-big", _too_big(len(raw)))
-    return raw
+    return raw, identity_of(info)
 
 
 def _too_big(size: int) -> str:
@@ -244,13 +273,12 @@ def _refuse_replaced(value) -> None:
         if "\ufffd" in text:
             raise FileRefused(
                 "replaced", "the file holds U+FFFD, the character an encoding writes for "
-                "one it couldn't read: whatever wrote the file changed its text. "
-                f"{HOW_TO_WRITE}")
+                "one it couldn't read: whatever wrote the file changed its text.")
         if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
             raise FileRefused(
                 "surrogate", "the file holds half of a character (a lone surrogate): "
-                f"whatever wrote the file split one. {HOW_TO_WRITE}")
+                "whatever wrote the file split one.")
 
 
 __all__ = ["BOM", "EXAMPLE", "FileRefused", "HOW_TO_WRITE", "KEYS", "MARK", "MAX_BYTES",
-           "MessageFile", "example", "read"]
+           "MessageFile", "example", "place_text", "read"]

@@ -1054,3 +1054,32 @@ def test_a_card_fills_who_may_steer_it_as_the_directors_and_never_the_lead(world
     request, _ = pagehandlers.launch_request(body, "again")
     assert request.typed["steered_by"] == "nobody" and "lead" not in request.typed
     assert "lead" not in handed_values(last(cwd=str(world.work)))
+
+
+def test_a_card_fills_always_gets_comms_tools_from_its_launch(world, monkeypatch):
+    comms = SimpleNamespace(policy_directors=lambda: (),
+                            COMMS_TOOLS_WRAPPERS=frozenset({"claude"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: comms)
+    real_links = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms" or real_links(name))
+    sources = {"harness": "typed", "identity": "typed", "comms_tools": "typed",
+               "cwd": "typed", "brief": "typed"}
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by=first.actor(), harness="claude",
+                     target="terminal", cwd=str(world.work),
+                     values={"harness": "claude", "target": "terminal",
+                             "cwd": str(world.work), "identity": "builder",
+                             "comms_tools": True, "sources": sources},
+                     argv=["moxi", "comms", "claude"], env={}, posture="", brief=BRIEF,
+                     identity="builder", session_id="5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f")
+        store.set_state(conn, "r1", "started", pid=os.getpid())
+    finally:
+        conn.close()
+    said = recent(request="r1", target="terminal")
+    assert said["refused"] is None, said["refused"]
+    body = body_from(said["request"])
+    assert body["values"]["comms_tools"] in (True, "true")
+    request, _ = pagehandlers.launch_request(body, "again")
+    assert request.typed["comms_tools"] is True
+    assert "--comms-tools" in list(api.preview(request).argv)

@@ -12,8 +12,9 @@ const BOARD = {
   today: "2026-11-21", home: "/home/u", read_at: "2026-11-21T12:00:00Z", state: "up", detail: null,
   columns: [{ id: "design", label: "design", part: "round" }],
   waiting: { questions: [{ holder: "kestrel/a", id: "Q1", text: "Which?" }], parked_questions: [], decisions: [], waits: [],
-             parked: 1 },
+             switches: [], parked: 1 },
   recent: [], rounds: [ROUND], closed: [], unreadable: [], notices: [],
+  doing: [],
   usual: { kestrel: { low_s: 600, high_s: 9000, builds: 40, needed: 20, guess: false } },
 };
 const MARK = "a1b2c3d4.7";
@@ -214,6 +215,8 @@ test("what the first reading has read so far is kept beside the count, and goes 
   assert.deepEqual(drawn.rounds, [ROUND]);
   assert.deepEqual(drawn.waiting, BOARD.waiting);
   assert.deepEqual([drawn.recent, drawn.unreadable, drawn.usual, drawn.read_at], [[], [], {}, ""]);
+  // Where each build stands isn't worked out yet, so the lists that need it say so.
+  assert.equal(drawn.doing, null);
   assert.deepEqual(feed.soFar.counted, soFar.counted);
   // A reading answer before what every row shares is read has none.
   await release(READING_AGAIN_MS);

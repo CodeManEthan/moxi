@@ -90,7 +90,7 @@ def _yes(answer: str) -> bool | None:
     return None
 
 
-def _confirm(ask: Callable[[str], str], question: str) -> bool:
+def confirm(question: str, ask: Callable[[str], str] = _ask) -> bool:
     """True only on a typed yes; three answers that are neither read as no."""
     for _ in range(3):
         answer = _yes(ask(question))
@@ -300,7 +300,7 @@ def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
     _say(out, f"setup can turn it off by setting {AUTO_MEMORY_KEY} to false in {path}. "
               "The file is written back from its parsed form, so its key order and "
               "indentation may change; every other key keeps its value.")
-    if not _confirm(ask, "Turn Claude Code's auto memory off? [y/N] "):
+    if not confirm("Turn Claude Code's auto memory off? [y/N] ", ask):
         _say(out, f"auto memory stays on; to turn it off later, {key_line}")
         return True
     try:
@@ -406,7 +406,7 @@ def first_ingest(ask: Callable[[str], str] | None, out: TextIO, moment: float,
     _say(out, "memory can read your past sessions, so you can search them. It reads every "
               "transcript once, in the background. On a no it leaves out sessions from "
               f"before {show(moment)} and reads only newer ones.")
-    if not _confirm(ask, "Start the first full ingest now? [y/N] "):
+    if not confirm("Start the first full ingest now? [y/N] ", ask):
         try:
             config.set_value(settings.MODULE, old_sessions.KEY, value=False,
                              by=old_sessions.BY)

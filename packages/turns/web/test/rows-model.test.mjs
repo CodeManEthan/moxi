@@ -98,6 +98,16 @@ test("groups by the rule: a problem first, then idle, then working", () => {
   assert.equal(groupOf(session({ facts: null })), null);
 });
 
+test("a session waits while its asks list an id; with asks null, or from a turns with no such field, by the count", () => {
+  assert.equal(groupOf(session({ asks: ["claude:t1"] })), "waiting");
+  assert.equal(groupOf(session({ asks: [], facts: facts({ interactions: 2 }) })), "idle");
+  assert.equal(groupOf(session({ asks: null, facts: facts({ interactions: 2 }) })), "waiting");
+  assert.equal(groupOf(session({ facts: facts({ interactions: 2 }) })), "waiting");
+  assert.equal(groupOf(session({ asks: null })), "idle");
+  assert.equal(groupOf(session({ asks: ["claude:t1"], trouble: "the runner is old" })), "problem");
+  assert.equal(groupOf(session({ asks: ["claude:t1"], facts: null })), null);
+});
+
 test("a watch that is down while the reads answer is not a problem", () => {
   const late = session({ read_error: "Moxi can't watch it, so what shows is read every 30 s and may be up to 30 s old" });
   assert.equal(isWatchAlone(late), true);

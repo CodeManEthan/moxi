@@ -12,6 +12,7 @@ COMMAND_ENV = "MOXI_COMMS_COMMAND"
 DIRECTORS_ENV = "MOXI_COMMS_DIRECTORS"
 GLOBAL_ENV = "MOXI_COMMS_GLOBAL"
 LEAD_ENV = "MOXI_COMMS_LEAD"
+MESSAGE_FILE_DIR_ENV = "MOXI_COMMS_MESSAGE_FILE_DIR"
 MOCK_BACKEND_ENV = "MOXI_COMMS_MOCK_BACKEND"
 NAME_ENV = "MOXI_COMMS_NAME"
 OPERATOR_ENV = "MOXI_COMMS_OPERATOR"
@@ -26,6 +27,10 @@ STEERED_BY_ENV = "MOXI_COMMS_STEERED_BY"
 TOKEN_ENV = "MOXI_COMMS_MCP_TOKEN"
 TOKEN_STORE_ENV = "MOXI_COMMS_TOKEN_STORE"
 URL_ENV = "MOXI_COMMS_MCP_URL"
+
+# What `MOXI_COMMS_MESSAGE_FILE_DIR` holds: this session writes its message files in its
+# working folder.
+MESSAGE_FILE_CWD = "cwd"
 
 # --- the launch wrappers -------------------------------------------------------------
 # What comms' API also says of the wrappers. They stand here because the API is loaded by

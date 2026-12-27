@@ -86,6 +86,12 @@ test("depth items out of list order are read, and written in list order", () => 
     ["recent", "found", "2026-11-09", "2026-11-01", "undated", "earlier"]);
 });
 
+test("a shared find restores its prompt pages after the other matches", () => {
+  const back = read("?find=checkout&more=typed:1,found:2");
+  assert.deepEqual(back.dropped, []);
+  assert.equal(addressText(back), "?find=checkout&more=found:2,typed:1");
+});
+
 test("when=.. reads as any time, and writes no when", () => {
   const back = read("?when=..");
   assert.deepEqual(back.filters.when, { kind: "any" });

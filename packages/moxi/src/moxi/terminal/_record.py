@@ -41,6 +41,7 @@ terminal on this process's input.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import sys
@@ -278,12 +279,26 @@ def write(env: Mapping[str, str] | None = None, *, path: str | os.PathLike | Non
     newer format included. Returns the path.
 
     Raises `paths.NoAnchor` when the account's folder can't be placed, and `OSError`
-    when the file can't be written. Only the `moxi` command's record step writes the real
-    account's record; this is also the test kits' writer, under a test's anchor.
+    when the file can't be written. It is the test kits' writer, under a test's anchor
+    (`MOXI_ANCHOR_HOME`), and applies no rule for who records, so it refuses the account's
+    real record with `PermissionError`, whatever names it: only the `moxi` command's
+    record step (`step`) writes that one.
     """
     path = paths.terminal_record() if path is None else Path(path)
+    if _is_real(path):
+        raise PermissionError(
+            errno.EPERM, "only the moxi command, typed in a terminal, writes the real "
+            f"record; to write one for a test, set {paths.ANCHOR_HOME_ENV} to a folder "
+            "of the test's", str(path))
     files.atomic_write(path, text(of(env), moxi or version()), mode=0o600)
     return path
+
+
+def _is_real(path: Path) -> bool:
+    """Whether `path` is the account's real record, both with their links followed."""
+    real = paths.real_terminal_record()
+    return real is not None and (os.path.normcase(os.path.realpath(path))
+                                 == os.path.normcase(os.path.realpath(real)))
 
 
 # -- the core's own version -----------------------------------------------------------------
@@ -509,6 +524,9 @@ def _undecided(found) -> str:
         return (f"this terminal is inside a tmux server (pid {found.pid}) that moxi can't "
                 "tell from slots' own, because no service manager runs slots' server here; "
                 "type the command in a terminal outside tmux")
+    if found.reason == _walk.CUT:
+        return ("the program that started this command has ended, so moxi can't tell "
+                "whether a person typed it; type the command in a terminal")
     if found.reason == _walk.ENDED:
         return "a process above this one ended while moxi read it; run the command again"
     name = found.program or "a process"

@@ -386,6 +386,7 @@ def test_the_runner_stores_the_screen_reading(runner):
     assert [c["argv"][1:] for c in runner["calls"]] == [["--version"], ["leader", "list"]]
     for call in [*runner["calls"], *runner["fake"].calls]:
         assert call["env"]["GROK_DISABLE_AUTOUPDATER"] == "1"
+        assert call["env"]["GROK_FOLDER_TRUST"] == "0"
         assert call["env"]["TERM"] == "xterm-256color"
         assert call["cwd"] == limit_commands.commands_dir(runner["env"])
     assert runner["calls"][1]["timeout_s"] == 5.0
@@ -574,7 +575,9 @@ def test_a_read_that_never_gets_ready_has_an_outcome_before_it_ends(only_grok, m
         asker.join(30)
     assert not asker.is_alive()
     assert attempt(only_grok) == [("not-ready",)]
-    assert "did not show its dispatch box" in grok_row(only_grok, NOW + 20).reason
+    reason = grok_row(only_grok, NOW + 20).reason
+    assert "did not show its dispatch box" in reason
+    assert "whether to trust the folder" in reason
 
 
 # --- nothing of the screen leaves ------------------------------------------------------

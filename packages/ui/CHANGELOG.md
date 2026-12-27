@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- In a simulated small install, Could add uses the core catalogue to include hidden
+  dependencies and leaves out the list when their requirements are unknown.
+
+- The Modules page and Home's Health lead each problem with its module's sentence when it
+  gives one, the detail moving under it, and draw the fix's words before its command, whose
+  `Copy` takes the command alone; words with no command have nothing to copy. Installed
+  shows each module's short line, with the whole summary in the opened row; a module with
+  no page says on which installed page its work shows; and Could add says what else each
+  install brings. `/api/checks` rows gain `problem`, `fix_words` and `fix_command` (null
+  on the phone), `/api/modules` gains `short_summary` and `shown_on`, and `/api/catalogue`
+  rows gain `brings`. A module or a kept run that gives none of these reads as before. ui
+  declares its own short line.
+
+- Panel keys leave typing to editors inside closed shadow roots when the host cannot
+  take focus itself. `P` finds the focused row's own pin, including through a slot.
+- Keys for Home's side panels: outside a text field, `[` opens or closes the left side,
+  `]` the right, and `\` closes both or brings back what was open; `P`, with or without
+  Shift, presses the focused row's `<moxi-ui-pin>`, or unpins a focused row of Pinned. A
+  held key acts once, and none acts in an open modal dialog. They match the typed
+  character, so AltGr and Option layouts work, and leave Ctrl (without AltGraph) and Meta
+  to the browser. The toggles' tooltips name them. The new `ui` setting
+  `panels.keys` (Panel keys, on) turns all four off; the document carries it as
+  `data-panel-keys`, and a save sets it in the tab at once.
 - A section announced while Home fills in joins the same wait. Once Home is filled, a new
   section takes its place when it reports, fails, or reaches the one-second limit.
 - Home's desk shows its sections from the top down as they fill in, each once those above it

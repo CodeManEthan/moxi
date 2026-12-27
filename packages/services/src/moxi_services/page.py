@@ -5,6 +5,7 @@
     GET  /api/row       one row, by `id`, with a timer's newest runs and today's count,
                         the units the supervisor knows it by, the log hint and its
                         switch's label
+    GET  /api/log       the last five or 200 lines of a row's log, by `id`; desk only
     GET  /api/unit      what the supervisor says of a unit not yet adopted, by `ref`
                         and the `kind` it is read as; desk only
     GET  /api/projects  every project, by key, for the add form's picker
@@ -43,8 +44,8 @@ answers 202 with `/api/status?job=<id>` at once (`moxi_services.pagehandlers`).
 
 **The phone reaches the reads, the stream, the status route, the read of what a stop of
 slots' server ends, and the nine confirmed acts on a row that exists** (start, stop,
-restart, run, enable, disable, approve, decline and put-back), and never add, remove, the unit read or the project
-list: from the phone a service is acted on, never added, edited or
+restart, run, enable, disable, approve, decline and put-back), and never add, remove, the unit read, the log
+read or the project list: from the phone a service is acted on, never added, edited or
 removed, since a command sent from there would run on the desktop at every login and the
 phone could not add back what it removed. The gateway acts on these only while the shell
 mounts its acts; elsewhere the phone's sheet points to the desk.
@@ -53,7 +54,7 @@ mounts its acts; elsewhere the phone's sheet points to the desk.
 marked: a command line and a health command `redact` (either may carry a token), a
 working directory `path`, and `redact` on every text that passes the supervisor's or the
 core's words through (a verdict's reason and fix, the supervisor's detail, a timer's last
-run, a health check's line, an act's lines and fix, the log hint) and on a row's doc and
+run, a health check's line, an act's lines and fix, the log hint, lines and problem) and on a row's doc and
 its switch's label. The
 gateway acts on the marks; the desk gets every value. The one exception is the block a
 press approves (`APPROVE`), which goes out unmarked, whole, so a paired phone shows the
@@ -109,6 +110,11 @@ _SAYS = lb.Out("string", mark="redact")
 _MAYBE_SAYS = lb.Out("string", mark="redact", nullable=True)
 #: A command line, which may carry a token.
 _COMMAND = lb.Out("list", items=_SAYS, mark="redact", nullable=True)
+
+_LOG = {
+    "lines": lb.Out("list", items=lb.Out("table", items={"at": _MAYBE, "text": _SAYS})),
+    "problem": _MAYBE_SAYS,
+}
 
 #: A row's verdict: `state` is `ok`, `warn`, `fail` or `off`; `unknown` is True when it
 #: is `warn` because a value could not be read; `cause` the word of `verdict.CAUSES` for
@@ -500,6 +506,8 @@ PAGE = lb.Page(
                  returns=UNIT),
         lb.Route("/api/ends", "read", _target("ends"), query={"id": _ID}, returns=ENDS,
                  gateway=True),
+        lb.Route("/api/log", "read", _target("log_tail"), returns=_LOG,
+                 query={"id": _ID, "lines": lb.Field("enum", values=("5", "200"))}),
         lb.Route("/api/projects", "read", _target("projects"), returns=PROJECTS),
         lb.Route(STATUS_ROUTE, "read", _target("status"),
                  query={"job": lb.Field("string", max=JOB_MAX)}, returns=STATUS,
