@@ -78,10 +78,16 @@ def test_a_bad_setting_is_named_with_its_fix():
 
 # --- handoffs ---------------------------------------------------------------------------
 
-def test_handoffs_dir_joins_handoffs_and_makes_it_only_when_asked():
+def test_handoffs_dir_is_prepared_on_request_inside_an_agreed_root():
+    from moxi_notes import spec
+
     alpha = repo(home() / "code" / "alpha")
     handoffs_dir = home() / "notes" / "code" / "alpha" / "handoffs"
     assert api.handoffs_dir(alpha) == handoffs_dir and not handoffs_dir.exists()
+    assert api.handoffs_dir(alpha, create=True) == handoffs_dir and not handoffs_dir.exists()
+    assert not (home() / "notes").exists()
+    repo(home() / "notes")
+    spec.ensure_saved(spec.build())
     assert api.handoffs_dir(alpha, create=True) == handoffs_dir and handoffs_dir.is_dir()
     assert api.handoffs_dir(home()) is None
     assert api.handoffs_dir(home(), create=True) is None
@@ -91,6 +97,14 @@ def test_handoffs_dir_takes_the_override():
     alpha = repo(home() / "code" / "alpha")
     told = home() / "notes" / "inbox" / "one-off"
     assert api.handoffs_dir(alpha, override=str(told)) == told / "handoffs"
+
+
+def test_handoffs_dir_prepares_an_override_outside_the_notes_root():
+    alpha = repo(home() / "code" / "alpha")
+    told = home() / "separate-notes"
+    where = api.handoffs_dir(alpha, override=str(told), create=True)
+    assert where == told / "handoffs" and where.is_dir()
+    assert not (home() / "notes").exists()
 
 
 def test_the_handoffs_verb(monkeypatch):

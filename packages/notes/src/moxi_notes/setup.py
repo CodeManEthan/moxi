@@ -27,9 +27,9 @@ With a terminal it asks; with nobody at the keyboard it takes the current or def
 value and prints the line that would change it. It can run again at any time: an answer
 equal to the current value writes nothing, and every write is idempotent.
 
-`teardown()` is the announcement's `TEARDOWN`: it removes the clean filter's driver and
-attribute from the notes repo. Repo's own uninstall listener removes the pieces and the
-saved spec, and the notes folder is never touched.
+`teardown()` is the announcement's `TEARDOWN`: in an agreed notes repo it removes the
+clean filter's driver and attribute. Repo's own uninstall listener removes the pieces
+and the saved spec.
 """
 
 from __future__ import annotations
@@ -42,11 +42,10 @@ from dataclasses import dataclass, field
 from typing import TextIO
 
 from . import settings as _settings
+from .spec import AgreementUnreadable, PIECES, agreed
 
 MODULE = "notes"
 BY = "moxi install"
-#: The two git hook pieces setup registers in the notes repo.
-PIECES = ("notes/secret-gate", "notes/push-gate")
 #: How many paths the preview names.
 SHOWN = 10
 
@@ -577,6 +576,12 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
     root = os.path.normpath(os.path.expanduser(root_text))
     if not _same_path(root, str(places.root)):
         changes["root"] = root_text
+    try:
+        agreed(root)
+    except AgreementUnreadable as exc:
+        print(f"notes: setup can't read the Git registrations in {_shown(root)}: {exc}",
+              file=out)
+        return 1
     found = where(root)
     if not found.in_repo:
         if _ask_init(root, ask, out):
@@ -661,9 +666,14 @@ def teardown(*, out: TextIO | None = None) -> int:
               f"repo: {exc}", file=out)
         return 1
     root = str(places.root)
-    found = where(root)
-    if not found.in_repo:
-        print(f"notes: {_shown(root)} is no git repo; nothing of notes' is there", file=out)
+    try:
+        looks_after_root = agreed(root)
+    except AgreementUnreadable as exc:
+        print(f"notes: teardown can't read the Git registrations in {_shown(root)}: {exc}",
+              file=out)
+        return 1
+    if not looks_after_root:
+        print(f"notes: leaves {_shown(root)} alone", file=out)
         return 0
     try:
         clean_filter.remove(root)

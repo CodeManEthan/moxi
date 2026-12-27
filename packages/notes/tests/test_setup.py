@@ -333,7 +333,7 @@ def test_teardown_removes_the_filter_and_leaves_the_notes(no_terminal):
 def test_teardown_with_no_notes_repo_does_nothing(no_terminal):
     out = io.StringIO()
     assert setup.teardown(out=out) == 0
-    assert "nothing of notes' is there" in out.getvalue()
+    assert "leaves ~/notes alone" in out.getvalue()
     assert not (home() / "notes").exists()
 
 
