@@ -6398,9 +6398,9 @@ line of `show` where the merge queue holds it at another level.
 
 With the `ui` extra (`moxi-ui` 0.2.10 or later, Moxi's browser UI shell), rounds has a
 page in the shell, at `/m/rounds/`, listed as Rounds among the daily pages. It shows
-every open round as one line of its steps, the steps in columns lined up across rounds,
-with a line under it for each build in flight. Reading it writes nothing; at a desk the
-operator answers from it (see Acting from the page). Top to bottom:
+each round that still has a build as a row of boxes. A row opens in place, and until
+the path is drawn the open part is that round's lines of steps. Reading it writes
+nothing; at a desk the operator answers from it (see Acting from the page). Top to bottom:
 
 - **Right now**, three lists under the line `A round is one piece of work: first a
   design, then the builds that make it.` Each heading is a number and its words.
@@ -6411,8 +6411,10 @@ operator answers from it (see Acting from the page). Top to bottom:
     order: questions that hold a build, decisions, other questions, jobs, switches,
     oldest first in each. A decision that `list --waiting` says is not put to the
     operator is left out. With two or more questions, decisions or jobs, `Go through
-    in order` opens them in board order, then the project-level items. Use the arrow
-    keys or `j`/`k` to move and Esc to close. When the full board has no asks, it says
+    in order` walks that same list and leaves switches out: a switch has no answer
+    form, and opens the round's card. Use the arrow keys or `j`/`k` to move and Esc
+    to close. When the walk ends while a switch is still in the list, the foot does
+    not say that nothing waits. When the full board has no asks, it says
     `Nothing waits on you.`
   - **Stuck**: each build or design with nothing recorded for 12 hours that is not in
     the merge queue, parked or held by a question, the longest silence first: its name,
@@ -6429,7 +6431,7 @@ operator answers from it (see Acting from the page). Top to bottom:
   The first two show five, then `Show all N`. Where each build stands is the board's
   `doing`. During the first read, a list with nothing to show says `still reading`.
   Asks show as soon as the server has them. A build's name opens its current worker's
-  session where known, and a round's name scrolls to its line. Under the lists, `6 more are waiting
+  session where known, and a round's name opens that round in place. Under the lists, `6 more are waiting
   their turn.` and `2 are parked.` count the builds not started and the parked ones;
   `Show them` lists each with its round and why it waits (`next`, `after page-frame`, `waits on
   your answer`, `waits for another round`, `waits for its design`, `parked`).
@@ -6442,15 +6444,24 @@ operator answers from it (see Acting from the page). Top to bottom:
   place of `owed`, such as `check 14m`. When a step of its stage failed, the card says so
   in its place, `check failed`, `CI red` or `sent back`, and its rail keeps the red
   mark. A card opens its build's current step, with the stage's five steps as tabs, and
-  `Show its line on the board`.
+  `Show its round`, which opens that round in place.
 - **Unresolved queue notices and draft answers** appear below the strip when present.
-- **Open rounds**, with chips for `Your turn`, `Stuck`, `Moving` and `Wrapping up`, a
-  project picker and `Key`. The rounds are grouped in that order. A round's line holds
-  its slug, its stage and branch, its markers, where it is as short codes, and an age:
-  on the round's line how long since its last act, on a build's line how long since its
-  commission. Each round's lines and folds sit in one box. Landed stages and stages not
-  started are folded under their counts, and the closed rounds under one line at the
-  foot.
+- **Rounds.** One sentence (`N of M builds are done. K are left.`), then `Expand all`,
+  `Collapse all`, a project picker and `Key`. Each round that still has a build is one
+  row: its name, one box per planned build (a done box filled, with a check), and how
+  many are left, or `all done`. A row opens in place. Until the path is drawn, the open
+  part is today's lines of the round, codes included, in one frame with the row. There
+  is no labels row. The door starts with `<slug>: all details`, which opens the card.
+  `Expand all` opens every row that has a build left. `Collapse all` closes them,
+  except a row whose open card or record still needs it. Rounds still being designed,
+  and rounds whose builds are done and not yet closed, share two lines under the rows.
+  A name on either line opens as a row in that line's place. The closed rounds stay
+  one fold. The project picker narrows Right now, the sentence and these rows. It
+  leaves the recent-builds strip and the foot's parked questions. A row opened from
+  its button is kept in the page only, and the address stays put. A `round/` address
+  opens that row. `card/` opens the card, and the row stays open, so closing the card
+  returns to the round. A closed round's `round/` link opens its card. `switch/` still
+  opens the card.
 
 No text on the board, the strip or the phone is cut. The lines share one grid, whose
 name, stage and where-it-is columns share the board's width: each is as wide as its
@@ -6480,7 +6491,8 @@ waits on and the command that clears it, and the newest events. A marker that wa
 the operator opens the question, decision or job, with the answers it takes. A round
 line's where-it-is codes open its card, which counts what the finishes of its builds left
 behind (`left at finish`) when they left anything; `moxi rounds show` lists each one.
-Whatever is open is in the page's address, so a link reopens it and Back closes it. An
+A card, a step's record, the walk and the key are in the page's address, so a link
+reopens one and Back closes it. A row opened from its button is not. An
 address that names something no longer open says so at the foot. A round's card lists
 the round's switches that wait on the operator: what each is, how it is done and the
 command that records it. `switch/<project>/<slug>/<id>` opens the card at that switch,
@@ -6500,11 +6512,13 @@ on in`, with links for the recorded harness, session and agent. These links use 
 recorded worker identity, not a worktree match. Where it is remains a separate button
 that opens the round card.
 
-At 720 px wide and under the page is a column of boxed rounds. Tapping a linked round
-opens its lead or build-start session; `Open round details` opens the sheet with its
-steps as one vertical rail and its questions as text, to be answered at a desk. Without
-sessions installed the round is plain text and the details button still opens the
-sheet. Nothing acts at that width. The page needs only ui, rounds and projects.
+At 720 px wide and under, the same rows are read-only. A round's name and how many
+builds are left sit on one line, and the boxes wrap under them. The desk's line grid
+is not drawn in the row there: it cannot fit that width. The steps are on the sheet.
+A `round/` address expands the row and does not open the sheet. The card, a switch
+and a job that waits on the operator open as the sheet, to be read at a desk.
+Without sessions installed the round's name is plain text, and the card still opens
+the sheet. Nothing acts at that width. The page needs only ui, rounds and projects.
 
 **Each step's times.** Every cell of the board carries `from_at`, when its step last
 became due, and `done_at`, when it last became settled, each a UTC time as the log
