@@ -38,12 +38,13 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from moxi import modules
 
-#: turns' interface that offers the start count with the person's own files.
-TURNS_INTERFACE = 17
+#: turns' interface that estimates tokens for the launch's harness.
+TURNS_INTERFACE = 18
 #: The problems, where there is no count.
 NO_TURNS = "turns isn't installed, and it does the counting"
 OLD_TURNS = "update moxi-turns"
@@ -144,7 +145,7 @@ def json_fields(asked: Asked | None) -> dict[str, object]:
     if cost is None:
         return {"start_cost": None, "start_cost_problem": problem}
     try:
-        tokens = _tokens()
+        tokens = _tokens(cost.harness)
         shown = {**cost.as_dict(), "used_tokens": tokens(cost.used_chars),
                  "room_tokens": tokens(cost.room_chars)}
     except Exception as exc:  # noqa: BLE001 -- the count never stops a preview
@@ -153,9 +154,10 @@ def json_fields(asked: Asked | None) -> dict[str, object]:
     return {"start_cost": shown, "start_cost_problem": None}
 
 
-def _tokens():
-    """turns' `rounded_tokens`."""
-    return modules.load("turns", interface=TURNS_INTERFACE).api.rounded_tokens
+def _tokens(harness: str):
+    """turns' `rounded_tokens` for this count's harness."""
+    turns = modules.load("turns", interface=TURNS_INTERFACE).api
+    return partial(turns.rounded_tokens, harness=harness)
 
 
 # -- the printed block -----------------------------------------------------------------------
@@ -182,7 +184,7 @@ def cost_lines(cost, *, cwd: str, env: Mapping[str, str] | None = None) -> list[
 
     env = env or {}
 
-    tokens = _tokens()
+    tokens = _tokens(cost.harness)
     total = f"{'at least' if cost.at_least else 'about'} {cost.total_tokens:,} tokens"
     estimate = "estimate"
     if cost.reached:
@@ -242,7 +244,7 @@ def _figure(row) -> str:
 
 def about(row, tokens) -> str:
     """A row's words: the third column of its line in the printed block, and its `about`
-    on the page. `tokens` is turns' `rounded_tokens`."""
+    on the page. `tokens` is turns' `rounded_tokens` for this count's harness."""
     from moxi import times
 
     if row.is_off:

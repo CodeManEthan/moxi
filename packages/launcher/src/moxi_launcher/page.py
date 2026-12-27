@@ -924,7 +924,7 @@ START_STANDING = {"state": _text(), "detail": _text(nullable=True, mark="scrub")
 #: One start text a switch can take away: its name on turns' start list, what the page
 #: calls it, and why it has no switch (`always there`), null where it has one.
 START_TEXT = _table(name=_text(), label=_text(), fixed=_text(nullable=True))
-#: The start texts of turns' start plan, in order (none without turns at interface 17),
+#: The start texts of turns' start plan, in order (none without turns at interface 18),
 #: and `off`, the names `[defaults]` switches off.
 START_TEXTS = {**START_STANDING, "names": Out("list", items=START_TEXT), "off": _texts()}
 #: A start count the page asks for: the launch as `/api/preview` takes it, whether it
