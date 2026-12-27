@@ -1,0 +1,27 @@
+{
+  "tip": "8e0ee8daa5df85a9fa9eb30d31f83c95f338b48a",
+  "base": "e09f86e7356ce21264069774947517c518e238f7",
+  "command": "uv run --locked moxi-dev check --base e09f86e7356ce21264069774947517c518e238f7",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed",
+    "secrets": "passed",
+    "projects": "passed",
+    "services": "passed",
+    "ui": "passed",
+    "machines": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9,
+    "secrets": 2,
+    "projects": 7,
+    "services": 1,
+    "ui": 24,
+    "machines": 0
+  },
+  "duration_s": 3193,
+  "notes": "All six suites passed, browser tests included (Playwright 1248 symlinked to the preinstalled chromium 1243). git 2.43.0 here (git-core PPA blocked by proxy), older than 2.54; no failures resulted."
+}
