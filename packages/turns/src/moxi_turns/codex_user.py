@@ -66,8 +66,10 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import socket
 import tempfile
+import threading
 import time
 import tomllib
 from collections.abc import Mapping
@@ -808,7 +810,9 @@ def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOU
     app-server stopped again. Returns the listed hook, or {} when Codex doesn't list it.
     Raises `CodexUnasked` with the reason when Codex can't be asked."""
     from .codex_appserver import AppServer
+    from .doctor import _READS, _Late
 
+    reads = _READS.get()
     try:
         from .codex_ws import AppServerClient
     except ModuleNotFoundError as exc:
@@ -825,15 +829,22 @@ def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOU
     server = AppServer(server_dir / "app.sock", binary=program,
                        env=None if env is None else dict(env))
     ws = None
+    lifeline = None
     try:
+        if reads is not None and time.monotonic() >= reads.deadline:
+            raise _Late
         server.start()
+        if reads is not None and server.process is not None:
+            lifeline = getattr(server.process, "lifeline", None)
+            if lifeline is not None:
+                reads.hold(lifeline)
         if not server.wait_for_socket(timeout=left()):
             raise CodexUnasked(f"its app-server did not start (exit {server.returncode})")
         ws = AppServerClient(server.socket_path, timeout=left())
         ws.connect(open_timeout=left())
         ws.initialize()
         result = ws.call("hooks/list", {"cwds": [str(cwd or os.getcwd())]}, timeout=left())
-    except CodexUnasked:
+    except (CodexUnasked, _Late):
         raise
     except Exception as exc:  # noqa: BLE001 - any failure is a Codex that wasn't asked
         if time.monotonic() >= deadline:
@@ -844,8 +855,12 @@ def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOU
     finally:
         if ws is not None:
             ws.close()
-        server.stop()
-        shutil.rmtree(server_dir, ignore_errors=True)
+        try:
+            server.stop()
+        finally:
+            if lifeline is not None:
+                reads.drop(lifeline)
+            shutil.rmtree(server_dir, ignore_errors=True)
     for entry in (result or {}).get("data") or [] if isinstance(result, Mapping) else []:
         for hook in (entry or {}).get("hooks") or []:
             if isinstance(hook, Mapping) and hook.get("key") == placed.key:
@@ -898,8 +913,7 @@ def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
     run_env = dict(os.environ if env is None else env)
     run_env.pop(codex_hooks.HOST_ENV, None)
     try:
-        ran = codex_shell.run_command(command, shell, stdin="{}",
-                                      timeout_s=codex_shell.RUN_CHECK_S, env=run_env)
+        ran = _run_hook_check(command, shell, run_env)
         lines = [line.strip() for line in ran.stdout.splitlines() if line.strip()]
         last = lines[-1] if lines else ""
         expected = json.loads(guards_ping.codex_deny(guards_ping.CANNOT_CHECK))
@@ -927,6 +941,25 @@ def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
                    f"{placed.path} doesn't start the ping there: {why}")
 
 
+def _run_hook_check(command: str, shell: codex_shell.HookShell, env) -> codex_shell.Ran:
+    """Run the hook as Codex does, with a lifeline when the doctor owns the run."""
+    from .doctor import _READS, _probe_process
+
+    timeout_s = codex_shell.RUN_CHECK_S
+    if _READS.get() is None:
+        return codex_shell.run_command(command, shell, stdin="{}", timeout_s=timeout_s, env=env)
+    argv = [shell.program, *shell.args, command]
+    if os.name == "nt" and any(arg.lower() == "/c" for arg in shell.args):
+        argv = subprocess.list2cmdline([shell.program, *shell.args]) + f' "{command}"'
+    try:
+        ran = _probe_process(argv, timeout_s=timeout_s, env=env, stdin_data="{}")
+    except OSError as exc:
+        return codex_shell.Ran(None, "", "", f"{shell.program} did not start: {exc}")
+    except subprocess.TimeoutExpired:
+        return codex_shell.Ran(None, "", "", f"no answer within {timeout_s:g} s")
+    return codex_shell.Ran(ran.returncode, ran.stdout, ran.stderr, None)
+
+
 def run_row(env: Mapping[str, str] | None = None):
     """The doctor's row that sees a command the shell cannot parse.
 
@@ -935,6 +968,11 @@ def run_row(env: Mapping[str, str] | None = None):
     from moxi.doctor import Row
 
     from .config import MODULE
+    from .doctor import _READS
+
+    reads = _READS.get()
+    if reads is not None and threading.current_thread() is reads.reader:
+        return reads.row(RUN_ROW, reads.codex[RUN_ROW])
 
     if not installed(env):
         return Row(MODULE, RUN_ROW, "off", f"{NOT_INSTALLED}, so no hook of turns' runs here")
@@ -971,6 +1009,11 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
     from moxi.doctor import Row
 
     from .config import MODULE
+    from .doctor import _READS, _Late
+
+    reads = _READS.get()
+    if reads is not None and threading.current_thread() is reads.reader:
+        return reads.row(ROW, reads.codex[ROW])
 
     if not installed(env):
         return _not_installed_row(Row, MODULE, env)
@@ -1004,6 +1047,8 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         if program is None:
             raise CodexUnasked("there is no Codex program here")
         listed = ask(placed, program, cwd=cwd, timeout_s=timeout_s, env=env)
+    except _Late:
+        raise
     except Exception as exc:  # noqa: BLE001 - CodexUnasked, or codex.program that fails
         why = str(exc).strip() or type(exc).__name__
         if status == codex_hooks.TRUSTED:

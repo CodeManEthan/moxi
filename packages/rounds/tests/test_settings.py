@@ -75,6 +75,7 @@ DEFAULTS = {
     "defaults.small_fixes_files": 15,
     "defaults.small_fixes_least": 3,
     "defaults.small_fixes_most": 10,
+    "defaults.later_again_days": 7,
     "defaults.stage_files": 0,
     "defaults.stage_packages": 0,
     "defaults.start_when_ready": False,
@@ -147,6 +148,7 @@ TYPES = {
     "defaults.small_fixes_files": "int",
     "defaults.small_fixes_least": "int",
     "defaults.small_fixes_most": "int",
+    "defaults.later_again_days": "int",
     "defaults.stage_files": "int",
     "defaults.stage_packages": "int",
     "defaults.start_when_ready": "bool",
@@ -269,6 +271,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
                  "defaults.stall_notice_minutes = 60    [default]",
                  "defaults.ready_notice_days = 7    [default]",
                  "defaults.sitting_at = 10    [default]",
+                 "defaults.later_again_days = 7    [default]",
                  "defaults.stage_files = 0    [default]",
                  "defaults.stage_packages = 0    [default]"):
         assert line in text.splitlines(), line
@@ -298,6 +301,7 @@ def test_moxi_config_shows_each_key_with_a_label_and_the_words_of_each_enum_valu
         "defaults.idle_days": "days", "defaults.dormant_days": "days",
         "defaults.slice_minutes": "minutes", "defaults.stall_notice_minutes": "minutes",
         "defaults.ready_notice_days": "days",
+        "defaults.later_again_days": "days",
         "defaults.sitting_at": "open questions",
         "defaults.small_fixes_days": "days",
         "defaults.small_fixes_files": "files",

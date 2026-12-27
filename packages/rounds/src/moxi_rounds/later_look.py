@@ -25,6 +25,10 @@ while the item waits; `later.telling` (the items, the recipient, the key, the te
 before comms is asked to send; `later.told` with how it ended. A look that dies is taken
 up by the next, which sends the same key and text again.
 
+**Reminders.** After `later_again_days` the owner and the project's lead hear again
+about unanswered due work. A reminder uses the same events and can share a message
+with other items for the recipient. A done-when wait is told once.
+
 **Starting a build.** An item that names a stage is the leave to start it. Once its
 waits came the look asks whether the stage is all planned (`starting.planned`): waiting
 only for what it comes after and needs, the item goes on waiting without a word; all
@@ -86,7 +90,7 @@ LOCK_FILE = "later-look.lock"
 VERSION = 3
 #: How often what the memory holds of the logs is dropped, and every project read.
 SWEEP_S = 1800.0
-DAY_S = 86400.0
+DAY_S = later.DAY_S
 HOUR_S = 3600.0
 #: The most items one message holds.
 MOST = 10
@@ -431,7 +435,7 @@ def _unreadable(ctx: _Look, project: str, reason: str) -> None:
 def _record(ctx: _Look, place: _Place, entries: Callable[[later.Listing], list]):
     return write.record(place.where(), by=ACTOR,
                         event=lambda view, _result: entries(place.fold(view)) or None,
-                        env=ctx.env)
+                        at=log.stamp(ctx.now_s), env=ctx.env)
 
 
 def _same(item: later.Item) -> Callable[[later.Listing], later.Item | None]:
@@ -732,6 +736,21 @@ def _holds(item: later.Item, key: str) -> bool:
     return any(one.key == key and one.is_open for one in item.tellings)
 
 
+def _reminders(ctx: _Look, place: _Place, item: later.Item) -> list[tuple[str, str]]:
+    """Each reminder ready to send as (what, recipient)."""
+    if place.slug is not None or item.state != later.DUE_STATE:
+        return []
+    days = own.round_setting(ctx.settings, place.project, "later_again_days")
+    first = item.delivered(reminder=False)
+    if not days or first is None:
+        return []
+    if (item.delivered(reminder=True) is None
+            and later.age_s(first.ended_at or first.at, ctx.now_s) < days * DAY_S):
+        return []
+    owed = later.reminder_names(item, first, place.home.lead)
+    return owed if owed and not later.stage_is_waiting(item, settings=ctx.settings) else []
+
+
 def _current(ctx: _Look, place: _Place, listing: later.Listing,
              one: later.Telling) -> bool:
     """Every member still owes this telling under the wait and machine that wrote it."""
@@ -742,8 +761,12 @@ def _current(ctx: _Look, place: _Place, listing: later.Listing,
         if item is None or item.acting_machine != one.machine or item.state != state \
                 or not _holds(item, one.key) or item.was_told(told):
             return False
-        if one.machine == ctx.machine and told not in dict(_owed(ctx, place, item)):
-            return False
+        if one.machine == ctx.machine:
+            if told in later.REMINDERS:
+                if (told, one.to) not in _reminders(ctx, place, item):
+                    return False
+            elif told not in dict(_owed(ctx, place, item)):
+                return False
     return bool(one.items)
 
 
@@ -755,19 +778,26 @@ def _send(ctx: _Look, place: _Place, listing: later.Listing) -> bool:
     mine = [one for one in listing.open() if one.acting_machine == ctx.machine]
     owed = {one.id: _owed(ctx, place, one) for one in mine}
     busy: set[str] = set()
+    pending: set[tuple[str, str]] = set()
     opened: dict[str, later.Telling] = {}
     for item in listing.open():
-        open_ = item.open_telling()
-        if open_ is not None and ctx.machine in (open_.machine, item.acting_machine):
-            opened.setdefault(open_.key, open_)
+        opened.update((one.key, one) for one in item.tellings if one.is_open
+                      and ctx.machine in (one.machine, item.acting_machine))
     for open_ in opened.values():
         if not _current(ctx, place, listing, open_):
             _close(ctx, place, open_)
         elif open_.machine == ctx.machine:
             busy.update(item_id for item_id, _ in open_.items)
+            pending.update((item_id, open_.to) for item_id, _ in open_.items)
             passed = _try(ctx, place, open_) or passed
-    groups: dict[str, list[tuple[later.Item, list[tuple[str, str]]]]] = {}
+    groups: dict[str, dict[str, tuple[later.Item, list[tuple[str, str]]]]] = {}
     for item in mine:
+        for what, to in _reminders(ctx, place, item):
+            if (item.id, to) in pending or _waits_for_key(ctx, item, reminder_to=to):
+                continue
+            _, said = groups.setdefault(to, {}).setdefault(item.id, (item, []))
+            reason = item.reason or "it is due"
+            said.append((what, f"{reason}. This still needs an answer"))
         if item.id in busy or not owed[item.id] or _waits_for_key(ctx, item):
             continue
         to = next((name for name, _ in later.names(item, project, settings=ctx.settings)
@@ -777,26 +807,30 @@ def _send(ctx: _Look, place: _Place, listing: later.Listing) -> bool:
                     "lead or queue owner is named; it reads due in moxi rounds next and "
                     f"{_listed(place)}")
             continue
-        groups.setdefault(to, []).append((item, owed[item.id]))
+        _, said = groups.setdefault(to, {}).setdefault(item.id, (item, []))
+        said.extend(owed[item.id])
     if not groups:
         return passed
     if ctx.api()[0] is None:
         for to, held in groups.items():
-            ctx.say(f"later: {place.name} {', '.join(one.id for one, _ in held)} for {to}: "
+            ctx.say(f"later: {place.name} {', '.join(held)} for {to}: "
                     "comms is not installed, so no message goes")
         return passed
     for to, held in groups.items():
         if (place.name, to) not in ctx.attempted:
-            passed = _new(ctx, place, to, held[:MOST]) or passed
+            passed = _new(ctx, place, to, list(held.values())[:MOST]) or passed
     return passed
 
 
-def _waits_for_key(ctx: _Look, item: later.Item) -> bool:
+def _waits_for_key(ctx: _Look, item: later.Item, *, reminder_to: str | None = None) -> bool:
     """Whether a new key for `item` waits: taken at most once an hour on its first day of
     sends that went nowhere, and once a day after it."""
     failed = [one for one in item.tellings if not one.is_open and not one.delivered
               and not one.passes and one.outcome != later.CLOSED
-              and not (one.outcome == "too-long" and len(one.text) > BODY_MAX_CHARS)]
+              and not (one.outcome == "too-long" and len(one.text) > BODY_MAX_CHARS)
+              and (reminder_to is None or one.to == reminder_to)
+              and any(item_id == item.id and (what in later.REMINDERS) == (reminder_to is not None)
+                      for item_id, what in one.items)]
     if not failed:
         return False
     first_s = ctx.now_s - later.age_s(failed[0].at, ctx.now_s)
@@ -823,7 +857,7 @@ def text_of(project: str, to: str, held, *, again: bool, first: str | None,
     lines = [f"Put-off work of {project} for {to}:" if round_name is None
              else f"Done-when waits of {round_name} for {to}:"]
     for item, said in held:
-        words = "; ".join(one for _, one in said)
+        words = "; ".join(dict.fromkeys(one for _, one in said))
         text = item.text
         if preview:
             text, words = (_preview(value) for value in (text, words))
@@ -885,10 +919,15 @@ def _new(ctx: _Look, place: _Place, to: str, held) -> bool:
         kept = []
         for item, said in held:
             now = _same(item)(listing)
-            if now is None or now.acting_machine != ctx.machine \
-                    or now.open_telling() is not None:
+            if now is None or now.acting_machine != ctx.machine:
                 continue
-            kept.append((now, [one for one in said if not now.was_told(one[0])]))
+            opened = [one for one in now.tellings if one.is_open]
+            if any(one.to == to for one in opened):
+                continue
+            reminders = _reminders(ctx, place, now)
+            kept.append((now, [(what, words) for what, words in said if (
+                (what, to) in reminders if what in later.REMINDERS
+                else not opened and not now.was_told(what))]))
         kept = [one for one in kept if one[1]]
         if not kept:
             return []

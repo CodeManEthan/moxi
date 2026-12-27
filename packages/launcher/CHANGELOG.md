@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The launcher sends queue and allow-list notices after releasing the queue lock,
+  with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
 - Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
 - Home's preset addresses and Run again wait for another press if the launch changes.
   Run again shows its model on the card.
@@ -19,6 +21,9 @@
 - New agent shows each package's estimated start cost, switches for start texts and a
   total that updates when you use them. Your own instruction files have a separate
   estimate. Saving the agent keeps your switch choices even while the count runs.
+- The doctor's scratch scan starts alongside the harness help checks. When it
+  misses its deadline, the other rows still come and the scratch row asks you to retry.
+
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.

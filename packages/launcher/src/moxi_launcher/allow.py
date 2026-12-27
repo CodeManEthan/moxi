@@ -103,7 +103,7 @@ from moxi import exit as exits
 from moxi import times
 from moxi.config import ConfigError
 
-from . import catalog, store
+from . import catalog, queue_store, store
 from .listeners import REQUEST_ENV
 
 #: The settings.
@@ -1102,13 +1102,17 @@ def unmark(row: store.Declaration, api: Any = ...) -> bool:
     nothing: comms lets the mark run out at the request's own end."""
     if row.allow_to != SENDER or not str(row.allow_ask or "").isdigit():
         return False
+    return _end_reply_mark(int(str(row.allow_ask)), api)
+
+
+def _end_reply_mark(message_id: int, api: Any) -> bool:
     if api is ...:
         api, _ = comms_api(MARKS_INTERFACE)
     end = getattr(api, "end_replies", None)
     if not callable(end):
         return False
     try:
-        return bool(end(MODULE, SENDER, int(str(row.allow_ask))))
+        return bool(end(MODULE, SENDER, message_id))
     except Exception:  # noqa: BLE001 -- the mark runs out by itself
         return False
 
@@ -1498,12 +1502,13 @@ def _reply_order(reply: Mapping[str, Any]) -> int:
 def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
               api: Any = ..., at: datetime | None = None,
               tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None = None,
-              strict: bool = False) -> Answer:
+              strict: bool = False, queue_conn: Any = None) -> Answer:
     """Read the answer to request `row` and record it (module doc). `found` is the
     settings (read when None), `api` comms' (read here when left out; None for none), `at`
     the time now, `tell(row, reply, words)` tells a reply's door it is no answer and says
     whether it did (the command's own way when None). With `strict`, comms that can't be
-    read raises `CommsFailed` instead of reading "not read now"."""
+    read raises `CommsFailed` instead of reading "not read now". With `queue_conn`,
+    keep replies and reply-mark removals for the queue's delivery pass."""
     if row.allow not in (ASKED, UNTOLD) or row.request_id is not None:
         return Answer(row)
     found = current() if found is None else found
@@ -1529,29 +1534,34 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
             else:
                 try:
                     decision = _decide(row, replies, lines, api, tell, full=full,
-                                       until=until_of(row, found), at=at)
+                                       until=until_of(row, found), at=at,
+                                       queue_conn=queue_conn)
                 except CommsFailed as exc:
                     if strict:
                         raise
                     lines.append(f"the door was not read now: {exc}")
-    conn = store.connect()
+    conn = store.connect() if queue_conn is None else queue_conn
     try:
-        decided = False
-        if decision is not None:
-            read, reply = decision
-            decided = store.set_allow(
-                conn, row.declaration_id, states=(ASKED, UNTOLD), allow=read.state,
-                allow_reply=str(reply["message_id"]), allow_words=read.words,
-                allow_quote_check=read.known,
-                allow_by=str(reply["author"]["name"]),
-                allow_at=_answered_at(reply, row, at))
-        elif at >= until_of(row, found):
-            decided = store.set_allow(conn, row.declaration_id, states=(ASKED, UNTOLD),
-                                      allow=EXPIRED, allow_at=store.stamp(at))
-        now = store.get_declaration(conn, row.declaration_id) or row
+        with store.writing(conn):
+            decided = False
+            if decision is not None:
+                read, reply = decision
+                decided = store.set_allow(
+                    conn, row.declaration_id, states=(ASKED, UNTOLD), allow=read.state,
+                    allow_reply=str(reply["message_id"]), allow_words=read.words,
+                    allow_quote_check=read.known,
+                    allow_by=str(reply["author"]["name"]),
+                    allow_at=_answered_at(reply, row, at))
+            elif at >= until_of(row, found):
+                decided = store.set_allow(conn, row.declaration_id, states=(ASKED, UNTOLD),
+                                          allow=EXPIRED, allow_at=store.stamp(at))
+            now = store.get_declaration(conn, row.declaration_id) or row
+            if decided and queue_conn is not None:
+                _keep_answer(conn, now)
     finally:
-        conn.close()
-    if decided:
+        if queue_conn is None:
+            conn.close()
+    if decided and queue_conn is None:
         unmark(now, api)
     if decided and now.allow in (ALLOWED, REFUSED):
         answer = "yes" if now.allow == ALLOWED else "no"
@@ -1562,7 +1572,7 @@ def answer_of(row: store.Declaration, *, found: Mapping[str, Any] | None = None,
 
 def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], api: Any,
             tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None, *,
-            full: Sequence[str], until: datetime, at: datetime
+            full: Sequence[str], until: datetime, at: datetime, queue_conn: Any
             ) -> tuple[_Read, Mapping[str, Any]] | None:
     """The first counting reply that says yes or no, of `replies`, and what it says; the
     reasons the others did not count go to `lines`, and each counting reply before it that
@@ -1587,7 +1597,7 @@ def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], ap
         why = read.why or (quoted if read.by_chat else NOT_PLAIN if says_both(read.words)
                            else NOT_READ)
         lines.append(f"{named} was {why}")
-        _tell_once(row, reply, api, tell, why, by_chat=read.by_chat)
+        _tell_once(row, reply, api, tell, why, by_chat=read.by_chat, queue_conn=queue_conn)
     if full:
         lines.append(f"{REPLY_LIMIT} replies by {' and by '.join(full)} came and none is an "
                      "answer, so no later reply of theirs can be read: the user answers at a "
@@ -1598,13 +1608,20 @@ def _decide(row: store.Declaration, replies: Sequence[Any], lines: list[str], ap
 
 def _tell_once(row: store.Declaration, reply: Mapping[str, Any], api: Any,
                tell: Callable[[store.Declaration, Mapping[str, Any], str], bool] | None,
-               why: str, *, by_chat: bool) -> None:
+               why: str, *, by_chat: bool, queue_conn: Any) -> None:
     """Tell `reply`'s door it is no answer, by `why`, and how to give one, across every reader once
     per reply, and once per request to a chat, whose model answers what it is sent. The
     words name the request's message: only a reply to it is read."""
     key = f"{row.declaration_id}:{'chat' if by_chat else reply['message_id']}"
     words = f"{why}; {QUOTE_THEM}" if by_chat else f"{why}."
     words = f"{words} Reply to message {row.allow_ask}, not to this one."
+    if queue_conn is not None:
+        with store.writing(queue_conn):
+            if store.note_once(queue_conn, UNREAD, key):
+                sender = str(reply["author"]["name"])
+                _keep_tell(queue_conn, row, ("unread", str(reply["message_id"])),
+                           sender, words)
+        return
     conn = store.connect()
     try:
         if not store.note_once(conn, UNREAD, key):
@@ -1635,8 +1652,7 @@ def _session_tell(api: Any) -> Callable[[store.Declaration, Mapping[str, Any], s
 
 def teller_tell(teller: Any
                 ) -> Callable[[store.Declaration, Mapping[str, Any], str], bool]:
-    """The tick's way to tell a door: through comms' teller, under the launcher's
-    send-only name."""
+    """Tell a reply's door through comms' teller under the launcher's send-only name."""
 
     def tell(row: store.Declaration, reply: Mapping[str, Any], words: str) -> bool:
         if teller is None:
@@ -1678,11 +1694,51 @@ def declarer_words(row: store.Declaration) -> str | None:
     return None
 
 
-def read_at_tick(conn: Any, *, found: Mapping[str, Any], teller: Any,
+def _keep_tell(conn: Any, row: store.Declaration, tail: tuple[str, ...],
+               to: str, text: str) -> None:
+    key = (KEY_SEGMENT, row.declaration_id, *tail)
+    queue_store.add_event(conn, None, queue_store.ALLOW_NOTICE,
+                          {"key": key, "to": to, "text": text}, once_key=":".join(key))
+
+
+def _keep_answer(conn: Any, row: store.Declaration) -> None:
+    if row.allow_to == SENDER and str(row.allow_ask or "").isdigit():
+        queue_store.add_event(conn, None, queue_store.ALLOW_NOTICE,
+                              {"unmark": int(str(row.allow_ask))},
+                              once_key=f"allow:{row.declaration_id}:unmark")
+    words, asker = declarer_words(row), asker_of(row)
+    if words is not None and asker is not None:
+        _keep_tell(conn, row, (str(row.allow),), asker, words)
+
+
+def tell_at_tick(conn: Any, teller: Any, *, api: Any = ...) -> list[str]:
+    """Send the allow list's kept notices and remove its ended reply marks."""
+    lines: list[str] = []
+    for event in queue_store.untold_allow(conn):
+        detail = event.detail
+        if "unmark" in detail:
+            _end_reply_mark(int(detail["unmark"]), api)
+            queue_store.set_told(conn, event.id, {"state": "tried"})
+        elif teller is not None:
+            key, to = tuple(detail["key"]), str(detail["to"])
+            try:
+                if retry := getattr(teller, "retry_told", None):
+                    retry(MODULE, prefix=key)
+                told = teller.tell(MODULE, SENDER, key, [to], str(detail["text"]))
+            except Exception:  # noqa: BLE001 -- leave the notice for the next tick
+                lines.append(f"allow list: {to} could not be told of request {key[1]}")
+                continue
+            state = getattr(told, "state", None) or "sent"
+            if state != "trying":
+                queue_store.set_told(conn, event.id, {"state": state})
+    return lines
+
+
+def read_at_tick(conn: Any, *, found: Mapping[str, Any],
                  at: datetime | None = None, api: Any = ...) -> list[str]:
     """The tick's read of every asked request: a launch's only while the list is on, a
-    change's and a module's request's always. The declarer of each answer it records is told once through
-    `teller`. The first comms failure ends the step; nothing here stops the tick."""
+    change's and a module's request's always. Writes what the answer owes for the
+    delivery pass. The first comms read failure ends the step."""
     lines: list[str] = []
     try:
         rows = store.declarations_asked(conn)
@@ -1696,25 +1752,14 @@ def read_at_tick(conn: Any, *, found: Mapping[str, Any], teller: Any,
                 api, _ = comms_api()
             try:
                 answer = answer_of(row, found=found, api=None if api is ... else api,
-                                   at=at, tell=teller_tell(teller), strict=True)
+                                   at=at, strict=True, queue_conn=conn)
             except CommsFailed as exc:
                 lines.append(f"allow list: comms was not read now ({exc}); requests are "
                              "read at the next tick")
                 break
             if not answer.decided:
                 continue
-            words = declarer_words(answer.row)
             lines.append(f"allow list: request {row.declaration_id} {answer.row.allow}")
-            asker = asker_of(answer.row)
-            if words is None or teller is None or asker is None:
-                continue
-            try:
-                teller.tell(MODULE, SENDER, (KEY_SEGMENT, row.declaration_id,
-                                             str(answer.row.allow)),
-                            [asker], words)
-            except Exception:  # noqa: BLE001 -- the answer stands; the tell is lost
-                lines.append(f"allow list: {asker} could not be told of "
-                             f"request {row.declaration_id}")
     except Exception as exc:  # noqa: BLE001 -- never stops the tick
         lines.append(f"allow list: requests were not read ({_line(exc)})")
     return lines

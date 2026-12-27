@@ -3,6 +3,15 @@
 ## Unreleased
 
 - The terminal record includes Grok's two switches for reading Claude's files.
+- `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
+  collection's lock state with a deadline and without starting an unlock prompt.
+- On macOS a run in launchd's own session whose starter has ended is cut off. The first
+  process of that session is launchd, so the process right under it decides: a pid
+  `launchctl list` names was started by launchd and still records, and one it does not
+  name was adopted and does not. A list that can't be read ends the walk unread, as a
+  failed `launchctl list` already did. Linux, Windows and a container whose own first
+  process leads the session are unchanged. A process view answers `started_by_launchd(pid)`
+  for that question.
 - `moxi install` no longer asks about a module's switches, its timers, its skills or its
   optional extras, and it comes out the same whoever runs it, you or an agent. A new
   install takes what Enter gave at each question: turns' removal guard goes on, every
@@ -37,6 +46,8 @@
   of its own with `CHOICES` in its announcement, which an older core ignores. `QUESTIONS`
   and `QUESTIONS_YES` keep their form: they now name the switches an install settles and
   those a new install turns on.
+- Core doctor warnings and failures say what went wrong before showing their detail, with
+  instructions and a separate command where the fix can be run on its own.
 - An agent's run no longer writes the record of your terminal's environment by two ways
   that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
   real record (`PermissionError`), where a program with a cleared environment used to

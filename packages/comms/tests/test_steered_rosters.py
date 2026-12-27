@@ -95,11 +95,13 @@ def test_a_rows_value_reaches_the_agent_the_env_and_the_printout(roster, table, 
 
 
 @pytest.mark.parametrize("table", TABLES)
-def test_a_row_without_the_key_stamps_prints_and_asks_nothing(roster, asked, table):  # noqa: F811
+def test_a_row_without_the_key_stamps_and_prints_the_default(roster, asked, table):  # noqa: F811
     launch, lines = launched_from(table, roster(table, 'directors = ["main"]\n'))
-    assert (launch.agent.steered_by, launch.agent.lead) == (None, None)
-    assert not [var for var in launch.env() if var in STAMPS]
-    assert steering(lines) == [] and asked == []
+    assert (launch.agent.steered_by, launch.agent.lead) == ("director", None)
+    assert stamps(launch.env()) == ("director", None)
+    assert steering(lines) == [
+        f"  steered by director: main, fleet-lead (policy, not provisioned){ADDS[table]}"]
+    assert asked == []
     assert not [word for word in launch.host_argv("host")
                 if word in ("--steered-by", "--lead")]
 
@@ -126,7 +128,7 @@ def test_a_row_with_its_own_director_asks_for_no_lead(roster, asked, table):  # 
 @pytest.mark.parametrize("table", TABLES)
 def test_a_row_with_only_machine_wide_directors_asks_once_and_both_steer(
         roster, asked, table):  # noqa: F811
-    launch, lines = launched_from(table, roster(table, 'steered_by = "director"\n'))
+    launch, lines = launched_from(table, roster(table))
     agent = launch.agent
     assert (agent.directors, agent.policy_directors) == (["fleet-lead"], ["fleet-lead"])
     assert agent.lead == "planner" and len(asked) == 1
@@ -208,7 +210,7 @@ def test_another_rows_bad_value_starts_nothing_and_a_send_still_goes(
 
 def test_a_codex_rows_lead_steers_and_another_agent_waits(rig, roster, launched):  # noqa: F811
     launch, _ = launched_from("codex", roster(
-        "codex", f'steered_by = "director"\ndirectors = ["{LEAD}"]\n'))
+        "codex", f'directors = ["{LEAD}"]\n'))
     at = launched("codex", of=launch.agent)
     interrupt(rig, OTHER, "from another agent")
     assert is_waiting(at)

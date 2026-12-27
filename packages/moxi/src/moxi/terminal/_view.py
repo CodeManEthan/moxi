@@ -5,10 +5,13 @@ ended, or the system hides it) or `Unread` (the system lets this account read it
 read failed anyway). `parent(pid)` re-reads one parent pid, which the walk asks when a
 parent was gone, to tell a parent that ended (its child has a new parent now) from one
 the system hides (the child's parent is unchanged). `session(pid)` is the pid of the
-first process of a process's session, or None where that shows nothing. `slots_loose()`
-says whether slots' tmux server can run outside a unit here. `image(pid)` is the file a
-process runs, as the system names it whatever the process's own command line says, or
-None; a file removed or replaced since the process started keeps the name it had.
+first process of a process's session, or None where that shows nothing.
+`started_by_launchd(pid)` says whether that pid is a job launchd started for this
+account: macOS reads the same `launchctl list` as the unit and raises `Unread` when that
+list can't be read, and another system answers yes. `slots_loose()` says whether
+slots' tmux server can run outside a unit here. `image(pid)` is the file a process runs,
+as the system names it whatever the process's own command line says, or None; a file
+removed or replaced since the process started keeps the name it had.
 `script_text(path)` is the Python text a script holds, whatever its name.
 
 - **Linux** reads `/proc/<pid>`: `stat` for the parent and start time, `cmdline`,
@@ -19,8 +22,8 @@ None; a file removed or replaced since the process started keeps the name it had
   command line is read, which the system shows for every account's processes.
 - **macOS** reads the parent through `sysctl` (`moxi.proc.parent`), the start time and
   the uids through psutil, the command line and the environment through `sysctl`
-  (`KERN_PROCARGS2`), and the unit from one `launchctl list`. A process of another uid, or
-  a set-id one, is shielded.
+  (`KERN_PROCARGS2`), and, from one `launchctl list`, the unit and which pids launchd
+  started. A process of another uid, or a set-id one, is shielded.
 - **Windows** reads the parent through Toolhelp (`moxi.proc.parent`), and the start time,
   command line, environment and image through psutil. A process psutil is refused is
   shielded.
@@ -145,6 +148,12 @@ class _View:
         except OSError:
             return None
 
+    def started_by_launchd(self, pid: int) -> bool:
+        """Whether `pid` is a job this account's launchd started. macOS reads
+        `launchctl list` (see `MacView`) and raises `Unread` when that list can't be
+        read. Another system answers yes, so a topmost session leader is not a cut."""
+        return True
+
     def slots_loose(self) -> bool:
         """Whether slots is installed and its server doesn't run as a unit here: no
         service manager, or no unit written (an editable install, whose server is started
@@ -268,6 +277,8 @@ class MacView(_View):
         self.uid = os.geteuid() if uid is None else uid
         self._units = units
         self._units_error: str | None = None
+        #: Every running job's pid from the one `launchctl list`, or None until it is read.
+        self._jobs: set[int] | None = None
 
     def image(self, pid: int) -> str | None:
         """As the system names it. For a file that is gone it names none; then this is the
@@ -319,21 +330,39 @@ class MacView(_View):
         return Proc(pid, ppid, started, tuple(argv), proc._pairs(entries),
                     unit=units.get(pid), name=name)
 
+    def started_by_launchd(self, pid: int) -> bool:
+        """Whether `launchctl list` names `pid`. Raises `Unread` when the list can't be
+        read, the same failure a process read raises then."""
+        self._load_launchctl()
+        if self._jobs is None:
+            raise Unread(pid, f"launchctl list failed ({self._units_error or 'no list'})")
+        return pid in self._jobs
+
     def _launchd_units(self) -> Mapping[int, str] | None:
         """The pid of each running job of the core's, from one `launchctl list`."""
-        if self._units is None and self._units_error is None:
-            from moxi import proc
-
-            try:
-                done = proc.run(["launchctl", "list"], timeout_s=10)
-            except Exception as exc:  # noqa: BLE001 - a timeout, a missing launchctl
-                self._units_error = _words(exc)
-                return None
-            if done.returncode != 0:
-                self._units_error = f"exit {done.returncode}"
-                return None
-            self._units = launchd_units(done.stdout.decode("utf-8", "replace"))
+        self._load_launchctl()
         return self._units
+
+    def _load_launchctl(self) -> None:
+        """Read `launchctl list` once. `_units` is the core's jobs; `_jobs` is every
+        running pid. A list given to the constructor is the core's jobs only."""
+        if self._jobs is not None or self._units_error is not None:
+            return
+        if self._units is not None:
+            return
+        from moxi import proc
+
+        try:
+            done = proc.run(["launchctl", "list"], timeout_s=10)
+        except Exception as exc:  # noqa: BLE001 - a timeout, a missing launchctl
+            self._units_error = _words(exc)
+            return
+        if done.returncode != 0:
+            self._units_error = f"exit {done.returncode}"
+            return
+        text = done.stdout.decode("utf-8", "replace")
+        self._units = launchd_units(text)
+        self._jobs = launchd_pids(text)
 
 
 def launchd_units(text: str) -> dict[int, str]:
@@ -344,6 +373,17 @@ def launchd_units(text: str) -> dict[int, str]:
         parts = line.split()
         if len(parts) >= 3 and parts[0].isdigit() and LAUNCHD_UNIT.fullmatch(parts[2]):
             found[int(parts[0])] = parts[2]
+    return found
+
+
+def launchd_pids(text: str) -> set[int]:
+    """Every running job's pid in `launchctl list` text. A job that is not running has
+    `-` where the pid would be and is left out."""
+    found = set()
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].isdigit():
+            found.add(int(parts[0]))
     return found
 
 

@@ -17,6 +17,8 @@ The record (`moxi.terminal._record`):
 - `person(stdin=None, stdout=None, view=None, run=None)` says whether terminals are on
   standard input and output, no agent harness is above the run, and the process walk can
   place it and finds nothing Moxi or an agent started above it.
+- `desktop_keyring_locked(timeout_s=2.0)` reads the default Secret Service collection's
+  lock state without a prompt. It returns None when the state cannot be read.
 - `pasted_line(words, windows=None)` is the one line that runs `words` when the person
   pastes it into this system's shell, a POSIX shell's or PowerShell's
   (`moxi.terminal._pasted`); a refusal prints it for the person to run.
@@ -82,8 +84,47 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def desktop_keyring_locked(*, timeout_s: float = 2.0) -> bool | None:
+    """Return the default Secret Service collection's lock state, or None when unknown."""
+    import subprocess
+    import sys
+
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        result = subprocess.run(
+            [sys.executable, "-P", "-c",
+             "from moxi.terminal import _probe_desktop_keyring; "
+             "raise SystemExit(_probe_desktop_keyring())"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=timeout_s, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {10: True, 11: False}.get(result.returncode)
+
+
+def secret_service_collection(storage, conn, *, path: str | None = None):
+    """Open an existing SecretStorage collection without creating or unlocking it."""
+    return storage.Collection(conn) if path is None else storage.Collection(conn, path)
+
+
+def _probe_desktop_keyring() -> int:
+    from contextlib import closing
+    from importlib import import_module
+
+    try:
+        storage = import_module("secretstorage")
+        with closing(storage.dbus_init()) as conn:
+            locked = secret_service_collection(storage, conn).is_locked()
+    except Exception:  # noqa: BLE001 -- optional library or status unavailable
+        return 12
+    return 10 if locked else 11
+
+
 __all__ = ["STARTED_BY_ENV", "TEST_RUN_PID_ENV", "marked", "walk", "agent", "pasted_line", "person", "Evidence", "Undecided", "Found", "Run",
            "FORMAT", "in_set", "anchor_set", "of", "read", "write", "version", "keyboard",
+           "desktop_keyring_locked",
+           "secret_service_collection",
            "Record", "NoRecord", "Unreadable", "NewerFormat", "Read", "Outcome", "step", "row",
            "last", "SAME", "WRITTEN", "NO_KEYBOARD", "FOUND", "UNDECIDED", "NO_PLACE",
            "FAILED", "RECORD_COMMAND", "DOCTOR_COMMAND"]

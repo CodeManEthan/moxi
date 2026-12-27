@@ -1391,8 +1391,8 @@ def _empty(now: str) -> dict:
     return {"today": times.day(now), "home": _home(), "read_at": now,
             "state": "up", "detail": None, "columns": [],
             "waiting": {"questions": [], "parked_questions": [], "decisions": [],
-                        "waits": [], "switches": [], "parked": 0},
-            "counted": {"questions": [], "decisions": [], "jobs": 0, "switches": 0},
+                        "later": [], "waits": [], "switches": [], "parked": 0},
+            "counted": {"questions": [], "decisions": [], "jobs": 0, "later": 0, "switches": 0},
             "work": [],
             "doing": [],
             "usual": {},
@@ -1486,12 +1486,13 @@ def _waiting(waited: listing.Waiting) -> dict:
     """What waits on the operator, as the board carries it: the operator's open
     questions, the majors not ruled, the operator's jobs (not the fixes the lead owes),
     the switches that are the operator's (waiting on an on or off, or a due step only the
-    operator does; not the lead's steps), and how many questions are parked. Parked
+    operator does; not the lead's steps), put-off work, and how many questions are parked. Parked
     questions are not put to the operator: they are listed apart."""
     found = dict(waited.found)
     return {"questions": [_entry(one.data()) for one in found["open"]],
             "parked_questions": [_entry(one.data()) for one in found["parked"]],
             "decisions": [_entry(one.data()) for one in found["decisions"]],
+            "later": [one.data() for one in found["later"]],
             "waits": [one.data() for one in found["waits"] if waits.is_job(one.id)],
             "switches": [one.data() for one in found["switches"]],
             "parked": len(found["parked"])}
@@ -1500,11 +1501,12 @@ def _waiting(waited: listing.Waiting) -> dict:
 def _counted(waited: listing.Waiting) -> dict:
     """What the summary counts of what waits on the operator (`listing.counted_rows`):
     each question and decision as `{holder, id}`, in the listing's order, and how many
-    jobs and switches."""
+    jobs, put-off items and switches."""
     found = dict(listing.counted_rows(waited))
     return {"questions": [{"holder": one.holder, "id": one.id} for one in found["questions"]],
             "decisions": [{"holder": one.holder, "id": one.id} for one in found["decisions"]],
-            "jobs": len(found["jobs"]), "switches": len(found["switches"])}
+            "jobs": len(found["jobs"]), "later": len(found["later"]),
+            "switches": len(found["switches"])}
 
 
 def _closed(ended: listing.Rounds, given: listing.Projects) -> list[dict]:

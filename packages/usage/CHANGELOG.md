@@ -12,6 +12,8 @@
 - With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
   account without a prompt or model request. Direct answers carry Claude Code's fetch
   time and stay separate from session history.
+- `moxi doctor usage` names the live recipients of notices set to steer when comms
+  says those notices will wait for the turn to end.
 
 - Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
   mentions Grok's own questions, such as the folder trust prompt, when the dashboard

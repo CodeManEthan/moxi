@@ -14,6 +14,7 @@ INTERFACES = frozenset({1, 2, 3, 4, 5})
 API = "moxi_repo.api"
 CLI = "moxi_repo.cli:main"
 SUMMARY = "Git hooks run as declared pieces, and the one shared committer."
+SHORT_SUMMARY = "git hooks and one shared committer"
 OPTIONAL = {
     "ui": "The git hooks page in the browser UI shell.",
     "projects": "Project keys: a project key works where a command takes a path, and "

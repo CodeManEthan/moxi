@@ -33,10 +33,11 @@ from pathlib import Path
 from moxi import git as core
 from moxi import times
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 
 from moxi_repo import _records, api, committer, gitconf, pieces
 from moxi_repo.gitrun import git
-from moxi_repo.run import quote_arg
+from moxi_repo.run import can_refuse
 
 MODULE = "repo"
 #: A path left out longer than this many seconds is shown.
@@ -50,6 +51,30 @@ OTHER_GITS: dict[str, tuple[str, ...]] = {"darwin": ("/usr/bin/git",)}
 
 _now = time.time
 
+_HOOK_PROBLEMS = {
+    "git-too-old": "This version of Git skips the hooks configured for this repository",
+    "interpreter-missing": "A Git hook points to a Python executable that is missing",
+    "launcher-missing": "A Git hook is missing the program that starts its steps",
+    "left-hook": "A Git hook that Moxi moved aside is still on disk and no longer runs",
+    "left-hook-taken": "A replacement Git hook is in place and the hook Moxi moved aside no longer runs",
+    "left-shim": "A Moxi hook script is left in a folder Git no longer uses for hooks",
+    "no-entry": "A Git hook has steps to run but is missing its Git configuration",
+    "no-module": "A Git hook step is registered but no installed module provides it",
+    "not-an-event": "A Git hook step names an event Git does not recognize",
+    "other-environment": "A Git hook points to a different Python executable or Moxi runner",
+    "runner-missing": "A Git hook points to a Moxi runner script that is missing",
+    "shim-missing": "The Moxi script that runs a Git hook is missing from the hook folder",
+    "shim-moved": "Another tool moved the Moxi hook script aside under a name it does not call, so the hook steps no longer run",
+}
+_LEDGER_PROBLEMS = {
+    _records.DISABLED: "A disabled Git hook step still has an open doctor record",
+    "its branch is gone": "A deleted branch still has an open record of a failed push",
+    "its piece is no longer registered": "A removed Git hook step still has an open doctor record",
+    "its saved spec no longer pushes": "A commit spec still has an open push record after its push was turned off",
+    "its spec is neither saved nor in the repo's state file":
+        "A missing commit spec still has an open doctor record",
+}
+
 
 def rows() -> list[Row]:
     """Every row repo adds to `moxi doctor`."""
@@ -57,9 +82,12 @@ def rows() -> list[Row]:
         index, unreadable = api.indexed(), []
     except api.IndexUnreadable as exc:
         index = {}
-        unreadable = [Row(MODULE, "index", "fail", exc.detail,
-                          f"fix or remove {exc.path}, then index each repo again: "
-                          "moxi repo git-hooks add PATH")]
+        unreadable = [Row(
+            MODULE, "index", "fail", exc.detail,
+            problem="Moxi cannot read its list of repositories with managed Git hooks",
+            fix_words=f"Fix or remove {exc.path}, then add each repository again "
+                      "with moxi repo git-hooks add PATH",
+        )]
     version = gitconf.git_version()
     good, _ = pieces.declared()
     out: list[Row] = []
@@ -71,13 +99,19 @@ def rows() -> list[Row]:
         name = f"hooks {root}"
         if repo is None:
             out.append(Row(MODULE, name, "warn", why,
-                           f"moxi repo git-hooks remove {quote_arg(root)}"))
+                           problem="Moxi cannot open a Git work tree for an indexed repository",
+                           fix_words="Forget this repository and remove any hooks Moxi still manages there",
+                           fix_command=["moxi", "repo", "git-hooks", "remove", root]))
             continue
         try:
             status = api._status_of(repo, in_index=True, version=version, good=good)
         except (api.Failure, OSError) as exc:
+            problem = ("Moxi could not read a file needed to check this repository's Git hooks"
+                       if isinstance(exc, OSError)
+                       else "Moxi cannot read the repository's Git configuration")
             out.append(Row(MODULE, name, "fail", f"its git config can't be read: "
-                           f"{getattr(exc, 'text', exc)}"))
+                           f"{getattr(exc, 'text', exc)}",
+                           problem=problem))
             continue
         statuses.append(status)
         out += _hook_rows(status)
@@ -111,12 +145,16 @@ def _git_rows(version, index: dict, statuses: list[dict]) -> list[Row]:
     state = "fail" if index else "warn"
     path = core.find()
     if version is None:
+        problem = ("Git did not report a usable version" if path
+                   else "Git is missing from the executable search path")
         return [Row(MODULE, "git", state, "git is not on PATH, or `git version` gave no "
-                    "version", f"install git {floor} or later")]
+                    "version", problem=problem,
+                    fix_words=f"Install Git {floor} or later")]
     if version < gitconf.FLOOR:
         return [Row(MODULE, "git", state, f"git {gitconf.version_text(version)} ({path}) is "
                     f"older than {floor}, the oldest repo's git hooks support",
-                    f"install git {floor} or later")]
+                    problem="The installed Git is too old for Moxi to manage its hooks",
+                    fix_words=f"Install Git {floor} or later")]
     mode = "config" if version >= gitconf.CONFIG_FROM else "shim"
     out = [Row(MODULE, "git", "ok", f"git {gitconf.version_text(version)} ({path}); a repo "
                f"not pinned gets {mode} mode")]
@@ -135,12 +173,18 @@ def _git_rows(version, index: dict, statuses: list[dict]) -> list[Row]:
             out.append(Row(MODULE, f"git {other}", "ok", f"git {text} runs no config "
                            "entries, and no indexed repo uses config mode"))
             continue
-        fix = (f"moxi repo git-hooks add {quote_arg(config_roots[0])} --mode shim"
-               if len(config_roots) == 1 else
-               "moxi repo git-hooks add PATH --mode shim, for each of them")
+        if len(config_roots) == 1:
+            fix_words = "Set this repository to use hook scripts"
+            fix_command = ["moxi", "repo", "git-hooks", "add", config_roots[0], "--mode", "shim"]
+        else:
+            fix_words = ("Switch each listed repository to hook scripts with "
+                         "moxi repo git-hooks add PATH --mode shim")
+            fix_command = None
         out.append(Row(MODULE, f"git {other}", "warn",
                        f"git {text} runs no config entries, so a commit it makes runs no "
-                       f"piece in the config-mode repos {', '.join(config_roots)}", fix))
+                       f"piece in the config-mode repos {', '.join(config_roots)}",
+                       problem="This copy of Git skips hooks set up through Git configuration",
+                       fix_words=fix_words, fix_command=fix_command))
     return out
 
 
@@ -163,16 +207,26 @@ def _hook_rows(status: dict) -> list[Row]:
     root = status["root"]
     name = f"hooks {root}"
     out = []
-    for problem in status["problems"]:
-        out.append(Row(MODULE, name, getattr(problem, "state", "fail"),
-                       getattr(problem, "detail", str(problem)), getattr(problem, "fix", None)))
+    for issue in status["problems"]:
+        state = getattr(issue, "state", "fail")
+        code = getattr(issue, "code", None)
+        event = getattr(issue, "event", None)
+        problem = _HOOK_PROBLEMS.get(code,
+                                     "Moxi found a problem with this repository's Git hooks")
+        if code == "not-an-event" and not event:
+            problem = "A Git hook step has no Git event set"
+        elif code == "no-module" and state == "fail" and event in api.EVENTS and can_refuse(event):
+            problem = "An enabled step can refuse Git operations because no installed module provides it"
+        out.append(Row(MODULE, name, state, getattr(issue, "detail", str(issue)),
+                       getattr(issue, "fix", None), problem=problem))
     for event, info in sorted(status["events"].items()):
         if info.get("chain_line") == "needed":
             hook = info.get("hook") or Path(status["hooks_dir"]) / event
             out.append(Row(MODULE, name, "warn",
                            f"{event}: chain line needed in {hook}, so the pieces don't run",
-                           f"add this line to {hook}, before any line that reads stdin: "
-                           f"{info.get('line')}"))
+                           problem="The existing Git hook does not call Moxi's hook steps",
+                           fix_words=f"Add this line to {hook}, before any line that reads stdin: "
+                                     f"{info.get('line')}"))
     if any(row.state in ("warn", "fail") for row in out):
         return out
     pieces_of = {}
@@ -200,7 +254,8 @@ def _spec_rows(repo: gitconf.Repo) -> list[Row]:
     try:
         listed = committer.listing(repo.root)
     except committer.SpecError as exc:
-        return [Row(MODULE, f"specs {root}", "warn", f"its specs can't be read: {exc}")]
+        return [Row(MODULE, f"specs {root}", "warn", f"its specs can't be read: {exc}",
+                    problem="Moxi cannot read this repository's automatic commit specs")]
     if not listed:
         return []
     saved = [item for item in listed if item["saved"]]
@@ -216,7 +271,9 @@ def _spec_rows(repo: gitconf.Repo) -> list[Row]:
         if item["saved"] and spec is None:
             out.append(Row(MODULE, label, "warn", f"the saved spec can't be read: "
                            f"{item['problem']}",
-                           f"moxi repo specs remove {quote_arg(root)} {name}"))
+                           problem="Moxi cannot read a saved automatic commit spec",
+                           fix_words="Remove the unreadable commit spec",
+                           fix_command=["moxi", "repo", "specs", "remove", root, name]))
         if spec is not None:
             out += _cadence_rows(repo, label, name, spec, item, changed, now)
             out += _push_rows(repo, label, name, spec, item, head)
@@ -275,7 +332,10 @@ def _cadence_rows(repo, label: str, name: str, spec: dict, item: dict, changed: 
                     f"{len(waiting)} changed {'path' if len(waiting) == 1 else 'paths'} "
                     f"waiting ({_named(waiting)}); the last commit by {spec['author'][0]} "
                     f"was at {_shown(since)}, interval {committer._plain(interval)} s"
-                    + passed, f"moxi repo commit {quote_arg(root)} --spec {name}")]
+                    + passed,
+                    problem="Changes are still waiting to be committed past the spec's interval",
+                    fix_words="Run the commit pass for this spec",
+                    fix_command=["moxi", "repo", "commit", root, "--spec", name])]
     return [Row(MODULE, label, "ok", f"last commit at {_shown(since)}, interval "
                 f"{committer._plain(interval)} s" + passed)]
 
@@ -291,13 +351,16 @@ def _push_rows(repo, label: str, name: str, spec: dict, item: dict,
         branch, ahead = gap["branch"], gap["ahead"]
         if ahead is None:
             what = f"{branch} has never been pushed to {remote}"
+            problem = "Git has no readable tracking information for this branch on its configured remote"
         else:
             what = (f"{ahead} {'commit' if ahead == 1 else 'commits'} on {branch} not "
                     f"pushed to {remote}")
+            problem = "This branch is ahead of the last known state of its remote branch"
         error = (item["push"].get(branch) or {}).get("error")
         out.append(Row(MODULE, f"{label} push", "warn",
                        what + (f"; the last push failed: {error}" if error else ""),
-                       f"moxi repo commit {quote_arg(repo.root)} --spec {name}"))
+                       problem=problem, fix_words="Run the spec's commit pass to retry the push",
+                       fix_command=["moxi", "repo", "commit", str(repo.root), "--spec", name]))
     return out
 
 
@@ -319,8 +382,9 @@ def _left_rows(label: str, item: dict, now: float) -> list[Row]:
     return [Row(MODULE, f"{label} left out", "warn",
                 f"{len(old)} {'path' if len(old) == 1 else 'paths'} left out over an hour: "
                 f"{named}{more}",
-                "commit or unstage a path someone else staged; ignore a file that is too "
-                "big, or raise the spec's max_bytes")]
+                problem="The automatic committer has skipped some changes for over an hour",
+                fix_words="Commit or unstage changes someone else staged. For oversized files, "
+                          "ignore them or raise the spec's max_bytes limit")]
 
 
 def _link_rows(label: str, item: dict) -> list[Row]:
@@ -336,8 +400,9 @@ def _link_rows(label: str, item: dict) -> list[Row]:
                        f"{'path' if count == 1 else 'paths'} under it left the index and "
                        f"were committed as removed ({', '.join(named)}{more}), since "
                        f"{_shown(held.get('since'))}",
-                       f"make {link_dir} a folder again to commit them back, or remove the "
-                       "link if they were meant to go"))
+                       problem="A folder became a link and its tracked files were committed as removed",
+                       fix_words=f"Make {link_dir} a folder again to commit the files back, or "
+                                 "remove the link if the files were meant to go"))
     return out
 
 
@@ -358,17 +423,23 @@ def _stray_push_rows(repo, label: str, item: dict, head: str | None,
             out.append(Row(MODULE, f"{label} push", "warn",
                            f"the spec isn't saved, so only its caller's passes retry the "
                            f"push of {branch}; if nothing runs it any more, forget it",
-                           f"moxi repo specs remove {quote_arg(root)} {item['name']}"))
+                           problem="Only the caller of this unsaved commit spec can retry its push",
+                           fix_words="If nothing runs this commit spec anymore, remove its saved "
+                                     "state and doctor records",
+                           fix_command=["moxi", "repo", "specs", "remove", root, item["name"]]))
         elif branch != head and branch not in item["push"] and branch not in _draining(item):
             if git(repo.root, "rev-parse", "-q", "--verify",
                    f"refs/heads/{branch}").returncode != 0:
                 continue  # the sweep clears it; the ledger rows say so
+            switch = pasted_line(["git", "-C", root, "switch", branch])
+            retry = pasted_line(["moxi", "repo", "commit", root, "--spec", item["name"]])
+            clear = pasted_line(["moxi", "doctor", "--clear", "repo", key])
             out.append(Row(MODULE, f"{label} push", "warn",
                            f"no pass retries the push of {branch}: it isn't checked out, and "
                            "the repo's state file holds no failed push of it",
-                           f"git -C {quote_arg(root)} switch {quote_arg(branch)}, then: moxi repo "
-                           f"commit {quote_arg(root)} --spec {item['name']}; or: moxi doctor "
-                           f"--clear repo {quote_arg(key)}"))
+                           problem="No automatic commit pass retries this branch's push",
+                           fix_words=f"Switch to the branch with {switch}, then run {retry}. "
+                                     f"If you no longer need the record, run {clear}"))
     return out
 
 
@@ -381,7 +452,8 @@ def _uncovered_rows(repo, saved: list[dict], changed: list[str]) -> list[Row]:
                 f"{len(loose)} changed or untracked "
                 f"{'file' if len(loose) == 1 else 'files'} no saved spec covers: "
                 f"{_named(loose)}",
-                "add them to a saved spec's paths, commit them, or ignore them")]
+                problem="Some changed or untracked files are outside every saved commit spec",
+                fix_words="Add the files to a saved spec's paths, commit them, or ignore them")]
 
 
 # -- the ledger ---------------------------------------------------------------------------
@@ -390,20 +462,26 @@ def _ledger_rows(index: dict) -> list[Row]:
     out = []
     for found in _records.judge():
         root = (index.get(found.cgd) or {}).get("root")
+        command = ["moxi", "repo", "git-hooks", "refresh"]
+        if root:
+            command.append(root)
+        words = "Refresh Git hooks to clear the record"
         if found.reason == _records.GONE:
-            fix = (f"moxi repo git-hooks remove {quote_arg(root)}" if root
-                   else "moxi repo git-hooks refresh")
+            if root:
+                command = ["moxi", "repo", "git-hooks", "remove", root]
+                words = "Forget the missing repository, clear its records, and remove any Moxi hooks still there"
+            problem = "A missing repository still has an open doctor record"
             detail = (f"its repo {root or found.cgd} is gone; the next sweep clears its "
                       "record")
         elif found.action == "flag":
-            fix = f"moxi repo git-hooks refresh {quote_arg(root)}" if root else \
-                "moxi repo git-hooks refresh"
+            words = "Refresh Git hooks to mark the hook step as having an open record"
+            problem = "A Git hook step's configuration is missing the marker for its open record"
             detail = "its piece has no recorded flag; the next sweep sets it"
         else:
-            fix = f"moxi repo git-hooks refresh {quote_arg(root)}" if root else \
-                "moxi repo git-hooks refresh"
             detail = f"{found.reason}; the next sweep clears its record"
-        out.append(Row(MODULE, f"ledger {found.key}", "warn", detail, fix))
+            problem = _LEDGER_PROBLEMS.get(found.reason, "An obsolete Git hook record is still open")
+        out.append(Row(MODULE, f"ledger {found.key}", "warn", detail,
+                       problem=problem, fix_words=words, fix_command=command))
     return out
 
 
