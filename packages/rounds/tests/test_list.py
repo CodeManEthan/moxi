@@ -9,7 +9,7 @@ from datetime import datetime
 import pytest
 from moxi import cli, times as moxi_times
 
-from moxi_rounds import (answering, asking, dropping, export, index, listing, log, notices,
+from moxi_rounds import (answering, asking, dropping, export, index, later, listing, log, notices,
                          opening, options, paths, preparing, ruling)
 from moxi_rounds.cli import main
 from test_show import leveled  # noqa: F401 -- fixtures
@@ -437,6 +437,9 @@ decisions to rule:
 jobs: waiting items only you can do:
   none
 
+put-off work that needs an answer:
+  none
+
 switches: your on or off, and steps only you can do:
   none
 
@@ -468,7 +471,7 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
 
     found = data(capsys, "--waiting")
 
-    assert list(found) == ["computed", "project", "open", "answered", "parked", "waits",
+    assert list(found) == ["computed", "project", "open", "answered", "parked", "later", "waits",
                            "misfiled", "decisions", "builds", "switches", "unreadable",
                            "no_folder"]
     assert found["computed"] == NOW and found["project"] is None
@@ -484,6 +487,37 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
     assert found["parked"] == [
         {"holder": A, "id": "Q2", "text": OTHER, "from": "comms:11", "blocks": ["B2"],
          "state": "parked", "by": "scout", "at": T2, "until": "B2"}]
+
+
+def test_orphaned_due_work_appears_in_the_list_summary_and_page_data(rounds, capsys, monkeypatch):
+    from moxi_rounds import pagehandlers
+
+    monkeypatch.setattr(later, "_queue_owner", lambda: None)
+    path = log.project_log(rounds)
+    for item_id, text in (("D1", "tidy the cache"), ("D2", "still waiting"),
+                          ("D3", "tell its owner")):
+        log.append(path, later.ADDED, {"id": item_id, "text": text, "machine": "machine-a",
+                                     "until": ["3d"], "owner": "agent-a" if item_id == "D3" else None},
+                   by="scout", at=T1)
+    for item_id in ("D1", "D3"):
+        log.append(path, later.DUE, {"id": item_id, "why": later.COME}, by="scout", at=T2)
+    out = printed(capsys, "proj-a", "--waiting")
+    assert "proj-a D1: tidy the cache" in out
+    assert "D2" not in out and "D3" not in out
+    assert printed(capsys, "proj-a", "--waiting", "--summary") == (
+        "Waiting on you: 1 put-off item (proj-a 1).\n")
+    rows = data(capsys, "proj-a", "--waiting")["later"]
+    assert rows == [{"holder": "proj-a", "id": "D1", "text": "tidy the cache", "actions": [
+        "moxi rounds later done proj-a D1 --record PTR",
+        "moxi rounds later wait proj-a D1 --until WAIT",
+        "moxi rounds later remove proj-a D1 --reason TEXT"]}]
+    assert all(action in out for action in rows[0]["actions"])
+    assert data(capsys, "proj-a", "--waiting", "--summary")["counts"]["later"] == 1
+    waiting = listing.waiting("proj-a", read_git=False)
+    assert pagehandlers._waiting(waiting)["later"] == rows
+    assert pagehandlers._counted(waiting)["later"] == 1
+
+
 def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):
     waiting_setup()
 
@@ -545,6 +579,9 @@ decisions to rule:
   none
 
 jobs: waiting items only you can do:
+  none
+
+put-off work that needs an answer:
   none
 
 switches: your on or off, and steps only you can do:
@@ -650,7 +687,7 @@ def test_the_summary_counts_only_your_items_by_kind_and_by_project(rounds, capsy
         "Waiting on you: 3 questions (proj-a 2, proj-b 1).\n")
     found = data(capsys, "--waiting", "--summary")
     assert found["counts"] == {"questions": 3, "decisions": 0, "jobs": 0,
-                               "switches": 0}
+                               "later": 0, "switches": 0}
     assert (found["total"], found["projects"]) == (3, {"proj-a": 2, "proj-b": 1})
     assert found["unreadable"] == [] and found["no_folder"] == []
 
@@ -699,6 +736,7 @@ def _decision(weight, not_put=None, decision_id="B1.M1"):
 def test_the_summary_counts_the_decisions_put_to_you_minor_ones_too_and_only_jobs():
     found = listing.Waiting(computed=NOW, project=None, found=(
         ("open", ()), ("answered", ()), ("parked", ()),
+        ("later", ()),
         ("waits", (listing.WaitRow(A, "B1.W1", {}), listing.WaitRow(A, "B1.M1", {}))),
         ("misfiled", (listing.WaitRow(A, "B1.W2", {"misfiled": "comms:1"}),)),
         ("decisions", (_decision("major"), _decision("minor", decision_id="B1.M2"),
@@ -708,7 +746,7 @@ def test_the_summary_counts_the_decisions_put_to_you_minor_ones_too_and_only_job
     counted = listing.summary(found)
 
     assert dict(counted.counts) == {"questions": 0, "decisions": 2, "jobs": 1,
-                                    "switches": 0}
+                                    "later": 0, "switches": 0}
     assert listing.summary_as_text(counted) == (
         "Waiting on you: 2 decisions, 1 job (proj-a 3).\n")
     text = listing.waiting_as_text(found)

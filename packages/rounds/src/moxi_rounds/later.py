@@ -103,6 +103,9 @@ REMOVED = "removed"
 STARTED = "started"
 ENDS = (DONE, REMOVED, STARTED)
 
+DAY_S = 86400
+DEFAULT_AGAIN_DAYS = 7
+
 #: Why an item is due: its waits came, one can never come, or one could not be read for
 #: a day. A round that was dropped makes its items due as `never`. The item a landed
 #: build leaves is due as `landed` from the finish that writes it (`landed_entries`).
@@ -112,9 +115,13 @@ UNREAD_WHY = "unread"
 LANDED = "landed"
 
 #: What a message tells of an item: that it is due. A dropped build's line is told as
-#: `dropped:<wait>:<n>`, the wait and the line of the build's commission.
+#: `dropped:<wait>:<n>`, the wait and the line of the build's commission. A reminder
+#: says which recipient's turn it covers.
 TOLD_DUE = "due"
 DROPPED_PREFIX = "dropped:"
+REMIND_LEAD = "reminder:lead"
+REMIND_OWNER = "reminder:owner"
+REMINDERS = (REMIND_LEAD, REMIND_OWNER)
 
 #: How a send ended, as `later.told` keeps it: comms' words, and `closed` for a telling
 #: the look closed itself because what it holds changed before it went.
@@ -225,6 +232,14 @@ class Item:
     def was_told(self, what: str) -> bool:
         """Whether `what` was delivered of it since it last began to wait."""
         return what in self.told
+
+    def delivered(self, *, reminder: bool) -> Telling | None:
+        """The last delivery about this item's due work, in the requested telling."""
+        return max((one for one in self.tellings if one.delivered
+                    and any(item_id == self.id and not what.startswith(DROPPED_PREFIX)
+                            and (what in REMINDERS) == reminder
+                            for item_id, what in one.items)),
+                   key=lambda one: one.ended_at or one.at, default=None)
 
 
 @dataclass(frozen=True)
@@ -551,6 +566,48 @@ def _queue_owner() -> str | None:
         raise
     except Exception:  # noqa: BLE001 -- an unreadable policy reads as no owner
         return None
+
+
+def reminder_names(item: Item, first: Telling, lead: str | None) -> list[tuple[str, str]]:
+    """Each still-owed reminder as (what, recipient). An unowned item stays with the
+    recipient who heard it. One delivery can cover both roles at the same address."""
+    reminded = {one.to for one in item.tellings if one.delivered and any(
+        item_id == item.id and what in REMINDERS for item_id, what in one.items)}
+    owner = item.owner if item.owner and item.owner not in item.passed else first.to
+    return [(what, name) for what, name in ((REMIND_OWNER, owner), (REMIND_LEAD, lead))
+            if name and name not in item.passed and name not in reminded
+            and not item.was_told(what)]
+
+
+def waits_on_operator(item: Item, home: folders.Home, *, settings, now_s: float) -> bool:
+    """Whether a due item ran out of recipients or has waited out its last message."""
+    if item.state != DUE_STATE or stage_is_waiting(item, settings=settings):
+        return False
+    first = item.delivered(reminder=False)
+    if first is None:
+        return not any(name not in item.passed for name, _ in names(
+            item, home.project, settings=settings))
+    days = own.round_setting(settings, home.project, "later_again_days")
+    last = item.delivered(reminder=True)
+    if days and reminder_names(item, first, home.lead):
+        return False
+    if days and last is None:
+        return True  # Every reminder recipient is out of reach.
+    last = last or first
+    return age_s(last.ended_at or last.at, now_s) >= (days or DEFAULT_AGAIN_DAYS) * DAY_S
+
+
+def stage_is_waiting(item: Item, *, settings) -> bool:
+    """Whether the build is already in hand, held, or waiting for the queue or a need."""
+    if item.stage is None:
+        return False
+    from . import starting
+
+    name, stage = needs.split(item.stage)
+    plan = starting.planned(name, stage, settings=settings)
+    if plan.how in (starting.PLAN_BUILT, starting.PLAN_PARKED, starting.PLAN_RESUME):
+        return True
+    return item.why == COME and plan.how in (starting.PLAN_WAITING, starting.ALL_PLANNED)
 
 
 def hears(item: Item, project: str, *, settings=None,
