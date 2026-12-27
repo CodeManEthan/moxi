@@ -123,22 +123,29 @@ header counts what is installed, failing and warning, with `checked <time>` and
 
 - **Health.** The line Home's Health row says, with its mark. Under it, each failing check
   as a failure notice and then each warning as a waiting notice, in the doctor's order: its
-  detail, its module and name, and its fix to copy. Past five, the warnings fold into one line that
+  `problem` sentence (its detail when it gives none), its module, name and, under a sentence,
+  its detail, and its fix: `fix_words` dim before `fix_command` in mono with `Copy`, which
+  copies the command alone; words with no command in the text colour, with nothing to copy;
+  and a ready-made `fix` as before, to copy. Past five, the warnings fold into one line that
   names their modules. A row a module marks with `needs` (a part that isn't installed) is
   never shown or counted.
 - **Installed.** One table: the core and every installed module, one row each, with its
-  summary, its verdict from the kept run (`2 checks failing`, `1 warning`, `5 checks
+  short line (`SHORT_SUMMARY`; its summary when it has none), its verdict from the kept run (`2 checks failing`, `1 warning`, `5 checks
   pass`, `not checked yet` for a module installed after the run) after its mark, and its
   version. Failing rows come first, then warnings, then the rest by name. In a narrow
-  window the table leaves out the summary, then the version, and the opened row says them;
+  window the table leaves out the summary, then the version, and the opened row says them
+  (the whole summary always, when the table shows a short line);
   at a phone's width each row is a card. The chevron at a row's end opens, under the row, its checks with
   `Check <name>`, which runs the doctor for that module alone and shows its answer in the
   row; the checks not in use; on ui's row its page servers; the modules it requires and the
-  ones that use it; its page and `Settings › <name>`; and last its Components, whose `Show`
+  ones that use it; its page, or for a module with no page `No page of its own: <words> on
+  <page>` when an installed module whose page it names in `SHOWN_ON` places that page, and
+  `Settings › <name>`; and last its Components, whose `Show`
   places the module's blocks.
 - **Could add.** Folded, and shown only when there is something: each module in the
-  catalogue that isn't installed, with its summary and what each installed module says it
-  brings, and each extra of an installed module that isn't installed, each with its
+  catalogue that isn't installed, with its summary, what each installed module says it
+  brings, its install line, and `also installs a, b and c` when installing it brings
+  modules that aren't installed, and each extra of an installed module that isn't installed, each with its
   install line and `Copy`. No button installs anything.
 
 Each piece has an address: `modules/<name>` opens that module's row (`moxi` is the core),
@@ -152,10 +159,15 @@ and its Components; no fix, `Copy`, `Check again`, links or Could add.
 
 The page reads `GET /m/ui/api/modules` (the topic `ui.modules`), `GET /m/ui/api/checks`
 (the topic `ui.checks`) and `GET /m/ui/api/catalogue`, which the phone can't reach:
-`{at, error, modules: [{name, summary, install, state}]}`, each catalogue module with its
-state here (`present`, `broken` or `absent`). The shell reads the catalogue with `moxi
-modules --available --json` beside each read of the listing, never with `--refresh`, so it
-touches no network; a failed read keeps the last good rows with its reason in `error`.
+`{at, error, modules: [{name, summary, install, state, brings}]}`, each catalogue module
+with its state here (`present`, `broken` or `absent`) and `brings`, the sorted names of the
+modules its install also brings that aren't installed (null when the catalogue doesn't
+say). A check row carries `problem`, `fix_words` and `fix_command` when its module gives
+them, null otherwise, and through the gateway always null; each module in the listing
+carries `short_summary` and `shown_on`, and the core its `short_summary`. The shell reads
+the catalogue with `moxi modules --available --json` beside each read of the listing,
+never with `--refresh`, so it touches no network; a failed read keeps the last good rows
+with its reason in `error`.
 
 ## The band of pages
 
