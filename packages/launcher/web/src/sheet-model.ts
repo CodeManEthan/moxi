@@ -34,6 +34,25 @@
 // associated agents, the pattern's next name, and on through the name after the next,
 // each marked running, taken or next, then `…` for the rest of the sequence.
 //
+// The start-cost part reads `startOff` and tells `takeStartOff`. What it told comes back
+// in that order. Until it tells, the list is the one set here, null where the row is
+// cleared or the preset has none, and `[]` where the preset holds the row empty. Null
+// does what Clear does. The saved names in any order leave the row as it was, so a save
+// writes nothing new; any other list, a name with no row among it, is the person's.
+//
+// `sheetCount` is the launch to count for the sheet as it stands: the preset it opened
+// on, or the one under Start from, and each row set here. A cleared row is the value the
+// form with no preset gives, or left out where that form gives none. A row emptied by
+// hand is left out. `start_text_off` and the name are not in it; the part sends the list.
+// `home` is not a launch row. Set here, a path (`/`, `\`, or starting with `~` or `.`)
+// is `cwd` and any other text is `project`. Cleared or emptied, it is left out of the
+// count: the route refuses `home` in `leave_out`, so the count keeps the saved home until
+// the save. `off_posture` is set only when a permission row is set here. Nothing of
+// `form_version`, `resolution` or `filled` is sent. While the harness set here is not the
+// form's yet, the launch is the one without that change. An attachment added or taken out
+// here is not in it: the launch names the saved preset, and the route reads that preset's
+// children. The find field, which groups are open and a refusal do not change it.
+//
 // Every string here goes into the page as text.
 
 import type { FormChange, FormValue } from "/m/ui/client.js";
@@ -52,6 +71,7 @@ import type {
   ChildAttachment, ChildFields, ChildKeys, ChildSummary, Choice, Form, FormRow, Preset, PresetValue,
 } from "./panel.ts";
 import type { Kind } from "./preset-model.ts";
+import type { OffList } from "./start-cost-model.ts";
 import type { AgentNameEntry } from "./prompt-model.ts";
 
 /** The control on a palette's active preset row, and what `e` does there. */
@@ -181,6 +201,10 @@ export interface Sheet {
   creating: boolean;
   /** `seat.NAME` or `project.NAME` to copy, or "" for the user's defaults. */
   startFrom: string;
+  /** The start-cost part has told its list. Until then the list is the row's. */
+  partTold: boolean;
+  /** The list the part told, in its order. Null is Clear. */
+  toldOff: OffList;
   /** Remove has been pressed once and is waiting for the press that does it. */
   asking: boolean;
   /** Attachments added or edited here, each as its complete table of override rows. */
@@ -247,6 +271,7 @@ export function openSheet(preset: Preset): Sheet {
     kind, named: preset.name, name: preset.name, fields: [], form: null, base: null, held: preset,
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: false, startFrom: "",
+    partTold: false, toldOff: null,
     asking: false, attach: {}, detach: [], childOpen: [],
   };
 }
@@ -258,6 +283,7 @@ export function openNew(kind: Kind): Sheet {
     held: { kind, name: "", harness: null, values: [] },
     edited: {}, cleared: [], replacing: [], query: "", opened: [PRESET_GROUP.toLowerCase()],
     refusal: null, differ: [], problems: [], saving: false, creating: true, startFrom: "",
+    partTold: false, toldOff: null,
     asking: false, attach: {}, detach: [], childOpen: [],
   };
 }
@@ -275,6 +301,7 @@ export function setStart(sheet: Sheet, preset: Preset | null): Sheet {
     held: same ?? { kind: sheet.kind, name: "", harness: null, values: [] },
     fields: [], form: null, base: null, edited: {}, cleared: [], replacing: [],
     refusal: null, differ: [], problems: [], saving: false, attach: {}, detach: [], childOpen: [],
+    partTold: false, toldOff: null,
   };
 }
 
@@ -635,7 +662,8 @@ export function editField(sheet: Sheet, field: PanelField, change: FormChange): 
       }
     }
   }
-  return { ...sheet, edited, cleared, replacing, ...dropRefusal(sheet) };
+  const out: Sheet = { ...sheet, edited, cleared, replacing, ...dropRefusal(sheet) };
+  return field.name === START_TEXT_OFF ? { ...out, partTold: false, toldOff: null } : out;
 }
 
 /** Takes `name` out of the preset. A row the preset does not hold just loses the user's edit. */
@@ -646,7 +674,8 @@ export function clearRow(sheet: Sheet, name: string): Sheet {
   const cleared = heldHas(sheet, name) && !sheet.cleared.includes(name)
     ? [...sheet.cleared, name]
     : sheet.cleared.filter((item) => item !== name);
-  return { ...sheet, edited, replacing, cleared, ...dropRefusal(sheet) };
+  const next: Sheet = { ...sheet, edited, replacing, cleared, ...dropRefusal(sheet) };
+  return name === START_TEXT_OFF ? { ...next, partTold: false, toldOff: null } : next;
 }
 
 /** Reveals the control for a withheld text. The text stays until the user sets or clears it. */
@@ -824,6 +853,143 @@ export function presetSave(sheet: Sheet, child: ChildFields | null = null): Reco
   Object.assign(body, wasOf(sheet.held, sheet.fields));
   if (name !== sheet.named) body.old_name = sheet.named;
   return body;
+}
+
+/** The preset's own `start_text_off`: a copy of its items, `[]` where it holds the row
+ * empty, or null where it holds none. */
+function heldOff(sheet: Sheet): OffList {
+  const held = heldRow(sheet.held, START_TEXT_OFF);
+  if (held === undefined) return null;
+  if (held.items !== null && held.items.length > 0) return [...held.items];
+  return held.value === null ? [] : null;
+}
+
+/** Whether two lists hold the same names, order aside. A repeated name counts. */
+function sameNames(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false;
+  const rest = [...right];
+  for (const name of left) {
+    const at = rest.indexOf(name);
+    if (at < 0) return false;
+    rest.splice(at, 1);
+  }
+  return true;
+}
+
+/** The list the start-cost part shows: the one it told, in that order, else the one set
+ * here, else the preset's. */
+export function startOff(sheet: Sheet): OffList {
+  if (sheet.partTold) return sheet.toldOff === null ? null : [...sheet.toldOff];
+  if (sheet.cleared.includes(START_TEXT_OFF)) return null;
+  if (Object.hasOwn(sheet.edited, START_TEXT_OFF)) {
+    const value = sheet.edited[START_TEXT_OFF];
+    return Array.isArray(value) ? [...value] : null;
+  }
+  return heldOff(sheet);
+}
+
+/** The sheet after the part tells `off`. Null clears the row. The saved names in any
+ * order leave the row untouched. Any other list is kept as told, in that order. */
+export function takeStartOff(sheet: Sheet, off: OffList): Sheet {
+  if (off === null) return { ...clearRow(sheet, START_TEXT_OFF), partTold: true, toldOff: null };
+  const told = [...off];
+  const saved = heldOff(sheet);
+  const drop = sheet.cleared.filter((name) => name !== START_TEXT_OFF);
+  if (saved !== null && sameNames(told, saved)) {
+    const edited = { ...sheet.edited };
+    delete edited[START_TEXT_OFF];
+    return { ...sheet, edited, cleared: drop, partTold: true, toldOff: told, ...dropRefusal(sheet) };
+  }
+  return {
+    ...sheet, edited: { ...sheet.edited, [START_TEXT_OFF]: told }, cleared: drop,
+    partTold: true, toldOff: told, ...dropRefusal(sheet),
+  };
+}
+
+/** Whether `home` is a path, by the rule for a seat's home: it holds `/` or `\`, or
+ * starts with `~` or `.`. Any other text is a project key. */
+function homeIsPath(text: string): boolean {
+  return text.includes("/") || text.includes("\\") || text.startsWith("~") || text.startsWith(".");
+}
+
+/** The preset the count names: the one the sheet opened on, or, for a new one, the preset
+ * under Start from. None when a new preset starts from the user's defaults. */
+function countPreset(sheet: Sheet): { key: "seat" | "project_preset"; name: string } | null {
+  if (sheet.creating) {
+    const dot = sheet.startFrom.indexOf(".");
+    if (dot <= 0) return null;
+    const kind = sheet.startFrom.slice(0, dot);
+    const name = sheet.startFrom.slice(dot + 1);
+    if (name === "" || (kind !== "seat" && kind !== "project")) return null;
+    return { key: kind === "project" ? "project_preset" : "seat", name };
+  }
+  if (sheet.named === "") return null;
+  return { key: sheet.kind === "project" ? "project_preset" : "seat", name: sheet.named };
+}
+
+/** The value `base` gives `field`, as a launch spells it; null where it gives none. */
+function baseSent(sheet: Sheet, field: PanelField): string | string[] | null {
+  const row = formRow(sheet.base, field.name);
+  return row === undefined ? null : sendValue(field, valueFromRow(field, row));
+}
+
+/** The sheet whose harness edit is set aside while the form still belongs to the previous
+ * tool, so the count stays the last one until that form is in. */
+function countingSheet(sheet: Sheet): Sheet {
+  const harness = sheet.edited.harness;
+  if (typeof harness !== "string" || harness === "" || sheet.form === null
+      || harness === sheet.form.harness) {
+    return sheet;
+  }
+  const edited = { ...sheet.edited };
+  delete edited.harness;
+  return { ...sheet, edited };
+}
+
+/** A home set here, written as `cwd` or `project`. A cleared or emptied home is omitted:
+ * `home` cannot be left out, so the count keeps the saved one. A place this also names is
+ * taken out of `leave_out`, since a row cannot be both given and left out. */
+function placeHome(sheet: Sheet, values: Record<string, string | string[]>, leaveOut: string[]): void {
+  if (!Object.hasOwn(sheet.edited, HOME)) return;
+  const value = sheet.edited[HOME];
+  if (typeof value !== "string" || value === "") return;
+  const key = homeIsPath(value) ? "cwd" : "project";
+  values[key] = value;
+  const at = leaveOut.indexOf(key);
+  if (at >= 0) leaveOut.splice(at, 1);
+}
+
+/** The launch to count, for the sheet as it stands, or null before its form is in.
+ * `own_folder` is false: the sheet counts the preset, not a new agent's folder. */
+export function sheetCount(sheet: Sheet): { launch: Record<string, unknown>; own_folder: false } | null {
+  if (sheet.form === null) return null;
+  const counting = countingSheet(sheet);
+  const values: Record<string, string | string[]> = {};
+  const leaveOut: string[] = [];
+  for (const field of counting.fields) {
+    if (!inSheet(field) || field.name === NAME || field.name === START_TEXT_OFF || field.name === HOME) continue;
+    const edited = Object.hasOwn(counting.edited, field.name);
+    const cleared = counting.cleared.includes(field.name);
+    if (!edited && !cleared) continue;
+    if (edited) {
+      const sent = sendValue(field, counting.edited[field.name]);
+      if (sent === null) leaveOut.push(field.name);
+      else values[field.name] = sent;
+    } else {
+      const sent = baseSent(counting, field);
+      if (sent === null) leaveOut.push(field.name);
+      else values[field.name] = sent;
+    }
+  }
+  placeHome(counting, values, leaveOut);
+  const launch: Record<string, unknown> = {};
+  const preset = countPreset(counting);
+  if (preset !== null) launch[preset.key] = preset.name;
+  launch.values = values;
+  launch.leave_out = leaveOut;
+  launch.off_posture = counting.fields.some((field) =>
+    field.posture === true && Object.hasOwn(counting.edited, field.name));
+  return { launch, own_folder: false };
 }
 
 function problemsOf(data: unknown): SheetProblem[] {

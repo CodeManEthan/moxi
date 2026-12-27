@@ -325,6 +325,7 @@ def test_new_agent_saves_the_switches_in_each_place(desk, ui_contexts, set_agent
     assert counted.value.request.post_data_json == {
         "launch": {"values": {"identity": "cost-scout", **expected_project}},
         "own_folder": place == "own",
+        "off": defaults,
     }
     expect(status).to_have_text(re.compile(r"tokens from Moxi$"))
     cost.get_by_role("switch", name="Memory").click()
