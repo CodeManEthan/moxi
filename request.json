@@ -1,0 +1,25 @@
+{
+  "name": "put-off-work-b5",
+  "commit": "0f60cd45f58c100eb663d71766ce8d6b4d7a7cbb",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "rounds",
+      "limit_minutes": 30,
+      "steps": [
+        {
+          "package": "rounds",
+          "files": [
+            "tests/test_later.py",
+            "tests/test_later_words.py",
+            "tests/test_list.py",
+            "tests/test_page.py",
+            "tests/test_project_settings.py",
+            "tests/test_settings.py"
+          ],
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}
