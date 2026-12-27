@@ -5,6 +5,17 @@
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.
+- The page's start count reads older launch logs without migrating them and keeps an id
+  only after the figures are ready. Both start routes log unexpected failures by type.
+- The launcher's page server adds `GET /api/start-texts`, the start texts a launch's
+  switches can take away and what `[defaults]` leaves out, asking no package, and
+  `POST /api/start-count`, turns' start count of a launch not saved yet, a folder of its
+  own that isn't there yet among them, kept under an id that counts it again with other
+  names off without asking the packages. `POST /api/new-agent` takes `start_text_off`
+  for the seat preset. A preset may hold `start_text_off = []`, which says that nothing
+  is off over `[defaults]`' list. The preset sheet no longer fails to save, rename or
+  remove a preset that holds an empty list (it sent `""` for it, refused with 400), and
+  emptying `start_text_off` where `[defaults]` gives a list writes it empty.
 - The launcher's `session-titles` component gives Home saved titles by session claim
   so rows such as Waiting on you can use them ahead of typed and launch names.
 - Home's launcher rows keep their own launch names when the running list and the name
