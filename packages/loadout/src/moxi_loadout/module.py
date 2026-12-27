@@ -42,9 +42,8 @@ SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the project folders.
 CONFIG_CHECK = "moxi_loadout.settings:check_text"
 #: On every install and upgrade: the example manifest into an empty folder, the opencode
-#: harness row, every module's own skill placements taken over, the global mode asked
-#: when the manifest has none (only at a terminal), and, with repo, the git hook pieces
-#: registered in the folder's work tree. It places nothing.
+#: harness row, every module's own skill placements taken over, and, with repo, the git
+#: hook pieces registered in the folder's work tree. It places nothing.
 SETUP = "moxi_loadout.setup:setup"
 #: At `moxi uninstall loadout`, before anything is removed: everything loadout placed or
 #: wrote taken out (harness entries, the global part, placements, ignore files, the
