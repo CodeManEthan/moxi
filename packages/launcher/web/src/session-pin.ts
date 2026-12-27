@@ -1,11 +1,11 @@
 // <moxi-launcher-session-pin>: the launcher's kind of pin, `session`, keyed
 // `<harness>/<session id>` (`pin_kind`). The shell places it in two ways.
 //
-// With `key` set it draws that session's row in Pinned: its mark, its name, its harness and
-// one fact, its last activity's time and its state in words. An ended session stays,
-// greyed, with `Resume` where it can be resumed, which opens Home's box on it and sends
-// nothing. It sends `moxi-pin-state` whenever these change, `gone` once a read finds no
-// launch that holds the session.
+// With `key` set it draws that session's row in Pinned: the mark and name above the
+// harness, last activity time and state. An ended session stays greyed, with `Resume`
+// beside the facts where it can be resumed. The link opens Home's box on that session
+// and sends nothing. It sends `moxi-pin-state` whenever these change, `gone` once a read
+// finds no launch that holds the session.
 //
 // With `find` set and no `key` it draws nothing and sends `moxi-pin-options`: the sessions
 // of the newest read whose name, facts or key hold each word typed.
@@ -157,13 +157,16 @@ export class LauncherSessionPin extends LitElement {
   static styles = css`
     :host { display: block; min-width: 0; font-size: 13px; color: var(--moxi-text); }
     * { box-sizing: border-box; }
-    .row { display: flex; gap: 4px; align-items: center; }
+    .row { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 4px;
+           align-items: center; }
     .row.ended .name, .row.ended .fact { color: var(--moxi-text-dim); }
     .row.ended moxi-ui-mark, .row.ended moxi-ui-harness { opacity: 0.6; }
-    .name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; line-height: 18px; }
-    moxi-ui-mark, moxi-ui-harness, .mark-space, a { flex: none; }
+    .name { overflow-wrap: anywhere; font-weight: 500; line-height: 18px; }
     .mark-space { width: 10px; }
-    .fact { overflow-wrap: normal; color: var(--moxi-text-dim); line-height: 17px; font-size: 12px; }
+    .details { grid-column: 2; display: flex; gap: 4px; align-items: center; }
+    .fact { flex: 1; min-width: 0; overflow-wrap: normal; color: var(--moxi-text-dim);
+            line-height: 17px; font-size: 12px; }
+    moxi-ui-harness, a { flex: none; }
     a { color: var(--moxi-text); font-size: 12px; }
     @media (pointer: coarse) {
       a { display: inline-flex; align-items: center; min-height: var(--moxi-control-height); }
@@ -244,9 +247,9 @@ export class LauncherSessionPin extends LitElement {
     return html`<div class=${row.ended ? "row ended" : "row"} data-key=${row.key} data-ended=${String(row.ended)}>
       ${row.mark ? html`<moxi-ui-mark plain state=${row.mark}></moxi-ui-mark>` : html`<span class="mark-space"></span>`}
       <span class="name" title=${row.title} data-field="name">${row.name}</span>
-      <moxi-ui-harness size="small" name=${row.harness}></moxi-ui-harness><span class="fact"
+      <span class="details"><moxi-ui-harness size="small" name=${row.harness}></moxi-ui-harness><span class="fact"
         data-field="fact">${fact}</span>${row.resume ? html`<a href=${boxPath("resume", row.resume)} data-act="resume"
-          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}
+          @click=${(event: MouseEvent) => this.#resume(event, row.resume as string)}>Resume</a>` : nothing}</span>
     </div>`;
   }
 }

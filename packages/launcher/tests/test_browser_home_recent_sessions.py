@@ -12,6 +12,7 @@ a shell of its own."""
 from __future__ import annotations
 
 import getpass
+import re
 import sys
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -94,13 +95,15 @@ _COMMS_PUSH = r"""(() => {
 })();"""
 
 _LONG_PIN = "heron-invoice-export-for-the-quarterly-reconciliation-audit"
+_WAITING_PIN = "kestrel-checkout-retry"
+_UNREAD_PIN = "plover-search-ranking"
 
 #: The render's sessions, newest first: (name, live, minutes since its newest message,
 #: pinned). None for the minutes: no transcript, so no last activity is known.
 _RENDER = [
-    ("kestrel-checkout-retry", True, 1, True),
+    (_WAITING_PIN, True, 1, True),
     (_LONG_PIN, False, 30, True),
-    ("plover-search-ranking", False, None, True),
+    (_UNREAD_PIN, False, None, True),
     ("wren-onboarding-copy", True, 0.5, False),
     ("a-very-long-session-name-for-the-quarterly-billing-reconciliation-and-refund-audit",
      True, 12, False),
@@ -123,12 +126,21 @@ def ui_contexts(ui_contexts, request):
     if request.node.get_closest_marker("render") is None:
         return ui_contexts
 
+    def unread_state(route):
+        response = route.fetch()
+        data = response.json()
+        for session in data["sessions"]:
+            if session["name"] == _UNREAD_PIN:
+                session.update(live=None, resumable=False)
+        route.fulfill(response=response, json=data)
+
     def open_context(*args, **kwargs):
         context = ui_contexts(*args, **kwargs)
         context.add_init_script(_BOTH_OPEN)
         context.route("**/m/comms/api/mail-state", lambda route: route.fulfill(
-            json={"state": "up", "owed": [{"author": _WAITING}], "asks": [],
+            json={"state": "up", "owed": [{"author": _WAITING}, {"author": _WAITING_PIN}], "asks": [],
                   "operator_names": ["operator"]}))
+        context.route("**/m/launcher/api/sessions?limit=200&with_session=true", unread_state)
         return context
 
     return open_context
@@ -147,7 +159,7 @@ def render_shell(ui_shells, tmp_path_factory):
             sid = kit.seed(shell, request_id, live=live, values={"name": name},
                            cwd=f"/work/{name.split('-')[0]}", by=getpass.getuser(),
                            config_dir=config_dir, slot=str(n % 6 + 1),
-                           identity=name if name == _WAITING else None,
+                           identity=name if name in (_WAITING, _WAITING_PIN) else None,
                            target="headless" if name == _HEADLESS else "slot")
             seeded.append(request_id)
             if minutes is not None:
@@ -165,7 +177,7 @@ def render_shell(ui_shells, tmp_path_factory):
         kit.end(shell, *seeded)
 
 
-def _assert_rendered_side(page) -> None:
+def _assert_rendered_side(page, *, clock: str | None = None) -> None:
     side = page.locator("#moxi-side-left")
     expect(side).to_have_attribute("data-pose", "docked")
     assert side.bounding_box()["width"] == 280
@@ -173,30 +185,46 @@ def _assert_rendered_side(page) -> None:
     expect(rows).to_have_count(10)
     expect(side.locator(".moxi-pinned-row")).to_have_count(3)
     # Pinned keeps the order they were pinned in, the oldest launch's first.
-    expect(side.locator("moxi-launcher-session-pin [data-field='name']")).to_have_text(
-        [name for name, _, _, pinned in reversed(_RENDER) if pinned])
-    pin = side.locator("moxi-launcher-session-pin").filter(has_text=_LONG_PIN)
-    pinned_name = pin.get_by_text(_LONG_PIN, exact=True)
-    expect(pinned_name).to_be_visible()
-    fact = pin.locator("[data-field='fact']")
-    expect(fact).to_contain_text("ended")
-    broken = fact.evaluate(r"""el => {
-      const range = document.createRange();
-      return [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).flatMap(node =>
-        [...node.textContent.matchAll(/\S+/g)].filter(word => {
-          range.setStart(node, word.index);
-          range.setEnd(node, word.index + word[0].length);
-          return range.getClientRects().length !== 1;
-        }).map(word => word[0]));
-    }""")
-    assert not broken, f"Words split across lines in the pinned session's facts: {broken}"
-    expect(pin.get_by_role("img", name="claude", exact=True)).to_be_visible()
-    resume = pin.get_by_role("link", name="Resume")
+    pins = side.locator("moxi-launcher-session-pin .row")
+    expect(pins.locator("[data-field='name']")).to_have_text([_UNREAD_PIN, _LONG_PIN, _WAITING_PIN])
+    ended_pin = pins.filter(has=page.get_by_text(_LONG_PIN, exact=True))
+    ended_fact = ended_pin.locator("[data-field='fact']")
+    if clock == "12-hour":
+        expect(ended_fact).to_have_text(re.compile(r"^\d{1,2}:\d{2} [AP]M · ended$"))
+    elif clock == "24-hour":
+        expect(ended_fact).to_have_text(re.compile(r"^\d{2}:\d{2} · ended$"))
+    else:
+        expect(ended_fact).to_contain_text("ended")
+    waiting_pin = pins.filter(has=page.get_by_text(_WAITING_PIN, exact=True))
+    unread_pin = pins.filter(has=page.get_by_text(_UNREAD_PIN, exact=True))
+    expect(waiting_pin).to_contain_text("waiting on you")
+    expect(unread_pin).to_contain_text("state not read")
+    for pin in (ended_pin, waiting_pin, unread_pin):
+        name = pin.locator("[data-field='name']")
+        fact = pin.locator("[data-field='fact']")
+        name_box, pin_box, fact_box = name.bounding_box(), pin.bounding_box(), fact.bounding_box()
+        assert name_box["width"] >= pin_box["width"] / 2, (name.inner_text(), name_box, pin_box)
+        assert name_box["height"] <= 3 * 18, (name.inner_text(), name_box)
+        assert fact_box["height"] <= 2 * 17, (fact.inner_text(), fact_box)
+        assert pin_box["height"] <= 3 * 18 + 2 * 17 + 2, (name.inner_text(), pin_box)
+        assert fact_box["y"] >= name_box["y"] + name_box["height"]
+        broken = fact.evaluate(r"""el => {
+          const range = document.createRange();
+          return [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).flatMap(node =>
+            [...node.textContent.matchAll(/\S+/g)].filter(word => {
+              range.setStart(node, word.index);
+              range.setEnd(node, word.index + word[0].length);
+              return range.getClientRects().length !== 1;
+            }).map(word => word[0]));
+        }""")
+        assert not broken, f"Words split across lines in {name.inner_text()}: {broken}"
+        expect(pin.get_by_role("img", name="claude", exact=True)).to_be_visible()
+    resume = ended_pin.get_by_role("link", name="Resume")
     expect(resume).to_be_visible()
     resume_box = resume.bounding_box()
-    pin_box = pin.bounding_box()
+    pin_box = ended_pin.bounding_box()
     assert resume_box["x"] + resume_box["width"] <= pin_box["x"] + pin_box["width"]
-    assert pinned_name.bounding_box()["height"] > 18
+    assert ended_pin.locator("[data-field='name']").bounding_box()["height"] > 18
     waiting = rows.filter(has=page.get_by_text(_WAITING, exact=True))
     expect(waiting.locator("[data-field='facts']")).to_contain_text("waiting on you")
     ended = rows.filter(has=page.get_by_text(_HEADLESS, exact=True))
@@ -217,10 +245,21 @@ def _assert_rendered_side(page) -> None:
 @pytest.mark.timeout(300, method="thread")
 def test_home_with_both_sides_three_pinned_sessions_and_ten_recent_ones_renders_whole(
         render_shell, ui_contexts, ui_render, monkeypatch):
-    page = ui_contexts(render_shell, viewport={"width": 1440, "height": 900}).pages[0]
-    page.goto("/m/ui/")
-    expect(page.locator("#moxi-side-right")).to_be_visible()
-    _assert_rendered_side(page)
+    time_kit = pytest.importorskip("moxi_ui.testing.times", reason="ui is not installed")
+    status, data = render_shell.session().get("/m/launcher/api/sessions?limit=200&with_session=true")
+    assert status == 200
+    ended_at = next(session["last_at"] for session in data["sessions"] if session["name"] == _LONG_PIN)
+    # Keep the message on the shown day even near midnight or on a slow runner.
+    for clock in ("24-hour", "12-hour"):
+        arrangement = time_kit.TimeArrangement(clock)
+        arrangement.apply(render_shell)
+        context = ui_contexts(render_shell, viewport={"width": 1440, "height": 900},
+                              **arrangement.context_args)
+        context.clock.set_fixed_time(datetime.fromisoformat(ended_at))
+        page = context.pages[0]
+        page.goto("/m/ui/")
+        expect(page.locator("#moxi-side-right")).to_be_visible()
+        _assert_rendered_side(page, clock=clock)
 
     screenshot = Page.screenshot
 
@@ -398,12 +437,13 @@ def test_short_rows_keep_their_lines_and_the_controls_take_focus(ui_shells, ui_c
 
         pinned = _pinned(page, key)
         expect(pinned.locator("[data-field='name']")).to_have_text("Short")
-        assert pinned.locator(".row").bounding_box()["height"] <= 22
+        # A name line, a fact line and their gap, even with the New badge.
+        assert pinned.locator(".row").bounding_box()["height"] <= 37
         kit.end(shell, "short")
         resume = pinned.get_by_role("link", name="Resume")
         expect(resume).to_be_visible(timeout=15000)
-        expect(pinned.locator(".moxi-pinned-new")).to_be_hidden(timeout=10000)
-        assert pinned.locator(".row").bounding_box()["height"] <= 22
+        # Resume inherits the shell's 20 px line height.
+        assert pinned.locator(".row").bounding_box()["height"] <= 40
         resume.press("Tab")
         expect(pinned.get_by_role("button", name="Unpin Short")).to_be_focused()
     finally:

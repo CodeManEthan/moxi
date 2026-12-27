@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- In Home's Pinned list, session facts keep their words whole and long names wrap.
+- In Home's Pinned list, session names have their own line and wrap as needed.
+  The harness, time, state and Resume sit below, and facts keep their words whole.
 
 - Home's project preset and place menus fit the launch box beside Options. On phones,
   Launches gives the name the space reserved for the pin on wider screens.
