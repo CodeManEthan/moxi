@@ -188,6 +188,34 @@ def test_a_section_of_the_persons_stays_when_it_is_empty(loadout):
     assert _path().read_bytes() == before
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_empty_dotted_parents_survive_uninstall(loadout, ending):
+    original = ["permission.rules = []", 'mcp_servers.other.command = "mine"']
+    root = 'model = "mine"' + ending * 2
+    ui = ending.join(["# display", "[ui]", 'theme = "dark"', ""])
+    _write(ending.join([*original, root]) + ui)
+    assert install.install().code == 0
+
+    text = _path().read_bytes()
+    for line in original:
+        assignment = (line + ending).encode()
+        assert assignment in text
+        text = text.replace(assignment, b"")
+    _path().write_bytes(text)
+
+    outcome = teardown.teardown(say=lambda line: None)
+    assert outcome == 0, outcome
+    assert _data() == {
+        "model": "mine", "ui": {"theme": "dark"}, "permission": {}, "mcp_servers": {},
+    }
+    remaining = _path().read_bytes()
+    assert remaining.startswith(root.encode())
+    assert remaining.endswith(ui.encode())
+    if ending == "\r\n":
+        assert remaining.count(b"\n") == remaining.count(b"\r\n")
+    assert not [r for r in ledger.read()["entries"] if r["harness"] == "grok"]
+
+
 def test_last_server_can_be_uninstalled_with_an_old_ledger(loadout):
     assert install.install().code == 0
     saved = ledger.read()

@@ -140,12 +140,13 @@ def _lay(document, before: dict, after: dict, path: tuple[str, ...] = ()) -> dic
             _put(_table(document, path), key, value)
         elif isinstance(old, dict) and isinstance(value, dict):
             if old != value:
-                node = _table(document, path)
-                implicit = not value and getattr(node[key], "is_super_table", lambda: False)()
                 out[key] = _lay(document, old, value, (*path, key))
-                if implicit:
-                    # An implicit table has no header and disappears without its children.
-                    _put(_table(document, path), key, value)
+                if not value:
+                    # Once the dotted siblings are gone, the editor exposes the empty
+                    # implicit table directly. Give it a header so it still exists on disk.
+                    node = _table(document, path)
+                    if getattr(node.get(key), "is_super_table", lambda: False)():
+                        _put(node, key, value)
         elif isinstance(old, list) and isinstance(value, list):
             if old != value:
                 out[key] = _relist(_table(document, path)[key], old, value)

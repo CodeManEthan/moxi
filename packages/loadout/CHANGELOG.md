@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Uninstall keeps an empty Grok settings section if you removed its last
+  dotted entry while Loadout's entries were still installed.
 - Loadout can add and remove rules and servers in Grok settings written with
   dotted keys. Removing the rules also restores your original table layout.
 - Grok's global row keeps the state of an edited or out-of-date placement and
