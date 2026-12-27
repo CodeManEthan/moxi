@@ -6610,6 +6610,30 @@ follows the topic `rounds`, so a build that moves gives the feed its line with n
 A board rounds couldn't read, or a read that fails, sends nothing; a 404 takes the tile
 away. On the phone it reads and sends nothing.
 
+### The round pin on Home
+
+rounds' `round-pin` component is its kind of pin, `round` (ui's `docs/panels.md`,
+"Pins"), keyed by a round's name, `<project>/<slug>`. The shell places it two ways:
+
+- **In the finder**, with `find` and no `key`, it draws nothing and offers the open rounds,
+  in the board's order, then the closed ones, newest first. The shell filters them by the
+  text typed. A read that fails, or a board rounds couldn't read, gives the finder its
+  reason instead of an empty list.
+- **As a pin**, with `key`, it draws the round's row on Home's left side: its name, and
+  the step it is at with that step's state, as the Rounds page says them (`check of B7:
+  owed by builder`), or the round's phrase when it is at no step. While questions wait on
+  the operator the row has the amber mark and `2 questions`, counted as the Questions row
+  counts them. A closed round reads `closed Dec 20`, greyed, until it is unpinned. A round
+  rounds can't read says so, as the page does; a round no longer on the board is sent as
+  gone, and the shell shows the label it stored.
+
+A round is named by its slug while the open rounds are of one project, and as
+`<project>/<slug>` once they are of more than one. Every pin of a tab and the finder share
+one read of `/api/rounds` and one subscription to the topic `rounds`, read again when the
+tab is shown again. A read that fails keeps each row as it was. On the phone, which
+reaches no route of rounds', it reads and sends nothing, and the shell shows each pin's
+stored label.
+
 ### The session facts on Home
 
 rounds' `session-facts` component (`home_as: "facts"`, `about: "session"`, `order` 40)

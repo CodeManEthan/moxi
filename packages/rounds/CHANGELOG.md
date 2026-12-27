@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Rounds can be pinned on Home's left side. The `round-pin` component, the kind of pin
+  `round` keyed by `<project>/<slug>`, offers the shell's finder the open rounds, then
+  the closed ones, and draws a pinned round's row: its step and that step's state as the
+  Rounds page says them, the amber mark and `N questions` while questions wait on the
+  operator, counted as Home's Questions row counts them, and `closed`, greyed, once the
+  round closes. A round no longer on the board is sent as gone. Every pin and the finder
+  share one read of `/api/rounds` and one subscription to the topic `rounds`.
+
 - The board uses the current check, verification and render steps to say what a build
   is waiting for. Build history keeps each claim's recorded role and applies a step
   skip from the ruling onward. An edited design with settled verification shows as
