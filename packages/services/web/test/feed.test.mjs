@@ -1,12 +1,49 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { timesFor } from "../../../ui/web/src/times.ts";
+
 import {
-  Feed, parseEnds, parseOne, parseProjects, parseRow, parseRows, parseStatus, RETRIES, statusPathOf,
+  Feed, parseEnds, parseOne, parseProjects, parseRow, parseRows, parseStatus, RETRIES, serviceName, statusPathOf,
 } from "../src/feed.ts";
+import { matchesFind } from "../src/list-model.ts";
+import { openedLines } from "../src/opened-model.ts";
 import { moduleRow, row, rows, timer, triggered } from "./fixtures.mjs";
 
 const settled = () => new Promise((done) => setImmediate(done));
+
+test("module words lead at the desk and the phone keeps the same lines", () => {
+  const bare = moduleRow({ title: undefined, purpose: undefined, needed_by: undefined });
+  const named = parseRow({ ...bare, title: "Cache watcher", purpose: "Watches caches.", needed_by: "Reports wait." });
+  assert.equal(serviceName(named), "Cache watcher");
+  assert.equal(serviceName(parseRow(bare)), "watch");
+  assert.ok(matchesFind(named, "CACHE WATCHER"));
+  assert.ok(matchesFind(named, "cache/watch"));
+  const when = { now: 0, times: timesFor({ zone: "UTC", clock: "24-hour" }) };
+  const desk = { phone: false, usage: false, modulePage: null };
+  const phone = { ...desk, phone: true };
+  const lines = openedLines(named, null, null, when, desk);
+  assert.equal(lines.find((line) => line.label === "For").text, "Watches caches.");
+  assert.equal(lines.find((line) => line.label === "Needs it").text, "Reports wait.");
+  assert.equal(openedLines(bare, null, null, when, desk).find((line) => line.label === "For").text, bare.doc);
+  assert.deepEqual(openedLines(named, null, null, when, phone), openedLines(bare, null, null, when, phone));
+  const slots = openedLines({ ...named, ends_slots: true }, null, null, when, desk);
+  assert.equal(slots.find((line) => line.label === "Needs it"), undefined);
+});
+
+test("an adopted schedule follows the clock at the desk and stays in machine time", () => {
+  const row = timer({ form: "adopted", timing: null });
+  const one = { adopted_schedule: { every: null, at: ["15:30"], days: ["mon", "fri"], text: null },
+                runs: [], today: null };
+  const desk = { phone: false, usage: false, modulePage: null };
+  for (const [clock, time] of [["12-hour", "3:30 PM"], ["24-hour", "15:30"]]) {
+    const when = { now: 0, times: timesFor({ zone: "UTC", clock }), inMachineZone: false };
+    const state = openedLines(row, one, null, when, desk).find((line) => line.label === "State");
+    assert.ok(state.more.includes(`On schedule: Mon and Fri at ${time} machine time`));
+    const phone = { ...desk, phone: true };
+    assert.deepEqual(openedLines(row, one, null, when, phone), openedLines(row, null, null, when, phone));
+  }
+});
 
 /** A feed over `answers`, read in order. */
 function feedOf(answers, parse = parseRows) {
@@ -194,14 +231,16 @@ test("an opened row's own read and the slots' read parse, and a wrong field refu
                   units: ["moxi-backup.timer", "moxi-backup.service"], today: { runs: 3, failed: 1, more: false },
                   runs: [{ at: "2026-11-03T02:00:00Z", result: "ran", exit: 0, seconds: 1.9 },
                          { at: null, result: null, exit: null, seconds: null }] };
-  assert.deepEqual(parseOne(value), { runs: value.runs, log: value.log, unit: value.unit, units: value.units,
+  assert.deepEqual(parseOne(value), { adopted_schedule: null, runs: value.runs, log: value.log, unit: value.unit, units: value.units,
                                       today: value.today, approve: null, put_back: null, restarted: null,
                                       switch_label: null });
   assert.equal(parseOne({ ...value, today: null }).today, null);
   assert.equal(parseOne({ ...value, switch_label: "Watch the caches" }).switch_label, "Watch the caches");
   assert.equal(parseOne({ ...value, switch_label: null }).switch_label, null);
+  const schedule = { every: null, at: [], days: [], text: "*-*-* 08..11:00:00" };
+  assert.deepEqual(parseOne({ ...value, adopted_schedule: schedule }).adopted_schedule, schedule);
   for (const bad of [{ row: {} }, { runs: [{ at: 1 }] }, { units: [null] }, { today: { runs: 1 } }, { log: 3 },
-                     { switch_label: 3 }]) {
+                     { switch_label: 3 }, { adopted_schedule: { ...schedule, text: 3 } }]) {
     assert.equal(parseOne({ ...value, ...bad }), null, JSON.stringify(bad));
   }
   const ends = { read: true, why: null, sessions: [{ slot: 1, label: "fix it" }, { slot: 2, label: null }], open: 1, jobs: 0 };

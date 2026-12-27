@@ -54,6 +54,8 @@ file it did not mark unless told to move it aside (`replace=True`).
     write_fix(module, replace=, shared=)
                                    the command that writes the module's units alone
     last_runs(module, timer, n=1)  the gate's newest run lines of a timer
+    run_unit(env=None)             which unit's run the asking process is in, or None
+    RUN_UNIT_ENV                   the name of the gate's run mark in its command's environment
     wrap(ref, module=, key=, name=) and unwrap(ref, module=)
                                    a foreign systemd timer's runs behind a switch
     wraps(module)                  the module's wraps, read back
@@ -111,6 +113,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..config import switch_problem
+from ..run import RUN_UNIT_ENV, run_unit
 from . import _apply, _backend
 from ._act import _marked_unit, disable, enable, foreign_unit, restart, resume, start, stop
 from ._apply import apply, apply_held, core_lock, remove
@@ -627,6 +630,7 @@ __all__ = [
     "PauseUnreadable",
     "Program",
     "PutBack",
+    "RUN_UNIT_ENV",
     "Registered",
     "SearchPath",
     "SessionJob",
@@ -682,6 +686,7 @@ __all__ = [
     "remove_task",
     "restart",
     "resume",
+    "run_unit",
     "schedule",
     "search_path",
     "start",

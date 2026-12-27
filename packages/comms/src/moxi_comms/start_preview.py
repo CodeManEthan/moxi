@@ -589,7 +589,9 @@ def preview(request) -> list | None:
         _names(_setting(settings, "director")), cfg, own=qualified,
         use_policy=bool(_setting(settings, "takes_policy_directors")))
     lead = str(_setting(settings, "lead") or "").strip()
-    steering = (str(_setting(settings, "steered_by") or "") or None,
+    steered_by = directors_mod.launch_steered_by(
+        str(_setting(settings, "steered_by") or "") or None)
+    steering = (steered_by,
                 directors_mod.qualify_director(lead, what="lead") if lead else None)
     takes_tools = way != _TERMINAL
     answer = read_daemon(daemon_socket(request.env, make=False))

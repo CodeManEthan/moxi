@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
+  fresh load and reload. Malformed box addresses show "Nothing is here".
+- More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
+  `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
+  `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and
+  `project`. The shell names them Home and the launcher's box reads them; any other path
+  under `box` is still not Home.
+- A press in Home's Pinned list counts while the one before it is still being saved.
+  Unpin, `Alt+Up`, `Alt+Down` and dragging a row run in the order they were pressed. A
+  move uses the order as it stands when its turn comes, so `Alt+Down` three times moves
+  a pin three places. A press for a pin that has gone is left out, and a refusal still
+  shows its message while the presses after it go on.
+
 - In a simulated small install, Could add uses the core catalogue to include hidden
   dependencies and leaves out the list when their requirements are unknown.
 

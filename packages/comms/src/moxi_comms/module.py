@@ -23,7 +23,8 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `person`); interface 14 is 13 plus what a send that asks to steer is told
 #: (`api.Recipient.steers`) and who may steer each agent (`api.Agent`'s and
 #: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
+#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.

@@ -575,8 +575,8 @@ def deliver(claim, invocation: str, text: str, *, kind: str = "report", target=N
             env=None) -> Delivery:
     """Post one message from `claim` to its recipient and return what became of it.
 
-    The message carries `[no reply]` and `[interrupt]`, and `invocation` rides with
-    it for the recipient's hand-in. The daemon accepts it before this returns, or
+    The message carries `[no reply]` and asks to steer (`machine_line.INTERRUPT_TOKEN`),
+    and `invocation` rides with it for the recipient's hand-in. The daemon accepts it before this returns, or
     the result says why nothing was posted. A revoked grant, a wrong credential, a
     claim that names anyone but the grant's recipient, or a daemon that refuses the
     post, answers `REFUSED` with nothing posted. A post that left this process and

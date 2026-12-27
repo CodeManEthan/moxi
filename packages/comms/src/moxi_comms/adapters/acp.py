@@ -5,7 +5,7 @@
 process. It runs on the shared hosted body (`HostedAdapter`): it binds the comms name
 with the daemon, listens on the session's claim socket, finds the session's turns
 endpoint, becomes its stop handler where offered, watches its turn events, delivers mail
-through turns (`deliver`, and `steer` for interrupt mail where offered), and settles
+through turns (`deliver`, and `steer` for mail sent to steer where offered), and settles
 each digest from the turn's outcome. Where the launch says who may steer the agent
 (`AcpAgent.steered_by`, `lead`), the hosted body asks the rule before a steer; turns' ACP
 host offers `steer` where the harness's profile takes one.

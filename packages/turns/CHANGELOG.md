@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Interface 18 takes the launch's harness as a required argument to
+  `rounded_tokens(chars, harness)` and uses it throughout the start estimate.
 - `moxi_turns.codex_hook_trust(file, event, group, handler=0, env=None)` says whether Codex
   runs one hook of your own, from Codex's files alone: trusted, untrusted, changed since it
   was trusted, switched off, every hook switched off, or not there. This is interface 17.
@@ -67,9 +69,10 @@
   new group `moxi.turns.start_previews` what it would give an agent at its start
   (`StartPart`s of text, tools and skills), and `start_cost(parts, off=(), reached=True)`
   gives one count of it, `StartCost`: a row per package (`StartCostRow`), the total in
-  characters and rounded tokens (`rounded_tokens`), whether it is a lower bound, the room
-  and how much of it is used, and what comes later. Counting starts no agent, calls no
-  listener, runs no program, writes no file and logs nothing; its answer holds no text.
+  characters and rounded tokens (3 characters a token on Claude Code and 4 on other tools),
+  whether it is a lower bound, the room and how much of it is used, and what comes later.
+  Counting starts no agent, calls no listener, runs no program, writes no file and logs
+  nothing; its answer holds no text.
   turns' own preview is its session id line. At the end of each start turns records each
   entry's sizes, never its text, in `start-sizes.json` in its state folder, which the
   count reads for an entry with no preview. A start's text and log lines are unchanged.
