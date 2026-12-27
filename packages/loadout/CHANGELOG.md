@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grok `Glob` denies and asks show as partial. Grok applies them to searches
+  with `grep` and the rules leave directory listings open.
 - Uninstall keeps an empty Grok settings section if you removed its last
   dotted entry while Loadout's entries were still installed.
 - Loadout can add and remove rules and servers in Grok settings written with

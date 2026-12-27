@@ -96,11 +96,21 @@ def test_rules_and_servers_go_in_and_come_out(loadout):
     assert _path().read_bytes() == before
 
 
-@pytest.mark.parametrize("tool", ["Read", "Edit", "Write", "Grep", "Glob"])
+@pytest.mark.parametrize("tool", ["Edit", "Grep", "Read", "Write"])
 @pytest.mark.parametrize("action", ["deny", "ask"])
 def test_windows_reports_partial_file_rules_even_with_git_bash(loadout, monkeypatch, tool, action):
     _check_file_rule(loadout, monkeypatch, "win32", action, f"{tool}(secret.*)",
-                     expected="partly")
+                     reason="Grok's file tools obey the rule, but PowerShell commands can "
+                            "bypass it on Windows")
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+@pytest.mark.parametrize("action", ["deny", "ask"])
+@pytest.mark.parametrize("rule", ["Glob", "Glob(secret.*)"])
+def test_glob_rules_report_partial_listing_coverage(
+        loadout, monkeypatch, platform, action, rule):
+    _check_file_rule(loadout, monkeypatch, platform, action, rule,
+                     reason="Grok applies Glob to grep. This rule leaves directory listings open.")
 
 
 @pytest.mark.parametrize(("platform", "action", "rule"), [
@@ -108,14 +118,14 @@ def test_windows_reports_partial_file_rules_even_with_git_bash(loadout, monkeypa
     ("win32", "deny", "Read"),
     ("win32", "ask", "Bash(git status:*)"),
     ("darwin", "deny", "Edit(secret.*)"),
-    ("linux", "ask", "Glob(secret.*)"),
+    ("linux", "ask", "Grep(secret.*)"),
 ])
 def test_rules_outside_the_windows_file_pattern_warning_still_hold(
         loadout, monkeypatch, platform, action, rule):
-    _check_file_rule(loadout, monkeypatch, platform, action, rule, expected="ok")
+    _check_file_rule(loadout, monkeypatch, platform, action, rule)
 
 
-def _check_file_rule(loadout, monkeypatch, platform, action, rule, *, expected):
+def _check_file_rule(loadout, monkeypatch, platform, action, rule, *, reason=""):
     mark = entries._mark_grok_permissions
     monkeypatch.setattr(entries, "_mark_grok_permissions", lambda run: mark(run, platform=platform))
     monkeypatch.setenv("GROK_SHELL", "bash")
@@ -123,10 +133,10 @@ def _check_file_rule(loadout, monkeypatch, platform, action, rule, *, expected):
                  '[permissions.files]\nharnesses = ["grok"]\n'
                  f'[permissions.files.grok]\n{action} = [{json.dumps(rule)}]\n')
     for outcome in (install.install(), install.status()):
+        assert outcome.code == 0, outcome.text()
         [row] = _rows(outcome)["permissions", "files"]
-        assert row.state == expected and not row.mendable
-        if expected == "partly":
-            assert "Grok's file tools obey the rule" in row.reason and "PowerShell" in row.reason
+        assert row.state == ("partly" if reason else "ok") and not row.mendable
+        assert row.reason == reason
     assert _data()["permission"][action] == [rule]
 
 

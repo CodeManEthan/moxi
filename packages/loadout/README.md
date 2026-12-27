@@ -56,8 +56,11 @@ and `moxi loadout status` says what has drifted.
    entry makes Grok skip the allows, loadout names that entry in the allow item's
    `partly` row. Grok expands both `${NAME}` and `$NAME` in MCP server entries.
 
-   On Windows, a Grok `deny` or `ask` with a pattern for `Edit`, `Glob`, `Grep`,
-   `Read` or `Write` reads `partly`. Grok's file tools obey the rule, but PowerShell
+   A Grok `Glob` deny or ask reads `partly`, with or without a pattern. Grok
+   applies the rule to `grep` and the rule leaves directory listings open.
+
+   On Windows, a Grok `deny` or `ask` with a pattern for `Edit`, `Grep`, `Read`
+   or `Write` reads `partly`. The rule covers Grok's file tools. PowerShell
    commands can bypass it. This also applies with `GROK_SHELL=bash`. Shell rules
    can be bypassed through `cmd /c`, `powershell -Command` and `Start-Process`.
    These Windows observations are from Grok 1.0.96.

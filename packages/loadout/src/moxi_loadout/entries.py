@@ -1418,7 +1418,7 @@ def _mark_hooks(run: Run, file: str | None = None) -> None:
 
 
 def _mark_grok_permissions(run: Run, *, platform: str = sys.platform) -> None:
-    """Report disabled allows and Windows file rules whose limits only hold in file tools."""
+    """Report disabled allows and limits of Grok's deny and ask rules."""
     for a in run.actions:
         e = a.entry
         if e is None or e.harness != "grok" or e.kind != "permission" or e.file not in run.docs:
@@ -1430,9 +1430,11 @@ def _mark_grok_permissions(run: Run, *, platform: str = sys.platform) -> None:
                                   "[permission], and then no allow there works; mend or take out "
                                   "that one")
             a.mendable = bool(found)
-        elif platform == "win32" and action in grok_config.STRICT_LISTS:
+        elif action in grok_config.STRICT_LISTS:
             tool, opened, _ = rule.partition("(")
-            if opened and tool in ("Edit", "Glob", "Grep", "Read", "Write"):
+            if tool == "Glob":
+                a.partly = "Grok applies Glob to grep. This rule leaves directory listings open."
+            elif platform == "win32" and opened and tool in ("Edit", "Grep", "Read", "Write"):
                 a.partly = ("Grok's file tools obey the rule, but PowerShell commands can "
                             "bypass it on Windows")
 
