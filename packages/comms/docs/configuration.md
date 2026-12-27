@@ -23,7 +23,7 @@ comms keeps its files in its own five directories under Moxi's roots:
 | DATA/comms | `~/.local/share/moxi/comms/` | `cards/` |
 | STATE/comms | `~/.local/state/moxi/comms/` | `comms.db`, `tokens/`, `codex/`, `opencode/`, `logs/` |
 | CONFIG/comms | `~/.config/moxi/comms/` | `config.toml` |
-| CACHE/comms | `~/.cache/moxi/comms/` | nothing yet |
+| CACHE/comms | `~/.cache/moxi/comms/` | `message-files/`: message files of sessions with no scratch folder of the launcher's, each removed once it is sent, or after a day |
 | RUNTIME/comms | `$XDG_RUNTIME_DIR/moxi/comms/` | `daemon.sock`, each adapter's claim socket (`claim-<key>.sock`), session directories, `opencode/` launch files |
 
 With no `XDG_RUNTIME_DIR` and no `MOXI_COMMS_RUNTIME_DIR`, the runtime root is under the
@@ -255,6 +255,7 @@ nothing. You don't set these by hand, except to drive a test identity from a she
 | `MOXI_COMMS_STEERED_BY` | whose mail sent with `--steer` goes into the session's running turn, as the launch's `--steered-by` said: `anyone`, `director` or `nobody`. Unset when it said nothing, and then every sender's does |
 | `MOXI_COMMS_LEAD` | the session's lead, qualified, from `--lead` or the agent whose session ran the launch command; unset when there is none, or when the launch declared a director. It counts for steering alone |
 | `MOXI_COMMS_PROJECT` | the project key the wrapper computed; also an override of it |
+| `MOXI_COMMS_MESSAGE_FILE_DIR` | `cwd` when the session writes its message files in its working folder: it has no comms tools and isn't shown to write outside its project unasked. Unset, they go in the launcher's scratch folder or comms' own |
 
 A Claude session's adapter states the session id the launch named to `claude` from the
 moment it binds, and takes the id Moxi turns reports from its first look at the session's

@@ -87,6 +87,8 @@ INTERNAL_ENV = {
     "MOXI_COMMS_MCP_URL": "wrapper stamp: the address of comms' tools for this session",
     "MOXI_COMMS_SHELL_REACH": "wrapper stamp: off when this session's shell can't reach "
                               "comms",
+    "MOXI_COMMS_MESSAGE_FILE_DIR": "wrapper stamp: cwd when this session writes its "
+                                   "message files in its working folder",
     "MOXI_COMMS_OPERATOR": "wiring: the operator lane's user id for one send",
     "MOXI_COMMS_PATH_CLASS": "wrapper stamp: whether bare moxi is this install, another "
                               "install, or unavailable in the agent shell",
@@ -101,6 +103,8 @@ SESSION_ENV = {
     "MOXI_COMMS_LEAD": "the agent that leads this session, for steering alone",
     "MOXI_COMMS_MCP_TOKEN": "this session's token for comms' tools",
     "MOXI_COMMS_MCP_URL": "the address of comms' tools for this session",
+    "MOXI_COMMS_MESSAGE_FILE_DIR": "cwd when this session writes its message files in "
+                                   "its working folder",
     "MOXI_COMMS_OPERATOR": "the operator's stamp, which no session inherits",
     "MOXI_COMMS_SHELL_REACH": "off when this session's shell can't reach comms",
     "MOXI_COMMS_STEERED_BY": "who may steer this session in the middle of its turn",
@@ -122,9 +126,10 @@ RESERVED_NAMES = ["comms-notices"]
 #: --purge`. comms.db is the one SQLite store; chat-address.json is the default
 #: connector name's chat address, written when a chat first gives `startup` its session
 #: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
-#: every other listed name's address file and its lock; ring is the empty folder a ring
-#: runs `claude` in, which holds nothing private; the rest are folders a holder or an
-#: adapter makes on first use.
+#: every other listed name's address file and its lock; message-files holds the files
+#: sessions write for `--message-file`, each removed when it is sent, or a day later when
+#: comms names the next one; ring is the empty folder a ring runs `claude` in, which
+#: holds nothing private; the rest are folders a holder or an adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -145,6 +150,9 @@ STORES = {
     "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
                        "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True},
+    "message-files": {"root": "cache", "path": "message-files", "kind": "dir",
+                      "private": True, "retention": "1d", "rebuildable": False,
+                      "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
     "wakes": {"root": "state", "path": "wakes.json", "kind": "file", "private": True,

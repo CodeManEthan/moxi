@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
+from threading import Barrier, Lock
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,40 @@ def every_matching() -> dict:
 
 def rows_for(read) -> dict[str, Row]:
     return {row.name: row for row in doctor.rows(read=read)}
+
+
+def test_helps_read_ahead_diff_as_helps_read_one_by_one():
+    helps = every_matching()
+    helps[tuple(catalog.load("claude").helps[0].command)] += "\n  --brand-new  a flag\n"
+    alone, ahead = FakeHarness(helps), FakeHarness(helps)
+    readers = doctor._helps_ahead(catalog.HARNESSES, read=ahead)
+    assert ([catalog.diff(harness, read=readers[harness]) for harness in catalog.HARNESSES]
+            == [catalog.diff(harness, read=alone) for harness in catalog.HARNESSES])
+    assert sorted(ahead.calls) == sorted(alone.calls)
+
+
+@pytest.mark.parametrize("trouble", [{"missing": True}, {"fails": True}])
+def test_a_help_read_ahead_that_gives_nothing_reads_as_it_does_alone(trouble):
+    readers = doctor._helps_ahead(["codex"], read=FakeHarness({}, **trouble))
+    assert (catalog.diff("codex", read=readers["codex"])
+            == catalog.diff("codex", read=FakeHarness({}, **trouble)))
+
+
+def test_the_helps_are_read_side_by_side(monkeypatch):
+    monkeypatch.setattr(doctor.os, "cpu_count", lambda: 2)
+    fake, both, counting = FakeHarness(every_matching()), Barrier(2), Lock()
+    seen: list = []
+
+    def read(argv):
+        with counting:
+            seen.append(argv)
+            is_first = len(seen) <= 2
+        if is_first:
+            both.wait(timeout=20)       # raises unless a second read runs meanwhile
+        return fake(argv)
+
+    assert {row.state for row in doctor.rows(read=read)
+            if row.name in ("catalog.claude", "catalog.codex")} == {"ok"}
 
 
 def test_one_row_per_harness_and_ok_when_the_help_matches():

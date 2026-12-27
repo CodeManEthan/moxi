@@ -10,6 +10,7 @@ import os
 import shutil
 import threading
 import time
+from datetime import timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,8 +18,8 @@ import design_kit
 import pytest
 from conftest import GitRepo
 
-from moxi_rounds import (asking, board, checking, freezing, gitreads, listing, log, next_step,
-                         open_builds, opening, paths, showing, steps, verdicts)
+from moxi_rounds import (asking, board, checking, ci_times, freezing, gitreads, listing, log,
+                         next_step, open_builds, opening, paths, showing, steps, verdicts)
 from moxi_rounds.errors import RoundsError, UnfencedTest
 
 ph = pytest.importorskip("moxi_rounds.pagehandlers")
@@ -946,7 +947,8 @@ def _four_builds(rounds_dir) -> None:
     append(round_dir, "finish.done", at=_at(50), stage="B4", tip="1" * 40)
 
 
-def _ended(rounds_dir, slug: str, ending: str, took_minutes: int) -> None:
+def _ended(rounds_dir, slug: str, ending: str, took_minutes: int, *,
+           landing_at: str | None = None) -> None:
     """A round of `kestrel` with one build handed over after `took_minutes`, then
     ended by `ending`."""
     name = f"kestrel/{slug}"
@@ -960,7 +962,7 @@ def _ended(rounds_dir, slug: str, ending: str, took_minutes: int) -> None:
     if ending == "round.dropped":
         append(round_dir, ending, at=_at(55), by="operator", record="comms:30")
     else:
-        append(round_dir, "finish.done", at=_at(50), stage="B1", tip="1" * 40)
+        append(round_dir, "finish.done", at=landing_at or _at(50), stage="B1", tip="1" * 40)
         append(round_dir, ending, at=_at(55))
 
 
@@ -993,6 +995,49 @@ def test_closed_and_dropped_rounds_count_in_the_usual_time(kit, capsys):
     value = ph.Board(clock=Clock()).current()
     assert value["usual"]["kestrel"]["builds"] == 2
     assert {one["name"] for one in value["rounds"]} == {BUSY, QUIET, OTHER}
+
+
+@pytest.mark.parametrize("offset_hours", [None, 0, 3, -4])
+def test_an_ended_round_has_its_bar_s_ends_and_its_landing_counts_in_the_usual_parts(
+        kit, capsys, offset_hours):
+    landing = None if offset_hours is None else ci_times.when(_at(50)).astimezone(
+        timezone(timedelta(hours=offset_hours))).isoformat()
+    _ended(kit, "shut", "round.closed", 10, landing_at=landing)
+    _ended(kit, "gone", "round.dropped", 20)
+    capsys.readouterr()
+    value = ph.Board(clock=Clock()).current()
+    ends = {one["name"]: (one["from_at"], one["to_at"]) for one in value["closed"]}
+    opened = {one["name"]: next(event["at"] for event in log.read(log.round_log(
+        kit / one["name"].partition("/")[2])) if event["type"] == "round.opened")
+        for one in value["closed"]}
+    # Its last landing, or its end where nothing landed.
+    assert ends == {"kestrel/shut": (opened["kestrel/shut"], _at(50)),
+                    "kestrel/gone": (opened["kestrel/gone"], _at(55))}
+    # Only the build that landed counts, and one is too few for a value.
+    usual = value["usual_parts"]
+    assert usual["all"]["builds"] == usual["by_project"]["kestrel"]["builds"] == 1
+    assert usual["all"]["took_s"] is None
+    for one in value["rounds"]:
+        assert one["spans"] and all(isinstance(line["times"], list) for line in one["lines"])
+    assert ph._empty(log.stamp(0))["usual_parts"] == {
+        "all": {"builds": 0, "needed": 5, "took_s": None,
+                "parts": [{"part": part, "s": None, "builds": 0}
+                          for part in ("building", "to-check", "checking", "fixing",
+                                       "merging")]},
+        "by_project": {}}
+
+
+def test_a_bad_check_of_an_unrelated_build_keeps_the_round_and_its_readable_landing(kit):
+    round_dir = kit / "billing-export"
+    commission(round_dir, at=_at(1))
+    append(round_dir, "finish.done", at=_at(50), stage="B1", tip="1" * 40)
+    append(round_dir, "check.ran", at="yesterday", stage="B2", step="check",
+           exit_code=0, commit="2" * 40)
+    value = ph.Board(clock=Clock()).current()
+    [row] = [one for one in value["rounds"] if one["name"] == BUSY]
+    [line] = [one for one in row["lines"] if one["stage"] == "B1"]
+    assert line["times"][-1]["to_at"] == _at(50)
+    assert value["usual_parts"]["all"]["builds"] == 1
 
 
 def test_twenty_builds_give_the_range_and_an_unreadable_round_holds_up_nothing(

@@ -432,7 +432,7 @@ def test_comms_declares_its_stores():
         "retention": "keep", "rebuildable": False}
     assert set(module.STORES) == {"comms", "cards", "tokens", "codex", "opencode",
                                   "chat-address", "chat-address-lock", "chat-addresses",
-                                  "ring", "wakes", "wakes-lock"}
+                                  "message-files", "ring", "wakes", "wakes-lock"}
     addresses = module.STORES["chat-addresses"]
     assert addresses == {"root": "state", "path": "chat-addresses", "kind": "dir",
                          "private": True, "retention": "keep", "rebuildable": False,
@@ -664,7 +664,7 @@ def test_only_the_store_package_calls_moxi_store_connect():
     for path in SRC.rglob("*.py"):
         if (SRC / "store") in path.parents:
             continue
-        for number, line in enumerate(path.read_text().splitlines(), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if pattern.search(line):
                 found.append(f"{path.relative_to(SRC)}:{number}: {line.strip()}")
     assert found == []

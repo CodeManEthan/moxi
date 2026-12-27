@@ -1848,14 +1848,14 @@ def resume_request(request_id: str, data: Mapping[str, Any], *,
                          request_id=request_id, launch=in_slot, from_page=True)
 
 
-def placed(request, env: Mapping[str, str] | None = None):
+def placed(request, env: Mapping[str, str] | None = None, *, read_only_log: bool = False):
     """`request`'s values resolved (`presets.resolve`), refused `no-cwd` when no layer of
     them names where the session starts, the rows left out counted as unnamed: a page
-    launch has no caller's directory to fall back on. Raises the resolver's own refusals
-    too."""
+    launch has no caller's directory to fall back on. Passes `read_only_log` to the
+    resolver and raises its own refusals too."""
     from . import presets
 
-    resolved = presets.resolve(request, env=env)
+    resolved = presets.resolve(request, env=env, read_only_log=read_only_log)
     if resolved.sources.get("cwd") in (presets.SHIPPED, presets.LEFT_OUT):
         raise NoPlace("cwd", "a launch from the page names no directory, project or scratch "
                              "to start in", "choose a directory, a project or scratch, or a "

@@ -21,11 +21,18 @@ daemon serves the tools; given, whether this agent gets them: served, and the se
 whose shell `adapters.shell_send.answer` doesn't show to send. That is the wrappers' own
 test, asked with the launch the launcher's rows describe, turned into what the wrapper
 would get: Claude Code's `permission_mode`, `settings`, `tools`, `disallowed_tools`,
-`agent`; Pi's `tools` and `exclude_tools`;
-Codex's `sandbox` and `config`, with the network default served decides
+`add_dir`, `agent`; Pi's `tools` and `exclude_tools`;
+Codex's `sandbox`, `add_dir` and `config`, with the network default served decides
 (`codex_wrapper.preview_options`); OpenCode's `agent`, `permission` and `config`; and for
-each `extra_flags`. A row the request doesn't hold is unset. The folder and the
-environment are the request's. What the test can't tell gives the tools here too.
+each `extra_flags`. A row the request doesn't hold, or holds as an empty list, is unset.
+The folder and the environment are the request's. What the test can't tell gives the
+tools here too.
+
+The scratch folder of a previewed launch, where its words files will go, isn't there yet
+and is in none of its rows. A request of the launcher's is known by its row
+`launch_start`: for one the test takes the path the launch's environment names as the
+folder, and adds it where the launcher will, to Claude Code's `add_dir` and to Codex's
+writable folders (`_codex_roots`).
 
 **The text** is built by the code a start runs. On Claude Code it is
 `shim_roster.render_snapshot` (what comms' listener answers at a start, through turns'
@@ -77,10 +84,12 @@ another session in `request.env` are scrubbed as a wrapper scrubs them (`session
 
 from __future__ import annotations
 
+import functools
 import json
 import threading
 import time
 from collections.abc import Mapping
+from pathlib import Path
 
 #: How long the preview's reads of the daemon take at most, together, the connecting
 #: included, in seconds.
@@ -103,8 +112,12 @@ HEADLESS_TARGET = "headless"
 #: terminal` with a comms name. turns' API offers no list of them to ask.
 TERMINAL_HOST_HARNESSES = ("grok", "muse")
 
+#: The row the launcher puts in every request of its own, and no other caller does.
+LAUNCH_START = "launch_start"
+
 #: The launcher's rows the preview reads, each with its default.
 _DEFAULTS: dict[str, object] = {
+    "add_dir": (),
     "agent": "",
     "comms_tools": False,
     "config": (),
@@ -363,25 +376,90 @@ def _codex_options(request, *, served: bool) -> dict:
     """The thread parameters a previewed Codex launch runs with
     (`codex_wrapper.preview_options`). Raises `codex_wrapper.Refused` for rows the host
     refuses."""
+    from . import message_dir
     from .adapters import codex_wrapper
 
     settings = request.settings
+    config = _words(_setting(settings, "config"))
+    if (scratch := _launch_scratch(request)) is not None:
+        _flag, item = codex_wrapper.option(
+            ["shell_environment_policy", "set", message_dir.LAUNCHER_SCRATCH_ENV],
+            str(scratch))
+        config = [*config, item]
+    if roots := _codex_roots(request):
+        # Before the row's own items, as the launcher writes them: one of those wins.
+        _flag, item = codex_wrapper.option(["sandbox_workspace_write", "writable_roots"],
+                                           roots)
+        config = [item, *config]
     return codex_wrapper.preview_options(
-        _setting(settings, "sandbox"), _words(_setting(settings, "config")),
+        _setting(settings, "sandbox"), config,
         served=served, extra=_words(_setting(settings, "extra_flags")))
 
 
-def _claude_flags(settings) -> list[str]:
-    """A previewed Claude Code launch's own words, from its rows."""
-    flags: list[str] = []
+def _launch_scratch(request) -> Path | None:
+    """The scratch folder a launch of the launcher's will have, which isn't there yet when
+    it is previewed; None for any other request, whose folder is judged as it is."""
+    from . import message_dir
+
+    if LAUNCH_START not in request.settings:
+        return None
+    return message_dir.launcher_scratch(request.env, must_exist=False)
+
+
+def _codex_roots(request) -> list[str]:
+    """The writable folders a previewed launch gives Codex, as the launcher's Codex
+    composer does (`compose.codex.scratch_rows`): its `add_dir` row, then the launch's
+    scratch folder. Without that row the person's own list comes first, which the launch's
+    would replace; where it can't be read the scratch folder is left out, and so is it
+    under a read-only sandbox."""
+    settings = request.settings
+    given = _words(_setting(settings, "add_dir"))
+    scratch = _launch_scratch(request)
+    if scratch is None or _setting(settings, "sandbox") == "read-only":
+        return given
+    if not given:
+        own = _codex_own_roots(request)
+        if own is None:
+            return []
+        given = own
+    return [*given, str(scratch)]
+
+
+def _codex_own_roots(request) -> list[str] | None:
+    """The person's own `writable_roots`, as the launcher reads them for a launch, or None
+    where it can't."""
+    from moxi import modules
+
+    from .adapters.shell_send import LAUNCHER_INTERFACE
+
+    found = modules.load("launcher", interface=LAUNCHER_INTERFACE)
+    if not found.ok:
+        return None
+    try:
+        user = found.api.compose.codex.user_config(
+            request.env, cwd=request.cwd or None,
+            profile=request.settings.get("profile") or None)
+        return None if user.problem is not None else [str(r) for r in user.writable_roots]
+    except Exception:  # noqa: BLE001 - an older launcher, or a config it can't read
+        return None
+
+
+def _claude_flags(request) -> list[str]:
+    """A previewed Claude Code launch's own words, from its rows, with the scratch folder
+    the launcher adds to its `add_dir`. An empty list is a row nobody set."""
+    settings = request.settings
+    scratch = _launch_scratch(request)
+    add_dirs = [*_words(_setting(settings, "add_dir")),
+                *([] if scratch is None else [str(scratch)])]
+    flags = [f"--add-dir={add_dir}" for add_dir in add_dirs]
     mode = _setting(settings, "permission_mode")
     if mode:
         flags += ["--permission-mode", str(mode)]
     if _setting(settings, "settings"):
         flags += ["--settings", str(_setting(settings, "settings"))]
-    tools = _setting(settings, "tools")
-    if tools is not None:
-        flags += ["--tools", ",".join(_words(tools))]
+    tools = _words(_setting(settings, "tools"))
+    if tools:
+        flags += ["--tools", ",".join(tools)]
     disallowed = _words(_setting(settings, "disallowed_tools"))
     if disallowed:
         flags += ["--disallowedTools", *disallowed]
@@ -438,22 +516,19 @@ def gives_tools(way: str, request, *, served: bool):
         return shell_send.on_acp_host().needs_tools
     comms, _class = _comms_of(way, request)
     env = dict(request.env)
+    answer = functools.partial(shell_send.answer, cwd=request.cwd, env=env, command=comms,
+                               files_dir=_launch_scratch(request))
     if way == _CODEX:
-        options = _codex_options(request, served=served)
-        found = shell_send.answer("codex", cwd=request.cwd, env=env, command=comms,
-                                  options=options)
+        found = answer("codex", options=_codex_options(request, served=served))
     elif way == _OPENCODE:
         options = _opencode_options(settings)
         if options is None:
             return True
-        found = shell_send.answer("opencode", cwd=request.cwd, env=env, command=comms,
-                                  options=options)
+        found = answer("opencode", options=options)
     elif way == _CLAUDE:
-        found = shell_send.answer("claude", cwd=request.cwd, env=env, command=comms,
-                                  flags=_claude_flags(settings))
+        found = answer("claude", flags=_claude_flags(request))
     else:
-        found = shell_send.answer("pi", cwd=request.cwd, env=env, command=comms,
-                                  flags=_pi_flags(settings))
+        found = answer("pi", flags=_pi_flags(settings))
     return found.needs_tools
 
 

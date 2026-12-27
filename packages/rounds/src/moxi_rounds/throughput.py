@@ -168,9 +168,8 @@ class Records:
                 and lo <= _when(one["at"]) < hi]
 
     def check_before(self, tip: str, at: datetime) -> datetime | None:
-        """The newest passing check of `tip` at or before `at`."""
-        found = [one for one in self.checks.get(str(tip), ()) if one <= at]
-        return max(found) if found else None
+        """The newest passing check of `tip` at or before `at` (`check_before`)."""
+        return check_before(self.checks, tip, at)
 
     def waiting_at(self, at: datetime) -> list[tuple[str, str, str]]:
         """The members joined by `at` with no `landed`, `ejected` or `left` for the same
@@ -186,6 +185,37 @@ class Records:
                                         queue_file.LEFT) and key in state:
                 state[key] = False
         return [key for key, waits in state.items() if waits]
+
+
+def is_passing_check(event: Mapping) -> bool:
+    """Whether the record is a passing run of the project's check at a commit."""
+    return (event.get("type") == "check.ran" and event.get("step") == "check"
+            and event.get("exit_code") == 0 and bool(event.get("commit")))
+
+
+def passing_checks(events: Iterable[Mapping], *,
+                   into: dict[str, list[datetime]] | None = None) -> dict[str, list[datetime]]:
+    """When each commit's check passed, by commit, from a round's `events`: each
+    readable time of a run that `is_passing_check` accepts, added to `into` where given."""
+    found: dict[str, list[datetime]] = {} if into is None else into
+    for event in events:
+        if not is_passing_check(event):
+            continue
+        try:
+            at = _when(event.get("at")).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            continue
+        found.setdefault(str(event["commit"]), []).append(at)
+    return found
+
+
+def check_before(checks: Mapping[str, Sequence[datetime]], tip: object,
+                 at: datetime) -> datetime | None:
+    """The newest passing check of `tip` at or before `at`, of the passing checks
+    `checks` (`passing_checks`): where waiting to be merged starts, for a landing at
+    `at` of the tip `tip`."""
+    found = [one for one in checks.get(str(tip), ()) if one <= at]
+    return max(found) if found else None
 
 
 def _member(event: Mapping) -> tuple[str, str, str]:
@@ -256,10 +286,7 @@ def load(repo: str, *, now: datetime, since: datetime, settings=None, env=None,
     found = Records(repo=repo, now=now, events=events)
     for name in dict.fromkeys(str(one.get(write.ROUND)) for one in found.events
                               if one.get("event") in (queue_file.JOIN, queue_file.LANDED)):
-        for event in round_events(name, settings):
-            if (event.get("type") == "check.ran" and event.get("step") == "check"
-                    and event.get("exit_code") == 0 and event.get("commit")):
-                found.checks.setdefault(str(event["commit"]), []).append(_when(event["at"]))
+        passing_checks(round_events(name, settings), into=found.checks)
     found.rulings = rulings_of(repo, settings)
     for event in found.events:
         for run in _runs_of(event):
@@ -1060,7 +1087,8 @@ def as_words(found: Sequence[Effect]) -> list[str]:
 __all__ = ["WATCH_S", "WATCH_READS", "ABOUT", "METRICS", "CAUSES", "FACTOR",
            "LANDED_FLOOR", "FLOORS", "BASE_LEAST", "WINDOW_LEAST", "READ_SHARE", "DAYS",
            "EXPECT_DAYS", "RULINGS_SHOWN", "LANDINGS_SHOWN", "WORSE", "BETTER", "SAME",
-           "TOO_FEW", "Ruling", "Records", "Figures", "Measure", "Comparison", "Landing",
+           "TOO_FEW", "Ruling", "Records", "check_before", "passing_checks", "Figures",
+           "Measure", "Comparison", "Landing",
            "Tie", "Effect", "Report", "Watcher", "load", "figures", "cause_of", "measure",
            "verdict", "way_of", "compare", "worse_line", "message", "tie", "effects",
            "expected_of", "recent_effects", "told_today", "utc_now", "report", "as_text", "as_json",

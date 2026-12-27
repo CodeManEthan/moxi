@@ -641,7 +641,7 @@ def test_a_write_runs_moxi_config_in_a_child_and_a_refused_value_carries_its_tex
                                                    "words": "Midnight neon"}
     assert keys["gateway.enabled"]["terminal"]["off"] == "moxi ui gateway disable"
     # Every key but the two gateway keys is drawn among ui's rows.
-    assert section["count"] == 4 and section["file"] == settings.file_of("ui")
+    assert section["count"] == 5 and section["file"] == settings.file_of("ui")
     settings.change("ui", "idle_s", unset=True, cwd=cwd, env=None)
     keys = _by_name(settings.read_section("ui", cwd=cwd, env=None)["keys"])
     assert keys["idle_s"]["source"] == "default"
@@ -769,7 +769,7 @@ def test_the_shell_reads_and_writes_settings_and_a_refused_value_is_a_422(site):
         assert list(sections)[0] == "moxi" and "ui" in sections
         assert data["listed"] == list(sections)
         assert {k["name"] for k in sections["ui"]["keys"]} == {
-            "port", "idle_s", "theme.mode", "theme.palette", "gateway.enabled", "gateway.port"}
+            "port", "idle_s", "theme.mode", "theme.palette", "panels.keys", "gateway.enabled", "gateway.port"}
         status, data = _request(port, "POST", "/m/ui/api/settings/set", browser,
                                 {"module": "ui", "key": "idle_s", "value": "nope"})
         assert status == 422 and "not an int" in data["refused"]
@@ -1110,7 +1110,7 @@ def test_the_shipped_schema_passes_the_cores_check_and_carries_the_page_fields()
     keys = Schema.parse(text, source="moxi_ui/settings.toml").keys
     assert {name: key.label for name, key in keys.items()} == {
         "port": "Port", "idle_s": "Idle shutdown", "theme.mode": "Light or dark",
-        "theme.palette": "Look", "gateway.enabled": "Phone access",
+        "theme.palette": "Look", "panels.keys": "Panel keys", "gateway.enabled": "Phone access",
         "gateway.port": "Phone port"}
     assert [name for name, key in keys.items() if key.common] == [
         "theme.palette", "theme.mode", "port"]
@@ -1121,6 +1121,25 @@ def test_the_shipped_schema_passes_the_cores_check_and_carries_the_page_fields()
     assert keys["port"].line == "Where this page is served, on this computer only."
     assert keys["gateway.enabled"].terminal == {"on": "moxi ui gateway enable",
                                                 "off": "moxi ui gateway disable"}
+    assert keys["panels.keys"].type == "bool" and keys["panels.keys"].default is True
+    assert keys["panels.keys"].read == "use" and not keys["panels.keys"].common
+
+
+def test_the_panel_keys_setting_reads_on_unless_the_file_turns_it_off():
+    from moxi_ui import config
+
+    assert config.panel_keys() is True
+    path = Layout("ui").config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[panels]\nkeys = false\n")
+    assert config.panel_keys() is False
+    path.write_text("[panels]\nkeys = true\n")
+    assert config.panel_keys() is True
+    # A file that can't be read keeps the keys, as it keeps the theme.
+    path.write_text("this is not toml = = =\n")
+    assert config.panel_keys() is True
+    assert config.panel_keys({"panels.keys": False}) is False
+    assert config.panel_keys({"panels.keys": "no"}) is True
 
 
 @pytest.mark.parametrize("module", ["nosuch", "Not A Module", "changed"])

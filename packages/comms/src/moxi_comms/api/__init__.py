@@ -305,6 +305,10 @@ every other refusal and comms' `unknown` end the send.
   `--exit` values, in order); raises `ValueError` with the wrapper's words for a value
   the wrapper would refuse, and for a harness `HEADLESS` doesn't name. Its `cold_gap` says whether the rule warns that mail sent
   once the cache is cold waits for the name's next holder.
+* `message_file_dir(env)`: the folder the session with this environment writes the files
+  of `--message-file` in, or None for its working folder (`MESSAGE_FILE_DIR_ENV` stamps
+  that). It makes nothing, so the folder may not be there yet. A comms without this name
+  has only the working folder.
 * `leaves_start_text_out(env)`: whether the session with this launch environment goes
   without comms' start text: its launch named comms under turns' `START_TEXT_OFF_ENV`.
   comms then gives it no layer one, at a start or in a wrapper's instructions file, and
@@ -354,11 +358,12 @@ from ..adapters.headless import HEADLESS, parse_exit
 from ..claimhold import ClaimServer
 from ..constants import (BACKEND_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, COMMS_TOOLS_WRAPPERS,
                          DIRECTORS_ENV,
-                         GLOBAL_ENV, LEAD_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
+                         GLOBAL_ENV, LEAD_ENV, MESSAGE_FILE_DIR_ENV, MOCK_BACKEND_ENV, NAME_ENV, OPERATOR_ENV,
                          POLICY_DIRECTORS_ENV, PROJECT_ENV, SCOPE_ENV, SECRET_PREFIX_ENV, SHELL_REACH_ENV,
                          SHIM_SOCKET_ENV, STEERED_BY, STEERED_BY_ENV, STEERED_BY_WRAPPERS,
                          TOKEN_ENV, TOKEN_STORE_ENV, URL_ENV)
 from ..context import leaves_start_text_out
+from ..message_dir import message_file_dir
 from ..scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
 from ..ring import RINGING_STATES, Ringing
 from ..session_names import (READ_DEADLINE, DaemonError, DaemonOffline, caller_identity,
@@ -1626,6 +1631,8 @@ __all__ = [
     "keeps_person_mark",
     "leaves_start_text_out",
     "LEAD_ENV",
+    "MESSAGE_FILE_DIR_ENV",
+    "message_file_dir",
     "queue_owner",
     "replies_to",
     "STEERED_BY",

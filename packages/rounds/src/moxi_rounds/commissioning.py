@@ -114,7 +114,9 @@ from .gitreads import Git, GitError
 
 #: The step a flow has when it builds anything.
 BUILD = "build"
-#: The render settings `build.commissioned` records, beside `command_set`.
+#: The render settings `build.commissioned` records, beside `command_set`. What a picture
+#: run needs of its machine (`memory_mib`, `workers`) is none of them: each run reads it
+#: from the settings as they stand.
 RECORDED_RENDER = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages")
 
 

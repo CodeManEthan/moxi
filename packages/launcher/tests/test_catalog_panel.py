@@ -58,7 +58,7 @@ ASSIGNED = {
     ("tools", "Web & browser"): {"search"},
     ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors",
-                        "steered_by", "posture"},
+                        "steered_by", "comms_tools", "posture"},
     ("seat", "Instructions"): {"instructions", "instructions_file", "start_text_off"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
     ("seat", None): {"handoff", "handoff_to", "instruction_files", "read_claude_code",
@@ -103,6 +103,7 @@ LABELS = {
     "auto_approve": "Auto-approve",
     "brief": "Brief",
     "brief_file": "Brief from a file",
+    "comms_tools": "Always gets comms' tools",
     "config": "Config overrides key=value",
     "context_files": "Context files",
     "cwd": "Folder",
@@ -325,6 +326,7 @@ def test_the_comms_rows_and_the_project_are_drawn_only_with_their_module():
     assert {row.name: row.shown_with for row in every_row() if row.shown_with} == {
         "identity": ("comms",), "scope": ("comms",), "director": ("comms",),
         "takes_policy_directors": ("comms",), "steered_by": ("comms",),
+        "comms_tools": ("comms",),
         "headless_exit": ("comms",), "project": ("projects",)}
     assert {row.name: row.typed_with for row in every_row() if row.typed_with} == {
         "posture": "comms"}
