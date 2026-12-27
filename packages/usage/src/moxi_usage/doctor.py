@@ -44,7 +44,8 @@ at what usage's answers rest on:
   the events usage registers with turns and what each is for, and its two guards, the
   worker ceiling's and the stop's.
 * `notices`: off; or warns when delivery is unavailable or unsafe, a send was refused,
-  a firing has no outcome, or a configured window is not among its reader's windows.
+  a firing has no outcome, a configured window is not among its reader's windows, or
+  a notice asks to steer a live recipient that will read it at the turn's end.
 * `windows`: each main window a reader gives, and whether the readings store has read
   it within `limits.history_days`. `ok` whichever have been read, and with no store
   yet: a harness the user does not run, or a window an account never reports, is no
@@ -89,6 +90,8 @@ INDEX_READ_S = 2.0
 COUNT_MIN_S = 0.25
 #: Where the `points` row stops counting the attributed requests, for the same reason.
 ATTRIBUTED_MAX = 100_000
+#: How long each step of the notices' one comms read may wait, in seconds.
+NOTICE_STEERING_READ_S = 0.25
 
 _PRICES_UPDATE = "moxi usage prices update"
 _INDEX = "moxi usage index"
@@ -870,18 +873,32 @@ def notices_row(*, env: Mapping[str, str] | None = None) -> Row:
         return Row(MODULE, "notices", "warn",
                    f"{named}: the configured window is not among the harness reader's "
                    "windows", _CONFIG)
+    routes = [notices.tell_route(row) for row in configured if row.interrupt]
+    check = getattr(comms, "check_tell_steering", None)
+    if routes and callable(check):
+        barred = [names for names in check(notices.MODULE, routes,
+                                           timeout_s=NOTICE_STEERING_READ_S) if names]
+        if barred:
+            recipients = ", ".join(sorted({name for names in barred for name in names}))
+            return Row(MODULE, "notices", "warn",
+                       f"{_n(len(barred), 'notice row')} set to steer will wait "
+                       f"for the turn to end for {recipients}",
+                       problem="Some usage notices wait until the recipient's turn ends",
+                       fix_words='Remove `interrupt` from the affected notice rows, or '
+                                 'set `steered_by = "anyone"` for those agents whose '
+                                 'sessions support mid-turn delivery')
     return Row(MODULE, "notices", "ok",
                f"notices are on with {_n(len(configured), 'row')} and "
                f"{_n(len(record['firings']), 'firing')} kept")
 
 
-def _optional_module(name: str, *, interface: int) -> tuple[bool, str]:
+def _optional_module(name: str, *, interface: int) -> tuple[Any, str]:
     from moxi import modules
 
     found = modules.load(name, interface=interface)
     if found.ok and found.api is not None:
-        return True, "is available"
-    return False, found.reason or found.state
+        return found.api, "is available"
+    return None, found.reason or found.state
 
 
 def _reader_gives(row: Any, *, env: Mapping[str, str] | None) -> bool:

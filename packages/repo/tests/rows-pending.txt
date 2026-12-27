@@ -1,5 +1,0 @@
-# The files whose failing and warning doctor rows still wait for their words, which
-# contract check 10 doesn't read. Take a file's line off once its rows carry them;
-# the check refuses a line whose file would pass, so the list only shrinks.
-src/moxi_repo/_records.py
-src/moxi_repo/checks.py

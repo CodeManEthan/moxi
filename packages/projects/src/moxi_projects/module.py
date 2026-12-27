@@ -15,6 +15,7 @@ API = "moxi_projects.api"
 #: What `moxi projects` runs, in process, as `main(argv, prog="moxi projects")`.
 CLI = "moxi_projects.cli:main"
 SUMMARY = "Moxi's list of named places: projects, their roots, kinds and agents."
+SHORT_SUMMARY = "named places: projects and their folders"
 OPTIONAL = {
     "ui": "The projects page in the browser UI shell: the list, add (with create), edit, "
           "the agents and remove.",

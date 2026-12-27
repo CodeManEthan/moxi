@@ -72,6 +72,8 @@ from . import index, rows, settings, state, table
 KEY = "ingest.old_sessions"
 #: The `meta` key of a generation from which a child left old lines out: the moment.
 LEFT_OUT_KEY = "left_out_before"
+#: When the last walk that left the first read open finished.
+FIRST_READ_PAUSE_KEY = "first_read_paused"
 #: Who the config's history names when setup, or `settle` for it, turns the switch off.
 BY = "moxi memory setup"
 #: The commands that turn the switch.
@@ -191,17 +193,14 @@ def settle_errors() -> tuple[type[Exception], ...]:
 
 def read_moment(env: Mapping[str, str] | None = None) -> float | None:
     """The moment as it stands: None where it isn't settled, or there is no state store.
-    Settles nothing."""
-    from moxi.store import StoreError
-
-    try:
-        sc = state.connect(env, create=False)
-    except StoreError:
+    Opens the store read-only and leaves earlier schemas as they are."""
+    def read(conn):
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' "
+                        "AND name = 'first_setup'").fetchone() is not None:
+            return state.read_first_setup(conn).moment
         return None
-    try:
-        return state.read_first_setup(sc).moment
-    finally:
-        sc.close()
+
+    return state.read_quietly(read, env, timeout_s=0.05)
 
 
 def has_begun(env: Mapping[str, str] | None = None) -> bool:
@@ -226,36 +225,70 @@ class Taken(NamedTuple):
     #: Those of the session table whose newest time is old and of which the index holds no
     #: line: only their name and folder.
     entries: frozenset[tuple[str, str]]
+    #: With a removal planned, sessions indexed under a harness config leaves out.
+    excluded: frozenset[tuple[str, str]] = frozenset()
+    #: With a removal planned, sessions from either group with no readable file.
+    lost: frozenset[tuple[str, str]] = frozenset()
 
 
-def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
+def count_kept(moment: float, env: Mapping[str, str] | None = None, *, conn=None) -> int:
     """How many sessions the index in use holds something of from before `moment`: 0 with no
-    index. Raises `index.IndexUnreadable` when it can't be read now."""
-    return len(to_take_out(moment, env).old)
+    index. Uses the open generation when given. Raises `index.IndexUnreadable` when
+    it can't be read now."""
+    if conn is not None:
+        with name_damage(env):
+            old, untold = _old_in(conn, moment)
+            lost = without_file(untold, conn, env)
+        return len(old) + sum(harness != "codex" for harness, _session in lost)
+    try:
+        with index.open_read(env) as reader:
+            return count_kept(moment, env, conn=reader.conn)
+    except index.IndexMissing:
+        return 0
 
 
-def to_take_out(moment: float, env: Mapping[str, str] | None = None) -> Taken:
+def to_take_out(moment: float, env: Mapping[str, str] | None = None, *,
+                for_removal: bool = False) -> Taken:
     """What taking old sessions out would take now, by the rule for a stored row
     (`is_surely_new`). A session whose rows only lack what tells their age counts where no
     file gives it again, since a file does tell. With no index only the session table counts.
-    Raises `index.IndexUnreadable` when the index or that table can't be read now, or the
-    index is damaged where this looks."""
+    With `for_removal`, include excluded harnesses and look for readable files for every
+    session in the question. Raises `index.IndexUnreadable` when the index or session table
+    can't be read now, or the index is damaged where this looks."""
     listed = _old_entries(moment, env)
     try:
         reader = index.open_read(env)
     except index.IndexMissing:
         return Taken(frozenset(), frozenset(), frozenset(listed))
-    with reader, _damage_named(env):
+    with reader, name_damage(env):
         old, untold = _old_in(reader.conn, moment)
-        lost = without_file(untold, reader.conn, env)
         held = set(reader.conn.execute("SELECT harness, session_id FROM rows UNION "
                                        "SELECT harness, session_id FROM tails"))
-    codex = {key for key in lost if key[0] == "codex"}
-    return Taken(frozenset(old | lost - codex), frozenset(codex), frozenset(listed - held))
+        excluded = set()
+        if for_removal and index.stored_redact_version(reader.conn) >= rows.redact_version():
+            wanted = set(settings.read(env)["harnesses"])
+            excluded = {key for key in held if key[0] not in wanted}
+        lost = without_file(untold | old | excluded if for_removal else untold, reader.conn, env)
+    untold_lost = untold & lost
+    codex = {key for key in untold_lost if key[0] == "codex"}
+    return Taken(frozenset(old | untold_lost - codex), frozenset(codex),
+                 frozenset(listed - held), frozenset(excluded),
+                 frozenset(lost) if for_removal else frozenset())
+
+
+class PartialDamage(index.IndexUnreadable):
+    """Damage encountered after an index opened, with the steps for replacing it."""
+
+    def __init__(self, exc: Exception, env):
+        self.problem = f"The index in use is damaged in part ({exc})"
+        self.fix = ("To build it anew from your session files, which leaves out what has "
+                    f"no file: delete the folder {index.index_dir(env)}, then {REINDEX_LINE}")
+        super().__init__(f"{self.problem}, so what it holds can't be counted or taken out. "
+                         f"{self.fix}")
 
 
 @contextmanager
-def _damage_named(env) -> Iterator[None]:
+def name_damage(env) -> Iterator[None]:
     """Raise `index.IndexUnreadable` for an SQLite error in the block that says the index is
     damaged, in a file that still opens. A rebuild stops there too, so no command replaces
     it."""
@@ -266,11 +299,7 @@ def _damage_named(env) -> Iterator[None]:
     except sqlite3.DatabaseError as exc:
         if not _is_damage(exc):
             raise
-        raise index.IndexUnreadable(
-            f"The index in use is damaged in part ({exc}), so what it holds can't be counted "
-            "or taken out. To build it anew from your session files, which leaves out what has "
-            f"no file: delete the folder {index.index_dir(env)}, then {REINDEX_LINE}"
-            ) from exc
+        raise PartialDamage(exc, env) from exc
 
 
 def _old_entries(moment: float, env) -> set[tuple[str, str]]:
@@ -379,7 +408,7 @@ def without_file(sessions: Iterable[tuple[str, str]], conn,
         return any(not hit.compressed and (harness == "opencode" or is_readable(
             harness, source_key(hit.source))) for hit in found.hits)
 
-    with _damage_named(env):
+    with name_damage(env):
         return {key for key in sessions if not has_file(*key)}
 
 
@@ -467,8 +496,9 @@ def is_marked(conn) -> bool:
 def take_in_again(conn) -> None:
     """Make the next walks read every source of a marked generation from its start: clear
     each source's cursor and reuse value (a compressed rollout, which is never read, keeps
-    its), each folder's last walk, the counts of what was listed and `first_read`, then
-    the mark, in one transaction. Does nothing to a generation with no mark."""
+    its), each folder's last walk, the counts of what was listed, the pause after an
+    unfinished walk, and `first_read`, then the mark, in one transaction. Does nothing
+    to a generation with no mark."""
     from moxi import store
 
     from . import roots
@@ -482,7 +512,8 @@ def take_in_again(conn) -> None:
         for harness, records in roots.read_all(conn).items():
             roots.write(conn, harness, roots.never_listed(records))
         conn.execute("DELETE FROM meta WHERE key GLOB 'last_walk.*' "
-                     "OR key GLOB 'listed.*' OR key = ?", (LEFT_OUT_KEY,))
+                     "OR key GLOB 'listed.*' OR key IN (?, ?)",
+                     (LEFT_OUT_KEY, FIRST_READ_PAUSE_KEY))
         index.meta_set(conn, "first_read", 0)
 
 

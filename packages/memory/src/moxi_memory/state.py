@@ -596,6 +596,12 @@ def peek(env: Mapping[str, str] | None = None) -> tuple[Request | None, float | 
 def peek_removal(env: Mapping[str, str] | None = None) -> float | None:
     """When someone asked for old sessions to be taken out, while that is still to be done
     (`read_removal`), read as `peek` reads; None also where it can't be read."""
+    removal = peek_removal_times(env)
+    return removal[0] if removal is not None else None
+
+
+def peek_removal_times(env: Mapping[str, str] | None = None) -> tuple[float, float | None] | None:
+    """When a pending removal was asked for and when a child last tried it."""
     import sqlite3
 
     from moxi import store
@@ -606,7 +612,8 @@ def peek_removal(env: Mapping[str, str] | None = None) -> float | None:
         return None
     try:
         conn.execute("PRAGMA query_only = 1")
-        return read_removal(conn)
+        row = conn.execute("SELECT asked, tried FROM removal WHERE one = 1").fetchone()
+        return None if row is None else (float(row[0]), row[1])
     except sqlite3.Error:
         return None
     finally:

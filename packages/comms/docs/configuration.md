@@ -199,12 +199,12 @@ keeps its own `directors`. A roster launch takes `[policy] directors` from the b
 config even when `--config PATH` names another file.
 
 A row's `steered_by` says whose mail sent with `--steer` goes into that agent's running turn:
-`"anyone"`, `"director"` or `"nobody"`, as `--steered-by` does on a launch; a row
-without it lets every sender steer. Any other value (another word or case, an empty
+`"anyone"`, `"director"` (the default) or `"nobody"`, as `--steered-by` does on a launch.
+Any other value (another word or case, an empty
 text, a list, `true`) is refused by `moxi config set` and `check`, and by a launch from a
-file edited by hand, before anything starts. The row's `directors` lead it; a row with
-`steered_by` and none of its own is led by the agent whose session ran the roster
-launch. OpenCode takes no message mid-turn, so there the row's setting is kept, stamped
+file edited by hand, before anything starts. The row's `directors` lead it. A row with
+none of its own is led by the agent whose session ran the roster launch, if any.
+OpenCode takes no message mid-turn, so there the row's setting is kept, stamped
 and printed, and every message waits for the turn's end. An older comms refuses a row
 that carries `steered_by`, as it refuses any key it doesn't know.
 
@@ -252,7 +252,7 @@ nothing. You don't set these by hand, except to drive a test identity from a she
 | `MOXI_COMMS_GLOBAL` | `1` for a global identity |
 | `MOXI_COMMS_DIRECTORS` | the identity's directors, qualified, comma-separated: its launch's own, then the box's policy directors it takes |
 | `MOXI_COMMS_POLICY_DIRECTORS` | the part of `MOXI_COMMS_DIRECTORS` only `[policy] directors` gave |
-| `MOXI_COMMS_STEERED_BY` | whose mail sent with `--steer` goes into the session's running turn, as the launch's `--steered-by` said: `anyone`, `director` or `nobody`. Unset when it said nothing, and then every sender's does |
+| `MOXI_COMMS_STEERED_BY` | whose mail sent with `--steer` goes into the session's running turn: `anyone`, `director` or `nobody`. New launches stamp one and default to `director`. An older session without a stamp keeps the behavior it launched with |
 | `MOXI_COMMS_LEAD` | the session's lead, qualified, from `--lead` or the agent whose session ran the launch command; unset when there is none, or when the launch declared a director. It counts for steering alone |
 | `MOXI_COMMS_PROJECT` | the project key the wrapper computed; also an override of it |
 | `MOXI_COMMS_MESSAGE_FILE_DIR` | `cwd` when the session writes its message files in its working folder: it has no comms tools and isn't shown to write outside its project unasked. Unset, they go in the launcher's scratch folder or comms' own |

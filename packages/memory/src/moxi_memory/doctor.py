@@ -1,9 +1,10 @@
 """memory's doctor checks: `rows()`, which the announcement's `DOCTOR` names.
 
 - index: the current generation, its schema and tokenizer, which secrets `redact` stored
-  its rows (`redact version N`), rows per tier, whether the first full read is still
-  filling it, a rebuild running, older generations left to remove and the sessions the
-  last rebuild dropped and kept. `warn` with no index yet, when a rebuild was killed
+  its rows (`redact version N`), rows per tier, old sessions and first-read progress,
+  a rebuild running, older generations left to remove and the sessions the last
+  rebuild dropped and kept. `warn` with no index yet, when a live root holds the
+  first read open, when a rebuild was killed
   before it finished and none has finished since, and while the redact version is below
   the installed secrets' (rows stored before may hold secrets today's `redact` catches,
   until `moxi memory reindex` redacts them again). It says how many rows record no
@@ -145,15 +146,16 @@ def _unreadable(exc: Exception) -> tuple[str, str | None]:
 def _index() -> Row:
     import sqlite3
 
-    from . import index, ingest
+    from . import index, ingest, search, status
     from . import state as state_mod
     from .ingest import REPLACED_KEY
 
+    scope = search.old_session_scope()
     try:
         reader = index.open_read()
     except index.IndexMissing:
-        return Row(MODULE, "index", "warn", "no index yet; the first ingest makes it",
-                   REINDEX)
+        said, fix = search.missing_index(scope)
+        return Row(MODULE, "index", "warn", f"no index yet. {said}", fix)
     except index.IndexUnreadable as exc:
         said, fix = _unreadable(exc)
         return Row(MODULE, "index", "fail", f"the index can't be read: {said}", fix)
@@ -163,7 +165,7 @@ def _index() -> Row:
         tails = conn.execute("SELECT count(*) FROM tails").fetchone()[0]
         schema = index.meta_get(conn, "schema")
         tokenizer = index.meta_get(conn, "tokenizer")
-        filling = str(index.meta_get(conn, "first_read") or "0") in ("0", "")
+        progress = search.filling(conn, scope=scope)
         dropped = index.meta_get(conn, "dropped")
         kept = index.meta_get(conn, "kept")
         replaced = index.meta_get(conn, REPLACED_KEY)
@@ -190,9 +192,7 @@ def _index() -> Row:
                      "redact them again")
         state = "warn"
     if not delivered:
-        from .status import DELIVERED_BEHIND
-
-        parts.append(DELIVERED_BEHIND)
+        parts.append(status.DELIVERED_BEHIND)
     if unwritten is None:
         parts.append("its rows record no writer until memory next writes to the index")
     else:
@@ -207,9 +207,10 @@ def _index() -> Row:
     if waiting:
         parts.append(f"{_plural(waiting, 'session')} waiting on a folder that didn't "
                      "answer: each walk reads them again until they read cleanly")
-    if filling:
-        parts.append("still filling: the first full read hasn't finished")
     running = index.rebuild_running()
+    removal = status.removal_detail(scope, running)
+    old_sessions = status.old_session_detail(scope, progress, removal)
+    parts.append(f"old sessions: {old_sessions}")
     if running is not None:
         from .clock import show
 
@@ -236,8 +237,10 @@ def _index() -> Row:
 
         parts.append(f"a rebuild started at {show(unfinished)} did not finish")
         state = "warn"
-    return Row(MODULE, "index", state, "; ".join(parts),
-               REINDEX if state == "warn" else None)
+    fix = REINDEX if state == "warn" else None
+    if scope.is_on is not False and progress is not None and progress.blocked:
+        state = "warn"
+    return Row(MODULE, "index", state, "; ".join(parts), fix)
 
 
 # -- ingest -----------------------------------------------------------------------------
@@ -247,7 +250,7 @@ def _ingest(harnesses) -> Row:
 
     from moxi_sessions import api
 
-    from . import index, ingest, status
+    from . import index, ingest, search, status
     from .clock import show
 
     waiting, waiting_warn = _waiting()
@@ -258,13 +261,17 @@ def _ingest(harnesses) -> Row:
         reader = index.open_read()
     except (index.IndexMissing, index.IndexUnreadable) as exc:
         is_missing = isinstance(exc, index.IndexMissing)
-        fix = REINDEX if is_missing else _unreadable(exc)[1]
-        said = ("no index yet, so nothing is ingested" if is_missing else
-                "the index can't be read, as its row says")
+        if is_missing:
+            fix = search.missing_index(search.old_session_scope())[1]
+            said = "no index yet, so nothing is ingested"
+        else:
+            fix = _unreadable(exc)[1]
+            said = "the index can't be read, as its row says"
         return Row(MODULE, "ingest", "warn", "; ".join([said, *too_old, *waiting]),
                    "; ".join([UPDATE_SESSIONS] * bool(old) + [fix] * bool(fix)) or None)
     with reader as r:
         walks = {h: index.meta_get(r.conn, f"last_walk.{h}") for h in harnesses}
+        first_read_done = index.meta_get(r.conn, "first_read") == "1"
         compressed = ingest.not_read(r.conn)
         # the count `moxi memory status` shows as its backlog
         backlog = status.backlog(r.conn) or {}
@@ -280,7 +287,8 @@ def _ingest(harnesses) -> Row:
             continue
         if last is None:
             parts.append(f"{harness}: no walk yet")
-            state = "warn"
+            if first_read_done:
+                state = "warn"
             continue
         behind = backlog.get(harness)
         said = (f"{_plural(behind, 'source')} changed since" if behind is not None
@@ -329,7 +337,7 @@ def _roots_row(harnesses) -> Row:
     count = sum(len(recs) for recs in records.values())
     if not lines:
         if not count:
-            return Row(MODULE, "folders", "ok", "no walk yet")
+            return Row(MODULE, "folders", "ok", "no folders recorded yet")
         named = ", ".join(f"{h} {r.held_in} {r.path}"
                           for h, recs in sorted(records.items()) for r in recs)
         return Row(MODULE, "folders", "ok",

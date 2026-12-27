@@ -688,6 +688,62 @@ def test_doctor_is_ok_when_delivery_is_ready(monkeypatch):
     assert found.state == "ok" and "1 row" in found.detail and "1 firing" in found.detail
 
 
+def test_doctor_counts_notice_rows_and_names_each_barred_recipient(monkeypatch):
+    interrupt = GOOD + 'interrupt = true\ncopy_to = ["observer"]\n'
+    directed = GOOD.replace("percent = 95", "percent = 90").replace(
+        "tell_live_agents = true", 'tell_directors = true\ntell_queue_owner = true\n'
+                                  'to = ["two@project"]\ninterrupt = true')
+    configured(interrupt + directed + GOOD.replace("percent = 95", "percent = 80"))
+    calls = []
+
+    def check(name, routes, *, timeout_s):
+        calls.append((name, routes, timeout_s))
+        return (("one",), ("one", "two@project"))
+
+    found = doctor_row(monkeypatch, comms=SimpleNamespace(check_tell_steering=check))
+    assert calls == [(notices.MODULE, [
+        dict(to=(), to_live_agents=True, to_directors=False),
+        dict(to=("two@project",), to_live_agents=False, to_directors=True,
+             to_queue_owner=True),
+    ], doctor.NOTICE_STEERING_READ_S)]
+    assert found.state == "warn"
+    assert "2 notice rows" in found.detail and found.detail.endswith("one, two@project")
+    assert '`steered_by = "anyone"`' in found.fix and "Remove `interrupt`" in found.fix
+
+
+def test_doctor_does_not_check_steering_for_ordinary_notices(monkeypatch):
+    configured(GOOD)
+
+    def check(*args, **kwargs):
+        pytest.fail("a notice without interrupt needs no steering check")
+
+    found = doctor_row(monkeypatch, comms=SimpleNamespace(check_tell_steering=check))
+    assert found.state == "ok"
+
+
+def test_doctor_is_quiet_when_comms_reports_no_denial(monkeypatch):
+    configured(GOOD + "interrupt = true\n")
+    found = doctor_row(monkeypatch, comms=SimpleNamespace(
+        check_tell_steering=lambda *args, **kw: ()))
+    assert found.state == "ok"
+
+
+def test_doctor_is_quiet_about_steering_with_an_older_comms(monkeypatch):
+    configured(GOOD + "interrupt = true\n")
+    found = doctor_row(monkeypatch, comms=SimpleNamespace())
+    assert found.state == "ok"
+
+
+def test_doctor_reports_a_missing_window_before_checking_steering(monkeypatch):
+    configured(GOOD.replace('window = "7d"', 'window = "60m"') + "interrupt = true\n")
+
+    def check(*args, **kwargs):
+        pytest.fail("the missing window takes precedence")
+
+    found = doctor_row(monkeypatch, comms=SimpleNamespace(check_tell_steering=check))
+    assert found.state == "warn" and "claude 60m" in found.detail
+
+
 OWNER_ONLY = GOOD.replace("tell_live_agents = true", "tell_queue_owner = true")
 
 

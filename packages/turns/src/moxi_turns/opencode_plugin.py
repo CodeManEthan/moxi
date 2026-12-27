@@ -231,6 +231,22 @@ def _opencode_loading_paths(line: str) -> list[str]:
     return [path for path in paths if path is not None]
 
 
+def _doctor_run(binary, args, *, env, cwd, timeout_s: float,
+                include_stderr: bool = False) -> tuple[int, str]:
+    """Read OpenCode's activation report with the doctor's process lifetime."""
+    from . import opencode
+    from .doctor import _probe_process
+
+    try:
+        done = _probe_process([binary, *args], timeout_s=timeout_s, env=env, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        return opencode.TIMED_OUT, ""
+    except (OSError, subprocess.SubprocessError):
+        return opencode.COULD_NOT_RUN, ""
+    output = f"{done.stderr}\n{done.stdout}" if include_stderr else done.stdout
+    return done.returncode, output
+
+
 def _opencode_activation(binary: str, target: Path,
                          env: Mapping[str, str]) -> tuple[bool | None, str]:
     """Whether OpenCode reports the guard plugin active, and why when it can't answer.
@@ -246,10 +262,14 @@ def _opencode_activation(binary: str, target: Path,
     means OpenCode couldn't be asked.
     """
     from . import opencode
+    from .doctor import _READS
 
-    major = opencode.major_version(opencode.version_text(binary))
+    reads = _READS.get()
+    version = opencode.version_text(binary) if reads is None else reads.opencode_version(binary)
+    run = opencode.run_opencode if reads is None else _doctor_run
+    major = opencode.major_version(version)
     if major != 1:
-        code, output = opencode.run_opencode(
+        code, output = run(
             binary, ["models", "--standalone", "--print-logs", "--log-level", "info"],
             env=env, cwd=str(target.parent), timeout_s=30, include_stderr=True)
         if code == opencode.COULD_NOT_RUN:
@@ -273,7 +293,7 @@ def _opencode_activation(binary: str, target: Path,
             return False, "OpenCode's dry run did not report this plugin loading"
         return True, ""
 
-    code, output = opencode.run_opencode(binary, ["debug", "config"], env=env,
+    code, output = run(binary, ["debug", "config"], env=env,
                                          cwd=str(target.parent), timeout_s=10)
     if code == opencode.COULD_NOT_RUN:
         return None, "OpenCode's config report couldn't run"
@@ -315,11 +335,15 @@ def _node_loadability(target: Path, env: Mapping[str, str]) -> tuple[bool | None
     node = shutil.which("node", path=env.get("PATH"))
     if node is None:
         return None, "node is not installed"
+    from .doctor import _READS, _probe_process
+
+    argv = [node, "--input-type=module", "-e", _NODE_LOADABILITY, str(target)]
     try:
-        done = subprocess.run([node, "--input-type=module", "-e", _NODE_LOADABILITY,
-                               str(target)], capture_output=True, text=True, check=False,
-                              timeout=10, env=env, cwd=target.parent,
-                              stdin=subprocess.DEVNULL)
+        if _READS.get() is not None:
+            done = _probe_process(argv, timeout_s=10, env=env, cwd=target.parent)
+        else:
+            done = subprocess.run(argv, capture_output=True, text=True, check=False,
+                                  timeout=10, env=env, cwd=target.parent, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"node couldn't inspect it ({exc})"
     if done.returncode != 0:
