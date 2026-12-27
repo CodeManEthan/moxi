@@ -1,0 +1,42 @@
+{
+  "tip": "7b06d5a8deb531823e1c828137a2ab7464999c01",
+  "base": "30444b6aff3ed8b66c9dacf79114361175fb1368",
+  "command": "uv run --locked moxi-dev check --base 30444b6aff3ed8b66c9dacf79114361175fb1368",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [
+    "tests/test_browser_tools.py::test_a_line_keeps_to_one_row_wide_two_in_the_narrow_box_and_three_phone_wide[1440]",
+    "tests/test_browser_home_options.py::test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside",
+    "tests/test_browser_home_where.py::test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1024]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1280]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1400]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1520]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1920]",
+    "tests/test_browser_home_options.py::test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel",
+    "tests/test_browser_home_sheet.py::test_edit_opens_the_sheet_and_save_writes_the_preset",
+    "tests/test_browser_home_title.py::test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1640,
+  "failure_text": {
+    "tests/test_browser_tools.py::test_a_line_keeps_to_one_row_wide_two_in_the_narrow_box_and_three_phone_wide[1440]": "E       AssertionError: [3]\nE       assert [3] == [2]\nE         \nE         At index 0 diff: 3 != 2\nE         Use -v to get more diff",
+    "tests/test_browser_home_options.py::test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside": "E               AssertionError: timed out after 20s waiting for the box's left edge at 140; last seen [312]",
+    "tests/test_browser_home_where.py::test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places": "E       assert (892 == 1120)",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1024]": "E               AssertionError: timed out after 20s waiting for the box's left edge at 32; last seen [312]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1280]": "E               AssertionError: timed out after 20s waiting for the box's left edge at 32; last seen [312]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1400]": "E               AssertionError: timed out after 20s waiting for the box's left edge at 32; last seen [312]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1520]": "E               AssertionError: timed out after 20s waiting for the box's left edge at 32; last seen [312]",
+    "tests/test_browser_home_options.py::test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed[1920]": "E               AssertionError: timed out after 20s waiting for the box's left edge at 200; last seen [340]",
+    "tests/test_browser_home_options.py::test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel": "E               AssertionError: timed out after 20s waiting for the box's left edge at 32; last seen [312]",
+    "tests/test_browser_home_sheet.py::test_edit_opens_the_sheet_and_save_writes_the_preset": "E           playwright._impl._errors.TimeoutError: Locator.click: Timeout 20000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").locator(\"[data-menu=\\\"projects\\\"]\").locator(\".pr[data-preset=\\\"project:proj-a\\\"]\").get_by_role(\"button\", name=\"Edit proj-a\")\nE               - locator resolved to <button class=\"tb\" type=\"button\" data-act=\"edit\" aria-label=\"Edit proj-a\">\u2026</button>\nE             - attempting click action\nE               2 \u00d7 waiting for element to be visible, enabled and stable\nE                 - element is visible, enabled and stable\nE                 - scrolling into view if needed\nE                 - done scrolling\nE                 - <aside class=\"panel\" data-panel=\"\" aria-label=\"Options\">\u2026</aside> intercepts pointer events\nE               - retrying click action\nE               - waiting 20ms\nE               - waiting for element to be visible, enabled and stable\nE               - element is visible, enabled and stable\nE               - scrolling into view if needed",
+    "tests/test_browser_home_title.py::test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch": "E           playwright._impl._errors.TimeoutError: Locator.click: Timeout 20000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Tools: \"))"
+  },
+  "notes": "Static steps all passed; launcher suite ran to its end: 11 failed, 14512 passed, 9 skipped; all 11 failures (side-panel layout: box edge/panel overlap) failed again alone. git 2.43.0 (PPA blocked, older than 2.54); Chromium 1243 linked as 1248."
+}
