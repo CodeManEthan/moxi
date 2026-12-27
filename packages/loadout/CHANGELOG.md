@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, a Grok file pattern in a deny or ask shows that the rule only
+  covers Grok's file tools.
 - An agent's tool hooks show which Grok names to add if a guard checks `tool_name`.
 - An agent that allows Bash now shows which denied command tools Grok still
   gives it with the shell.

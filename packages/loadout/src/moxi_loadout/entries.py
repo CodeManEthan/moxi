@@ -92,6 +92,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -916,7 +917,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
         )
     run.actions += [Action(None, r, "stand") for r in left]
     _mark_hooks(run)
-    _mark_allows(run)
+    _mark_grok_permissions(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
 
@@ -1416,19 +1417,24 @@ def _mark_hooks(run: Run, file: str | None = None) -> None:
         a.mendable = mendable or e.mendable
 
 
-def _mark_allows(run: Run) -> None:
-    """Say on each allow for Grok that stands beside an entry that switches them all off. Only
-    the person's own can: no item's is written unless Grok knows it."""
+def _mark_grok_permissions(run: Run, *, platform: str = sys.platform) -> None:
+    """Report disabled allows and Windows file rules whose limits only hold in file tools."""
     for a in run.actions:
         e = a.entry
-        if e is None or e.key[:2] != ["permission", "allow"] or e.file not in run.docs \
-                or takes.ROWS[e.harness].permissions.form != "grok-lists":
+        if e is None or e.harness != "grok" or e.kind != "permission" or e.file not in run.docs:
             continue
-        found = grok_config.spoiler(run.docs[e.file].data.get("permission"))
-        a.partly = found and (f"Grok leaves out what it doesn't know, here {found} under "
-                              "[permission], and then no allow there works; mend or take out "
-                              "that one")
-        a.mendable = bool(found)
+        _, action, rule = e.key
+        if action == "allow":
+            found = grok_config.spoiler(run.docs[e.file].data.get("permission"))
+            a.partly = found and (f"Grok leaves out what it doesn't know, here {found} under "
+                                  "[permission], and then no allow there works; mend or take out "
+                                  "that one")
+            a.mendable = bool(found)
+        elif platform == "win32" and action in grok_config.STRICT_LISTS:
+            tool, opened, _ = rule.partition("(")
+            if opened and tool in ("Edit", "Glob", "Grep", "Read", "Write"):
+                a.partly = ("Grok's file tools obey the rule, but PowerShell commands can "
+                            "bypass it on Windows")
 
 
 #: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.

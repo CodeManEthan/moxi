@@ -8,7 +8,7 @@ import tomllib
 import loadout_kit as kit
 import pytest
 
-from moxi_loadout import grok_config, harness, install, ledger, teardown
+from moxi_loadout import entries, grok_config, harness, install, ledger, teardown
 
 MINE = """\
 # mine
@@ -94,6 +94,40 @@ def test_rules_and_servers_go_in_and_come_out(loadout):
     assert _path().read_bytes() == there
     assert teardown.teardown(say=lambda line: None) == 0
     assert _path().read_bytes() == before
+
+
+@pytest.mark.parametrize("tool", ["Read", "Edit", "Write", "Grep", "Glob"])
+@pytest.mark.parametrize("action", ["deny", "ask"])
+def test_windows_reports_partial_file_rules_even_with_git_bash(loadout, monkeypatch, tool, action):
+    _check_file_rule(loadout, monkeypatch, "win32", action, f"{tool}(secret.*)",
+                     expected="partly")
+
+
+@pytest.mark.parametrize(("platform", "action", "rule"), [
+    ("win32", "allow", "Read(secret.*)"),
+    ("win32", "deny", "Read"),
+    ("win32", "ask", "Bash(git status:*)"),
+    ("darwin", "deny", "Edit(secret.*)"),
+    ("linux", "ask", "Glob(secret.*)"),
+])
+def test_rules_outside_the_windows_file_pattern_warning_still_hold(
+        loadout, monkeypatch, platform, action, rule):
+    _check_file_rule(loadout, monkeypatch, platform, action, rule, expected="ok")
+
+
+def _check_file_rule(loadout, monkeypatch, platform, action, rule, *, expected):
+    mark = entries._mark_grok_permissions
+    monkeypatch.setattr(entries, "_mark_grok_permissions", lambda run: mark(run, platform=platform))
+    monkeypatch.setenv("GROK_SHELL", "bash")
+    kit.manifest(loadout, '[user]\npermissions = ["files"]\n'
+                 '[permissions.files]\nharnesses = ["grok"]\n'
+                 f'[permissions.files.grok]\n{action} = [{json.dumps(rule)}]\n')
+    for outcome in (install.install(), install.status()):
+        [row] = _rows(outcome)["permissions", "files"]
+        assert row.state == expected and not row.mendable
+        if expected == "partly":
+            assert "Grok's file tools obey the rule" in row.reason and "PowerShell" in row.reason
+    assert _data()["permission"][action] == [rule]
 
 
 def test_a_dropped_item_goes_and_the_rest_stays(loadout):

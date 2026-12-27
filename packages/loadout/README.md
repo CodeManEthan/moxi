@@ -56,6 +56,12 @@ and `moxi loadout status` says what has drifted.
    entry makes Grok skip the allows, loadout names that entry in the allow item's
    `partly` row. Grok expands both `${NAME}` and `$NAME` in MCP server entries.
 
+   On Windows, a Grok `deny` or `ask` with a pattern for `Edit`, `Glob`, `Grep`,
+   `Read` or `Write` reads `partly`. Grok's file tools obey the rule, but PowerShell
+   commands can bypass it. This also applies with `GROK_SHELL=bash`. Shell rules
+   can be bypassed through `cmd /c`, `powershell -Command` and `Start-Process`.
+   These Windows observations are from Grok 1.0.96.
+
    OpenCode obeys the last permission rule that matches. loadout places its rules so that
    of two rules for one command the stricter one holds, yours or loadout's: a deny over an
    ask, an ask over an allow. `"*"` is the base that the other rules are exceptions to.
