@@ -160,10 +160,10 @@ export class LauncherSessionPin extends LitElement {
     .row { display: flex; gap: 4px; align-items: center; }
     .row.ended .name, .row.ended .fact { color: var(--moxi-text-dim); }
     .row.ended moxi-ui-mark, .row.ended moxi-ui-harness { opacity: 0.6; }
-    .name { min-width: 0; overflow-wrap: anywhere; font-weight: 500; line-height: 18px; }
+    .name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; line-height: 18px; }
     moxi-ui-mark, moxi-ui-harness, .mark-space, a { flex: none; }
     .mark-space { width: 10px; }
-    .fact { min-width: 0; overflow-wrap: anywhere; color: var(--moxi-text-dim); line-height: 17px; font-size: 12px; }
+    .fact { overflow-wrap: normal; color: var(--moxi-text-dim); line-height: 17px; font-size: 12px; }
     a { color: var(--moxi-text); font-size: 12px; }
     @media (pointer: coarse) {
       a { display: inline-flex; align-items: center; min-height: var(--moxi-control-height); }

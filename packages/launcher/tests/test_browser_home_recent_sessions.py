@@ -2,8 +2,8 @@
 starts the launcher's real page server: a live session listed under Recent sessions, pinned
 from its row in Home's Launches section, then drawn in Pinned and no longer in Recent, and,
 once its process ends, still pinned, greyed, with `Resume`. The render test draws Home with
-both sides docked, three sessions pinned and ten under Recent sessions, one with a very long
-name, at each width and theme the render kit takes.
+both sides docked, three sessions pinned and ten under Recent sessions, with a long name
+in each list, at each width and theme the render kit takes.
 
 The first test seeds a launch of its own in the shell's one launch log and takes its pin
 away as it ends, so it never counts on the log or the pins being empty. The render test has
@@ -93,11 +93,13 @@ _COMMS_PUSH = r"""(() => {
   };
 })();"""
 
+_LONG_PIN = "heron-invoice-export-for-the-quarterly-reconciliation-audit"
+
 #: The render's sessions, newest first: (name, live, minutes since its newest message,
 #: pinned). None for the minutes: no transcript, so no last activity is known.
 _RENDER = [
     ("kestrel-checkout-retry", True, 1, True),
-    ("heron-invoice-export", False, 30, True),
+    (_LONG_PIN, False, 30, True),
     ("plover-search-ranking", False, None, True),
     ("wren-onboarding-copy", True, 0.5, False),
     ("a-very-long-session-name-for-the-quarterly-billing-reconciliation-and-refund-audit",
@@ -165,12 +167,36 @@ def render_shell(ui_shells, tmp_path_factory):
 
 def _assert_rendered_side(page) -> None:
     side = page.locator("#moxi-side-left")
+    expect(side).to_have_attribute("data-pose", "docked")
+    assert side.bounding_box()["width"] == 280
     rows = side.locator("moxi-launcher-recent-sessions li")
     expect(rows).to_have_count(10)
     expect(side.locator(".moxi-pinned-row")).to_have_count(3)
     # Pinned keeps the order they were pinned in, the oldest launch's first.
     expect(side.locator("moxi-launcher-session-pin [data-field='name']")).to_have_text(
         [name for name, _, _, pinned in reversed(_RENDER) if pinned])
+    pin = side.locator("moxi-launcher-session-pin").filter(has_text=_LONG_PIN)
+    pinned_name = pin.get_by_text(_LONG_PIN, exact=True)
+    expect(pinned_name).to_be_visible()
+    fact = pin.locator("[data-field='fact']")
+    expect(fact).to_contain_text("ended")
+    broken = fact.evaluate(r"""el => {
+      const range = document.createRange();
+      return [...el.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).flatMap(node =>
+        [...node.textContent.matchAll(/\S+/g)].filter(word => {
+          range.setStart(node, word.index);
+          range.setEnd(node, word.index + word[0].length);
+          return range.getClientRects().length !== 1;
+        }).map(word => word[0]));
+    }""")
+    assert not broken, f"Words split across lines in the pinned session's facts: {broken}"
+    expect(pin.get_by_role("img", name="claude", exact=True)).to_be_visible()
+    resume = pin.get_by_role("link", name="Resume")
+    expect(resume).to_be_visible()
+    resume_box = resume.bounding_box()
+    pin_box = pin.bounding_box()
+    assert resume_box["x"] + resume_box["width"] <= pin_box["x"] + pin_box["width"]
+    assert pinned_name.bounding_box()["height"] > 18
     waiting = rows.filter(has=page.get_by_text(_WAITING, exact=True))
     expect(waiting.locator("[data-field='facts']")).to_contain_text("waiting on you")
     ended = rows.filter(has=page.get_by_text(_HEADLESS, exact=True))
