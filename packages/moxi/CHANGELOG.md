@@ -38,6 +38,8 @@
   of its own with `CHOICES` in its announcement, which an older core ignores. `QUESTIONS`
   and `QUESTIONS_YES` keep their form: they now name the switches an install settles and
   those a new install turns on.
+- Core doctor warnings and failures say what went wrong before showing their detail, with
+  instructions and a separate command where the fix can be run on its own.
 - An agent's run no longer writes the record of your terminal's environment by two ways
   that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
   real record (`PermissionError`), where a program with a cleared environment used to
