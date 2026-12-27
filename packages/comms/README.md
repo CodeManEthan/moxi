@@ -111,11 +111,17 @@ know.
 Linux or macOS, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows a
 part of comms works:
 
+- **Linux.** If comms reports a locked Secret Service keyring, open it in your desktop
+  keyring manager. For GNOME Keyring, you can also run
+  `gnome-keyring-daemon --replace --unlock --components=secrets` with
+  `GNOME_KEYRING_CONTROL` set and supply the password on standard input. Check that
+  the collection's `Locked` property is false before retrying. The command can exit
+  successfully with a wrong password.
 - **macOS.** The daemon under launchd, mail between two Claude Code sessions, and a lost
   adapter's replacement have been checked on a real Mac. Not checked there yet: that the
   daemon comes back after you log out and in, and the keychain in a desktop login. Over
-  SSH the login keychain can be locked, so a step that writes a credential to it fails:
-  run `security unlock-keychain` in that SSH session, then try again.
+  SSH the login keychain can be locked. If comms reports the lock, run
+  `security unlock-keychain` in that SSH session, then retry the command.
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
   session, holds its name, replaces a lost adapter and ends with its console, but mail
   into the session isn't proved there yet. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on

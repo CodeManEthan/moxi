@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 
 from .bindings import stamp
 from .scoping import GLOBAL, NAME_RE, is_auto_name, qualify, split_tag
+from .secrets import KeyringUnavailable, keyring_pass
 
 log = logging.getLogger("comms.scoped")
 
@@ -538,6 +539,8 @@ def _mint(conn, chain, word: str, module: str, description: str, clock, result, 
     try:
         step = chain.put(secret_id(word), token, owner=owner(module))
     except SecretError as exc:
+        if isinstance(exc, KeyringUnavailable):
+            result.keyring_failures["scoped", word] = exc
         result.word_failed.append((word, module, str(exc)))
         result.lines.append(f"{module}: the scoped sender word {word} isn't declared: its "
                             f"token couldn't be written. {exc}")
@@ -589,6 +592,7 @@ def release_all(conn, chain, clock, result) -> None:
             _remove_token(chain, word, module, result)
 
 
+@keyring_pass()
 def token_rows(conn, chain, context: str) -> list:
     """A doctor row for each active word whose token this process's chain can't read,
     or reads with a hash that doesn't match."""
@@ -604,6 +608,9 @@ def token_rows(conn, chain, context: str) -> list:
             continue
         try:
             got = chain.get(secret_id(word), owner=owner(row["module"]))["value"]
+        except KeyringUnavailable as exc:
+            out.append(exc.doctor_row())
+            continue
         except SecretError:
             got = None
         if got is None or token_hash(got) != row["token_hash"]:
@@ -611,7 +618,7 @@ def token_rows(conn, chain, context: str) -> list:
                            f"comms can't read {row['module']}'s token for the scoped "
                            f"sender word {word} from {context} environment",
                            f"moxi comms reserved renew --word {word}"))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def renew(conn, chain, word: str, clock, result) -> None:

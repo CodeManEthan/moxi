@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Comms reports a locked or unresponsive keyring promptly. The doctor gives one keyring
+  warning, and told notices stay queued until their credentials can be read.
+
 - `moxi comms help` accepts abbreviated help flags. When the send box confirms steering
   for an unchecked delivery, the check for a working recipient and the receipt explain
   steering alongside the cache warning.

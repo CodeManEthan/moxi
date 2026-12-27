@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
+  collection's lock state with a deadline and without starting an unlock prompt.
 - An agent's run no longer writes the record of your terminal's environment by two ways
   that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
   real record (`PermissionError`), where a program with a cleared environment used to
