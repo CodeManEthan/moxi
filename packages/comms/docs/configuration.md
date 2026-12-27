@@ -23,7 +23,7 @@ comms keeps its files in its own five directories under Moxi's roots:
 | DATA/comms | `~/.local/share/moxi/comms/` | `cards/` |
 | STATE/comms | `~/.local/state/moxi/comms/` | `comms.db`, `tokens/`, `codex/`, `opencode/`, `logs/` |
 | CONFIG/comms | `~/.config/moxi/comms/` | `config.toml` |
-| CACHE/comms | `~/.cache/moxi/comms/` | nothing yet |
+| CACHE/comms | `~/.cache/moxi/comms/` | `message-files/`: message files of sessions with no scratch folder of the launcher's, each removed once it is sent, or after a day |
 | RUNTIME/comms | `$XDG_RUNTIME_DIR/moxi/comms/` | `daemon.sock`, each adapter's claim socket (`claim-<key>.sock`), session directories, `opencode/` launch files |
 
 With no `XDG_RUNTIME_DIR` and no `MOXI_COMMS_RUNTIME_DIR`, the runtime root is under the
@@ -134,7 +134,7 @@ person_answers = "require"            # require or off
 | `[connector] wait_default_s` | `45` | | how many seconds `send_and_wait` waits for a reply when the call names none; 1 to `wait_max_s` |
 | `[connector] wait_max_s` | `90` | | the longest a `send_and_wait` call waits, 1 to 99 seconds (Cloudflare ends an answer at 100); a call that asks longer waits this long |
 | `[connector] ring_chat` | `true` | | ring the chat's recorded address when a verified agent's mail reaches the identity: one `claude -p --cloud` run starts a turn in that chat with the mail, at most one every ten seconds (README, "Rings"). A ring is a turn of the chat, counted toward your usage. Off, nothing rings, `startup` shows no `[comms]` note, and the mail waits for `check_messages`. Read at the connector's start; `ring_chat` in comms' API reads it at each call. |
-| `[connector] steer_words` | `true` | | a message the connector's `send` sends with the operator's own words (its `words` input) goes into the recipient agent's running turn, between two of its tool calls, as `--interrupt` mail does (README, "The operator's words in a message"). Off, it waits until that turn ends, as everything else a chat writes does; `send`'s `steer: false` makes one message wait whatever this says. Read at each send. |
+| `[connector] steer_words` | `true` | | a message the connector's `send` sends with the operator's own words (its `words` input) goes into the recipient agent's running turn, between two of its tool calls, as mail sent with `--steer` does (README, "The operator's words in a message"). Off, it waits until that turn ends, as everything else a chat writes does; `send`'s `steer: false` makes one message wait whatever this says. Read at each send. |
 | `[connector] ring_text` | `true` | | a ring carries the messages' text in comms' frame, redacted and capped. Off, a ring carries only Moxi's fixed notice (how many messages wait and from whom), and the chat reads them with `check_messages`. Read at the connector's start. |
 | `[connector] claude` | `""` | | the `claude` command a ring runs, or its path. Empty: `claude` on PATH, searched at each look. Set it where the connector's service environment has no `claude` on PATH. Read at the connector's start. |
 | `[connector] ring_alert_to` | `[]` | | names told, besides `[policy] queue_owner`, when mail can no longer wake the chat: its session was refused as archived or not found, rings to it fail, or the `claude` command can't be found or started (README, "Rings"). One message each time, and never to `[connector] identity` itself. A bare name is global, `name@scope` names that scope. Read at each alert. |
@@ -198,13 +198,13 @@ A row's `takes_policy_directors = false` opts that agent out of `[policy] direct
 keeps its own `directors`. A roster launch takes `[policy] directors` from the box's own
 config even when `--config PATH` names another file.
 
-A row's `steered_by` says whose `--interrupt` mail goes into that agent's running turn:
-`"anyone"`, `"director"` or `"nobody"`, as `--steered-by` does on a launch; a row
-without it lets every sender steer. Any other value (another word or case, an empty
+A row's `steered_by` says whose mail sent with `--steer` goes into that agent's running turn:
+`"anyone"`, `"director"` (the default) or `"nobody"`, as `--steered-by` does on a launch.
+Any other value (another word or case, an empty
 text, a list, `true`) is refused by `moxi config set` and `check`, and by a launch from a
-file edited by hand, before anything starts. The row's `directors` lead it; a row with
-`steered_by` and none of its own is led by the agent whose session ran the roster
-launch. OpenCode takes no message mid-turn, so there the row's setting is kept, stamped
+file edited by hand, before anything starts. The row's `directors` lead it. A row with
+none of its own is led by the agent whose session ran the roster launch, if any.
+OpenCode takes no message mid-turn, so there the row's setting is kept, stamped
 and printed, and every message waits for the turn's end. An older comms refuses a row
 that carries `steered_by`, as it refuses any key it doesn't know.
 
@@ -252,9 +252,10 @@ nothing. You don't set these by hand, except to drive a test identity from a she
 | `MOXI_COMMS_GLOBAL` | `1` for a global identity |
 | `MOXI_COMMS_DIRECTORS` | the identity's directors, qualified, comma-separated: its launch's own, then the box's policy directors it takes |
 | `MOXI_COMMS_POLICY_DIRECTORS` | the part of `MOXI_COMMS_DIRECTORS` only `[policy] directors` gave |
-| `MOXI_COMMS_STEERED_BY` | whose `--interrupt` mail goes into the session's running turn, as the launch's `--steered-by` said: `anyone`, `director` or `nobody`. Unset when it said nothing, and then every sender's does |
+| `MOXI_COMMS_STEERED_BY` | whose mail sent with `--steer` goes into the session's running turn: `anyone`, `director` or `nobody`. New launches stamp one and default to `director`. An older session without a stamp keeps the behavior it launched with |
 | `MOXI_COMMS_LEAD` | the session's lead, qualified, from `--lead` or the agent whose session ran the launch command; unset when there is none, or when the launch declared a director. It counts for steering alone |
 | `MOXI_COMMS_PROJECT` | the project key the wrapper computed; also an override of it |
+| `MOXI_COMMS_MESSAGE_FILE_DIR` | `cwd` when the session writes its message files in its working folder: it has no comms tools and isn't shown to write outside its project unasked. Unset, they go in the launcher's scratch folder or comms' own |
 
 A Claude session's adapter states the session id the launch named to `claude` from the
 moment it binds, and takes the id Moxi turns reports from its first look at the session's

@@ -99,7 +99,14 @@ program written for it.
 The operator's words reach a message from a shell only through a message file
 (`--message-file`), whose fixed mark is refused when whatever wrote the file changed it,
 since what changed the mark may have changed the words. No refusal or log line quotes
-the file. The words still count only as the sender's credential does (see the README's
+the file. The file goes in the scratch folder the launcher made for
+the launch, else in a folder of comms' own that only your user can open
+(`CACHE/comms/message-files`). After a send that was posted comms removes it, and removes
+nothing but the regular file it read, directly in that folder. A file in the working
+folder itself stays. Help also removes files comms named in its own folder more than a
+day ago. comms gives no agent a permission to
+write there: a launch that can't is told a file in its working folder, or gets the tools.
+The words still count only as the sender's credential does (see the README's
 "The operator's words in a message").
 
 The keychain step runs only from the account's default comms home. Any other home,
@@ -197,8 +204,9 @@ grant is the receiving side's: the session's launch (`--director`, a roster row'
 claim. That calibrates how a model weighs a message. It doesn't stop a model from
 obeying a stranger or ignoring its director, and it isn't access control.
 
-**Who may steer.** `--steered-by` and `--lead` limit interruptions: which senders' mail goes
-into an agent's running turn instead of waiting for its end. They are no wall between
+**Who may steer.** New launches default to `--steered-by director`. `--steered-by` and
+`--lead` limit steering: which senders' mail goes into an agent's running turn instead
+of waiting for its end. They are no wall between
 programs of one user. Any of them can still send the agent mail, which it reads at the
 turn's end, and one that can write that user's files or run its commands can reach the
 session in other ways. Within that limit, a sender can't talk its way in: the adapter
@@ -209,7 +217,7 @@ the claim socket of the session that ran the launch answers only a process insid
 session, so a name set in the environment makes nobody the lead. A lead has the same limit
 as a declared director: once its session has ended, another session can bind the name.
 The adapter tells the daemon its setting, and the daemon tells a sender whose
-`--interrupt` won't steer a recipient; that answer is information for the sender, never a
+`--steer` won't steer a recipient; that answer is information for the sender, never a
 check: the adapter decides, and a sender told it would steer has no promise.
 
 **Policy directors and the provisioning guard.** `[policy] directors` (by default the
@@ -352,8 +360,10 @@ Codex adapters talk over Unix sockets and local files. Two things listen on loop
   and read mail without a shell. A wrapper mints a token, and adds the server, only for
   a launch it gives the tools: one that asks for them (`--comms-tools`), whose agent's
   shell can't send, or about which that can't be told. Every other launch carries no
-  token and sends from its shell; a Claude Code one in `acceptEdits` gets allow rules for
-  the comms verbs, `Bash(<command> <verb>:*)`, naming its own comms command. With systemd, comms' socket unit holds the port from
+  token and sends from its shell. A Claude Code launch in `acceptEdits` that sends from its
+  shell, or gets the tools only because it can't write a message file outside its project
+  unasked, gets allow rules for the comms verbs, `Bash(<command> <verb>:*)`, naming its
+  own comms command. With systemd, comms' socket unit holds the port from
   login, whether or not a session runs. Every request needs the bearer token the wrapper
   minted for one session, or it is answered 401 before any tool runs. The MCP SDK's
   DNS-rebinding check answers a request with a foreign `Host` 421 and one with a foreign

@@ -43,8 +43,8 @@ back and pushes it again at once, so this wait is what keeps the tries slow.
 The text of one message is rendered as every other harness renders a message
 (`render_message`: its frame line, which names the sender and the message id, the body
 inside it and the closing line), and its `sender` is the author's qualified name
-(`digest_senders`). Interrupt mail waits for the turn's end like any other, and every
-bind says so (`takes_steer` false), so a sender's `--interrupt` is told. Permission
+(`digest_senders`). Mail sent to steer waits for the turn's end like any other, and
+every bind says so (`takes_steer` false), so a sender's `--steer` is told. Permission
 questions are never answered.
 
 **An older daemon** binds without answering `asks: true`. The bind is then let go: at

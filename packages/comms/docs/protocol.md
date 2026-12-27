@@ -99,12 +99,14 @@ The parser change landed; the suite is green.
 - `[interrupt]`: the sender asks that the message go into a running turn where the
   recipient's harness can take it there, rather than wait for the turn's end. It doesn't
   get past the cache hold: a held recipient gets it at a release point like any other
-  mail. `--interrupt` writes it; with `--held` it is a usage error. A message the
+  mail. `--steer` writes it; with `--held` it is a usage error. A message the
   connector's `send` sends with the operator's words carries it too, while `[connector]
   steer_words` is on and the call doesn't pass `steer: false`. A message `moxi comms send`
   or `moxi comms reply` sends from a message file never carries it. The recipient's launch
   may let only some senders in (`--steered-by`); from any other the mark counts for nothing
-  there, and the message waits for the turn's end.
+  there, and the message waits for the turn's end. People see the wish as `steer`
+  (`--steer`, the tools' `steer`, the API's `steer=`) and the mark, on a frame line, as
+  `[steered]`.
 - `[expires:<t>]`: a Unix second after which the message is never handed to a model. A
   row still waiting then is dropped, and the sender is told nothing; `moxi comms explain`
   says `expired`. A line without it never expires. The verb writes it from `--expires`
@@ -284,8 +286,8 @@ Who may steer a session is the recipient's side's to say as well, at launch
 (`--steered-by` and `--lead` on `moxi comms claude`, `codex`, `opencode` and `pi`). The
 session's adapter decides, by `directors.may_steer`, when it would put the message into the
 running turn; its `bind` tells the daemon the setting, so a sender can be told beforehand
-(below). With no value every sender steers. With one,
-the operator does, and so does a verified message that carries the operator's exact words
+(below). New launches default to `director`. A session with no stamp keeps accepting
+every sender. With a stamp, the operator steers, and so does a verified message that carries the operator's exact words
 from one of the connector's names, or that a helper session of the agent's own setup sent
 under its grant. Past those, `anyone` lets every verified sender in, `director` the names
 whose messages render as directives and the launch's lead, and `nobody` none. An unverified
@@ -323,11 +325,11 @@ is in [adapters.md](adapters.md).
    when a turn ends or the session is idle. A session sitting at its prompt never ends a
    turn, so an idle session (no turn running, the queue unchanged for `IDLE_SETTLE`)
    counts as standing at a boundary. Mail released from the queue never goes into a
-   running turn. The one exception is `[interrupt]` mail to a session whose turns
+   running turn. The one exception is mail sent to steer, to a session whose turns
    endpoint can steer: it goes into the running turn at once, and its frame line says
-   `[interrupt]`. Where the session's launch says who may steer it, `[interrupt]` mail
+   `[steered]`. Where the session's launch says who may steer it, such mail
    from anyone else is ordinary mail: it comes once, at the turn's end, in its place in
-   the queue, without `[interrupt]` on its frame line. A digest is acked when the turn
+   the queue, without `[steered]` on its frame line. A digest is acked when the turn
    that took it ends with an answer; interrupted (Esc), errored, refused or lost, it is
    handed again, and the agent may see it twice.
 3. **Catch-up on bind is the name's rows.** When a name binds, the daemon hands it the
@@ -337,7 +339,7 @@ is in [adapters.md](adapters.md).
 4. **Waiting mail is listed by name.** `moxi comms agents --seats` lists, for each name, the
    mail waiting for it in the queue: how many messages, and how long the oldest has
    waited. Its row for a name whose adapter told `takes_steer: false` says
-   `interrupt delivers at idle`, since that session takes no message mid-turn.
+   `takes no message mid-turn`.
 5. **A stalled turn is looked up, not announced.** The adapter watches its own
    injection, and says so on its status line if no turn starts within
    `INJECT_STALL_WINDOW` (15 s). `moxi comms explain <identity>` prints which of four cases
@@ -783,8 +785,8 @@ reads `waiting` to a sender (`session` answers `endpoint` and `endpoint_for`, `a
 `endpoint` and `endpoint_since`).
 
 An adapter tells the daemon its session's steer setting on `bind`: `steering`, an object
-of `steered_by` (`anyone`, `director`, `nobody`, or null when the launch gave none, which
-lets anybody steer), `lead`, `directors` and `policy_directors` (the lists of names whose
+of `steered_by` (`anyone`, `director`, `nobody`, or null for a session launched without
+a stamp), `lead`, `directors` and `policy_directors` (the lists of names whose
 messages render as directives). Claude and hosted adapters (Codex, OpenCode, Pi, an
 ACP agent) report `takes_steer` once they find their session and can tell whether it
 takes a message mid-turn. Claude reports it beside `endpoint`, and hosted adapters
@@ -890,9 +892,15 @@ is the verified sender, its tier read as `attribution.from_record` reads it (a s
 name's tier is `send-only`), and the operator's lane is `operator`. An unbound name
 answers `steers: null`. A read without `steer` answers as before. The read changes
 nothing and proves nothing: the session's adapter still decides when the message comes,
-and doesn't rely on this answer. `moxi comms send --interrupt` asks it for each
+and doesn't rely on this answer. `moxi comms send --steer` asks it for each
 recipient and prints a `NOTE:` for each that answers false; a daemon that leaves `steers`
 out is older, and the sender says nothing.
+
+`steering` asks the same question for one sender across live sessions in one read.
+It takes `{"sender": <identity>}` and gives `steers`, a map of qualified names to true,
+false or null. It covers live agent sessions with a stamped setting. It leaves out
+chats, the operator and sessions without a stamp. Usage checks its notice routes
+against this answer without posting a message.
 
 `owner` asks `session`'s question the other way round: given a session id
 (`session_id`), which live binding owns it now, and whom that identity awaits.

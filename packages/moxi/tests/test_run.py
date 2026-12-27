@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from moxi import cli, config, files, paths, run
+from moxi import cli, config, files, paths, run, units
 from moxi.config import ConfigError, Schema
 
 SCHEMA = """
@@ -1080,6 +1080,11 @@ def test_the_gate_reads_a_record_a_writer_keeps_replacing(on, tmp_path):
 
 
 # -- which unit's run ---------------------------------------------------------------------
+
+def test_units_exports_the_gates_run_lookup_and_mark():
+    assert units.run_unit is run.run_unit
+    assert units.RUN_UNIT_ENV is run.RUN_UNIT_ENV
+
 
 #: A command that writes what it is told and what `run_unit` answers, as JSON, to the path
 #: in its first argument.

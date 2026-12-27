@@ -105,7 +105,7 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # or OpenCode reads at each start, an OwnFile(path, scope,
                               # chars, tokens, reason, needs_approval) each; outside the
                               # total, the same whatever `off` and `reached` say
-    turns.rounded_tokens(chars)   # characters as tokens, rounded as the count shows them
+    turns.rounded_tokens(chars, harness)   # characters as tokens for the launch's harness
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
                               # together pass it

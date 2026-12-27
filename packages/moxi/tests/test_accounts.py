@@ -405,6 +405,16 @@ def test_the_doctor_says_nothing_of_accounts_with_no_rows():
     assert _run._account_rows() == []
 
 
+def test_the_doctor_names_an_account_home_it_cannot_place(monkeypatch):
+    set_accounts(row("personal", "default"))
+    monkeypatch.setattr(accounts, "_home_dir", lambda *args: None)
+    [found] = _run._account_rows()
+    assert found.state == "warn"
+    assert found.problem == "Moxi could not find where to look for the Personal account"
+    assert found.fix_words.startswith("Edit that row of accounts in ")
+    assert found.fix_command is None
+
+
 def test_the_doctor_names_a_gone_account_dir_and_never_fails(home):
     (home / ".claude").mkdir()
     set_accounts(row("work", "default"),
@@ -414,6 +424,9 @@ def test_the_doctor_names_a_gone_account_dir_and_never_fails(home):
         ("moxi", "account personal", "warn")]
     assert rows[0].detail == (f"account personal's folder {home / '.claude-personal'} is "
                               "gone, so it is skipped")
+    assert rows[0].problem == "The Personal account's home folder is missing"
+    assert rows[0].fix_command is None
+    assert rows[0].fix_words.startswith(f"Recreate {home / '.claude-personal'}, or edit")
 
 
 def test_the_doctor_names_an_account_path_that_is_a_file(home):
@@ -421,6 +434,9 @@ def test_the_doctor_names_an_account_path_that_is_a_file(home):
     set_accounts(row("personal", "~/.claude-personal"))
     [found] = _run._account_rows()
     assert found.state == "warn" and "is not a folder" in found.detail
+    assert found.problem == "The Personal account has a home path that does not lead to a folder"
+    assert found.fix_command is None
+    assert found.fix_words.startswith(f"Recreate {home / '.claude-personal'}, or edit")
 
 
 @pytest.mark.skipif(WINDOWS, reason="a folder's mode bits don't refuse a read on Windows")
@@ -434,6 +450,9 @@ def test_the_doctor_names_an_unreadable_account_dir(home):
         set_accounts(row("personal", "~/.claude-personal"))
         [found] = _run._account_rows()
         assert found.state == "warn" and "can't be read" in found.detail
+        assert found.problem == "Moxi could not read the home folder for the Personal account"
+        assert found.fix_command is None
+        assert found.fix_words.startswith(f"Give this account read access to {locked}")
     finally:
         locked.chmod(0o700)
 
@@ -443,4 +462,6 @@ def test_the_doctor_warns_of_a_refused_setting(home):
     [found] = _run._account_rows()
     assert (found.name, found.state) == ("accounts", "warn")
     assert "claude has several accounts (one, two) and none is the default" in found.detail
-    assert found.fix.startswith("set default = true on one of them in ")
+    assert found.problem == "Moxi could not load the configured accounts"
+    assert found.fix_command is None
+    assert found.fix_words.startswith("Set default = true on one of them in ")

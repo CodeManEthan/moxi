@@ -30,7 +30,8 @@ run's process tree and returns the first thing it finds:
 - `Undecided`: the walk can't decide, so the run must not record either. `kind` is
   `"N1"` (a process it has to judge can't be read: `reason` `"ended"` when a process
   ended during the walk, `"unread"` when a read failed, `"deep"` past `LIMIT`
-  processes, `"loop"` round a loop) or `"N2"` (`reason` `"tmux"`: a tmux server nothing
+  processes, `"loop"` round a loop, `"cut"` when the processes above the run no longer
+  lead to what started it) or `"N2"` (`reason` `"tmux"`: a tmux server nothing
   places, while slots' server can run outside a unit here, so it can't be told from the
   person's own).
 - None: nothing of Moxi's or an agent's up to and including the first process with no
@@ -58,6 +59,31 @@ pid with no process. A parent the system hides (Linux `hidepid`) ends the walk t
 whose parent ends the walk in any of these ways is judged first, a shielded one by its
 command line, so a pid namespace's first process is judged before the walk ends there.
 
+A run whose starter has ended is cut off: the system gives it a new parent (Linux and
+macOS) or leaves it none (Windows), so a climb that finds nothing says nothing about who
+started it. Three signs show it, each asked only once the climb has found nothing:
+
+- on Linux and macOS a process starts in its parent's session, so the first process of
+  the run's session is the run or above it, unless a process between them ended;
+- a first process of a session whose parent is the system's own service manager (the
+  first process, when it is `systemd`, `init` or `launchd`, or a `systemd --user`) lost
+  its parent too. A terminal program, an SSH login and a tmux server each stand between
+  the manager and the shells they open. Passed all the same: a shielded one (a console's
+  `login`), and one that manager started itself, which systemd says in the process's
+  environment (`SYSTEMD_EXEC_PID` holds its own pid). Where the first process of the
+  session is the top of the climb and it is launchd, that process says nothing about the
+  run: the one right below it decides. A pid `launchctl list` names was started by
+  launchd and is passed; one it does not name was adopted, and the run is cut off. A
+  list that can't be read ends the walk unread, the same as a failed `launchctl list`
+  while a process is read. Any other top, a container's first process included, is
+  passed;
+- on Windows, no living process is above the run's entry chain. Only the first one above
+  it is asked for: further up a parent that ended is common (Explorer's own has).
+
+A session's first process outside the run's pid namespace, or hidden from this account,
+shows nothing. A run cut off further up, below a tmux server an agent started, say, is
+not told apart from the person's own.
+
 `agent(view, run)` is the agent test: the name of the harness whose session the run was
 started in (`claude`, `codex`, `antigravity` for an `agy` process, a person's own row's
 name), or None. It looks for E2 alone, by the same signs, and climbs past what would stop
@@ -68,9 +94,34 @@ whose Linux sandbox runs so. Where the walk can't go on (a process it can't read
 `LIMIT`, a loop) it names no harness. It is a fence, not a lock: a process that clears its
 environment and runs outside the harness's process tree is not caught.
 
-`walk` and `agent` read the harness table once per call (`moxi.harnesses.known`): the
-shipped rows joined with the `harnesses` setting's, or the shipped rows alone when the
-settings can't be read, never none.
+`under_typed_install(view, run)` is asked by a step an install starts: whether the process
+that started the run is a `moxi install` with nothing of Moxi's or an agent's above it. It
+takes that process (on Windows past the run's own venv redirector), and holds it for an
+install when all of these are so:
+
+- the file it runs is a Python, by that file's own name as the system gives it, or is the
+  file the run itself runs. An environment's Pythons may be one file or several, and an
+  install may replace them while it runs. What the process calls itself doesn't count, so a
+  shell that gives itself an install's command line is none;
+- it runs Moxi's own command: `-m moxi`, or a script whose text imports that command, as
+  every `moxi` script an installer writes does. The script's name doesn't count: it may be
+  a link or a copy under another one (pipx's `--suffix` makes such), and a file that is
+  only called `moxi` is none;
+- the command's first word is `install`.
+
+Then it walks from that process as `walk` does from a run: its unit, its entry chain, and
+E1 to E4 and N2 for every process above. On Windows the venv redirector in that chain may
+be another file than the run's (`python3.exe`), so it is known as the Python right above
+the install that was given the same words. The install's start mark and tool marks are
+read from the environment the system shows for it. On Linux and macOS that is the one it
+started with. On Windows it is the one it has now, in which every program that imports the
+core has set the start mark itself, so there its own start mark is left out: its launchers,
+which set none, and each process above are still read for it. A process that ended or can't
+be read makes the answer no.
+
+`walk`, `agent` and `under_typed_install` read the harness table once per call
+(`moxi.harnesses.known`): the shipped rows joined with the `harnesses` setting's, or the
+shipped rows alone when the settings can't be read, never none.
 
 The agent test answers as above for every process but one kind: a process inside a pytest
 run that a test kit has named, by its pid, in `MOXI_TEST_RUN_PID` (`TEST_RUN_PID_ENV`), so
@@ -113,11 +164,25 @@ LIMIT = 64
 
 E1, E2, E3, E4 = "E1", "E2", "E3", "E4"
 N1, N2 = "N1", "N2"
-ENDED, UNREAD, DEEP, LOOP, TMUX = "ended", "unread", "deep", "loop", "tmux"
+ENDED, UNREAD, DEEP, LOOP, CUT, TMUX = "ended", "unread", "deep", "loop", "cut", "tmux"
+
+#: The first process's names where it is the system's service manager, which adopts a
+#: process whose parent ended. A container's first process is any program, and one that
+#: opens terminals itself is no such manager.
+_MANAGERS = ("systemd", "init", "launchd")
+#: The variable systemd gives each process it starts, holding that process's own pid.
+_SYSTEMD_PID_ENV = "SYSTEMD_EXEC_PID"
 
 _SCRIPT = re.compile(r"moxi|moxi-([a-z0-9]+)-[a-z0-9]+(-[a-z0-9]+)*")
 _MODULE = re.compile(r"moxi(\.\w+)*|moxi_([a-z0-9]+)(\.\w+)*")
+#: Moxi's own command: the modules `-m` runs it by, and the line by which a script
+#: imports it.
+_ENTRY_MODULES = ("moxi", "moxi.__main__")
+_ENTRY_IMPORT = re.compile(r"^[ \t]*(from moxi\.cli import main|import moxi\.cli)\b", re.MULTILINE)
 _INTERPRETER = re.compile(r"python[0-9.]*[tw]?|pypy[0-9.]*")
+#: The name of a Python's program file, a debug build's (`python3.12d`, or an ending in `_d`
+#: on Windows) and one for one processor (`python3.12-intel64`) among them.
+_PYTHON_FILE = re.compile(r"(python|pypy)[0-9a-z._-]*")
 #: The interpreter a macOS framework build's `bin/python3.x` starts, giving it this path
 #: as its first argument in place of its own.
 FRAMEWORK_PYTHON = re.compile(r"(.*/)?Python\.app/Contents/MacOS/Python")
@@ -189,9 +254,9 @@ class Evidence:
 @dataclass(frozen=True)
 class Undecided:
     """The walk couldn't decide. `kind` is `N1` or `N2`; `reason` is `ended`, `unread`,
-    `deep` or `loop` for N1 and `tmux` for N2; `pid` and `program` name the process it
-    stopped at (`program` may be empty when nothing of it could be read); `error` says
-    what failed, for `unread`."""
+    `deep`, `loop` or `cut` for N1 and `tmux` for N2; `pid` and `program` name the process
+    it stopped at, the run's own for `cut` (`program` may be empty when nothing of it
+    could be read); `error` says what failed, for `unread`."""
 
     kind: str
     reason: str
@@ -246,6 +311,18 @@ def first_module(view=None, run: Run | None = None) -> str | None:
     return None
 
 
+def under_typed_install(view=None, run: Run | None = None) -> bool:
+    """Whether the process that started `run` (default: this process) is a `moxi install`
+    and the walk from that process finds nothing (module doc)."""
+    view = _view.default_view() if view is None else view
+    facts = _known()
+    run = Run.here(facts) if run is None else run
+    windows = bool(getattr(view, "windows", False))
+    install = _Walk(view, run, is_windows=windows, facts=facts).install_above()
+    return install is not None and _Walk(view, install, is_windows=windows,
+                                         facts=facts).go() is None
+
+
 def _known() -> Mapping:
     from moxi import harnesses
 
@@ -286,6 +363,10 @@ class _Walk:
         #: Whether the start mark and the tool marks count (`first_module` reads neither).
         self.marks = marks
         self.seen: set[int] = set()
+        #: The processes the climb read, the run's own first.
+        self.climbed: list[Proc] = []
+        #: Whether the climb ended at a parent the system hides from this account.
+        self.hidden = False
         facts = {} if facts is None else facts
         self.programs = owners(facts, "programs")
         self.shipped_marks = owners(
@@ -331,6 +412,7 @@ class _Walk:
             return Undecided(N1, UNREAD, self.run.pid, getattr(exc, "name", ""),
                              str(exc))
         self.seen.add(own.pid)
+        self.climbed.append(own)
         if (found := self.unit(own)) is not None:
             return found
         above = self.up(own)
@@ -340,13 +422,132 @@ class _Walk:
                     if (found := self.chain_judge(above)) is not None:
                         return found
                     above = self.up(above)
+            if above is None:
+                return self.cut(own)
         while isinstance(above, Proc):
             if (found := self.judge(above)) is not None:
                 return found
             top, above = above, self.up(above)
             if above is None and (found := self.fd_top(top)) is not None:
                 return found
+        if above is None:
+            try:
+                cut = self.cut_off(own)
+            except Unread as exc:
+                found = next((proc for proc in self.climbed if proc.pid == exc.pid), None)
+                program = exc.name or (self.program(found) if found is not None else "")
+                return Undecided(N1, UNREAD, exc.pid, program, exc.error)
+            if cut:
+                return self.cut(own)
         return above
+
+    def install_above(self) -> Run | None:
+        """The run of `moxi install` that started this one, as `under_typed_install` walks
+        from it; None when the process above is anything else or can't be read."""
+        from moxi import _mark
+
+        try:
+            own = self.view.read(self.run.pid)
+        except (Gone, Unread):
+            return None
+        self.seen.add(own.pid)
+        above = self.up(own)
+        if self.windows and isinstance(above, Proc) and self.redirector(above, own):
+            above = self.up(above)
+        if not isinstance(above, Proc) or not above.argv or above.env is None:
+            return None
+        kind, target, rest = self.program_run(above.argv)
+        if (rest[:1] != ("install",) or not self.python_file(above, own)
+                or not self.entry(kind, target)):
+            return None
+        marks = [*self.shipped_marks, *self.personal_marks]
+        return Run(above.pid, self.executable(above), target if kind == "script" else "",
+                   None if self.windows else self.mark(above), above.argv,
+                   _mark.present(above.env, marks, fold=self.windows))
+
+    def python_file(self, proc: Proc, own: Proc) -> bool:
+        """Whether the file `proc` runs is a Python, by its name, or the file `own` runs."""
+        image = self.view.image(proc.pid)
+        if image is None:
+            return False
+        if (_PYTHON_FILE.fullmatch(self.base(image))
+                or FRAMEWORK_PYTHON.fullmatch(image)):
+            return True
+        mine = self.view.image(own.pid)
+        return mine is not None and self.norm(mine) == self.norm(image)
+
+    def entry(self, kind: str | None, target: str) -> bool:
+        """Whether what an interpreter runs, as `runs` says it, is Moxi's own command."""
+        if kind != "script":
+            return kind == "module" and target in _ENTRY_MODULES
+        return _ENTRY_IMPORT.search(self.view.script_text(target)) is not None
+
+    def executable(self, proc: Proc) -> str:
+        """`sys.executable` of the install `proc`, by which `go` knows its redirector."""
+        if self.windows:
+            above = self.up(proc)
+            if (isinstance(above, Proc) and above.argv and above.image
+                    and above.argv[1:] == proc.argv[1:]
+                    and _PYTHON_FILE.fullmatch(self.base(above.image))):
+                return above.image
+        return self.run.executable
+
+    def cut(self, own: Proc) -> Undecided:
+        return Undecided(N1, CUT, own.pid, self.program(own))
+
+    def cut_off(self, own: Proc) -> bool:
+        """Whether a climb that found nothing began below a process that ended, by the
+        first process of the run's session (module doc); never on Windows, which has no
+        such sessions."""
+        first = self.view.session(own.pid)
+        if first is None:
+            return False
+        position = next((i for i, proc in enumerate(self.climbed) if proc.pid == first),
+                        None)
+        if position is None:
+            return not (self.hidden and self.gone(first))
+        if position + 1 >= len(self.climbed):
+            return self.adopted_under_launchd(position)
+        if self.climbed[position].shielded:
+            return False
+        top, parent = self.climbed[position], self.climbed[position + 1]
+        return self.manager(parent) and (
+            (top.env or {}).get(_SYSTEMD_PID_ENV) != str(top.pid))
+
+    def adopted_under_launchd(self, position: int) -> bool:
+        """The session's first process is the top of the climb. When that is launchd, the
+        process under it was adopted unless launchd started it. Any other top is not a
+        cut, and neither is a view that can't say whether launchd started it."""
+        top = self.climbed[position]
+        if position == 0 or not self.launchd(top):
+            return False
+        ask = getattr(self.view, "started_by_launchd", None)
+        if ask is None:
+            return False
+        return not ask(self.climbed[position - 1].pid)
+
+    def launchd(self, proc: Proc) -> bool:
+        """Whether `proc` is launchd, the first process of its own session."""
+        if proc.pid != 1:
+            return False
+        name = self.base(proc.argv[0]) if proc.argv else proc.name
+        return name == "launchd"
+
+    def gone(self, pid: int) -> bool:
+        try:
+            self.view.read(pid)
+        except Gone:
+            return True
+        except Unread:
+            pass
+        return False
+
+    def manager(self, proc: Proc) -> bool:
+        """Whether a process is the system's service manager, or a user's own."""
+        name = self.base(proc.argv[0]) if proc.argv else proc.name
+        if proc.pid == 1:
+            return name in _MANAGERS
+        return name == "systemd" and "--user" in (proc.argv or ())
 
     def own_env(self) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at
@@ -439,6 +640,7 @@ class _Walk:
                 return None
             now = self.view.parent(child.pid)
             if now == pid:
+                self.hidden = True
                 return None  # hidden from this account: the walk ends there
             return Undecided(N1, ENDED, pid)
         except Unread as exc:
@@ -446,6 +648,7 @@ class _Walk:
         if parent.started > child.started:
             return None if self.windows else Undecided(N1, ENDED, pid, self.program(parent))
         self.seen.add(pid)
+        self.climbed.append(parent)
         return parent
 
     def judge(self, proc: Proc) -> Found:
@@ -552,7 +755,12 @@ class _Walk:
         """What an interpreter's command line runs: ("module", name) for `-m`,
         ("script", path) for a script, else (None, "") (`-c`, stdin, nothing). The Python
         launcher's own version options come first and are passed over."""
-        args = list(argv[1:])
+        kind, target, _ = self.program_run(argv)
+        return kind, target
+
+    def program_run(self, argv) -> tuple[str | None, str, tuple[str, ...]]:
+        """What `runs` says, and the words after it, which that program is given."""
+        args = tuple(argv[1:])
         at = 0
         if self.windows and self.base(argv[0]) in _PY_LAUNCHERS:
             while at < len(args) and _PY_VERSION.fullmatch(args[at]):
@@ -569,9 +777,12 @@ class _Walk:
                 for index, flag in enumerate(part[1:], start=1):
                     rest = part[index + 1:]
                     if flag == "m":
-                        return "module", rest or (args[at + 1] if at + 1 < len(args) else "")
+                        if rest:
+                            return "module", rest, args[at + 1:]
+                        return ("module", args[at + 1] if at + 1 < len(args) else "",
+                                args[at + 2:])
                     if flag == "c":
-                        return None, ""
+                        return None, "", ()
                     if flag in _VALUED:
                         if not rest:
                             at += 1
@@ -580,8 +791,8 @@ class _Walk:
                 continue
             break
         if at >= len(args) or args[at] == "-":
-            return None, ""
-        return "script", args[at]
+            return None, "", ()
+        return "script", args[at], args[at + 1:]
 
     def harness(self, argv) -> str | None:
         """The harness a program is, or is a helper of: its name is one of the harness's

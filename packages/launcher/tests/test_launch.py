@@ -4,6 +4,7 @@ the scratch directory and the run-log sweep."""
 
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import shlex
@@ -11,12 +12,14 @@ import sqlite3
 import stat
 import sys
 import time
+from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from moxi import config, exit as exits
-from moxi import modules, proc, terminal
+from moxi import modules, proc, terminal, units
 from moxi.config import ConfigError
 from moxi_dev.testing import toml_string, wait_for
 
@@ -434,6 +437,146 @@ def no_exec(monkeypatch):
     here = os.getcwd()
     yield seen
     os.chdir(here)
+
+
+@pytest.mark.parametrize(("unit", "queued"), [
+    ("launcher/queue", True),
+    ("demo/daemon", False),
+])
+def test_a_launch_records_the_asking_runs_unit(
+        work, harness, no_exec, monkeypatch, unit, *, queued):
+    monkeypatch.setenv("MOXI_LAUNCHER_REQUEST", "different-caller")
+    env = {key: value for key, value in os.environ.items() if key != "MOXI_LAUNCHER_REQUEST"}
+    env["MOXI_RUN_UNIT"] = f"{unit} 42 100.0"
+    env["INVOCATION_ID"] = "systemd-owned"
+    monkeypatch.setattr(proc, "alive", lambda ident: ident == proc.ProcId(42, 100.0))
+
+    api.launch(replace(request(work), queued=queued), env=env)
+
+    [started] = no_exec
+    assert started["row"].values["run_unit"] == unit
+    assert "MOXI_RUN_UNIT" not in started["env"]
+    assert started["env"]["INVOCATION_ID"] == "systemd-owned"
+    assert env["MOXI_RUN_UNIT"] == f"{unit} 42 100.0"
+
+
+def test_a_queue_reuse_fork_records_the_asking_runs_unit(work, harness, monkeypatch):
+    monkeypatch.setattr(targets.Headless, "start",
+                        lambda self, launch: targets.Started("started", 0))
+    parent = replace(request(work, target="headless", brief="Build the base."),
+                     stable_prefix=True)
+    api.launch(parent)
+    fork = replace(parent, request_id="r2", session_id=None, actor="queue",
+                   queued=True, reuse=api.Reuse(SID, "fork"))
+    env = {key: value for key, value in os.environ.items() if key != "MOXI_LAUNCHER_REQUEST"}
+    env["MOXI_RUN_UNIT"] = "launcher/queue 42 100.0"
+    monkeypatch.setattr(proc, "alive", lambda ident: ident == proc.ProcId(42, 100.0))
+
+    api.launch(fork, env=env)
+
+    launched = row("r2")
+    assert launched.fork_of == SID
+    assert launched.values.get("run_unit") == "launcher/queue"
+
+
+@pytest.mark.parametrize("parent", ["parent-request", ""])
+def test_a_launch_from_a_session_does_not_look_up_the_unit(
+        work, harness, no_exec, monkeypatch, parent):
+    def unexpected(env):
+        pytest.fail("a launch from a session asked for the unit")
+
+    monkeypatch.setattr(units, "run_unit", unexpected)
+    env = {**os.environ, "MOXI_LAUNCHER_REQUEST": parent, "MOXI_RUN_UNIT": "demo/run 42 100.0"}
+    api.launch(request(work), env=env)
+
+    assert "run_unit" not in row().values
+    assert "MOXI_RUN_UNIT" not in no_exec[0]["env"]
+
+
+@pytest.mark.parametrize("kind", ["relaunch", "resume", "fork", "replay"])
+def test_a_replay_neither_copies_nor_looks_up_the_unit(
+        work, harness, no_exec, monkeypatch, kind):
+    monkeypatch.setattr(units, "run_unit", lambda env: "demo/run")
+    api.launch(request(work))
+    original = row()
+    assert original.values["run_unit"] == "demo/run"
+    with closing(store.connect()) as conn:
+        store.set_facts(conn, "r1", pid_started=1.0)
+
+    def unexpected(env):
+        pytest.fail("the replay asked for the unit")
+
+    monkeypatch.setattr(units, "run_unit", unexpected)
+    options = {
+        "relaunch": {"relaunch_of": "r1"},
+        "resume": {"resume_of": "r1", "session_id": SID},
+        "fork": {"fork_of": SID, "target": "terminal"},
+        "replay": {},
+    }
+    api.launch(ReplayRequest(original, request_id="r2", actor="ann", **options[kind]),
+               env={**os.environ, "MOXI_RUN_UNIT": "demo/other 42 100.0"})
+
+    assert "run_unit" not in row("r2").values
+    assert "MOXI_RUN_UNIT" not in no_exec[-1]["env"]
+    assert row().values["run_unit"] == "demo/run"
+
+
+def test_a_launch_from_another_machine_does_not_look_up_the_receiving_units_run(
+        work, harness, monkeypatch):
+    def unexpected(env):
+        pytest.fail("the remote launch asked for the receiving unit")
+
+    seen = []
+
+    def start(self, launch):
+        seen.append(launch.env)
+        return targets.Started("started", 0)
+
+    monkeypatch.setattr(units, "run_unit", unexpected)
+    monkeypatch.setattr(api, "_remote_signin",
+                        lambda composition, env: SimpleNamespace(
+                            state="signed-in", as_dict=dict))
+    monkeypatch.setattr(targets.Headless, "start", start)
+    asked = request(work, target="headless", brief=BRIEF, cwd=str(work))
+    api.launch(replace(asked, remote=api.Remote("far")),
+               env={**os.environ, "MOXI_RUN_UNIT": "demo/receiver 42 100.0"})
+
+    assert row().values["from_machine"] == "far"
+    assert "run_unit" not in row().values
+    assert "MOXI_RUN_UNIT" not in seen[0]
+
+
+def test_a_failed_unit_read_leaves_the_launch_running(work, harness, no_exec, monkeypatch):
+    def unreadable(env):
+        raise OSError("unit read failed")
+
+    monkeypatch.setattr(units, "run_unit", unreadable)
+    api.launch(request(work), env={**os.environ, "MOXI_RUN_UNIT": "demo/run 42 100.0"})
+
+    assert len(no_exec) == 1
+    assert "run_unit" not in row().values
+
+
+def test_an_older_core_without_unit_names_still_launches(work, harness, no_exec, monkeypatch):
+    monkeypatch.delattr(units, "run_unit")
+    monkeypatch.delattr(units, "RUN_UNIT_ENV")
+
+    api.launch(request(work))
+
+    assert len(no_exec) == 1
+    assert "run_unit" not in row().values
+
+
+def test_attribution_without_either_mark_does_not_load_process_readers(monkeypatch):
+    importing = builtins.__import__
+
+    def checked(name, global_ns=None, local_ns=None, fromlist=(), level=0):
+        if name == "psutil" or "proc" in (fromlist or ()):
+            pytest.fail(f"attribution without a mark tried to import {name} {fromlist}")
+        return importing(name, global_ns, local_ns, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", checked)
+    assert api._asking_run_unit({}) is None
 
 
 @pytest.fixture

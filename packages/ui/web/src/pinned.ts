@@ -8,10 +8,13 @@
 // Each row holds the kind's component, placed once with `key`, which draws the pin's row in
 // its own shadow root and sends `moxi-pin-state`; until it has, when it could not be
 // placed, and when it reports `gone`, the stored label stands in its place. Beside it is
-// `Remove`. The rows move with Alt+Up and Alt+Down or a drag with a mouse or a pen, and the
-// list takes the order the act answers. `Pin` opens the finder: one hidden component of
-// each kind, placed with `find`, sends `moxi-pin-options`, and the finder lists what fits
-// the text typed. On the phone there is no `Pin`, no `Remove`, no drag and no Alt keys.
+// `Remove`. The rows move with Alt+Up and Alt+Down or a drag with a mouse or a pen. Unpin
+// and those moves are sent one after another, in the order they were pressed. A move is
+// worked out when its turn comes, from the order as it stands then. The next waits until
+// the rows show the one just sent, and the list takes the order the act answers. `Pin`
+// opens the finder: one hidden component of each kind,
+// placed with `find`, sends `moxi-pin-options`, and the finder lists what fits the text
+// typed. On the phone there is no `Pin`, no `Remove`, no drag and no Alt keys.
 // The shell's `P` on a row unpins it as its `Remove` does (`pinKey`).
 //
 // `strip` gives the left strip's items for the pins: `Pinned`, one per pin that fits the
@@ -22,10 +25,11 @@ import { pinLabel } from "./pin.ts";
 import type { Pin, PinAnswer } from "./pin.ts";
 import {
   DRAG_PX, FIND_AFTER_MS, NEW_MS, NO_REPORT, OPTIONS_EVENT, PINNED_STORAGE, READING_AFTER_MS, STATE_EVENT,
-  drawnPins, dropMove, emptyWords, fileLine, findLines, gapAt, moreItem, moreLine, moreWords, nameOf, optionStep,
-  pinId, placeWords, readFolded, readOptions, readReport, shownCount, stepMove, stripFit, stripLabel, waitingCount,
+  actLanded, drawnPins, dropMove, dueAct, emptyWords, fileLine, findLines, gapAt, moreItem, moreLine, moreWords, nameOf,
+  optionStep, pinId, placeWords, readFolded, readOptions, readReport, shownCount, stripFit, stripLabel,
+  waitingCount,
 } from "./pinned-model.ts";
-import type { FindAnswer, FindItem, Move, PinReport } from "./pinned-model.ts";
+import type { DueAct, FindAnswer, FindItem, PinReport, QueuedAct } from "./pinned-model.ts";
 import type { PinKind } from "./views.ts";
 
 /** The pins with the file's state, as the topic `ui.pins` carries them. */
@@ -98,6 +102,10 @@ interface Row {
 
 const KEYS = "Alt+ArrowUp Alt+ArrowDown";
 
+/** How long an act waits for the rows to show it before the next one is sent. A push of
+ * the act before can arrive during this one and leave its answer unapplied. */
+const LAND_MS = 2_000;
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -145,8 +153,13 @@ export class PinnedView {
   #folded = false;
   #showAll = false;
   #isOpen = false;
-  #moving = false;
-  #removing = false;
+  /** Unpin and move acts not sent yet, in the order they were pressed, and the one whose
+   * answer is still out. A second unpin of one pin is not added while its first is here. */
+  #pending: QueuedAct[] = [];
+  #current: QueuedAct | null = null;
+  #sending: Promise<void> | null = null;
+  /** Set while an act waits for the rows to show it. */
+  #landWait: (() => void) | null = null;
   #drag: { row: Row; x: number; y: number; dragging: boolean; cancelled: boolean; gap: number } | null = null;
   #swallowClick = false;
   #finder: Finder | null = null;
@@ -215,7 +228,7 @@ export class PinnedView {
     if (this.#deps.gateway) return false;
     const row = this.#order.find((item) => path.includes(item.item));
     if (row === undefined) return false;
-    void this.#unpin(row);
+    this.#enqueue({ kind: "unpin", id: row.id });
     return true;
   }
 
@@ -227,8 +240,11 @@ export class PinnedView {
     this.#stop = this.#deps.pinsValue((value) => this.#take(value));
   }
 
-  /** Stops listening and takes every row away, as when no module announces a kind. */
+  /** Stops listening and takes every row away, as when no module announces a kind.
+   * Acts that have not been sent are dropped. */
   stop(): void {
+    this.#endDrag();
+    this.#pending = [];
     this.#closeFinder(false);
     this.#stop?.();
     this.#stop = null;
@@ -239,6 +255,7 @@ export class PinnedView {
     this.#rows.clear();
     this.#order = [];
     this.#draw();
+    this.#landWait?.();
   }
 
   /** The kinds the modules announce changed. */
@@ -361,6 +378,7 @@ export class PinnedView {
     }
     this.#finder?.draw();
     this.#deps.onStrip();
+    this.#landWait?.();
   }
 
   #focusNeighbour(position: number, remove: boolean): void {
@@ -403,7 +421,7 @@ export class PinnedView {
       const remove = button("moxi-pinned-remove", "Remove");
       remove.addEventListener("click", (event) => {
         event.stopPropagation();
-        void this.#unpin(row);
+        this.#enqueue({ kind: "unpin", id: row.id });
       });
       row.remove = remove;
       item.append(remove);
@@ -470,39 +488,89 @@ export class PinnedView {
     this.#more.hidden = more === "";
   }
 
-  async #unpin(row: Row): Promise<void> {
-    if (this.#removing) return;
-    const at = this.#order.indexOf(row);
-    this.#removing = true;
-    let answer: PinAnswer;
+  /** Puts `act` behind the ones already pressed. Nothing is added once the section has
+   * stopped, and a second unpin of a pin that already has one waiting is left out. */
+  #enqueue(act: QueuedAct): void {
+    if (!this.started) return;
+    if (act.kind === "unpin" && this.#unpinWaiting(act.id)) return;
+    this.#pending.push(act);
+    this.#sending ??= this.#sendPending();
+  }
+
+  #unpinWaiting(id: string): boolean {
+    if (this.#current?.kind === "unpin" && this.#current.id === id) return true;
+    return this.#pending.some((item) => item.kind === "unpin" && item.id === id);
+  }
+
+  /** Sends the pressed acts one at a time. An act still waiting when the section stops
+   * is dropped, and one that is refused or gets no answer does not hold the ones after it. */
+  async #sendPending(): Promise<void> {
     try {
-      answer = await this.#deps.unpin(row.pin.kind, row.pin.key);
+      while (this.started && this.#pending.length > 0) {
+        const act = this.#pending.shift();
+        if (act === undefined) break;
+        this.#current = act;
+        try {
+          await this.#perform(act);
+        } finally {
+          if (this.#current === act) this.#current = null;
+        }
+      }
     } finally {
-      this.#removing = false;
+      this.#sending = null;
+      this.#current = null;
+      if (this.started && this.#pending.length > 0) this.#sending = this.#sendPending();
     }
+  }
+
+  /** Sends `act` from the order as it stands now. A pin that is gone sends nothing and
+   * shows nothing. A refusal shows its message. The next act waits until the rows show
+   * this one: a push of the act before can arrive during this one and leave its answer
+   * unapplied, and the order would otherwise still be the old one. */
+  async #perform(act: QueuedAct): Promise<void> {
+    const due = dueAct(this.#order.map((item) => item.id), act);
+    if (due === null) return;
+    const row = this.#rows.get(act.id);
+    if (row === undefined) return;
+    let answer: PinAnswer;
+    if (due.kind === "unpin") {
+      answer = await this.#deps.unpin(row.pin.kind, row.pin.key);
+    } else {
+      const before = due.before === null ? null : this.#rows.get(due.before)?.pin ?? null;
+      if (due.before !== null && before === null) return;
+      answer = await this.#deps.move(row.pin.kind, row.pin.key,
+                                     before === null ? null : { kind: before.kind, key: before.key });
+    }
+    if (!this.started) return;
     if (!answer.ok) {
       this.#deps.toast(answer.text);
       return;
     }
-    if (document.activeElement === document.body) this.#focusNeighbour(at, true);
+    await this.#untilLanded(act.id, due);
+    if (!this.started) return;
+    if (due.kind !== "move") return;
+    const position = this.#order.indexOf(row);
+    if (position >= 0) this.#live.textContent = placeWords(this.#name(row), position, this.#order.length);
+    if (row.item.contains(document.activeElement)) row.item.scrollIntoView({ block: "nearest" });
   }
 
-  async #send(row: Row, move: Move): Promise<boolean> {
-    if (this.#moving) return false;
-    const before = move.before === null ? null : this.#rows.get(move.before)?.pin ?? null;
-    this.#moving = true;
-    let answer: PinAnswer;
-    try {
-      answer = await this.#deps.move(row.pin.kind, row.pin.key,
-                                     before === null ? null : { kind: before.kind, key: before.key });
-    } finally {
-      this.#moving = false;
-    }
-    if (!answer.ok) {
-      this.#deps.toast(answer.text);
-      return false;
-    }
-    return true;
+  /** Resolves when the rows show `due` for `id`, the section stops, or `LAND_MS` passes. */
+  #untilLanded(id: string, due: DueAct): Promise<void> {
+    if (!this.started || actLanded(this.#order.map((item) => item.id), id, due)) return Promise.resolve();
+    return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout>;
+      let onTake: () => void;
+      const finish = (): void => {
+        clearTimeout(timer);
+        if (this.#landWait === onTake) this.#landWait = null;
+        resolve();
+      };
+      onTake = (): void => {
+        if (!this.started || actLanded(this.#order.map((item) => item.id), id, due)) finish();
+      };
+      timer = setTimeout(finish, LAND_MS);
+      this.#landWait = onTake;
+    });
   }
 
   #onKey(row: Row, event: KeyboardEvent): void {
@@ -510,15 +578,7 @@ export class PinnedView {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
     event.stopPropagation();
-    const ids = this.#order.map((item) => item.id);
-    const move = stepMove(ids, ids.indexOf(row.id), event.key === "ArrowUp" ? -1 : 1);
-    if (move === null) return;
-    void this.#send(row, move).then((moved) => {
-      if (!moved) return;
-      const at = this.#order.indexOf(row);
-      if (at >= 0) this.#live.textContent = placeWords(this.#name(row), at, this.#order.length);
-      if (row.item.contains(document.activeElement)) row.item.scrollIntoView({ block: "nearest" });
-    });
+    this.#enqueue({ kind: "step", id: row.id, by: event.key === "ArrowUp" ? -1 : 1 });
   }
 
   #onPress(row: Row, event: PointerEvent): void {
@@ -562,7 +622,7 @@ export class PinnedView {
     if (drag.cancelled) return;
     const ids = this.#order.map((row) => row.id);
     const move = dropMove(ids, ids.indexOf(drag.row.id), drag.gap);
-    if (move !== null) void this.#send(drag.row, move);
+    if (move !== null) this.#enqueue({ kind: "drop", id: drag.row.id, before: move.before });
   };
 
   #onCancel = (): void => this.#endDrag();

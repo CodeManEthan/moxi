@@ -443,6 +443,7 @@ import os
 import shlex
 import sys
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from moxi import exit as codes
 from moxi import times
@@ -2096,8 +2097,23 @@ def _mark_done_when(args, out) -> int:
         record=args.record, until=args.until, by=_actor(args))
     print(f"{marked.name} {marked.stage}: done-when {marked.answer} at "
           f"{marked.head[:12]}", file=out)
+    if args.until is not None:
+        from . import reaching
+
+        try:
+            reaching.parse(args.until, round_name=marked.name)
+        except BadArgument:
+            print(_until_unread(), file=out)
     _warn_of(marked.failed, args.prog, args.verb)
     return codes.OK
+
+
+def _until_unread() -> str:
+    """The note for a done-when wait whose `until` code can't read."""
+    from . import reaching
+
+    return ("code can't read this wait, so no look tells the lead when it comes; one it "
+            f"reads is {reaching.FORMS}")
 
 
 def _mark_fixed(args, out) -> int:
@@ -2453,7 +2469,7 @@ def _declare_fold(verbs) -> None:
 
 
 def _fold(args, out) -> int:
-    from . import freezing, sizing, tracing
+    from . import freezing, later_words, sizing, tracing, versions
 
     frozen = freezing.freeze(args.round, by=_actor(args),
                              records_only=args.records_only, record=args.record)
@@ -2472,6 +2488,10 @@ def _fold(args, out) -> int:
     for one in frozen.over_cap:
         for line in sizing.over_cap_lines(one, frozen.caps):
             print(line, file=out)
+    previous = (versions.file(frozen.file.parent.parent, frozen.version - 1)
+                if frozen.version > 1 else None)
+    for line in later_words.notes(frozen.file, frozen.name.partition("/")[0], before=previous):
+        print(line, file=sys.stderr)
     _warn_of(frozen.failed, args.prog, args.verb)
     return codes.OK
 
@@ -2546,7 +2566,7 @@ def _declare_verdict(verbs) -> None:
 
 
 def _verdict(args, out) -> int:
-    from . import decisions, switches, verdicts, versions, waits
+    from . import decisions, later_words, switches, verdicts, versions, waits
 
     done = verdicts.record(args.round, args.report, by=_actor(args))
     one = done.verdict
@@ -2568,6 +2588,8 @@ def _verdict(args, out) -> int:
               f"design, {one.pass_} pass by {one.by}, model {one.model}", file=out)
     print(f"report: {one.report}", file=out)
     print(f"sha256: {one.sha256}", file=out)
+    for line in later_words.notes(Path(args.report), done.name.partition("/")[0]):
+        print(line, file=sys.stderr)
     if one.flags:
         print(f"flags: {', '.join(one.flags)}", file=out)
     for decision in done.decisions:
@@ -2588,6 +2610,8 @@ def _verdict(args, out) -> int:
             print(f"waiting item {wait.key}, open: {wait.text}", file=out)
             print(f"  waits on the operator; once done: "
                   f"{waits.mark_line(done.name, wait.key)}", file=out)
+            if wait.until and waits.until_of(wait, done.name) is None:
+                print(f"  {_until_unread()}", file=out)
         if done.event.get("waits"):
             print(waits.NOTE, file=out)
         for changed in done.hows:
@@ -3604,6 +3628,8 @@ def _finish(args, out) -> int:
         print(f"render: {done.owed}", file=out)
     if done.install is not None:
         print(done.install, file=out)
+    if done.later is not None:
+        print(f"later: {done.later}", file=out)
     _cleanup_lines(done.removed, done.kept, out, done.unscanned)
     if done.branch is not None:
         print(f"branch: {done.branch}", file=out)
@@ -4601,7 +4627,8 @@ def _declare_list(verbs) -> None:
             "step it is at and how many questions it has open and parked; with "
             "--closed, the rounds that have ended. With --waiting: what waits on you "
             "first, the open questions with the rulings made since each was asked, the "
-            "decisions put to you and the jobs; then agents' work, the questions you "
+            "decisions put to you, the jobs and put-off work that needs an answer; "
+            "then agents' work, the questions you "
             "answered that are to be worded, the owed fixes, the misfiled waiting "
             "items, the decisions not put to you, the parked questions and the builds "
             "to look at; with --summary, one line that counts what waits on you. "

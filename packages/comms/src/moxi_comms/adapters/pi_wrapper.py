@@ -39,8 +39,8 @@ from . import hosted_wrapper
 from .pi_adapter import PiAdapter, PiAgent
 from .session import (MINTED_AT_LAUNCH, Session, add_comms_tools_flag, add_steering_flags,
                       additions_for, directors_line, harness_steers, lead_for, shell_line,
-                      split_passthrough, stamp_tools, steering_line, tools_endpoint,
-                      tools_given, tools_line, tools_off)
+                      split_passthrough, stamp_message_file_dir, stamp_tools, steering_line,
+                      tools_endpoint, tools_given, tools_line, tools_off)
 from .word import FAILED, teller
 
 PROG = "moxi-comms-pi"
@@ -176,13 +176,14 @@ def main(argv=None, prog: str = PROG) -> int:
             use_policy=not args.no_policy_directors)
         from ..context import own_comms
 
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
         session = Session(session_id, name=args.name, scope=args.scope,
                           global_=args.global_, project=args.project,
                           directors=full, policy_directors=policy,
                           comms=own_comms(),
                           exit_rule=exit_rule, brief=brief, harness="pi",
-                          steered_by=args.steered_by,
-                          lead=lead_for(args.steered_by, args.lead, full, policy))
+                          steered_by=steered_by,
+                          lead=lead_for(steered_by, args.lead, full, policy))
     except directors_mod.BadDirector as exc:
         print(f"{prog}: {exc}", file=sys.stderr)
         return 2
@@ -190,7 +191,7 @@ def main(argv=None, prog: str = PROG) -> int:
     env = session.env()
     tools_url, tools_why = tools_endpoint()
     answer = None
-    if tools_url is not None and not args.comms_tools:
+    if tools_url is None or not args.comms_tools:
         from . import shell_send
 
         answer = shell_send.answer("pi", cwd=os.getcwd(), env=env, command=session.comms,
@@ -198,6 +199,7 @@ def main(argv=None, prog: str = PROG) -> int:
     given = tools_given(tools_url, asked=args.comms_tools, answer=answer)
     stamp_tools(env, tools_url if given else None,
                 token=MINTED_AT_LAUNCH if args.dry_run else None)
+    stamp_message_file_dir(env, given=given, answer=answer)
     import moxi_turns
 
     try:

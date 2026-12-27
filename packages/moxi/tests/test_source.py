@@ -474,6 +474,8 @@ def test_behind_warns_with_the_update_line_as_its_fix(env_dir, repos, git):
     commit(git, upstream, "packages/a/more.py", "y = 2\n", at=COMMITTED_AT + 7200)
     row = _run.source_row(now=COMMITTED_AT + 3 * 3600)
     assert row.state == "warn" and row.fix == "run the update"
+    assert row.problem == "The source branch has updates for this Moxi installation"
+    assert row.fix_command is None
     assert row.detail == ("behind main by 2 commits that change its packages, "
                           "the oldest 3h old")
     assert cli._source_lines()[0].endswith("(behind by 2)")
@@ -486,6 +488,8 @@ def test_a_dirty_build_warns(env_dir, repos):
     row = _run.source_row()
     assert row.state == "warn"
     assert row.detail == f"built from uncommitted changes in {tree.resolve()}"
+    assert row.problem == "This Moxi installation includes uncommitted changes"
+    assert row.fix_command is None
 
 
 def test_an_update_warns_while_it_runs_and_fails_once_stale_or_failed(env_dir, repos):
@@ -496,13 +500,18 @@ def test_an_update_warns_while_it_runs_and_fails_once_stale_or_failed(env_dir, r
     row = _run.source_row(now=2000.0 + source.UPDATE_STALE_S - 1)
     assert row.state == "warn"
     assert row.detail == f"an update has run since {times.moment(2000.0)}"
+    assert row.problem == "A Moxi update is still in progress"
+    assert row.fix_command is None
     stale = _run.source_row(now=2000.0 + source.UPDATE_STALE_S)
     assert stale.state == "fail" and stale.fix == "run the update"
+    assert stale.problem == "The Moxi update did not finish and may have left mixed versions"
+    assert stale.fix_command is None
     assert stale.detail == (f"an update started at {times.moment(2000.0)} and didn't "
                             "finish; it may hold mixed code")
     assert cli._source_lines()[0].endswith("(an update is running)")
     source.write(source.build([tree], state="failed", now=2100.0))
-    assert _run.source_row(now=2101.0).state == "fail"
+    failed = _run.source_row(now=2101.0)
+    assert (failed.state, failed.problem, failed.fix_command) == ("fail", stale.problem, None)
 
 
 def test_a_new_update_after_a_killed_one_runs_and_is_not_stalled(env_dir, repos):
@@ -516,12 +525,16 @@ def test_a_new_update_after_a_killed_one_runs_and_is_not_stalled(env_dir, repos)
     row = _run.source_row(now=started + 1)
     assert row.state == "warn"
     assert row.detail == f"an update has run since {times.moment(started)}"
+    assert row.problem == "A Moxi update is still in progress"
+    assert row.fix_command is None
 
 
 def test_an_unreadable_record_fails_with_the_fault(env_dir):
     put(env_dir, {"format": 9})
     row = _run.source_row()
     assert row.state == "fail" and "unknown format 9" in row.detail
+    assert row.problem == "Moxi could not read the record of where it was installed from"
+    assert row.fix_command is None
     assert "unknown format 9" in cli._source_lines()[0]
 
 
@@ -534,6 +547,8 @@ def test_a_repo_git_can_t_read_warns_and_is_worst(env_dir, repos, tmp_path):
     row = _run.source_row()
     assert row.state == "warn"
     assert row.detail.startswith(f"can't read {tmp_path / 'gone'}: ")
+    assert row.problem == "Moxi could not check for updates in the source repository"
+    assert row.fix_command is None
 
 
 def test_the_doctor_run_holds_the_row_on_module_moxi(env_dir, repos):
@@ -546,6 +561,8 @@ def test_the_doctor_run_holds_the_row_on_module_moxi(env_dir, repos):
     assert [(row.module, row.state) for row in found] == [("moxi", "ok")]
     before = rows[rows.index(found[0]) - 1]
     assert (before.module, before.name) == ("moxi", "setup versions")
+    assert before.problem == "The setup record has the wrong format"
+    assert before.fix_command is None
 
 
 # -- how git is asked ----------------------------------------------------------------------

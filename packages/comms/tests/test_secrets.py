@@ -17,6 +17,7 @@ import os
 import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import keyring.backend
 import keyring.errors
@@ -551,6 +552,298 @@ def test_only_a_locked_keychain_gets_the_unlock_line(profile, monkeypatch):
     assert "unlock" not in str(raised.value)
 
 
+@pytest.mark.parametrize("act", ["get", "put", "delete"])
+@pytest.mark.parametrize("locked_part", ["collection", "item", "race"])
+def test_secret_service_checks_collection_item_and_race_without_unlock(
+        monkeypatch, act, locked_part):
+    from keyring.backends import SecretService
+
+    from moxi_comms import _keychain
+
+    class LockedByService(Exception):
+        name = "org.freedesktop.Secret.Error.IsLocked"
+
+    def reject_race():
+        assert locked_part == "race"
+        raise LockedByService()
+
+    def prompt(*_args):
+        pytest.fail("the keyring must not request an unlock")
+
+    item = SimpleNamespace(is_locked=lambda: locked_part == "item", unlock=prompt,
+                           get_secret=reject_race, delete=reject_race)
+    conn = SimpleNamespace(close=lambda: None)
+    collection = SimpleNamespace(connection=conn, is_locked=lambda: locked_part == "collection",
+                                 search_items=lambda _attrs: iter((item,)), unlock=prompt,
+                                 create_item=lambda *_args, **_kwargs: reject_race())
+    storage = SimpleNamespace(dbus_init=lambda: conn, Collection=lambda _conn: collection,
+                              collection=SimpleNamespace(exec_prompt=prompt),
+                              item=SimpleNamespace(exec_prompt=prompt),
+                              util=SimpleNamespace(exec_prompt=prompt),
+                              ItemNotFoundException=LookupError)
+    keyring_type = SecretService.Keyring
+    monkeypatch.setattr(keyring_type, "get_preferred_collection",
+                        keyring_type.get_preferred_collection)
+    monkeypatch.setattr(keyring_type, "unlock", keyring_type.unlock)
+    monkeypatch.setattr(SecretService, "secretstorage", storage, raising=False)
+    monkeypatch.setattr(_keychain, "_backend", lambda _backend: keyring_type())
+    monkeypatch.setattr(_keychain.sys, "platform", "linux")
+
+    status, _detail = _keychain._operate(act, "test", "user", "value", allow_prompt=False)
+    assert status == ("item-locked" if locked_part == "item" else "locked")
+
+
+@pytest.mark.parametrize(("act", "outcome", "allow_prompt"), [
+    ("get", "unlocked", True),
+    ("put", "unlocked", True),
+    ("delete", "unlocked", True),
+    ("delete", "relocked", True),
+    ("get", "dismissed", True),
+    ("get", "waiting", True),
+    ("get", "unlocked", False),
+])
+@pytest.mark.parametrize("locked_part", ["collection", "item"])
+def test_secret_service_offers_one_terminal_unlock(
+        monkeypatch, act, outcome, allow_prompt, locked_part):
+    from keyring.backends import SecretService
+
+    from moxi_comms import _keychain
+
+    locked = True
+    seen = []
+
+    def prompt(_conn, _path):
+        nonlocal locked
+        seen.append("prompt")
+        if outcome == "waiting":
+            raise TimeoutError
+        locked = outcome == "dismissed"
+        return locked, ("ao", [])
+
+    def unlock():
+        seen.append("unlock")
+        dismissed, _result = storage.util.exec_prompt(conn, "/prompt")
+        return dismissed
+
+    def get_secret():
+        nonlocal locked
+        assert not locked
+        seen.append("get")
+        locked = outcome == "relocked"
+        return b"stored"
+
+    def put(_label, _attrs, value, *, replace):
+        assert not locked and value == "test-value" and replace
+        seen.append("put")
+
+    def delete():
+        if locked:
+            raise storage.LockedException
+        seen.append("delete")
+
+    item = SimpleNamespace(is_locked=lambda: locked and locked_part == "item", unlock=unlock,
+                           get_secret=get_secret, delete=delete)
+    conn = SimpleNamespace(close=lambda: None)
+    collection = SimpleNamespace(
+        connection=conn, is_locked=lambda: locked and locked_part == "collection",
+        search_items=lambda _attrs: iter((item,)), unlock=unlock, create_item=put)
+    class LockedException(Exception):
+        pass
+
+    storage = SimpleNamespace(dbus_init=lambda: conn, Collection=lambda _conn: collection,
+                              collection=SimpleNamespace(exec_prompt=prompt),
+                              item=SimpleNamespace(exec_prompt=prompt),
+                              util=SimpleNamespace(exec_prompt=prompt),
+                              ItemNotFoundException=LookupError, LockedException=LockedException)
+    keyring_type = SecretService.Keyring
+    monkeypatch.setattr(keyring_type, "get_preferred_collection",
+                        keyring_type.get_preferred_collection)
+    monkeypatch.setattr(keyring_type, "unlock", keyring_type.unlock)
+    monkeypatch.setattr(SecretService, "secretstorage", storage, raising=False)
+    monkeypatch.setattr(_keychain, "_backend", lambda _backend: keyring_type())
+    monkeypatch.setattr(_keychain.sys, "platform", "linux")
+
+    status, answer = _keychain._operate(
+        act, "test", "user", "test-value", allow_prompt=allow_prompt)
+    expected_lock = "locked" if locked_part == "collection" else "item-locked"
+    if not allow_prompt:
+        assert status == expected_lock
+        assert seen == []
+    elif outcome == "unlocked":
+        assert (status, answer) == ("ok", "stored" if act == "get" else True)
+        assert seen == ["unlock", "prompt", *(["get"] if act == "delete" else []), act]
+    else:
+        assert status == ("locked" if outcome == "relocked" else expected_lock)
+        assert seen == ["unlock", "prompt", *(["get"] if outcome == "relocked" else [])]
+
+
+@pytest.mark.parametrize(("act", "outcome", "allow_prompt"), [
+    ("get", "unlocked", True),
+    ("put", "unlocked", True),
+    ("delete", "unlocked", True),
+    ("get", "dismissed", True),
+    ("get", "waiting", True),
+    ("get", "unlocked", False),
+])
+def test_macos_offers_one_terminal_unlock(monkeypatch, act, outcome, allow_prompt):
+    import ctypes
+    import ctypes.util
+
+    from keyring.backends import macOS
+
+    from moxi_comms import _keychain
+
+    locked = True
+    seen = []
+
+    def copy_default(result):
+        result._obj.value = 12
+        return 0
+
+    def status(keychain, result):
+        assert keychain.value == 12
+        result._obj.value = 0 if locked else 1
+        return 0
+
+    def unlock(keychain, length, password, use_password):
+        nonlocal locked
+        assert keychain.value == 12 and length == 0 and password is None and use_password == 0
+        assert "forbid" not in seen
+        seen.append("unlock")
+        if outcome == "waiting":
+            raise TimeoutError
+        locked = outcome == "dismissed"
+        return -128 if locked else 0
+
+    def forbid(allowed):
+        assert allowed == 0
+        seen.append("forbid")
+        return 0
+
+    def release(keychain):
+        assert keychain.value == 12
+        seen.append("release")
+
+    class Keyring:
+        def get_password(self, _service, _user):
+            assert not locked
+            seen.append("get")
+            return "stored"
+
+        def set_password(self, _service, _user, value):
+            assert not locked and value == "test-value"
+            seen.append("put")
+
+        def delete_password(self, _service, _user):
+            assert not locked
+            seen.append("delete")
+
+    security = SimpleNamespace(SecKeychainCopyDefault=copy_default, SecKeychainGetStatus=status,
+                               SecKeychainUnlock=unlock, SecKeychainSetUserInteractionAllowed=forbid,
+                               CFRelease=release)
+    monkeypatch.setattr(ctypes.util, "find_library", lambda _name: "fake-security")
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: security)
+    monkeypatch.setattr(macOS, "Keyring", Keyring)
+    monkeypatch.setattr(_keychain, "_backend", lambda _backend: Keyring())
+    monkeypatch.setattr(_keychain.sys, "platform", "darwin")
+
+    result = _keychain._operate(act, "test", "user", "test-value", allow_prompt=allow_prompt)
+    if not allow_prompt:
+        assert result[0] == "locked"
+        assert seen == ["forbid", "release"]
+    elif outcome == "unlocked":
+        assert result == ("ok", "stored" if act == "get" else True)
+        assert seen == ["unlock", "forbid", "release", *(["get"] if act == "delete" else []), act]
+    else:
+        assert result[0] == "locked"
+        assert seen == ["unlock", "release"]
+
+
+@pytest.mark.parametrize(("status", "words"), [
+    ("locked", "unlock the desktop keyring"),
+    ("timeout", "did not answer in time"),
+])
+def test_send_check_and_teller_dry_run_report_the_keyring(rig, monkeypatch, status, words):
+    from moxi_comms import _keychain, api, reserved
+
+    reserved.register("ticker", chain=secrets.from_config())
+    reserved.reconcile(declared={"launcher": ["console"]})
+    to = "main@proj-a"
+    before = len(rig.record.history(rig.names_channel))
+    chain = secrets.build(["keychain"], env={}, keychain=object())
+    monkeypatch.setattr(secrets, "from_config", lambda **_kwargs: chain)
+    monkeypatch.setattr(secrets, "_recent_failure", None)
+    monkeypatch.setattr(secrets, "sys", SimpleNamespace(platform="linux"))
+    checked = []
+
+    def request(act, service, user, value, *, allow_prompt, backend):
+        assert not allow_prompt
+        checked.append((act, user))
+        return status, None
+
+    monkeypatch.setattr(_keychain, "request", request)
+    code, out = rig.cli(["send", "--as", "ticker", to, "notice", "--check"])
+    assert code != 0 and words in out, out
+    told = api.tell("launcher", "console", ("notice",), to, "notice", dry_run=True)
+    assert told.state == "would-send"
+    (send,) = told.sends
+    assert send.state == "trying" and words in send.why
+    assert [act for act, _user in checked] == ["get", "get"]
+    assert len(rig.record.history(rig.names_channel)) == before
+
+
+def test_silent_keyring_helper_is_terminated_at_the_deadline(monkeypatch):
+    from moxi_comms import _keychain
+
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "fake")
+    monkeypatch.setattr(secrets, "_recent_failure", None)
+    monkeypatch.setattr(_keychain, "_HELPER_WORDS",
+                        (sys.executable, "-P", "-c", "import time; time.sleep(20)"))
+    monkeypatch.setattr(_keychain, "TIMEOUT_S", 0.2)
+    with pytest.raises(secrets.KeyringUnavailable, match="did not answer in time") as raised:
+        with secrets.keyring_pass():
+            secrets.KeychainResolver().get(SECRET_ID, owner=OWNER)
+    assert raised.value.code == "keyring-timeout"
+
+
+@pytest.mark.parametrize(("phase", "code", "words"), [
+    ("waiting", "keyring-locked", "unlock the desktop keyring"),
+    ("stalled", "keyring-timeout", "did not answer in time"),
+    ("done", None, None),
+])
+def test_terminal_keyring_deadline_distinguishes_a_pending_unlock(
+        monkeypatch, phase, code, words):
+    from moxi_comms import _keychain
+
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "fake")
+    monkeypatch.setattr(secrets.terminal, "person", lambda: True)
+    monkeypatch.setattr(secrets, "sys", SimpleNamespace(platform="linux"))
+    helper = f"""
+import time
+from moxi_comms import _keychain
+
+def operate(*args, on_unlock, **kwargs):
+    on_unlock(waiting=True)
+    if {phase!r} != 'waiting':
+        on_unlock(waiting=False)
+    if {phase!r} != 'done':
+        time.sleep(20)
+    return 'ok', 'stored'
+
+_keychain._operate = operate
+_keychain._main()
+"""
+    monkeypatch.setattr(_keychain, "_HELPER_WORDS", (sys.executable, "-P", "-c", helper))
+    monkeypatch.setattr(_keychain, "PROMPT_TIMEOUT_S", 1.5)
+    chain = secrets.KeychainResolver()
+    if code is None:
+        assert chain.get(SECRET_ID, owner=OWNER) == {"value": "stored", "note": ""}
+        return
+    with pytest.raises(secrets.KeyringUnavailable, match=words) as raised:
+        chain.get(SECRET_ID, owner=OWNER)
+    assert raised.value.code == code
+
+
 def test_no_comms_test_reaches_the_real_keychain():
     # A test that reached the real backend would write the box's own keychain (on a
     # Windows runner, its Credential Manager). The suite's fence hands every test, and
@@ -558,7 +851,7 @@ def test_no_comms_test_reaches_the_real_keychain():
     import keyring.backends.null
 
     assert isinstance(keyring.get_keyring(), keyring.backends.null.Keyring)
-    assert secrets.KeychainResolver().backend() is None
+    assert not secrets.KeychainResolver().available()
     assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
     child = subprocess.run(
         [sys.executable, "-c", "import keyring; print(type(keyring.get_keyring()).__module__)"],

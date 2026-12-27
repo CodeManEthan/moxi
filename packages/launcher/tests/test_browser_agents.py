@@ -34,6 +34,7 @@ from playwright.sync_api import expect
 import launcher_page_kit as kit
 from moxi_dev.testing import toml_string
 from moxi_launcher import presets
+from test_browser_start_cost import COUNT, TEXTS, _count, _row, _texts
 
 # ui is the launcher's optional module: its test kit is taken only where it is installed.
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
@@ -77,6 +78,10 @@ def _home(page):
 
 def _agents(page):
     return _home(page).locator("[data-section=agents] moxi-launcher-agents")
+
+
+def _save_status(agents):
+    return agents.locator("[data-save-status]")
 
 
 def _open(desk, ui_contexts, width: int = 1440):
@@ -174,6 +179,7 @@ def test_all_agents_keeps_a_row_level_when_wide_and_its_words_whole_on_a_phone(d
 
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 def test_all_agents_with_data_cuts_off_no_text_at_any_width(no_pins, ui_contexts, ui_render):
     desk = no_pins
     kit.session(desk).post(PIN_ACT, {"act": "add", "kind": "agent", "key": "planner", "label": "planner"})
@@ -185,6 +191,7 @@ def test_all_agents_with_data_cuts_off_no_text_at_any_width(no_pins, ui_contexts
 
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 def test_new_agent_with_a_long_agents_dir_cuts_off_no_text_at_any_width(
         desk, ui_contexts, set_agents_dir, ui_clip_check):
     long_dir = set_agents_dir(Path("a-folder-whose-name-runs-on-for-a-while",
@@ -227,7 +234,7 @@ def test_new_agent_saves_a_seat_preset_in_a_project(desk, ui_contexts):
         "It works in proj-a: each launch starts in that project's folder.")
     with page.expect_response(lambda answer: answer.url.endswith("/m/launcher/api/preset")):
         form.get_by_role("button", name="Save agent").click()
-    expect(agents.get_by_role("status")).to_have_text("Saved scout. Start it from its tile.")
+    expect(_save_status(agents)).to_have_text("Saved scout. Start it from its tile.")
     expect(form).to_have_count(0)
     saved = tomllib.loads(presets.path(env=desk.env).read_text())["seat"]["scout"]
     assert saved == {"identity": "scout", "project": "proj-a"}, saved
@@ -276,6 +283,119 @@ def _new_form(page):
     return agents, form
 
 
+def _start_cost_routes(page, *, defaults=()):
+    page.route(TEXTS, lambda route: route.fulfill(json=_texts(off=list(defaults))))
+
+    def answer(route):
+        off = route.request.post_data_json.get("off", defaults)
+        rows = [
+            _row("memory", "Memory", None, is_off=True, about="it won't read your memory"),
+            _row("notes", "Notes", None, is_off=True, about="it won't read your notes"),
+        ]
+        if "memory" not in off:
+            rows[0] = _row("memory", "Memory", 65, about="grows to about 250")
+        if "notes" not in off:
+            rows[1] = _row("notes", "Notes", 42)
+        rows.append(_row("launcher", "Launcher", 100, fixed="always there"))
+        route.fulfill(json=_count(sum(row["tokens"] or 0 for row in rows), rows=rows,
+                                  unlisted=[name.capitalize() for name in defaults]))
+
+    page.route(COUNT, answer)
+
+
+@pytest.mark.parametrize("place", ["own", "project", "none"])
+def test_new_agent_saves_the_switches_in_each_place(desk, ui_contexts, set_agents_dir, place):
+    if place != "none":
+        set_agents_dir(Path("agents"))
+    defaults = ["memory"] if place == "project" else []
+    if defaults:
+        file = presets.path(env=desk.env)
+        file.write_text('[defaults]\nstart_text_off = ["memory"]\n\n' + file.read_text())
+    page, _ = _open(desk, ui_contexts)
+    _start_cost_routes(page, defaults=defaults)
+    agents, form = _new_form(page)
+    cost = form.get_by_role("group", name="At its start")
+    status = cost.get_by_role("status")
+    expect(status).to_have_text(re.compile(r"tokens from Moxi, for a new name$"))
+    with page.expect_response(lambda answer: answer.url.endswith("/api/start-count")
+                              and answer.request.post_data_json["launch"]["values"]["identity"] == "cost-scout") as counted:
+        form.get_by_label("Name").fill("  cost-scout  ")
+        if place == "project":
+            form.get_by_label("In one of my projects").check()
+            form.get_by_role("combobox").select_option("proj-a")
+    expected_project = {"project": "proj-a"} if place == "project" else {}
+    assert counted.value.request.post_data_json == {
+        "launch": {"values": {"identity": "cost-scout", **expected_project}},
+        "own_folder": place == "own",
+    }
+    expect(status).to_have_text(re.compile(r"tokens from Moxi$"))
+    cost.get_by_role("switch", name="Memory").click()
+    form.get_by_role("button", name="Save agent").click()
+    expect(_save_status(agents)).to_contain_text("Saved cost-scout.")
+    expect(form).to_have_count(0)
+    saved = tomllib.loads(presets.path(env=desk.env).read_text())["seat"]["cost-scout"]
+    project = {"project": "cost-scout"} if place == "own" else expected_project
+    assert saved == {"identity": "cost-scout", **project, "start_text_off": [] if defaults else ["memory"]}
+
+
+def test_new_agent_saves_while_counting_and_keeps_switches_after_refusal(desk, ui_contexts, set_agents_dir):
+    set_agents_dir(Path("agents"))
+    page, _ = _open(desk, ui_contexts)
+    _start_cost_routes(page)
+    count = _held(page, "/m/launcher/api/start-count")
+    save = _held(page, NEW_AGENT)
+    with page.expect_request(COUNT):
+        _, form = _new_form(page)
+    cost = form.get_by_role("group", name="At its start")
+    memory = cost.get_by_role("switch", name="Memory")
+    form.get_by_label("Name").fill("held-count")
+    memory.click()
+    expect(memory).not_to_be_checked()
+    expect(cost.get_by_role("status")).to_have_text("counting")
+    with page.expect_request(f"**{NEW_AGENT}") as sent:
+        form.get_by_role("button", name="Save agent").click()
+    assert sent.value.post_data_json == {"name": "held-count", "start_text_off": ["memory"]}
+    expect(memory).to_be_disabled()
+    _answered(save, {"refused": {"problem": "The name is taken."}, "left": []})
+    expect(form.get_by_role("alert")).to_have_text("The name is taken.")
+    expect(memory).to_be_enabled()
+    expect(memory).not_to_be_checked()
+
+    form.get_by_role("button", name="Cancel").click()
+    expect(form).to_have_count(0)
+    with page.expect_request(TEXTS), page.expect_request(COUNT):
+        _, form = _new_form(page)
+    expect(form.get_by_label("Name")).to_have_value("")
+    expect(form.get_by_role("switch", name="Memory")).to_be_checked()
+    expect(cost.get_by_role("status")).to_have_text("counting")
+    assert len(count) == 2
+
+
+@pytest.mark.render
+def test_new_agent_with_start_cost_and_instruction_files_renders_whole(
+        desk, ui_contexts, set_agents_dir, ui_render, monkeypatch):
+    set_agents_dir(Path("agents for the members of the research team"))
+
+    def fill(page):
+        _start_cost_routes(page, defaults=["notes"])
+        _, form = _new_form(page)
+        form.get_by_label("Name").fill("research-helper")
+        cost = form.get_by_role("group", name="At its start")
+        expect(cost.get_by_role("status")).to_have_text("About 165 tokens from Moxi")
+        expect(cost.get_by_text("Your own instruction files:", exact=False)).to_be_visible()
+
+    page, _ = _open(desk, ui_contexts)
+    fill(page)
+    open_page = _browser._open_page
+
+    def open_new_agent(page, module, route):
+        open_page(page, module, "")
+        fill(page)
+
+    monkeypatch.setattr(_browser, "_open_page", open_new_agent)
+    ui_render(page, module="ui", route="#agents/new")
+
+
 def test_its_own_place_makes_the_dir_and_the_tile_and_all_agents_say_so(desk, ui_contexts, set_agents_dir):
     where = set_agents_dir(Path("agents"))
     page, _ = _open(desk, ui_contexts)
@@ -290,7 +410,7 @@ def test_its_own_place_makes_the_dir_and_the_tile_and_all_agents_say_so(desk, ui
     with page.expect_response(lambda answer: answer.url.endswith(NEW_AGENT)):
         form.get_by_role("button", name="Save agent").click()
     agent_dir = where / "Tax-Helper"
-    expect(agents.get_by_role("status")).to_have_text(
+    expect(_save_status(agents)).to_have_text(
         f"Saved Tax-Helper. Its folder is {agent_dir}. Start it from its tile.")
     assert agent_dir.is_dir()
     seat = tomllib.loads(presets.path(env=desk.env).read_text())["seat"]["Tax-Helper"]
@@ -330,7 +450,7 @@ def test_a_double_press_sends_one_request(desk, ui_contexts, set_agents_dir):
     page.on("request", lambda request: sent.append(request.url) if request.url.endswith(NEW_AGENT) else None)
     with page.expect_response(lambda answer: answer.url.endswith(NEW_AGENT)):
         form.get_by_role("button", name="Save agent").evaluate("(button) => { button.click(); button.click(); }")
-    expect(agents.get_by_role("status")).to_contain_text("Saved twice.")
+    expect(_save_status(agents)).to_contain_text("Saved twice.")
     page.wait_for_timeout(300)
     assert len(sent) == 1, sent
 
@@ -350,8 +470,8 @@ def test_two_pages_with_one_name_at_once_make_it_once(desk, ui_contexts, set_age
     for _, form in forms:
         form.get_by_role("button", name="Save agent").evaluate("(button) => button.click()")
     for agents, form in forms:
-        expect(agents.get_by_role("status").or_(form.get_by_role("alert"))).to_be_visible()
-    saved = [agents.get_by_role("status").count() for agents, _ in forms]
+        expect(_save_status(agents).or_(form.get_by_role("alert"))).to_be_visible()
+    saved = [_save_status(agents).count() for agents, _ in forms]
     alerts = [form.get_by_role("alert").count() for _, form in forms]
     assert sorted(saved) == [0, 1] and sorted(alerts) == [0, 1], (saved, alerts)
     assert [p.name.casefold() for p in where.iterdir() if p.name.casefold() == "pair"] == ["pair"]
@@ -392,6 +512,7 @@ def test_a_dropped_answer_says_it_isnt_known_whether_it_was_saved(desk, ui_conte
 def test_the_keyboard_alone_gets_through_the_form(desk, ui_contexts, set_agents_dir):
     where = set_agents_dir(Path("agents"))
     page, _ = _open(desk, ui_contexts)
+    _start_cost_routes(page)
     agents = _agents(page)
     agents.get_by_role("button", name="New agent").focus()
     page.keyboard.press("Enter")
@@ -399,16 +520,32 @@ def test_the_keyboard_alone_gets_through_the_form(desk, ui_contexts, set_agents_
     expect(form.get_by_label("Name")).to_be_focused()
     expect(form.get_by_role("button", name="Save agent")).to_be_enabled()
     page.keyboard.type("keyed")
+    cost = form.get_by_role("group", name="At its start")
+    status = cost.get_by_role("status")
+    expect(status).to_have_text("About 207 tokens from Moxi")
     tab(page)
     expect(form.get_by_label("Its own folder")).to_be_focused()
+    tab(page)
+    memory = cost.get_by_role("switch", name="Memory")
+    expect(memory).to_be_focused()
+    page.keyboard.press("Space")
+    expect(status).to_have_text("About 142 tokens from Moxi")
+    expect(memory).to_be_focused()
+    tab(page)
+    notes = cost.get_by_role("switch", name="Notes")
+    expect(notes).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(status).to_have_text("About 100 tokens from Moxi")
+    expect(notes).to_be_focused()
     tab(page)
     expect(form.get_by_label("Pin it to Home")).to_be_focused()
     tab(page)
     expect(form.get_by_role("button", name="Save agent")).to_be_focused()
     with page.expect_response(lambda answer: answer.url.endswith(NEW_AGENT)):
         page.keyboard.press("Enter")
-    expect(agents.get_by_role("status")).to_contain_text("Saved keyed.")
+    expect(_save_status(agents)).to_contain_text("Saved keyed.")
     assert (where / "keyed").is_dir()
+    assert tomllib.loads(presets.path(env=desk.env).read_text())["seat"]["keyed"]["start_text_off"] == ["memory", "notes"]
 
 
 def _held(page, route_path: str) -> list:
@@ -451,7 +588,7 @@ def test_cancel_closes_a_form_whose_save_never_answers_and_a_late_save_is_told(
     page, agents, newer, held = _save_held(desk, ui_contexts, set_agents_dir, "held")
     _answered(held, {"refused": None, "name": "held", "path": "/home/you/agents/held",
                      "left": [], "warnings": []})
-    expect(agents.get_by_role("status")).to_have_text(
+    expect(_save_status(agents)).to_have_text(
         "Saved held. Its folder is /home/you/agents/held. Start it from its tile.")
     # The newer form is as the user left it.
     expect(newer.get_by_label("Name")).to_have_value("newer")
@@ -467,7 +604,7 @@ def test_a_late_refusal_is_told_with_the_name_and_leaves_a_newer_form_alone(
                                  "problem": "The name late is taken by the project Late.",
                                  "hint": "Pick another name."},
                      "name": "late", "path": None, "left": [], "warnings": []})
-    expect(agents.get_by_role("status")).to_have_text(
+    expect(_save_status(agents)).to_have_text(
         "late was not saved. The name late is taken by the project Late. Pick another name.")
     expect(newer.get_by_label("Name")).to_have_value("newer")
     expect(newer.get_by_role("alert")).to_have_count(0)
@@ -673,7 +810,7 @@ def test_pin_it_to_home_ticked_pins_the_new_agent_and_unticked_does_not(no_pins,
     form.get_by_label("Name").fill("pinned-one")
     with page.expect_response(lambda answer: answer.url.endswith(PIN_ACT)):
         form.get_by_role("button", name="Save agent").click()
-    expect(agents.get_by_role("status")).to_have_text("Saved pinned-one. Start it from its tile.")
+    expect(_save_status(agents)).to_have_text("Saved pinned-one. Start it from its tile.")
     assert _kept(desk) == [("agent", "pinned-one")]
     _expect_tiles(page, ["pinned-one"])
     # Unticked, the agent is saved and nothing is pinned.
@@ -685,7 +822,7 @@ def test_pin_it_to_home_ticked_pins_the_new_agent_and_unticked_does_not(no_pins,
     form.get_by_label("Name").fill("unpinned-one")
     with page.expect_response(lambda answer: answer.url.endswith("/m/launcher/api/preset")):
         form.get_by_role("button", name="Save agent").click()
-    expect(agents.get_by_role("status")).to_have_text("Saved unpinned-one. Start it from its tile.")
+    expect(_save_status(agents)).to_have_text("Saved unpinned-one. Start it from its tile.")
     page.wait_for_timeout(500)
     assert sent == []
     assert _kept(desk) == [("agent", "pinned-one")]
@@ -700,7 +837,7 @@ def test_the_box_cant_change_while_a_save_is_out(no_pins, ui_contexts):
     expect(form.locator("[data-saving]")).to_be_visible()
     expect(form.get_by_label("Pin it to Home")).to_be_disabled()
     _answered(held, {"refused": None})
-    expect(agents.get_by_role("status")).to_have_text("Saved waiting. Start it from its tile.")
+    expect(_save_status(agents)).to_have_text("Saved waiting. Start it from its tile.")
     page.unroute("**/m/launcher/api/preset")
 
 
@@ -729,7 +866,7 @@ def test_a_refused_pin_leaves_the_agent_saved_and_says_both(no_pins, ui_contexts
         status=422, content_type="application/json", body=json.dumps({"refused": refusal})))
     form.get_by_label("Name").fill("saved-one")
     form.get_by_role("button", name="Save agent").click()
-    expect(agents.get_by_role("status")).to_have_text(f"Saved saved-one. Start it from its tile. {refusal}")
+    expect(_save_status(agents)).to_have_text(f"Saved saved-one. Start it from its tile. {refusal}")
     expect(form).to_have_count(0)
     assert "saved-one" in tomllib.loads(presets.path(env=no_pins.env).read_text())["seat"]
     assert _kept(no_pins) == []
@@ -963,6 +1100,7 @@ def test_a_wider_read_asks_for_no_more_than_the_server_gives_and_a_refused_one_i
 
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 @pytest.mark.parametrize("scheme", ["light", "dark"])
 def test_all_agents_with_a_long_name_and_a_pin_cuts_off_no_text(far_desk, ui_contexts, ui_clip_check, scheme):
     _unpin_all(far_desk)

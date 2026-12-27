@@ -42,10 +42,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_14():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
+def test_the_announcement_offers_interfaces_2_through_15():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 14
+    assert api.INTERFACE == 15
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -205,7 +205,11 @@ def test_load_finds_comms_and_its_api():
     assert "steers" in api.Recipient.__dataclass_fields__
     assert "takes_steer" in api.RosterRow.__dataclass_fields__
     modules.reset()
-    assert not modules.load("comms", interface=15).ok
+    found = modules.load("comms", interface=15)
+    assert found.api is api
+    assert "steer" in inspect.signature(found.api.send).parameters
+    modules.reset()
+    assert not modules.load("comms", interface=16).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
 
@@ -226,6 +230,7 @@ def test_a_comms_whose_api_does_not_import_is_broken(monkeypatch):
 def test_interface_2_holds_its_names():
     assert set(api.__all__) == {
         "INTERFACE", "send", "check", "Sender", "SendResult", "Recipient", "Refusal",
+        "check_tell_steering",
         "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
         "session", "roster", "owner", "Roster", "Agent", "Standing", "Waiting", "Owner",
         "record_dir", "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE",
@@ -251,7 +256,7 @@ def test_interface_2_holds_its_names():
         "chat_link", "ChatLink", "operator_words", "OperatorWords",
         "keeps_person_mark", "end_replies", "keeps_marked_replies",
         "leaves_start_text_out",
-        "LEAD_ENV", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS",
+        "LEAD_ENV", "MESSAGE_FILE_DIR_ENV", "message_file_dir", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS",
         "COMMS_TOOLS_WRAPPERS"}
     for name in api.__all__:
         assert hasattr(api, name), name
@@ -308,7 +313,7 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
     assert {name: p.default for name, p in params.items()
             if p.kind is inspect.Parameter.KEYWORD_ONLY} == {
         "to_live_agents": False, "to_directors": False, "to_queue_owner": False,
-        "split": False, "expires": None,
+        "split": False, "expires": None, "steer": False,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
         "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
         "dry_run": False, "replies_until": None}
@@ -334,15 +339,16 @@ def test_the_send_and_check_signatures():
         params = inspect.signature(fn).parameters
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
-                                "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "see", "on", "words", "asked"], fn
+                                "standing", "new_name", "steer", "interrupt", "expires",
+                                "ask", "asks", "see", "on", "words", "asked"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
         assert params["timeout_s"].default == 30.0
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
-                                            "no_cap", "standing", "new_name")] == [
-            None, False, None, False, None, False, False, False]
+                                            "no_cap", "standing", "new_name", "steer",
+                                            "interrupt")] == [
+            None, False, None, False, None, False, False, False, False, False]
         assert [params[n].default for n in ("ask", "asks", "see", "on", "words",
                                             "asked")] == [(), (), (), None, None, None]
 
@@ -376,7 +382,7 @@ def test_waiting_has_one_meaning_bound_with_no_endpoint():
 def test_the_scoped_senders_are_pinned():
     params = inspect.signature(api.send_scoped).parameters
     assert list(params) == ["module", "parent", "to", "text", "word", "expires",
-                            "interrupt", "timeout_s"]
+                            "steer", "interrupt", "timeout_s"]
     assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                for n in list(params)[4:])
     assert list(inspect.signature(api.scoped_sender).parameters) == ["name"]

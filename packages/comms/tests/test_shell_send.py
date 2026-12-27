@@ -1,6 +1,9 @@
 """`shell_send.answer`: whether an agent's shell can send, for each harness, from the
 launch's own words and the harness's saved settings as the launcher reads them, in a
-made-up home and project. Yes leaves comms' tools off; no and can't tell give them."""
+made-up home and project. Yes leaves comms' tools off; no and can't tell give them.
+
+Every launch here may write in the folder for words files, so what a test changes decides.
+What the folder decides has its own part, at the end."""
 
 from __future__ import annotations
 
@@ -35,8 +38,10 @@ def project(tmp_path) -> Path:
 
 
 @pytest.fixture
-def env(home) -> dict[str, str]:
-    return {"HOME": str(home), "USERPROFILE": str(home)}
+def env(home, tmp_path) -> dict[str, str]:
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    return {"HOME": str(home), "USERPROFILE": str(home), "MOXI_LAUNCHER_SCRATCH": str(scratch)}
 
 
 def write_json(path: Path, value) -> Path:
@@ -46,17 +51,23 @@ def write_json(path: Path, value) -> Path:
 
 
 def claude(env, cwd, *flags, command=BARE, platform="linux"):
-    return shell_send.answer("claude", cwd=cwd, env=env, command=command, flags=flags,
+    return shell_send.answer("claude", cwd=cwd, env=env, command=command,
+                             flags=[f"--add-dir={env['MOXI_LAUNCHER_SCRATCH']}", *flags],
                              platform=platform)
 
 
 def codex(env, cwd, options, command=BARE):
+    options = {**options, "config": {**options.get("config", {})}}
+    if (sandbox := options["config"].get("sandbox_workspace_write")) is not None:
+        options["config"]["sandbox_workspace_write"] = {
+            **sandbox, "writable_roots": [env["MOXI_LAUNCHER_SCRATCH"]]}
     return shell_send.answer("codex", cwd=cwd, env=env, command=command, options=options)
 
 
 def opencode(env, cwd, options=None, command=BARE):
-    return shell_send.answer("opencode", cwd=cwd, env=env, command=command,
-                             options=options or {})
+    options = {**(options or {})}
+    options["permission"] = {"external_directory": "allow", **options.get("permission", {})}
+    return shell_send.answer("opencode", cwd=cwd, env=env, command=command, options=options)
 
 
 def full_access():
@@ -106,7 +117,7 @@ def reading(harness="claude", **kw):
 @pytest.mark.parametrize("harness, extra", [
     ("claude", {"flags": ["--permission-mode", "bypassPermissions"]}),
     ("codex", {"options": full_access()}),
-    ("opencode", {}),
+    ("opencode", {"options": {"permission": {"external_directory": "allow"}}}),
     ("pi", {}),
 ])
 @pytest.mark.usefixtures("pi_shell_available")
@@ -773,26 +784,287 @@ def test_rules_in_one_word_split_outside_parentheses():
         "Bash(git push:*)", "Edit", "Write"]
 
 
-def test_a_fake_reading_is_judged_as_the_real_one(project):
+def test_a_fake_reading_is_judged_as_the_real_one(env, project):
+    added = f"--add-dir={env['MOXI_LAUNCHER_SCRATCH']}"
     rules = (saved_rule("ask", "Bash", None, "f", "user", "permissions.ask"),)
-    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
-                            flags=["--permission-mode", "acceptEdits"],
+    got = shell_send.answer("claude", cwd=project, env=env, command=BARE,
+                            flags=[added, "--permission-mode", "acceptEdits"],
                             read=reading(rules=rules), platform="linux")
     assert got.needs_tools
-    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
+    got = shell_send.answer("claude", cwd=project, env=env, command=BARE, flags=[added],
                             read=reading(values=(saved_value("mode", "f", "user",
                                                             "permissions.defaultMode",
                                                             "acceptEdits"),)),
                             platform="linux")
     assert got.sends is True
-    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
-                            flags=["--permission-mode", "acceptEdits"],
+    got = shell_send.answer("claude", cwd=project, env=env, command=BARE,
+                            flags=[added, "--permission-mode", "acceptEdits"],
                             read=reading(unread=(saved_unread("f", "does not parse"),)),
                             platform="linux")
     assert got.sends is None
-    got = shell_send.answer("claude", cwd=project, env={}, command=BARE,
-                            flags=["--permission-mode", "acceptEdits"],
+    got = shell_send.answer("claude", cwd=project, env=env, command=BARE,
+                            flags=[added, "--permission-mode", "acceptEdits"],
                             read=reading(files=(saved_file("m", "managed", is_there=True, harness="claude"),)),
                             platform="linux")
     assert got.sends is None
     assert os.path.isdir(project)
+
+
+# ================================================================ the folder for words files
+
+def add_dir(*dirs):
+    return ["--add-dir", *map(str, dirs)]
+
+
+ACCEPT = ["--permission-mode", "acceptEdits"]
+BYPASS = ["--permission-mode", "bypassPermissions"]
+BLOCKS = {"permissions": {"blockWritesOutsideWorkingDirectories": True}}
+
+
+def judged(env, project, flags, **kw):
+    return shell_send.answer("claude", cwd=project, env=env, command=BARE, flags=flags,
+                             platform="linux", **kw)
+
+
+@pytest.fixture
+def scratch(env) -> Path:
+    return Path(env["MOXI_LAUNCHER_SCRATCH"])
+
+
+@pytest.mark.parametrize("words, sends", [
+    (lambda at, other: add_dir(at), True),
+    (lambda at, other: add_dir(at.parent), True),
+    (lambda at, other: add_dir(other, at), True),
+    (lambda at, other: [*add_dir(other), *add_dir(at)], True),
+    (lambda at, other: [f"--add-dir={at}"], True),
+    (lambda at, other: add_dir(os.path.join(at.parent, "other", "..", at.name)), True),
+    (lambda at, other: [], False),
+    (lambda at, other: add_dir(other), False),
+    (lambda at, other: add_dir(at / "below"), False),
+    (lambda at, other: add_dir(f"{at}-more"), False),
+    (lambda at, other: ["--", *add_dir(at)], False),
+], ids=["itself", "above", "several-values", "repeated", "joined", "unresolved", "none",
+        "another", "below", "same-start", "after-the-separator"])
+def test_accept_edits_sends_only_with_the_dir_among_its_add_dirs(
+        env, project, tmp_path, scratch, words, sends):
+    other = tmp_path / "other"
+    for files_dir in (other, scratch / "below", Path(f"{scratch}-more")):
+        files_dir.mkdir()
+    got = judged(env, project, [*ACCEPT, *words(scratch, other)])
+    assert got.sends is sends and got.lacks_only_dir is not sends
+    if not sends:
+        assert got.why == f"it can't write a message file in {scratch} unasked"
+
+
+def test_an_add_dir_is_read_from_the_working_dir_and_through_links(env, project, tmp_path,
+                                                                      scratch):
+    assert judged(env, project, [*ACCEPT, *add_dir(os.path.join("..", "scratch"))]).sends
+    try:
+        os.symlink(scratch, tmp_path / "link", target_is_directory=True)
+    except OSError:
+        pytest.skip("this account can't make links")
+    assert judged(env, project, [*ACCEPT, *add_dir(tmp_path / "link")]).sends
+
+
+def test_an_add_dirs_case_goes_by_the_disks_own_rule(env, project, scratch):
+    shouted = scratch.with_name(scratch.name.upper())
+    assert judged(env, project, [*ACCEPT, *add_dir(shouted)]).sends is shouted.exists()
+
+
+def test_a_scratch_dir_of_another_launch_is_judged_by_this_ones_add_dirs(env, project,
+                                                                            tmp_path):
+    own = tmp_path / "own"
+    own.mkdir()
+    assert not judged(env, project, [*ACCEPT, *add_dir(own)]).sends
+
+
+def test_without_the_launchers_dir_comms_own_is_the_place(env, home, project):
+    from moxi_comms import message_dir
+
+    del env["MOXI_LAUNCHER_SCRATCH"]
+    env["MOXI_HOME"] = str(home / "moxi")
+    own = message_dir.own_dir(env)
+    got = judged(env, project, ACCEPT)
+    assert got.sends is False and str(own) in got.why and got.lacks_only_dir
+    assert not own.exists(), "asking makes nothing"
+    assert judged(env, project, [*ACCEPT, *add_dir(home)]).sends, "it would lie under it"
+    assert not judged(env, project, [*ACCEPT, *add_dir(own)]).sends, \
+        "Claude Code passes over a folder that isn't there"
+    assert judged(env, project, BYPASS).sends
+
+
+def test_another_sessions_stamp_changes_nothing(env, project, scratch):
+    env["MOXI_COMMS_MESSAGE_FILE_DIR"] = "cwd"
+    assert judged(env, project, ACCEPT).sends is False
+    assert judged(env, project, [*ACCEPT, *add_dir(scratch)]).sends
+
+
+def test_with_no_dir_at_all_the_working_dir_is_judged(env, project, monkeypatch):
+    from moxi_comms import message_dir
+
+    monkeypatch.setattr(message_dir, "unstamped_dir", lambda env, *, cwd=None: None)
+    assert judged(env, project, ACCEPT).sends
+    assert shell_send.answer("opencode", cwd=project, env=env, command=BARE).sends
+
+
+def test_only_a_launch_that_lacks_nothing_else_says_so(env, project):
+    for flags in ([], [*ACCEPT, "--disallowedTools", "Bash"], [*ACCEPT, "--tools", "Read"]):
+        got = judged(env, project, flags)
+        assert got.needs_tools and not got.lacks_only_dir
+    assert not shell_send.answer("claude", cwd=project, env=env, command=SPACED,
+                                 flags=ACCEPT, platform="linux").lacks_only_dir
+
+
+@pytest.mark.parametrize("where", ["user", "project", "launch"])
+def test_a_setting_that_keeps_the_file_tools_inside_binds_bypass_too(env, home, project,
+                                                                    scratch, where):
+    flags = list(BYPASS)
+    if where == "launch":
+        flags += ["--settings", json.dumps(BLOCKS)]
+    else:
+        write_json((home if where == "user" else project) / ".claude" / "settings.json",
+                   BLOCKS)
+    assert judged(env, project, flags).sends is False
+    assert judged(env, project, [*flags, *add_dir(scratch)]).sends
+
+
+def test_that_setting_switched_off_binds_nothing(env, home, project):
+    write_json(home / ".claude" / "settings.json",
+               {"permissions": {"blockWritesOutsideWorkingDirectories": False}})
+    assert judged(env, project, BYPASS).sends
+
+
+def test_a_dir_a_launch_will_have_needs_not_be_there(env, project, tmp_path):
+    later = tmp_path / "later"
+    assert judged(env, project, [*ACCEPT, *add_dir(later)], files_dir=later).sends
+    assert not judged(env, project, [*ACCEPT, *add_dir(later)]).sends
+    assert not judged(env, project, ACCEPT, files_dir=later).sends
+
+
+@pytest.mark.parametrize("roots, sends", [
+    (lambda at: [str(at)], True), (lambda at: [str(at.parent)], True),
+    (lambda at: ["/nowhere", str(at)], True), (lambda at: [], False),
+    (lambda at: [str(at / "below")], False), (lambda at: "no list", False),
+], ids=["itself", "above", "second", "none", "below", "no-list"])
+def test_workspace_write_sends_only_with_the_dir_among_its_roots(env, project, scratch,
+                                                                    roots, sends):
+    (scratch / "below").mkdir()
+    options = {"sandbox": "workspace-write", "config": {"sandbox_workspace_write": {
+        "network_access": True, "writable_roots": roots(scratch)}}}
+    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options)
+    assert got.sends is sends
+    assert shell_send.answer("codex", cwd=project, env=env, command=BARE,
+                             options=full_access()).sends
+
+
+@pytest.mark.parametrize("matches", [False, True], ids=["redirected", "launchers-stamp"])
+def test_codex_reach_accounts_for_the_scratch_path_in_the_tool_shell(
+        env, project, scratch, tmp_path, matches):
+    from moxi_comms import message_dir
+    from moxi_comms.adapters import codex_wrapper
+
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    shell_dir = scratch if matches else other_dir
+    _flag, stamp = codex_wrapper.option(
+        ["shell_environment_policy", "set", "MOXI_LAUNCHER_SCRATCH"], str(shell_dir))
+    _flag, roots = codex_wrapper.option(
+        ["sandbox_workspace_write", "writable_roots"], [str(scratch)])
+    options = codex_wrapper.preview_options(
+        "workspace-write", ["sandbox_workspace_write.network_access=true", roots, stamp],
+        served=True)
+    shell_env = {**env, **options["config"]["shell_environment_policy"]["set"]}
+    assert message_dir.message_file_dir(shell_env) == shell_dir
+    got = shell_send.answer("codex", cwd=project, env=env, command=BARE, options=options)
+    assert got.sends is (True if matches else None)
+    if not matches:
+        assert "MOXI_LAUNCHER_SCRATCH" in got.why
+
+
+def outside(env, project, rules=None, **more):
+    """OpenCode's answer with `rules` as the launch's `external_directory`."""
+    permission = {} if rules is None else {"external_directory": rules}
+    return shell_send.answer("opencode", cwd=project, env=env, command=BARE,
+                             options={"permission": {**permission, **more}})
+
+
+def test_opencode_sends_only_where_a_rule_allows_the_dir(env, project, scratch, tmp_path):
+    at = scratch.as_posix()
+    assert outside(env, project).sends is False, "it asks by itself"
+    assert outside(env, project, "allow").sends
+    assert outside(env, project, "ask").sends is False
+    for pattern in (f"{at}/*", f"{at}/**", f"{at}*", "*", f"{tmp_path.as_posix()}/*",
+                    f"{scratch}{os.sep}*"):
+        assert outside(env, project, {pattern: "allow"}).sends, pattern
+    for pattern in (at, f"{at}/one.json", f"{at}/below/*", f"{at}-more/*"):
+        assert outside(env, project, {pattern: "allow"}).sends is False, pattern
+
+
+def test_opencodes_last_rule_that_fits_decides(env, project, scratch):
+    at = f"{scratch.as_posix()}/*"
+    assert outside(env, project, {"*": "ask", at: "allow"}).sends
+    assert outside(env, project, {at: "allow", "*": "ask"}).sends is False
+    assert outside(env, project, {at: "allow", "/elsewhere/*": "deny"}).sends
+    assert outside(env, project, {"*": "allow", at: "deny"}).sends is False
+
+
+def test_opencodes_rule_for_every_tool_covers_a_file_outside(env, project, scratch):
+    at = f"{scratch.as_posix()}/*"
+    assert outside(env, project, **{"*": "allow"}).sends
+    assert shell_send.answer("opencode", cwd=project, env=env, command=BARE,
+                             options={"permission": "allow"}).sends
+    # Before the named tool either way of ordering agrees; after it the two differ.
+    first = {"permission": {"*": "allow", "external_directory": {at: "ask"}}}
+    after = {"permission": {"external_directory": {at: "ask"}, "*": "allow"}}
+    assert shell_send.answer("opencode", cwd=project, env=env, command=BARE,
+                             options=first).sends is False
+    assert shell_send.answer("opencode", cwd=project, env=env, command=BARE,
+                             options=after).sends is None
+
+
+def test_opencodes_agent_has_the_last_word(env, project, scratch):
+    at = f"{scratch.as_posix()}/*"
+
+    def run(everyone, own, agent="build"):
+        return shell_send.answer("opencode", cwd=project, env=env, command=BARE, options={
+            "permission": {"external_directory": everyone},
+            "agent": {agent: {"permission": {"external_directory": own}}}}).sends
+
+    assert run("ask", {at: "allow"}) and run("allow", {"/elsewhere/*": "ask"})
+    assert run("allow", {at: "ask"}) is False
+    assert run("allow", {at: "ask"}, agent="other"), "another agent's rules don't count"
+
+
+def test_opencodes_rules_from_two_files_count_only_where_all_allow(env, home, project,
+                                                                  scratch):
+    at = f"{scratch.as_posix()}/*"
+    opencode_file(home, {"permission": {"external_directory": {at: "allow"}}})
+    assert outside(env, project).sends
+    assert outside(env, project, "allow").sends
+    for other in ({"/elsewhere/*": "allow"}, {"*": "ask"}, "ask"):
+        assert outside(env, project, other).sends is None, other
+
+
+def test_opencodes_home_in_a_pattern(env, project):
+    del env["MOXI_LAUNCHER_SCRATCH"]
+    env["MOXI_HOME"] = str(Path(env["HOME"]) / "moxi")
+    for start in ("~", "$HOME"):
+        assert outside(env, project, {f"{start}/*": "allow"}).sends, start
+        assert outside(env, project, {f"{start}/elsewhere/*": "allow"}).sends is False, start
+
+
+@pytest.mark.parametrize("text, pattern, platform, fits", [
+    ("C:/Users/A/s/*", "c:\\users\\a\\*", "win32", True),
+    ("/a/s/*", "/A/s/*", "linux", False), ("/a/s/*", "/?/s/*", "linux", True),
+    ("/a.b/*", "/a?b/*", "linux", True), ("/axb/*", "/a.b/*", "linux", False),
+    ("/a/b/c/*", "/a/*", "linux", True), ("moxi", "moxi *", "linux", True),
+])
+def test_opencodes_wildcards(text, pattern, platform, fits):
+    assert shell_send._opencode_fits(text, pattern, platform) is fits
+
+
+@pytest.mark.usefixtures("pi_shell_available")
+def test_pi_writes_in_either_dir(env, project):
+    assert pi(env, project).sends
+    del env["MOXI_LAUNCHER_SCRATCH"]
+    assert pi(env, project).sends

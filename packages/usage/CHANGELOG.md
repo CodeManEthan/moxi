@@ -2,10 +2,34 @@
 
 ## Unreleased
 
+- With a core that lists what an install chose, `moxi install usage` no longer asks about
+  the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
+  the notices stay off until you turn them on, and the list at the end of the install
+  gives the command for each.
+- Usage explains when Claude Code got no new limits from Anthropic and keeps any
+  previous reading at its original time.
+
+- With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
+  account without a prompt or model request. Direct answers carry Claude Code's fetch
+  time and stay separate from session history.
+- `moxi doctor usage` names the live recipients of notices set to steer when comms
+  says those notices will wait for the turn to end.
+
 - Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
   mentions Grok's own questions, such as the folder trust prompt, when the dashboard
   does not get ready.
 
+- A words-file write in the message-file folder counts toward hand-in once the session
+  record shows it succeeded, even if its file is still on disk.
+
+- A stopped session may also write a words file for `moxi comms send --message-file` where
+  comms has it go: a new `.json` file directly in the folder comms names for the session's
+  message files, with `Write`, or added with `apply_patch` on Codex. Nothing else may be
+  written, edited or read there. usage asks comms for the folder only when such a write is
+  judged outside the hand-in folders; without comms, with one that names no folder, or
+  where that is the working folder, the stop allows what it did. A refused file write says
+  where a words file may go, and `hand_in` counts such a write, and a words file a Codex
+  patch added, also while the file is still there.
 - A stopped Codex session's patch can add a words file only at a new destination.
 
 - A stopped session may run comms' message verbs as the exact comms command comms

@@ -26,12 +26,11 @@
    read of them had begun; step 5 then says that the update did. Where it can't be settled, because the config can't
    be read or written or the index can't be read just now, setup says why, starts nothing
    and returns 1.
-5. **The first full ingest.** It offers to start it, detached, with the line to watch it,
-   and says that a no turns old sessions off (config `ingest.old_sessions`), which it then
-   does; with nobody at the keyboard it prints the line that starts it and turns nothing
-   off. It asks nothing where there is nothing to ask: while the index comes from an export
-   (`import.from`), with old sessions off, once a read of them has begun, or where the
-   person's own config has them on. It says which of these holds, and what to run.
+5. **The first read.** Setup starts or resumes it in the background and says how to
+   check its progress or turn old sessions off. With old sessions off, it starts a read
+   of newer sessions alone. A completed or running read, an index from an export
+   (`import.from`), or an update that just turned old sessions off needs no start.
+   This step asks nothing.
 
 Redaction speed: setup says nothing about secrets' engine. The first full ingest runs
 fast enough on secrets' fallback, and where no ready wheel of the fast engine fits, its
@@ -58,8 +57,8 @@ AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 TURNS_CODEX_CLIENT = "moxi-turns"
 #: The line that turns the ingest timer on.
 TIMER_LINE = "moxi config set memory ingest.timer.enabled true"
-#: The line that starts a full ingest by hand, and the one that watches it.
-INGEST_LINE = "moxi memory ingest --all"
+#: The line that starts a walk by hand, and the one that watches it.
+INGEST_LINE = "moxi memory ingest"
 STATUS_LINE = "moxi memory status"
 #: The line that turns ingest back on after an import.
 UNSET_IMPORT_LINE = "moxi config unset memory import.from"
@@ -90,7 +89,7 @@ def _yes(answer: str) -> bool | None:
     return None
 
 
-def _confirm(ask: Callable[[str], str], question: str) -> bool:
+def confirm(question: str, ask: Callable[[str], str] = _ask) -> bool:
     """True only on a typed yes; three answers that are neither read as no."""
     for _ in range(3):
         answer = _yes(ask(question))
@@ -300,7 +299,7 @@ def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
     _say(out, f"setup can turn it off by setting {AUTO_MEMORY_KEY} to false in {path}. "
               "The file is written back from its parsed form, so its key order and "
               "indentation may change; every other key keeps its value.")
-    if not _confirm(ask, "Turn Claude Code's auto memory off? [y/N] "):
+    if not confirm("Turn Claude Code's auto memory off? [y/N] ", ask):
         _say(out, f"auto memory stays on; to turn it off later, {key_line}")
         return True
     try:
@@ -333,7 +332,7 @@ def settle(out: TextIO, env: Mapping[str, str] | None = None, *,
         return None
 
 
-# -- 5. the first full ingest -----------------------------------------------------------
+# -- 5. the first read -----------------------------------------------------------------
 
 def imported_lines(source: str, *, is_on: bool, moment: float | None,
                    turned_off: bool = False) -> list[str]:
@@ -353,16 +352,26 @@ def imported_lines(source: str, *, is_on: bool, moment: float | None,
     return lines
 
 
-def first_ingest(ask: Callable[[str], str] | None, out: TextIO, moment: float,
-                 env: Mapping[str, str] | None = None, *, turned_off: bool = False) -> bool:
-    """Step 5: offer the first full ingest, started detached, where nothing says already
-    whether old sessions are read. `moment` is when memory was set up here, and
-    `turned_off` says that settling it in this run turned old sessions off. Returns False
-    only when the settings can't be read or written."""
-    from moxi import config
+def _first_read_done(env, *, is_on: bool) -> bool:
+    from . import index, old_sessions
+
+    try:
+        with index.open_read(env) as reader:
+            return (index.meta_get(reader.conn, "first_read") == "1"
+                    and not (is_on and old_sessions.is_marked(reader.conn)))
+    except index.IndexMissing:
+        return False
+
+
+def first_ingest(out: TextIO, moment: float, env: Mapping[str, str] | None = None, *,
+                 turned_off: bool = False) -> bool:
+    """Step 5: start an asked walk when the first read still needs one. `moment` is when
+    memory was set up here. If settling it in this run turned old sessions off, say so
+    and start nothing. Returns False only when the settings can't be read."""
+    from moxi import files
     from moxi.config import ConfigError
 
-    from . import importer, index, old_sessions, settings
+    from . import importer, index, old_sessions, settings, start
     from .clock import show
 
     try:
@@ -388,46 +397,39 @@ def first_ingest(ask: Callable[[str], str] | None, out: TextIO, moment: float,
             return True
         _say(out, f"{said} New ones are read. To read the old ones too: "
                   f"{old_sessions.ENABLE_LINE}")
-        return True
+        if turned_off:
+            return True
     try:
-        has_begun = old_sessions.has_begun(env)
+        reading = files.lock_held(index.writer_lock_path(env))
+        done = _first_read_done(env, is_on=is_on)
     except old_sessions.settle_errors() as exc:
-        _say(out, f"setup can't tell whether your past sessions are read already ({exc}), "
-                  f"so it starts nothing; see: {STATUS_LINE}")
+        _say(out, f"setup can't tell whether the first read is done ({exc}). "
+                  f"See {STATUS_LINE}.")
         return True
-    if has_begun:
-        _say(out, f"memory reads your past sessions already; see how far it is: "
-                  f"{STATUS_LINE}. To keep old sessions out: {old_sessions.DISABLE_LINE}")
+    if done or reading:
+        sessions = "your past sessions" if is_on else "your newer sessions"
+        if done:
+            _say(out, f"Memory has already finished its first read of {sessions}.")
+        else:
+            _say(out, f"A read is already running. See {STATUS_LINE}.")
+        if is_on:
+            _say(out, f"To keep old sessions out, run {old_sessions.DISABLE_LINE}.")
         return True
-    if ask is None or read.source(old_sessions.KEY) != config.DEFAULT:
-        _say(out, f"start the first full ingest with: {INGEST_LINE}; watch it with: "
-                  f"{STATUS_LINE}")
-        return True
-    _say(out, "memory can read your past sessions, so you can search them. It reads every "
-              "transcript once, in the background. On a no it leaves out sessions from "
-              f"before {show(moment)} and reads only newer ones.")
-    if not _confirm(ask, "Start the first full ingest now? [y/N] "):
-        try:
-            config.set_value(settings.MODULE, old_sessions.KEY, value=False,
-                             by=old_sessions.BY)
-        except (ConfigError, OSError) as exc:
-            _say(out, f"old sessions couldn't be turned off, so they are still read: {exc}. "
-                      f"To turn them off: {old_sessions.DISABLE_LINE}")
-            return False
-        _say(out, f"Old sessions are off: memory reads only sessions from {show(moment)} "
-                  f"on. To read the old ones too: {old_sessions.ENABLE_LINE}")
-        return True
-    from . import start
 
     try:
-        pid = start.start_all()
+        start.start_walk(asked=True)
     except Exception as exc:  # noqa: BLE001 - a child that can't start is said
-        _say(out, f"the first full ingest didn't start: {exc}; start it with: "
-                  f"{INGEST_LINE}")
+        _say(out, f"The first read didn't start ({exc}). To start it, run {INGEST_LINE}.")
         return True
-    _say(out, f"asked for the first full ingest in the background (process {pid}); it "
-              "runs now, or, if an ingest holds memory's writer lock, as soon as that "
-              f"ingest ends; watch it with: {STATUS_LINE}")
+    if is_on:
+        _say(out, "Memory started a background read of your past sessions so you can "
+                  "search them. The read sends nothing anywhere. Until it finishes, "
+                  "a search may miss some sessions.")
+    else:
+        _say(out, "Memory started a background read of your newer sessions.")
+    _say(out, f"To check its progress, run {STATUS_LINE}.")
+    if is_on:
+        _say(out, f"To keep old sessions out, run {old_sessions.DISABLE_LINE}.")
     return True
 
 
@@ -472,7 +474,7 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
 
             _say(out, f"{TURNED_OFF} all the same. To read them too: {ENABLE_LINE}")
         return 1
-    ok = first_ingest(ask, out, moment, env, turned_off=bool(turned)) and ok
+    ok = first_ingest(out, moment, env, turned_off=bool(turned)) and ok
     return 0 if ok else 1
 
 

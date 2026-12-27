@@ -228,7 +228,7 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
     assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset(
-        {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
+        {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
     assert module.RESERVED_NAMES == ["comms-notices"]
 
 
@@ -254,7 +254,7 @@ def test_internal_env_is_the_wrapper_wiring_the_secrets_step_and_the_test_seam()
         "MOXI_COMMS_PROJECT", "MOXI_COMMS_OPERATOR", "MOXI_COMMS_SECRET_",
         "MOXI_COMMS_MOCK_BACKEND", "MOXI_COMMS_MCP_TOKEN", "MOXI_COMMS_MCP_URL",
         "MOXI_COMMS_PATH_CLASS", "MOXI_COMMS_SHELL_REACH",
-        "MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD",
+        "MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD", "MOXI_COMMS_MESSAGE_FILE_DIR",
     }
     assert all(why.strip() for why in module.INTERNAL_ENV.values())
 

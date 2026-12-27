@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  aKind, drawnPins, dropMove, emptyWords, fileLine, FIND_MAX, findLines, gapAt, isKeyTooLong, kindsPhrase, matches,
-  moreItem, moreLine, moreWords, nameOf, NO_REPORT, optionStep, pinId, placeWords, readFolded, readOptions, readReport,
+  aKind, actLanded, drawnPins, dropMove, dueAct, emptyWords, fileLine, FIND_MAX, findLines, gapAt, isKeyTooLong, kindsPhrase,
+  matches, moreItem, moreLine, moreWords, nameOf, NO_REPORT, optionStep, pinId, placeWords, readFolded, readOptions,
+  readReport,
   SHOWN_MAX, shownCount, stepMove, stripFit, stripLabel, stripRoom, waitingCount,
 } from "../src/pinned-model.ts";
 
@@ -48,6 +49,34 @@ test("a move by keys goes one place and names the pin that then follows, none at
   assert.equal(stepMove(ids, 3, 1), null, "at the foot nothing happens");
   assert.equal(stepMove(ids, 7, 1), null);
   assert.equal(placeWords("Round 3", 1, 6), "Round 3, 2 of 6");
+});
+
+test("an act is worked out from the order when its turn comes", () => {
+  const ids = ["a", "b", "c", "d", "e"];
+  assert.deepEqual(dueAct(ids, { kind: "step", id: "a", by: 1 }), { kind: "move", before: "c" });
+  assert.deepEqual(dueAct(["b", "a", "c", "d", "e"], { kind: "step", id: "a", by: 1 }), { kind: "move", before: "d" });
+  assert.deepEqual(dueAct(["b", "c", "a", "d", "e"], { kind: "step", id: "a", by: 1 }), { kind: "move", before: "e" });
+  assert.equal(dueAct(["b", "c", "d", "e", "a"], { kind: "step", id: "a", by: 1 }), null);
+  assert.equal(dueAct(ids, { kind: "step", id: "a", by: -1 }), null);
+  assert.equal(dueAct(ids, { kind: "step", id: "gone", by: 1 }), null);
+  assert.deepEqual(dueAct(ids, { kind: "unpin", id: "b" }), { kind: "unpin" });
+  assert.equal(dueAct(ids, { kind: "unpin", id: "gone" }), null);
+  assert.deepEqual(dueAct(ids, { kind: "drop", id: "a", before: "d" }), { kind: "move", before: "d" });
+  assert.deepEqual(dueAct(ids, { kind: "drop", id: "c", before: null }), { kind: "move", before: null });
+  assert.equal(dueAct(ids, { kind: "drop", id: "a", before: "gone" }), null);
+  assert.equal(dueAct(ids, { kind: "drop", id: "gone", before: "d" }), null);
+  assert.equal(dueAct(["b", "a", "c", "d"], { kind: "drop", id: "a", before: "c" }), null);
+  assert.equal(dueAct(["b", "c", "a"], { kind: "drop", id: "a", before: null }), null);
+});
+
+test("the rows show an act once its pin has moved or gone", () => {
+  const ids = ["a", "b", "c", "d"];
+  assert.equal(actLanded(ids, "a", { kind: "move", before: "c" }), false);
+  assert.equal(actLanded(["b", "a", "c", "d"], "a", { kind: "move", before: "c" }), true);
+  assert.equal(actLanded(["b", "c", "d", "a"], "a", { kind: "move", before: null }), true);
+  assert.equal(actLanded(ids, "b", { kind: "unpin" }), false);
+  assert.equal(actLanded(["a", "c", "d"], "b", { kind: "unpin" }), true);
+  assert.equal(actLanded(["b", "c"], "a", { kind: "move", before: "c" }), false);
 });
 
 test("a drop names the pin that then follows, and one that lands where it was moves nothing", () => {

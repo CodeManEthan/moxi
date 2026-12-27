@@ -165,14 +165,17 @@ class Launch(hosted_wrapper.HostedLaunch):
         """The host's environment: `base` (this process's) with comms' variables the
         launch didn't stamp scrubbed, the identity stamp and the claim socket over it,
         where comms' daemon serves the tools the comms command layer one names
-        (`MOXI_COMMS_COMMAND`, with its class), by which usage's stop knows it, and no
-        lifeline. The tools' token and URL are stamped at the fork (`start`)."""
+        (`MOXI_COMMS_COMMAND`, with its class), by which usage's stop knows it,
+        `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when the agent keeps its words files in its
+        working folder (`stamp_message_file_dir`), and no lifeline. The tools' token and
+        URL are stamped at the fork (`start`)."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
         if self.tools_url is not None:
             stamp_command(env, self.comms_path, self.comms_path_class)
+        self.stamp_message_file_dir(env)
         env.pop(moxi_proc.LIFELINE_ENV, None)
         return env
 
@@ -222,14 +225,15 @@ def _named_agent(args, cwd: str) -> opencode_roster.OpenCodeAgent:
         cfg = load()
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
-        lead = lead_for(args.steered_by, args.lead, directors, policy)
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
+        lead = lead_for(steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return opencode_roster.OpenCodeAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         session_file=opencode_roster.session_path(qualified), models=[],
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes, steered_by=args.steered_by, lead=lead)
+        takes_policy_directors=takes, steered_by=steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -294,6 +298,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.steered_by = directors_mod.launch_steered_by(agent.steered_by)
         agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, not args.no_window, []
         cwd = str(agent.cwd)
@@ -326,7 +331,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     choice = _opencode_comms(agent)
     comms_tools = bool(getattr(args, "comms_tools", False))
     answer = None
-    if tools_url is not None and not comms_tools:
+    if tools_url is None or not comms_tools:
         from . import shell_send
 
         answer = shell_send.answer("opencode", cwd=cwd, env=agent.env(),

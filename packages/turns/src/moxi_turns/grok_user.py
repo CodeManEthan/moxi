@@ -693,6 +693,11 @@ def run_hook(env: Mapping[str, str] | None = None, *, stdin: str,
         raise GrokHookError(f"{path} doesn't hold turns' hook")
     args = handler.get("args") or []
     argv = [handler["command"], *[str(a) for a in args]]
+    from .doctor import _READS, _probe_process
+
+    if _READS.get() is not None:
+        return _probe_process(argv, timeout_s=timeout_s, stdin_data=stdin,
+                              env=dict(os.environ if env is None else env))
     return subprocess.run(argv, input=stdin, capture_output=True, text=True,
                           timeout=timeout_s, env=dict(os.environ if env is None else env),
                           check=False, encoding="utf-8", errors="replace")
@@ -730,14 +735,19 @@ def inspect(program: str, *, env: Mapping[str, str] | None = None,
             timeout_s: float = INSPECT_TIMEOUT_S) -> dict:
     """`grok inspect --json`'s object, run in an empty folder made for it within
     `timeout_s`. Raises `GrokHookError` with the reason when Grok can't be asked."""
+    from .doctor import _READS, _probe_process
+
+    argv = [program, "inspect", "--json"]
+    effective = dict(os.environ if env is None else env)
     with tempfile.TemporaryDirectory(prefix="moxi-turns-inspect-",
                                      ignore_cleanup_errors=True) as empty:
         try:
-            ran = subprocess.run([program, "inspect", "--json"], cwd=empty,
-                                 capture_output=True, text=True, timeout=timeout_s,
-                                 env=dict(os.environ if env is None else env),
-                                 stdin=subprocess.DEVNULL, check=False, encoding="utf-8",
-                                 errors="replace")
+            if _READS.get() is not None:
+                ran = _probe_process(argv, cwd=empty, timeout_s=timeout_s, env=effective)
+            else:
+                ran = subprocess.run(argv, cwd=empty, capture_output=True, text=True,
+                                     timeout=timeout_s, env=effective, stdin=subprocess.DEVNULL,
+                                     check=False, encoding="utf-8", errors="replace")
         except subprocess.TimeoutExpired as exc:
             raise GrokHookError(f"grok inspect did not answer within {timeout_s:g} s") \
                 from exc

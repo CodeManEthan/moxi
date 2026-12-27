@@ -2,11 +2,65 @@
 
 ## Unreleased
 
+- `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
+  collection's lock state with a deadline and without starting an unlock prompt.
+- On macOS a run in launchd's own session whose starter has ended is cut off. The first
+  process of that session is launchd, so the process right under it decides: a pid
+  `launchctl list` names was started by launchd and still records, and one it does not
+  name was adopted and does not. A list that can't be read ends the walk unread, as a
+  failed `launchctl list` already did. Linux, Windows and a container whose own first
+  process leads the session are unchanged. A process view answers `started_by_launchd(pid)`
+  for that question.
+- `moxi install` no longer asks about a module's switches, its timers, its skills or its
+  optional extras, and it comes out the same whoever runs it, you or an agent. A new
+  install takes what Enter gave at each question: turns' removal guard goes on, every
+  other switch and every new timer stays off, and no extra is added. Skills are placed
+  only with `--skills`, extras with `--with` or `--all`. What you set or answered before
+  stays, and an update changes no choice: a switch nobody ever answered keeps the value it
+  has. A timer whose command or schedule changed still goes off, and the install says so.
+  A module's own setup may still ask about something that was yours before Moxi.
+- The questions that are left in `moxi install` reach you, and only you, when you type it
+  at your own terminal: a setup's question about something of yours, whether to move a file
+  of yours aside under `--replace`, and those of `--units-only`, which held every such timer
+  and asked nobody. A script you run in your own terminal asks you too. In an install that
+  an agent, a timer or a service runs, or a script with nobody at its terminal, nothing is
+  asked and what is yours stays. `--replace` used to ask in an agent's terminal too.
+- `moxi install --replace` and `moxi uninstall` ask their questions in a Git Bash window on
+  Windows, where they took no for an answer without asking.
+- `moxi install` ends with one list: what is on, what is your own, what is off and what
+  isn't installed, with the command that changes each. An update prints only what is new
+  or changed. What failed stands on top, with the command to run again. The list takes
+  the place of the hints an install printed along the way.
+- `moxi modules --choices`, new, shows that list at any time, `moxi modules --choices
+  MODULE` one module's part of it, and `--json` gives it to a script.
+- Running `moxi install` again after one that was cut off also finishes the setup of each
+  required module and each installed extra that was left without one. It set up only the
+  module you named. The command a stopped install prints now has every option you typed.
+- `moxi config MODULE show --json`: a key's `install` has `settled`, true while the key
+  stands as an install left it and nobody has chosen. `moxi config set` and `unset` of
+  such a key now count as an answer, as `moxi config answer` does.
+- `moxi.choices`, new, for a module's code: `ask_own` asks the person about something of
+  their own during a setup, only at their terminal and only until the setup has finished
+  once; `Choice` is one line of the list; `listed` reads every line. A module adds lines
+  of its own with `CHOICES` in its announcement, which an older core ignores. `QUESTIONS`
+  and `QUESTIONS_YES` keep their form: they now name the switches an install settles and
+  those a new install turns on.
+- Core doctor warnings and failures say what went wrong before showing their detail, with
+  instructions and a separate command where the fix can be run on its own.
+- An agent's run no longer writes the record of your terminal's environment by two ways
+  that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
+  real record (`PermissionError`), where a program with a cleared environment used to
+  reach it; under `MOXI_ANCHOR_HOME`, or with another `path`, it writes as before. And
+  the terminal walk gives a run whose starter has ended as `Undecided`, `N1` with the new
+  `reason` `cut`, where it found nothing before: such a run doesn't record, says so in
+  one line, and fails the person test (`moxi.terminal.person`). A process view handed to
+  the walk needs a `session(pid)` method.
 - `moxi.owned` reads the files each process has mapped from its `maps` on Linux, in place
   of the much slower `smaps`, and names the same files. `mount_table()`, new, reads the
   mount points once, and `tree_problem` and `mount_points` take them as `mounts=`, so a
   listing of thousands of folders reads the table once. `changed_since` walks a large
   tree in less time, with the same answer.
+- `moxi.units` exports `run_unit` and `RUN_UNIT_ENV` for modules that read a unit's run.
 - `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
   one slow row at the end lost them all. The row that says the check did not finish still
   fails, and now says how many rows came and that the rest was not looked at.
@@ -92,8 +146,8 @@
 - `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
   setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
   same for an extra or a required module the install sets up. A value that is refused
-  stops that module's setup and the install exits 1. An install question answered this
-  way isn't asked. A timer's switch isn't taken: the refusal names the `moxi config set`
+  stops that module's setup and the install exits 1. An install choice given this way
+  counts as answered. A timer's switch isn't taken: the refusal names the `moxi config set`
   to run once the module is installed.
 - The documentation for `moxi.store.connect_read_only` explains when SQLite can
   create WAL and SHM sidecars.

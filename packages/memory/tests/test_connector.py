@@ -22,7 +22,7 @@ from moxi import times as moxi_times
 from moxi_dev.testing import far_clock, far_zone, time_settings
 from moxi_sessions import api as sessions_api
 
-from moxi_memory import cli, connector, index, ingest, rows, state
+from moxi_memory import cli, connector, index, ingest, old_sessions, rows, state
 from moxi_memory.connector import tool, walk
 from moxi_memory.connector.redaction import Gate
 
@@ -241,9 +241,33 @@ def test_redact_sets_without_broad_refuses_and_the_search_row_fails(db):
 
 def test_no_index_refuses_and_the_search_row_warns():
     result, fields = search({"words": "deploy"})
-    assert result.refusal == "no-index" and "moxi memory reindex" in result.text
+    assert result.refusal == "no-index" and "moxi install memory --setup-only" in result.text
     memory, _ = provider()
-    assert {r.name: r for r in memory.status()}["search"].level == "warn"
+    row = {r.name: r for r in memory.status()}["search"]
+    assert row.level == "warn" and "moxi install memory --setup-only" in row.text
+
+
+def test_no_index_after_setup_names_ingest():
+    old_sessions.settle(from_setup=True)
+    result, _ = search({"words": "deploy"})
+    assert result.refusal == "no-index" and "moxi memory ingest" in result.text
+
+
+def test_the_search_tool_reports_the_first_read_and_the_switch(db):
+    index.meta_set(db, "first_read", 0)
+    index.meta_set(db, "listed.claude", 3)
+    put(db, "deploy the widgets")
+    result, _ = search({"words": "missing"})
+    assert "Memory hasn't finished reading your past sessions (0 of 3 so far)" in result.text
+    assert "Memory hasn't finished reading your past sessions" in _search_row().text
+
+    old_sessions.settle(from_setup=True)
+    write_config("[ingest]\nold_sessions = false\n")
+    result, _ = search({"words": "missing"})
+    assert "Memory hasn't finished reading your newer sessions" in result.text
+    assert "left out of new reads" in result.text and old_sessions.ENABLE_LINE in result.text
+    result, _ = search({"words": "deploy"})
+    assert "deploy the widgets" in result.text and "left out of new reads" not in result.text
 
 
 def test_a_generation_at_schema_one_refuses_index_unreadable_and_the_row_warns():

@@ -248,7 +248,7 @@ def test_a_message_to_an_idle_thread_is_delivered_named_by_its_digest(rig, launc
     send(rig, "hello planner")
     first = delivered(adapter.fake)[0]
     assert first.steer is False and "hello planner" in first.text
-    assert "[interrupt]" not in first.text
+    assert "[steered]" not in first.text
     assert first.ref is not None and first.ref.isdigit(), "the ref is the digest's id"
     assert wait_until(lambda: adapter.held_ids)
     adapter.fake.end_turn("answer")

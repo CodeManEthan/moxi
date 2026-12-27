@@ -147,7 +147,8 @@ rebuildable: a lost or unreadable record only starts the watch over. A pass hold
 `watch.lock`, so a pass by hand never runs beside the timer's. Every tell goes through
 comms' teller under the launcher's send-only name `console`, keyed, so a pass that stops
 after a send and before its record sends nothing twice. Without comms each tell is printed
-as what would be told, and kept as told.
+as what would be told, and kept as told. At `PASS_TIMEOUT_S` the process reports the
+timeout and exits, including in a dry run. The next pass reads the last complete record.
 """
 
 from __future__ import annotations
@@ -166,6 +167,8 @@ from typing import Any
 from moxi import exit as codes
 from moxi import files, times
 
+from . import pass_deadline
+
 MODULE = "launcher"
 #: The launcher's send-only comms name, which every tell goes under.
 SENDER = "console"
@@ -179,6 +182,7 @@ LOOK = object()
 #: The watch's timer, as `declared` gives it.
 EVERY = "5m"
 COMMAND = "moxi-launcher-watch"
+PASS_TIMEOUT_S = 45.0
 
 #: comms' interfaces: the teller, the queue owner route, and the heads-up.
 TELLER_INTERFACE = 4
@@ -1097,15 +1101,16 @@ def run(*, dry_run: bool = False, now: float | None = None,
     options = {"now": now, "env": env, "comms": comms, "rounds_api": rounds_api,
                "cache": cache, "turns": turns, "directing": directing, "usage": usage,
                "running": running, "say": say}
-    if dry_run:
-        return _pass(dry_run=True, **options)
-    try:
-        with files.lock(lock_path(env), timeout_s=0):
-            found = _pass(dry_run=False, **options)
-    except files.LockTimeout as exc:
-        raise WatchBusy(exc.holder) from None
-    fetched = fetch_unknown(found.estimated, usage=usage, env=env, say=say)
-    return found if fetched is None else replace(found, fetched=fetched)
+    with pass_deadline.exit_after(PASS_TIMEOUT_S, COMMAND, exit_code=codes.ERROR):
+        if dry_run:
+            return _pass(dry_run=True, **options)
+        try:
+            with files.lock(lock_path(env), timeout_s=0):
+                found = _pass(dry_run=False, **options)
+        except files.LockTimeout as exc:
+            raise WatchBusy(exc.holder) from None
+        fetched = fetch_unknown(found.estimated, usage=usage, env=env, say=say)
+        return found if fetched is None else replace(found, fetched=fetched)
 
 
 def fetch_unknown(models: Sequence[str], *, usage: Any = LOOK,

@@ -87,7 +87,11 @@ _SENT = _object({
     "expires_at": {"type": ["integer", "null"]},
     "interrupt": {"type": "boolean"},
     "notes": _STRS,
+    "steer": {"type": "boolean"},
 })
+#: Every answer carries `interrupt` and `steer`, which say the same; the schema lists both
+#: and requires neither, so the tool list stays within its size.
+_SENT["required"] = [k for k in _SENT["required"] if k not in ("interrupt", "steer")]
 
 #: Each tool's `outputSchema`: the `structuredContent` of a result that isn't an error.
 OUTPUTS: dict[str, dict] = {
@@ -122,7 +126,9 @@ def refused(code: str, text: str, **fields) -> CallToolResult:
 
 
 def _send_result(daemon, result: sending.SendResult, *, interrupt: bool) -> CallToolResult:
-    """A send's or a reply's `SendResult` as the tool answers it."""
+    """A send's or a reply's `SendResult` as the tool answers it. `steer` says whether
+    the posted message asks to steer, and `interrupt` says the same, for a client that
+    checks the answer against an output schema it read before `steer` was in it."""
     text = "\n".join(result.lines())
     if result.outcome not in (sending.OUTCOME_SENT, sending.OUTCOME_UNKNOWN):
         refusal = result.refusal or sending.Refusal(result.outcome, text)
@@ -137,6 +143,7 @@ def _send_result(daemon, result: sending.SendResult, *, interrupt: bool) -> Call
         "expires_at": expires_at,
         "interrupt": marked,
         "notes": list(result.notes),
+        "steer": marked,
     })
 
 
@@ -209,7 +216,7 @@ class Tools:
         args = _args(params, reply_to=None if reply_to is None else str(reply_to),
                      work_dir=self.daemon.binding_work_dir(sender.identity))
         result = sending.run(self._context(), args, tags=tags, sender=sender)
-        return _send_result(self.daemon, result, interrupt=bool(params.get("interrupt")))
+        return _send_result(self.daemon, result, interrupt=_steers(params))
 
     def reply(self, identity, claim, params) -> CallToolResult:
         sender = inprocess.bound_sender(self.daemon, claim, identity)
@@ -218,7 +225,7 @@ class Tools:
         args = _args(params, message_id=str(params["message_id"]),
                      work_dir=self.daemon.binding_work_dir(sender.identity))
         result = sending.run(self._context(), args, sender=sender)
-        return _send_result(self.daemon, result, interrupt=bool(params.get("interrupt")))
+        return _send_result(self.daemon, result, interrupt=_steers(params))
 
     def delete(self, identity, claim, params) -> CallToolResult:
         sender = inprocess.bound_sender(self.daemon, claim, identity)
@@ -311,11 +318,14 @@ class Tools:
 
     def _functions(self) -> dict:
         """The async parts, one per tool. Their signatures validate the arguments; the
-        published schemas are `INPUTS`."""
+        published schemas are `INPUTS`. `send` and `reply` also take `interrupt`, which
+        the schemas leave out: a session that read the definitions when they named it
+        goes on sending it, and it means what `steer` means."""
         call = self.call
 
         async def send(to: list[str] | str, text: str, posture: Posture,
-                       expires: str | int | None = None, *, interrupt: bool = False,
+                       expires: str | int | None = None, *, steer: bool = False,
+                       interrupt: bool = False,
                        reply_to: str | int | None = None, new: bool = False,
                        new_name: bool = False, ask: list[str] | None = None,
                        asks: list[str] | None = None, see: list[str] | None = None,
@@ -323,20 +333,21 @@ class Tools:
                        asked: str | None = None) -> CallToolResult:
             return await call(self.send, {
                 "to": to, "text": text, "posture": posture, "expires": expires,
-                "interrupt": interrupt, "reply_to": reply_to, "new": new,
+                "steer": steer, "interrupt": interrupt, "reply_to": reply_to, "new": new,
                 "new_name": new_name, "ask": ask, "asks": asks, "see": see, "on": on,
                 "words": words, "asked": asked})
 
         async def reply(message_id: str | int, text: str, posture: Posture | None = None,
                         expires: str | int | None = None,
-                        *, interrupt: bool = False, ask: list[str] | None = None,
+                        *, steer: bool = False, interrupt: bool = False,
+                        ask: list[str] | None = None,
                         asks: list[str] | None = None, see: list[str] | None = None,
                         on: str | None = None, words: list[str] | None = None,
                         asked: str | None = None) -> CallToolResult:
             return await call(self.reply, {
                 "message_id": message_id, "text": text, "posture": posture,
-                "expires": expires, "interrupt": interrupt, "ask": ask, "asks": asks,
-                "see": see, "on": on, "words": words, "asked": asked})
+                "expires": expires, "steer": steer, "interrupt": interrupt, "ask": ask,
+                "asks": asks, "see": see, "on": on, "words": words, "asked": asked})
 
         async def agents() -> CallToolResult:
             return await call(self.agents, {})
@@ -364,13 +375,19 @@ def _args(params: dict, *, reply_to=None, message_id=None,
     return SimpleNamespace(
         text=str(params["text"]), posture=params.get("posture"), cap=None, no_cap=False,
         audience=None, new=bool(params.get("new")), held=False, standing=False,
-        new_name=bool(params.get("new_name")), interrupt=bool(params.get("interrupt")),
+        new_name=bool(params.get("new_name")), interrupt=_steers(params),
         expires=params.get("expires"), check=False, reply_to=reply_to,
         message_id=message_id, ask=list(params.get("ask") or ()),
         asks=list(params.get("asks") or ()), see=list(params.get("see") or ()),
         on=params.get("on") or None,
         words=params.get("words"), asked=params.get("asked"),
         work_dir=work_dir)
+
+
+def _steers(params: dict) -> bool:
+    """Whether a send or a reply asks to steer: its `steer`, or `interrupt`, the older
+    spelling of the same; either one true is true."""
+    return bool(params.get("steer")) or bool(params.get("interrupt"))
 
 
 def _read_refused(e: DaemonError) -> CallToolResult:

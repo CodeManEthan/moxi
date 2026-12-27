@@ -1006,6 +1006,9 @@ class LaunchRow:
 COLUMNS = tuple(f.name for f in fields(LaunchRow) if f.name != "newest_session_id")
 _SELECT = "SELECT " + ", ".join(COLUMNS) + " FROM launches"
 
+#: The launch value that holds the caller's unit while its run was on.
+RUN_UNIT = "run_unit"
+
 
 class Inserted(NamedTuple):
     """What `insert` did: the row now stored, and whether this call made it."""
@@ -1792,6 +1795,18 @@ def log(conn: sqlite3.Connection, *, limit: int | None = None,
         params.append(int(limit))
     cursor = conn.execute(sql, params)
     return [_row(cursor, values) for values in cursor.fetchall()]
+
+
+def unit_launches(conn: sqlite3.Connection, *, since: datetime,
+                  until: datetime) -> Iterator[LaunchRow]:
+    """Launches attributed to a unit in the given time window, newest first."""
+    cursor = conn.execute(
+        f"{_SELECT} WHERE created_at BETWEEN ? AND ? "
+        "AND json_type(values_json, ?) = 'text' AND json_extract(values_json, ?) <> '' "
+        "ORDER BY created_at DESC, rowid DESC",
+        (stamp(since), stamp(until), f"$.{RUN_UNIT}", f"$.{RUN_UNIT}"))
+    for values in cursor:
+        yield _row(cursor, values)
 
 
 class Place(NamedTuple):

@@ -140,7 +140,7 @@ lower-case letters, digits and `-`.
 | `moxi rounds mark ROUND B<n>.W<k> --done --record PTR` | a waiting item is done, with a pointer to the report, commit or message that shows it |
 | `moxi rounds mark ROUND N<n> --done [--record PTR]` | a switch's step is done: a keyed switch is read on this machine and needs `--record` only when the read can't show it; an install step is read from this environment's source record and refused while that record does not carry the landing, and `--record` marks one installed elsewhere; a keyless switch that is not an install step needs `--record` (see Switches) |
 | `moxi rounds mark ROUND B<n>.W<k> --misfiled --record PTR` | the lead's repair of a waiting item that is agents' work filed as the operator's, once the build whose report declared it has ended, PTR pointing to where the lead wrote why; it stays open and holds the close until `--done`, and is listed as agents' work |
-| `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it |
+| `moxi rounds mark ROUND B<n>.M<k> --accept\|--reject --record PTR` | the lead's settlement of a minor decision that is not the operator's to rule; a reject owes a fix, a waiting item until `--done` names it; an accept whose follow-up is filed names it, `--record PROJECT:D<n>`, an item that project's put-off list holds |
 | `moxi rounds mark ROUND B<n>.M<k> --major --record PTR` | the lead's raise of a decision to major; a settlement of it lapses |
 | `moxi rounds mark ROUND thread:NAME --close\|--accept-risk --record PTR` | the lead's decision on a design that was sent back twice in a row |
 | `moxi rounds mark ROUND B<n> --kind KIND [--unblocks REF] \| --level LEVEL \| --rank N --reason TEXT [--record PTR]` | change the kind of a stage's open build and the level it gives, its level alone, or its rank, as a lead or the operator, never its own builder; a member waiting in the merge queue moves at once, and a level that asks the operator puts its question first (see Urgency levels and kinds) |
@@ -698,15 +698,52 @@ An item that starts a build ends as `started` once its stage has a build.
 `later wait` is no end: the item waits anew, and its messages count from there. When a
 round closes, its close line names the items that stay open.
 
+**What a build leaves.** What holds a round's close stays what it is, so a stage, a
+switch, a question and a waiting item are never copied onto the list. What holds nothing
+once a build has landed becomes one item, due at once, written by the finish in the same
+write as `finish.done`: what the build's newest hand-in says is still `owed`, in its own
+words, and the open findings its checker left for `later`, by key ("B7 landed. Its
+builder says this is still owed: ... Its checker left ... for later.").
+`owed: none`, or a hand-in with no block, is nothing, and a build that leaves nothing
+writes no item and brings no message. A finish run again, or cut off and taken up,
+writes no second item. The item never refuses, holds or shrinks the finish: where it
+can't be made, `finish.done` is written without it and the finish says why, with the
+`later add` to write it by hand. The first message goes to the round's lead. The
+message says that a small fault among what the
+build leaves goes on the small-fix list (`moxi rounds fix add PROJECT NAME ...`), never
+on this one, also where the project keeps its small faults elsewhere or keeps no such
+list. Today the finish's gate refuses a build with any open finding, so only `owed` is
+written until a finding left for later may stay open at the landing.
+
+A done-when wait (`B7.W1`) holds the round's close and stays the waiting item it is.
+When its `until` is a wait this table reads, a span counted from when it was recorded,
+the look tells the round's lead when it comes, once; its `later.due`, `later.telling`
+and `later.told` go in the round's own log under its key, and it belongs to the machine
+its build was made on. The look finds such rounds with one more query of the index,
+open rounds only. For an `until` in other words, `verdict` and `mark --done-when wait`
+print the forms that can be read, and refuse nothing.
+
+A minor decision accepted with a promised follow-up names the filed task as its pointer:
+`moxi rounds mark ROUND B7.M2 --accept --record PROJECT:D4`, refused where that
+project's list holds no such item.
+
 **Where it is seen.** `moxi rounds later list` shows the due items first, then the
 waiting ones with what they wait for and their age, of one project, one round or every
 project (`--json` as data). `moxi rounds show ROUND` shows the round's due and waiting
 items. `moxi rounds next ROUND` counts the round's waiting items and ends with a line for
 each due item of the round, and of its project where the item has no round or nobody to tell.
 
-**What is not caught.** Only what is written down is an item. A "later" said in a chat or
-written in a sentence of a report is not caught: write the item before you say it, and
-quote its id.
+If a due item still needs an answer `later_again_days` days after its first message,
+the item's owner and the project's lead get a reminder. After as many days again,
+`moxi rounds list --waiting` shows the item and the commands to mark it done, set a
+new wait or remove it. It also shows due items with nobody left to tell. Setting
+`later_again_days` to 0 skips the reminder and lists the item seven days after the
+first message.
+
+`fold` points out phrases such as “a later round” in new design paragraphs, and
+`verdict` does the same in the report. An item id in the paragraph is enough. The
+notice gives the line and the commands for put-off work and small fixes. Write the
+item down and quote its id when you put work off in chat.
 
 ## The design
 
@@ -4409,6 +4446,7 @@ fails before it writes: put a test in `packages/rounds/tests` and run pytest fro
 | `defaults.drive_fix_passes` | `2` | the fix passes the driver queues for a build since its last `publishable` verdict before it tells the lead; at least 0 |
 | `defaults.land_command` | `[]` | argv words the queue runs to land a build whose finish the driver marked, with `{round}`, `{slug}`, `{stage}` and `{worktree}` filled; empty, the driver never lands |
 | `defaults.ready_notice_days` | `7` | days a stage may read ready with nobody on it before the ready list names it, once; 0 through 90, where 0 sends no list and the list of rounds still shows the stage (see the ready list, under the round notice timer) |
+| `defaults.later_again_days` | `7` | days before a reminder about due put-off work, and days again before it waits on you. Set it for one project under `[projects.<key>]`. At 0, it waits on you seven days after the first message. |
 | `defaults.idle_days` | `14` | days a build's head may go without a commit before the read API's `builds` gives the build as idle |
 | `defaults.batches_at_once` | `1` | how many merge-queue batches a project may run at once by stacking; a whole number of at least 1 |
 | `defaults.ci_server_error_minutes` | `15` | how many minutes a lander reads a candidate's CI again through server errors before it counts one and pauses the queue; a whole number of at least 0, where 0 counts a server error as any other failed read |

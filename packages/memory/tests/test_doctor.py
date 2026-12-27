@@ -58,7 +58,7 @@ def test_a_fresh_home_gives_every_row_and_writes_nothing():
     assert rows["index"].state == "warn" and "no index yet" in rows["index"].detail
     assert rows["ingest"].state == "warn"
     # the same command search and status name for a missing index
-    assert rows["index"].fix == rows["ingest"].fix == "moxi memory reindex"
+    assert rows["index"].fix == rows["ingest"].fix == "moxi install memory --setup-only"
     assert rows["sets"].state == "ok" and "credentials, broad" in rows["sets"].detail
     assert rows["sessions"].state == "ok" and "no session table yet" in rows["sessions"].detail
     assert rows["retention"].state == "ok"
@@ -68,7 +68,7 @@ def test_a_fresh_home_gives_every_row_and_writes_nothing():
 def test_a_harness_with_no_root_does_not_keep_the_index_filling():
     ingest_one()                      # the Codex and OpenCode roots are not there
     rows = by_name()
-    assert "still filling" not in rows["index"].detail
+    assert "old sessions: read" in rows["index"].detail
 
 
 def test_an_index_whose_first_read_has_not_finished_is_still_filling():
@@ -77,7 +77,36 @@ def test_an_index_whose_first_read_has_not_finished_is_still_filling():
 
     with index.writer() as w:
         index.meta_set(w.connect(), "first_read", 0)
-    assert "still filling" in by_name()["index"].detail
+    row = by_name()["index"]
+    assert row.state == "ok" and "old sessions: not finished, 1 of 1 so far" in row.detail
+
+
+def test_a_live_root_that_could_not_be_listed_holds_the_first_read_open():
+    from moxi_memory import index, roots
+
+    ingest_one()
+    with index.writer() as w:
+        conn = w.connect()
+        index.meta_set(conn, "first_read", 0)
+        root = str(api.root("claude"))
+        roots.write(conn, "claude", [roots.Root(root, why=roots.OFFLINE)])
+    rows = by_name()
+    assert rows["index"].state == "warn"
+    assert f"old sessions: not finished, couldn't list the folder {root}" in rows["index"].detail
+    assert rows["folders"].state == "warn"
+
+
+def test_turning_old_sessions_off_is_not_an_index_warning():
+    from moxi_memory import index
+    from moxi_memory.clock import show
+    from moxi_memory.old_sessions import read_moment
+
+    ingest_one()
+    write_config("memory", "[ingest]\nold_sessions = false\n")
+    with index.writer() as w:
+        index.meta_set(w.connect(), "first_read", 0)
+    row = by_name()["index"]
+    assert row.state == "ok" and f"old sessions: off (from before {show(read_moment())})" in row.detail
 
 
 def test_after_an_ingest_the_index_and_ingest_rows_say_what_is_there():
@@ -88,7 +117,7 @@ def test_after_an_ingest_the_index_and_ingest_rows_say_what_is_there():
     assert index_row.state == "ok"
     assert "generation 1" in index_row.detail and "schema 5" in index_row.detail
     assert "2 messages and calls" in index_row.detail
-    assert "still filling" not in index_row.detail
+    assert "old sessions: read" in index_row.detail
     assert "claude: last walk " in rows["ingest"].detail
     assert "0 sources changed since" in rows["ingest"].detail
     sessions = rows["sessions"]
@@ -355,7 +384,7 @@ def test_a_store_a_too_old_sessions_cant_read_right_is_a_warn_to_update_it(monke
     os.makedirs(api.root("grok"))
     row = by_name()["ingest"]
     assert "no index yet" in row.detail and "update sessions" in row.detail
-    assert row.fix == "moxi install sessions; moxi memory reindex"
+    assert row.fix == "moxi install sessions; moxi install memory --setup-only"
     ingest_one()
     row = by_name()["ingest"]
     assert row.state == "warn" and row.fix == "moxi install sessions"

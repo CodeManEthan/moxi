@@ -1,5 +1,5 @@
 """The worker ceiling: usage's guard for turns, its judge, its markers, its switch and
-install question, and the `marks` doctor row's warning. Calls are turns' own `ToolCall`
+install choice, and the `marks` doctor row's warning. Calls are turns' own `ToolCall`
 where turns' answers matter, and plain objects shaped like it elsewhere; transcripts are
 sessions' builders; turns' guard loader reads the installed entry points."""
 

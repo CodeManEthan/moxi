@@ -37,8 +37,8 @@ shared seam -- `adapters/codex` renders through the same two functions.
 Injection seam: `injector(text)` is the ONE place the harness is touched. In a session
 `moxi comms claude` launches, the session's adapter process (`claude_adapter`) sets
 `handover(text, digest, steer=, senders=)` in its place, which hands the digest to turns
-with the digest's id as its ref (`deliver`, or `steer` for interrupt mail into a running
-turn), `by="comms"` and the digest's senders (`digest_senders`), and settles it from the
+with the digest's id as its ref (`deliver`, or `steer` for mail sent to steer into a
+running turn), `by="comms"` and the digest's senders (`digest_senders`), and settles it from the
 turn's outcome; `--inject-file` fills `injector` with a file writer,
 which the tests read. While bound, the shim holds the
 binding's posting credential in memory and hands it only to sends inside its session.
@@ -269,8 +269,8 @@ def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False
     Silence is the common case and it is load-bearing: no parenthetical means chosen
     and verified, both of which the machinery guarantees rather than guesses.
 
-    `steered` is a digest handed into a running turn: a message whose sender asked to
-    interrupt says so (`[interrupt]`), so the reader knows why mail came mid-turn.
+    `steered` is a digest handed into a running turn: a message sent to steer says so
+    (`machine_line.STEERED_MARK`), so the reader knows why mail came mid-turn.
 
     A payload with `sent_again: true` carries `SENT_AGAIN_MARK` after the held mark,
     on every harness; one without it renders as it always did.
@@ -323,7 +323,7 @@ def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False
     elif payload.get("open_mark"):
         bits.append(machine_line.OPEN_TOKEN)
     if steered and payload.get("interrupt"):
-        bits.append(machine_line.INTERRUPT_TOKEN)
+        bits.append(machine_line.STEERED_MARK)
     return " · ".join(bits)
 
 
@@ -532,7 +532,7 @@ def lower_barred_interrupts(queue, steered_by: str | None, *, directors=(), poli
     """Take the interrupt mark off each queued payload that may not go into the running
     turn (`directors.may_steer`, by the launch's setting `steered_by`, its directors and
     its `lead`). It is ordinary mail from then on: it waits for the turn's end, its frame
-    line carries no `[interrupt]`, and nothing asks about it again. A launch with no
+    line carries no `[steered]`, and nothing asks about it again. A launch with no
     setting keeps every mark.
 
     `from_helper` is the payload's invocation: only the daemon writes one, on a granted
@@ -543,7 +543,7 @@ def lower_barred_interrupts(queue, steered_by: str | None, *, directors=(), poli
         if payload.get("interrupt") and not _is_let_in(
                 payload, steered_by, directors=directors, policy=policy, lead=lead):
             payload["interrupt"] = False
-            log.info("message %s asked to interrupt and waits for the turn's end: this "
+            log.info("message %s was sent to steer and waits for the turn's end: this "
                      "session's setting doesn't let its sender in",
                      payload.get("message_id"))
 
@@ -692,7 +692,7 @@ class ClaudeShim:
         self.endpoint: bool | None = None
         #: Whether the found session takes a message mid-turn, as its adapter last found
         #: it: None until the Claude adapter finds a session it can read. It rides beside
-        #: `endpoint`, so the daemon can tell a sender whose `--interrupt` can't steer.
+        #: `endpoint`, so the daemon can tell a sender whose `--steer` can't steer.
         self.takes_steer: bool | None = None
         # only the catch-up header reads it; injectable so a test can age a backlog
         self.clock = clock
@@ -757,8 +757,8 @@ class ClaudeShim:
         #: One `turn_ended` at a time: the next names only what the last one left. Taken
         #: before `_lock`, never under it.
         self._turn_sending = threading.Lock()
-        #: The digests handed apart from the boundary digest above (interrupt mail steered into
-        #: a running turn), by the digest id they were handed as: their message ids and
+        #: The digests handed apart from the boundary digest above (mail sent to steer,
+        #: handed into a running turn), by the digest id they were handed as: their message ids and
         #: the hold they went in under. Each settles on its own, from its own outcome,
         #: by message id; a bind keeps them, since their turns go on.
         self.steered: dict[int, tuple[tuple[str, ...], object]] = {}
@@ -1714,10 +1714,10 @@ class ClaudeShim:
             return any(p.get("interrupt") for p in self.queue)
 
     def flush_interrupt(self) -> str | None:
-        """Interrupt mail into the running turn: one digest of the queued messages whose
-        sender asked to interrupt and may steer this session
-        (`lower_barred_interrupts`), and only those, rendered with `[interrupt]` on their
-        frame lines and handed with `steer`. The rest of the queue waits for the
+        """Mail sent to steer, into the running turn: one digest of the queued messages
+        sent to steer whose sender may steer this session (`lower_barred_interrupts`),
+        and only those, rendered with `[steered]` on their frame lines and handed with
+        `steer`. The rest of the queue waits for the
         boundary. Returns the digest text, or None when nothing went. Like `_flush`, it
         holds while the shim is offline, and the next tick after a reconnect sends it.
 
@@ -1766,7 +1766,7 @@ class ClaudeShim:
             if digest is not None:
                 self.steered[digest] = (ids, self.claims.hold_mark())
         self._notify_injected(identity, digest, text, max(int(mid) for mid in ids))
-        log.info("steered %d interrupt message(s) for %s (digest %s)", len(batch),
+        log.info("steered %d message(s) into the running turn for %s (digest %s)", len(batch),
                  identity, digest)
         return text
 

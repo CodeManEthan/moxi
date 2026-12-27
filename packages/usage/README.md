@@ -19,13 +19,16 @@ uv tool install moxi
 moxi install usage
 ```
 
-`moxi install usage` brings sessions with it and asks about usage's optional extras:
-`turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
-`connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
-`refresh_usage` names today's dearest sessions through, which `connector` brings), and
-`comms` (delivery of configured limit notices). Add
-one later with `moxi install usage --with <extra>`. The core's README, at
+`moxi install usage` brings sessions with it. usage's optional extras are `turns` (Claude
+limits, Codex limits pulled from its app-server, the warn-at mark, the worker ceiling and
+the stop), `projects` (a session's project in the reports), `ui` (the page), `connector`
+(`refresh_usage` in the Claude apps, below) and `secrets` (the redaction `refresh_usage`
+names today's dearest sessions through, which `connector` brings), `comms` (delivery of
+configured limit notices) and `launcher` (a doctor check of the usage store against the
+launcher's last queue observation, and an agent's own usage under `usage_cli = own`). Add
+one with `moxi install usage --with <extra>`. The install asks about none of them: it ends
+with a list of what is on, what is off and what isn't installed, and `moxi modules
+--choices usage` shows usage's part of it again. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
 
@@ -143,13 +146,23 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   turns; when it can't, it keeps the stored reading and says why, and it waits
   `limits.codex_pull_after_s` again before the next try.
 - **Claude** readings come from Claude Code's own session report, which turns hands
-  usage after each turn. Without turns there are none, and Claude's rows say so. A
-  headless `claude -p` run has no turns endpoint, so it gives no Claude reading.
+  usage after each turn. Without turns there are none, and Claude's rows say so. When
+  an account's latest report is at least `limits.claude_pull_after_s` seconds old
+  (600 by default, 60 or more), usage asks Claude Code 2.1.353 or later for its plan
+  limits. It uses that account's sign-in and sends no prompt or model request. The
+  answer carries Claude Code's fetch time. Usage keeps it only if it was fetched no
+  more than five minutes before the command started.
+
+  Each start rewrites the account's `.claude.json`, may renew its sign-in, and keeps
+  one of the five most recent backups. If something asks for the limits all day, the
+  backups can all be from the last hour. To stop these reads, turn off "Read idle
+  Claude accounts" in Settings or set `limits.pull_claude = false`.
 - A harness with a usage-command reader is read by running that harness's own
   usage command (its reader says how often, and the switch that turns it off).
   Before each run the runner checks the program's version, runs the command in
-  an empty folder with a 10-second deadline, and ends only the process it
-  started if the deadline passes or the wait is interrupted. A failed read
+  an empty folder with a 10-second deadline. At the deadline the runner ends Claude
+  Code's process tree. For commands without input it ends the process it started.
+  A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
 - **Muse** readings come from `muse usage --json`, run when the newest Muse reading is
@@ -195,7 +208,9 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
-`reset` or `unavailable` with the reason. Claude's row takes the reading with the latest
+`reset` or `unavailable` with the reason. A direct Claude answer supplies a 5-hour or
+7-day row until a session reports that window again. A direct answer supplies no start,
+pace or projection. Among Claude session readings, the one with the latest
 future reset time, so an idle session's old number never passes for fresh; on a tie the
 newest reading, or the highest percent among readings observed within 15 minutes of it,
 so a counter cleared before its reset shows its new number. Codex's takes the newest
@@ -306,9 +321,7 @@ An entry with a floor waits while one of these holds on a window the floor appli
 unless it sets `when_usage_points_unknown = "go"` (reason `usage-points-unknown`; the
 marks' `when_unknown` never admits it):
 
-- The account's reading is stale or missing. The next reading of the account clears it.
-  A Claude account is read only through a live session there, so an idle one waits until
-  a session runs on it, even when its rate is known.
+- The reading is stale or missing. A reading that names this window clears it.
 - The harness has no profile for the work label: it ended no such job in the last 30
   days. One ended job clears it, from an entry with no floor or with `go`.
 - The profile holds a job on a model with no price. The model's price clears it at once,
@@ -385,6 +398,13 @@ Each recipient is sent separately, so one refusal does not stop the rest. `text`
 `copy_text` after every first send has an outcome; it may also use `{told}`, the names
 comms reached, and never interrupts. The shipped mark and reset texts are used when the
 row leaves either text out.
+
+`interrupt = true` asks to steer the recipient's running turn. Usage sends as a
+send-only name, so a notice to an agent on `director` or `nobody` waits for the turn to
+end. `moxi doctor usage` names live recipients that comms says the notice cannot steer.
+For an agent whose session supports mid-turn delivery, set `steered_by = "anyone"` in
+its launch preset to let the notice steer. To accept delivery at the turn's end, remove
+`interrupt` from the notice row.
 
 Firings are kept for eight days in `STATE/usage/notices.json`, keyed by the harness,
 window, kind, percent and period reset. A firing is written before delivery, then its
@@ -1071,7 +1091,12 @@ compared as text, in the session shell's own form: `/path/moxi comms send ...`,
 `moxi` by any other path is refused; a `.json` words file for `moxi comms send
 --message-file` written with `Write` under the handoff or round folder, and on Codex
 added by `apply_patch` (no other file type, no `Edit` of one, and nothing in the project
-folders); `moxi launcher handoff dir`;
+folders); a new `.json` words file, written the same ways, directly in the folder comms
+names for the session's message files (`moxi comms send --help` prints it), and nothing
+else there: no other file type, no `Edit` or `Read`, no file that is there already, no
+link and no folder below (with no comms, with one that names no such folder, or in a
+session whose message files go in its working folder, a words file goes only under the
+handoff or round folder); `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
 folder; and Claude's `Skill` and `ToolSearch`, which load a skill (the handoff skill) or a
 held-back tool (comms' own) and act on nothing themselves. A tool `ToolSearch` loads is
@@ -1149,8 +1174,8 @@ with no request yet and the wrap-up calls are let through as before.
 
 With turns installed, usage offers turns a guard, `usage.ceiling`, that stops a subagent
 whose context has grown too far since its first model call. It is off until you turn it on,
-with `ceiling.enabled` (the install asks) or by adding `usage.ceiling` to turns' `guards.run`,
-and it acts only when `ceiling.warn_tokens` and `ceiling.hard_tokens` are both above 0
+with `ceiling.enabled` (an install leaves it off and lists it) or by adding `usage.ceiling`
+to turns' `guards.run`, and it acts only when `ceiling.warn_tokens` and `ceiling.hard_tokens` are both above 0
 (both start at 0):
 
     moxi config set usage ceiling.enabled true
