@@ -242,7 +242,7 @@ def guard_questions(keys: Keyboard) -> list[str]:
 
 
 def test_setup_asks_with_yes_as_the_default_and_enter_turns_it_on():
-    notes_repo()
+    notes_repo("notes/secret-gate")
     keys = Keyboard()
     out = io.StringIO()
     assert setup.setup(ask=keys, out=out) == 0, out.getvalue()
@@ -253,7 +253,7 @@ def test_setup_asks_with_yes_as_the_default_and_enter_turns_it_on():
 
 
 def test_a_no_says_nothing_warns_and_is_the_next_default():
-    notes_repo()
+    notes_repo("notes/secret-gate")
     keys = Keyboard("", "", "n")
     out = io.StringIO()
     assert setup.setup(ask=keys, out=out) == 0, out.getvalue()
@@ -267,7 +267,7 @@ def test_a_no_says_nothing_warns_and_is_the_next_default():
 
 
 def test_with_nobody_at_the_keyboard_it_stays_off_and_says_nothing_warns():
-    notes_repo()
+    notes_repo("notes/secret-gate")
     out = io.StringIO()
     assert setup.setup(ask=None, out=out) == 0
     assert setting("guard.home_paths") is False

@@ -34,7 +34,7 @@ def state(name: str) -> str:
 
 
 def set_up(**values) -> Path:
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     if values:
         configure(**values)
     assert setup.setup(out=io.StringIO()) == 0
@@ -229,6 +229,7 @@ def test_allowlist_fails_closed_for_a_separate_git_dir(tmp_path):
     (tmp_path / "store").mkdir()
     sh(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / 'store' / 'notes.git'}",
        str(root))
+    spec.ensure_saved(spec.build())
     assert setup.setup(out=io.StringIO()) == 0
     # With no private file there is nothing to refuse: secrets reads a missing file as
     # no lines wherever it would be, so only the public file's allowances apply.
