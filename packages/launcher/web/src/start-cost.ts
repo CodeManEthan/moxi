@@ -10,7 +10,7 @@ import {
   countAnswer, CountRequests, countedRows, firstRows, HOME_WORDS, ownWords, pressOff,
   problemWords, roomWords, rowWords, textsAnswer, totalWords, unlistedWords,
 } from "./start-cost-model.ts";
-import type { Count, CountAnswer, OffList, StartLaunch, StartRow, TextsAnswer } from "./start-cost-model.ts";
+import type { Count, CountAnswer, OffList, StartLaunch, StartName, StartRow, TextsAnswer } from "./start-cost-model.ts";
 
 const TAG = "moxi-launcher-start-cost";
 const READ_LIMIT_MS = 10_000;
@@ -78,6 +78,7 @@ export class LauncherStartCost extends LitElement {
   @state() private namedCount = false;
 
   #readSerial = 0;
+  #readingTexts = false;
   #launchMark = "";
   #offMark = "";
   #requests = new CountRequests(
@@ -87,8 +88,6 @@ export class LauncherStartCost extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.counted = null;
-    this.rows = [];
     void this.#readTexts();
   }
 
@@ -99,7 +98,7 @@ export class LauncherStartCost extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
-    if (this.texts?.state !== "up") return;
+    if (this.#readingTexts || this.texts?.state !== "up") return;
     const launchMark = JSON.stringify(this.launch);
     if (this.launch === null) {
       if (launchMark !== this.#launchMark) {
@@ -117,18 +116,36 @@ export class LauncherStartCost extends LitElement {
 
   async #readTexts(): Promise<void> {
     const serial = ++this.#readSerial;
-    this.texts = null;
+    this.#readingTexts = true;
+    this.pending = true;
+    if (this.texts?.state === "error") this.texts = null;
     const response = await bounded(api("launcher", "api/start-texts"), READ_LIMIT_MS);
     if (serial !== this.#readSerial) return;
+    const previousNames = this.texts?.state === "up" ? this.texts.names : [];
     this.texts = textsAnswer(response?.data);
-    if (this.texts.state === "up") {
-      this.rows = firstRows(this.texts.names);
-      if (this.launch !== null) this.#ask("now");
+    this.#readingTexts = false;
+    this.pending = false;
+    if (this.texts.state === "error") {
+      this.counted = null;
+      this.rows = [];
+      return;
     }
+    this.#refreshRows(previousNames, this.texts.names);
+    this.#ask("now");
+  }
+
+  #refreshRows(previousNames: readonly StartName[], names: readonly StartName[]): void {
+    const previous = this.rows;
+    const added = new Map(firstRows(names).map((row) => [row.key, row]));
+    const removed = new Set(previousNames.map(({ name }) => name).filter((name) => !added.has(name)));
+    const kept = previous.filter((row) => !removed.has(row.name));
+    for (const row of kept) added.delete(row.key);
+    this.rows = [...kept, ...added.values()];
+    this.#keepFocus(previous);
   }
 
   #ask(reason: "launch" | "now"): void {
-    if (this.launch === null) return;
+    if (this.#readingTexts || this.launch === null) return;
     this.#launchMark = JSON.stringify(this.launch);
     this.#offMark = JSON.stringify(this.own);
     this.pending = true;
@@ -230,13 +247,14 @@ export class LauncherStartCost extends LitElement {
     const countProblem = this.counted?.state === "error" ? problemWords(this.counted, "count") : null;
     const showRows = this.texts?.state === "up" && (countProblem?.retry ?? true);
     const showFigures = showRows && countProblem === null && this.launch !== null;
+    const showTotal = this.texts === null || showFigures;
     const room = count === null ? null : roomWords(count);
     return html`<section role="group" aria-labelledby="heading" class=${count && this.pending ? "pending" : ""}>
       <div class="heading">
         <h4 id="heading" tabindex="-1">At its start</h4>
         ${count?.harness_name ? html`<span class="quiet">on ${count.harness_name}</span>` : nothing}
       </div>
-      <p class="total" role="status">${showFigures ? totalWords(count, { newName: this.namedCount }) : nothing}</p>
+      <p class="total" role="status">${showTotal ? totalWords(count, { newName: this.namedCount }) : nothing}</p>
       ${room === null ? nothing : html`<p class="quiet number">${room.lead}${room.wide
         ? html`<span class="wide">${room.wide}</span>${room.room}<span class="wide">${room.tail}</span>` : nothing}</p>`}
       ${textsProblem === null ? nothing : html`<p class="quiet">${textsProblem.message}</p>

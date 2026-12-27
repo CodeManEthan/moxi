@@ -85,6 +85,86 @@ def _opened(ui_contexts, *, names=None, answer=None):
     return page
 
 
+def test_start_cost_shows_counting_while_the_first_names_read_is_out(ui_contexts):
+    page = ui_contexts().pages[0]
+    held = []
+    page.route(TEXTS, lambda route: held.append(route))
+    with page.expect_request(TEXTS):
+        part = _mount(page)
+    expect(part.get_by_role("status")).to_have_text("counting", timeout=5000)
+    expect(part.get_by_role("switch")).to_have_count(0)
+    held.pop().fulfill(json=_texts())
+
+
+def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_contexts):
+    page = _opened(ui_contexts, names=_texts(off=["notes"]), answer=_count(rows=[
+        _row("notes", "Notes", None, is_off=True),
+        _row("memory", "Memory", 65),
+        _row("launcher", "Launcher", 100, fixed="always there"),
+        _row("comms/tools", "Comms' tools", 25, kind="tools", fixed="no switch here"),
+    ]))
+    part = _mount(page)
+    status = part.get_by_role("status")
+    expect(status).to_have_text("About 830 tokens from Moxi")
+    element = page.locator(COMPONENT)
+    element.evaluate("""cost => {
+        const status = cost.shadowRoot.querySelector('[role=status]');
+        window.totals = [];
+        new MutationObserver(() => window.totals.push(status.textContent.trim()))
+          .observe(status, { childList: true, subtree: true, characterData: true });
+      }""")
+    names, counts = [], []
+    page.route(TEXTS, lambda route: names.append(route))
+    page.route(COUNT, lambda route: counts.append(route))
+    reconnect = """cost => {
+        const parent = cost.parentElement;
+        cost.remove();
+        parent.append(cost);
+      }"""
+    with page.expect_request(TEXTS):
+        element.evaluate(reconnect)
+    expect(status).to_have_text("About 830 tokens from Moxi", timeout=5000)
+    expect(status).to_have_css("opacity", "0.6")
+    notes = part.get_by_role("switch", name="Notes")
+    expect(notes).not_to_be_checked()
+    figure = part.locator("[data-row=memory] .figure")
+    expect(figure).to_have_text("about 65 tokens")
+    expect(figure).to_have_css("opacity", "0.6")
+    notes.click()
+    expect(notes).to_be_checked()
+    assert page.evaluate("window.switchLists") == [[]]
+
+    with page.expect_request(COUNT) as asked:
+        names.pop().fulfill(json=_texts(off=["notes"], names=[_name("fleet", "Fleet"), NAMES[1], NAMES[0]]))
+    assert asked.value.post_data_json == {**LAUNCH, "off": []}
+    expect(status).to_have_text("About 830 tokens from Moxi")
+    expect(figure).to_have_text("about 65 tokens")
+    expect(figure).to_have_css("opacity", "0.6")
+    expect(notes).to_be_checked()
+    expect(part.locator(".row .name")).to_have_text(["Memory", "Notes", "Comms' tools", "Fleet"])
+    expect(part.locator("[data-row=fleet] .figure")).to_have_text("counting")
+    counts.pop().fulfill(json=_count(174, rows=[
+        _row("fleet", "Fleet", 40),
+        _row("notes", "Notes", 42),
+        _row("memory", "Memory", 67),
+        _row("comms/tools", "Comms' tools", 25, kind="tools", fixed="no switch here"),
+    ]))
+    expect(status).to_have_text("About 174 tokens from Moxi")
+    expect(figure).to_have_text("about 67 tokens")
+    expect(figure).to_have_css("opacity", "1")
+    expect(part.locator(".row .name")).to_have_text(["Memory", "Notes", "Comms' tools", "Fleet"])
+    assert page.evaluate("window.totals") == ["About 174 tokens from Moxi"]
+
+    with page.expect_request(TEXTS):
+        element.evaluate(reconnect)
+    names.pop().fulfill(json=_texts(state="error", why="failed"))
+    expect(part.get_by_text("Moxi couldn't read what is added at its start. The agent takes your defaults.")).to_be_visible()
+    expect(part.get_by_role("button", name="Try again")).to_be_visible()
+    expect(part.get_by_role("status")).to_be_hidden()
+    expect(part.locator(".row")).to_have_count(0)
+    expect(part.get_by_text("Your own instruction files:", exact=False)).to_have_count(0)
+
+
 def test_start_cost_keeps_the_switch_and_announces_only_the_last_of_three_presses(ui_contexts):
     page = _opened(ui_contexts)
     held = []
