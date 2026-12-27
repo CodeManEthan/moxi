@@ -106,12 +106,12 @@ export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult 
       <span class="grow"></span>
       <button type="button" class="btn" @click=${() => hands.onExpand()}>Expand all</button>
       <button type="button" class="btn" @click=${() => hands.onCollapse()}>Collapse all</button>
-      <select aria-label="Project" @change=${(event: Event) => {
+      <select aria-label="Project" .value=${hands.project ?? ""} @change=${(event: Event) => {
         const picked = (event.target as HTMLSelectElement).value;
         hands.onProject(picked === "" ? null : picked);
       }}>
-        <option value="" ?selected=${hands.project === null}>${ALL_PROJECTS}</option>
-        ${hands.projects.map((name) => html`<option value=${name} ?selected=${hands.project === name}>${name}</option>`)}
+        <option value="">${ALL_PROJECTS}</option>
+        ${hands.projects.map((name) => html`<option value=${name}>${name}</option>`)}
       </select>
       <button type="button" class="keybtn" aria-expanded=${hands.keyOpen ? "true" : "false"}
         @click=${() => hands.onKey()}>${KEY_TITLE}</button>

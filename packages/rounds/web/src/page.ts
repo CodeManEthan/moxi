@@ -306,7 +306,7 @@ export class RoundsPage extends LitElement {
   /** Row order while a round or a record is open; null sorts again. */
   #frozen: string[] | null = null;
   /** One element's distance from the window top, restored after a draw. */
-  #pin: { selector: string; top: number } | null = null;
+  #pin: { target: Element | string; top: number } | null = null;
   /** A round to scroll to after the next draw, and whether focus moves to its row. */
   #revealRound: string | null = null;
   #moveFocus = false;
@@ -422,11 +422,16 @@ export class RoundsPage extends LitElement {
     };
     const active = root.activeElement;
     const focused = active instanceof Element && inView(active) ? active : null;
-    const row = (focused ?? [...root.querySelectorAll("[data-round-row]")].find(inView) ?? null)
-      ?.closest("[data-round-row], [data-now]");
-    const key = row?.getAttribute("data-round-row") ?? row?.getAttribute("data-now");
-    const attr = row?.hasAttribute("data-round-row") ? "data-round-row" : "data-now";
-    this.#pin = key && row ? { selector: `[${attr}="${CSS.escape(key)}"]`, top: row.getBoundingClientRect().top } : null;
+    const element = focused ? focused.closest("[data-now], [data-card]") ?? focused
+      : [...root.querySelectorAll("[data-round-row]")].find(inView);
+    if (!element) {
+      this.#pin = null;
+      return;
+    }
+    const attr = ["data-now", "data-card", "data-round-row"].find((name) => element.hasAttribute(name));
+    const key = attr && element.getAttribute(attr);
+    const target = attr && key ? `[${attr}="${CSS.escape(key)}"]` : element;
+    this.#pin = { target, top: element.getBoundingClientRect().top };
   }
 
   /** Scrolls by how far the pinned element moved, so a board that arrives does not shift
@@ -435,9 +440,9 @@ export class RoundsPage extends LitElement {
     const pin = this.#pin;
     this.#pin = null;
     if (!pin || window.scrollY === 0) return;
-    const row = (this.renderRoot as ShadowRoot).querySelector(pin.selector);
-    if (!row) return;
-    const delta = row.getBoundingClientRect().top - pin.top;
+    const element = typeof pin.target === "string" ? this.renderRoot.querySelector(pin.target) : pin.target;
+    if (!element?.isConnected) return;
+    const delta = element.getBoundingClientRect().top - pin.top;
     if (delta !== 0) window.scrollBy(0, delta);
   }
 
@@ -619,16 +624,18 @@ export class RoundsPage extends LitElement {
     }
     if (address.kind === "round") {
       const name = address.round;
-      const onBoard = value.rounds.some((one) => one.name === name);
+      const round = value.rounds.find((one) => one.name === name);
       const unreadable = value.unreadable.some((one) => one.name === name);
-      if (!onBoard && !unreadable && value.closed.some((one) => one.name === name)) {
+      if (!round && !unreadable && value.closed.some((one) => one.name === name)) {
         // A closed round's link opens its card.
         this.#address = { kind: "card", round: name };
         setAddress(MODULE, addressRoute(this.#address));
         address = this.#address;
-      } else if (onBoard || unreadable) {
-        if (onBoard) this.#openNames.add(name);
+      } else if (round || unreadable) {
+        if (round) this.#openNames.add(name);
         if (this.#roundShown !== name) {
+          const project = round?.project ?? name.split("/")[0];
+          if (this.#project && project !== this.#project) this.#project = null;
           this.#roundShown = name;
           this.#revealRound = name;
           this.#moveFocus = true;

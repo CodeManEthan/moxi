@@ -105,7 +105,22 @@ test("a round with no build, and one whose builds are done while the design is u
   const view = boxesOf(made, new Set());
   assert.deepEqual(view.rows, []);
   assert.deepEqual(view.designing.map((one) => one.slug), ["again", "fresh"]);
-  assert.equal(view.sentence, "1 of 3 builds are done. 2 are left.");
+  assert.equal(view.sentence, "1 of 1 build is done. 0 are left.");
+});
+
+test("rounds without planned builds add nothing unless they are stages", () => {
+  const fresh = round("moxi/fresh", [line(null, { design: cell("owed") })]);
+  const drafting = round("moxi/drafting", [line(null, { design: cell("owed") })]);
+  const work = round("moxi/work", [
+    line("B1", { ...designDone, ...landed }, { kind: "round" }),
+    line("B2", openBuild),
+  ]);
+  const view = boxesOf(board([fresh, work, drafting]), new Set());
+  assert.equal(view.rows[0].left, 1);
+  assert.equal(view.sentence, "1 of 2 builds are done. 1 is left.");
+
+  work.lines.push(line("B3", openBuild, { round: fresh.name }));
+  assert.equal(sentenceOf(board([fresh, work, drafting])), "1 of 3 builds are done. 2 are left.");
 });
 
 test("before doing is served, an unsettled design cell keeps the round on the designing line", () => {
@@ -197,7 +212,7 @@ test("two rounds that name each other are not done, and the sentence counts the 
 test("a child's builds count, and one left when they are done but the round is not", () => {
   const child = round("moxi/child", [line("B1", { ...landed }, { kind: "round" }), line("B2", landed)]);
   const parent = round("moxi/parent", [line("B1", openBuild, { kind: "round", round: "moxi/child" })]);
-  const made = board([parent, child], { doing: [doing("moxi/child", null)] });
+  const made = board([child, parent], { doing: [doing("moxi/child", null)] });
   // The child's two builds are done and its design is not, so the sentence counts them
   // plus one left, which is the parent's one empty box.
   assert.equal(sentenceOf(made), "2 of 3 builds are done. 1 is left.");

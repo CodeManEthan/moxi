@@ -653,7 +653,12 @@ def test_an_open_builds_words_show_under_its_line_and_widen_nothing(ui_shells,
     expect(row.locator(".usualin").nth(0)).to_have_text(USUAL_WORDS["B1"])
     expect(row.locator(".usualin").nth(3)).to_have_text(USUAL_WORDS["B4"])
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390
-    row.locator("[data-card-for]").click()
+    details = row.locator("[data-card-for]")
+    # Put the door in view before clicking. Firefox can scroll to it during a
+    # Playwright click without delivering the pointer event to the rounds page.
+    details.evaluate('(el) => el.scrollIntoView({ block: "center" })')
+    expect(details).to_be_in_viewport()
+    details.click()
     sheet = found.locator(".sheet")
     expect(sheet.locator(".usual")).to_have_count(4)
     expect(sheet.locator(".usual").nth(3)).to_have_text(USUAL_WORDS["B4"])

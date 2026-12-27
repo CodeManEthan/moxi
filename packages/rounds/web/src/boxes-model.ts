@@ -237,7 +237,13 @@ function hasAsk(board: Board, name: string): boolean {
  * otherwise. Each build counts once. Where those builds are all done but the round is
  * not, one build is left, so a parent's box and this sentence agree. */
 export function sentenceOf(board: Board): string {
-  const shown = new Set(board.rounds.map((one) => one.name));
+  const plans = new Map(board.rounds.map((round) => [round.name, splitRound(asRound(round), board.columns).builds]));
+  const children = new Set<string>();
+  for (const builds of plans.values()) {
+    for (const build of builds) {
+      if (build.line.round) children.add(build.line.round);
+    }
+  }
   const counted = new Set<string>();
   let done = 0;
   let left = 0;
@@ -247,20 +253,15 @@ export function sentenceOf(board: Board): string {
       return;
     }
     if (counted.has(name)) return;
-    const round = board.rounds.find((one) => one.name === name) ?? null;
-    if (!round || !shown.has(name)) {
-      counted.add(name);
-      if (roundDone(name, board)) done += 1;
-      else left += 1;
-      return;
-    }
-    const builds = splitRound(asRound(round), board.columns).builds;
-    if (builds.length === 0) {
-      counted.add(name);
-      left += 1;
-      return;
-    }
     counted.add(name);
+    const builds = plans.get(name);
+    if (!builds?.length) {
+      if (children.has(name)) {
+        if (roundDone(name, board)) done += 1;
+        else left += 1;
+      }
+      return;
+    }
     const deeper = new Set(seen);
     deeper.add(name);
     const beforeDone = done;
@@ -271,7 +272,7 @@ export function sentenceOf(board: Board): string {
       else left += 1;
     }
     const added = (done - beforeDone) + (left - beforeLeft);
-    if (added > 0 && left === beforeLeft && !roundDone(name, board)) left += 1;
+    if (children.has(name) && added > 0 && left === beforeLeft && !roundDone(name, board)) left += 1;
   };
   for (const round of board.rounds) consider(round.name, new Set());
   const total = done + left;

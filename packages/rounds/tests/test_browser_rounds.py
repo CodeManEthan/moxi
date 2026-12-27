@@ -159,6 +159,35 @@ def test_an_open_round_stays_put_when_a_later_board_sorts_differently(
     expect(panel.locator(".rowbtn").last).to_have_attribute("data-round-btn", "kestrel/aaa-first")
 
 
+def test_a_focused_toolbar_control_stays_put_when_an_ask_arrives(
+        ui_shells, ui_shell_options, times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own, viewport={"width": 1280, "height": 420})
+    panel = panel_of(page)
+    expand = panel.get_by_role("button", name="Expand all")
+    billing = panel.locator(f'[data-round-btn="{BUSY}"]')
+    expect(billing).to_be_visible()
+    billing.evaluate("(el) => el.click()")
+    expect(billing).to_have_attribute("aria-expanded", "true")
+    asks = panel.locator(".nowasks .nowhead .n")
+    expect(asks).to_have_text("4")
+    top = expand.evaluate("""(el) => {
+      el.scrollIntoView({ block: "center" });
+      el.focus({ preventScroll: true });
+      return el.getBoundingClientRect().top;
+    }""")
+    expect(expand).to_be_focused()
+    expect(expand).to_be_in_viewport()
+    page.wait_for_function("() => window.scrollY > 0")
+
+    with page_kit.under(own):
+        asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
+    expect(asks).to_have_text("5", timeout=20_000)
+    assert expand.evaluate("(el) => el.getBoundingClientRect().top") == pytest.approx(top, abs=1)
+    expect(expand).to_be_focused()
+    expect(billing).to_have_attribute("aria-expanded", "true")
+
+
 def test_a_round_address_opens_the_row_and_the_card_returns_to_it(shell, ui_page):
     ui_page.goto(f"/m/rounds/round/{BUSY}")
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
@@ -175,6 +204,23 @@ def test_a_round_address_opens_the_row_and_the_card_returns_to_it(shell, ui_page
     expect(card).to_be_focused()
     expect(billing).to_have_attribute("aria-expanded", "true")
     expect(panel.locator(".pop .title")).to_have_count(0)
+
+
+def test_a_round_link_clears_the_project_picker_when_it_hides_the_round(shell, ui_page):
+    panel = panel_of(ui_page)
+    picker = panel.get_by_label("Project")
+    billing = panel.locator(f'[data-round-btn="{BUSY}"]')
+    expect(billing).to_be_visible()
+    picker.select_option("osprey")
+    expect(billing).to_have_count(0)
+
+    # Set the route on the existing panel, where the picker selection is still in effect.
+    panel.evaluate('(el, route) => el.setAttribute("route", route)', f"round/{BUSY}")
+
+    expect(picker).to_have_value("")
+    expect(billing).to_have_attribute("aria-expanded", "true")
+    expect(billing).to_be_in_viewport()
+    expect(billing).to_be_focused()
 
 
 def test_a_card_address_opens_the_card_and_its_row(shell, ui_page):
