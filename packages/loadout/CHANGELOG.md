@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi loadout add --harness` now handles Grok and Pi. An item previously added
+  for Claude alone can reach Grok on the next install if Grok is available and
+  the item supports it. To keep it out, run
+  `moxi loadout disable KIND:NAME@grok` in the item's scope before installing.
 - On Windows, a Grok file pattern in a deny or ask shows that the rule only
   covers Grok's file tools.
 - An agent's tool hooks show which Grok names to add if a guard checks `tool_name`.
