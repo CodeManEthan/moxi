@@ -871,14 +871,15 @@ _CUT_OFF = textwrap.dedent("""\
         assert time.monotonic() < end, "the starter never ended"
         time.sleep(0.02)
     found = t.walk()
-    print(json.dumps(found and dataclasses.asdict(found)), flush=True)
+    print(json.dumps([os.getpid(), found and dataclasses.asdict(found)]), flush=True)
 """)
 
 
 @pytest.mark.parametrize("session", ["shared", "own"])
 def test_live_a_run_whose_starter_ended_is_not_a_persons(session):
-    """Nothing above the run shows an agent and its environment holds no mark, yet the
-    walk doesn't let it record: its starter has ended."""
+    """The run's environment holds no mark, yet the walk doesn't let it record: its
+    starter has ended. What adopts such a run can itself be an agent, as where Claude
+    Code is the first process of a container; the climb then finds it, which wins."""
     import json
 
     marks = {mark for row in harnesses.built_in().values() for mark in row.tool_marks}
@@ -886,8 +887,12 @@ def test_live_a_run_whose_starter_ended_is_not_a_persons(session):
     done = subprocess.run([sys.executable, "-c", _STARTER, _CUT_OFF, session], env=env,
                           capture_output=True, text=True, timeout=90)
     assert done.stdout.strip(), done.stderr
-    got = json.loads(done.stdout.strip().splitlines()[-1])
-    assert got is not None and got["reason"] == "cut", (got, done.stderr)
+    pid, got = json.loads(done.stdout.strip().splitlines()[-1])
+    assert got is not None, done.stderr
+    if "reason" in got:
+        assert (got["reason"], got["pid"]) == ("cut", pid), (got, done.stderr)
+    else:
+        assert got["pid"] != pid, (got, done.stderr)
 
 
 def test_an_unreadable_process_that_is_not_shielded_is_n1():
