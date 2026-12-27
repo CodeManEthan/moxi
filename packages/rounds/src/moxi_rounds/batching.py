@@ -2895,6 +2895,8 @@ class _Pass:
                          f"{finished.unrecorded}")
             if finished is not None and finished.install is not None:
                 self.say(f"lander of {self.repo}: {name} {stage}: {finished.install}")
+            if finished is not None and finished.later is not None:
+                self.say(f"lander of {self.repo}: {name} {stage}: {finished.later}")
         self.clear_member_wait(member, "write")
         queue = queue_file.read(self.repo, self.env)
         member = queue.member(name, stage)

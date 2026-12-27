@@ -567,3 +567,22 @@ def test_a_round_closed_before_this_rule_reads_as_it_did(opened, capsys):
     assert ("  left open, not put to the operator: decision B1.M1, minor: a choice M1"
             in shown)
     assert len(history(round_dir)) == before
+
+
+def test_an_accept_may_name_the_filed_follow_up_and_is_refused_without_it(opened):
+    from moxi_rounds import later
+
+    round_dir = opened()
+    built(round_dir, decisions_=(("M1", "minor"), ("M2", "minor")))
+    with pytest.raises(Refused) as caught:
+        settle(record="proj-a:D1")
+    assert reasons(caught) == ["proj-a has no put-off item D1"]
+    assert "moxi rounds later add proj-a" in caught.value.unmet[0].fix
+    later.add("proj-a", "tidy the cache reader", until=["3d"], by="lead-agent")
+
+    settle(record="proj-a:D1")
+
+    assert (held(round_dir).chose, held(round_dir).record) == ("accept", "proj-a:D1")
+    with pytest.raises(Refused) as caught:
+        settle("reject", key="B1.M2", record="proj-a:D1")
+    assert reasons(caught)[0].startswith("'proj-a:D1' is not a pointer")
