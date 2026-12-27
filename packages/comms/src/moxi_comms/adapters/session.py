@@ -33,11 +33,14 @@ directory, forks the session's adapter, and execs `claude`:
     `MOXI_COMMS_MCP_TOKEN`, with the URL the daemon answered, `MOXI_COMMS_MCP_URL`
     (`stamp_tools`); comms' contribution to turns' additions (`moxi_comms.mcp.additions`)
     then adds the server, which turns renders naming the variable, never its value, and
-    the start text is the tools form. Served and not given, nothing is stamped, the
+    the start text is the tools form. Served and not given, no token is stamped, the
     agent sends from its shell, and the launch print says so and how to give it the
     tools; in `acceptEdits` the wrapper passes comms' allow rules for the shell verbs
-    (`shell_allow_rules`) in the place of the tools' rules. Not served, nothing is
-    stamped, the session starts without the tools, and the wrapper says so in one line.
+    (`shell_allow_rules`), also beside the tools where the agent gets them only because it
+    can't write a message file outside its project unasked. Not served, the session starts
+    without the tools, and the wrapper says so in one line. A launch that ends with
+    neither the tools nor a shell shown to send is stamped to keep its message files in
+    its working folder (`stamp_message_file_dir`).
   * **turns' launch additions.** The wrapper is the one caller of
     `moxi_turns.launch_additions("claude", ...)` on this launch path: a launcher that
     goes through it adds none itself. Their words (turns' plugins as `--plugin-dir DIR`,

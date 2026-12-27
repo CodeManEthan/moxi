@@ -99,7 +99,13 @@ program written for it.
 The operator's words reach a message from a shell only through a message file
 (`--message-file`), whose fixed mark is refused when whatever wrote the file changed it,
 since what changed the mark may have changed the words. No refusal or log line quotes
-the file. The words still count only as the sender's credential does (see the README's
+the file. The file goes outside the project: in the scratch folder the launcher made for
+the launch, else in a folder of comms' own that only your user can open
+(`CACHE/comms/message-files`). After a send that was posted comms removes it, and removes
+nothing but the regular file it read, directly in that folder; in its own folder it also
+removes files it named that are older than a day. comms gives no agent a permission to
+write there: a launch that can't is told a file in its working folder, or gets the tools.
+The words still count only as the sender's credential does (see the README's
 "The operator's words in a message").
 
 The keychain step runs only from the account's default comms home. Any other home,
@@ -352,8 +358,10 @@ Codex adapters talk over Unix sockets and local files. Two things listen on loop
   and read mail without a shell. A wrapper mints a token, and adds the server, only for
   a launch it gives the tools: one that asks for them (`--comms-tools`), whose agent's
   shell can't send, or about which that can't be told. Every other launch carries no
-  token and sends from its shell; a Claude Code one in `acceptEdits` gets allow rules for
-  the comms verbs, `Bash(<command> <verb>:*)`, naming its own comms command. With systemd, comms' socket unit holds the port from
+  token and sends from its shell. A Claude Code launch in `acceptEdits` that sends from its
+  shell, or gets the tools only because it can't write a message file outside its project
+  unasked, gets allow rules for the comms verbs, `Bash(<command> <verb>:*)`, naming its
+  own comms command. With systemd, comms' socket unit holds the port from
   login, whether or not a session runs. Every request needs the bearer token the wrapper
   minted for one session, or it is answered 401 before any tool runs. The MCP SDK's
   DNS-rebinding check answers a request with a foreign `Host` 421 and one with a foreign

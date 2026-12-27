@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- A message file (`--message-file`) goes outside the project and is removed once it is
+  sent, so it no longer leaves a checkout unclean. The help and the refusals print the
+  full path of a new file: in the launch's scratch folder, where the launcher made one,
+  else in comms' own `CACHE/comms/message-files`. After a send that was posted comms
+  removes the file it read there, and no file anywhere else, so each file is sent once. A
+  relative path is still read from the working folder. The wrappers' test of whether an
+  agent's shell can send now asks about that folder: Claude Code in `acceptEdits` needs it
+  among the launch's own `--add-dir` folders, as `bypassPermissions` does where
+  `permissions.blockWritesOutsideWorkingDirectories` is on, and Codex in `workspace-write`
+  among its writable folders. OpenCode agents keep comms' tools unless an
+  `external_directory` rule allows the folder. A launch left without the tools that can't
+  write there unasked keeps its message files in the working folder
+  (`MOXI_COMMS_MESSAGE_FILE_DIR=cwd`). A session started before this update may be asked
+  once about the write, until it is launched again. comms' API offers the folder as
+  `message_file_dir`. turns' start count judges a launch of the launcher's with the
+  scratch folder it will have, and reads an empty `tools` row as unset.
+
 - Codex keeps message tools when a system or project config can restrict its shell or
   when a launch can replace the shell's claim environment. Pi keeps them when custom
   shell settings or an unconfirmed default shell may block a send. OpenCode's start

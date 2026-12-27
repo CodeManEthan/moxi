@@ -57,7 +57,9 @@ What the wrapper does, in order:
      Served and not given, the agent sends from its shell and the plan says so. Not
      served, the session starts without them, and the wrapper says so. When the agent's
      shell can't reach comms, it stamps `MOXI_COMMS_SHELL_REACH=off`; where the tools
-     are served, it stamps the comms command layer one names, `MOXI_COMMS_COMMAND`;
+     are served, it stamps the comms command layer one names, `MOXI_COMMS_COMMAND`; and
+     where the agent has neither the tools nor a shell shown to send, it stamps
+     `MOXI_COMMS_MESSAGE_FILE_DIR=cwd`: its message files stay in its working folder;
   3. makes the session's runtime directory (0700), which holds layer one; the claim
      socket is beside it in comms' runtime directory (`paths.claim_socket`);
   4. forks the session's adapter (`codex.CodexAdapter`). The adapter binds the name with
