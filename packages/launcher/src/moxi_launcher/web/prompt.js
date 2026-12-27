@@ -111,7 +111,7 @@ var Dt=globalThis,It=Dt.ShadowRoot&&(Dt.ShadyCSS===void 0||Dt.ShadyCSS.nativeSha
   .trig .k { margin-right: 10px; }
   .trig .anchor.open > .pre { text-decoration: underline; text-decoration-color: var(--moxi-border-strong);
                               text-underline-offset: 4px; }
-  .menu.pal { width: 680px; padding: 0; }
+  .menu.pal, .menu.placem { width: 680px; max-width: min(100%, calc(100vw - 32px)); padding: 0; }
   .menu.pal.seat, .menu.pal.childpal { left: auto; right: 0; }
   .where .trig.kids { margin-left: 18px; }
   .pal.childpal .pr { grid-template-columns: 18px 160px 150px minmax(0, 1fr) 0 118px; cursor: default; }
@@ -131,19 +131,18 @@ var Dt=globalThis,It=Dt.ShadowRoot&&(Dt.ShadyCSS===void 0||Dt.ShadyCSS.nativeSha
   .pal .find, .placem .find { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 0; font-size: 15px; }
   .pal .count, .placem .count { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .pal .list { max-height: 374px; overflow: auto; padding: 4px 0; }
-  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) var(--next-col, auto) 118px;
+  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) minmax(0, var(--next-col, auto)) 118px;
                align-items: baseline; column-gap: 0; padding: 0 14px; }
   .pal.names { --next-col: 160px; }
-  .pal.names .pr .r { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .pr { min-height: 34px; line-height: 34px; cursor: pointer; }
   .pr.act { background: var(--moxi-bg-hover); }
   .pr.nopre { grid-template-columns: 18px 1fr; }
   .colh { padding-top: 6px; color: var(--moxi-text-dim); font-size: 12px; line-height: 16px; }
-  .pr .nm, .pr .pj, .pr .d { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 10px; }
+  .pr .nm, .pr .pj, .pr .d, .pr .r { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 10px; }
   .pr .pj, .pr .d { color: var(--moxi-text-dim); }
   .pr .d .dg { color: var(--moxi-danger); }
   .pr .d .at { display: none; }
-  .pr .r { color: var(--moxi-text-dim); white-space: nowrap; padding-right: 10px; }
+  .pr .r { color: var(--moxi-text-dim); }
   .pr .r .fix { color: var(--moxi-warn); }
   .pr .r .fix + .run, .pr .r .fix + .nx { margin-left: 10px; }
   .pr .r .nx b { color: var(--moxi-text); font-weight: 400; }
@@ -152,7 +151,6 @@ var Dt=globalThis,It=Dt.ShadowRoot&&(Dt.ShadyCSS===void 0||Dt.ShadyCSS.nativeSha
   .pr .dot, .placem .prow .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
              background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; gap: 14px; white-space: nowrap; }
-  .menu.placem { width: 680px; padding: 0; }
   .menu.placem:not(.tabbed) { width: 520px; }
   .placem .mh { display: none; }
   .tabs { display: flex; gap: 22px; padding: 0 14px; border-bottom: 1px solid var(--moxi-border); }

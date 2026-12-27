@@ -40,6 +40,7 @@ GROUPS = ["access", "tools", "seat", "runs-in", "lifecycle", "config"]
 PANEL, COLUMN = 400, 1120
 #: What Home keeps clear at each side of its column.
 CLEAR = 32
+STRIP = 44
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +62,7 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    """Use the launcher desk at full width so Options alone moves Home's column."""
+    """Use the launcher desk without the rounds row."""
     return {**module_fake.options(), "leave_out": ["rounds"]}
 
 
@@ -113,8 +114,10 @@ def row(panel, name: str):
 
 
 def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake, ui_page):
-    piece = home_at(ui_page, 1400)
-    centred = (1400 - COLUMN) // 2
+    kit.close_home_left(ui_page)
+    width = 1400 + STRIP
+    piece = home_at(ui_page, width)
+    centred = STRIP + (width - STRIP - COLUMN) // 2
     expect_box_at(piece, centred)
     word = piece.get_by_role("button", name="Options", exact=True)
     expect(word).to_have_attribute("aria-expanded", "false")
@@ -122,10 +125,10 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     panel = open_options(piece)
     expect(word).to_have_attribute("aria-expanded", "true")
     # The column narrows to what the panel leaves of the window, clear at both sides.
-    expect_box_at(piece, CLEAR)
+    expect_box_at(piece, STRIP + CLEAR)
     found = panel.bounding_box()
-    assert (found["x"], found["y"], found["width"], found["height"]) == (1400 - PANEL, 0, PANEL, 900), found
-    assert found["x"] + found["width"] == 1400, found
+    assert (found["x"], found["y"], found["width"], found["height"]) == (width - PANEL, 0, PANEL, 900), found
+    assert found["x"] + found["width"] == width, found
     box = piece.locator(".box").bounding_box()
     assert box["x"] + box["width"] == found["x"] - CLEAR, (box, found)
     # The six groups, closed, each saying its rows are at their defaults.
@@ -151,7 +154,7 @@ def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake
     expect(piece.locator("textarea")).to_have_value(BRIEF)
     # So does Escape, and the word closes the panel it opened.
     panel = open_options(piece)
-    expect_box_at(piece, CLEAR)
+    expect_box_at(piece, STRIP + CLEAR)
     panel.get_by_label("Find an option").press("Escape")
     expect(panel).to_have_count(0)
     expect_box_at(piece, centred)
@@ -174,11 +177,12 @@ _LOOSE = """(box, panel) => {
 
 @pytest.mark.parametrize("width", [1024, 1280, 1400, 1520, 1920])
 def test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed(fake, ui_page, width):
-    piece = home_at(ui_page, width)
+    kit.close_home_left(ui_page)
+    piece = home_at(ui_page, width + STRIP)
     before = piece.locator(".box").bounding_box()
     panel = open_options(piece)
     column = min(COLUMN, width - PANEL - 2 * CLEAR)
-    expect_box_at(piece, (width - PANEL - column) // 2)
+    expect_box_at(piece, STRIP + (width - PANEL - column) // 2)
     box = piece.locator(".box").bounding_box()
     assert round(box["width"]) == column, (box, column)
     assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
@@ -194,10 +198,26 @@ def test_the_box_lies_clear_of_the_panel_and_its_button_can_be_pressed(fake, ui_
     assert piece.locator(".box").bounding_box() == before
 
 
-def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fake, ui_page):
-    piece = home_at(ui_page, 1024)
+def test_the_box_and_its_launch_button_clear_options_with_the_left_side_docked(fake, ui_page):
+    piece = home_at(ui_page, 1280)
+    expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    assert ui_page.locator("#moxi-side-left").bounding_box()["width"] == 280
     panel = open_options(piece)
-    expect_box_at(piece, CLEAR)
+    expect_box_at(piece, 280 + CLEAR)
+    box = piece.locator(".box").bounding_box()
+    assert box["width"] == 536 and box["x"] + box["width"] == panel.bounding_box()["x"] - CLEAR
+    assert piece.locator(".box").evaluate(_LOOSE, panel.element_handle()) == []
+    go = piece.locator(".go")
+    expect(go).to_have_text("Launch in slot 2")
+    piece.locator("textarea").fill(BRIEF)
+    go.click(trial=True)
+
+
+def test_a_long_line_and_a_long_model_go_on_to_a_second_row_beside_the_panel(fake, ui_page):
+    kit.close_home_left(ui_page)
+    piece = home_at(ui_page, 1024 + STRIP)
+    panel = open_options(piece)
+    expect_box_at(piece, STRIP + CLEAR)
     # Names longer than the narrowest column holds in one row.
     piece.locator(".where .trig").last.evaluate("el => el.append(' a preset whose name is a long one '.repeat(2))")
     piece.locator(".chip").evaluate("el => el.append(' a longer model')")

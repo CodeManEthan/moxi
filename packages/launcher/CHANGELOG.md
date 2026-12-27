@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Home's project preset and place menus fit the launch box beside Options. On phones,
+  Launches gives the name the space reserved for the pin on wider screens.
+
 - Recent sessions ranks launches across history before filling its ten unpinned rows.
   Older pins refresh as sessions end, and both lists follow running activity and Comms
   asks, show harness-typed names, and use the tool boxes' going-cold state.

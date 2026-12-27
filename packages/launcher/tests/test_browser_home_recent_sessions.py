@@ -111,6 +111,8 @@ _RENDER = [
     ("pipit-rate-limits", False, 3000, False),
     ("dunlin-audit-log", False, 4400, False),
 ]
+_WAITING = "wren-onboarding-copy"
+_HEADLESS = "lark-pdf-preview"
 
 
 @pytest.fixture
@@ -122,6 +124,9 @@ def ui_contexts(ui_contexts, request):
     def open_context(*args, **kwargs):
         context = ui_contexts(*args, **kwargs)
         context.add_init_script(_BOTH_OPEN)
+        context.route("**/m/comms/api/mail-state", lambda route: route.fulfill(
+            json={"state": "up", "owed": [{"author": _WAITING}], "asks": [],
+                  "operator_names": ["operator"]}))
         return context
 
     return open_context
@@ -139,7 +144,9 @@ def render_shell(ui_shells, tmp_path_factory):
             request_id = f"{name[:40]}-launch"
             sid = kit.seed(shell, request_id, live=live, values={"name": name},
                            cwd=f"/work/{name.split('-')[0]}", by=getpass.getuser(),
-                           config_dir=config_dir, slot=str(n % 6 + 1))
+                           config_dir=config_dir, slot=str(n % 6 + 1),
+                           identity=name if name == _WAITING else None,
+                           target="headless" if name == _HEADLESS else "slot")
             seeded.append(request_id)
             if minutes is not None:
                 kit.transcript(config_dir, sid, ago_s=minutes * 60.0,
@@ -158,11 +165,18 @@ def render_shell(ui_shells, tmp_path_factory):
 
 def _assert_rendered_side(page) -> None:
     side = page.locator("#moxi-side-left")
-    expect(side.locator("moxi-launcher-recent-sessions li")).to_have_count(10)
+    rows = side.locator("moxi-launcher-recent-sessions li")
+    expect(rows).to_have_count(10)
     expect(side.locator(".moxi-pinned-row")).to_have_count(3)
     # Pinned keeps the order they were pinned in, the oldest launch's first.
     expect(side.locator("moxi-launcher-session-pin [data-field='name']")).to_have_text(
         [name for name, _, _, pinned in reversed(_RENDER) if pinned])
+    waiting = rows.filter(has=page.get_by_text(_WAITING, exact=True))
+    expect(waiting.locator("[data-field='facts']")).to_contain_text("waiting on you")
+    ended = rows.filter(has=page.get_by_text(_HEADLESS, exact=True))
+    expect(ended.locator("[data-field='facts']")).to_contain_text("ended")
+    expect(ended.locator("[data-field='why']")).to_contain_text("nothing to resume it into")
+    expect(ended.get_by_role("link", name="Resume")).to_have_count(0)
     long_name = side.locator("moxi-launcher-recent-sessions [data-field='name']").filter(
         has_text="quarterly-billing")
     expect(long_name).to_be_visible()
@@ -190,7 +204,7 @@ def test_home_with_both_sides_three_pinned_sessions_and_ten_recent_ones_renders_
         return screenshot(page, **kwargs)
 
     monkeypatch.setattr(Page, "screenshot", shoot_home)
-    ui_render(page, module="ui")
+    ui_render(page, module="ui", route="#recent-sessions")
 
 
 def _recent(page, key: str):

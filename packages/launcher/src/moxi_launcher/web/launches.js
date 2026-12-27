@@ -52,6 +52,7 @@ var V=globalThis,W=V.ShadowRoot&&(V.ShadyCSS===void 0||V.ShadyCSS.nativeShadow)&
       ul { grid-template-columns: max-content max-content minmax(0, 1fr) auto auto; }
       .line { grid-column: 1 / 5; }
       .act { grid-column: 5; }
+      .act moxi-ui-pin, .act:not(:has(a)) { display: none; }
       .line { row-gap: 2px; }
       .time { padding-right: 10px; }
       moxi-ui-harness { align-self: start; margin-top: 0; }

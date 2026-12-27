@@ -648,6 +648,12 @@ def without_cloud_contexts(open_context: Callable[..., Any]) -> Iterator[Callabl
             unroute_context(context)
 
 
+def close_home_left(page: Any) -> None:
+    """Save the left side closed before Home opens."""
+    page.add_init_script("""localStorage.setItem('moxi-ui-panels',
+        JSON.stringify({left: {open: false, width: 280}}))""")
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
     pressed, so the places, the launch form and where a launch may run are all read, and

@@ -184,6 +184,21 @@ def test_all_agents_with_data_cuts_off_no_text_at_any_width(no_pins, ui_contexts
     ui_render(page, module="ui", route="#agents")
 
 
+def test_the_phone_launches_row_fits_the_name_beside_resume(desk, ui_contexts):
+    page, _ = _open(desk, ui_contexts, width=390)
+    page.evaluate("location.hash = '#agents'")
+    row = page.locator('moxi-launcher-launches li[data-request="ended-planner"]')
+    expect(row.get_by_role("link", name="Resume")).to_be_visible()
+    expect(row.locator("moxi-ui-pin")).to_have_css("display", "none")
+    name = row.locator(".name")
+    expect(name).to_have_text("planner")
+    assert name.evaluate("""el => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getClientRects().length === 1;
+    }""")
+
+
 @pytest.mark.render
 def test_new_agent_with_a_long_agents_dir_cuts_off_no_text_at_any_width(
         desk, ui_contexts, set_agents_dir, ui_clip_check):

@@ -257,6 +257,7 @@ def previewed(page, piece) -> tuple[dict, dict]:
 
 
 def test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch(page, shell, work_dir):
+    page.set_viewport_size({"width": 1600, "height": 900})
     piece = kit.open_home(page)
     chips = piece.locator(".boxrow .left > *")
     perm, tools = perm_chip(piece), tools_chip(piece)
