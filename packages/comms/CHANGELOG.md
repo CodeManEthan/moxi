@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Comms gives you up to 30 seconds to answer a locked keyring's password prompt from
+  your terminal on Linux Secret Service and macOS.
+- Comms reports a locked or unresponsive keyring promptly. The doctor gives one keyring
+  warning, and told notices stay queued until their credentials can be read.
 - With the new `director` default, a message sent to steer by another agent waits for
   the turn to end unless that agent leads or directs the recipient. Set
   `steered_by = "anyone"` to let every verified sender steer again. Resumes and

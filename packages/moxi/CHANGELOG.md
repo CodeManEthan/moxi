@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
+  collection's lock state with a deadline and without starting an unlock prompt.
 - `moxi install` no longer asks about a module's switches, its timers, its skills or its
   optional extras, and it comes out the same whoever runs it, you or an agent. A new
   install takes what Enter gave at each question: turns' removal guard goes on, every

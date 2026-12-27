@@ -80,8 +80,9 @@ from moxi import files
 
 from . import paths
 from .scoping import NAME_RE, identity_of
+from .secrets import KEYRING_CODES, keyring_pass
 
-#: How long after a key's first line a send comms couldn't take is tried again, seconds.
+#: How long a send comms couldn't take is tried again, seconds.
 TELL_BOUND_S = 3600.0
 #: How long a key is remembered after its last line, in days.
 TELL_KEEP_DAYS = 30
@@ -420,6 +421,8 @@ def _fold_lines(gen: list) -> _Fold:
 
 def _retried(fold: _Fold, outcome: dict) -> bool:
     """Whether an outcome line is one the teller tries again after."""
+    if outcome.get("code") in KEYRING_CODES:
+        return True
     word = outcome.get("outcome")
     if word in RETRIED or word == "error":
         return True
@@ -427,8 +430,18 @@ def _retried(fold: _Fold, outcome: dict) -> bool:
             and outcome.get("code") == NAME_RESERVED)
 
 
-def _past_bound(fold: _Fold, now: float) -> bool:
-    return now >= fold.first + fold.bound_s
+def _bound_end(fold: _Fold, one: _SendFold | None = None) -> float:
+    """A send blocked by the keyring on its first try starts its bound when it can try."""
+    if one and one.tries and (one.tries[0]["outcome"] or {}).get("code") in KEYRING_CODES:
+        for attempt in one.tries[1:]:
+            if (attempt["outcome"] or {}).get("code") not in KEYRING_CODES:
+                return attempt["at"] + fold.bound_s
+        return math.inf
+    return fold.first + fold.bound_s
+
+
+def _past_bound(fold: _Fold, now: float, one: _SendFold | None = None) -> bool:
+    return now >= _bound_end(fold, one)
 
 
 def _try_record(each: dict) -> Try:
@@ -457,7 +470,7 @@ def _send_state(fold: _Fold, one: _SendFold, now: float) -> tuple[str, str, str 
     if word == "sent":
         return "sent", "", None
     if _retried(fold, outcome):
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "unsent", f"not taken in {fold.bound_s:g} s: {why}", code
         return "trying", why, code
     if word == "unknown":
@@ -593,7 +606,8 @@ def _summary(lines: list, *, offsets: tuple = (), kept_bytes: int = 0,
     last = _last_at(lines)
     return _Summary(offsets=offsets, kept_bytes=kept_bytes, last_at=last,
                     keep_end=last + _number(head.get("keep_days"), TELL_KEEP_DAYS) * _DAY_S,
-                    bound_end=fold.first + fold.bound_s, settled=_settled(fold),
+                    bound_end=max((_bound_end(fold, one) for one in fold.sends or ()),
+                                  default=_bound_end(fold)), settled=_settled(fold),
                     heads_up=isinstance(head.get("heads_up"), str),
                     of_heads_up=head.get("heads_up_of") is not None, serial=serial)
 
@@ -1181,11 +1195,11 @@ def _decide_send(fold: _Fold, one: _SendFold, now: float, mine: list) -> str | N
             return "try"
         if now - _epoch(fold.resolved["at"]) < SENDING_S:
             return None
-        return "end" if _past_bound(fold, now) else "try"
+        return "end" if _past_bound(fold, now, one) else "try"
     outcome = one.tries[-1]["outcome"]
     if outcome is None or not _retried(fold, outcome):
         return None
-    return "end" if _past_bound(fold, now) else "try"
+    return "end" if _past_bound(fold, now, one) else "try"
 
 
 def _next_step(fold: _Fold, now: float, mine: list, done: set) -> tuple | None:
@@ -1252,24 +1266,25 @@ def _send_outcome(key: tuple, index: int, n: int, result) -> dict:
 
 
 def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
-          floor: float | None = None) -> bool:
+          floor: float | None = None) -> tuple[bool, bool]:
     """Decide every send of `key` once, and try or end each one owed, by the write rule.
     Lines this call writes that its own later decisions count as its own go in `mine`;
-    a post whose outcome line couldn't be written goes in `overlay`. Whether it wrote a
-    line; `floor` is the earliest time it decides as of. Raises `OSError` or
+    a post whose outcome line couldn't be written goes in `overlay`. Returns whether it
+    wrote a line and whether the keyring blocked any send. `floor` is the earliest time
+    it decides as of. Raises `OSError` or
     `moxi.files.LockTimeout` when the record fails it."""
     from .client import DaemonNoAnswer, DaemonOffline, DaemonTimeout
 
-    wrote, done, rechecked = False, set(), None
+    wrote, keyring_blocked, done, rechecked = False, False, set(), None
     while True:
         gen = _snapshot(module, key)
         if not gen:
-            return wrote
+            return wrote, keyring_blocked
         now = _clock() if floor is None else max(_clock(), floor)
         fold = _fold_lines(gen)
         step = _next_step(fold, now, mine, done)
         if step is None:
-            return wrote
+            return wrote, keyring_blocked
         index, act = step
         seen = _mark(gen)
         if act == "end":
@@ -1333,6 +1348,7 @@ def _pass(module: str, key: tuple, *, mine: list, overlay: dict, recheck=None,
                                why=_words(exc), message_id=None, deliveries=None)
         else:
             result = _send_outcome(key, index, n, sent)
+        keyring_blocked |= result["code"] in KEYRING_CODES
         try:
             _append_own(module, result)
         except (OSError, files.LockTimeout):
@@ -1392,6 +1408,7 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     return told
 
 
+@keyring_pass(reuse_recent=True)
 def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     """`tell`'s record and tries of `key`, whose `key` line holds `head`."""
     first = _new_line("key", key, **head)
@@ -1404,14 +1421,15 @@ def _tell_key(module: str, key: tuple, head: dict, *, hold_s: float) -> Told:
     until = _epoch(first["at"]) + hold_s
     wait = HOLD_FIRST_WAIT_S
     try:
-        _pass(module, key, mine=mine, overlay=overlay)
+        _, keyring_blocked = _pass(module, key, mine=mine, overlay=overlay)
         last = hold_s <= 0
-        while not last and _owed(module, key):
+        while not last and not keyring_blocked and _owed(module, key):
             wait, last = _hold(until, wait)
             # The last wait ended at `until`: decide as of then at least, so a hold that
             # reaches the bound ends what is left (a clock read back a hair early would
             # otherwise try it again).
-            _pass(module, key, mine=mine, overlay=overlay, floor=until if last else None)
+            _, keyring_blocked = _pass(
+                module, key, mine=mine, overlay=overlay, floor=until if last else None)
     except (OSError, files.LockTimeout):
         pass
     try:
@@ -1532,13 +1550,13 @@ def _owed_heads_ups(key: tuple, gen: list, gens, now: float) -> list:
     fold = _fold_lines(gen)
     if not isinstance(fold.head.get("heads_up"), str) or fold.sends is None:
         return []
-    if _past_bound(fold, now):
-        return []
     named = {}
     for name in fold.head.get("named") or ():
         named.setdefault(_as_comms_reads(str(name)), str(name))
     owed = []
     for one in fold.sends:
+        if _past_bound(fold, now, one):
+            continue
         posted = next((each for each in reversed(one.tries)
                        if (each["outcome"] or {}).get("outcome") == "sent"), None)
         deliveries = None if posted is None else posted["outcome"].get("deliveries")
@@ -1607,6 +1625,7 @@ def send_heads_ups(module: str, key) -> tuple[Told, ...]:
 
 # --------------------------------------------------------------------------- retry_told
 
+@keyring_pass()
 def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                ) -> tuple[Told, ...]:
     """Try again every send of `module` still owed a try, and end those past their
@@ -1632,12 +1651,14 @@ def retry_told(module: str, *, prefix=None, recheck=None, hold_s: float = 0.0
                         and _next_step(_fold_lines(view.lines(key)), now, [],
                                        set()) is not None):
                     owed.append((key, summary.of_heads_up))
+        keyring_blocked = False
         for key, of_heads_up in owed:
             own = None if of_heads_up else recheck
-            if _pass(module, key, mine=[], overlay={}, recheck=own) \
-                    and key not in touched:
+            wrote, blocked = _pass(module, key, mine=[], overlay={}, recheck=own)
+            keyring_blocked |= blocked
+            if wrote and key not in touched:
                 touched.append(key)
-        if hold_s <= 0 or not owed or last:
+        if hold_s <= 0 or not owed or last or keyring_blocked:
             break
         wait, last = _hold(until, wait)
     now = _clock()
@@ -1668,6 +1689,7 @@ def _check_as(module: str, name: str, to: list, text: str, *, expires, interrupt
                           replies_until=replies_until, check=True)
 
 
+@keyring_pass()
 def _dry_run(module: str, key: tuple, head: dict) -> Told:
     """What `tell` would do, with no lock and nothing written to the record: a kept key's
     record, or the recipients and comms' check of each send, in state `would-send`."""
@@ -1712,7 +1734,7 @@ def _checked(module: str, head: dict, group: list, *, owner: bool = False) -> Se
     word = str(result.outcome)
     if word == "would-send":
         state = "would-send"
-    elif word in RETRIED:
+    elif word in RETRIED or getattr(refusal, "code", None) in KEYRING_CODES:
         state = "trying"
     elif word in _REFUSED_OUTCOMES:
         state = "refused"
@@ -1886,7 +1908,7 @@ def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
     if not tries:
         if now - since < SENDING_S:
             return "busy", since, None
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "lapsed", since, None
         return "waiting", since, ("no-try",)
     last = tries[-1]
@@ -1905,9 +1927,10 @@ def _unit(fold: _Fold, tries: list, end, since: float, one, now: float):
     if word == "sent":
         return "posted", at, None
     if (word in RETRIED) if one is None else _retried(fold, outcome):
-        if _past_bound(fold, now):
+        if _past_bound(fold, now, one):
             return "lapsed", at, None
-        reason = NAME_RESERVED if word in _REFUSED_OUTCOMES else word
+        reason = (code if code in KEYRING_CODES else
+                  NAME_RESERVED if word in _REFUSED_OUTCOMES else word)
         return "waiting", at, (reason,)
     state = ("unknown" if word == "unknown" else "refused" if word in _REFUSED_OUTCOMES
              else "error")

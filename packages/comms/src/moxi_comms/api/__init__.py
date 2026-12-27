@@ -714,8 +714,10 @@ def tell(module: str, name: str, key, to, text: str, *, to_live_agents: bool = F
     `expires` and `steer` go to every try (`interrupt` is the older spelling of `steer`;
     either one true asks to steer, and the record keeps it as `interrupt`). `offline`, `cache-unread` and a sender
     exception recorded as `error` are tried again until `bound_s` after the key's first
-    line, `name-reserved` too with `retry_reserved`; `hold_s` (at most `bound_s`) is how
-    long this call keeps trying.
+    line, `name-reserved` too with `retry_reserved`. If a locked or unresponsive keyring
+    blocks the first try, that send's bound starts on the first try that can read the
+    keyring. A keyring refusal returns to the caller for a later retry. `hold_s` (at most
+    `bound_s`) is how long this call keeps trying other retryable failures.
     `keep_days` (at least 1, and at least `bound_s`) is how long the key is remembered
     after its last line. `fields` is a JSON object kept on the record; `why_nobody` the
     words recorded when no recipient resolves. `dry_run` writes nothing to the record
