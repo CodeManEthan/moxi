@@ -92,14 +92,15 @@ def test_the_help_of_both_verbs_shows_the_example_and_how_to_write_it(verb, caps
     assert json.dumps(MARK, ensure_ascii=False) in out
     flat = " ".join(out.split())
     for part in ("Write it whole, as one literal piece of text",
-                 "write it into the working folder",
+                 "to the new file the example below names",
                  "Don't put it together from pieces: then the mark can be exact and a "
                  "word changed", "<<'EOF'", f"moxi comms {verb} "):
         assert part in flat, part
     assert "--message-file FILE" in out
     # a copied here-document has to end: its end word stands alone at the left margin
     lines = out.splitlines()
-    start = lines.index("cat > message.json <<'EOF'")
+    (start,) = [k for k, line in enumerate(lines)
+                if line.startswith("cat > ") and line.endswith(" <<'EOF'")]
     end = lines.index("EOF", start)
     assert "\n".join(lines[start + 1:end]) == message_file.example()
 

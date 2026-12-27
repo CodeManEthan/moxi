@@ -123,6 +123,7 @@ from moxi import exit as moxi_exit
 
 from .. import directors as directors_mod
 from ..constants import (CLAIM_SOCKET_ENV, CLAUDE_READY_WAIT_S, COMMAND_ENV, GLOBAL_ENV,
+                         MESSAGE_FILE_DIR_ENV,
                          NAME_ENV, PATH_CLASS_ENV, PROJECT_ENV, SCOPE_ENV, SHIM_SOCKET_ENV)
 from ..context import POSIX, comms_command, own_script
 from ..mcp import additions as mcp_additions
@@ -206,6 +207,7 @@ INHERITED_COMMS_ENV = (NAME_ENV, SCOPE_ENV, GLOBAL_ENV,
                        "MOXI_COMMS_DIRECTORS", "MOXI_COMMS_POLICY_DIRECTORS", SOCKET_ENV, "MOXI_COMMS_SOCKET",
                        PROJECT_ENV, CLAIM_SOCKET_ENV, COMMAND_ENV, PATH_CLASS_ENV,
                        directors_mod.STEERED_BY_ENV, directors_mod.LEAD_ENV,
+                       MESSAGE_FILE_DIR_ENV,
                        "MOXI_COMMS_OPERATOR", *mcp_additions.STAMPS)
 
 
