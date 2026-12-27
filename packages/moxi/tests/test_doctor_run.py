@@ -1959,15 +1959,26 @@ def test_the_harness_table_s_skipped_keys_warn_on_moxi(pl):
     assert all(row.fix_words == f"Edit or remove that row of harnesses in {where}" for row in rows)
 
 
-def test_a_row_of_yours_with_no_program_and_no_mark_warns(pl):
+@pytest.mark.parametrize("has_file", [True, False], ids=["file", "no-file"])
+def test_a_row_of_yours_with_no_program_and_no_mark_warns(pl, monkeypatch, has_file):
     moxi.config.add_item("moxi", "harnesses", {"name": "mine", "skills": "/x"}, by="test")
+    settings = place._core_settings()
+    if not has_file:
+        settings = moxi.config.Settings(settings.module, None, settings.schema,
+                                        settings.values, settings.sources)
+        monkeypatch.setattr(place, "_core_settings", lambda env=None: settings)
     [row] = harness_rows(pl)
     assert (row.state, row.detail) == (
         "warn", "harnesses row mine gives no program and no tool mark, so the agent test "
                 "never names it")
     assert row.problem == "Moxi has no program name or tool marker to recognize mine"
-    assert row.fix_words.startswith("Set programs or tool_marks for that agent in ")
-    assert row.fix_command is None
+    if has_file:
+        assert row.fix_words == f"Set programs or tool_marks for that agent in {settings.file}"
+        assert row.fix_command is None
+    else:
+        assert row.fix_words == ("Show the Moxi settings to find the agent entry, "
+                                 "then give it a program name or tool marker")
+        assert row.fix_command == "moxi config moxi"
 
 
 def test_a_program_in_this_tree_or_a_mark_in_this_start_env_warns(pl, monkeypatch):

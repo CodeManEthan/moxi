@@ -1334,8 +1334,10 @@ def _harness_rows() -> list[Row]:
                             f"harnesses row {facts.name} gives no program and no tool mark, "
                             "so the agent test never names it",
                             problem=f"Moxi has no program name or tool marker to recognize {facts.display_name}",
-                            fix_words="Give that agent a program name or tool marker in the Moxi settings"
-                            if where is None else f"Set programs or tool_marks for that agent in {where}",
+                            fix_words=("Show the Moxi settings to find the agent entry, "
+                                       "then give it a program name or tool marker"
+                                       if where is None else
+                                       f"Set programs or tool_marks for that agent in {where}"),
                             fix_command=command))
     rows.extend(_lock_out_rows(known, harnesses.built_in(), where))
     # chosen() says one line per name with no row, in the setting's order.
@@ -1938,18 +1940,20 @@ def time_row() -> Row:
     if shown.clock_source == times.FALLBACK:
         warnings.append("the machine names no clock, so 24-hour")
         faults.append("the system gives no clock format")
-        fixes.append(f"Set a clock format to clear the warning, using 12-hour time or specifying 24-hour with "
-                     f"moxi config set moxi {times.CLOCK_KEY} 24-hour")
         command = ["moxi", "config", "set", "moxi", times.CLOCK_KEY, "12-hour"]
+        step = "Switch Moxi to 12-hour time"
+        if fixes or shown.forced is not None:
+            step += " with " + " ".join(command)
+        fixes.append(f"{step}, or keep 24-hour time with moxi config set moxi {times.CLOCK_KEY} 24-hour")
     if shown.forced is not None:
         forced, of_locale = shown.forced
         warnings.append(f"the system forces {forced} while its locale prefers {of_locale}")
         faults.append("the system overrides its clock format")
-        fixes.append(f"Set Moxi to use the system's {forced} clock")
-        if command is None:
-            command = ["moxi", "config", "set", "moxi", times.CLOCK_KEY, forced]
-        else:
-            fixes[-1] += f" with moxi config set moxi {times.CLOCK_KEY} {forced}"
+        command = ["moxi", "config", "set", "moxi", times.CLOCK_KEY, forced]
+        step = f"Set Moxi to use the system's {forced} clock"
+        if fixes:
+            step += " with " + " ".join(command)
+        fixes.append(step)
     if warnings:
         if len(faults) > 2:
             problem = "Moxi could not confirm the time zone or clock format for this command"
@@ -1959,7 +1963,7 @@ def time_row() -> Row:
                    problem=problem[:1].upper() + problem[1:],
                    fix_words=", then ".join(fix[:1].lower() + fix[1:] if i else fix
                                            for i, fix in enumerate(fixes)),
-                   fix_command=command)
+                   fix_command=command if len(fixes) == 1 else None)
     return Row(names.HARNESS, "time", "ok", detail)
 
 
@@ -2058,8 +2062,7 @@ def terminal_row(*, keyboard: bool | None = None, view=None, run=None) -> Row:
 
     name = "terminal record"
 
-    def worded(problem: str, words: tuple[str, str]) -> Row:
-        detail, step = words
+    def worded(problem: str, detail: str, step: str) -> Row:
         return Row("moxi", name, "warn", detail, problem=problem,
                    fix_words=step[:1].upper() + step[1:])
 
@@ -2076,15 +2079,17 @@ def terminal_row(*, keyboard: bool | None = None, view=None, run=None) -> Row:
                        problem="Moxi could not find where to keep the terminal record")
     if terminal.anchor_set(os.environ):
         return worded("A test setting redirects the terminal record to another location",
-                      _lines.row_anchor_set(str(record)))
+                      *_lines.row_anchor_set(str(record)))
     if not (_record.keyboard() if keyboard is None else keyboard):
         return worded("Moxi could not record this terminal because its input is not a terminal",
-                      _lines.NO_KEYBOARD)
+                      _lines.NO_KEYBOARD[0],
+                      f"Type {terminal.RECORD_COMMAND} in your own terminal without redirecting its input")
     found = _walk.walk(view, run)
     if isinstance(found, _walk.Evidence):
         problem = ("A command run by an agent cannot update the terminal record"
                    if found.kind == "E2" else "A terminal started by Moxi cannot update the terminal record")
-        return worded(problem, _lines.found_words(found))
+        detail, _ = _lines.found_words(found)
+        return worded(problem, detail, f"Type {terminal.RECORD_COMMAND} in your own terminal")
     if found is not None:
         if found.kind == _walk.N2:
             problem = "Moxi could not tell whether it started this tmux session"

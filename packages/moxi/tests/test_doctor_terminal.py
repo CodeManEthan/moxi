@@ -65,41 +65,38 @@ def test_no_keyboard(acct):
     assert got.state == "warn"
     assert got.detail == _lines.NO_KEYBOARD[0]
     assert got.problem == "Moxi could not record this terminal because its input is not a terminal"
-    assert got.fix_words == "Type it in a terminal without redirecting its input"
+    assert got.fix_words == "Type moxi modules in your own terminal without redirecting its input"
     assert got.fix_command is None
     assert got.detail.startswith("moxi sees no terminal on its input here")
 
 
-@pytest.mark.parametrize("found, detail, fix", [
+@pytest.mark.parametrize("found, detail", [
     (Evidence("E1", 4121, "moxi-slots-server", "moxi-slots-server", "slots"),
      "this terminal was started by Moxi (moxi-slots-server, pid 4121), so nothing typed in "
-     "it records", "type the command in a terminal of your own"),
+     "it records"),
     (Evidence("E1", 77, "python3", "-m moxi_loadout.pagejob", "loadout"),
      "this terminal was started by Moxi (python3 -m moxi_loadout.pagejob, pid 77), so "
-     "nothing typed in it records", "type the command in a terminal of your own"),
+     "nothing typed in it records"),
     (Evidence("E3", 4121, "tmux", "moxi-slots-server.service", "slots"),
      "this terminal was started by Moxi (slots' tmux under moxi-slots-server.service, pid "
-     "4121), so nothing typed in it records", "type the command in a terminal of your own"),
+     "4121), so nothing typed in it records"),
     (Evidence("E4", 900, "bash", "moxi-launcher-job"),
      "this terminal was started by Moxi (bash, started by moxi-launcher-job, pid 900), so "
-     "nothing typed in it records", "type the command in a terminal of your own"),
+     "nothing typed in it records"),
     (Evidence("E2", 312, "claude", "claude"),
      "this command runs under Claude Code (pid 312), an agent, and nothing an agent runs "
-     "records", "type it in a terminal of your own"),
+     "records"),
     # A helper the harness names after itself is named as its harness.
     (Evidence("E2", 1, "codex-linux-sandbox", "codex"),
-     "this command runs under Codex (pid 1), an agent, and nothing an agent runs records",
-     "type it in a terminal of your own"),
+     "this command runs under Codex (pid 1), an agent, and nothing an agent runs records"),
     (Evidence("E2", 1, "3", "/proc/self/fd/3"),
      "this command runs under a program started from a file descriptor (pid 1), as an "
-     "agent's tool sandbox runs its commands, and nothing an agent runs records",
-     "type it in a terminal of your own"),
+     "agent's tool sandbox runs its commands, and nothing an agent runs records"),
     (Evidence("E2", 100, "moxi", "CLAUDECODE"),
      "this command runs in a Claude Code tool command (its environment carries "
-     "CLAUDECODE), and nothing an agent runs records", "type it in a terminal of your own"),
+     "CLAUDECODE), and nothing an agent runs records"),
 ])
-def test_each_walk_result_names_what_it_found_and_one_step(acct, monkeypatch, found, detail,
-                                                           fix):
+def test_each_walk_result_names_what_it_found_and_one_step(acct, monkeypatch, found, detail):
     _record.write(None)
     monkeypatch.setattr(_walk, "walk", lambda view=None, run=None: found)
     got = row()
@@ -107,7 +104,7 @@ def test_each_walk_result_names_what_it_found_and_one_step(acct, monkeypatch, fo
     assert got.problem == ("A command run by an agent cannot update the terminal record"
                            if found.kind == "E2"
                            else "A terminal started by Moxi cannot update the terminal record")
-    assert got.fix_words == fix[0].upper() + fix[1:]
+    assert got.fix_words == "Type moxi modules in your own terminal"
     assert got.fix_command is None
 
 
