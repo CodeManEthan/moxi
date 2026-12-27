@@ -23,7 +23,7 @@ from moxi_dev.testing import timed_slack
 
 from moxi_comms import listener, start_preview
 from moxi_comms.adapters import acp, acp_wrapper, codex_wrapper, hosted_wrapper, session
-from moxi_comms.adapters import opencode_wrapper, shell_send
+from moxi_comms.adapters import opencode_wrapper, pi_wrapper, shell_send
 from moxi_comms.context import POSIX
 from moxi_comms.daemon import Daemon
 from moxi_comms.mcp.additions import CLAUDE_RULES, SERVER
@@ -192,7 +192,7 @@ def bound(bind_answered, harness: str, *, scope=None):
     ("codex", "terminal", {"text": "launch", "tools": "launch"}),
     ("codex", "headless", {"text": "launch", "tools": "launch"}),
     ("codex", "acp", {"text": "launch", "tools": "launch"}),
-    ("opencode", "slot", {"text": "launch"}),
+    ("opencode", "slot", {"text": "launch", "tools": "launch"}),
     ("opencode", "acp", {"text": "launch", "tools": "launch"}),
     ("pi", "terminal", {}),
     ("pi", "headless", {}),
@@ -730,11 +730,20 @@ def kinds(harness: str, **kw) -> set:
     return {p.kind for p in preview(harness, **kw)}
 
 
-def claude_gives(mode: str | None) -> bool:
+@pytest.fixture
+def accepts(tmp_path, monkeypatch) -> dict:
+    """The rows of a Claude Code launch in `acceptEdits` that may write a words file."""
+    scratch_dir = tmp_path / "scratch"
+    scratch_dir.mkdir()
+    monkeypatch.setenv("MOXI_LAUNCHER_SCRATCH", str(scratch_dir))
+    return {"permission_mode": "acceptEdits", "add_dir": [str(scratch_dir)]}
+
+
+def claude_gives(mode: str | None, *flags) -> bool:
     """Whether the Claude wrapper gives a served launch in `mode` the tools, by its own
     test (`session.main`)."""
     choice = session._claude_comms()
-    flags = [] if mode is None else ["--permission-mode", mode]
+    flags = [*flags, *([] if mode is None else ["--permission-mode", mode])]
     found = shell_send.answer("claude", cwd=os.getcwd(), env=dict(os.environ),
                               command=None if choice is None else choice.command,
                               flags=flags)
@@ -745,24 +754,31 @@ def claude_gives(mode: str | None) -> bool:
                                          ("acceptEdits", False),
                                          ("bypassPermissions", False)])
 def test_claude_codes_start_where_its_shell_sends_or_not_is_the_real_one(
-        serving, bind_answered, mode, given):
+        serving, bind_answered, accepts, mode, given):
     bound(bind_answered, "claude")
-    settings = {} if mode is None else {"permission_mode": mode}
-    assert claude_gives(mode) is given
+    settings = {"add_dir": accepts["add_dir"], "permission_mode": mode}
+    assert claude_gives(mode, "--add-dir", *accepts["add_dir"]) is given
     assert text_of("claude", **settings) == claude_start(tools=True, given=given)
     assert ("tools" in kinds("claude", **settings)) is given
 
 
-def test_claude_codes_launch_settings_rows_count(serving, tmp_path):
+def test_claude_codes_launch_settings_rows_count(serving, accepts):
     asks = {"permissions": {"ask": ["Bash"]}}
-    assert "tools" in kinds("claude", permission_mode="acceptEdits",
-                            settings=json.dumps(asks))
-    assert "tools" in kinds("claude", permission_mode="acceptEdits",
-                            disallowed_tools=["Bash"])
-    assert "tools" in kinds("claude", permission_mode="acceptEdits", tools=["Read"])
-    assert "tools" in kinds("claude", permission_mode="acceptEdits", agent="reviewer")
+    assert "tools" not in kinds("claude", **accepts)
+    assert "tools" in kinds("claude", permission_mode="acceptEdits")
+    assert "tools" in kinds("claude", **accepts, settings=json.dumps(asks))
+    assert "tools" in kinds("claude", **accepts, disallowed_tools=["Bash"])
+    assert "tools" in kinds("claude", **accepts, tools=["Read"])
+    assert "tools" in kinds("claude", **accepts, agent="reviewer")
     assert "tools" in kinds("claude", extra_flags=["--permission-mode", "default"])
-    assert "tools" not in kinds("claude", extra_flags=["--permission-mode", "acceptEdits"])
+    assert "tools" not in kinds("claude", add_dir=accepts["add_dir"],
+                                extra_flags=["--permission-mode", "acceptEdits"])
+
+
+def test_an_empty_list_is_a_row_nobody_set(serving, accepts):
+    empty = {"tools": [], "disallowed_tools": [], "extra_flags": []}
+    assert "tools" not in kinds("claude", **accepts, **empty)
+    assert "tools" not in kinds("pi", tools=[], exclude_tools=[], extra_flags=[])
 
 
 def test_pis_rows_that_pick_its_tools_count(serving):
@@ -773,9 +789,9 @@ def test_pis_rows_that_pick_its_tools_count(serving):
 
 
 @pytest.mark.parametrize("harness, settings", [
-    ("claude", {"permission_mode": "acceptEdits"}),
+    ("claude", {"permission_mode": "bypassPermissions"}),
     ("codex", {"sandbox": "danger-full-access"}),
-    ("opencode", {"target": "slot"}),
+    ("opencode", {"target": "slot", "permission": ["external_directory=allow"]}),
     ("pi", {}),
 ])
 def test_comms_tools_true_gives_them_where_the_shell_sends(serving, harness, settings):
@@ -813,9 +829,10 @@ def test_an_opencode_project_rule_is_what_its_wrapper_reads(serving, bind_answer
 
 
 @pytest.mark.parametrize(("settings", "given"), [
-    ({"config": ["formatter=false"]}, False),
+    ({"config": ["formatter=false"]}, True),
+    ({"config": ["formatter=false"], "permission": ["external_directory=allow"]}, False),
     ({"permission": ['bash."*"=deny', "bash.git=allow"]}, True),
-], ids=["ordinary-config-row", "nested-permission-patterns"])
+], ids=["ordinary-config-row", "outside-allowed", "nested-permission-patterns"])
 def test_opencode_preview_reads_the_options_the_wrapper_reads(
         lookups, tmp_path, settings, given):
     composer = pytest.importorskip("moxi_launcher.compose.opencode")
@@ -846,8 +863,8 @@ def test_not_served_gives_no_tools_part_whatever_the_rows(rig, harness, settings
 
 
 @pytest.mark.parametrize("settings, given", [
-    ({}, True), ({"permission_mode": "acceptEdits"}, False),
-    ({"permission_mode": "acceptEdits", "comms_tools": True}, True)])
+    ({}, True), ({"permission_mode": "bypassPermissions"}, False),
+    ({"permission_mode": "bypassPermissions", "comms_tools": True}, True)])
 @pytest.mark.parametrize("enabled", [True, False])
 def test_with_the_daemon_off_the_tools_part_needs_mcp_enabled_and_given(
         offline, settings, given, enabled):
@@ -894,3 +911,146 @@ def test_the_own_row_with_steering_is_the_one_the_daemon_gives(rig, bind_answere
         client.close()
     assert {k: row[k] for k in fields} == {k: bound_row[k] for k in fields}
     assert row["lead"] == (lead if not directors else None)
+
+
+# ======================================== the launcher's own launches, previewed and run
+
+URL = "http://127.0.0.1:18450/mcp"
+
+#: A launch of the launcher's: its harness, its rows, and whether it gets the tools where
+#: comms' daemon serves them.
+LAUNCHES = [
+    ("claude", {}, True),
+    ("claude", {"permission_mode": "acceptEdits"}, False),
+    ("claude", {"permission_mode": "acceptEdits", "tools": ["Read"]}, True),
+    ("claude", {"permission_mode": "bypassPermissions"}, False),
+    ("codex", {}, True),
+    ("codex", {"config": ["sandbox_workspace_write.network_access=true"]}, False),
+    ("codex", {"config": ["sandbox_workspace_write.network_access=true",
+                          'shell_environment_policy.set.MOXI_LAUNCHER_SCRATCH="/elsewhere"']},
+     False),
+    ("codex", {"config": ["sandbox_workspace_write.network_access=true",
+                          'sandbox_workspace_write.writable_roots=["/elsewhere"]']}, True),
+    ("codex", {"sandbox": "read-only"}, True),
+    ("codex", {"sandbox": "danger-full-access"}, False),
+    ("opencode", {}, True),
+    ("opencode", {"permission": ["external_directory=allow"]}, False),
+    ("pi", {}, False),
+    ("pi", {"exclude_tools": ["bash"]}, True),
+]
+
+
+@pytest.fixture
+def launched(tmp_path, monkeypatch, lookups):
+    """(the launcher's request to a preview, a way to run the same launch's wrapper) for a
+    launch's rows, its scratch folder made only for the run."""
+    api = pytest.importorskip("moxi_launcher.api")
+    start_count = pytest.importorskip("moxi_launcher.start_count")
+    from moxi_dev.testing import console_script
+
+    fakes = tmp_path / "bin"
+    fakes.mkdir()
+    for name in ("claude", "codex", "opencode", "pi"):
+        console_script(fakes, name)
+    monkeypatch.setenv("PATH", f"{fakes}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(api, "_identity_taken", lambda name, scope, replacing=None: None)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    def compose(harness, rows):
+        asked = api.LaunchRequest(
+            typed={"harness": harness, "identity": NAME, **rows}, cwd=str(work),
+            request_id="r1", session_id=SID if harness == "claude" else None, actor="ann",
+            off_posture=True)
+        composition = api.preview(asked)
+        previewed = start_count.preview_request(moxi_turns, asked, composition)
+        return previewed, functools.partial(run, harness, composition, previewed.env)
+
+    def run(harness, composition, env, *, is_served) -> dict:
+        """The environment the wrapper gives the launch's agent."""
+        os.makedirs(env["MOXI_LAUNCHER_SCRATCH"])
+        for file in (composition.settings_file, composition.options_file,
+                     composition.instructions_file):
+            if file is not None:
+                Path(file.path).parent.mkdir(parents=True, exist_ok=True)
+                Path(file.path).write_text(file.text, encoding="utf-8")
+        for key in set(os.environ) - set(env):
+            monkeypatch.delenv(key)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.chdir(work)
+        words = list(composition.argv)
+        words = words[words.index(harness) + 1:]
+        endpoint = (lambda *_a, **_k: (URL, "")) if is_served else (
+            lambda *_a, **_k: (None, "off"))
+        if harness in ("codex", "opencode"):
+            wrapper = {"codex": codex_wrapper, "opencode": opencode_wrapper}[harness]
+            launch = wrapper.plan(wrapper.build_parser().parse_args(words), cwd=str(work),
+                                  endpoint=endpoint)
+            return {**launch.env(), **({"MOXI_COMMS_MCP_URL": URL} if launch.gives_tools
+                                       else {})}
+        wrapper = session if harness == "claude" else pi_wrapper
+        monkeypatch.setattr(wrapper, "tools_endpoint", endpoint)
+        seen = {}
+        real = moxi_turns.launch_additions
+
+        def additions(which, **kw):
+            seen.update(kw["env"])
+            return real(which, **kw)
+
+        monkeypatch.setattr(moxi_turns, "launch_additions", additions)
+        assert wrapper.main(["--dry-run", *words]) == 0
+        return seen
+
+    return compose
+
+
+def require_launch_host(harness):
+    if harness == "codex" and not moxi_turns.codex_host_available():
+        pytest.skip("turns' Codex host is unavailable")
+
+
+@pytest.mark.parametrize("harness, rows, given", LAUNCHES,
+                         ids=[f"{h}-{json.dumps(r)[1:-1] or 'plain'}" for h, r, _ in LAUNCHES])
+def test_a_launchers_preview_gives_the_launchs_answer(launched, harness, rows, given):
+    require_launch_host(harness)
+    previewed, run = launched(harness, rows)
+    scratch = Path(previewed.env["MOXI_LAUNCHER_SCRATCH"])
+    assert not scratch.exists()
+    way = start_preview.gives(harness, str(previewed.settings["target"]))
+    assert start_preview.gives_tools(way, previewed, served=True) is given
+    assert start_preview.gives_tools(way, previewed, served=False) is False
+    assert not scratch.exists(), "a preview makes nothing"
+    env = run(is_served=True)
+    assert ("MOXI_COMMS_MCP_URL" in env) is given
+    assert "MOXI_COMMS_MESSAGE_FILE_DIR" not in env
+
+
+@pytest.mark.parametrize("harness, rows, keeps", [
+    ("claude", {}, True), ("claude", {"permission_mode": "acceptEdits"}, False),
+    ("codex", {}, False), ("codex", {"sandbox": "read-only"}, True),
+    ("opencode", {}, True), ("pi", {}, False)])
+def test_a_launchers_launch_without_tools_keeps_the_working_dir_only_where_it_must(
+        launched, harness, rows, keeps):
+    require_launch_host(harness)
+    _previewed, run = launched(harness, rows)
+    env = run(is_served=False)
+    assert "MOXI_COMMS_MCP_URL" not in env
+    assert (env.get("MOXI_COMMS_MESSAGE_FILE_DIR") == "cwd") is keeps
+
+
+@pytest.mark.parametrize("text, given", [
+    ('sandbox_workspace_write = { writable_roots = ["/mine"] }\n', False),
+    ("this is no TOML\n", True),
+], ids=["kept-beside-the-scratch-folder", "unreadable-leaves-it-out"])
+def test_the_persons_own_codex_dirs_count_as_at_the_launch(launched, text, given):
+    require_launch_host("codex")
+    config = Path(os.environ["HOME"]) / ".codex/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(text, encoding="utf-8")
+    previewed, run = launched(
+        "codex", {"config": ["sandbox_workspace_write.network_access=true"]})
+    roots = start_preview._codex_roots(previewed)
+    assert roots == ([] if given else ["/mine", previewed.env["MOXI_LAUNCHER_SCRATCH"]])
+    assert start_preview.gives_tools("codex", previewed, served=True) is given
+    assert ("MOXI_COMMS_MCP_URL" in run(is_served=True)) is given

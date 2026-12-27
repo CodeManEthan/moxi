@@ -280,6 +280,9 @@ can't send, or about which that can't be told. Every other session sends from it
 with `moxi comms`, and its start text is the shell form. A launch the daemon serves no
 tools to is as it would be with no tools at all, whatever it asks.
 
+To send from its shell an agent must also be able to write a message file unasked, in the
+folder comms names for it (see "Where a message file goes").
+
 Before each launch the wrapper reads the launch's own words and the harness's saved
 settings, as the launcher reads them (its interface 18), from the user's, the
 project's and the administrator's files; nothing is started, sent or written. It
@@ -287,9 +290,9 @@ decides:
 
 | Launch | Sends from its shell | Gets the tools |
 | --- | --- | --- |
-| Claude Code (`moxi comms claude`) | mode `acceptEdits` or `bypassPermissions`, with no sandbox switched on, no ask or deny rule on the shell or a write, and a `--tools` list that keeps the shell and `Write` | any other mode; a sandbox; such a rule or list; an agent named for the session (`--agent`, or `agent` in its settings); `--bare`, `--restricted` or `--setting-sources`; `bypassPermissions` that stands only in a project's own settings, or that a settings file switches off; an administrator's settings file; on Windows any mode but `bypassPermissions`; in `acceptEdits`, a comms command that needs quotes |
-| Codex (`moxi comms codex`) | `danger-full-access`, or `workspace-write` with the network on, and no shell restriction in its options or config layers | a sandbox with the network off (the default where the tools are served), `read-only`, a permission profile, an administrator's `requirements.toml`, a command rule that asks or denies, the shell tool switched off, a `shell_environment_policy` that can filter or replace the environment needed to send |
-| OpenCode (`moxi comms opencode`) | the agent it runs (`build` unless named) with no ask or deny on `*`, `bash`, `edit` or `write` | such a rule; an agent the settings don't name, one described in a Markdown file, or OpenCode's own `plan`; OpenCode settings in the environment |
+| Claude Code (`moxi comms claude`) | mode `acceptEdits` or `bypassPermissions`, with no sandbox switched on, no ask or deny rule on the shell or a write, and a `--tools` list that keeps the shell and `Write`; in `acceptEdits`, the message files' folder in one of the launch's own `--add-dir` folders | any other mode; `acceptEdits` without that folder, and `bypassPermissions` without it where a settings file switches `permissions.blockWritesOutsideWorkingDirectories` on; a sandbox; such a rule or list; an agent named for the session (`--agent`, or `agent` in its settings); `--bare`, `--restricted` or `--setting-sources`; `bypassPermissions` that stands only in a project's own settings, or that a settings file switches off; an administrator's settings file; on Windows any mode but `bypassPermissions`; in `acceptEdits`, a comms command that needs quotes |
+| Codex (`moxi comms codex`) | `danger-full-access`, or `workspace-write` with the network on and the message files' folder in one of its writable folders, and no shell restriction in its options or config layers | a sandbox with the network off (the default where the tools are served), `workspace-write` without that folder, `read-only`, a permission profile, an administrator's `requirements.toml`, a command rule that asks or denies, the shell tool switched off, a `shell_environment_policy` that can filter or replace the environment needed to send |
+| OpenCode (`moxi comms opencode`) | the agent it runs (`build` unless named) with no ask or deny on `*`, `bash`, `edit` or `write`, and an `external_directory` rule that allows the message files' folder | with no rule at all, since OpenCode asks by itself before a write outside the project; such a rule; `external_directory` rules whose order can't be told; an agent the settings don't name, one described in a Markdown file, or OpenCode's own `plan`; OpenCode settings in the environment |
 | Pi (`moxi comms pi`) | with Pi's own tools and a known default shell | a launch flag that picks its tools (`--tools`, `--exclude-tools`, `--no-tools`, `--no-builtin-tools`), a saved `defaultTools` that does more than add some, a custom shell path or command prefix, or a default shell that can't be confirmed |
 | ACP host (`moxi comms acp`) | can't be told: its session can change its mode, and its host may ask a person at each call | always |
 | Terminal host (`moxi comms terminal`) | always | never: it takes no tools |
@@ -299,8 +302,9 @@ older than interface 18 or one whose reading fails, a reading that doesn't know 
 harness, a settings file it can't read, or no `moxi` script of this install to name.
 The launch print says which: a `tools` line with the URL and ` (asked for)` or why, or
 `tools      none: the agent sends from its shell (why); --comms-tools gives it them`. A
-Claude Code session in `acceptEdits` without the tools gets allow rules for the comms
-verbs it sends with (`Bash(<command> send:*)`, and the same for `reply`, `agents`,
+Claude Code session in `acceptEdits` that sends from its shell, or that gets the tools
+only for want of the message files' folder, gets allow rules for the comms verbs it sends
+with (`Bash(<command> send:*)`, and the same for `reply`, `agents`,
 `whoami`, `history`, `remove` and `help`), naming the command its start text names.
 `--dry-run` says what the launch would do. To keep the tools for one launch, pass
 `--comms-tools` to `moxi comms claude`, `codex`, `opencode`, `pi` or `acp`; a roster
@@ -1385,6 +1389,36 @@ post the command prints `said:` and `asked:` as the record holds them, read back
 message's id. A file's words never steer the turn, and `--as` refuses a file. When the
 words won't count, the command, its `--check` and the tools add `NOTE: these words won't
 count as the operator's:` and why.
+
+### Where a message file goes
+
+`moxi comms send --help`, `moxi comms reply --help` and every refusal of a message file
+print a fresh path:
+
+- in the launch's scratch folder, where the launcher made one (`MOXI_LAUNCHER_SCRATCH`);
+- else in comms' own private folder, `CACHE/comms/message-files`. Help removes files
+  comms named there more than a day ago. Refusals leave drafts in place.
+
+If the selected folder is the working folder itself, comms uses the working-folder
+instructions below. A scratch or cache folder below it still works as usual.
+
+Once the message is posted, comms removes the file and says so. Each file is sent once:
+name both recipients in one send, or write a new file for the second. comms removes only
+a regular file directly in that folder, and only the file it read. It leaves a file
+anywhere else, a link, and any file after `--check`, a refusal or a send whose outcome it
+can't tell. A removal that fails is a `NOTE:`; the message was sent.
+
+Some launches keep the working folder, as before: one that gets no comms tools and isn't
+shown to write outside its project unasked, and a tool in its own terminal (`moxi comms
+terminal`). There the help names a new file in the working folder, which stays until the
+agent deletes it. comms' wrappers never widen what an agent may write to change this. To
+have such a launch use the folder, let it write there: `--add-dir` for Claude Code, a
+writable folder for Codex, an `external_directory` rule for OpenCode, such as
+`"external_directory": {"/path/of/the/folder/*": "allow"}`.
+
+A session that was already running when comms was updated is told the new folder without
+having been judged for it, so its harness may ask once about the write, until the session
+is launched again.
 
 Every send refuses a message whose own text ends in a words line (`words-line`), and
 words that can't go on one (`words-shape`).

@@ -252,6 +252,13 @@ def opencode_sessions_dir(env=None) -> Path:
     return state_dir(env) / "opencode"
 
 
+def message_files_dir(env=None) -> Path:
+    """CACHE/comms/message-files: the message files of sessions with no scratch folder
+    of the launcher's (`message_dir`). CACHE, since such a file is written to be sent at
+    once and is gone after it."""
+    return cache_dir(env) / "message-files"
+
+
 def log_dir(env=None) -> Path:
     """STATE/comms/logs -- the daemon's and the wrappers' logs."""
     return state_dir(env) / "logs"
