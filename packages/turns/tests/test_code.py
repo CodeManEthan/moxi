@@ -286,6 +286,9 @@ def test_the_old_code_warning_makes_the_endpoint_row_warn(monkeypatch):
     assert row.state == "warn"
     assert "runs Moxi from before the update" in row.detail
     assert "resume it in Claude Code" in row.fix
+    assert row.problem == "A live session is running older Moxi code"
+    assert row.fix_words == "Exit the session, then resume it in Claude Code"
+    assert row.fix_command is None
 
 
 def test_an_unknown_code_reading_keeps_the_endpoint_row_healthy(monkeypatch):

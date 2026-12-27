@@ -389,6 +389,9 @@ def test_the_config_row(make_endpoint, turns_env, registry):
     write_config(turns_env, "[commands]\nallow = ['clear', 'clera']\n")
     row = rows_by_name()["config"]
     assert row.state == "warn" and "clera" in row.detail and row.fix
+    assert row.problem == "Some names in commands.allow are not session commands"
+    assert row.fix_words == "Set commands.allow to only clear, exit and compact"
+    assert row.fix_command is None
 
 
 def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
@@ -401,6 +404,8 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     row = next(r for name, r in rows_by_name().items() if name.endswith(": after-tool drops"))
     assert row.name.startswith("endpoint fake pid")
     assert row.state == "warn" and row.fix
+    assert row.problem == "Some tool results were too large for an after-tool row"
+    assert row.fix_command is None and "reads it another" in row.fix_words
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
 
 
@@ -601,7 +606,9 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
     assert rows["start list"].detail.startswith(f"{asks}; skipped ")
     assert "notes: not installed" in rows["start list"].detail
     off = rows["start list: other"]
-    assert off.state == "warn" and off.fix == "add it to start.order"
+    assert off.state == "warn" and off.problem == "A start row is not on the start list, so it adds nothing"
+    assert off.fix_words == "Add it to start.order" and off.fix_command is None
+    assert off.fix == "Add it to start.order"
     assert rows[f"start list: {missing}"].state == "warn"
     assert "does not exist" in rows[f"start list: {missing}"].detail
     if os.name == "posix":
@@ -632,7 +639,8 @@ def test_a_v1_dir_is_named_and_left(turns_env, registry):
     (old / "hello.json").write_text(json.dumps({"v": 1}))
     rows = rows_by_name()
     row = rows[f"endpoints: v1 {old}"]
-    assert row.state == "warn" and "reload that session's plugins" in row.fix
+    assert row.state == "warn" and "Reload that session's plugins" in row.fix
+    assert row.problem == "An old endpoint directory from turns 0.1 is left behind"
     assert old.exists()
 
 
@@ -665,6 +673,7 @@ def test_rows_against_a_fake_floor():
     rows = {r.name: r for r in hooktimes.rows(data, budget=2.0, floor=floor)}
     stop = rows["hook time: claude classic.Stop"]
     assert stop.state == "warn" and "p50 15.0 ms, p90 27.0 ms over 30 samples" in stop.detail
+    assert stop.problem == "Hooks are taking longer than their budget" and stop.fix is None
     assert "floor 10.0 ms, budget 2 x floor = 20.0 ms" in stop.detail
     assert rows["hook time: claude turn.start"].state == "ok"
     few = rows["hook time: claude classic.SessionStart"]
@@ -983,10 +992,14 @@ def test_guards_on_the_list_that_do_not_load_fail(turns_env, registry, guard_gro
     rows = guard_rows()
     alias = rows["guard mod.alias"]
     assert alias.state == "fail" and "spawn_agent" in alias.detail
-    assert alias.fix == "moxi config set turns guards.run --remove mod.alias"
+    assert alias.problem == "A guard that is on cannot be checked"
+    assert alias.fix_words == "Turn the guard off"
+    assert alias.fix_command == "moxi config set turns guards.run --remove mod.alias"
+    assert alias.fix == "Turn the guard off. Run: moxi config set turns guards.run --remove mod.alias"
     nojudge = rows["guard mod.nojudge"]
     assert nojudge.state == "fail" and "does not import" in nojudge.detail
-    assert nojudge.fix == "moxi config set turns guards.run --remove mod.nojudge"
+    assert nojudge.problem == "A guard that is on cannot be checked"
+    assert nojudge.fix_command == "moxi config set turns guards.run --remove mod.nojudge"
     assert "guard mod.judged" not in rows
     assert rows["guard broken.g"].state == "fail"
     assert "no such module" in rows["guard broken.g"].detail
@@ -1034,7 +1047,10 @@ def test_a_listed_module_not_installed_and_a_slow_import_warn(turns_env, registr
     rows = guard_rows()
     missing = rows["guard usage.ceiling"]
     assert missing.state == "warn" and "not installed" in missing.detail
-    assert missing.fix == "moxi config set turns guards.run --remove usage.ceiling"
+    assert missing.problem == "A guard that is on has a problem"
+    assert missing.fix_words == "Turn the guard off"
+    assert missing.fix_command == "moxi config set turns guards.run --remove usage.ceiling"
+    assert missing.fix == "Turn the guard off. Run: moxi config set turns guards.run --remove usage.ceiling"
     slow = rows["guard slow.g"]
     assert slow.state == "warn" and "over 10 ms" in slow.detail
 
@@ -1060,7 +1076,10 @@ def test_the_removal_guard_warns_on_a_newer_claude_code(turns_env, registry, mon
     row = rows.get("guard turns.removal")
     if warned:
         assert row.state == "warn" and "2.1.330" in row.detail and "2.1.325" in row.detail
-        assert row.fix == "moxi config set turns guards.removal false"
+        assert row.problem == "A guard that is on has a problem"
+        assert row.fix_words == "Turn the guard off"
+        assert row.fix_command == "moxi config set turns guards.removal false"
+        assert row.fix == "Turn the guard off. Run: moxi config set turns guards.removal false"
     else:
         assert row is None
 
@@ -1136,5 +1155,6 @@ def test_the_doctor_lists_old_held_copies_whose_parent_has_no_live_endpoint(make
     old = rows["held copy i-old"]
     assert old.state == "warn"
     assert "sub" in old.detail and "p-gone" in old.detail and "3 h" in old.detail
+    assert old.problem == "A held report has no live session to place it" and old.fix_command is None
     assert "held copy i-new" not in rows and "held copy i-live" not in rows
     assert "held copies" in rows_by_name()

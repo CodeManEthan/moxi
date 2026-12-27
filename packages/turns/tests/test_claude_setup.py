@@ -668,7 +668,9 @@ def test_rows_name_the_plugins_endpoint_json_and_the_version(turns_env, placed,
     # No user-scope install reads it, so a missing file only warns.
     assert row.state == "warn" and "missing" in row.detail
     assert "MOXI_TURNS_ENDPOINT" in row.detail and "user-scope" in row.detail
-    assert row.fix == "moxi install turns"
+    assert row.problem == "The endpoint file does not name the right command"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     assert rows["claude code"].state == "ok"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
@@ -691,7 +693,8 @@ def test_a_missing_or_stale_endpoint_json_fails_with_a_user_scope_install(
     _install_runner_at(fake_claude, "user")
     row = _rows()["claude endpoint.json"]
     assert row.state == "fail" and "missing" in row.detail and "user scope" in row.detail
-    assert row.fix == "moxi install turns"
+    assert row.problem == "The endpoint file does not name the right command"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
     write_config(turns_env, '[claude]\nendpoint = "/opt/moved/moxi-turns-endpoint"\n')
@@ -766,7 +769,9 @@ def test_the_placed_copy_row_compares_versions(placed, fake_claude):
     endpoint.write_text(json.dumps({**json.loads(endpoint.read_text()), "version": "0.0.1"}))
     rows = _rows()
     row = rows["claude placed copy"]
-    assert row.state == "warn" and "0.0.1" in row.detail and row.fix == "moxi install turns"
+    assert row.state == "warn" and "0.0.1" in row.detail
+    assert row.problem == "The placed copy of turns' plugins is out of date"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     assert str(placed) not in rows["claude plugin moxi-turns"].detail
 
 
@@ -790,7 +795,8 @@ def test_the_installed_runner_row_compares_the_cached_leg_with_the_endpoints(
     assert row.state == "ok" and str(cache) in row.detail and f"leg {LEG}" in row.detail
     cache = _cached_runner(tmp_path, fake_claude, f"const LEG = {LEG - 1}")
     row = _rows()["claude installed runner"]
-    assert row.state == "fail" and row.fix == "moxi install turns"
+    assert row.state == "fail" and row.problem == "The installed Claude runner cannot talk to this turns"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     assert f"speaks leg {LEG - 1}, the endpoint leg {LEG}" in row.detail
     _cached_runner(tmp_path, fake_claude, "// no leg here")
     row = _rows()["claude installed runner"]

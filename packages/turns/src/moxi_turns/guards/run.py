@@ -1248,9 +1248,23 @@ def prompts_of(value: Any) -> tuple[Prompt, ...]:
 # -- the doctor's records, off the ask's path -------------------------------------------
 
 def _doctor_record(text: str, key: str, fix: str | None) -> None:
+    import shlex
+
     from moxi import doctor
 
-    doctor.record(RECORD_MODULE, text, key=key, fix=fix)
+    if text.endswith("was refused"):
+        problem = "A guard could not check a call, so it was refused"
+    elif text.endswith("was left to the person"):
+        problem = "A guard could not check a call, so it was left to you"
+    else:
+        problem = "A guard could not check a call, so it ran unchecked"
+    if fix is not None and fix.startswith("moxi "):
+        doctor.record(RECORD_MODULE, text, key=key, problem=problem,
+                      fix_words="Turn the guard off", fix_command=shlex.split(fix))
+    elif fix is not None:
+        doctor.record(RECORD_MODULE, text, key=key, problem=problem, fix=fix)
+    else:
+        doctor.record(RECORD_MODULE, text, key=key, problem=problem)
 
 
 def _doctor_clear(key: str) -> None:

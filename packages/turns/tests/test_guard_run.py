@@ -444,7 +444,10 @@ def test_records_reach_the_doctor(turns_env):
         assert str(path).startswith(os.environ["MOXI_TURNS_STATE_HOME"])
         records = json.loads(path.read_text())
         assert "it raised Boom: broken" in records["guard:t.real"]["text"]
-        assert records["guard:t.real"]["fix"] == "moxi config set turns guards.run --remove /g/t.py"
+        assert records["guard:t.real"]["problem"] == "A guard could not check a call, so it ran unchecked"
+        assert records["guard:t.real"]["fix_words"] == "Turn the guard off"
+        assert records["guard:t.real"]["fix_command"] == ["moxi", "config", "set", "turns", "guards.run", "--remove", "/g/t.py"]
+        assert records["guard:t.real"]["fix"] == "Turn the guard off. Run: moxi config set turns guards.run --remove /g/t.py"
         state["fail"] = False
         runner.ask(ToolCall("claude", "s", None, "Bash", input={"command": "x"}), ["t.real"])
         assert runner.flush(5)

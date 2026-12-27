@@ -280,6 +280,8 @@ def test_codex_rules_skip_the_contribution_with_a_note_and_a_doctor_row(group):
     assert adds("claude").argv[-1] == "--allowedTools=Bash(git diff:*)"
     row = {r.name: r for r in additions.rows()}["additions mymod"]
     assert row.state == "warn" and "codex:" in row.detail and "adds to claude" in row.detail
+    assert row.problem == "A module's launch additions are skipped on a harness"
+    assert row.fix is None
 
 
 # -- MCP servers -----------------------------------------------------------------------
@@ -405,6 +407,7 @@ def test_the_doctor_warns_for_a_codex_config_with_the_legacy_arrays(
                           "token server's filters replace in a session that carries it")
     assert row.fix.endswith("write Codex's shell_environment_policy exclude and "
                             "include_only as filters")
+    assert row.problem == "An MCP server is left out of a launch" and row.fix_command is None
 
 
 @pytest.mark.parametrize("text", [
