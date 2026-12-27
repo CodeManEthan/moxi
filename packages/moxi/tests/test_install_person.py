@@ -5,8 +5,8 @@ its own that holds the core and a small module, a home of its own, a terminal of
 (a pty), and above the command nothing but a program that stands for the terminal's
 window. The person test is never faked. The run under this suite may itself have been
 started by an agent or by Moxi, so the window is started free of it: a process that its
-own parent has left, in a session of its own, with none of the marks Moxi and the
-harnesses set. The cases with nobody put one such thing back.
+own parent has left, with a session of its own inside it and none of the marks Moxi and
+the harnesses set. The cases with nobody put one such thing back.
 
 A pseudo-terminal of Windows' can't be left by its parent this way, so there the question
 inside a real install is checked by hand; `test_settle.py` and `test_choices.py` hold the
@@ -48,14 +48,21 @@ HERE = Path(__file__).resolve().parent
 #: The longest one command in its window may take.
 WAIT_S = 90.0
 
-#: The window: leaves its parent, takes the terminal as its own, runs the command and
-#: leaves its exit code in a file. With `above`, a shell of that name runs the command.
+#: The window: a program its parent has left, which opens a session inside it, as every
+#: terminal's program does, and stays until that ends. The session takes the terminal as
+#: its own, runs the command and leaves its exit code in a file. With `above`, a shell of that name runs the command.
 WINDOW = """
 import fcntl, json, os, signal, subprocess, sys, termios, time
 
 spec, tty = json.loads(sys.argv[1]), int(sys.argv[2])
 starter = os.getpid()
 if os.fork():
+    os._exit(0)
+while os.getppid() == starter:
+    time.sleep(0.01)
+if inside := os.fork():
+    os.close(tty)
+    os.waitpid(inside, 0)
     os._exit(0)
 os.setsid()
 if spec["terminal"]:
@@ -64,8 +71,6 @@ for fd in (0, 1, 2):
     os.dup2(tty if fd or spec["terminal"] else os.open(os.devnull, os.O_RDONLY), fd)
 if tty > 2:
     os.close(tty)
-while os.getppid() == starter:
-    time.sleep(0.01)
 argv, fds = spec["argv"], []
 if spec["claim"]:
     # The path of a file to hand on as the install's lock.

@@ -67,6 +67,7 @@
 // it can, `Resume` in the head opens Home's box on that session.
 
 import { css, html, nothing, unsafeCSS } from "lit";
+import type { PropertyValues } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { repeat } from "lit/directives/repeat.js";
 import {
@@ -93,9 +94,8 @@ import { boxResumeRoute, COPIED, COPY, COPY_ID, openedStatus, RESUME } from "./o
 import { canResume, notLaunched, pastPath, RUNNING_PATH, RUNNING_TOPIC, statePath } from "./running.ts";
 import { BASE, VIEW } from "./styles.ts";
 import "./acp.ts";
-import { waitingAsks } from "./asks.ts";
-import type { AskRows } from "./asks.ts";
-import { LIVE_PATH, LIVE_TOPIC, parseLive } from "./live.ts";
+import type { WaitingAsk } from "./asks.ts";
+import type { DeskSessions } from "./asks-feed.ts";
 import type { Live, LiveSession } from "./live.ts";
 import {
   busyOf, cacheOf, coldCost, coldOf, headOf, heldWords, launchesOf, launchOf, liveOf, nameOfPath, nowWords, parseSenders, parseSpans,
@@ -360,10 +360,13 @@ export class SessionThread extends SessionView {
   static properties = {
     askRows: { attribute: false },
     route: { type: String },
+    turnsSessions: { attribute: false },
   };
 
-  askRows: AskRows | null = null;
-  refreshAsks?: () => void;
+  askRows: ReadonlyMap<string, WaitingAsk> | null = null;
+  turnsSessions: DeskSessions | null = null;
+  refreshTurns?: () => void;
+  reportLaunches?: (launches: readonly Launch[]) => void;
   route = "";
 
   /** The route last given, and the session's own route it opened (a Claude Code
@@ -479,12 +482,6 @@ export class SessionThread extends SessionView {
         this.requestUpdate();
       }));
     }
-    if (readsTurns()) {
-      this.#stops.push(subscribe("turns", LIVE_TOPIC, (data) => {
-        const live = parseLive(data);
-        if (live !== null) this.#takeLive(live, true);
-      }));
-    }
     if (installed("comms")) {
       this.#stops.push(subscribe("comms", ROSTER_TOPIC, (data) => this.#takeRoster(data, true)));
     }
@@ -544,8 +541,13 @@ export class SessionThread extends SessionView {
     removeEventListener("pointercancel", this.#up, { capture: true });
   }
 
-  protected willUpdate(): void {
-    if (this.route === this.#routeSeen) return;
+  protected willUpdate(changed: PropertyValues<this>): void {
+    const sessions = this.turnsSessions;
+    const live = sessions?.read?.value ?? null;
+    if (this.route === this.#routeSeen) {
+      if (changed.has("turnsSessions")) this.#takeLive(live, sessions?.follow === true);
+      return;
+    }
     this.#routeSeen = this.route;
     this.renderRoot.querySelector<HTMLDetailsElement>(".pick details")?.removeAttribute("open");
     const route = parseRoute(this.route);
@@ -557,6 +559,7 @@ export class SessionThread extends SessionView {
     if (key === this.#loadedFor) {
       if (agent !== null) this.#pane = { kind: "agent", target: agent };
       else if (this.#pane?.kind === "agent") this.#pane = null;
+      if (changed.has("turnsSessions")) this.#takeLive(live, sessions?.follow === true);
       return;
     }
     this.#loadedFor = key;
@@ -597,6 +600,7 @@ export class SessionThread extends SessionView {
     this.#resumable = null;
     if (path !== null && target !== null) void this.#readResumable(key, target.session);
     this.openSession(target);
+    this.#takeLive(live, false);
   }
 
   /** Whether the page still shows the session it shows now, for a read made now. */
@@ -639,12 +643,7 @@ export class SessionThread extends SessionView {
         this.requestUpdate();
       });
     }
-    if (readsTurns()) {
-      if (installed("launcher")) this.refreshAsks?.();
-      void api("turns", LIVE_PATH).then((answer) => {
-        if (still()) this.#takeLive(answer.status === 200 ? parseLive(answer.data) : null, false);
-      });
-    }
+    this.refreshTurns?.();
     void this.#readShells();
     void this.#readKept();
   }
@@ -882,6 +881,7 @@ export class SessionThread extends SessionView {
    * says so (every read of the page) or the sessions running changed. */
   #setRunning(sessions: Launch[] | null, again = false): void {
     this.#running = sessions;
+    this.reportLaunches?.(sessions ?? []);
     this.requestUpdate();
     if (again || this.#idsOf(sessions) !== this.#questionsFor) void this.#readQuestions();
   }
@@ -1615,7 +1615,7 @@ export class SessionThread extends SessionView {
     const working = this.#threading && name !== null ? workingWords(this.#live, name) : null;
     const rows = target.agent === null ? switchRows({
       launches: this.#running, harness: target.harness, session: target.session, live: this.#liveAll,
-      asks: this.askRows === null ? undefined : waitingAsks(this.askRows.interactions, this.#liveAll, this.askRows.now),
+      asks: this.askRows ?? undefined,
       roster: this.#roster, questions: this.#asked !== null ? questionCounts(this.#asked) : null,
     }, (at) => times.clock(at)) : [];
     const pane = this.#pane;
@@ -1646,7 +1646,8 @@ export class SessionThread extends SessionView {
         ${status !== null ? html`<p class=${status.state === "waiting" ? "st dim" : "st"} data-line=${status.state}
           role="status">${status.line}</p>` : nothing}
         ${target.agent === null && installed("turns")
-          ? html`<moxi-sessions-chat .session=${target.session} .harness=${target.harness}></moxi-sessions-chat>` : nothing}
+          ? html`<moxi-sessions-chat .session=${target.session} .harness=${target.harness}
+              .deskSessions=${this.turnsSessions?.sessions}></moxi-sessions-chat>` : nothing}
         ${turns}
         ${working !== null ? html`<p class="working" data-line="working" aria-live="polite">${working}</p>` : nothing}
       </section>

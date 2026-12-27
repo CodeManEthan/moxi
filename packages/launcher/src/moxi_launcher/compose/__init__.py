@@ -79,7 +79,9 @@ COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch with its harness's composer: the general one for a plain
     harness. A launch under a comms wrapper that takes no `--steered-by` and set to
-    `steered_by = director` gets that row's warning (`common.steering_warning`)."""
+    `steered_by = director` gets that row's warning (`common.steering_warning`); one that
+    chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
+    (`common.tools_warning`)."""
     harness = values.get("harness") or "claude"
     if values.get("target") == acp.TARGET:
         composition = acp.compose(values, ctx)
@@ -92,10 +94,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise ValueError(f"no composer for harness {harness!r}")
     else:
         composition = COMPOSERS[harness].compose(values, ctx)
-    steering = common.steering_warning(values, ctx, composition.argv)
-    if steering is not None:
-        composition = dataclasses.replace(
-            composition, warnings=(*composition.warnings, steering))
+    for told in (common.steering_warning(values, ctx, composition.argv),
+                 common.tools_warning(values, ctx, composition.argv)):
+        if told is not None:
+            composition = dataclasses.replace(
+                composition, warnings=(*composition.warnings, told))
     if not ctx.compaction_enabled and not composition.compaction_controlled:
         warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
         composition = dataclasses.replace(
@@ -353,6 +356,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    comms_steered_by=(presets.comms_steered_by(comms_api) if comms
                                      else frozenset()),
                    lead=lead if comms else None,
+                   comms_tools_wrappers=(presets.comms_tools_wrappers(comms_api) if comms
+                                         else frozenset()),
                    comms_acp=(presets.comms_acp_flags(comms_api)
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,

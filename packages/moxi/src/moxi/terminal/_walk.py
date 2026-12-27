@@ -30,7 +30,8 @@ run's process tree and returns the first thing it finds:
 - `Undecided`: the walk can't decide, so the run must not record either. `kind` is
   `"N1"` (a process it has to judge can't be read: `reason` `"ended"` when a process
   ended during the walk, `"unread"` when a read failed, `"deep"` past `LIMIT`
-  processes, `"loop"` round a loop) or `"N2"` (`reason` `"tmux"`: a tmux server nothing
+  processes, `"loop"` round a loop, `"cut"` when the processes above the run no longer
+  lead to what started it) or `"N2"` (`reason` `"tmux"`: a tmux server nothing
   places, while slots' server can run outside a unit here, so it can't be told from the
   person's own).
 - None: nothing of Moxi's or an agent's up to and including the first process with no
@@ -57,6 +58,25 @@ an N1 `Undecided`; on Windows, which never reparents, it ends the walk, as does 
 pid with no process. A parent the system hides (Linux `hidepid`) ends the walk too. A process
 whose parent ends the walk in any of these ways is judged first, a shielded one by its
 command line, so a pid namespace's first process is judged before the walk ends there.
+
+A run whose starter has ended is cut off: the system gives it a new parent (Linux and
+macOS) or leaves it none (Windows), so a climb that finds nothing says nothing about who
+started it. Three signs show it, each asked only once the climb has found nothing:
+
+- on Linux and macOS a process starts in its parent's session, so the first process of
+  the run's session is the run or above it, unless a process between them ended;
+- a first process of a session whose parent is the system's own service manager (the
+  first process, when it is `systemd`, `init` or `launchd`, or a `systemd --user`) lost
+  its parent too. A terminal program, an SSH login and a tmux server each stand between
+  the manager and the shells they open. Passed all the same: a shielded one (a console's
+  `login`), and one that manager started itself, which systemd says in the process's
+  environment (`SYSTEMD_EXEC_PID` holds its own pid);
+- on Windows, no living process is above the run's entry chain. Only the first one above
+  it is asked for: further up a parent that ended is common (Explorer's own has).
+
+A session's first process outside the run's pid namespace, or hidden from this account,
+shows nothing. A run cut off further up, below a tmux server an agent started, say, is
+not told apart from the person's own.
 
 `agent(view, run)` is the agent test: the name of the harness whose session the run was
 started in (`claude`, `codex`, `antigravity` for an `agy` process, a person's own row's
@@ -138,7 +158,14 @@ LIMIT = 64
 
 E1, E2, E3, E4 = "E1", "E2", "E3", "E4"
 N1, N2 = "N1", "N2"
-ENDED, UNREAD, DEEP, LOOP, TMUX = "ended", "unread", "deep", "loop", "tmux"
+ENDED, UNREAD, DEEP, LOOP, CUT, TMUX = "ended", "unread", "deep", "loop", "cut", "tmux"
+
+#: The first process's names where it is the system's service manager, which adopts a
+#: process whose parent ended. A container's first process is any program, and one that
+#: opens terminals itself is no such manager.
+_MANAGERS = ("systemd", "init", "launchd")
+#: The variable systemd gives each process it starts, holding that process's own pid.
+_SYSTEMD_PID_ENV = "SYSTEMD_EXEC_PID"
 
 _SCRIPT = re.compile(r"moxi|moxi-([a-z0-9]+)-[a-z0-9]+(-[a-z0-9]+)*")
 _MODULE = re.compile(r"moxi(\.\w+)*|moxi_([a-z0-9]+)(\.\w+)*")
@@ -221,9 +248,9 @@ class Evidence:
 @dataclass(frozen=True)
 class Undecided:
     """The walk couldn't decide. `kind` is `N1` or `N2`; `reason` is `ended`, `unread`,
-    `deep` or `loop` for N1 and `tmux` for N2; `pid` and `program` name the process it
-    stopped at (`program` may be empty when nothing of it could be read); `error` says
-    what failed, for `unread`."""
+    `deep`, `loop` or `cut` for N1 and `tmux` for N2; `pid` and `program` name the process
+    it stopped at, the run's own for `cut` (`program` may be empty when nothing of it
+    could be read); `error` says what failed, for `unread`."""
 
     kind: str
     reason: str
@@ -330,6 +357,10 @@ class _Walk:
         #: Whether the start mark and the tool marks count (`first_module` reads neither).
         self.marks = marks
         self.seen: set[int] = set()
+        #: The processes the climb read, the run's own first.
+        self.climbed: list[Proc] = []
+        #: Whether the climb ended at a parent the system hides from this account.
+        self.hidden = False
         facts = {} if facts is None else facts
         self.programs = owners(facts, "programs")
         self.shipped_marks = owners(
@@ -375,6 +406,7 @@ class _Walk:
             return Undecided(N1, UNREAD, self.run.pid, getattr(exc, "name", ""),
                              str(exc))
         self.seen.add(own.pid)
+        self.climbed.append(own)
         if (found := self.unit(own)) is not None:
             return found
         above = self.up(own)
@@ -384,12 +416,16 @@ class _Walk:
                     if (found := self.chain_judge(above)) is not None:
                         return found
                     above = self.up(above)
+            if above is None:
+                return self.cut(own)
         while isinstance(above, Proc):
             if (found := self.judge(above)) is not None:
                 return found
             top, above = above, self.up(above)
             if above is None and (found := self.fd_top(top)) is not None:
                 return found
+        if above is None and self.cut_off(own):
+            return self.cut(own)
         return above
 
     def install_above(self) -> Run | None:
@@ -442,6 +478,41 @@ class _Walk:
                     and _PYTHON_FILE.fullmatch(self.base(above.image))):
                 return above.image
         return self.run.executable
+
+    def cut(self, own: Proc) -> Undecided:
+        return Undecided(N1, CUT, own.pid, self.program(own))
+
+    def cut_off(self, own: Proc) -> bool:
+        """Whether a climb that found nothing began below a process that ended, by the
+        first process of the run's session (module doc); never on Windows, which has no
+        such sessions."""
+        first = self.view.session(own.pid)
+        if first is None:
+            return False
+        at = next((i for i, proc in enumerate(self.climbed) if proc.pid == first), None)
+        if at is None:
+            return not (self.hidden and self.gone(first))
+        if at + 1 >= len(self.climbed) or self.climbed[at].shielded:
+            return False
+        top, parent = self.climbed[at], self.climbed[at + 1]
+        return self.manager(parent) and (
+            (top.env or {}).get(_SYSTEMD_PID_ENV) != str(top.pid))
+
+    def gone(self, pid: int) -> bool:
+        try:
+            self.view.read(pid)
+        except Gone:
+            return True
+        except Unread:
+            pass
+        return False
+
+    def manager(self, proc: Proc) -> bool:
+        """Whether a process is the system's service manager, or a user's own."""
+        name = self.base(proc.argv[0]) if proc.argv else proc.name
+        if proc.pid == 1:
+            return name in _MANAGERS
+        return name == "systemd" and "--user" in (proc.argv or ())
 
     def own_env(self) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at
@@ -534,6 +605,7 @@ class _Walk:
                 return None
             now = self.view.parent(child.pid)
             if now == pid:
+                self.hidden = True
                 return None  # hidden from this account: the walk ends there
             return Undecided(N1, ENDED, pid)
         except Unread as exc:
@@ -541,6 +613,7 @@ class _Walk:
         if parent.started > child.started:
             return None if self.windows else Undecided(N1, ENDED, pid, self.program(parent))
         self.seen.add(pid)
+        self.climbed.append(parent)
         return parent
 
     def judge(self, proc: Proc) -> Found:

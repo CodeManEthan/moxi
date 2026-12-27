@@ -40,8 +40,9 @@ appended here.
 open (a question, a waiting item) is a row of `items`: add its kind to `ITEMS` with the
 function that lists it from a `State`, and add one to `DERIVED` so rows made before it
 count as stale. A kind may hold what a log keeps rather than holds open: each build's
-span (`SPAN`) is there for every build of every round, open, closed or dropped, so a
-closed round's build times are read without folding its log. Something that needs a
+span (`SPAN`) and its stretches (`TIMES`) are there for every build of every round,
+open, closed or dropped, so a closed round's build times are read without folding its
+log. Something that needs a
 column or a table of its own adds a step to `STEPS`, fills it in `_put` and reads it in
 `_stored`, and adds one to `DERIVED` too.
 """
@@ -53,7 +54,7 @@ import json
 import os
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -120,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 45
+DERIVED = 47
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -176,6 +177,11 @@ BROKEN = "broken"
 #: its builder started and when it was handed over, under the line of its commission
 #: (`usual_time.items`). This is no item a log holds open: every build has one.
 SPAN = "span"
+#: And each build of the round, open or not, with its stretches, its landing and the
+#: landed tip's passing check before it, under the line of its commission, and, for a
+#: round that ended, when it opened under `round` (`build_times.items`). Like `SPAN`,
+#: every build has one.
+TIMES = "times"
 #: And in a project's own log each put-off item that has not ended, with its state,
 #: what it waits for and whose it is (`later.items`).
 LATER = "later"
@@ -231,6 +237,13 @@ def _later(folded: state.State):
     return later.items(folded)
 
 
+def _times(folded: state.State):
+    # The build times read the throughput's rule for a passing check, whose module
+    # imports the index.
+    from . import build_times
+    return build_times.items(folded)
+
+
 def _waits(folded: state.State):
     # The waiting items' module marks one done or misfiled through the write path,
     # which updates the index: it too is loaded when a log is first read.
@@ -244,7 +257,7 @@ ITEMS: dict[str, Callable[[state.State], Iterable[tuple[str, Mapping]]]] = {
     THREAD: versions.threads, STEP: _step, BUILD: builds.opened, WAIT: _waits,
     DECISION: decisions.items, STANDING: since.standing, SWITCH: _switches,
     HOLD: on_hold.items, LEVEL: levels.items,
-    BROKEN: _broken, SPAN: usual_time.items, LATER: _later}
+    BROKEN: _broken, SPAN: usual_time.items, TIMES: _times, LATER: _later}
 
 #: The slug the tables give a project's own log.
 _PROJECT = ""
@@ -479,15 +492,36 @@ def usable(*, env=None) -> bool:
         return conn is not None
 
 
+@dataclass(frozen=True)
+class Compared:
+    """What `compared` found: the ways the index `differ`s from the logs, how many `logs`
+    there are, and how many of them were compared `whole`."""
+
+    differ: list[Disagreement]
+    logs: int
+    whole: int
+
+
 def disagreements(homes: Iterable[folders.Home], *, env=None) -> list[Disagreement]:
     """Every way the index differs from the logs of the projects `homes`: a log with no
     row, a row whose log has changed since or says something else than the log does, and
     a row with no log. Empty when they agree, and when there is no index yet: the next
     write makes one. Writes nothing."""
-    found = []
+    return compared(homes, env=env).differ
+
+
+def compared(homes: Iterable[folders.Home], *, newest: int | None = None,
+             env=None) -> Compared:
+    """`disagreements`, and how much was compared. Every log's bytes are held against
+    those its row was made from; what the row says is held against the log only for the
+    `newest` logs, by when each was last written, or for all without it, since that
+    folds the whole log."""
+    homes = list(homes)
+    found: list[Disagreement] = []
     with _reading(env) as conn:
         if conn is None:
-            return found
+            return Compared(found, 0, 0)
+        whole = None if newest is None else _newest(homes, newest)
         seen = set()
         for home in homes:
             for slug in (_PROJECT, *folders.slugs(home.rounds_dir)):
@@ -504,14 +538,26 @@ def disagreements(homes: Iterable[folders.Home], *, env=None) -> list[Disagreeme
                 elif not _fresh(stored, path, data):
                     found.append(Disagreement(
                         name, "has a log that changed since the index last read it"))
-                elif stored.row != _derive(home.project, slug, path, data)[0]:
+                elif ((whole is None or path in whole)
+                      and stored.row != _derive(home.project, slug, path, data)[0]):
                     found.append(Disagreement(
                         name, "has rows in the index that its log does not give"))
         for project, slug in conn.execute("SELECT project, slug FROM logs ORDER BY 1, 2"):
             if (project, slug) not in seen:
                 name = project if slug == _PROJECT else f"{project}/{slug}"
                 found.append(Disagreement(name, "has a row in the index and no log"))
-    return found
+    return Compared(found, len(seen), len(seen) if whole is None else len(whole))
+
+
+def _newest(homes: Iterable[folders.Home], count: int) -> set[Path]:
+    """The `count` logs of `homes` written last."""
+    written = []
+    for home in homes:
+        for slug in (_PROJECT, *folders.slugs(home.rounds_dir)):
+            path = _log_path(Path(home.rounds_dir), slug)
+            with suppress(OSError):
+                written.append((path.stat().st_mtime_ns, path))
+    return {path for _at, path in sorted(written, reverse=True)[:count]}
 
 
 # -- a log, as the index holds it ---------------------------------------------------------
@@ -842,7 +888,7 @@ def _drop(conn, project: str, slug: str) -> None:
 
 __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREAD", "STEP",
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
-           "SPAN", "LATER",
+           "SPAN", "TIMES", "LATER",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
            "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "usable",
            "disagreements"]

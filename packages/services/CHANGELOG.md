@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Services shows five recent log lines in an opened row and follows the last 200 on a
+  full log page at the desk. Log text is redacted when secrets is installed.
 - An active timer with unknown enablement shows its known future run in the Services
   list, alongside `can't tell`, while the timer is on and its last run did not fail.
 - The Services page says since when a down daemon is down and the code its last process

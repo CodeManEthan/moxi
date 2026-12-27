@@ -423,10 +423,24 @@ def bad_line(repo: str, env=None) -> BadLine | None:
     one, or there is no file. Read without the file's lock and changing nothing, so the
     doctor can name the line that `read` raises on; a cut-off last line is one too, which
     `ends_partly` reads under the lock."""
+    found = _events_or_bad(repo, env)
+    return found if isinstance(found, BadLine) else None
+
+
+def read_or_bad(repo: str, env=None) -> Queue | BadLine:
+    """The repo's queue as `read` gives it from the whole file, or its `bad_line`, from
+    one parse of the file. Raises what `fold` does on a line whose fields can't be
+    folded."""
+    events = _events_or_bad(repo, env)
+    return events if isinstance(events, BadLine) else fold(repo, events)
+
+
+def _events_or_bad(repo: str, env=None) -> list[dict] | BadLine:
     try:
         data = queue_file(repo, env).read_bytes()
     except FileNotFoundError:
-        return None
+        return []
+    events = []
     for number, raw in enumerate(data.split(b"\n"), start=1):
         try:
             text = raw.decode("utf-8")
@@ -440,7 +454,8 @@ def bad_line(repo: str, env=None) -> BadLine | None:
             return BadLine(number, "not JSON")
         if not isinstance(event, dict):
             return BadLine(number, "JSON but no object")
-    return None
+        events.append(event)
+    return events
 
 
 @dataclass

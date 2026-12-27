@@ -124,6 +124,7 @@ from . import acts, approvals, daemons, jobs, rows, slotsuse, state, store, verd
 from .cli import split_command
 from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
+from .pagelog import log_value
 from .rows import MODULE, ModuleRow, UserRow
 
 # The poller's cost, measured against the real systemd user manager on Linux (Fedora 43,
@@ -590,6 +591,31 @@ def gather(*, check_health: bool = False) -> dict[str, Any]:
 def listing(call: Any) -> dict[str, Any]:
     """`GET /api/rows`: every row now, with the last health results."""
     return gather()
+
+
+def log_tail(call: Any) -> dict[str, Any]:
+    """Read a row's log separately from its other facts."""
+    count = int(call.query["lines"])
+
+    def read() -> dict[str, Any]:
+        row = acts.resolve(call.query["id"])
+        if isinstance(row, UserRow) and not row.here:
+            return {"lines": [], "problem": "This unit is for another system."}
+        log_lines = getattr(units, "log_lines", None)
+        if log_lines is None:
+            return {"lines": [], "problem": None}
+        kind = rows.unit_kind(row.kind)
+        module, name = (None, row.unit) if row.form == "adopted" else (row.module, row.name)
+        found = log_lines(module, name, kind=kind, count=count + 200)
+        return log_value(found, count, _iso)
+
+    try:
+        done, result = verdict.within(read, STATUS_SECONDS)
+    except ServicesError as exc:
+        raise _answer(exc) from None
+    if not done:
+        return {"lines": [], "problem": None}
+    return result
 
 
 def _shown_day(utc: Any) -> str | None:

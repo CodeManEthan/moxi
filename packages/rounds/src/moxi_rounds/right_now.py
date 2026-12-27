@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from . import (board, build_count, ci_times, finish_gates, questions, queue_log,
+from . import (board, build_count, build_times, ci_times, finish_gates, questions, queue_log,
                report_block, skips, steps, stretches)
 from . import state as states
 
@@ -94,9 +94,12 @@ def build_facts(part_: board.Part, build: build_count.Build, history: stretches.
     `stretches.by_build` gives them and the round's items of the operator's. Raises
     `ValueError` for an event whose time does not read."""
     state, stage = part_.state, build.stage
-    found = stretches.of_build(history, owed_now=frozenset(
-        kind for kind, column in stretches.STEP_OF.items()
-        if (step := part_.step(column, stage)) is not None and not step.settled))
+    newest = part_.newest_times.get(stage)
+    if newest is not None and newest[0] == build.n:
+        # The line's `times` say the same, as they are the same reading.
+        found = newest[1]
+    else:
+        found = stretches.of_build(history, owed_now=build_times.owed_now(part_, stage))
     standing = queue_log.standing(state, stage)
     return BuildFacts(
         step=found.now.part, since_at=found.now.from_at, failed=found.failed,

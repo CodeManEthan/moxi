@@ -190,9 +190,11 @@ TYPES = _types(
     EventType("fix.off", ("name", "reason"), required=("name", "reason")),
     # The put-off list, in a project's log (`later.py`): an item put on it, with its
     # `id`, what is put off (`text`), what it waits for (`until`), the `round` it came
-    # from, its `owner` if one was named, the `machine` it was written on and the
-    # pointer to where the user asked for the work (`record`).
-    EventType("later.added", ("id", "text", "until", "round", "owner", "machine", "record"),
+    # from, its `owner` if one was named, the `machine` it was written on, the
+    # pointer to where the user asked for the work (`record`), and for an item that
+    # starts a build the `stage`, `<project>/<slug>:B<n>`.
+    EventType("later.added", ("id", "text", "until", "round", "owner", "machine", "record",
+                              "stage"),
               required=("id", "text", "until", "machine")),
     # A wait of an item can't be read (`read` false), or can again (`read` true), with
     # the `reason`.

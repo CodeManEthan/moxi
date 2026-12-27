@@ -500,7 +500,8 @@ SHIPPED_RENDER = {
     "enabled": True,
     "paths": ["*.html", "*.css", "*.scss", "*.tsx", "*.jsx", "*.vue", "*.svelte"],
     "widths": [390, 1280, 1440, 1920], "dark_widths": [1280], "pages": [],
-    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None}
+    "max_pages": 6, "timeout_s": 900, "brief": [], "command": None,
+    "memory_mib": None, "workers": None}
 
 
 def test_an_empty_config_gives_a_project_the_shipped_render_settings_and_no_command():
@@ -581,6 +582,18 @@ def test_the_render_settings_are_a_copy(write_config):
      "not a boolean"),
     ("[projects.proj-a.render]\nbrief = [1]\n", "projects.proj-a.render.brief",
      "not a list of strings"),
+    ("[projects.proj-a.render]\nmemory_mib = 63\n", "projects.proj-a.render.memory_mib",
+     "is 63, not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nmemory_mib = \"2G\"\n",
+     "projects.proj-a.render.memory_mib", "not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nmemory_mib = true\n",
+     "projects.proj-a.render.memory_mib", "not a whole number of at least 64"),
+    ("[projects.proj-a.render]\nworkers = 0\n", "projects.proj-a.render.workers",
+     "is 0, not a whole number of at least 1"),
+    ("[projects.proj-a.render]\nworkers = 1.5\n", "projects.proj-a.render.workers",
+     "not a whole number of at least 1"),
+    ("[defaults.render]\nmemory_mib = 512\n", "defaults.render.memory_mib",
+     "is not a setting of this module"),
 ])
 def test_the_check_refuses_a_render_value_it_cannot_read(text, key, words):
     with pytest.raises(config.ConfigError) as caught:
@@ -598,6 +611,15 @@ def test_a_projects_render_command_is_read_as_its_argv(write_config):
         "./shoot", "--out", "{shots}"]
     assert settings.has_render_command(read, "proj-a") is True
     assert settings.has_render_command(read, "proj-b") is False
+
+
+def test_a_projects_render_table_declares_its_memory_and_workers(write_config):
+    text = "[projects.proj-a.render]\nmemory_mib = 64\nworkers = 1\n"
+    settings.check_text(text)
+    write_config(text)
+
+    found = settings.render_settings(settings.load(), "proj-a")
+    assert (settings.memory_mib(found), settings.workers(found)) == (64, 1)
 
 
 #: What the config check says of a project whose UI builds no agent looks at.

@@ -120,6 +120,29 @@ def test_one_press_makes_the_dir_the_agent_project_and_the_seat_that_starts_ther
     assert (row["works"], row["cwd"]) == ("own", root)
 
 
+@pytest.mark.parametrize("given, saved", [(None, None), (["memory", "notes"], ["memory", "notes"]),
+                                          ([], [])])
+def test_start_text_off_goes_into_the_seat_preset_as_given(agents, given, saved):
+    write_presets('[defaults]\nstart_text_off = ["machines"]\n')
+    body = {"name": "scout", **({} if given is None else {"start_text_off": given})}
+    status, said = post("/api/new-agent", body)
+    assert status == 200 and said["refused"] is None, said
+    seat = tomllib.loads(presets.path().read_text())["seat"]["scout"]
+    expected = {"identity": "scout", "project": "scout"}
+    if saved is not None:
+        expected["start_text_off"] = saved
+    assert seat == expected
+
+
+def test_a_start_text_off_naming_the_launcher_is_refused_before_anything_is_made(agents, work):
+    before = state(work)
+    status, said = post("/api/new-agent", {"name": "scout",
+                                           "start_text_off": ["memory", "launcher"]})
+    assert status == 200 and said["refused"] is not None, said
+    assert "launcher" in said["refused"]["problem"] and said["path"] is None
+    assert state(work) == before
+
+
 # --- the refusals before anything is made ------------------------------------------------------
 
 def test_a_seat_holding_the_name_in_another_case_refuses(agents, work):

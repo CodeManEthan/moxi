@@ -75,6 +75,8 @@ ROUTES = [
     "/api/running",
     "/api/runs",
     "/api/sessions",
+    "/api/start-count",
+    "/api/start-texts",
     "/api/state",
     "/api/targets",
     "/api/title",
@@ -224,6 +226,7 @@ def test_the_page_declares_every_route_and_only_the_running_launches_for_the_gat
         "/api/queue-remove",
         "/api/queue-tick",
         "/api/resume",
+        "/api/start-count",
         "/api/title",
         # keep-sorted end
     }
@@ -472,8 +475,8 @@ EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 #: The rows a launch on `acp` answers for apart from the harness's other targets, for a
 #: shipped harness whose `acp` mode links comms: the comms rows, and the start posture and
 #: instructions a plain launch carries there alone.
-ACP_ROWS = ("director", "headless_exit", "identity", "instructions", "instructions_file",
-            "posture", "scope", "steered_by", "takes_policy_directors")
+ACP_ROWS = ("comms_tools", "director", "headless_exit", "identity", "instructions",
+            "instructions_file", "posture", "scope", "steered_by", "takes_policy_directors")
 
 
 @pytest.mark.parametrize("links", [(), EVERY_LINK])
@@ -712,7 +715,7 @@ def test_the_form_lays_each_shipped_harness_as_a_launch_on_some_target_of_it(mon
     # whose acp mode alone links comms: Grok's and Muse's terminal mode links it too.
     on_target = presets.layered(presets.Request(), harness=harness, available=slots.links)
     assert set(laid.values) - set(on_target.values) == (
-        {"director", "headless_exit", "steered_by", "takes_policy_directors"}
+        {"comms_tools", "director", "headless_exit", "steered_by", "takes_policy_directors"}
         if harness == "antigravity" else set())
 
 

@@ -229,6 +229,10 @@ COMMISSION_WAIT = lb.Out("table", items={
     "fix": _s("scrub"),
 })
 
+#: One stretch of a build's time: its part, a step or a name for what is known
+#: (`stretches.UNSURE`), and its two ends, `to_at` null for the one going on.
+STRETCH = lb.Out("table", items={"part": TEXT, "from_at": TEXT, "to_at": _s()})
+
 #: A line: its kind, stage, branch and fold, its phrase and cells, and its stage's
 #: current build's workers, newest first, and where that build was started; its stage's
 #: open build's `building`, when its builder started and when it was handed over, each
@@ -236,7 +240,8 @@ COMMISSION_WAIT = lb.Out("table", items={
 #: stage the repo, the stages it waits for (`after`), the builds of other rounds it
 #: needs, each with how it reads (`finished`, `waiting` or `gone`), the child round it
 #: stands for and what its commission waits for (`waits`, empty once it has
-#: a build). A line with no stage has no repo, round, after, needs or waits.
+#: a build). A line with no stage has no repo, round, after, needs or waits. Its
+#: `times` are its stage's newest build's stretches, oldest first, empty with none.
 LINE = lb.Out("table", items={
     "kind": TEXT, "stage": _s(), "branch": _s(), "fold": _s(), "phrase": PHRASE,
     "cells": _list(CELL), "workers": _list(WORKER), "started_in": STARTED_IN,
@@ -245,6 +250,7 @@ LINE = lb.Out("table", items={
     "waits": _list(COMMISSION_WAIT),
     "building": lb.Out("table", nullable=True, items={"started_at": _s(),
                                                       "handed_over_at": _s()}),
+    "times": _list(STRETCH),
 })
 
 FOLDS = lb.Out("table", items={
@@ -257,7 +263,10 @@ FOLDS = lb.Out("table", items={
 #: rounds listing's counts, its group, phrase, how many of the operator's items it holds,
 #: its newest event, a short hash of the whole (`rev`), its lines and its folds,
 #: where its newest build was started, when it opened (`opened_at`) and its frozen
-#: versions, oldest first, each with its number and when it was frozen.
+#: versions, oldest first, each with its number and when it was frozen; its `spans`,
+#: the design's, then each ask's by when it began, each with what it is of (`design`,
+#: `question` or `decision`), its id (null for the design), its two ends (`to_at` null
+#: while it goes on) and the stages it holds up (`["all"]` for every one).
 ROUND = lb.Out("table", items={
     "name": TEXT, "project": TEXT, "slug": TEXT, "description": _s("scrub"),
     "flow": _s(), "standing": _s(), "version": lb.Out("int", nullable=True),
@@ -276,10 +285,15 @@ ROUND = lb.Out("table", items={
     "lead": LEAD, "group": TEXT, "phrase": PHRASE, "mine": INT, "last_at": _s(), "rev": TEXT,
     "lines": _list(LINE), "folds": FOLDS, "started_in": STARTED_IN,
     "opened_at": _s(), "versions": _list(lb.Out("table", items={"n": INT, "at": _s()})),
+    "spans": _list(lb.Out("table", items={"part": TEXT, "id": _s(), "from_at": _s(),
+                                          "to_at": _s(), "blocks": WORDS})),
 })
 
+#: An ended round: its name, project and flow, when and how it ended, and its bar's
+#: ends: when it opened and its last landing, or its end where nothing landed.
 CLOSED = lb.Out("table", items={"name": TEXT, "project": TEXT, "flow": _s(),
-                                "ended_at": _s(), "how": _s()})
+                                "ended_at": _s(), "how": _s(), "from_at": _s(),
+                                "to_at": _s()})
 
 UNREADABLE = lb.Out("table", items={"name": TEXT, "reason": lb.Out("string", mark="scrub"),
                                     "fix": _s("scrub")})
@@ -324,9 +338,20 @@ DOING = lb.Out("table", items={
     "last_at": TEXT, "failed": _s(), "held_by": WORDS,
 })
 
+#: How long a build usually takes, from the newest landed builds: how many it is made
+#: from and how many a value needs, the middle of their times (`took_s`) and of each
+#: part in the order of its steps, with how many builds went through it; a value is
+#: null below `needed`.
+USUAL_PARTS = lb.Out("table", items={
+    "builds": INT, "needed": INT, "took_s": lb.Out("int", nullable=True),
+    "parts": _list(lb.Out("table", items={"part": TEXT, "s": lb.Out("int", nullable=True),
+                                          "builds": INT})),
+})
+
 #: The board, as the route carries it. `state` is `up`, or `error` when the
 #: reads every row needs failed, with the failure whole in `detail`. `usual` holds each
-#: repo's usual building time by its key, and `counted`, `work` and `doing` are empty, in
+#: repo's usual building time by its key, `usual_parts` a build's and its parts' by
+#: project and for all together, and `counted`, `work` and `doing` are empty, in
 #: state `error`.
 BOARD = {
     "today": TEXT, "home": _s("path"), "read_at": TEXT, "state": TEXT,
@@ -337,6 +362,8 @@ BOARD = {
     "unreadable": _list(UNREADABLE), "notices": _list(UNRESOLVED_NOTICE),
     "work": _list(WORK), "doing": _list(DOING),
     "usual": lb.Out("table", items=USUAL),
+    "usual_parts": lb.Out("table", items={
+        "all": USUAL_PARTS, "by_project": lb.Out("table", items=USUAL_PARTS)}),
 }
 
 #: How far the first reading is: the open rounds read and how many there are.

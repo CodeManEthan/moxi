@@ -12,6 +12,7 @@
 // list takes the order the act answers. `Pin` opens the finder: one hidden component of
 // each kind, placed with `find`, sends `moxi-pin-options`, and the finder lists what fits
 // the text typed. On the phone there is no `Pin`, no `Remove`, no drag and no Alt keys.
+// The shell's `P` on a row unpins it as its `Remove` does (`pinKey`).
 //
 // `strip` gives the left strip's items for the pins: `Pinned`, one per pin that fits the
 // strip's height, and `+N` for the rest.
@@ -205,6 +206,17 @@ export class PinnedView {
   /** Whether the Pinned finder is open. */
   get finderOpen(): boolean {
     return this.#finder !== null;
+  }
+
+  /** The shell's `P`: unpins the row of the section that `path`, a key event's composed
+   * path, passes through, as its `Remove` does. False when it passes through none, and on
+   * the phone, where the section changes nothing. */
+  pinKey(path: readonly EventTarget[]): boolean {
+    if (this.#deps.gateway) return false;
+    const row = this.#order.find((item) => path.includes(item.item));
+    if (row === undefined) return false;
+    void this.#unpin(row);
+    return true;
   }
 
   /** Starts listening and placing rows; once is enough. */

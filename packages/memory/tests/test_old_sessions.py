@@ -12,8 +12,11 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 import textwrap
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,8 +27,8 @@ from moxi_sessions import api
 
 from moxi_memory import api as memory_api
 from moxi_memory import doctor as memory_doctor
-from moxi_memory import (cli, clock, importer, index, ingest, links, old_sessions, recalls,
-                         roots, rows, settings, setup, start, state, table)
+from moxi_memory import (cli, clock, export, importer, index, ingest, links, old_sessions, recalls,
+                         roots, rows, settings, setup, snapshot, start, state, table)
 
 T = api.testing
 
@@ -412,17 +415,19 @@ def read_subagents():
 
 class Chat:
     """A made-up session of one harness, begun at `at`. `say` adds a prompt and an answer
-    that hold a word, `at` or later, and writes the file."""
+    that hold a word, `at` or later, and writes the file. An OpenCode session goes into
+    the database of the one it is `beside`."""
 
-    def __init__(self, harness, at, serial=0):
+    def __init__(self, harness, at, serial=0, beside=None):
         from test_ingest_whole import session
 
         self.harness = harness
         root = api.root(harness)
         sid = f"0190b000-0000-7000-8000-00000000e1a{serial}"
         if harness == "opencode":
-            self.db = T.OpenCodeDb(os.path.dirname(root), start=at)
-            self.made = self.db.session()
+            self.db = T.OpenCodeDb(os.path.dirname(root),
+                                   start=at) if beside is None else beside.db
+            self.made = self.db.session(at=at)
             sid = self.made.id
         elif harness == "codex":
             self.made = T.CodexRollout(root, thread_id=sid, start=at)
@@ -450,6 +455,8 @@ class Chat:
             made.update()               # OpenCode stamps the session with each message
             self.db.write()
             return self
+        if self.harness == "codex":
+            made.turn(turn_id=turn_begun(made.clock))
         if self.harness in ("claude", "codex", "pi"):
             made.user(f"{word} question")
             made.assistant(f"{word} answer")
@@ -457,6 +464,12 @@ class Chat:
             made.turn(word)
         made.write()
         return self
+
+
+def turn_begun(at):
+    """A turn id as Codex makes one at `at`: a UUID that opens with the time."""
+    made = f"{int(at * 1000):012x}7{'0' * 3}8{'0' * 15}"
+    return str(uuid.UUID(made))
 
 
 def held_words(*words):
@@ -501,6 +514,11 @@ def waiting_request(kind):
     return path
 
 
+def waiting_removal(old, new):
+    ask_removal()
+    ingest.main(["--waiting"])
+
+
 def event(name):
     return lambda harness, sid: start.fire(
         SimpleNamespace(event=name, harness=harness, session_id=sid))
@@ -516,6 +534,7 @@ PATHS = {
     ("child", "rebuild"): by_child_with("--rebuild"),
     ("child", "relabel"): by_child_with("--relabel"),
     ("child", "waiting"): waiting_request("walk"),
+    ("child", "waiting", "for a removal"): waiting_removal,
     ("start", "spawn"): lambda old, new: start.spawn(["--walk", "--asked"]),
     ("start", "start_turn"): each_session(start.start_turn),
     ("start", "start_gone"): each_session(start.start_gone),
@@ -532,7 +551,7 @@ PATHS = {
 def test_every_way_a_read_starts_has_its_test():
     modes = set(re.findall(r"--([a-z]+)", ingest._parser().format_usage())) - {"asked"}
     started = {name for name in start.__all__ if inspect.isfunction(getattr(start, name))}
-    assert set(PATHS) == ({("child", mode) for mode in modes}
+    assert {path[:2] for path in PATHS} == ({("child", mode) for mode in modes}
                           | {("start", name) for name in started}
                           | {("kind", kind) for kind in state.KINDS})
 
@@ -1415,6 +1434,781 @@ def test_a_grok_helper_filed_anew_keeps_its_old_rows(mode, moment_past, monkeypa
 
 # -- the switch thrown during a read --------------------------------------------------------
 
+# -- old sessions taken out -----------------------------------------------------------------
+
+def ask_removal():
+    sc = state.connect()
+    try:
+        state.ask_removal(sc)
+    finally:
+        sc.close()
+
+
+def forget_removal():
+    assert old_sessions.forget_removal()
+
+
+def removal():
+    """When someone asked for old sessions to be taken out, while that is to be done."""
+    sc = state.connect()
+    try:
+        return state.read_removal(sc)
+    finally:
+        sc.close()
+
+
+def named(harness, sid, name):
+    sc = state.connect()
+    try:
+        table.write_identity(sc, harness, sid, name)
+    finally:
+        sc.close()
+
+
+def test_a_removal_asked_for_twice_keeps_its_first_time():
+    sc = state.connect()
+    assert state.read_removal(sc) is None
+    state.ask_removal(sc, 5.0)
+    state.ask_removal(sc, 9.0)
+    assert state.read_removal(sc) == 5.0
+    state.clear_removal(sc)
+    assert state.read_removal(sc) is None
+    sc.close()
+
+
+def typed_words(*words):
+    with index.open_read() as reader:
+        texts = [text for (text,) in reader.conn.execute("SELECT text FROM typed")]
+    return {word for word in words if any(word in text for text in texts)}
+
+
+def lose_files(*chats):
+    """Take away what the harness keeps of these sessions."""
+    for chat in chats:
+        if chat.harness == "opencode":
+            chat.db.delete_session(chat.sid)
+            chat.db.write()
+        else:
+            os.remove(chat.made.path)
+
+
+def old_crossing_and_new(harness, moment):
+    """An old session, one that crosses the moment and a newer one, all read and named."""
+    old = Chat(harness, moment - 9000).say("oldword")
+    crosses = Chat(harness, moment - 5000, serial=1, beside=old).say("beforeword")
+    crosses.say("afterword", moment + 60)
+    new = Chat(harness, moment + 60, serial=2, beside=old).say("newword", moment + 90)
+    run()
+    for chat in (old, crosses, new):
+        named(harness, chat.sid, f"name of {chat.sid}")
+    return old, crosses, new
+
+
+WORDS = ("oldword", "beforeword", "afterword", "newword")
+
+
+@pytest.mark.parametrize("has_files", [True, False], ids=["read again", "gone"])
+@pytest.mark.parametrize("harness", HARNESSES)
+def test_a_removal_leaves_nothing_old_and_every_newer_session(harness, has_files, rebuild,
+                                                             moment_past):
+    old, crosses, new = old_crossing_and_new(harness, moment_past)
+    assert held_words(*WORDS) == set(WORDS)
+    typed = typed_words(*WORDS)         # none where the harness can't tell who typed
+    assert typed in (set(), set(WORDS))
+    turn_switch(on=False)
+    ask_removal()
+    if not has_files:
+        lose_files(old, crosses, new)
+    generation = index.current()
+    report = rebuild()
+    assert report.removed_old and report.dropped == 1 and "nothing old" in report.line()
+    assert index.current() > generation and index.generations() == [index.current()]
+    assert held_words(*WORDS) == {"afterword", "newword"}
+    assert typed_words(*WORDS) == typed & {"afterword", "newword"}
+    assert table_sessions() == {crosses.sid, new.sid}
+    assert table_row(harness, crosses.sid).identity == f"name of {crosses.sid}"
+    with index.open_read() as reader:
+        assert old_sessions.is_marked(reader.conn)
+        sources = {sid for (sid,) in reader.conn.execute("SELECT session_id FROM sources")}
+    # A file changed since the moment is opened, so its source is known, with no line.
+    assert sources - ({old.sid} if has_files else set()) == {crosses.sid, new.sid}
+    assert removal() is None
+    kept = held()
+    assert not rebuild().removed_old        # and the next one is an ordinary one
+    assert held() == kept or not has_files
+
+
+def copied_thread(moment, harness="codex"):
+    """A newer Codex thread of an older turn, as a fork that holds its parent's lines is
+    stored, and of a turn of its own."""
+    t = codex_thread(5, moment + 60)
+    t.turn(turn_id=turn_begun(moment - 9000))
+    t.user("copiedword")
+    t.turn(turn_id=turn_begun(moment + 90))
+    t.user("ownword")
+    t.turn(turn_id="auto-compact-1")
+    t.user("untoldword")
+    t.write()
+    return t
+
+
+def test_a_removal_judges_a_codex_line_it_cant_read_again_by_its_turn(rebuild, moment_past):
+    t = copied_thread(moment_past)
+    run()
+    words = ("copiedword", "ownword", "untoldword")
+    assert held_words(*words) == set(words)
+    turn_switch(on=False)
+    ask_removal()
+    os.remove(t.path)
+    rebuild()
+    assert held_words(*words) == {"ownword"}
+
+
+def test_a_removal_keeps_a_newer_codex_thread_that_was_compressed(rebuild, moment_past):
+    old = Chat("codex", moment_past - 9000).say("oldword")
+    new = Chat("codex", moment_past + 60, serial=1).say("newword")
+    run()
+    for chat in (old, new):
+        os.rename(chat.made.path, f"{chat.made.path}.zst")
+    turn_switch(on=False)
+    ask_removal()
+    rebuild()
+    assert held_words("oldword", "newword") == {"newword"}
+    assert table_sessions() == {new.sid}
+
+
+@pytest.mark.parametrize("crossing", [True, False])
+def test_a_removal_judges_an_opencode_call_it_cant_read_again_by_its_session(
+        crossing, rebuild, moment_past):
+    """A fork gives the calls it copies the time of the copy."""
+    db = T.OpenCodeDb(os.path.dirname(api.root("opencode")), start=moment_past + 60)
+    made = db.session()
+    made.user("firstprompt", at=moment_past + (-9000 if crossing else 65))
+    answer = made.assistant(at=moment_past + 70)
+    answer.tool("bash", {"command": "copiedcall"}, output="copiedoutput",
+                at=moment_past + 80)
+    answer.text("newanswer")
+    answer.complete()
+    made.update()
+    db.write()
+    run()
+    words = {"firstprompt", "copiedcall", "copiedoutput", "newanswer"}
+    assert held_words(*words) == words
+    db.delete_session(made.id)
+    db.write()
+    turn_switch(on=False)
+    ask_removal()
+    rebuild()
+    assert held_words(*words) == ({"newanswer"} if crossing else words)
+
+
+@pytest.mark.parametrize("cant_read", [root_gone, sessions_too_old])
+def test_a_removal_keeps_what_is_new_where_a_root_doesnt_answer(
+        cant_read, rebuild, moment_past, tmp_path):
+    old, crosses, new = old_crossing_and_new("grok", moment_past)
+    turn_switch(on=False)
+    ask_removal()
+    with cant_read(tmp_path):
+        assert rebuild().kept == 2
+        assert held_words(*WORDS) == {"afterword", "newword"}
+        assert table_sessions() == {crosses.sid, new.sid}
+    crosses.say("laterword", time.time() + 60)
+    run()
+    assert held_words("laterword", *WORDS) == {"laterword", "afterword", "newword"}
+
+
+def test_a_removal_keeps_a_newer_line_of_a_file_with_an_older_time(rebuild, moment_past):
+    """A copy or a restore can leave a file a time before its lines', and no listing since
+    the moment names it then."""
+    chat = Chat("claude", moment_past - 60).say("beforeword").say("afterword",
+                                                                 moment_past + 60)
+    run()
+    os.utime(chat.made.path, (moment_past - 8000,) * 2)
+    turn_switch(on=False)
+    ask_removal()
+    rebuild()
+    assert held_words("beforeword", "afterword") == {"afterword"}
+
+
+def test_a_removal_copies_no_line_with_no_time(moment_past):
+    chat = Chat("claude", moment_past + 60)
+    chat.made.user("untimedword")
+    chat.made.lines[-1] = without_time(chat.made.lines[-1])
+    chat.say("newword")
+    run()
+    assert held_words("untimedword", "newword") == {"untimedword", "newword"}
+    lose_files(chat)
+    turn_switch(on=False)
+    ask_removal()
+    run("rebuild")
+    assert held_words("untimedword", "newword") == {"newword"}
+
+
+@pytest.mark.parametrize("removing", [True, False])
+def test_a_removal_forgets_a_source_that_gave_no_session(removing, moment_past):
+    Chat("claude", moment_past + 60).say("newword")
+    run()
+    conn = sqlite3.connect(index.db_path(index.current()), isolation_level=None)
+    conn.execute("INSERT INTO sources (harness, source, read) VALUES ('claude', 'x', 1.0)")
+    conn.close()
+    turn_switch(on=False)
+    if removing:
+        ask_removal()
+    run("rebuild")
+    with index.open_read() as reader:
+        sources = {source for (source,) in reader.conn.execute("SELECT source FROM sources")}
+    assert ("x" in sources) is not removing and held_words("newword") == {"newword"}
+
+
+def test_a_removal_leaves_a_session_with_a_line_left_in_the_table(moment_past):
+    """Whatever time the table has for it."""
+    chat = Chat("claude", moment_past + 60).say("newword")
+    run()
+    lose_files(chat)
+    sc = state.connect()
+    sc.execute("UPDATE sessions SET newest = ?", (moment_past - 9000,))
+    sc.close()
+    turn_switch(on=False)
+    ask_removal()
+    run("rebuild")
+    assert held_words("newword") == {"newword"} and table_sessions() == {chat.sid}
+
+
+@pytest.mark.parametrize("has_files", [True, False])
+def test_a_removal_leaves_a_session_whose_helper_went_on_in_the_table(has_files, moment_past):
+    """Its own lines are all old, and those of its subagent aren't."""
+    read_subagents()
+    chat = Chat("claude", moment_past - 9000)
+    helper = chat.made.subagent()
+    helper.clock = moment_past + 60
+    helper.user("helperword")
+    chat.say("oldword")
+    run()
+    named("claude", chat.sid, "a name")
+    if not has_files:
+        os.remove(chat.made.path)
+        shutil.rmtree(Path(chat.made.path).with_suffix(""))
+    turn_switch(on=False)
+    ask_removal()
+    run("rebuild")
+    assert held_words("oldword", "helperword") == {"helperword"}
+    assert table_row("claude", chat.sid).identity == "a name"
+
+
+def test_a_removal_takes_a_session_with_no_lines_out_of_the_table(moment_past):
+    """One a start wrote and no child read, and one that began while the rebuild ran."""
+    sc = state.connect()
+    table.write_start(sc, "claude", "old-start", None, now=moment_past - 60)
+    sc.close()
+    real = ingest.Ingest.walk
+
+    def begun_meanwhile(self, **kw):
+        table.write_start(self.sc, "claude", "new-start", None)
+        return real(self, **kw)
+
+    turn_switch(on=False)
+    ask_removal()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", begun_meanwhile)
+        run("rebuild")
+    assert table_sessions() == {"new-start"} and removal() is None
+
+
+@pytest.mark.parametrize("cant_read", [*CANT_READ, damaged_now])
+def test_a_removal_leaves_an_index_it_cant_read(cant_read, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    ask_removal()
+    before, generation = held(), index.current()
+    is_kept = cant_read is not damaged_now
+    with cant_read():
+        assert ingest.main(["--rebuild"]) == int(is_kept)
+        assert (index.current() == generation) is is_kept
+    assert (removal() is not None) is is_kept and spawned == ([] if is_kept else [["--walk"]])
+    if is_kept:
+        assert held() == before
+    else:
+        assert held_words("oldword", "goneword", "newword") == {"newword"}
+
+
+NEWER = "0190b000-0000-7000-8000-00000000e1a2"      # the new one of `old_gone_and_new`
+
+
+def newer_without_file(moment):
+    """An old session and a newer one whose file is gone since it was read. Only a removal
+    keeps the second: an ordinary rebuild drops it."""
+    Chat("claude", moment - 9000).say("oldword")
+    new = Chat("claude", moment + 60, serial=2).say("newword")
+    run()
+    lose_files(new)
+    turn_switch(on=False)
+    ask_removal()
+
+
+def finds_the_lock_held(*args):
+    """Whether a child in a process of its own finds the writer lock held."""
+    child = subprocess.run([sys.executable, "-c",
+                            "import sys\nfrom moxi_memory import ingest\n"
+                            f"sys.exit(ingest.main({list(args) or ['--waiting']!r}))"],
+                           capture_output=True, text=True, timeout=60)
+    return child.returncode == 0 and "another ingest is running" in child.stdout
+
+
+def is_removed():
+    assert held_words("oldword", "newword") == {"newword"}
+    return removal() is None and waiting() is None
+
+
+def test_a_waiting_child_does_the_removal_with_no_request(moment_past):
+    newer_without_file(moment_past)
+    follow = Followed()
+    report = follow.run("waiting")
+    assert report.removed_old and is_removed() and follow.started == [["--walk"]]
+    assert follow.run("waiting").idle and is_removed()
+
+
+@pytest.mark.parametrize("mode", ["walk", "gone", "turn", "all"])
+def test_a_removal_asked_for_while_another_child_reads_comes_after_it(mode, moment_past,
+                                                                      monkeypatch):
+    """The child of the command finds the lock held, and the one that holds it starts the
+    next."""
+    newer_without_file(moment_past)
+    forget_removal()
+    follow, real = Followed(), ingest._do
+
+    def asked_meanwhile(*args, **kw):
+        ask_removal()
+        assert finds_the_lock_held()
+        return real(*args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest, "_do", asked_meanwhile)
+        follow.run(mode, *(("claude", NEWER) if mode in ("turn", "gone") else ()))
+    assert follow.started == [["--waiting"]] and removal() is not None
+    assert held_words("oldword", "newword") == {"oldword", "newword"}
+    follow.run("waiting")
+    assert is_removed()
+
+
+@pytest.mark.parametrize("mode", ["rebuild", "relabel"])
+def test_a_rebuild_already_running_leaves_a_removal_to_the_next(mode, moment_past, monkeypatch):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    follow, real = Followed(), ingest.Ingest.walk
+
+    def asked_meanwhile(self, **kw):
+        ask_removal()
+        return real(self, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", asked_meanwhile)
+        assert not follow.run(mode).removed_old
+    words = ("oldword", "goneword", "newword")
+    assert held_words(*words) == set(words) and removal() is not None
+    assert follow.started == [["--waiting"]]
+    assert follow.run("waiting").removed_old and held_words(*words) == {"newword"}
+
+
+def test_a_removal_asked_for_again_while_it_runs_loses_no_newer_session(moment_past,
+                                                                        monkeypatch):
+    newer_without_file(moment_past)
+    follow, real = Followed(), ingest.Ingest.walk
+
+    def asked_again(self, **kw):
+        ask_removal()
+        assert finds_the_lock_held()
+        return real(self, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", asked_again)
+        assert follow.run("waiting").removed_old
+    assert is_removed() and follow.started == [["--walk"]]
+    follow.run("waiting")
+    follow.run("walk")
+    assert is_removed()
+
+
+class Children:
+    """The children that commands and each other start, run one after another by `run`
+    until none is left. One started while another runs finds the lock held."""
+
+    def __init__(self, monkeypatch):
+        self.left, self.reports, self.is_running = [], [], False
+        monkeypatch.setattr(start, "spawn", self.spawn)
+
+    def spawn(self, args):
+        if self.is_running:
+            assert finds_the_lock_held(*args)
+        else:
+            self.left.append(args)
+        return 4242
+
+    def run(self):
+        while self.left:
+            args = self.left.pop(0)
+            self.is_running = True
+            try:
+                with contextlib.suppress(old_sessions.IndexStays):
+                    self.reports.append(ingest.run(
+                        args[0].strip("-"), asked="--asked" in args,
+                        launcher=links.Link(links.NONE), then=self.left.append))
+            finally:
+                self.is_running = False
+
+    def run_meanwhile(self, step, monkeypatch):
+        """`run`, with `step` done once the first child has begun to read."""
+        real, todo = ingest.Ingest.walk, [step]
+
+        def begun(job, **kw):
+            if todo:
+                todo.pop()()
+            return real(job, **kw)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ingest.Ingest, "walk", begun)
+            self.run()
+
+
+REMOVE_NOW = ["old-sessions", "remove", "--yes"]
+REINDEXES = [["reindex"], ["reindex", "--relabel"]]
+
+
+@pytest.mark.parametrize("when", ["before it starts", "while it runs", "after a failed try"])
+@pytest.mark.parametrize("argv", REINDEXES, ids=" ".join)
+def test_reindex_typed_while_a_removal_is_to_be_done_is_that_removal(
+        argv, when, moment_past, monkeypatch, capsys):
+    """What it says holds once every child has run: old sessions go and newer ones stay."""
+    newer_without_file(moment_past)
+    forget_removal()
+    children, said = Children(monkeypatch), []
+
+    def reindex():
+        said.append(memory(capsys, *argv))
+
+    assert memory(capsys, *REMOVE_NOW)[0] == 0
+    if when == "while it runs":
+        children.run_meanwhile(reindex, monkeypatch)
+    else:
+        if when == "after a failed try":
+            with lock_held():
+                children.run()
+            assert removal() is not None and children.reports == []
+        reindex()
+        assert waiting() is None
+        children.run()
+    (code, out, _), = said
+    assert code == 0 and "goes, since you asked for that; newer sessions stay." in out
+    assert "queued behind" not in out
+    which = "does it, or, if that one can't, the next one does as soon as it ends"
+    assert (which in out) is (when == "while it runs")
+    assert is_removed() and children.reports[-1].mode == "walk"
+    done = [report.mode for report in children.reports if report.removed_old]
+    if "--relabel" not in argv:
+        assert done == ["rebuild"]
+    else:
+        assert done == (["rebuild", "relabel"] if when == "while it runs" else ["relabel"])
+
+
+@pytest.mark.parametrize("when", ["it waits", "its child comes late"])
+@pytest.mark.parametrize("argv", REINDEXES, ids=" ".join)
+def test_a_removal_typed_after_reindex_answers_it(argv, when, moment_past, monkeypatch,
+                                                  capsys):
+    """The rebuild asked for first doesn't run after the removal and drop a newer session,
+    also where the child that is to record it finds the removal at work."""
+    newer_without_file(moment_past)
+    forget_removal()
+    children = Children(monkeypatch)
+    if when == "it waits":
+        def both():
+            memory(capsys, *argv)
+            memory(capsys, *REMOVE_NOW)
+
+        children.left.append(["--walk"])
+        children.run_meanwhile(both, monkeypatch)
+    else:
+        memory(capsys, *argv)
+        late = children.left.pop()
+        memory(capsys, *REMOVE_NOW)
+        children.run_meanwhile(lambda: children.spawn(late), monkeypatch)
+    assert is_removed()
+    assert ("relabel" in [r.mode for r in children.reports]) is ("--relabel" in argv)
+
+
+@pytest.mark.parametrize("kind", ["rebuild", "relabel"])
+def test_a_rebuild_that_stops_leaves_its_request_to_a_removal_asked_for_meanwhile(
+        kind, moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    forget_removal()
+    follow, real = Followed(), old_sessions.why_it_stays
+
+    def asked_meanwhile(*args):
+        ask_removal()
+        return real(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(old_sessions, "why_it_stays", asked_meanwhile)
+        with lock_held(), pytest.raises(old_sessions.IndexStays):
+            follow.run(kind)
+    assert waiting() is None and follow.started == [["--waiting"]]
+    report = follow.run("waiting")
+    assert report.removed_old and report.mode == kind and is_removed()
+
+
+def test_a_removal_that_stops_or_is_killed_still_derives_labels_again(moment_past,
+                                                                      monkeypatch):
+    newer_without_file(moment_past)
+    sc = state.connect()
+    state.ask(sc, "relabel")
+    sc.close()
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        Followed().run("waiting")
+    assert waiting() is None and removal() is not None
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "walk", killed)
+        with pytest.raises(KeyboardInterrupt):
+            Followed().run("waiting")
+    report = Followed().run("waiting")
+    assert report.removed_old and report.mode == "relabel" and is_removed()
+
+
+@pytest.mark.parametrize("kind", state.KINDS)
+def test_a_request_waiting_beside_a_removal_is_done_too(kind, moment_past):
+    newer_without_file(moment_past)
+    sc = state.connect()
+    state.ask(sc, kind)
+    sc.close()
+    follow = Followed()
+    follow.run("waiting")
+    if kind in ("walk", "all"):
+        assert follow.started == [["--waiting"]] and removal() is not None
+        follow.run("waiting")
+    assert is_removed() and follow.started[-1] == ["--walk"]
+
+
+def killed(self, *args, **kw):
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("step", ["walk", "copy_unread", "rebuild_waiting"])
+def test_a_removal_killed_half_way_is_done_after_the_next_sessions_end(step, moment_past,
+                                                                       monkeypatch):
+    newer_without_file(moment_past)
+    before, generation = held(), index.current()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, step, killed)
+        patch.setattr(ingest, "_after", lambda *args, **kw: None)
+        patch.setattr(state, "clear_entry", lambda conn: None)
+        with pytest.raises(KeyboardInterrupt):
+            Followed().run("waiting")
+    assert len(index.generations()) == 2 and index.current() == generation
+    assert held() == before and removal() is not None and waiting() is None
+    follow = Followed()
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == []         # turns come often, and one child has tried
+    follow.run("gone", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+    follow.run("waiting")
+    assert is_removed()
+
+
+def test_a_removal_killed_after_the_switch_is_done_again(moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    with monkeypatch.context() as patch:
+        patch.setattr(table, "remove_unseen", killed)
+        patch.setattr(ingest, "_after", lambda *args, **kw: None)
+        with pytest.raises(KeyboardInterrupt):
+            Followed().run("waiting")
+    assert held_words("oldword", "newword") == {"newword"} and removal() is not None
+    Followed().run("waiting")
+    assert is_removed() and len(table_sessions()) == 1
+
+
+def test_a_removal_over_an_index_that_stays_locked_starts_no_chain(moment_past):
+    newer_without_file(moment_past)
+    before, generation, follow = held(), index.current(), Followed()
+    with lock_held():
+        for mode in ("waiting", "waiting"):
+            with pytest.raises(old_sessions.IndexStays):
+                follow.run(mode)
+        assert follow.started == []
+        follow.run("turn", "claude", NEWER)
+        assert follow.started == []
+        follow.run("gone", "claude", NEWER)
+        assert follow.started == [["--waiting"]]
+        with pytest.raises(old_sessions.IndexStays):
+            follow.run("waiting")
+        assert follow.started == [["--waiting"]]
+    assert index.current() == generation and held() == before
+    assert removal() is not None and waiting() is None
+    follow.run("gone", "claude", NEWER)
+    follow.run("waiting")
+    assert is_removed()
+
+
+def test_a_removal_tried_and_asked_for_again_is_started_by_a_turn_too(moment_past):
+    newer_without_file(moment_past)
+    follow = Followed()
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        follow.run("waiting")
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == []
+    ask_removal()
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+
+
+def test_a_removal_over_a_newer_memorys_index_waits_for_the_update(moment_past):
+    newer_without_file(moment_past)
+    before, follow = held(), Followed()
+    with written_by_a_newer_memory():
+        for mode in ("waiting", "gone", "waiting"):
+            with pytest.raises((old_sessions.IndexStays, store.StoreError)):
+                follow.run(mode, *(("claude", NEWER) if mode == "gone" else ()))
+        assert follow.started in ([], [["--waiting"]])
+        assert removal() is not None and waiting() is None
+    assert held() == before
+    follow.run("waiting")
+    assert is_removed()
+
+
+@pytest.mark.parametrize("spoil", [something_else_in_its_place, lost_beside_two_indexes])
+def test_a_removal_guesses_no_index_when_the_pointer_breaks_meanwhile(spoil, moment_past):
+    newer_without_file(moment_past)
+    before, generation, follow = held(), index.current(), Followed()
+    pointer = index.pointer_path()
+    aside = pointer.with_name("aside")
+    shutil.copy(pointer, aside)
+    spoil(pointer)
+    left = index.generations()
+    for mode in ("waiting", "gone", "waiting"):
+        with pytest.raises(index.PointerUnreadable):
+            follow.run(mode, *(("claude", NEWER) if mode == "gone" else ()))
+    assert follow.started == [] and removal() is not None and index.generations() == left
+    if pointer.is_dir():
+        pointer.rmdir()
+    aside.rename(pointer)
+    assert index.current() == generation and held() == before
+    follow.run("gone", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+    follow.run("waiting")
+    assert is_removed() and index.generations() == [index.current()]
+
+
+def test_a_child_that_cant_take_its_request_starts_no_other(moment_past, monkeypatch):
+    def full(env):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    newer_without_file(moment_past)
+    follow = Followed()
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest, "_take", full)
+        with pytest.raises(sqlite3.OperationalError):
+            follow.run("waiting")
+    assert follow.started == [] and removal() is not None
+
+
+def test_a_removal_leaves_the_file_a_program_has_open_and_says_so(moment_past):
+    """Its words leave the disk at a later read, so nothing says before that they are gone."""
+    newer_without_file(moment_past)
+    generation = index.current()
+    held_open = index.open_read()
+    try:
+        report = Followed().run("waiting")
+        assert report.removed_old and report.is_file_left
+        assert "still has the last index's file open" in report.line()
+        assert is_removed() and index.generations() == [generation, index.current()]
+    finally:
+        held_open.close()
+    run()
+    assert index.generations() == [index.current()]
+
+
+# -- a removal called off --------------------------------------------------------------------
+
+@pytest.mark.parametrize("mode", [*state.KINDS, "waiting", "turn", "gone"])
+def test_a_child_that_finds_old_sessions_on_forgets_the_removal(mode, moment_past):
+    """Turned on by hand, and off again later: nothing is taken out."""
+    newer_without_file(moment_past)
+    turn_switch(on=True)
+    run(mode, *(("claude", NEWER) if mode in ("turn", "gone") else ()))
+    assert removal() is None
+    turn_switch(on=False)
+    run("waiting")
+    run("rebuild")
+    assert held_words("oldword") == {"oldword"}
+
+
+def test_a_child_that_finds_the_lock_held_forgets_the_removal_too(moment_past):
+    newer_without_file(moment_past)
+    turn_switch(on=True)
+    with index.writer():
+        assert finds_the_lock_held("--walk")
+    assert removal() is None
+
+
+def test_a_removal_asked_for_right_after_the_switch_went_off_is_not_forgotten(moment_past):
+    """A child that read the config while old sessions were on looks at it again once
+    nobody else can write the store."""
+    newer_without_file(moment_past)
+    assert not old_sessions.forget_removal(is_on=old_sessions.watch())
+    assert removal() is not None
+    turn_switch(on=True)
+    assert old_sessions.forget_removal(is_on=old_sessions.watch()) and removal() is None
+    assert not old_sessions.forget_removal()
+
+
+@pytest.mark.parametrize("call_off", [lambda: turn_switch(on=True), forget_removal],
+                         ids=["turned on", "note gone"])
+@pytest.mark.parametrize("step", ["walk", "rebuild_waiting"])
+def test_a_removal_called_off_while_it_runs_leaves_the_index_in_use(
+        call_off, step, rebuild, moment_past, monkeypatch):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    ask_removal()
+    before, sessions, generation = held(), table_sessions(), index.current()
+    real = getattr(ingest.Ingest, step)
+
+    def called_off(self, *args, **kw):
+        call_off()
+        return real(self, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, step, called_off)
+        report = rebuild()
+    assert report.called_off and not report.removed_old
+    assert "aren't to be taken out any more" in report.line()
+    assert index.current() == generation and index.generations() == [generation]
+    assert held() == before and table_sessions() == sessions
+
+
+def test_a_removal_called_off_is_followed_by_a_walk(moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    follow, real = Followed(), ingest.Ingest.rebuild_waiting
+
+    def turned_on(self):
+        turn_switch(on=True)
+        return real(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ingest.Ingest, "rebuild_waiting", turned_on)
+        assert follow.run("waiting").called_off
+    assert follow.started == [["--walk"]]
+    follow.run("walk")
+    assert removal() is None and held_words("oldword", "newword") == {"oldword", "newword"}
+
+
+def test_enable_and_disable_forget_a_removal_from_before(moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    assert memory(capsys, "old-sessions", "disable")[0] == 0
+    assert removal() is not None            # still off, so it is still asked for
+    assert memory(capsys, "old-sessions", "enable")[0] == 0 and removal() is None
+    turn_switch(on=False)
+    ask_removal()
+    turn_switch(on=True)                    # and no child or command until the next
+    assert memory(capsys, "old-sessions", "disable")[0] == 0 and removal() is None
+
+
 class Followed:
     """One child whose switch is thrown from inside, and what it starts after."""
 
@@ -1586,7 +2380,8 @@ def test_disable_keeps_what_was_read_and_enable_reads_what_was_left_out(
     code, out, _ = memory(capsys, "old-sessions", "disable")
     assert code == 0 and switch() == (False, config.FILE)
     assert out == (f"Old sessions are off: nothing from before {clock.show(moment_past)} is "
-                   "read from now on. 1 session read earlier can still be searched.\n")
+                   "read from now on. 1 session read earlier can still be searched. To take them "
+                   "out: moxi memory old-sessions remove\n")
     Chat("claude", moment_past - 8000, serial=1).say("otherword")
     Chat("codex", moment_past - 8000, serial=2).say("codexword")
     Chat("claude", moment_past + 60, serial=3).say("newword")
@@ -1671,6 +2466,440 @@ def test_enable_whose_read_doesnt_start_says_how_to_start_it(moment_past, monkey
     assert switch() == (True, config.FILE)
 
 
+# -- the commands that take old sessions out -------------------------------------------------
+
+REMOVES = [["old-sessions", "remove"], ["old-sessions", "disable", "--remove"]]
+STARTED = ("Memory is taking them out in the background, and reads your newer sessions again "
+           "for it. Until it's done they can still be found. See how far it is: moxi memory "
+           "status\n")
+
+
+@pytest.fixture
+def at_a_terminal(monkeypatch):
+    """A person at a terminal, who gives `answers` in turn; the questions asked."""
+    asked = []
+
+    def answer(*answers):
+        left = list(answers)
+        monkeypatch.setattr("moxi.terminal.person", lambda: True)
+        monkeypatch.setattr("builtins.input",
+                            lambda question: asked.append(question) or left.pop(0))
+        return asked
+    return answer
+
+
+@pytest.fixture(params=REMOVES, ids=" ".join)
+def remove(request, capsys):
+    """Either command as someone types it: `disable --remove` with old sessions still on."""
+    def typed(*more):
+        turn_switch(on=request.param[1] == "disable")
+        return memory(capsys, *request.param, *more)
+    return typed
+
+
+def test_a_yes_takes_old_sessions_out(remove, moment_past, monkeypatch, at_a_terminal):
+    monkeypatch.setattr(start, "spawn", ingest.main)
+    old, gone, _ = old_gone_and_new(moment_past)
+    asked = at_a_terminal("what", "y")
+    code, out, _ = remove()
+    assert code == 0 and out.endswith(STARTED) and switch() == (False, config.FILE)
+    assert asked == [
+        f"Take everything from before {clock.show(moment_past)} out of memory? That is 2 "
+        "sessions, some only in part. Your session files stay. 1 of them has no file memory "
+        "can read now; unless that changes, what goes of those can't be read again. [y/N] "] * 2
+    assert held_words("oldword", "goneword", "newword") == {"newword"}
+    assert removal() is None and os.path.exists(old.made.path)
+
+
+@pytest.mark.parametrize("answer", ["", "n", "no"])
+def test_a_no_takes_nothing_out(answer, remove, moment_past, spawned, at_a_terminal):
+    old_gone_and_new(moment_past)
+    at_a_terminal(answer)
+    code, out, _ = remove()
+    assert code == 0 and out.endswith("Nothing is taken out.\n")
+    assert spawned == [] and removal() is None and switch() == (False, config.FILE)
+
+
+def test_with_nobody_there_it_says_what_goes_and_needs_yes(remove, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    code, out, err = remove()
+    assert code == 1 and "add --yes" in err and "That is 2 sessions" in out
+    assert spawned == [] and removal() is None and switch() == (False, config.FILE)
+    code, out, _ = remove("--yes")
+    assert code == 0 and "Taking everything from before" in out and "?" not in out
+    assert out.endswith(STARTED) and spawned == [["--waiting"]] and removal() is not None
+
+
+def test_typed_twice_it_asks_once_and_loses_no_newer_session(moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    forget_removal()
+    for more in (["--yes"], [], []):
+        code, out, _ = memory(capsys, "old-sessions", "remove", *more)
+        assert code == 0 and out.endswith(STARTED)
+    assert out == STARTED and spawned == [["--waiting"]] * 3 and waiting() is None
+    for _ in spawned:
+        run("waiting")
+    assert is_removed()
+
+
+def test_remove_with_old_sessions_on_names_the_command_that_does_both(moment_past, spawned,
+                                                                      capsys):
+    old_gone_and_new(moment_past)
+    code, out, err = memory(capsys, "old-sessions", "remove", "--yes")
+    assert code == 1 and out == "" and "moxi memory old-sessions disable --remove" in err
+    assert spawned == [] and removal() is None and switch() == (True, config.DEFAULT)
+
+
+def test_yes_without_remove_is_a_wrong_argument(moment_past, spawned, capsys):
+    code, _, err = memory(capsys, "old-sessions", "disable", "--yes")
+    assert code == 2 and "--remove" in err and switch() == (True, config.DEFAULT)
+
+
+def test_it_says_when_there_is_nothing_to_take_out(remove, moment_past, spawned):
+    code, out, _ = remove("--yes")                  # no index yet
+    assert code == 0 and "Memory holds nothing from before" in out
+    Chat("claude", moment_past + 60).say("newword")
+    run()
+    code, out, _ = remove("--yes")
+    assert code == 0 and "Memory holds nothing from before" in out
+    assert spawned == [] and removal() is None
+
+
+def damaged_and_built_again(moment):
+    """What the index held of an old session is lost; its entry stays."""
+    chat = Chat("claude", moment - 9000).say("oldword")
+    run()
+    turn_switch(on=False)
+    with damaged_now():
+        run("rebuild")
+    return chat.sid
+
+
+def started_and_never_read(moment):
+    sc = state.connect()
+    table.write_start(sc, "claude", "s1", "a project", now=moment - 60)
+    sc.close()
+    return "s1"
+
+
+@pytest.mark.parametrize("left", [damaged_and_built_again, started_and_never_read])
+def test_an_old_session_only_the_table_holds_is_taken_out_too(left, remove, moment_past,
+                                                              monkeypatch, capsys):
+    sid = left(moment_past)
+    children = Children(monkeypatch)
+    turn_switch(on=False)
+    said = memory(capsys, "old-sessions", "disable")[1]
+    assert "the list of sessions still names 1 session from before then. To take" in said
+    assert "searched" not in said
+    code, out, _ = remove()
+    assert code == 1 and "That is 1 entry in the list of sessions, with its name" in out
+    assert "no file" not in out and table_sessions() == {sid}
+    code, out, _ = remove("--yes")
+    assert code == 0 and out.endswith(STARTED)
+    children.run()
+    assert table_sessions() == set() and removal() is None
+    assert "Memory holds nothing from before" in remove("--yes")[1]
+    assert children.left == [] and removal() is None
+
+
+def test_both_commands_tell_the_sessions_with_lines_from_those_only_listed(
+        moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    started_and_never_read(moment_past)
+    turn_switch(on=False)
+    said = memory(capsys, "old-sessions", "disable")[1]
+    assert (" 2 sessions read earlier can still be searched, and the list of sessions still "
+            "names 1 more from before then. To take them out") in said
+    said = memory(capsys, "old-sessions", "remove")[1]
+    assert "That is 2 sessions, some only in part. The list of sessions names 1 more, " in said
+
+
+def test_it_doesnt_say_nothing_is_there_while_the_last_index_is(moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    with index.open_read():
+        run("waiting")
+        _, out, _ = memory(capsys, "old-sessions", "remove", "--yes")
+    assert "The one before it is still on the disk" in out and spawned == []
+
+
+@pytest.mark.parametrize("cant_read", [*CANT_READ, damaged_now])
+def test_it_starts_nothing_over_an_index_it_cant_read(cant_read, remove, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    with cant_read():
+        code, out, err = remove("--yes")
+    assert code == 1 and "nothing was started" in err and spawned == []
+    assert ("damaged" in err) is (cant_read is damaged_now)
+    assert ("it stays as it is" in err) is (cant_read is not damaged_now)
+    assert removal() is None and switch() == (False, config.FILE)
+    assert STARTED not in out
+
+
+def damage_in_part(name):
+    """Spoil the first page of the table or index `name`, in a file that still opens."""
+    path = index.db_path(index.current())
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    (page,), (size,) = (conn.execute(sql).fetchone() for sql in (
+        f"SELECT rootpage FROM sqlite_master WHERE name = '{name}'", "PRAGMA page_size"))
+    conn.close()
+    with open(path, "r+b") as fh:
+        fh.seek((page - 1) * size)
+        fh.write(b"\xff" * size)
+
+
+@pytest.mark.parametrize("name", ["rows", "sources"])
+def test_it_starts_nothing_over_an_index_damaged_in_part(name, remove, moment_past,
+                                                         monkeypatch, capsys):
+    """And what it says to do works."""
+    old_gone_and_new(moment_past)
+    children = Children(monkeypatch)
+    damage_in_part(name)
+    code, out, err = remove("--yes")
+    assert code == 1 and "nothing was started" in err and "damaged in part" in err
+    assert children.left == [] and removal() is None and switch() == (False, config.FILE)
+    assert STARTED not in out
+    said = f"delete the folder {index.index_dir()}, then {old_sessions.REINDEX_LINE}"
+    assert said in err
+    shutil.rmtree(index.index_dir())
+    assert memory(capsys, "reindex")[0] == 0
+    children.run()
+    assert held_words("oldword", "goneword", "newword") == {"newword"}
+
+
+def test_disable_turns_old_sessions_off_over_an_index_damaged_in_part(moment_past, spawned,
+                                                                      capsys):
+    old_gone_and_new(moment_past)
+    damage_in_part("rows")
+    code, out, err = memory(capsys, "old-sessions", "disable")
+    assert code == 0 and out.endswith("What was read earlier stays.\n") and err == ""
+    assert switch() == (False, config.FILE) and spawned == []
+
+
+@pytest.mark.parametrize("spoil", [something_else_in_its_place, lost_beside_two_indexes])
+def test_it_starts_nothing_over_a_pointer_it_cant_read(spoil, remove, moment_past, spawned):
+    old_gone_and_new(moment_past)
+    pointer = index.pointer_path()
+    spoil(pointer)
+    code, _, err = remove("--yes")
+    assert code == 1 and str(pointer) in err and "nothing was started" in err
+    assert old_sessions.REINDEX_LINE not in err
+    assert spawned == [] and removal() is None and switch() == (False, config.FILE)
+
+
+def test_before_setup_and_on_an_import_it_starts_nothing(remove, spawned):
+    code, out, err = remove("--yes")
+    assert "Memory isn't set up yet" in out + err and removal() is None
+    config.set_value("memory", importer.FROM_KEY, EXPORTS, by="test")
+    code, out, _ = remove("--yes")
+    assert code == 1 and "came from the export in" in out
+    assert spawned == [] and removal() is None
+
+
+def test_a_removal_whose_child_doesnt_start_stays_asked_for(remove, moment_past, monkeypatch):
+    def refused(args):
+        raise OSError("no room for a process")
+
+    old_gone_and_new(moment_past)
+    monkeypatch.setattr(start, "spawn", refused)
+    code, _, err = remove("--yes")
+    assert code == 1 and "no room for a process" in err and "after the next session" in err
+    assert removal() is not None
+
+
+def test_both_commands_count_what_a_removal_takes(moment_past, spawned, capsys):
+    """Each case that goes by something other than a line's time, and the same cases in
+    files that are still there, which tell."""
+    copied = copied_thread(moment_past)             # an older turn's line, copied
+    compact = codex_thread(6, moment_past + 60)     # a turn whose id holds no time
+    compact.turn(turn_id="auto-compact-1")
+    compact.user("untoldword")
+    compact.turn(turn_id=turn_begun(moment_past + 90))
+    compact.user("ownword")
+    compact.write()
+    untimed = Chat("claude", moment_past + 60, serial=1)
+    untimed.made.user("untimedword")
+    untimed.made.lines[-1] = without_time(untimed.made.lines[-1])
+    untimed.say("newword")
+    plain = Chat("pi", moment_past + 60, serial=2).say("plainword")
+    run()
+    turn_switch(on=False)
+
+    def said():
+        _, disabled, _ = memory(capsys, "old-sessions", "disable")
+        _, removed, _ = memory(capsys, "old-sessions", "remove")
+        return disabled, removed
+
+    disabled, removed = said()
+    assert " 1 session read earlier" in disabled and "That is 1 session, or" in removed
+    assert "Codex" not in removed and "no file" not in removed
+    for path in (copied.path, compact.path, untimed.made.path, plain.made.path):
+        os.remove(path)
+    disabled, removed = said()
+    assert " 2 sessions read earlier" in disabled and "That is 2 sessions" in removed
+    assert "2 of them have no file" in removed and "1 newer Codex session loses" in removed
+    before = {row[1] for row in held()["rows"]}
+    ask_removal()
+    run("waiting")
+    assert before and held_words("copiedword", "untoldword", "untimedword", "newword",
+                                 "ownword", "plainword") == {"newword", "ownword", "plainword"}
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_it_says_which_old_sessions_cant_be_read_again(harness, moment_past, spawned, capsys,
+                                                       tmp_path):
+    old = Chat(harness, moment_past - 9000).say("oldword")
+    run()
+    turn_switch(on=False)
+
+    def says_no_file():
+        return "no file memory can read" in memory(capsys, "old-sessions", "remove")[1]
+
+    assert not says_no_file()
+    if harness == "opencode":
+        lose_files(old)
+        assert says_no_file()
+        return
+    path = Path(old.made.path)
+    archive = tmp_path / "archive"
+    moved = archive / path.relative_to(api.root(harness))
+    moved.parent.mkdir(parents=True)
+    path.rename(moved)
+    assert says_no_file()
+    config.set_value("sessions", f"{harness}.archives", [str(archive)], by="test")
+    assert not says_no_file()       # an archive folder sessions reads holds it
+    if harness == "codex":
+        moved.rename(f"{moved}.zst")
+        assert says_no_file()
+        run()                       # which notes the compressed file as a source
+        with index.open_read() as reader:
+            assert reader.conn.execute("SELECT count(*) FROM sources WHERE reuse IS NOT NULL "
+                                       "AND source LIKE '%.zst'").fetchone()[0] == 1
+        assert says_no_file()
+
+
+NO_MODES = pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0,
+                              reason="a file's mode keeps nobody out here")
+
+
+@contextlib.contextmanager
+def closed(path, tmp_path):
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        yield
+    finally:
+        path.chmod(mode)
+
+
+def closed_root(path, tmp_path):
+    return closed(Path(api.root("codex" if "rollout" in path.name else "claude")), tmp_path)
+
+
+def closed_dir(path, tmp_path):
+    return closed(path.parent, tmp_path)
+
+
+@contextlib.contextmanager
+def dir_in_its_place(path, tmp_path):
+    """What no program can open as a file, on any system."""
+    path.rename(tmp_path / path.name)
+    path.mkdir()
+    try:
+        yield
+    finally:
+        path.rmdir()
+        (tmp_path / path.name).rename(path)
+
+
+@pytest.mark.parametrize("cant_open", [
+    pytest.param(closed, marks=NO_MODES), pytest.param(closed_dir, marks=NO_MODES),
+    pytest.param(closed_root, marks=NO_MODES), dir_in_its_place])
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_a_file_memory_cant_open_counts_as_one_it_cant_read(
+        harness, cant_open, moment_past, spawned, capsys, tmp_path):
+    """The removal takes the whole old session and a newer Codex one's line of unknown age,
+    and the question says so."""
+    if harness == "claude":
+        path = Path(Chat(harness, moment_past - 9000).say("oldword").made.path)
+        words = ("oldword",)
+        said = "It has no file memory can read now"
+    else:
+        path = Path(copied_thread(moment_past + 9060).path)     # nothing in it is old
+        words = ("untoldword",)
+        said = "1 newer Codex session loses lines too"
+    run()
+    turn_switch(on=False)
+    assert said not in memory(capsys, "old-sessions", "remove")[1]
+    with cant_open(path, tmp_path):
+        disabled = memory(capsys, "old-sessions", "disable")[1]
+        assert said in memory(capsys, "old-sessions", "remove")[1]
+        assert (" 1 session read earlier" in disabled) is (harness == "claude")
+        ask_removal()
+        assert run("waiting").removed_old
+        assert held_words(*words) == set()
+
+
+def test_a_file_under_an_archive_no_longer_read_counts_as_one_it_cant_read(
+        moment_past, spawned, capsys, tmp_path):
+    path = Path(Chat("claude", moment_past - 9000).say("oldword").made.path)
+    archive = tmp_path / "archive"
+    moved = archive / path.relative_to(api.root("claude"))
+    moved.parent.mkdir(parents=True)
+    path.rename(moved)
+    config.set_value("sessions", "claude.archives", [str(archive)], by="test")
+    run()
+    turn_switch(on=False)
+    said = "It has no file memory can read now"
+    assert said not in memory(capsys, "old-sessions", "remove")[1]
+    config.set_value("sessions", "claude.archives", [], by="test")
+    assert said in memory(capsys, "old-sessions", "remove")[1]
+
+
+def test_it_names_the_snapshots_and_exports_that_hold_old_sessions(moment_past, spawned,
+                                                                    tmp_path, capsys):
+    def out_dir(name, *times):
+        sessions_dir = tmp_path / name / export.SESSIONS_DIR
+        sessions_dir.mkdir(parents=True)
+        (sessions_dir / "s.jsonl").write_text("".join(
+            json.dumps({"tier": 1, "time": at}) + "\n" for at in times), encoding="utf-8")
+        return str(tmp_path / name)
+
+    old_dir, new_dir = out_dir("old", moment_past + 5, moment_past - 5), out_dir(
+        "new", moment_past + 5)
+    config.set_value("memory", "export.dirs", {
+        str(tmp_path / "a"): old_dir, str(tmp_path / "b"): new_dir,
+        str(tmp_path / "c"): str(tmp_path / "none")}, by="test")
+    new = Chat("claude", moment_past + 60).say("newword")
+    cut_at = time.time()
+    run()
+    snapshot.add(snapshot.Ask(name="newer", at=cut_at))
+    Chat("claude", moment_past - 9000, serial=1).say("oldword")
+    run()
+    snapshot.add(snapshot.Ask(name="older", at=cut_at))
+    turn_switch(on=False)
+    _, out, _ = memory(capsys, "old-sessions", "remove", "--yes")
+    assert "The memory snapshot older holds" in out and "snapshot newer" not in out
+    assert f"The export in {old_dir} holds" in out and new_dir not in out
+    assert "none" not in out and new.sid not in out
+    run("waiting")
+    assert [kept.name for kept in snapshot.listed(decay=False)] == ["newer", "older"]
+
+
+def test_disable_and_reindex_and_status_say_that_old_sessions_go(moment_past, spawned, capsys):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    line = "old sessions: to be taken out at the next read"
+    assert line not in memory(capsys, "status")[1]
+    assert "stays. A newer session" in memory(capsys, "reindex")[1]
+    ask_removal()
+    assert line in memory(capsys, "status")[1]
+    said = memory(capsys, "reindex")[1]
+    assert "goes, since you asked for that; newer sessions stay." in said
+    assert "stays." not in said and "A newer session" not in said
+    said = memory(capsys, "old-sessions", "disable")[1]
+    assert "until they are taken out, as you asked" in said and "remove" not in said
+
+
 ASKS = [["ingest"], ["ingest", "--all"], ["reindex"], ["reindex", "--relabel"]]
 
 
@@ -1701,6 +2930,23 @@ def test_a_rebuild_after_a_redact_change_with_the_switch_off_says_it_drops_none(
     assert "A newer session whose file is gone leaves" not in out
     assert "reads every transcript" not in out
     assert "drops today: each newer session" in out
+
+
+def test_reindex_after_a_redact_change_says_what_a_removal_takes_and_keeps(
+        moment_past, monkeypatch, capsys):
+    """Both at once: each sentence holds for what the index has after it."""
+    newer_without_file(moment_past)
+    make_versioned(monkeypatch)
+    children = Children(monkeypatch)
+    code, out, _ = memory(capsys, "reindex")
+    assert code == 0 and "goes, since you asked for that; newer sessions stay." in out
+    assert "drops no session" not in out and "it keeps those rows" not in out
+    assert "redacts every row it keeps again" in out
+    assert f"keeps each row it can tell is from {clock.show(moment_past)} on" in out
+    children.run()
+    assert is_removed()
+    _, out, _ = memory(capsys, "reindex")
+    assert "redact version" not in out and "A newer session whose file is gone leaves" in out
 
 
 @pytest.mark.parametrize("argv", ASKS, ids=" ".join)

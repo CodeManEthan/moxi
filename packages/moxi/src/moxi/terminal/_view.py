@@ -4,11 +4,12 @@ A view answers `read(pid)` with a `Proc`, or raises `Gone` (there is no such pro
 ended, or the system hides it) or `Unread` (the system lets this account read it, and the
 read failed anyway). `parent(pid)` re-reads one parent pid, which the walk asks when a
 parent was gone, to tell a parent that ended (its child has a new parent now) from one
-the system hides (the child's parent is unchanged). `slots_loose()` says whether slots'
-tmux server can run outside a unit here. `image(pid)` is the file a process runs, as the
-system names it whatever the process's own command line says, or None; a file removed or
-replaced since the process started keeps the name it had. `script_text(path)` is the
-Python text a script holds, whatever its name.
+the system hides (the child's parent is unchanged). `session(pid)` is the pid of the
+first process of a process's session, or None where that shows nothing. `slots_loose()`
+says whether slots' tmux server can run outside a unit here. `image(pid)` is the file a
+process runs, as the system names it whatever the process's own command line says, or
+None; a file removed or replaced since the process started keeps the name it had.
+`script_text(path)` is the Python text a script holds, whatever its name.
 
 - **Linux** reads `/proc/<pid>`: `stat` for the parent and start time, `cmdline`,
   `environ` and `cgroup`. A process whose `/proc/<pid>` another uid owns is shielded: it
@@ -132,6 +133,17 @@ class _View:
                 return fh.read(SCRIPT_BYTES).decode("utf-8", "replace")
         except OSError:
             return ""
+
+    def session(self, pid: int) -> int | None:
+        """The pid of the first process of `pid`'s session; None on Windows, for a
+        process that is gone, and where that first process is outside this pid namespace
+        (the system says 0)."""
+        if sys.platform == "win32":
+            return None
+        try:
+            return os.getsid(pid) or None
+        except OSError:
+            return None
 
     def slots_loose(self) -> bool:
         """Whether slots is installed and its server doesn't run as a unit here: no

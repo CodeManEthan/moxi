@@ -1500,12 +1500,12 @@ the running group draws) and a dim note, over a box that holds one table. The fi
 after the running one notes that its rows are `ended, or started outside Moxi`, since the
 list can't tell which.
 
-At the desk, an open ACP request leads its row's State cell with `waiting on you` and
+At the desk, an open request leads its row's State cell with `waiting on you` and
 an amber diamond. The row gives the first line of the request's title, up to 80 characters,
 or `has several requests`, followed by the time the oldest request opened. The Running
 and Active recently groups put these rows first, oldest request first. A request appears
-on a row after it has been open for one second. If turns gives only the count, the state
-reads `waiting on you` alone.
+on a row after it has been open for one second. While the request text is unavailable,
+the state reads `waiting on you` alone.
 
 Each table has six columns: Session, Project (Folder where projects is not installed),
 State, Last message, Cache and Harness, then the row's chevron. A row is named by the name
@@ -1525,8 +1525,11 @@ same table.
 
 In the toolbar, the find field takes a session id or the start of one, or part of a
 folder's name or of the name the session was given in Claude Code (the one its row
-shows), in any case, from two characters on, and its matches replace the groups, as one table with no
-heading. It does not look through what was said in a session. Beside it are three
+shows), in any case, from two characters on. Those matches have no heading. When
+memory can search your typed prompts, matches found only there appear under
+`In your prompts`. Each matching row shows a `You typed:` excerpt with the matching
+words in bold. The search covers the sessions in the list. Sessions kept only in an
+archive are outside that list. Beside the find field are three
 filters, each a button with a menu: Folder (the folders the sessions ran in, which you can
 narrow by typing), Harness (the harnesses that have sessions) and When (today, the last 7
 or 30 days, or a range of days), then `Clear` once one is set. The header's summary ends
@@ -1552,7 +1555,7 @@ need), else `launched` before it has a message, else `running`; Last message is 
 of its newest message, or of its launch. A running
 session is drawn in this group only, not again under `Active recently` or its day, though
 `N more` still counts it. With a filter set the group keeps the launches whose session
-the narrowed list holds; under the find field there is no group. With nothing running
+the narrowed list holds. A find keeps those launches when it can search prompts. With nothing running
 there is no group, and a read that fails draws `Running` with `Moxi couldn't read the
 running sessions`. A waiting session nothing keeps warm is a warning with nothing to
 press: keep-warm is set when a session is launched. A launch whose session id launcher
@@ -1671,9 +1674,14 @@ there too. A session the list holds opens its own page, one thread of what happe
 around it.
 
 **Live chat and requests.** With turns installed, `Waiting on you` stands above the list
-and each session page. It shows every open permission request and question from turns.
-Where turns can match the request's session id to a live row, the id links to that
-session; a child interaction with no row keeps its id as plain text. Permission requests
+and each session page. At the desk it shows open permission requests and questions,
+including ones Claude Code asks in its own window. Those show the whole request and
+`Answer it in its window`, with the place launcher gives when it knows where it runs.
+The request's id in turns' live session list selects its full record from `/api/asks`.
+With an older turns, the page reads the count and `/api/interactions`. The phone
+continues to use `/api/interactions` for requests it can show.
+Where the request matches a live row, the id links to that session. A child interaction
+with no row keeps its id as plain text. Permission requests that Moxi can answer
 show every option the agent supplied, including an `always` option. Questions use the
 agent's flat object schema for string, number, boolean and enum fields, with Answer,
 Decline and Cancel request.
@@ -1724,7 +1732,7 @@ launcher's own `state` component. The session shown is marked; one no launch run
 picked under its own name. A session started by hand has no row there; the list holds it.
 At the column's foot, with turns installed, turns' `Live sessions` links turns' page. With
 nothing running, a failed read of the launches, or without launcher, none of this is drawn.
-At the desk, the column and picker put sessions with an open ACP request first, in the
+At the desk, the column and picker put sessions with an open request first, in the
 same order as Running on the list. Each waiting session's row shows the diamond, request
 text and time in the column and the open picker.
 
@@ -1989,7 +1997,9 @@ when the search didn't answer within half a second and no earlier answer for the
 words was kept. memory answers it when it is installed, through its entry point
 `moxi.sessions.typed`; without memory, or while its index can't answer, nothing is found
 by a prompt and the rest of the list is unchanged. Without `typed=1` the three carry none
-of these keys and nothing is asked. The page doesn't draw the `typed` group yet.
+of these keys and nothing is asked. The page sends `typed=1` on these reads and retries
+without it if the server refuses that query key. After a late list or page of rows,
+the page draws the answer and reads the list once more after a second.
 
 **Facts for the session's page.** The routes carry more than today's page draws:
 

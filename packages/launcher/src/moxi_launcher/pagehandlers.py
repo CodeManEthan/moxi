@@ -291,16 +291,19 @@ INSTALLED_KEEP_S = 60.0
 
 log = logging.getLogger("moxi.launcher.page")
 
-_logged: set[type] = set()
+_logged: set[tuple[type, str | None]] = set()
 _logged_lock = threading.Lock()
 
 
-def _log_once(err: BaseException, what: str) -> None:
+def _log_once(err: BaseException, what: str, *, with_traceback: bool = True) -> None:
+    """Log one traceback per exception type, or one type-only line per operation and type."""
+    kind = type(err)
+    key = (kind, None if with_traceback else what)
     with _logged_lock:
-        first = type(err) not in _logged
-        _logged.add(type(err))
+        first = key not in _logged
+        _logged.add(key)
     if first:
-        log.error("%s (%s)", what, type(err).__name__, exc_info=err)
+        log.error("%s (%s)", what, kind.__name__, exc_info=err if with_traceback else None)
 
 
 def _failed(err: BaseException, what: str, **empty: Any) -> dict[str, Any]:

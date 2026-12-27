@@ -2,10 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addressPath, NO_SUCH_ADDRESS, NOTHING_OPEN, noSuchRow, parseRoute, pathToWrite, resolve, routeOf,
+  addressPath, logRow, NO_SUCH_ADDRESS, NOTHING_OPEN, noSuchRow, parseRoute, pathToWrite, resolve, routeOf, rowRoute,
 } from "../src/address.ts";
 
 const at = (project, row, panel = null) => ({ project, row, panel });
+
+test("full-log addresses preserve an escaped id and stay distinct from a row named log", () => {
+  const id = "services/Queue \\Night #1%";
+  const encoded = "Queue%20%5CNight%20%231%25";
+  assert.equal(rowRoute(id), encoded);
+  assert.equal(logRow(`log/${encoded}`), id);
+  assert.equal(parseRoute(`row/${encoded}`).address.row, id);
+  assert.equal(logRow("log/demo/tick"), "demo/tick");
+  assert.equal(logRow("log/%bad"), null);
+  assert.equal(logRow("row/log"), null);
+  assert.equal(parseRoute("row/log").address.row, "services/log");
+});
 
 test("each address round-trips through its route", () => {
   const cases = [
