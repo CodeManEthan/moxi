@@ -65,6 +65,25 @@ test("a timer's State, Last runs and Usage", () => {
                    ["05:00 ok · 7 min 12 s", "04:00 did not start", "03:00 held off by its switch", "02:00 exit 1 · 12.4 s"]);
   assert.deepEqual(line(lines, "Usage").link, { text: "Usage", module: "usage", route: "" });
   assert.equal(line(openedLines(t, null, null, WHEN, { ...DESK, usage: false }), "Usage").link, null);
+  const openRuns = [
+    { at: "2026-11-03T02:00:00Z", result: "ran", exit: 0, seconds: 10 },
+    { at: "2026-11-03T05:00:00Z", result: "ran", exit: null, seconds: null },
+  ];
+  const start = Date.parse("2026-11-03T05:00:00Z") / 1000;
+  const launches = [
+    { runUnit: t.id, started: start + 1, name: "Week notes", harness: "claude", sessionId: "s-week" },
+    { runUnit: t.id, started: start + 20, name: "later", harness: "claude", sessionId: "s-later" },
+    { runUnit: "services/other", started: start + 1, name: "elsewhere", harness: "claude", sessionId: "s-else" },
+  ];
+  const named = openedLines(t, one({ runs: openRuns }), null, WHEN, { ...DESK, sessions: true, launches });
+  assert.deepEqual(line(named, "Last runs").more, [
+    { text: "05:00 ok", name: "later", tail: ", and 1 more",
+      link: { text: "later", module: "sessions", route: "claude/s-later" } },
+    "02:00 ok · 10 s",
+  ]);
+  const phone = openedLines(t, one({ runs: openRuns }), null, WHEN, { ...PHONE, sessions: true, launches });
+  assert.deepEqual(line(phone, "Last runs").more,
+                   line(openedLines(t, one({ runs: openRuns }), null, WHEN, PHONE), "Last runs").more);
   const more = openedLines(t, one({ today: { runs: 500, failed: 0, more: true } }), null, WHEN, DESK);
   assert.equal(line(more, "State").more[1], "500+ runs today, none failed");
   assert.equal(lengthWords(1.94), "1.9 s");

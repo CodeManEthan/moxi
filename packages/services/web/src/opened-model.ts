@@ -7,6 +7,8 @@ import { actsOf, inUse, SHELL, SHELL_STOP, SHELL_STOP_COMMAND } from "./acts-mod
 import type { When } from "./facts.ts";
 import type { AdoptedSchedule, Row } from "./feed.ts";
 import { JOIN, nextRunWords, rowFact, timeWords, timingWords } from "./list-model.ts";
+import { runLaunch, showsLaunchFacts } from "./runs-model.ts";
+import type { Launch } from "./runs-model.ts";
 
 /** One run line of `/api/row`: when, its result, its exit code and how long it took. */
 export interface Run {
@@ -82,6 +84,18 @@ export interface One {
   switch_label: string | null;
 }
 
+/** One line under a labelled line. A string is the whole line. A run line is the run's
+ * own words, then the session it launched when one is named. */
+export interface RunMore {
+  text: string;
+  name: string;
+  link: { text: string; module: string; route: string } | null;
+  /** `, and N more`, or empty. */
+  tail: string;
+}
+
+export type MoreLine = string | RunMore;
+
 /** One labelled line: its label, its text, dim words after it, a command or path shown in
  * mono with `Copy`, and a link. */
 export interface Line {
@@ -93,7 +107,7 @@ export interface Line {
   copy?: boolean;
   link?: { text: string; module: string; route: string } | null;
   /** More lines under it (the runs, the details). */
-  more?: string[];
+  more?: MoreLine[];
 }
 
 /** What the opened row is drawn against. */
@@ -104,6 +118,10 @@ export interface Opened {
   phone: boolean;
   /** usage is installed: `Usage` links to its page. */
   usage: boolean;
+  /** sessions is installed: a launched session's name links to its page. */
+  sessions?: boolean;
+  /** Launches read for the list. Null or absent: the runs name no session. */
+  launches?: readonly Launch[] | null;
   /** The module page a Moxi row links to, when it has one; else `Modules`. */
   modulePage: string | null;
 }
@@ -322,7 +340,17 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
                  mono: row.health.every((w) => w !== null) ? row.health.join(" ") : null });
   }
   if (one !== null && one.runs.length) {
-    lines.push({ label: "Last runs", text: null, more: [...one.runs].reverse().map((run) => runWords(run, when)) });
+    const mine = opened.phone || !showsLaunchFacts(row) ? null
+      : (opened.launches ?? []).filter((launch) => launch.runUnit === row.id);
+    lines.push({
+      label: "Last runs", text: null,
+      more: [...one.runs].reverse().map((run) => {
+        const words = runWords(run, when);
+        if (mine === null) return words;
+        const named = runLaunch(run, mine, opened.sessions === true);
+        return named === null ? words : { text: words, name: named.name, link: named.link, tail: named.tail };
+      }),
+    });
   }
   if (row.launches_session) {
     lines.push({ label: "Usage", text: "Its runs launch agent sessions, so they spend usage",
