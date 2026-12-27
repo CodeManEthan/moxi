@@ -754,7 +754,7 @@ class LaunchRequest:
     #: Where `extra` came from, for a refusal that must name it.
     extra_source: str = "the API"
     #: The version Home showed, checked against the resolution that actually starts.
-    resolution: str | None = None
+    resolution: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
