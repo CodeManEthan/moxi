@@ -53,7 +53,7 @@ def resets():
 
 @pytest.fixture(autouse=True)
 def seams(monkeypatch):
-    monkeypatch.setattr(limits, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: True)
     monkeypatch.setattr(notices, "_comms", lambda: None)
 
 

@@ -20,7 +20,7 @@ moxi install usage
 ```
 
 `moxi install usage` brings sessions with it. usage's optional extras are `turns` (Claude
-limits, Codex limits pulled from its app-server, the warn-at mark, the worker ceiling and
+session limit reports, Codex limits pulled from its app-server, the warn-at mark, the worker ceiling and
 the stop), `projects` (a session's project in the reports), `ui` (the page), `connector`
 (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction `refresh_usage`
 names today's dearest sessions through, which `connector` brings), `comms` (delivery of
@@ -36,17 +36,15 @@ the `moxi` command.
 
 - Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install, on Windows, macOS
   and Linux. usage keeps times in UTC. Its commands show them in the machine's zone, and its
-  page in the browser's. A live
-  reading comes through sessions and turns, which find the harness's files on that
-  system. The core's README treats macOS and Windows as untested.
+  page in the browser's. The core's README treats macOS and Windows as untested.
 - `moxi`, Moxi's core, 0.1.16 or later, and `moxi-sessions` 0.2.13 or later.
-- The live parts need turns 0.2.13 or later and the harness it reaches: Claude limits,
-  the warn-at mark and the worker ceiling need Claude Code (or Codex) sessions running
-  under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
-  the reports, the prices and the stored limits need no harness running.
-- `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
-  usage fetches from the web unless turns pulls a Codex reading, or `prices.fetch_unknown`
-  is on (see Commands).
+- Claude session limit reports, the warn-at mark and the worker ceiling need sessions
+  running under turns 0.2.13 or later. A pulled Codex reading needs turns and `codex` on
+  PATH. Idle Claude accounts need Claude Code 2.1.353 or later on PATH and a plan sign-in.
+  The token index, reports, prices and stored limits need no harness running.
+- `moxi usage prices update` fetches LiteLLM's price file from GitHub. A limits pull can
+  reach the harness's provider. With `prices.fetch_unknown` on, usage can also fetch
+  prices as described under Commands.
 
 ## Where its files live
 
@@ -145,13 +143,14 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   `limits.codex_pull_after_s` seconds (600), `limits` asks Codex for a new one through
   turns; when it can't, it keeps the stored reading and says why, and it waits
   `limits.codex_pull_after_s` again before the next try.
-- **Claude** readings come from Claude Code's own session report, which turns hands
-  usage after each turn. Without turns there are none, and Claude's rows say so. When
-  an account's latest report is at least `limits.claude_pull_after_s` seconds old
+- **Claude** session reports arrive through turns after each turn. They can report
+  windows the direct answer leaves out, such as a model's weekly cap. With or without
+  turns, when an account's latest report is at least `limits.claude_pull_after_s` seconds old
   (600 by default, 60 or more), usage asks Claude Code 2.1.353 or later for its plan
   limits. It uses that account's sign-in and sends no prompt or model request. The
   answer carries Claude Code's fetch time. Usage keeps it only if it was fetched no
-  more than five minutes before the command started.
+  more than five minutes before the command started. If turns is absent and
+  `limits.pull_claude` is off, Claude's rows say `turns is not installed`.
 
   Each start rewrites the account's `.claude.json`, may renew its sign-in, and keeps
   one of the five most recent backups. If something asks for the limits all day, the
@@ -1463,10 +1462,7 @@ answer as one object and exits the same way. `--no-pull` answers from the store 
 is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
-layers in effect. `prices update` fetches from the web only when you run it, and nothing
-else in usage does unless `prices.fetch_unknown` is on. (With turns installed, `limits` and the API's `limits()` may also ask
-Codex for a new limits reading through its app-server, which asks OpenAI; `--no-pull` stops
-that.) `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
+layers in effect. `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
 result with under half the shipped table's rows, prints which models were added or repriced,
 which models LiteLLM no longer lists (against the snapshot it replaces, or the shipped table
 when there is none; the table may still price them from a lower layer), any supplement row
@@ -1843,8 +1839,8 @@ the cache module is installed, the page reads cache's `/api/clocks` and follows 
 gone, nothing stands in their place and no line names it, and the next good answer puts
 them back.
 
-**A small install.** Without turns there are no Claude readings, so Codex leads when it
-has one, else cost does. Without projects the tab, the select and the split are by folder.
+**A small install.** Without turns the page can show limits read directly from Claude
+Code. Without projects the tab, the select and the split are by folder.
 Without the launcher there is no `Running now`, no launch's name and no `Needs a look` row
 for running sessions past their 2× mark; without cache, no Cache or To resume and no cold
 or warm words or resume cost; without the Sessions page, no `Open in
@@ -1943,8 +1939,8 @@ With both windows filling early, the one that fills first leads and the other fo
 (`, 5-hour fills 20:40`). `today $19.54+` means a model of today's has no price, so the sum
 is short. A time today is the time alone, on the next day `tomorrow 17:51`, and later
 the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. `read
-19:08` is when those figures were last reported. Without turns there are no Claude
-readings, so the row shows Codex's, or the cost alone.
+19:08` is when those figures were last reported. When no harness has a fresh reading,
+the row shows the cost alone.
 
 Its report to Home (ui's `docs/home.md`, "Items and figures") also carries:
 
@@ -2193,9 +2189,9 @@ firings `STATE/usage/notices.json` (kept 8 days).
   kept files, counts the sessions with a safety limit stamped, those whose size can't be
   read and those on an assumed window; a warning when the worker ceiling is on but a
   threshold is 0, so it allows every call.
-- `turns`: off when turns is not installed, since Claude limits, Codex limits from the
-  app-server, the warn-at mark and the worker ceiling need it; else the events usage
-  registers with turns, and its worker-ceiling guard.
+- `turns`: off when turns is absent. Claude session limit reports, Codex limits from the
+  app-server, the warn-at mark, the worker ceiling and the stop need it. When turns is
+  installed, the row lists the events and guards usage registers.
 - `notices`: off with the timer; otherwise warns when comms is absent, the cache module
   is absent and a cold session may be woken, a send was refused, a firing has no outcome,
   or a configured row names a window outside its harness reader.

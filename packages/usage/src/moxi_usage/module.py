@@ -71,7 +71,7 @@ SUMMARY = ("How much of each plan window is used, whether a harness has room und
            "limit rule, how full a session's context is, what the tokens cost and how "
            "often each skill is loaded, from each harness's own records.")
 OPTIONAL = {
-    "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
+    "turns": "Claude session limit reports, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
     "projects": "the token index records each session's project, so the projects report "
                 "and --project keep one project across worktrees and harnesses",

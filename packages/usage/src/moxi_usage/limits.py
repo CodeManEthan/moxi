@@ -11,10 +11,11 @@
   leaves the stored readings in place, and each Codex row older than the threshold says
   why no newer reading came. A failed pull's time is kept in the store's `meta`, and no
   pull is tried again until `limits.codex_pull_after_s` has passed since it.
-* **Claude** readings come from turns' `usage` event (`moxi_usage.listeners`). When
-  the account's latest report is old, Claude Code can answer for its two main windows
-  without a prompt. Each answer takes precedence until a session reports that window
-  again. With turns absent Claude's rows are `unavailable`, "turns is not installed".
+* **Claude** session readings come from turns' `usage` event (`moxi_usage.listeners`).
+  When the account's latest report is old, Claude Code can answer for its two main
+  windows without a prompt, with or without turns. Each answer takes precedence until
+  a session reports that window again. Claude's rows say "turns is not installed"
+  when turns is absent and `limits.pull_claude` is off.
 
 Then one row per window, a window being `(harness, limit_id, window_minutes)`:
 
@@ -109,6 +110,8 @@ from .windows import (CHOSEN_LENGTH, DISABLED, FRESH, LABELS, MAIN_LIMIT, NO_PER
 
 if TYPE_CHECKING:
     import sqlite3
+
+    from moxi.config import Settings
 
 log = logging.getLogger("moxi.usage")
 
@@ -405,9 +408,9 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     and no id, its sole or configured default account is the compatibility account;
     several accounts without a default are ambiguous.
 
-    Reads the newest Codex rollout and Grok credit report, pulls through turns when
-    `pull` and the newest Codex reading is stale, prunes when due, and picks a row per
-    window (module doc). Raises ValueError for another harness, and
+    Reads the newest Codex rollout and Grok credit report. With `pull` it asks the
+    command readers and turns' Codex reader for any due readings. It prunes when due
+    and picks a row per window (module doc). Raises ValueError for another harness, and
     `moxi.config.ConfigError` when usage's config cannot be read.
     """
     if harness is not None and harness not in HARNESSES:
@@ -419,7 +422,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     days = float(settings["limits.history_days"])
     projection_minutes = float(settings["limits.projection_minutes"])
     targets = _account_targets(harness, usage_account, settings, env)
-    turns = _turns_available()
+    can_read_claude = _turns_available(settings)
     oldest = store.cutoff(now, days)
     notes: list[str] = []
     pulled: Pull | None = None
@@ -447,15 +450,13 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
                                         usage_account_id=account.id,
                                         include_legacy=not account.configured))
         if pull:
-            command_targets = [account for account in targets
-                               if turns or account.harness != CLAUDE]
             command_outcomes, notes = _run_command_readers(
-                conn, command_targets, now=now, days=days, settings=settings, env=env,
+                conn, targets, now=now, days=days, settings=settings, env=env,
                 notes=notes)
         found = _stored(conn, targets, oldest)
         answers = {account.id: store.claude_answers(
             conn, account.id, oldest=oldest, source_root=account.source_root)
-            for account in targets if turns and account.harness == CLAUDE}
+            for account in targets if can_read_claude and account.harness == CLAUDE}
         resets = store.unscheduled_resets(conn, since=oldest,
                                           usage_account_ids=[a.id for a in targets])
     finally:
@@ -463,7 +464,8 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     rows: list[Row] = []
     for account in targets:
         name = account.harness
-        if name == CLAUDE and not turns:
+        if name == CLAUDE and not can_read_claude:
+            command_outcomes.pop((account.id, name), None)
             rows.extend(replace(
                 _missing(CLAUDE, minutes, NO_TURNS,
                          usage_account_id=account.id, source_root=account.source_root),
@@ -629,7 +631,7 @@ def _load_window(harness: str, limit_id: str, minutes: int, *, now: float,
 
     settings = current(env)
     account = _account_targets(harness, usage_account, settings, env)[0]
-    if harness == CLAUDE and not _turns_available():
+    if harness == CLAUDE and not _turns_available(settings):
         return None
     path = store.path(env)
     if not path.exists():
@@ -1334,10 +1336,11 @@ def _puller() -> tuple[Callable[..., Any] | None, str | None]:
     return fn, None
 
 
-def _turns_available() -> bool:
+def _turns_available(settings: Settings) -> bool:
+    """Whether either source of Claude limits is available."""
     from moxi import modules
 
-    return modules.available("turns")
+    return settings["limits.pull_claude"] or modules.available("turns")
 
 
 # --- small pieces ---------------------------------------------------------------------
@@ -1394,7 +1397,7 @@ def _missing(harness: str, minutes: int, reason: str, *,
 
 def _no_reading(harness: str, days: float) -> str:
     if harness == CLAUDE:
-        return f"no Claude session has reported this window in the last {days:g} days"
+        return f"Claude has not reported this window in the last {days:g} days"
     from moxi.harnesses import display_name
 
     return f"no {display_name(harness)} reading of this window in the last {days:g} days"
@@ -1867,6 +1870,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     from moxi.config import ConfigError
 
     from . import signin
+    from .settings import current
 
     try:
         account = _room_account(plan, usage_account, env)
@@ -1886,9 +1890,11 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
         return _room_answer(harness, has_room=True, reason="no-rule", deciding=None,
                             wrap=False, built=[], now=now, why=_no_rule_why(harness),
                             usage_account_id=account.id)
-    max_age, days = _limit_settings(env)
+    settings = current(env)
+    max_age = float(settings["limits.max_age_s"])
+    days = float(settings["limits.history_days"])
     rows, turns_down = _limit_rows(plan, now=now, pull=pull, env=env,
-                                   usage_account_id=account.id)
+                                   settings=settings, usage_account_id=account.id)
     built = _build_rooms(parsed, harness=plan, rows=rows, turns_down=turns_down, now=now,
                          max_age=max_age)
     wrap = any(item.over for item in built if item.kind == "wrap")
@@ -1916,7 +1922,7 @@ def room(harness: str, rule: Mapping[str, Any] | Rule | None = None, *,
     point = _floor_decision(floored, when_unknown=parsed.when_usage_points_unknown)
     mark_why = (None if decided is None else
                 _why(plan, decided[2], reason=decided[1], has_room=decided[0], days=days,
-                     now=now))
+                     now=now, turns_down=turns_down))
     point_why = (None if floor is None else
                  _floor_why(plan, floored, point, note=floor_note))
     has_room, reason, deciding, deciding_floor = _combine(decided, point)
@@ -2081,13 +2087,6 @@ def _mark_mapping(mark: LimitMark) -> dict[str, Any]:
     return found
 
 
-def _limit_settings(env: Mapping[str, str] | None) -> tuple[float, float]:
-    from .settings import current
-
-    found = current(env)
-    return float(found["limits.max_age_s"]), float(found["limits.history_days"])
-
-
 def _listed(parsed: Rule) -> list[tuple[str, LimitMark]]:
     """Marks, then wrap marks, each with its kind."""
     return ([("mark", mark) for mark in parsed.marks]
@@ -2110,14 +2109,13 @@ def _reader_gap(harness: str, parsed: Rule) -> str | None:
 
 
 def _limit_rows(harness: str, *, now: float, pull: bool, env: Mapping[str, str] | None,
-                usage_account_id: str) -> tuple[list[Row], bool]:
-    """The account's limits rows, read once, and whether Claude can't be read for want
-    of turns."""
+                settings: Settings, usage_account_id: str) -> tuple[list[Row], bool]:
+    """The account's limits rows and whether Claude needs turns to be read."""
     if not windows(harness) or harness not in HARNESSES:
         return [], False
     rows = list(limits(harness=harness, now=now, pull=pull, env=env,
                        usage_account=usage_account_id).rows)
-    return rows, harness == CLAUDE and not _turns_available()
+    return rows, harness == CLAUDE and not _turns_available(settings)
 
 
 def _build_rooms(parsed: Rule, *, harness: str, rows: list[Row], turns_down: bool,
@@ -2285,7 +2283,7 @@ def _headroom(item: WindowRoom) -> float:
 
 
 def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
-         days: float, now: float) -> str:
+         days: float, now: float, turns_down: bool) -> str:
     """The answer in one line. A time in it is in the shown zone and clock; the fields
     keep UTC."""
     window = deciding.window
@@ -2308,8 +2306,8 @@ def _why(harness: str, deciding: WindowRoom, *, reason: str, has_room: bool,
             return f"{harness} {window}: {fact}. The rule says go, so it has room."
         return f"{harness} {window}: {fact}, so there is no room until it reports."
     if reason == UNAVAILABLE:
-        if deciding.age_s is UNKNOWN and deciding.used_percent is UNKNOWN:
-            fact = f"{harness} {window} cannot be read: turns is not installed."
+        if turns_down:
+            fact = f"{harness} {window} cannot be read: {NO_TURNS}."
         else:
             fact = f"{harness} {window} has no percent."
         if has_room:

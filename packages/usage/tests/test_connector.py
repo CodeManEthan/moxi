@@ -69,7 +69,7 @@ def turns(monkeypatch):
     def puller():
         pytest.fail("refresh_usage asked turns for a Codex reading")
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -303,7 +303,7 @@ def test_an_empty_home_gives_no_reading_rows_and_no_error(env):
         assert row["resets_at"] is None and row["used_percent"] is None
 
 
-def test_without_turns_claudes_rows_say_no_turns(env, turns):
+def test_claudes_rows_say_no_turns_when_both_sources_are_off(env, turns):
     turns.available = False
     example_readings()
     rows = rows_of(answer.limits_part(env, NOW))

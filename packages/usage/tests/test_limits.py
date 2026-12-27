@@ -40,7 +40,7 @@ def turns(monkeypatch):
             return None, state.why
         return pull, None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -227,7 +227,7 @@ def test_row_states(used, resets, state, reason):
     assert limits.row_state(used, resets, NOW) == (state, reason)
 
 
-def test_turns_absent_makes_claudes_rows_unavailable(turns):
+def test_claudes_rows_when_both_sources_are_off(turns):
     put(claude(20.0, 300, NOW + HOUR, NOW - MIN))
     turns.available = False
     result = limits.limits(harness="claude", now=NOW, pull=False)
