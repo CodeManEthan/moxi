@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A stopped session may also write a words file for `moxi comms send --message-file` where
+  comms has it go: a new `.json` file directly in the folder comms names for the session's
+  message files, with `Write`, or added with `apply_patch` on Codex. Nothing else may be
+  written, edited or read there. usage asks comms for the folder only when such a write is
+  judged outside the hand-in folders; without comms, with one that names no folder, or
+  where that is the working folder, the stop allows what it did. A refused file write says
+  where a words file may go, and `hand_in` counts such a write, and a words file a Codex
+  patch added, also while the file is still there.
 - A stopped Codex session's patch can add a words file only at a new destination.
 
 - A stopped session may run comms' message verbs as the exact comms command comms
