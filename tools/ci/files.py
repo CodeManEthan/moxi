@@ -36,10 +36,11 @@ workflow's own jobs:
 
 A job's log ends with `ended r=0` only when every step ran to its end and passed, else
 with `ended r=1`. A step is red when it failed, collected no test, skipped every test it
-collected, or left no JUnit file that can be read; its reason is a line of its own that
-starts `red: `. The job's `limit_minutes` counts from the first command `run` starts. Past
-it the step's process tree is ended, the log says `cut: <step> after <n> minutes`, and
-the steps after it don't run.
+collected, left no JUnit file that can be read, or didn't run because something it needs
+couldn't be put in; its reason is a line of its own that starts `red: `. The job's
+`limit_minutes` counts from the first command `run` starts. Past it the step's process
+tree is ended, the log says `cut: <step> after <n> minutes`, and the steps after it don't
+run.
 
 `start` and `remove` push through the repository's own hooks, to the remote that is the
 repository `gh` names for the checkout; a hook that refuses stops them with its words
