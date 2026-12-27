@@ -315,3 +315,82 @@ export function stripIndex(current: number, count: number, key: string): number 
   if (key === "ArrowUp" || key === "ArrowLeft") return (current - 1 + count) % count;
   return null;
 }
+
+/** What a panel key asks: one side, both, or the focused row's pin. */
+export type PanelKey = Side | "both" | "pin";
+
+/** The typed characters the panel keys answer to. */
+const PANEL_KEYS: ReadonlyMap<string, PanelKey> = new Map<string, PanelKey>([
+  ["P", "pin"],
+  ["[", "left"],
+  ["\\", "both"],
+  ["]", "right"],
+  ["p", "pin"],
+]);
+
+/** A key press as the panel keys read it; a `KeyboardEvent` is one. */
+export interface PanelPress {
+  /** The typed character. */
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  getModifierState(name: string): boolean;
+}
+
+/**
+ * The panel key `pressed` is, or null. It matches the typed character, so a layout that
+ * types `[` with AltGr or with Option gives `[`. Null while the keys are off (`on`
+ * false) or a field is typed in, with Meta held, and with Ctrl held unless AltGraph is
+ * on, since Windows reports AltGr as Ctrl and Alt. Alt and Shift are not read: macOS
+ * reports Option as Alt, and Shift types `P`.
+ */
+export function panelKey(pressed: PanelPress, { on, typing }: { on: boolean; typing: boolean }): PanelKey | null {
+  if (!on || typing || pressed.metaKey) return null;
+  if (pressed.ctrlKey && !pressed.getModifierState("AltGraph")) return null;
+  return PANEL_KEYS.get(pressed.key) ?? null;
+}
+
+/** The input types a person types text into. */
+const TEXT_INPUTS = new Set(["date", "datetime-local", "email", "month", "number", "password", "search", "tel",
+                             "text", "time", "url", "week"]);
+
+/** An element as `isTextField` reads it; an `Element` is one. */
+export interface FieldLike {
+  localName: string;
+  /** An input's type. */
+  type?: string;
+  isContentEditable?: boolean;
+}
+
+/** Whether `node` is a field typed in: a text area, a list box, a text input, or editable text. */
+export function isTextField(node: FieldLike | null): boolean {
+  if (node === null) return false;
+  if (node.localName === "textarea" || node.localName === "select") return true;
+  if (node.localName === "input") return TEXT_INPUTS.has(node.type ?? "text");
+  return node.isContentEditable === true;
+}
+
+/** Whether the root's `data-panel-keys` turns the keys on: anything but `off`, so a
+ * document from before the setting keeps them. */
+export function keysOn(value: string | null | undefined): boolean {
+  return value !== "off";
+}
+
+/** A toggle's tooltip: the panel's name, with its key while the keys are on. */
+export function toggleTip(side: Side, on: boolean): string {
+  const name = side === "left" ? "Pinned panel" : "Needs you panel";
+  return on ? `${name}  ${side === "left" ? "[" : "]"}` : name;
+}
+
+/**
+ * What `\` does with the sides that are there and the ones open now: closes the open ones
+ * and gives them back as `kept`, or, with none open, opens those `kept` names that are
+ * there, or every one there when it names none.
+ */
+export function bothKey(there: readonly Side[], open: readonly Side[], kept: readonly Side[]):
+  { open: Side[]; kept: Side[] } {
+  const shown = there.filter((side) => open.includes(side));
+  if (shown.length > 0) return { open: [], kept: shown };
+  const back = there.filter((side) => kept.includes(side));
+  return { open: back.length > 0 ? back : [...there], kept: [] };
+}

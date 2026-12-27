@@ -4,8 +4,8 @@ import test from "node:test";
 
 import {
   DOCK_FROM, GUTTER, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, MIN_PAGE, PHONE_PX, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, STRIP_PX, canOpen, clampWidth, defaultKept, intent, layout, nudge, readKept, readSections,
-  sectionShown, showsOf, stripCount, stripIndex, windowKind,
+  RIGHT_MIN, STRIP_PX, bothKey, canOpen, clampWidth, defaultKept, intent, isTextField, keysOn, layout, nudge,
+  panelKey, readKept, readSections, sectionShown, showsOf, stripCount, stripIndex, toggleTip, windowKind,
   writeKept,
 } from "../src/panel-model.ts";
 
@@ -207,4 +207,88 @@ test("a window is a phone up to 720, narrow up to 1023, and wide from 1024", () 
 test("a closed side is as wide as the theme's strip", () => {
   const tokens = JSON.parse(fs.readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
   assert.equal(tokens["strip-width"].$value, `${STRIP_PX}px`);
+});
+
+/** A key press: `key` typed with the modifiers named, AltGraph on only when `altGraph`. */
+function pressed(key, { ctrl = false, meta = false, alt = false, shift = false, altGraph = false } = {}) {
+  return {
+    key, ctrlKey: ctrl, metaKey: meta, altKey: alt, shiftKey: shift,
+    getModifierState: (name) => name === "AltGraph" && altGraph,
+  };
+}
+
+const on = { on: true, typing: false };
+
+test("the four keys match the typed character, P with or without Shift", () => {
+  assert.equal(panelKey(pressed("["), on), "left");
+  assert.equal(panelKey(pressed("]"), on), "right");
+  assert.equal(panelKey(pressed("\\"), on), "both");
+  assert.equal(panelKey(pressed("p"), on), "pin");
+  assert.equal(panelKey(pressed("P", { shift: true }), on), "pin");
+  for (const key of ["{", "}", "|", "b", "Escape", "BracketLeft", "", "constructor"]) {
+    assert.equal(panelKey(pressed(key), on), null, key);
+  }
+});
+
+test("AltGr's Ctrl and Alt are taken while AltGraph is on, and Ctrl alone is refused", () => {
+  // Windows reports AltGr as Ctrl and Alt, with AltGraph on.
+  assert.equal(panelKey(pressed("[", { ctrl: true, alt: true, altGraph: true }), on), "left");
+  assert.equal(panelKey(pressed("]", { ctrl: true, alt: true, altGraph: true }), on), "right");
+  assert.equal(panelKey(pressed("\\", { ctrl: true, alt: true, altGraph: true }), on), "both");
+  // Ctrl+[, Ctrl+B and Ctrl+Shift+B stay the browser's.
+  assert.equal(panelKey(pressed("[", { ctrl: true }), on), null);
+  assert.equal(panelKey(pressed("]", { ctrl: true, alt: true }), on), null);
+  assert.equal(panelKey(pressed("P", { ctrl: true, shift: true }), on), null);
+});
+
+test("Alt and Shift are not read, so Option's characters act, and Meta is refused", () => {
+  // macOS reports Option as Alt, not as AltGraph: Option+5 types [ on a German layout.
+  assert.equal(panelKey(pressed("[", { alt: true }), on), "left");
+  assert.equal(panelKey(pressed("]", { alt: true, shift: true }), on), "right");
+  assert.equal(panelKey(pressed("\\", { alt: true, shift: true }), on), "both");
+  assert.equal(panelKey(pressed("[", { meta: true }), on), null);
+  assert.equal(panelKey(pressed("p", { meta: true, alt: true }), on), null);
+  assert.equal(panelKey(pressed("]", { meta: true, ctrl: true, altGraph: true }), on), null);
+});
+
+test("no key acts in a text field or with the setting off", () => {
+  for (const key of ["[", "]", "\\", "p", "P"]) {
+    assert.equal(panelKey(pressed(key), { on: true, typing: true }), null, key);
+    assert.equal(panelKey(pressed(key), { on: false, typing: false }), null, key);
+    assert.equal(panelKey(pressed(key, { ctrl: true, alt: true, altGraph: true }), { on: false, typing: false }), null);
+  }
+});
+
+test("a text field is a text area, a list box, a text input or editable text", () => {
+  for (const node of [{ localName: "textarea" }, { localName: "select" }, { localName: "input", type: "text" },
+                      { localName: "input", type: "search" }, { localName: "input", type: "number" },
+                      { localName: "input" }, { localName: "div", isContentEditable: true }]) {
+    assert.equal(isTextField(node), true, JSON.stringify(node));
+  }
+  for (const node of [null, { localName: "input", type: "checkbox" }, { localName: "input", type: "button" },
+                      { localName: "button" }, { localName: "li" }, { localName: "div", isContentEditable: false }]) {
+    assert.equal(isTextField(node), false, JSON.stringify(node));
+  }
+});
+
+test("the root turns the keys off with off alone, and the tooltips name a key only while on", () => {
+  assert.equal(keysOn("on"), true);
+  assert.equal(keysOn(undefined), true);
+  assert.equal(keysOn(null), true);
+  assert.equal(keysOn("off"), false);
+  assert.equal(toggleTip("left", true), "Pinned panel  [");
+  assert.equal(toggleTip("right", true), "Needs you panel  ]");
+  assert.equal(toggleTip("left", false), "Pinned panel");
+  assert.equal(toggleTip("right", false), "Needs you panel");
+});
+
+test("the both key closes what is open and brings it back, or opens every side there", () => {
+  assert.deepEqual(bothKey(["left", "right"], ["left"], []), { open: [], kept: ["left"] });
+  assert.deepEqual(bothKey(["left", "right"], [], ["left"]), { open: ["left"], kept: [] });
+  assert.deepEqual(bothKey(["left", "right"], ["left", "right"], []), { open: [], kept: ["left", "right"] });
+  assert.deepEqual(bothKey(["left", "right"], [], []), { open: ["left", "right"], kept: [] });
+  // With the options panel over the right side, only the left is there.
+  assert.deepEqual(bothKey(["left"], ["left"], []), { open: [], kept: ["left"] });
+  assert.deepEqual(bothKey(["left"], [], ["left", "right"]), { open: ["left"], kept: [] });
+  assert.deepEqual(bothKey(["left"], [], ["right"]), { open: ["left"], kept: [] });
 });

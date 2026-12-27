@@ -6,7 +6,14 @@ docked open.
 
 The frame's sections arrive on `moxi-panel-sections` after Home is in the page. A module's
 right section is a block that declares `panel`: its tile and its feed show over the
-Waiting tile, which shows the number Home's count line does."""
+Waiting tile, which shows the number Home's count line does.
+
+The panel keys: `[`, `]` and `\\` move the sides, typed plainly, with AltGr or with
+Option, never in a text field, with Ctrl alone or with Meta; `P` presses the focused
+row's pin (a copy of `test_browser_pins`' fixture, which announces the kind `round`);
+and with `panels.keys` off none of the four acts and no tooltip names them. The modifier
+presses are dispatched as events, so the file runs the same on Windows, macOS and
+Linux."""
 
 from __future__ import annotations
 
@@ -19,6 +26,7 @@ from moxi import modules
 from moxi_ui.testing import LANDING_PATH
 from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
+from test_browser_pins import _ROUNDS, _others, _site
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
@@ -976,3 +984,354 @@ def test_a_feed_that_comes_after_home_opened_leaves_the_focus_where_it_was(feed_
       report: {parts: [{text: "Mail"}], needs: 20}}}))""")
     _same_number(page, 3)
     expect(act).to_be_focused()
+
+
+# --- the panel keys ------------------------------------------------------------------------
+
+#: A keydown of `key` with the modifiers given, at the element that holds the focus, inside
+#: shadow roots too; true when the page took it. `altGraph` sets what
+#: `getModifierState("AltGraph")` answers, as AltGr does on Windows.
+_KEY = """([key, mods]) => {
+  let at = document.activeElement ?? document.body;
+  while (at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+  const event = new KeyboardEvent("keydown", {
+    key, bubbles: true, composed: true, cancelable: true, ctrlKey: mods.ctrl === true,
+    altKey: mods.alt === true, metaKey: mods.meta === true, shiftKey: mods.shift === true,
+    modifierAltGraph: mods.altGraph === true,
+  });
+  if (mods.altGraph === true && !event.getModifierState("AltGraph")) throw new Error("no AltGraph state");
+  at.dispatchEvent(event);
+  return event.defaultPrevented;
+}"""
+
+
+def _key(page, key: str, **mods: bool) -> bool:
+    return page.evaluate(_KEY, [key, mods])
+
+
+def _poses(page) -> tuple[str, str]:
+    return _pose(page, "left"), _pose(page, "right")
+
+
+def _expect_poses(page, left: str, right: str) -> None:
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", left)
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", right)
+
+
+def _calm(page) -> None:
+    """The focus on the page's body, out of every field and control."""
+    page.evaluate("() => { document.activeElement?.blur(); }")
+
+
+def test_the_brackets_open_and_close_each_side_and_the_backslash_both(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    expect(ui_page.locator("html")).to_have_attribute("data-panel-keys", "on")
+    expect(_pinned(ui_page)).to_have_attribute("title", "Pinned panel  [")
+    expect(_needs(ui_page)).to_have_attribute("title", "Needs you panel  ]")
+    _calm(ui_page)
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "strip", "docked")
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "docked", "docked")
+    _expect_area(ui_page, _LEFT + _RIGHT)
+    _expect_column(ui_page)
+    # The backslash closes both, then brings both back.
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "docked", "docked")
+    # It brings back only what was open, and the close is kept like a toggle's.
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.keyboard.press("\\")
+    ui_page.reload()
+    expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+    settled(ui_page)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "strip", "strip")
+    # The toggles still work, and a key with nothing to do is left to the page.
+    press(_pinned(ui_page))
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.set_viewport_size({"width": 700, "height": 900})
+    expect(ui_page.locator(".moxi-side")).to_have_count(0)
+    _calm(ui_page)
+    assert _key(ui_page, "[") is False and _key(ui_page, "\\") is False
+
+
+def test_altgr_and_option_type_the_keys_and_ctrl_alone_or_meta_leave_them_to_the_browser(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    _calm(ui_page)
+    # Windows reports AltGr as Ctrl and Alt, with AltGraph on.
+    assert _key(ui_page, "[", ctrl=True, alt=True, altGraph=True) is True
+    _expect_poses(ui_page, "strip", "strip")
+    assert _key(ui_page, "]", ctrl=True, alt=True, altGraph=True) is True
+    _expect_poses(ui_page, "strip", "docked")
+    # macOS reports Option as Alt, not as AltGraph, and Shift is not read.
+    assert _key(ui_page, "[", alt=True) is True
+    _expect_poses(ui_page, "docked", "docked")
+    assert _key(ui_page, "\\", alt=True, shift=True) is True
+    _expect_poses(ui_page, "strip", "strip")
+    # Ctrl+[, Ctrl+Alt without AltGraph, and Meta are the browser's.
+    for mods in ({"ctrl": True}, {"ctrl": True, "alt": True}, {"meta": True}, {"meta": True, "alt": True},
+                 {"meta": True, "ctrl": True, "altGraph": True}):
+        assert _key(ui_page, "[", **mods) is False, mods
+        assert _key(ui_page, "\\", **mods) is False, mods
+    _expect_poses(ui_page, "strip", "strip")
+    # A key that only looks like one is not one.
+    for key in ("{", "}", "|", "BracketLeft"):
+        assert _key(ui_page, key) is False, key
+    _expect_poses(ui_page, "strip", "strip")
+
+
+def test_a_key_typed_in_a_text_field_goes_to_the_field(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.locator("moxi-ui-home").locator(".spot").evaluate(
+        """(section) => {
+          const field = document.createElement("input");
+          field.dataset.typed = "";
+          const text = document.createElement("div");
+          text.contentEditable = "true";
+          text.dataset.edited = "";
+          section.firstElementChild.append(field, text);
+        }""")
+    field = ui_page.locator("moxi-ui-home").locator("input[data-typed]")
+    field.focus()
+    ui_page.keyboard.type("[]\\pP")
+    expect(field).to_have_value("[]\\pP")
+    assert _key(ui_page, "[", ctrl=True, alt=True, altGraph=True) is False
+    edited = ui_page.locator("moxi-ui-home").locator("[data-edited]")
+    edited.focus()
+    ui_page.keyboard.type("[]")
+    expect(edited).to_have_text("[]")
+    _expect_poses(ui_page, "docked", "strip")
+
+
+def test_escape_closes_the_options_panel_before_a_side_lying_under_it(ui_page):
+    _open(ui_page, 1024)
+    _seed(ui_page, 0)
+    _calm(ui_page)
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "docked", "over")
+    _options(ui_page, 400)
+    # A stand-in for the options panel: while open, it takes the Escape typed in it and
+    # closes, as the launch box's does.
+    piece = ui_page.locator("moxi-ui-home").locator("[data-options]")
+    piece.evaluate(
+        """(piece) => {
+          piece.tabIndex = 0;
+          let open = true;
+          piece.addEventListener("keydown", (event) => {
+            if (event.key !== "Escape" || !open) return;
+            open = false;
+            event.stopPropagation();
+            piece.dispatchEvent(new CustomEvent("moxi-home-side", {
+              detail: { width: 0 }, bubbles: true, composed: true,
+            }));
+          });
+        }""")
+    # While it is open, ] does nothing and the backslash takes the left side alone; the
+    # right side stays open, and docks in the room the left one leaves.
+    _calm(ui_page)
+    assert _key(ui_page, "]") is False
+    _expect_poses(ui_page, "docked", "over")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "strip", "docked")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "docked", "over")
+    # Escape outside it leaves the side under it, and the shell's own Escape waits.
+    ui_page.keyboard.press("Escape")
+    _expect_poses(ui_page, "docked", "over")
+    piece.focus()
+    ui_page.keyboard.press("Escape")
+    _expect_poses(ui_page, "docked", "over")
+    ui_page.keyboard.press("Escape")
+    _expect_poses(ui_page, "docked", "strip")
+    _calm(ui_page)
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "docked", "over")
+
+
+def _keys_off(page) -> None:
+    """On Home with the keys off: none of `[`, `]` and `\\` acts, and no tooltip names them."""
+    expect(page.locator("html")).to_have_attribute("data-panel-keys", "off")
+    expect(_pinned(page)).to_have_attribute("title", "Pinned panel")
+    expect(_needs(page)).to_have_attribute("title", "Needs you panel")
+    before = _poses(page)
+    _calm(page)
+    for key in ("[", "]", "\\"):
+        assert _key(page, key) is False, key
+        assert _key(page, key, ctrl=True, alt=True, altGraph=True) is False, key
+        assert _key(page, key, alt=True) is False, key
+    assert _poses(page) == before
+    # Every act keeps its button.
+    press(_pinned(page))
+    expect(page.locator("#moxi-side-left")).not_to_have_attribute("data-pose", before[0])
+    press(_needs(page))
+    expect(page.locator("#moxi-side-right")).not_to_have_attribute("data-pose", before[1])
+
+
+def test_with_panel_keys_off_the_keys_do_nothing_after_a_save_and_after_a_reload(ui_page, ui_shell):
+    try:
+        ui_page.set_viewport_size({"width": 1440, "height": 900})
+        ui_page.goto("/m/ui/settings/ui")
+        view = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings")
+        # Panel keys is not one of the common settings: it waits under More.
+        view.locator("[data-part=more]").get_by_role("button", name="Show").click()
+        row = view.locator(".set[data-key='panels.keys']")
+        expect(row).to_contain_text("Panel keys")
+        switch = row.locator("[role=switch][data-control='panels.keys']")
+        expect(switch).to_have_attribute("aria-checked", "true")
+        switch.click()
+        view.locator("[data-part=save]").get_by_role("button", name="Save", exact=True).click()
+        # The save sets the root at once, and the tab's Home follows with no reload.
+        expect(ui_page.locator("html")).to_have_attribute("data-panel-keys", "off")
+        ui_page.locator("#moxi-pages a").filter(has_text=re.compile(r"^Home$")).first.click()
+        expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+        settled(ui_page, wait_ms=_FIRST_HOME_MS)
+        _seed(ui_page, 0)
+        _keys_off(ui_page)
+        # A reload serves the document with the keys off.
+        ui_page.reload()
+        expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+        settled(ui_page)
+        _seed(ui_page, 0)
+        _keys_off(ui_page)
+        # Turned on again, the tooltips name the keys and the keys act.
+        assert ui_shell.moxi("config", "unset", "ui", "panels.keys").returncode == 0
+        ui_page.reload()
+        expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+        settled(ui_page)
+        _seed(ui_page, 0)
+        expect(_pinned(ui_page)).to_have_attribute("title", "Pinned panel  [")
+        before = _pose(ui_page, "left")
+        _calm(ui_page)
+        ui_page.keyboard.press("[")
+        expect(ui_page.locator("#moxi-side-left")).not_to_have_attribute("data-pose", before)
+    finally:
+        ui_shell.moxi("config", "unset", "ui", "panels.keys")
+
+
+@pytest.fixture(scope="module")
+def keys_shell(ui_shells, tmp_path_factory):
+    """A shell over a fixture that announces the kind `round`, whose page draws rows with
+    the control."""
+    return ui_shells(site=[_site(tmp_path_factory, "keys-site", _ROUNDS)], leave_out=_others())
+
+
+@pytest.fixture
+def keys_page(keys_shell, ui_contexts):
+    """A page signed in to `keys_shell`, with no pin kept and the keys on."""
+    keys_shell.moxi("config", "unset", "ui", "panels.keys")
+    session = keys_shell.session()
+    status, value = session.get("/m/ui/api/pins")
+    assert status == 200
+    for item in value["pins"]:
+        session.post("/m/ui/api/pin", {"act": "remove", "kind": item["kind"], "key": item["key"]})
+    return ui_contexts(keys_shell).pages[0]
+
+
+def _pins(shell) -> list[str]:
+    status, value = shell.session().get("/m/ui/api/pins")
+    assert status == 200
+    return [f"{item['kind']}:{item['key']}" for item in value["pins"]]
+
+
+def _rows(page, route: str) -> None:
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"/m/fixture/{route}")
+    expect(page.locator("moxi-fixture-page")).to_be_attached()
+    settled(page, wait_ms=_FIRST_HOME_MS)
+
+
+def _pin_button(page, name: str):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def test_p_pins_and_unpins_the_focused_row_through_its_control(keys_page, keys_shell):
+    _rows(keys_page, "rows")
+    row = keys_page.locator('li[data-key="r1"]')
+    expect(_pin_button(keys_page, "Pin Round 1")).to_be_attached()
+    row.focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r1"]
+    expect(keys_page.locator("moxi-ui-toasts .toast")).to_contain_text("Pinned Round 1.")
+    # With Shift too, and on the control itself.
+    keys_page.keyboard.press("Shift+P")
+    expect(_pin_button(keys_page, "Pin Round 1")).to_be_attached()
+    assert _pins(keys_shell) == []
+    _pin_button(keys_page, "Pin Round 3").focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 3")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r3"]
+    # Ctrl+P and Meta+P are the browser's, and pin nothing.
+    row.focus()
+    assert _key(keys_page, "p", ctrl=True) is False
+    assert _key(keys_page, "p", meta=True) is False
+    assert _pins(keys_shell) == ["round:r3"]
+    # No row holds the focus: nothing.
+    _calm(keys_page)
+    assert _key(keys_page, "p") is False
+    assert _pins(keys_shell) == ["round:r3"]
+
+
+def test_p_on_a_row_without_a_control_does_nothing(keys_page, keys_shell):
+    _rows(keys_page, "plain")
+    asked: list[str] = []
+    keys_page.on("request", lambda request: asked.append(request.url) if "/api/pin" in request.url else None)
+    keys_page.locator('li[data-key="r1"]').focus()
+    assert _key(keys_page, "p") is False
+    keys_page.keyboard.press("P")
+    keys_page.wait_for_timeout(300)
+    assert [url for url in asked if url.endswith("/api/pin")] == []
+    assert _pins(keys_shell) == []
+
+
+def test_p_on_a_row_of_pinned_unpins_it_and_the_focus_goes_on(keys_page, keys_shell):
+    session = keys_shell.session()
+    for key in ("r1", "r2"):
+        status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": key, "label": f"Round {key[1]}"})
+        assert status == 200
+    keys_page.set_viewport_size({"width": 1280, "height": 900})
+    keys_page.goto("/m/ui/")
+    expect(keys_page.locator("moxi-ui-home")).to_be_attached()
+    settled(keys_page, wait_ms=_FIRST_HOME_MS)
+    left = keys_page.locator("#moxi-side-left")
+    expect(left).to_have_attribute("data-pose", "docked")
+    first = left.get_by_role("button", name=re.compile(r"^Unpin Round 1"))
+    expect(first).to_be_attached()
+    first.focus()
+    keys_page.keyboard.press("p")
+    expect(first).to_have_count(0)
+    assert _pins(keys_shell) == ["round:r2"]
+    expect(left.get_by_role("button", name=re.compile(r"^Unpin Round 2"))).to_be_focused()
+
+
+def test_with_panel_keys_off_p_pins_nothing(keys_page, keys_shell):
+    try:
+        assert keys_shell.moxi("config", "set", "ui", "panels.keys", "false").returncode == 0
+        _rows(keys_page, "rows")
+        expect(keys_page.locator("html")).to_have_attribute("data-panel-keys", "off")
+        keys_page.locator('li[data-key="r1"]').focus()
+        assert _key(keys_page, "p") is False
+        keys_page.keyboard.press("P")
+        keys_page.wait_for_timeout(300)
+        assert _pins(keys_shell) == []
+        # The control keeps its press.
+        press(_pin_button(keys_page, "Pin Round 1"))
+        expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+        assert _pins(keys_shell) == ["round:r1"]
+    finally:
+        keys_shell.moxi("config", "unset", "ui", "panels.keys")

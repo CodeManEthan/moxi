@@ -4,9 +4,11 @@ It is the web build's `shell.html`, from the shell page's assets, with `data-the
 `data-theme-name` on its root set from the `ui` settings `theme.mode` and `theme.palette`,
 and `data-time-zone` and `data-clock` from the core's time settings as `moxi.times.read()`
 resolves them (an IANA name and `12-hour` or `24-hour`, never `machine`: the page may be
-on a phone in another zone), each time it is served. `client.js`'s `times` shows every
-time by them. A caller that adds a root attribute of its own (the gateway's document)
-passes it to `body`, never matches `body`'s text. The document loads
+on a phone in another zone), and `data-panel-keys` (`on` or `off`) from the `ui` setting
+`panels.keys`, each time it is served. `client.js`'s `times` shows every time by them, and
+the shell's side panels take their keys only while the root says `on`. A caller that
+adds a root attribute of its own (the gateway's document) passes it to `body`, never
+matches `body`'s text. The document loads
 `theme.css`, `shell.css` and `client.js` from `/m/ui/`; `client.js` draws the top line and
 its band of pages and places the panel for the URL. It is static: no module's server starts for it, and it
 holds nothing a request named.
@@ -25,7 +27,7 @@ from moxi_ui.loopback.api import response_headers
 from . import config
 from .session import Static
 
-__all__ = ["TEMPLATE", "answer", "body", "root", "template", "time_attributes"]
+__all__ = ["TEMPLATE", "answer", "body", "panel_attributes", "root", "template", "time_attributes"]
 
 #: The document's asset name in the shell page's assets.
 TEMPLATE = "shell.html"
@@ -88,10 +90,17 @@ def time_attributes() -> dict[str, str]:
     return {"data-time-zone": shown.zone_name, "data-clock": shown.clock}
 
 
+def panel_attributes() -> dict[str, str]:
+    """`data-panel-keys`: `on` while the `ui` setting `panels.keys` is on now, else `off`."""
+    return {"data-panel-keys": "on" if config.panel_keys() else "off"}
+
+
 def answer(mode: str | None = None, name: str | None = None) -> Static:
     """The document's answer, its mode and theme read from the settings unless given,
-    its zone and clock from the core's time settings as they stand now."""
+    its zone and clock from the core's time settings and its panel keys from the settings
+    as they stand now."""
     data = body(config.theme_mode() if mode is None else mode,
-                config.theme_palette() if name is None else name, time_attributes())
+                config.theme_palette() if name is None else name,
+                {**time_attributes(), **panel_attributes()})
     return 200, response_headers(extra=[("Content-Type", "text/html; charset=utf-8"),
                                         ("Content-Length", str(len(data)))]), data
