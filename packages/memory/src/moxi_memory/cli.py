@@ -63,8 +63,9 @@ index's rows were stored by an older secrets `redact` than the installed one, th
 is a version rebuild (`moxi_memory.ingest`), and `reindex` says first what it keeps and
 what still leaves. `--relabel` derives each session's project label again where its
 folder still exists. With old sessions off, both first say from when on sessions are read
-and name `old-sessions enable`, and `reindex` says that what memory holds from before then
-stays. Where the index can't be read now, or a newer memory wrote it, `reindex` then starts
+and name `old-sessions enable`. What memory holds from before then stays unless a removal
+is pending, in which case that removal does the rebuild. Where the index can't be read
+now, or a newer memory wrote it, `reindex` then starts
 nothing, says why and exits 1; where it is damaged or holds no index, it says that what it
 held is lost, and starts. Where memory was never set up they start nothing, say so and exit 1.
 
@@ -754,20 +755,15 @@ def _take_out(moment: float, args, out) -> int:
     if _is_removal_asked():
         return _start_removal(out)      # the person said yes to it already
     try:
-        taken = old_sessions.to_take_out(moment)
-        if not any(taken):
+        taken = old_sessions.to_take_out(moment, for_removal=True)
+        if not (taken.old or taken.untold or taken.entries):
             _say_nothing_old(moment, out)
             return codes.OK
-        lost = 0
-        if taken.old:
-            with index.open_read() as reader:
-                lost = len(old_sessions.without_file(taken.old, reader.conn))
     except (index.IndexMissing, index.IndexUnreadable) as exc:
         raise _CantRead(f"nothing was started. {exc}") from None
     for line in _others_with_old(moment):
         print(line, file=out)
-    question = " ".join(_removal_words(moment, len(taken.old), lost, len(taken.untold),
-                                       len(taken.entries)))
+    question = " ".join(_removal_words(moment, taken))
     if args.yes:
         print(question.replace("Take", "Taking", 1).replace("memory?", "memory.", 1), file=out)
     elif moxi.terminal.person() is not True:
@@ -780,10 +776,14 @@ def _take_out(moment: float, args, out) -> int:
     return _start_removal(out)
 
 
-def _removal_words(moment: float, n: int, lost: int, untold: int, entries: int) -> list[str]:
-    """The question before a removal, and what goes: `n` sessions with something old, `lost`
-    of which no file gives again, `untold` newer Codex ones, and `entries` old ones that only
-    the session table holds."""
+def _removal_words(moment: float, taken) -> list[str]:
+    """The question before a removal, including what it takes out."""
+    from collections import Counter
+
+    from moxi.harnesses import display_name
+
+    n, untold, entries = len(taken.old), len(taken.untold), len(taken.entries)
+    lost = len(taken.lost & taken.old)
     words = [f"Take everything from before {show(moment)} out of memory?"]
     if n:
         words.append(f"That is {n} session{'' if n == 1 else 's'}, some only in part."
@@ -806,6 +806,17 @@ def _removal_words(moment: float, n: int, lost: int, untold: int, entries: int) 
         words.append(f"{untold} newer Codex session{'' if untold == 1 else 's'} "
                      f"{'loses' if untold == 1 else 'lose'} lines too, or all of them: "
                      "without a file it can read, memory can't tell which of those are old.")
+    excluded = Counter(harness for harness, _ in taken.excluded)
+    excluded_lost = Counter(harness for harness, _ in taken.excluded & taken.lost)
+    for harness, count in sorted(excluded.items(), key=lambda item: display_name(item[0])):
+        label = display_name(harness)
+        words.append(f"Your memory settings leave out {label}, so "
+                     f"{count} {label} session{' goes' if count == 1 else 's go'} "
+                     "in full, including any newer ones.")
+        if missing := excluded_lost[harness]:
+            subject = ("It has" if count == 1 else
+                       f"{missing} of them {'has' if missing == 1 else 'have'}")
+            words.append(f"{subject} no file memory can read now.")
     return words
 
 
@@ -890,11 +901,12 @@ def _kept_words(moment: float) -> str:
     if n == entries == 0:
         return ""
     listed = f"{entries} {'more' if n else 'session' if entries == 1 else 'sessions'}"
-    kept = " " + ", and ".join([
+    kept = ", and ".join([
         *([f"{n} session{'' if n == 1 else 's'} read earlier can still be searched"]
           if n else []),
         *([f"the list of sessions still names {listed} from before then"]
           if entries else [])])
+    kept = " " + kept[0].upper() + kept[1:]
     if _is_removal_asked():
         return f"{kept} until they are taken out, as you asked. See how far it is: {WATCH}"
     return f"{kept}. To take them out: {old_sessions.REMOVE_LINE}"

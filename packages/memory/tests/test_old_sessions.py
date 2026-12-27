@@ -2014,6 +2014,55 @@ REMOVE_NOW = ["old-sessions", "remove", "--yes"]
 REINDEXES = [["reindex"], ["reindex", "--relabel"]]
 
 
+def test_a_child_reads_the_removal_note_before_taking_the_request(
+        moment_past, monkeypatch):
+    newer_without_file(moment_past)
+    forget_removal()
+    children = Children(monkeypatch)
+    children.left.append(["--waiting"])
+    read_note = ingest._is_removal_asked
+
+    def asked_before_read(env):
+        monkeypatch.setattr(ingest, "_is_removal_asked", read_note)
+        with contextlib.closing(state.connect(env)) as conn:
+            state.ask(conn, "rebuild")
+            state.ask_removal(conn)
+        return read_note(env)
+
+    monkeypatch.setattr(ingest, "_is_removal_asked", asked_before_read)
+    children.run()
+    assert is_removed()
+    assert [report.mode for report in children.reports] == ["rebuild", "walk"]
+
+
+def test_joining_a_tried_removal_lets_the_next_turn_start_it(
+        moment_past, spawned, capsys):
+    newer_without_file(moment_past)
+    follow = Followed()
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        follow.run("waiting")
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == []
+    assert memory(capsys, "reindex")[0] == 0
+    assert spawned == [["--waiting"]] and waiting() is None
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == [["--waiting"]]
+
+
+def test_a_blocked_removal_keeps_the_note_without_putting_the_request_back(moment_past):
+    newer_without_file(moment_past)
+    with contextlib.closing(state.connect()) as conn:
+        state.ask(conn, "rebuild")
+    follow = Followed()
+    with lock_held(), pytest.raises(old_sessions.IndexStays):
+        follow.run("waiting")
+    assert removal() is not None and waiting() is None and follow.started == []
+    follow.run("turn", "claude", NEWER)
+    assert follow.started == []
+    follow.run("waiting")
+    assert is_removed()
+
+
 @pytest.mark.parametrize("when", ["before it starts", "while it runs", "after a failed try"])
 @pytest.mark.parametrize("argv", REINDEXES, ids=" ".join)
 def test_reindex_typed_while_a_removal_is_to_be_done_is_that_removal(
@@ -2730,7 +2779,7 @@ def test_an_old_session_only_the_table_holds_is_taken_out_too(left, remove, mome
     children = Children(monkeypatch)
     turn_switch(on=False)
     said = memory(capsys, "old-sessions", "disable")[1]
-    assert "the list of sessions still names 1 session from before then. To take" in said
+    assert ". The list of sessions still names 1 session from before then. To take" in said
     assert "searched" not in said
     code, out, _ = remove()
     assert code == 1 and "That is 1 entry in the list of sessions, with its name" in out
@@ -2816,6 +2865,36 @@ def test_disable_turns_old_sessions_off_over_an_index_damaged_in_part(moment_pas
     assert switch() == (False, config.FILE) and spawned == []
 
 
+def test_the_removal_child_records_how_to_replace_a_partly_damaged_index(
+        moment_past, monkeypatch, spawned, capsys):
+    newer_without_file(moment_past)
+    forget_removal()
+    generation = index.current()
+    assert memory(capsys, *REMOVE_NOW)[0] == 0
+
+    def damaged_text(*args):
+        exc = sqlite3.DatabaseError("database disk image is malformed")
+        exc.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+        raise exc
+
+    monkeypatch.setattr(ingest, "_stored", damaged_text)
+    assert ingest.main(["--waiting"]) == 1
+    record = json.loads(recorded())[ingest.RECORD]
+    assert "damaged in part" in record["text"]
+    assert f"delete the folder {index.index_dir()}, then {old_sessions.REINDEX_LINE}" in record["fix"]
+    assert index.current() == generation and removal() is not None
+
+
+def test_the_count_does_not_treat_a_sqlite_lock_as_damage(moment_past):
+    old_gone_and_new(moment_past)
+    with held_by_sqlite(), contextlib.closing(
+            sqlite3.connect(index.db_path(index.current()), timeout=0)) as conn:
+        with pytest.raises(sqlite3.OperationalError) as caught:
+            with old_sessions.name_damage(None):
+                conn.execute("SELECT * FROM rows").fetchone()
+        assert old_sessions.is_busy(caught.value)
+
+
 @pytest.mark.parametrize("spoil", [something_else_in_its_place, lost_beside_two_indexes])
 def test_it_starts_nothing_over_a_pointer_it_cant_read(spoil, remove, moment_past, spawned):
     old_gone_and_new(moment_past)
@@ -2883,6 +2962,34 @@ def test_both_commands_count_what_a_removal_takes(moment_past, spawned, capsys):
     run("waiting")
     assert before and held_words("copiedword", "untoldword", "untimedword", "newword",
                                  "ownword", "plainword") == {"newword", "ownword", "plainword"}
+
+
+@pytest.mark.parametrize("versioned", [False, True])
+def test_the_removal_question_names_excluded_harnesses_and_missing_files(
+        remove, versioned, moment_past, monkeypatch, at_a_terminal):
+    Chat("claude", moment_past - 9000).say("keptoldword")
+    Chat("claude", moment_past + 60, serial=1).say("keptnewword")
+    Chat("pi", moment_past - 9000).say("excludedoldword")
+    missing = Chat("pi", moment_past + 60, serial=1).say("excludedmissingword")
+    Chat("grok", moment_past + 60, serial=2).say("excludednewword")
+    run()
+    lose_files(missing)
+    turn_switch(on=False)
+    config.set_value("memory", "harnesses", ["claude"], by="test")
+    if versioned:
+        make_versioned(monkeypatch)
+    children = Children(monkeypatch)
+    questions = at_a_terminal("y")
+    assert remove()[0] == 0
+    [question] = questions
+    assert ("2 Pi sessions go in full, including any newer ones." in question) is not versioned
+    assert ("1 Grok Build session goes in full" in question) is not versioned
+    if not versioned:
+        assert "1 of them has no file memory can read now." in question
+    children.run()
+    kept = {"keptnewword", "excludedmissingword", "excludednewword"} if versioned else {"keptnewword"}
+    assert held_words("keptoldword", "keptnewword", "excludedoldword",
+                      "excludedmissingword", "excludednewword") == kept
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
@@ -2978,6 +3085,40 @@ def test_a_file_memory_cant_open_counts_as_one_it_cant_read(
         ask_removal()
         assert run("waiting").removed_old
         assert held_words(*words) == set()
+
+
+def test_a_file_is_unreadable_when_an_intermediate_dir_cant_be_listed(
+        moment_past, monkeypatch):
+    path = Path(Chat("claude", moment_past - 9000).say("oldword").made.path)
+    blocked_dir = path.parent
+    assert blocked_dir != Path(api.root("claude"))
+    scandir = os.scandir
+
+    def list_dir(at_dir):
+        if Path(at_dir) == blocked_dir:
+            raise PermissionError(at_dir)
+        return scandir(at_dir)
+
+    assert ingest.readable_now()("claude", str(path))
+    monkeypatch.setattr(os, "scandir", list_dir)
+    assert not ingest.readable_now()("claude", str(path))
+
+
+def test_a_file_under_an_archive_that_doesnt_answer_is_unreadable(
+        moment_past, monkeypatch, tmp_path):
+    path = Path(Chat("claude", moment_past - 9000).say("oldword").made.path)
+    archive_dir = tmp_path / "archive"
+    moved = archive_dir / path.relative_to(api.root("claude"))
+    moved.parent.mkdir(parents=True)
+    path.rename(moved)
+    config.set_value("sessions", "claude.archives", [str(archive_dir)], by="test")
+    assert ingest.readable_now()("claude", str(moved))
+
+    def no_answer(paths):
+        return {path: SimpleNamespace(ok=False) for path in paths}
+
+    monkeypatch.setattr(api, "archive_answers", no_answer)
+    assert not ingest.readable_now()("claude", str(moved))
 
 
 def test_a_file_under_an_archive_no_longer_read_counts_as_one_it_cant_read(

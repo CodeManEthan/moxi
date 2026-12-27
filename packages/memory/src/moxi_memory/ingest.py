@@ -291,7 +291,7 @@ import re
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -2661,9 +2661,10 @@ def _rebuild(w, *, env, relabel: bool, config, launcher, not_before: float | Non
                             job.walk(full=True)
                             job.walk_again()
                             job.take_out_broken()
-                            kept = (len(job.copy_unread()) if versioned else
-                                    job.kept_old() if job.keeps_old or removing
-                                    else job.copy_kept())
+                            with old_sessions.name_damage(env) if removing else nullcontext():
+                                kept = (len(job.copy_unread()) if versioned else
+                                        job.kept_old() if job.keeps_old or removing
+                                        else job.copy_kept())
                             waiting = job.rebuild_waiting()
                             job.stop_if_off()
                             if job.first_read_ready:
@@ -3010,9 +3011,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = run(mode, harness, session_id, asked=args.asked, before_walk=lower_priority)
     except Exception as exc:  # noqa: BLE001 - a failed child leaves a record and exits
-        fix = (old_sessions.UPDATE_LINE if isinstance(exc, old_sessions.IndexStays)
-               and exc.is_newer else "moxi memory ingest")
-        doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {exc}", key=RECORD,
+        if isinstance(exc, old_sessions.PartialDamage):
+            problem, fix = exc.problem, exc.fix
+        else:
+            problem = str(exc)
+            fix = (old_sessions.UPDATE_LINE if isinstance(exc, old_sessions.IndexStays)
+                   and exc.is_newer else "moxi memory ingest")
+        doctor.record(settings.MODULE, f"an ingest ({mode}) stopped: {problem}", key=RECORD,
                       fix=fix)
         print(f"moxi-memory-ingest: {exc}", file=sys.stderr)
         return 1

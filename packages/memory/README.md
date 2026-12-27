@@ -350,17 +350,19 @@ of sessions go too, also of an old session the index holds nothing of.
 It builds a new index in the background from your newer sessions and switches to it. Until
 then a search still finds the old ones, and `moxi memory status` shows how far it is. If the
 work is cut off, it is done again after the next session ends. `enable` before it is done
-calls it off, and so does an import. Over an index that is damaged in part it starts nothing,
-and says how to build the index anew. Until it is done, `moxi memory reindex` builds no index
+calls it off, and so does an import. If memory finds damage in the index when it counts
+what would go or during the rebuild, it stops and says how to build the index anew.
+Until it is done, `moxi memory reindex` builds no index
 of its own, which would drop the newer sessions whose files are gone: this one answers it, and
 derives the labels again where you gave `--relabel`.
 
-- **A newer session stays,** also when its file is gone. A session that crosses the date
-  keeps its lines from the date on.
-- **A newer Codex session forked from an older one** is left out all the same, though its file
-  is there, and so is a fork whose first session can't be found. Such a fork can hold copied
-  lines of the older one, dated as of the copy, so all of it goes, the turns said since
-  included. The question doesn't count these. `enable` reads them again.
+- **Newer sessions generally stay,** even when their files are gone. A session that crosses
+  the date keeps its lines from the date on. If your memory settings leave out a harness,
+  the rebuild can take out all of its indexed sessions. The question names the harness,
+  how many sessions go in full and how many have no file memory can read.
+- **A Codex fork that can hold copied turns** goes in full if it descends from an older
+  thread or memory can't read or find an ancestor. The question doesn't count these.
+  A fork that only points to its history is judged by the dates on its own turns.
 - **A Codex session without a file it can read** can lose newer lines as well: Codex gives a
   line copied into a fork the time of the copy, so memory goes by the time in its turn's id,
   and a line whose turn has none goes. The question says how many newer sessions that is.
@@ -379,9 +381,9 @@ begun, it turns them off and setup says so; where one had begun, they stay on.
 **What counts as old.** A line goes by its own time, and a line with no time by the start
 of its session. A copy is as old as what it was copied from, so while old sessions are off:
 
-- New turns in a Codex fork of an old thread are missing, since the fork's file holds copies
-  of the old lines that can't be told from its own. So are those of a fork whose first
-  thread can't be found, or can't be read.
+- If a Codex fork can hold copied turns, memory leaves out the whole fork when an ancestor
+  is old, missing or unreadable. If the fork only points to its history, memory uses the
+  dates on its own turns.
 - A tool call that an OpenCode fork copied counts as old when the message it stands in is.
 
 `enable` reads all of these.
