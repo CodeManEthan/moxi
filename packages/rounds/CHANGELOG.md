@@ -13,6 +13,12 @@
   its round's lead when it comes; one in other words gets the forms that can be read.
   `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
   decision's follow-up.
+- A slow GitHub CLI login check gives its own doctor warning and lets the other
+  rounds checks report their results.
+
+- The doctor's leftovers scan starts after it reads the logs and checks candidates'
+  Git state concurrently. A slow scan gives its own warning at the lanes' deadline.
+
 - Build timing keeps readable landings and stretches when a passing check's time
   cannot be read. The build clock starts at the first builder claim, or at commission
   if there is no claim. Landing times with ISO offsets count by their UTC instant.

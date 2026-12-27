@@ -137,7 +137,7 @@ import sys
 import threading
 import time
 from collections.abc import Hashable, Iterator, Mapping, Sequence
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -191,6 +191,8 @@ QUEUE_ASIDE = "queue.put-aside"
 QUEUE_PATH = "queue.path"
 RELAUNCH_FALLBACK = "relaunch.fallback"
 SCRATCH = "scratch"
+#: When to stop waiting for the scratch scan, from the start of the rows.
+SCRATCH_DEADLINE_S = 8.5
 SCRATCH_CODEX_POLICY = "scratch.codex-policy"
 #: The restart of cache's watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
@@ -437,8 +439,18 @@ def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
 
 
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
-    """Every row the launcher adds to `moxi doctor`. `read` stands in for running the
-    harness in tests. The harnesses' helps are read side by side."""
+    """Every row the launcher adds to `moxi doctor`. The scratch scan runs beside the
+    harnesses' help reads. `read` stands in for running the harness in tests."""
+    deadline = time.monotonic() + SCRATCH_DEADLINE_S
+    scan = Future()
+
+    def read_scratch() -> None:
+        try:
+            scan.set_result(scratch_row())
+        except BaseException as exc:  # the row reader raises the worker's error
+            scan.set_exception(exc)
+
+    threading.Thread(target=read_scratch, daemon=True, name="launcher-doctor scratch").start()
     helps = _helps_ahead(catalog.HARNESSES, read=read)
     for harness in catalog.HARNESSES:
         yield from catalog_rows(catalog.diff(harness, read=helps[harness]))
@@ -449,7 +461,9 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield aside_row
     yield queue_path_row()
     yield relaunch_fallback_row()
-    yield scratch_row()
+    scratch_ready = scan.done()
+    if scratch_ready:
+        yield scan.result()
     if (policy_row := scratch_policy_row()) is not None:
         yield policy_row
     yield usage_store_row()
@@ -467,6 +481,17 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
             yield clock_row
     yield from child_rows()
     yield from old_code_rows()
+    if not scratch_ready:
+        done, _ = wait([scan], timeout=max(0.0, deadline - time.monotonic()))
+        if done:
+            yield scan.result()
+        else:
+            yield Row(
+                MODULE, SCRATCH, "warn", "the scratch scan had not finished when the "
+                "doctor stopped waiting",
+                problem="The scratch scan had not finished when the doctor stopped waiting",
+                fix_words="Try the launcher checks again",
+                fix_command=["moxi", "doctor", MODULE])
 
 
 def _helps_ahead(harnesses: Sequence[str], *,
