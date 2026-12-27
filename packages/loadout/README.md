@@ -59,11 +59,11 @@ and `moxi loadout status` says what has drifted.
    A Grok `Glob` deny or ask reads `partly`, with or without a pattern. Grok
    applies the rule to `grep` and the rule leaves directory listings open.
 
-   On Windows, a Grok `deny` or `ask` with a pattern for `Edit`, `Grep`, `Read`
-   or `Write` reads `partly`. The rule covers Grok's file tools. PowerShell
-   commands can bypass it. This also applies with `GROK_SHELL=bash`. Shell rules
+   On Windows, Grok `deny` and `ask` rules for `Edit`, `Read` and `Write` read
+   `partly`, as do `Grep` rules with a pattern. Some PowerShell commands fall
+   outside these rules, including with `GROK_SHELL=bash`. Shell rules
    can be bypassed through `cmd /c`, `powershell -Command` and `Start-Process`.
-   These Windows observations are from Grok 1.0.96.
+   The shell examples are from Grok 1.0.96.
 
    OpenCode obeys the last permission rule that matches. loadout places its rules so that
    of two rules for one command the stricter one holds, yours or loadout's: a deny over an

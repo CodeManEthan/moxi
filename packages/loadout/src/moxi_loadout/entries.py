@@ -1434,7 +1434,9 @@ def _mark_grok_permissions(run: Run, *, platform: str = sys.platform) -> None:
             tool, opened, _ = rule.partition("(")
             if tool == "Glob":
                 a.partly = "Grok applies Glob to grep. This rule leaves directory listings open."
-            elif platform == "win32" and opened and tool in ("Edit", "Grep", "Read", "Write"):
+            elif platform == "win32" and (
+                tool in ("Edit", "Read", "Write") or (tool == "Grep" and opened)
+            ):
                 a.partly = ("Grok's file tools obey the rule, but PowerShell commands can "
                             "bypass it on Windows")
 

@@ -105,6 +105,16 @@ def test_windows_reports_partial_file_rules_even_with_git_bash(loadout, monkeypa
 
 
 @pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+@pytest.mark.parametrize("tool", ["Edit", "Read", "Write"])
+@pytest.mark.parametrize("action", ["deny", "ask"])
+def test_bare_file_rules_report_partial_coverage_only_on_windows(
+        loadout, monkeypatch, platform, tool, action):
+    reason = ("Grok's file tools obey the rule, but PowerShell commands can "
+              "bypass it on Windows") if platform == "win32" else ""
+    _check_file_rule(loadout, monkeypatch, platform, action, tool, reason=reason)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
 @pytest.mark.parametrize("action", ["deny", "ask"])
 @pytest.mark.parametrize("rule", ["Glob", "Glob(secret.*)"])
 def test_glob_rules_report_partial_listing_coverage(
@@ -115,12 +125,12 @@ def test_glob_rules_report_partial_listing_coverage(
 
 @pytest.mark.parametrize(("platform", "action", "rule"), [
     ("win32", "allow", "Read(secret.*)"),
-    ("win32", "deny", "Read"),
+    ("win32", "deny", "Grep"),
     ("win32", "ask", "Bash(git status:*)"),
     ("darwin", "deny", "Edit(secret.*)"),
     ("linux", "ask", "Grep(secret.*)"),
 ])
-def test_rules_outside_the_windows_file_pattern_warning_still_hold(
+def test_rules_outside_the_windows_file_warning_still_hold(
         loadout, monkeypatch, platform, action, rule):
     _check_file_rule(loadout, monkeypatch, platform, action, rule)
 

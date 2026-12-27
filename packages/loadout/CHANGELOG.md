@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
+  show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.
 - Grok `Glob` denies and asks show as partial. Grok applies them to searches
   with `grep` and the rules leave directory listings open.
