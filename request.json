@@ -1,0 +1,21 @@
+{
+  "name": "box-focus-b1-again",
+  "commit": "64dee9d162682a38ae8a683e3135788821d17709",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "firefox",
+      "limit_minutes": 45,
+      "steps": [
+        {
+          "package": "launcher",
+          "files": [
+            "tests/test_browser_agents.py"
+          ],
+          "engine": "firefox",
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}
