@@ -1148,24 +1148,25 @@ until moxi-comms is upgraded, and `anyone` or `nobody` is refused (`not-yet`) wi
 started. A launch with no identity that chose it gets a warning, as `director` and `scope`
 do.
 
-**Always gets comms' tools.** `comms_tools` (needs comms; `--comms-tools` or
+**Always gets comms' tools.** `comms_tools` (`--comms-tools` or
 `--no-comms-tools` for one launch, Home's `Always gets comms' tools` under Comms, after
-`Who may steer it`) gives the agent comms' message tools even where its shell can send.
+`Who may steer it`) asks for comms' message tools even where the agent's shell can send.
 Off, comms decides: it gives them only where the agent's shell can't send, or where it
 can't tell. A seat or project preset overrides `[defaults]`, a seat's `false` over the
 defaults' `true` too, and the typed flag overrides both. With the row on, the launcher
-passes comms' wrapper `--comms-tools` after the director and steering flags, before the
-harness's own; with it off it passes nothing. The launcher doesn't judge whether a shell
+passes `--comms-tools` to a wrapper that supports it, after the director and steering
+flags and before the harness's own. The launcher doesn't judge whether a shell
 can send: comms does. A running agent takes a change only at its next launch. A resume,
 a relaunch and a fork keep the value its launch recorded; a launch recorded without it
-reads as off. A comms that doesn't take the flag (no `COMMS_TOOLS_WRAPPERS` in its API)
-gives every agent its tools, so the row passes nothing there and refuses nothing. A tool
-in its own terminal (comms' terminal wrapper, which isn't in that set) takes no comms
+reads as off. An older comms without `COMMS_TOOLS_WRAPPERS` in its API uses its own
+tool rules. When comms is unavailable for the launch, the launcher ignores the row and
+warns once if set by a seat, project preset or typed flag. A tool in its own terminal
+(comms' terminal wrapper, which isn't in that set) takes no comms
 tools at all and sends from its shell: the row passes nothing there, with one warning
 where the launch, its seat or its project preset set it, none where `[defaults]` did. A
 launch with no identity that chose it gets a warning, as `steered_by` does.
-`comms_tools = true` in `[defaults]` gives every agent the tools, as before comms decided
-it for each launch.
+`comms_tools = true` in `[defaults]` requests tools for named launches that support
+them, when the comms daemon serves them.
 
 **Who leads it.** The lead is the agent that counts as a launch's lead where it declares no
 director, for steering only: nothing that reads a launch's directors (notices, relaunch

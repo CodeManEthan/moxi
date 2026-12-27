@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import inspect
 import json
 import os
 from pathlib import Path
@@ -104,32 +105,80 @@ def test_a_project_preset_sets_it_over_the_defaults():
     assert got.values[ROW] is True
 
 
+@pytest.mark.parametrize("available", [only(), only("comms")], ids=["absent", "present"])
 @pytest.mark.parametrize("text, where", [
     ('[defaults]\ncomms_tools = "yes"\n', "defaults"),
     ("[seat.s]\ncomms_tools = 1\n", "seat.s"),
     (f'[project.p]\ncwd = {WORK}\ncomms_tools = "true"\n', "project.p"),
 ])
-def test_a_value_that_is_no_bool_is_refused_in_each_place(text, where):
-    found = errors(text, available=only("comms"))
+def test_a_value_that_is_no_bool_is_refused_in_each_place(text, where, available):
+    found = errors(text, available=available)
     assert [(p.where, p.key, p.code) for p in found] == [(where, ROW, "bad-value")]
 
 
-def test_a_typed_value_that_is_no_bool_is_refused():
+@pytest.mark.parametrize("available", [only(), only("comms")], ids=["absent", "present"])
+def test_a_typed_value_that_is_no_bool_is_refused(available):
     with pytest.raises(catalog.BadValue):
-        catalog.parse(["--comms-tools=maybe"], "claude", available=only("comms"))
+        catalog.parse(["--comms-tools=maybe"], "claude", available=available)
+    with pytest.raises(catalog.BadValue):
+        resolve("", available=available, typed={ROW: "maybe"})
 
 
-def test_without_comms_a_seats_row_needs_its_module_as_every_comms_row():
-    found = errors("[seat.s]\ncomms_tools = true\n")
-    assert [(p.key, p.code) for p in found] == [(ROW, "needs-module")]
+@pytest.mark.parametrize("has_comms", [True, False], ids=["present", "absent"])
+@pytest.mark.parametrize("want, flag", [(True, FLAG), (False, "--no-comms-tools")],
+                         ids=["on", "off"])
+@pytest.mark.parametrize("source, base, request_fields", [
+    ("defaults", "[defaults]\n", {}),
+    ("seat", "[seat.s]\n", {"seat": "s"}),
+    ("project", f"[project.p]\ncwd = {WORK}\n", {"project_preset": "p"}),
+    ("flag", "", {}),
+])
+def test_both_values_from_each_launch_source(source, base, request_fields, want, flag,
+                                             has_comms):
+    available = only("comms") if has_comms else only()
+    typed = {"identity": "s"}
+    baseline = resolve(base, available=available, typed=typed, **request_fields)
+    if source == "flag":
+        for off_posture in (False, True):
+            parsed = catalog.parse([flag], "claude", available=available,
+                                   off_posture=off_posture)
+            assert parsed.values[ROW] is want
+            assert parsed.unknown == parsed.extra == ()
+        typed.update(parsed.values)
+        text = base
+    else:
+        text = base + f"{ROW} = {str(want).lower()}\n"
+        assert errors(text, available=available) == []
+
+    got = resolve(text, available=available, typed=typed, **request_fields)
+    if has_comms:
+        assert got.values[ROW] is want
+        assert (ROW in got.chosen) == (source != "defaults")
+        assert got.warnings == baseline.warnings
+    else:
+        assert (got.values, got.sources, got.chosen) == (
+            baseline.values, baseline.sources, baseline.chosen)
+        row_warnings = tuple(line for line in got.warnings if line.startswith(ROW))
+        assert len(row_warnings) == (0 if source == "defaults" else 1)
+        assert tuple(line for line in got.warnings if line not in row_warnings) == (
+            baseline.warnings)
 
 
-def test_without_comms_a_defaults_value_leaves_the_launch_as_today():
-    got = resolve("[defaults]\ncomms_tools = true\n", typed={"identity": "s"})
-    bare = resolve("", typed={"identity": "s"})
-    assert got.warnings == bare.warnings
-    assert "identity s is ignored: comms is not installed" in got.warnings
-    assert got.values.get(ROW) in (None, False) and not got.values["identity"]
+def test_a_launch_target_that_does_not_use_comms_leaves_the_row_out():
+    got = resolve("", available=only("comms"),
+                  typed={"harness": "grok", "target": "headless", ROW: True})
+    assert ROW not in got.values
+    assert sum(line.startswith(ROW) for line in got.warnings) == 1
+
+
+def test_comms_tools_keeps_the_contexts_positional_acp_binding():
+    original = Context("r1")
+    names = list(inspect.signature(Context).parameters)
+    args = [getattr(original, name) for name in names[:names.index("lead") + 1]]
+    acp = frozenset({"off_posture"})
+    got = Context(*args, acp)
+    assert got.comms_acp is acp
+    assert got.comms_tools_wrappers == frozenset()
 
 
 def test_a_launch_without_an_identity_that_chose_it_is_warned_as_steered_by_is():
@@ -142,9 +191,10 @@ def test_a_launch_without_an_identity_that_chose_it_is_warned_as_steered_by_is()
 
 
 def test_the_settings_pages_launch_defaults_take_it_and_refuse_a_value_of_another_kind():
-    table = Table(available=lambda name: True)
+    table = Table(available=only("comms"))
     shown = {item["name"]: item for item in table.keys(os.environ)}
     assert ROW in shown
+    assert ROW not in {item["name"] for item in Table(available=only()).keys(os.environ)}
     table.change(ROW, "set", "true", by="test", env=os.environ)
     assert presets.read().defaults[ROW] is True
     with pytest.raises(ConfigError) as caught:

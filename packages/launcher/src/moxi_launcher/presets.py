@@ -1248,16 +1248,18 @@ def _check_preset(preset: Preset, base_harness: str, avail,
 def _row_problem(where, key, row, value, avail, harness=None,
                  target=None) -> Problem | None:
     """A row's problem in a preset: retired, owned, not offered on `target` (on no
-    launch target of `harness` when `target` is None), or a bad value."""
+    launch target of `harness` when `target` is None), or a bad value.
+    `comms_tools` is checked even where a launch leaves it out."""
     if row.retired is not None:
         return Problem(where, key, f"{key} is retired", row.retired, "retired")
     if row.owned:
         return Problem(where, key, f"{key} is set by the launcher itself",
                        f"leave {key} out", "owned", ERROR, codes.REFUSED)
-    why = (row.untaken(avail, harness) if target is None
-           else row.unoffered(avail, harness, target))
-    if why is not None:
-        return Problem.of(where, key, NeedsModule(row, *why))
+    if key != catalog.COMMS_TOOLS:
+        why = (row.untaken(avail, harness) if target is None
+               else row.unoffered(avail, harness, target))
+        if why is not None:
+            return Problem.of(where, key, NeedsModule(row, *why))
     try:
         row.check(value)
     except BadValue as exc:
@@ -2803,8 +2805,10 @@ def layered(request, *, harness: str | None = None, target: object = None,
     before the rows are laid, as the harness is: typed, else the preset's, else
     `[defaults]`', else the shipped one. A typed row, or one the preset sets, that this
     target doesn't take is refused here, though the flags' parser took it for another
-    target. `target`, when given, is the target laid for in place of the one the layers
-    name; the `target` row still holds the layers' value. With `some_target`, for a
+    target. An unavailable `comms_tools` is checked and left out, with one warning
+    when typed or set by the preset. `target`, when given, is the target laid for in
+    place of the one the layers name; the `target` row still holds the layers' value.
+    With `some_target`, for a
     reader that launches nothing, the rows laid are those some launch target of the
     harness takes (`catalog.offered_somewhere`), and the preset is checked as `check`
     checks it.
@@ -2871,12 +2875,17 @@ def layered(request, *, harness: str | None = None, target: object = None,
 
     rows = (catalog.offered_somewhere(harness, avail) if some_target
             else catalog.offered(harness, avail, target))
+    if catalog.COMMS_TOOLS in typed:
+        catalog.launcher()[catalog.COMMS_TOOLS].check(typed[catalog.COMMS_TOOLS])
+    if (catalog.COMMS_TOOLS not in rows
+            and (catalog.COMMS_TOOLS in typed or catalog.COMMS_TOOLS in chosen_preset)):
+        warnings.append("comms_tools is ignored: comms is not available for this launch")
     for key, value in typed.items():
         row = catalog.row(harness, key)
         if row is not None and (row.retired is not None or (
                 isinstance(value, str) and value in row.retired_values)):
             row.check(value)  # raises `catalog.Retired`, with what to do instead
-        if key not in rows:
+        if key not in rows and key != catalog.COMMS_TOOLS:
             if row is not None and row.settable:
                 why = (row.untaken(avail, harness) if some_target
                        else row.unoffered(avail, harness, target))

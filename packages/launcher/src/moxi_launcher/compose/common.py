@@ -375,7 +375,7 @@ class Context:
     comms_has_policy: bool = False
     comms_steered_by: frozenset[str] = frozenset()
     lead: str | None = None
-    comms_tools_wrappers: frozenset[str] = frozenset()
+    comms_tools_wrappers: frozenset[str] = field(default=frozenset(), kw_only=True)
     comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None

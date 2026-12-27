@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Launches that can't use comms accept and ignore `comms_tools` from presets,
+  `[defaults]`, `--comms-tools` and `--no-comms-tools`.
 - A launch row `comms_tools` (`--comms-tools` or `--no-comms-tools` for one launch, a
   seat, a project preset or `[defaults]`; off by default) gives the agent comms' message
   tools even where its shell can send: the launcher passes comms' wrapper `--comms-tools`
