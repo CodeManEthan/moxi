@@ -52,7 +52,8 @@ EXAMPLE_DIRS = ("skills", "agents")
 MODE_QUESTION = """\
 loadout: the global instruction file, global.md in your loadout folder, can reach every
 session of every harness, with global.<harness>.md beside it for one harness's own text
-(global.claude.md, global.codex.md, global.opencode.md). Choose how:
+(global.claude.md, global.codex.md, global.grok.md, global.opencode.md or global.pi.md).
+Choose how:
   off        loadout touches no global file (the default)
   managed    your own CLAUDE.md and AGENTS.md stay; loadout adds lines or a block that
              bring in global.md and the harness's part, and global remove takes exactly

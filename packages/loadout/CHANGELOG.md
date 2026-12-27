@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The module description, example manifest and setup prompt now include Grok.
 - The page checks whether Grok would read the same Claude files as in your terminal
   before it applies a change.
 - `moxi loadout add --harness` now handles Grok and Pi. An item previously added
