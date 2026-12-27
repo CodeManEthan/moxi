@@ -566,6 +566,7 @@ def test_status_shows_every_field(capsys):
     assert doc["rows"]["2"] == {"claude": 1} and doc["rows"]["subagents"] == {}
     assert doc["sources_read"] == 2 and doc["sources_not_read"] == 0
     assert doc["first_read"] is True and doc["filling"] is None
+    assert doc["old_sessions"] == {"state": "read", "before": None, "kept": 0}
     assert doc["rebuild_started_at"] is None and doc["tokenizer"] == index.TOKENIZER
     assert doc["dropped"] == 0 and doc["rebuilt"] is not None
     assert doc["waiting"] is None
@@ -576,7 +577,7 @@ def test_status_shows_every_field(capsys):
     code, out, _ = memory(capsys, "status")
     assert code == 0
     for start_ in ("index: generation", "rows: tier 1 claude 3, codex 1", "sources: 2 read",
-                   "last ingest: ", "backlog: ", "first full read: finished",
+                   "last ingest: ", "backlog: ", "old sessions: read",
                    "rebuild: none running", "last rebuild: started ",
                    "sessions: 2 (by launch kind: none 2); 0 with an identity"):
         assert any(line.startswith(start_) for line in out.splitlines()), start_
@@ -605,6 +606,25 @@ def test_status_counts_a_harness_with_no_root_as_nothing_behind(capsys):
 def test_status_with_no_index_exits_1_and_says_what_to_run(capsys):
     code, out, _ = memory(capsys, "status")
     assert code == 1 and out.startswith("index: none")
-    assert "moxi memory reindex" in out
+    assert "moxi install memory --setup-only" in out
     code, out, _ = memory(capsys, "status", "--json")
-    assert code == 1 and json.loads(out)["index"] == "missing"
+    doc = json.loads(out)
+    assert code == 1 and doc["index"] == "missing"
+    assert doc["old_sessions"] == {"state": "reading", "before": None, "kept": 0}
+    with contextlib.closing(state.connect()) as conn:
+        state.write_moment(conn, START)
+    assert "Run moxi memory ingest." in memory(capsys, "status")[1]
+
+
+def test_status_preserves_the_completed_newer_read_as_old_sessions_reopen(capsys):
+    with index.writer() as w, contextlib.closing(w.connect()) as conn:
+        index.meta_set(conn, "first_read", 1)
+        old_sessions.mark(conn, START)
+    code, out, _ = memory(capsys, "status")
+    assert code == 0
+    assert "old sessions: still to read the sessions left out earlier" in out
+    assert "first full read:" not in out
+    _, out, _ = memory(capsys, "status", "--json")
+    doc = json.loads(out)
+    assert doc["first_read"] is True and doc["filling"] is None
+    assert doc["old_sessions"] == {"state": "reading", "before": None, "kept": 0}

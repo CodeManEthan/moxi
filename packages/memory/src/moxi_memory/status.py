@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from . import index
-from .search import STATE, Filling, filling
+from .search import STATE, Filling, OldSessions, filling, old_session_scope
 
 #: `Status.index` for an index that was read, one that isn't there, and one that can't
 #: be read.
@@ -58,6 +58,8 @@ class Status:
       whole when no config could be read).
     - `first_read`: whether the first full read has finished; `filling`: how far it is
       while it hasn't.
+    - `old_sessions`: the switch, cutoff and any first read needed for the configured
+      scope. JSON includes the number of earlier sessions still searchable if counted.
     - `rebuilding`: the start time of a running rebuild (0.0 before it wrote its time),
       and `rebuild_pid` the process id it wrote, for information only.
     - `waiting`: the request waiting for the writer lock (`{"kind", "asked_at"}`, kind
@@ -110,6 +112,14 @@ class Status:
     rebuilt: float | None = None
     roots: dict[str, list[dict[str, object]]] = field(default_factory=dict)
     imported_from: str | None = None
+    old_sessions: OldSessions = OldSessions()
+    _old_session_fill: Filling | None = field(default_factory=lambda: Filling(0, None))
+    _old_session_kept: int | None = None
+    _removal: str | None = None
+
+    def old_session_detail(self) -> str:
+        return old_session_detail(self.old_sessions, self._old_session_fill,
+                                  self._removal, index_state=self.index)
 
     def to_json(self) -> dict[str, object]:
         """The status as plain JSON values. `rebuilding` is written `rebuild_started_at`,
@@ -119,7 +129,59 @@ class Status:
         out["rebuild_started_at"] = out.pop("rebuilding")
         out["filling"] = (None if self.filling is None else
                           {"sources_read": self.filling.read, "listed": self.filling.listed})
+        out["old_sessions"] = self.old_sessions.to_json(out.pop("_old_session_fill"))
+        out["old_sessions"]["kept"] = out.pop("_old_session_kept")
+        out.pop("_removal")
         return out
+
+
+def removal_detail(scope: OldSessions, running: index.Rebuilding | None, env=None) -> str | None:
+    """The removal in progress or the one still requested, if any."""
+    from . import old_sessions, state
+
+    if scope.is_on is not False or scope.imported_from is not None:
+        return None
+    removal = state.peek_removal_times(env)
+    if removal is None:
+        return None
+    _, tried_at = removal
+    if running is not None:
+        if running.started is not None and tried_at is not None and tried_at >= running.started:
+            return "being taken out now"
+        return "removal requested, rebuild running"
+    if tried_at is not None:
+        return f"removal still pending. Run {old_sessions.REMOVE_LINE} to retry"
+    return "to be taken out at the next read"
+
+
+def old_session_detail(scope: OldSessions, fill: Filling | None, removal: str | None, *,
+                       index_state: str = OK) -> str:
+    """The one line about old sessions in status and the doctor."""
+    from .clock import show
+
+    if removal is not None:
+        return removal
+    if scope.is_on is False:
+        if scope.imported_from is not None:
+            return "off in config (using an imported index)"
+        if scope.before is not None:
+            return f"off (from before {show(scope.before)})"
+        return "off"
+    if scope.is_on is None:
+        return "unknown (memory's config can't be read)"
+    if index_state == UNREADABLE:
+        return "unknown (the index can't be read)"
+    if fill is None:
+        return "read"
+    if fill.restarting:
+        return "still to read the sessions left out earlier"
+    detail = fill.detail()
+    if detail:
+        return f"not finished, {detail}"
+    if fill.read:
+        noun = "source" if fill.read == 1 else "sources"
+        return f"not finished, {fill.read} {noun} read so far"
+    return "not finished" if fill.has_retained else "not read yet"
 
 
 def _number(value: str | None, kind=float):
@@ -334,16 +396,21 @@ def backlog(conn, env: Mapping[str, str] | None = None) -> dict[str, int | None]
     return out
 
 
-def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -> Status:
+def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True,
+           with_old_count: bool = False) -> Status:
     """memory's state now. A missing or unreadable index is said in `index` and
-    `reason`, not raised. `with_backlog=False` skips listing the harness roots."""
+    `reason`, not raised. `with_backlog=False` skips listing the harness roots.
+    `with_old_count` counts earlier sessions still searchable while old sessions are off."""
     import sqlite3
 
-    from . import ingest
+    from moxi.config import ConfigError
 
-    out = Status()
+    from . import ingest, old_sessions, roots
+
+    out = Status(old_sessions=old_session_scope(env))
     out.prompt_note = _prompt_note_scope(env)
     running = index.rebuild_running(env)
+    out._removal = removal_detail(out.old_sessions, running, env)
     if running is not None:
         out.rebuilding = running.started if running.started is not None else 0.0
         out.rebuild_pid = running.pid
@@ -356,6 +423,8 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
         reader = index.open_read(env)
     except index.IndexMissing as exc:
         out.index, out.reason = MISSING, str(exc)
+        if with_old_count:
+            out._old_session_kept = 0
         _sessions_alone(out, env)
         return out
     except index.IndexUnreadable as exc:
@@ -376,17 +445,18 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
             out.last_walk = {k.removeprefix("last_walk."): float(v) for k, v in meta.items()
                              if k.startswith("last_walk.") and _number(v) is not None}
             out.first_read = meta.get("first_read") == "1"
-            out.filling = filling(conn)
             out.tokenizer = meta.get("tokenizer")
             out.imported_from = meta.get("imported_from") or None
             out.keeps_delivered = meta.get(index.DELIVERED_KEY) == "1"
             out.dropped = _number(meta.get("dropped"), int)
             out.kept = _number(meta.get("kept"), int)
-            from . import roots
-
             records = roots.read_all(conn)
             if with_backlog:
                 records = against_config(records)
+            progress = filling(conn, scope=out.old_sessions, records=records)
+            out._old_session_fill = progress
+            out.filling = (filling(conn, records=records)
+                           if progress is not None and progress.restarting else progress)
             out.roots = {h: [r.to_json() for r in recs] for h, recs in records.items()}
             out.rebuilt = _number(meta.get("rebuilt"))
             try:
@@ -399,6 +469,15 @@ def status(env: Mapping[str, str] | None = None, *, with_backlog: bool = True) -
                 out.sessions_unreadable = f"{state.path(env)}: {exc}"
             if with_backlog:
                 out.backlog = backlog(conn, env)
+            if with_old_count:
+                before = out.old_sessions.before
+                if before is not None:
+                    try:
+                        out._old_session_kept = old_sessions.count_kept(before, env, conn=conn)
+                    except (index.IndexUnreadable, sqlite3.DatabaseError, OSError, ConfigError):
+                        pass  # JSON leaves the count unknown if the files can't be checked.
+                elif out.old_sessions.is_on:
+                    out._old_session_kept = 0
         except sqlite3.DatabaseError as exc:
             out.index, out.reason = UNREADABLE, f"{reader.path}: {exc}"
     return out

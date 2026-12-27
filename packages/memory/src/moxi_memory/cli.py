@@ -972,7 +972,7 @@ def _status(args, out, prog: str) -> int:
     from . import index
     from . import status as stat
 
-    s = stat.status()
+    s = stat.status(with_old_count=args.json)
     if args.json:
         print(json.dumps(s.to_json()), file=out)
         return codes.OK if s.index == stat.OK else codes.ERROR
@@ -1010,13 +1010,7 @@ def _status(args, out, prog: str) -> int:
             if unknown:
                 line += f"; root not listable: {', '.join(unknown)}"
             print(line, file=out)
-        if s.first_read:
-            print("first full read: finished", file=out)
-        else:
-            fill = s.filling
-            of = f" of {fill.listed}" if fill and fill.listed is not None else ""
-            print(f"first full read: still filling, {fill.read if fill else 0}{of} "
-                  "sources read", file=out)
+    print(f"old sessions: {s.old_session_detail()}", file=out)
     if s.rebuilding is None:
         print("rebuild: none running", file=out)
     else:
@@ -1028,8 +1022,6 @@ def _status(args, out, prog: str) -> int:
     else:
         print(f"request waiting: {s.waiting['kind']}, asked {show(s.waiting['asked_at'])}",
               file=out)
-    if s.rebuilding is None and _is_removal_asked():
-        print("old sessions: to be taken out at the next read", file=out)
     print(_prompt_note_line(s.prompt_note), file=out)
     if s.index == stat.OK:
         if s.rebuilt is None:
@@ -1061,7 +1053,10 @@ def _status(args, out, prog: str) -> int:
               f"identity, {sessions['without_identity']} without", file=out)
     else:
         print("sessions: none recorded yet", file=out)
-    if s.index != stat.OK and s.rebuilding is None and index.pointer_fault() is None:
+    if s.index == stat.MISSING and s.rebuilding is None:
+        text, command = searching.missing_index(s.old_sessions)
+        print(f"{text} Run {command}.", file=out)
+    elif s.index == stat.UNREADABLE and s.rebuilding is None and index.pointer_fault() is None:
         print("run `moxi memory reindex` to build the index; it runs in the background",
               file=out)
     return codes.OK if s.index == stat.OK else codes.ERROR

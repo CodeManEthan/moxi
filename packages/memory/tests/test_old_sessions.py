@@ -3041,6 +3041,23 @@ def test_disable_and_reindex_and_status_say_that_old_sessions_go(moment_past, sp
     assert "until they are taken out, as you asked" in said and "remove" not in said
 
 
+def test_status_counts_earlier_sessions_in_json_and_shows_a_running_removal(
+        moment_past, capsys):
+    old_gone_and_new(moment_past)
+    turn_switch(on=False)
+    _, out, _ = memory(capsys, "status", "--json")
+    assert json.loads(out)["old_sessions"] == {"state": "off", "before": moment_past, "kept": 2}
+    ask_removal()
+    with index.writer() as writer, writer.rebuilding():
+        with contextlib.closing(state.connect()) as conn:
+            state.begin_removal(conn, relabel=False)
+        _, out, _ = memory(capsys, "status")
+    assert [line for line in out.splitlines() if line.startswith("old sessions:")] == [
+        "old sessions: being taken out now"]
+    _, out, _ = memory(capsys, "status")
+    assert f"old sessions: removal still pending. Run {old_sessions.REMOVE_LINE} to retry" in out
+
+
 ASKS = [["ingest"], ["ingest", "--all"], ["reindex"], ["reindex", "--relabel"]]
 
 

@@ -227,10 +227,20 @@ class Taken(NamedTuple):
     entries: frozenset[tuple[str, str]]
 
 
-def count_kept(moment: float, env: Mapping[str, str] | None = None) -> int:
+def count_kept(moment: float, env: Mapping[str, str] | None = None, *, conn=None) -> int:
     """How many sessions the index in use holds something of from before `moment`: 0 with no
-    index. Raises `index.IndexUnreadable` when it can't be read now."""
-    return len(to_take_out(moment, env).old)
+    index. Uses the open generation when given. Raises `index.IndexUnreadable` when
+    it can't be read now."""
+    if conn is not None:
+        with _damage_named(env):
+            old, untold = _old_in(conn, moment)
+            lost = without_file(untold, conn, env)
+        return len(old) + sum(harness != "codex" for harness, _session in lost)
+    try:
+        with index.open_read(env) as reader:
+            return count_kept(moment, env, conn=reader.conn)
+    except index.IndexMissing:
+        return 0
 
 
 def to_take_out(moment: float, env: Mapping[str, str] | None = None) -> Taken:
