@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import { agentsOf, authorsWords, cacheWords, CASES, countsOf, launchRoute, leadOf, markOf, namedInFull, noteText,
          operatorAddresses, parseMailState, parsePageRoster } from "../src/agents-model.ts";
 import { parseRoster } from "../src/feed.ts";
@@ -103,7 +103,8 @@ test("where Home's box opens, a name with mail and no session offers Launch firs
   assert.equal(got.case, "mail");
   assert.deepEqual(got.acts, [{ kind: "launch" }, { kind: "message", to: "builder-2" }]);
   assert.equal(launchRoute(got.name), boxRoute("name", got.name));
-  assert.equal(launchRoute("a/b c"), boxRoute("name", "a/b c"));
+  const name = "a/b c";
+  assert.deepEqual(boxAddress(`/m/ui/${launchRoute(name)}`), { state: "name", id: name });
   // A session on any address of the name, or a higher case, or no box to open (no launcher,
   // or the phone): no Launch.
   const held = only(roster([bound("builder-2"), row("builder-2@kestrel")], [waiting("builder-2@kestrel", 1, "16:30")]),

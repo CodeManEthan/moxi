@@ -203,9 +203,12 @@ address still opens it. turns' `Live sessions` names sessions this way.
 ## A module on Home
 
 Home, at `/m/ui/`, shows one main piece and a row per module with something to report.
-`/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
-the main piece reads which one and opens on that session, name or project. Any other
-`box` path is not Home. A module takes a seat there by announcing a component with
+An address that opens Home's box is Home too: `/m/ui/box/<state>/<id>`, where the state is
+`resume`, `name`, `project`, `seat`, `preset`, `again`, `edit-seat`, `edit-preset` or
+`edit-helper`, and the empty sheets `/m/ui/box/new/project-preset`, `/m/ui/box/new/helper`
+and `/m/ui/box/new/helper/<id>`. The main piece reads which one and opens on that session,
+name, project, preset, earlier launch or side sheet. Box paths use a tilde and two hex digits per
+escaped UTF-8 byte, as in `/m/ui/box/name/ops~2F2`. A module takes a seat there by announcing a component with
 `home_as` (`"main"`, `"row"`, `"facts"`, or a section of the desk: `"agents"`,
 `"projects"`, `"tools"` or `"log"`) and an `order`; a row component reports its line with a
 `moxi-home-row` event and Home draws it. The report may also carry `items`, what needs the

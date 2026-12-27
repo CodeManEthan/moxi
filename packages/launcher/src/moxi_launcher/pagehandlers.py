@@ -129,8 +129,10 @@ refused `no-cwd`: the server's own directory means nothing to the user. When not
 refuses it and its target isn't `terminal`, the preview issues a ticket: `<request
 id>.<expiry>.<hmac>`, an HMAC-SHA256 over the request as sent, its request id and its
 expiry, with a 32-byte key kept in `STATE/page.key` (0600, made at first use), living
-`page.launch_wait_s` seconds. A terminal launch gets the `moxi launcher run` command to
-copy instead, with `--leave-out ROW` for each row left out: the page never runs one, since
+`page.launch_wait_s` seconds. A preset opened by address sends its form version, and
+Run again on an address sends the resolution shown in its card. The preview refuses a
+changed answer and binds the accepted resolution to its ticket. A terminal launch gets
+the `moxi launcher run` command to copy instead, with `--leave-out ROW` for each row left out: the page never runs one, since
 it would take the server's place.
 
 `/api/launch` takes the request and its ticket. A ticket not issued for exactly this
@@ -140,7 +142,8 @@ again, as the presets file is now, and writes the request file
 `moxi-launcher-job launch <request id>` detached, then answers 202 with the status path
 `/api/launches?request=<request id>`, which shows the launch's row once it is written
 (with `slot_made` true when slots made a new slot for it), or the refusal the job recorded
-before it. A ticket used a second time is a 409, whether its
+before it. When the ticket binds a resolution, both the page server and the job check
+it against the values they resolve. A ticket used a second time is a 409, whether its
 request file is still there or the launch log already knows its id.
 
 `/api/resume` takes a session id, a slot in place of the launch's own, a brief or a brief
@@ -230,6 +233,7 @@ from . import identity
 from . import job
 from . import joiner
 from . import key_helper
+from . import launch_resolution
 from . import listing
 from . import names
 from . import parks
@@ -988,13 +992,15 @@ def modes(harness: str, identity: str | None,
 
 
 def form_laid(request: presets.Request, harness: str | None,
-              available: Callable[[str], bool]) -> presets.Layered:
+              available: Callable[[str], bool], *,
+              found: presets.Presets | None = None) -> presets.Layered:
     """The layers `/api/form` fills its rows from, for `harness` when one is asked: the
     rows some launch target of the harness takes (`presets.layered`'s `some_target`), since
     the page picks the target after it reads the form, the preset checked as `check`
     checks it. A request that check refuses is laid as a launch on the layers' target lays
     it, whose refusal, if it refuses too, is the form's."""
-    found = presets.read()
+    if found is None:
+        found = presets.read()
     try:
         return presets.layered(request, harness=harness, presets=found, available=available,
                                some_target=True)
@@ -1016,13 +1022,15 @@ def form(seat: str | None = None, project_preset: str | None = None,
     request = presets.Request(seat=seat or None, project_preset=project_preset or None)
     available = _available()
     try:
-        laid = form_laid(request, harness, available)
+        found = presets.read()
+        laid = form_laid(request, harness, available, found=found)
     except REFUSALS as exc:
         drawn = _form_harness(request, harness)
         return _up(harness=drawn, rows=[], modes=modes(drawn, identity, available),
-                   accounts=[], refused=_refusal(exc))
+                   accounts=[], form_version=None, refused=_refusal(exc))
     return _up(harness=laid.harness, rows=form_rows(laid),
                modes=modes(laid.harness, identity, available), accounts=form_accounts(laid),
+               form_version=launch_resolution.form(found, _named_preset(found, seat, project_preset)),
                refused=None)
 
 
@@ -1036,7 +1044,7 @@ def read_form(call: Any) -> dict[str, Any]:
         except Exception as exc:
             return _failed(exc, "reading the launch form failed",
                            harness=_shipped_harness(), rows=[], modes=[], accounts=[],
-                           refused=None)
+                           form_version=None, refused=None)
 
 
 # -- the launch log -------------------------------------------------------------------------
@@ -2311,13 +2319,15 @@ def page_key(env: Mapping[str, str] | None = None) -> bytes:
 def canonical(body: Mapping[str, Any], request_id: str, expires: int) -> bytes:
     """The request a ticket is issued for, as the bytes it signs: the preset, the values,
     the rows left out and the rows filled in (each sorted) and `off_posture` as the page
-    sent them, the request id and the expiry."""
+    sent them, the request id, the expiry and the resolution when the preview bound one."""
     asked = {"seat": body.get("seat"), "project_preset": body.get("project_preset"),
              "values": body.get("values") or {},
              "leave_out": sorted(body.get("leave_out") or []),
              "off_posture": bool(body.get("off_posture", False)),
              "filled": sorted(body.get("filled") or []),
              "request_id": request_id, "expires": expires}
+    if body.get("resolution") is not None:
+        asked["resolution"] = body["resolution"]
     return json.dumps(asked, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False).encode()
 
@@ -2445,7 +2455,8 @@ def _named_preset(found: presets.Presets, seat: str | None,
     return None
 
 
-def launch_request(body: Mapping[str, Any], request_id: str):
+def launch_request(body: Mapping[str, Any], request_id: str, *,
+                   preset_book: presets.Presets | None = None):
     """The `api.LaunchRequest` the page's `body` asks for, under `request_id`, marked
     `from_page`, and the words of its `moxi launcher run` command, which carry no such
     mark.
@@ -2481,7 +2492,11 @@ def launch_request(body: Mapping[str, Any], request_id: str):
         if name in values:
             raise _both(name)
     available = _available()
-    found = presets.read()
+    found = presets.read() if preset_book is None else preset_book
+    form_version = body.get("form_version")
+    if form_version is not None and form_version != launch_resolution.form(
+            found, _named_preset(found, seat, project_preset)):
+        raise launch_resolution.Changed()
     asked = presets.Request(seat=seat, project_preset=project_preset)
     harness = values.get("harness") or presets.harness_of(
         replace(asked, left_out=tuple(asked_out)), presets=found)
@@ -2939,7 +2954,7 @@ def _previewed(**answer: Any) -> dict[str, Any]:
              "identity": None, "scope": None, "identity_filled": False, "argv": [],
              "stamps": [], "first_turn": None, "not_applied": [], "warnings": [],
              "left_out": [], "removes": [], "children": [], "command": None,
-             "request_id": None, "ticket": None, "expires_at": None}
+             "request_id": None, "ticket": None, "expires_at": None, "resolution": None}
     return {**empty, **answer}
 
 
@@ -2985,15 +3000,16 @@ def key_overridden(composition: Any) -> dict[str, Any] | None:
     return None if found is None else _refusal(found)
 
 
-def _previewing(body: Mapping[str, Any], request_id: str):
+def _previewing(body: Mapping[str, Any], request_id: str, *, compare: bool = False):
     """The page's `body` as a launch under `request_id`: the request and its command's
     words, its resolved values, its composition, the refusals `api.check` finds, and
     whether a project preset's name sequence filled its identity. When it did, that same
     identity is pinned onto the preview and check requests and added as `--identity <name>`
-    to the copied command. Raises a refusal the request, the resolver or the composer
-    meets."""
-    request, words = launch_request(body, request_id)
-    resolved = job.placed(request)
+    to the copied command. With `compare`, the result includes a version of the
+    composed resolution. Raises a refusal the request, the resolver or the composer meets."""
+    found = presets.read() if compare else None
+    request, words = launch_request(body, request_id, preset_book=found)
+    resolved = job.placed(request, preset_book=found)
     identity_filled = bool(resolved.identity
                            and resolved.sources.get("identity") == presets.FILLED)
     pinned = request
@@ -3004,9 +3020,12 @@ def _previewing(body: Mapping[str, Any], request_id: str):
             filled=tuple(dict.fromkeys([*request.filled, "identity"])),
         )
         words = _with_identity_flag(words, resolved.identity)
-    composition = api.preview(pinned)
+    if compare:
+        composition, version = api.preview_resolution(pinned, preset_book=found)
+    else:
+        composition, version = api.preview(pinned), None
     checked = [_refusal(found) for found in api.check(pinned)]
-    return request, words, resolved, composition, checked, identity_filled
+    return request, words, resolved, composition, checked, identity_filled, version
 
 
 def _preview_child(child: children.Child) -> dict[str, Any]:
@@ -3042,9 +3061,13 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
     target isn't `terminal`, a ticket to launch it. A terminal launch is answered with the command to
     copy instead."""
     request_id = str(uuid.uuid4())
+    expected = body.get("resolution")
+    compare = expected is not None or body.get("form_version") is not None
     try:
-        request, words, resolved, composition, checked, identity_filled = _previewing(
-            body, request_id)
+        request, words, resolved, composition, checked, identity_filled, version = _previewing(
+            body, request_id, compare=compare)
+        if expected is not None and version != expected:
+            raise launch_resolution.Changed()
     except REFUSALS as exc:
         return _previewed(refused=[_refusal(exc)])
     terminal = composition.target == "terminal"
@@ -3054,6 +3077,8 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
              else None)
     signed = (_with_filled_identity(body, resolved.identity)
               if identity_filled and resolved.identity else body)
+    if compare:
+        signed = {**signed, "resolution": version}
     issued, expires_at = (None, None) if refused or terminal else ticket(signed, request_id)
     return _previewed(
         refused=refused, harness=composition.harness, mode=composition.mode,
@@ -3066,7 +3091,7 @@ def previewed(body: Mapping[str, Any]) -> dict[str, Any]:
         removes=list(composition.unset_env),
         command=_command(words) if terminal else None,
         request_id=None if issued is None else request_id, ticket=issued,
-        expires_at=expires_at)
+        expires_at=expires_at, resolution=version)
 
 
 def _unexpected(err: BaseException, what: str) -> dict[str, Any]:
@@ -3148,7 +3173,7 @@ def read_recents(call: Any) -> dict[str, Any]:
 
 
 def _not_again(refused: dict[str, Any]) -> dict[str, Any]:
-    return _up(request=None, shows=None, refused=refused)
+    return _up(request=None, shows=None, refused=refused, resolution=None)
 
 
 def danger(harness: str, values: Mapping[str, object]) -> list[str]:
@@ -3188,7 +3213,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
             found = again
     if isinstance(found, dict):
         return _not_again(found)
-    values, leave_out, resolved, composition, defaults = found
+    values, leave_out, resolved, composition, defaults, version = found
     off = presets.off_posture_rows(resolved.harness, resolved.values, resolved.sources,
                                    defaults, given=resolved.settings,
                                    persons=resolved.persons_launch)
@@ -3202,7 +3227,7 @@ def recent(query: Mapping[str, Any]) -> dict[str, Any]:
                "project_key": resolved.project_key, "off_posture": off,
                "danger": danger(resolved.harness, resolved.values),
                "not_offered": handed["not_offered"]},
-        refused=None)
+        refused=None, resolution=version)
 
 
 def _again_on(handed: Mapping[str, Any], target: str, slot: object,
@@ -3219,15 +3244,15 @@ def _again_on(handed: Mapping[str, Any], target: str, slot: object,
         leave_out.append("slot")
     asked = {**handed, "values": values, "leave_out": leave_out}
     try:
-        request, _, resolved, composition, checked, _ = _previewing(
-            body_of({**asked, "off_posture": True}), str(uuid.uuid4()))
+        request, _, resolved, composition, checked, _, version = _previewing(
+            body_of({**asked, "off_posture": True}), str(uuid.uuid4()), compare=True)
         defaults = presets.layered(request, available=available).defaults
     except REFUSALS as exc:
         return _refusal(exc)
     refused = _refusals(checked, composition)
     if refused:
         return refused[0]
-    return values, leave_out, resolved, composition, defaults
+    return values, leave_out, resolved, composition, defaults, version
 
 
 def read_recent(call: Any) -> dict[str, Any]:
@@ -3238,7 +3263,7 @@ def read_recent(call: Any) -> dict[str, Any]:
             return recent(call.query)
         except Exception as exc:
             return _failed(exc, "reading a recent launch failed", request=None, shows=None,
-                           refused=None)
+                           refused=None, resolution=None)
 
 
 # -- /api/launch ----------------------------------------------------------------------------
@@ -3282,8 +3307,13 @@ def launched(body: Mapping[str, Any]) -> Any:
     if refused is not None:
         return {"refused": refused, "command": None}
     try:
-        request, words = launch_request(body, request_id)
-        resolved = job.placed(request)
+        if body.get("resolution") is None:
+            request, words = launch_request(body, request_id)
+            resolved = job.placed(request)
+        else:
+            request, words, resolved, _, _, _, version = _previewing(body, request_id, compare=True)
+            if version != body["resolution"]:
+                raise launch_resolution.Changed()
     except REFUSALS as exc:
         return {"refused": _refusal(exc), "command": None}
     if resolved.target == "terminal":
@@ -3296,6 +3326,7 @@ def launched(body: Mapping[str, Any]) -> Any:
         "project_preset": request.project_preset, "typed": dict(request.typed),
         "extra": list(request.extra), "left_out": list(request.left_out),
         "filled": list(request.filled), "off_posture": request.off_posture,
+        **({"resolution": body["resolution"]} if body.get("resolution") is not None else {}),
     })
 
 

@@ -332,6 +332,7 @@ from . import first
 from . import handoffs
 from . import identity
 from . import key_helper
+from . import launch_resolution
 from . import lead as lead_mod
 from . import live
 from . import memory_seat
@@ -752,6 +753,8 @@ class LaunchRequest:
     queue_dirs_line: str | None = None
     #: Where `extra` came from, for a refusal that must name it.
     extra_source: str = "the API"
+    #: The version Home showed, checked against the resolution that actually starts.
+    resolution: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -951,6 +954,7 @@ def launch(request, *, env: Mapping[str, str] | None = None,
             declaration, launch_name(resolved),
             nameless_ok=bool(getattr(request, "declaration_nameless_ok", False)))
         _check_declaration(declaration, declared_check, env)
+    unnamed = resolved
     resolved = _named(request, resolved, env)
     found_lead = lead_mod.find(request, resolved, env=caller)
 
@@ -969,6 +973,9 @@ def launch(request, *, env: Mapping[str, str] | None = None,
         return targets.runnable(made, made_env), made_env, located
 
     composition, launch_env, located = composed()
+    expected = getattr(request, "resolution", None)
+    if expected is not None and launch_resolution.version(unnamed, composition) != expected:
+        raise launch_resolution.Changed()
     target = targets.get(composition.target)
     reading = None
     key_refusal = key_helper.refusal(composition, launch_env)
@@ -1133,13 +1140,22 @@ def preview(request, *, env: Mapping[str, str] | None = None,
     preview reads of it (`start_preview.LaunchStart`). With `read_only_log`, name
     lookups read the launch log without migrating it. It counts nothing: `start_count`
     does."""
+    return preview_resolution(request, env=env, read_only_log=read_only_log)[0]
+
+
+def preview_resolution(request, *, env: Mapping[str, str] | None = None,
+                       preset_book: presets.Presets | None = None,
+                       read_only_log: bool = False) -> tuple[Composition, str | None]:
+    """The preview and, with a supplied preset reading, the version of its resolution."""
     from . import children, start_preview, start_text
 
     bad_id = (_request_id_refusal(getattr(request, "request_id", None))
               or _stamps_refusal(request))
     if bad_id is not None:
         raise bad_id
-    resolved = _resolve(request, env, rewritten_allowed=False, read_only_log=read_only_log)
+    resolved = _resolve(request, env, rewritten_allowed=False, preset_book=preset_book,
+                        read_only_log=read_only_log)
+    unnamed = resolved
     reuse_parent = _reuse_parent(request, resolved, env)
     resolved = _named(request, resolved, env, read_only_log=read_only_log)
     caller = dict(os.environ if env is None else env)
@@ -1160,9 +1176,11 @@ def preview(request, *, env: Mapping[str, str] | None = None,
     seat = tuple(f"start context: {line}" for line in lines)
     begun = start_preview.launch_start(composition, resolved,
                                        is_fork=bool(_fork_of(request)))
-    return dataclasses.replace(
+    composed = dataclasses.replace(
         composition, start_plan=start, launch_start=begun,
         warnings=_warnings(resolved, composition) + seat)
+    version = launch_resolution.version(unnamed, composed) if preset_book is not None else None
+    return composed, version
 
 
 def start_count(request, composition: Composition, *,
@@ -1461,11 +1479,13 @@ def _refuse_passed_words(request, resolved, *, rewritten_allowed: bool = True) -
 
 def _resolve(request, env: Mapping[str, str] | None = None, *,
              draw_name: bool = True, rewritten_allowed: bool = True,
+             preset_book: presets.Presets | None = None,
              read_only_log: bool = False):
     if getattr(request, "replay", False):
         return _replayed(request, env)
     resolved = accounts.apply(
-        presets.resolve(request, env=env, draw_name=draw_name, read_only_log=read_only_log), env,
+        presets.resolve(request, env=env, draw_name=draw_name,
+                        read_only_log=read_only_log, presets=preset_book), env,
         choice=getattr(request, "account_choice", None),
         caller_env=getattr(request, "account_caller_env", None),
         rotation_account=getattr(request, "rotation_account", None),
