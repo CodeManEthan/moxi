@@ -5,6 +5,7 @@
 - Doctor explains memory cap, memory gate and registered Python environment problems
   in plain language, with commands shown separately where they can run on their own.
   New records of failed service or socket restarts carry their own explanation.
+- The terminal record includes Grok's two switches for reading Claude's files.
 - `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
   collection's lock state with a deadline and without starting an unlock prompt.
 - On macOS a run in launchd's own session whose starter has ended is cut off. The first

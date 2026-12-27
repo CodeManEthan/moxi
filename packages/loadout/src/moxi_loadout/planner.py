@@ -29,7 +29,7 @@ symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
 
 Targets: user scope takes the harness row's folder for the kind; project scope takes
 `<root>/<project_folders[harness][kind]>/<name>`. A Markdown agent file goes to Claude (and
-to a harness row the core's table adds) as it is and to Codex and OpenCode as a generated
+to a harness row the core's table adds) as it is and to Codex, OpenCode and Grok as a generated
 file (`moxi_loadout.convert`) under `STATE/loadout/generated/<harness>/` (a project's under
 a folder named for its root). A Codex `.toml` agent goes to Codex as it is, and to no
 other harness: for each other one its want reads `off`, saying that harness doesn't read
@@ -151,6 +151,10 @@ class Want:
     #: that.
     partly: str = ""
     mendable: bool = False
+    #: The Claude file that supplies Grok's shared text in if-absent mode.
+    borrowed_global: Path | None = None
+    #: The placer still records Grok's global file, which was edited at its target.
+    edited_placement: bool = False
 
     @property
     def scope(self) -> str:
@@ -223,6 +227,8 @@ class Plan:
     copies: set[str] | None = None
     #: The harness table's names, in its order: the harnesses every item is planned for.
     harnesses: list[str] = field(default_factory=list)
+    #: The core's harness table, by name, whose folders win over loadout's own.
+    table: dict = field(default_factory=dict)
     #: Each project section's root, by the section's name, for those that resolved.
     roots: dict[str, str] = field(default_factory=dict)
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
@@ -301,12 +307,12 @@ def build(manifest: Manifest, machine, data: dict, *,
     from moxi import place
 
     rows, skipped = place.harnesses()
-    # A harness the core's table has no folder for (Pi) is loadout's own adapter row, and
+    # A harness the core's table has no folder for (Pi, Grok) is loadout's own adapter row, and
     # its placements get an explicit destination (`harness.place_dir`).
     every = takes.names(rows)
     given = [h for h in every if h not in absent]
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=every, project_dirs=dict(machine.project_dirs), absent=absent,
+                harnesses=every, table=rows, project_dirs=dict(machine.project_dirs), absent=absent,
                 scope=scope, planned=planned or {})
     plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
@@ -351,7 +357,8 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
 
     source = Path(manifest.global_file)
     names = [h for h in every if h in hz.HARNESSES]
-    mine = {place.target_key(p.path) for p in place.status(OWNER) if p.state != "modified"}
+    states = placed_states()
+    mine = {path for path, state in states.items() if state != "modified"}
     dests = {h: hz.global_file(h) for h in names}
     occupied = {h for h in names if os.path.lexists(dests[h])
                 and not _placed_here(dests[h], mine, source, globalfile.generated_path(h))}
@@ -378,6 +385,8 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
         if manifest.global_mode != "if-absent":
             out.pop()
             continue
+        if h == "grok":
+            want.edited_placement = edited(place.target_key(dest), "copy", states)
         if h in blocked:
             want.state, want.reason, want.code = "blocked", blocked[h], REFUSED
             want.carried = () if h in occupied else _global_items(plan, h, None, dest)
@@ -388,7 +397,7 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
             want.carried = _global_items(plan, h, None, dest)
             continue
         part = in_use.get(h)
-        if h in occupied or part is None:
+        if (h in occupied and not want.edited_placement) or part is None:
             want.item = Item(source, h, dest.name, "agent", dest=dest)
             continue
         try:
@@ -534,11 +543,14 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
             source = _generated(plan, want, root, name, source, text)
     elif kind == "agent" and convert.converter(harness) is not None:
         source, filename = _generate(plan, want, root, name, source, fields, body)
+        if want.state == "blocked":
+            return _carry(plan, want, want.state, want.reason, want.code,
+                          filename=_filename(kind, name, harness), root=root, machine=machine)
         if want.state is not None:
             return want
         held = False
     if root is None:
-        dest = _own_dest(harness, kind, filename)
+        dest = _own_dest(plan, harness, kind, filename)
     else:
         project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
         if project_dir is None:
@@ -595,16 +607,16 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
     want.item = Item(want.source, want.harness, skill,
-                     dest=_own_dest(want.harness, "skill", skill))
+                     dest=_own_dest(plan, want.harness, "skill", skill))
     return want
 
 
-def _own_dest(harness: str, kind: str, filename: str) -> Path | None:
+def _own_dest(plan: Plan, harness: str, kind: str, filename: str) -> Path | None:
     """Where `filename` goes at user scope for a harness loadout places for by itself;
     None where the core's harness table gives the folder."""
     from moxi_loadout import harness as hz
 
-    place_dir = hz.place_dir(harness, kind)
+    place_dir = hz.place_dir(harness, kind, plan.table)
     return None if place_dir is None else place_dir / filename
 
 
@@ -704,13 +716,17 @@ def _why(exc) -> str:
 def _generate(plan: Plan, want: Want, root, name, source, fields, body):
     """The generated file of Markdown agent `name` for `want.harness` (`_generated`).
     Returns its path and the placed file name. Where nothing is left for the agent to do
-    there, `want` reads `off` and has no file."""
+    there, `want` reads `off` and has no file, and where its source lacks what the harness
+    requires, `blocked`."""
     harness = want.harness
     extra = plan.manifest.item("agent", name).get(harness)
     there = () if harness != "opencode" else (_added(plan, root),)
     made = convert.converter(harness)(name, fields, body, extra, *there)
     if made.off:
         want.state, want.reason = "off", made.off
+        return source, ""
+    if made.blocked:
+        want.state, want.reason, want.code = "blocked", made.blocked, REFUSED
         return source, ""
     path = _generated(plan, want, root, name, source, made.text)
     want.partly, want.mendable = made.partly, made.mendable
@@ -876,6 +892,8 @@ def state_of(want: Want) -> tuple[str, str, int]:
     the state gives if it is left so."""
     if want.state is not None:
         return want.state, want.reason, want.code
+    if want.borrowed_global is not None:
+        return "ok", f"reads the shared text in {want.borrowed_global}", 0
     step = want.step
     if step is None:
         return "off", "", 0
@@ -883,6 +901,9 @@ def state_of(want: Want) -> tuple[str, str, int]:
         return "ok", f"{want.module} placed it; install takes it over", 0
     if want.commit is not None:
         return "would-commit", want.commit, REFUSED
+    if want.edited_placement and step.action == "refuse":
+        return ("modified", f"{step.target} was edited by hand; run moxi loadout install "
+                "--replace global:global@grok to replace it", REFUSED)
     if want.kind == GLOBAL_KIND and step.action == "refuse" \
             and step.cause in ("occupant", "tracked"):
         return "ok", f"{step.target} is there already; if-absent leaves it", 0
@@ -953,10 +974,14 @@ def replaceable(want: Want) -> bool:
         return False
     if want.generated is not None and want.generated[2] == "modified":
         return True
+    if want.edited_placement:
+        return step.action == "refuse" and step.cause == "occupant"
     return want.kind != GLOBAL_KIND and step.action == "refuse" and step.cause == "occupant"
 
 
 def target_of(want: Want) -> str | None:
+    if want.borrowed_global is not None:
+        return str(want.borrowed_global)
     return None if want.step is None or want.step.target is None else str(want.step.target)
 
 
