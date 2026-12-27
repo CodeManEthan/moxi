@@ -69,12 +69,16 @@ repo, branch, build id) and the rules that were proven. A dry run writes nothing
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import time
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 
 from moxi import exit as exits
 from moxi import files, owned, times
@@ -116,6 +120,9 @@ FINISH_PROVEN = ("A", "B")
 #: The acts of the sweep's log.
 RENAMED = owned.RENAMED
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+#: No log is known to be readable: every one is read.
+_NONE: Mapping[Path, bool] = MappingProxyType({})
 
 
 class Running(RoundsError):
@@ -276,11 +283,15 @@ def _trash_log(env=None) -> owned.TrashLog:
     return owned.TrashLog(removal.trash_dir(env), log_file(env), LOG_MAX_BYTES)
 
 
-def account(*, settings=None) -> Swept:
+def account(*, settings=None, readable: Mapping[Path, bool] = _NONE) -> Swept:
     """The dry run: what a removing run would take and what it would keep, and why.
-    Takes no lock and writes nothing; the doctor's row reads it."""
+    Takes no lock and writes nothing; the doctor's row reads it. `readable` are the round
+    logs the caller has found to read as a round's, each with whether its round has
+    ended: of these, only those that can say anything of a folder still on this machine
+    are folded (`_names_a_place`), with the same answer. A removing run reads every
+    log."""
     settings = own.load() if settings is None else settings
-    return _sweep(settings, removing=False)
+    return _sweep(settings, removing=False, readable=readable)
 
 
 def run(*, remove: bool, settings=None) -> Swept:
@@ -314,9 +325,9 @@ def _now() -> float:
     return time.time()
 
 
-def _sweep(settings, *, removing: bool) -> Swept:
+def _sweep(settings, *, removing: bool, readable: Mapping[Path, bool] = _NONE) -> Swept:
     began = _monotonic()
-    records = _records(settings)
+    records = _records(settings, readable=readable)
     trash, timed_out = _trash(removing=removing, began=began)
     processes = owned.Processes()
     leftovers = []
@@ -400,7 +411,26 @@ class _Records:
     unreadable: tuple[str, ...]
 
 
-def _records(settings) -> _Records:
+#: A worktree or scratch folder as an event's line in a log names it.
+_NAMED_PLACE = re.compile(rb'"(?:%s|%s)"\s*:\s*("(?:[^"\\]|\\.)*")' % (
+    removal.WORKTREE.encode(), removal.SCRATCH.encode()))
+
+
+def _names_a_place(project: str, slug: str, path: Path, *, ended: bool) -> bool:
+    """Whether the round's log `path` can say anything of a folder here: its text names a
+    worktree or scratch folder that is there, or the round has `ended` and something is
+    in the folder of its steps' scratch folders. A log that can't be looked at counts as one that can."""
+    try:
+        with suppress(FileNotFoundError):
+            if ended and os.listdir(places.step_scratch_place(project, slug, "step").parent):
+                return True
+        named = set(_NAMED_PLACE.findall(path.read_bytes()))
+        return any(os.path.lexists(places.expand_home(json.loads(one))) for one in named)
+    except (OSError, ValueError):
+        return True
+
+
+def _records(settings, *, readable: Mapping[Path, bool] = _NONE) -> _Records:
     homes, unresolved = folders.homes(settings)
     candidates, held, unreadable = [], {}, []
     for exc in unresolved:
@@ -409,8 +439,12 @@ def _records(settings) -> _Records:
     for home in homes:
         for slug in folders.slugs(home.rounds_dir):
             name = f"{home.project}/{slug}"
+            path = log.round_log(home.round_dir(slug))
+            if path in readable and not _names_a_place(home.project, slug, path,
+                                                       ended=readable[path]):
+                continue
             try:
-                events = log.read_round(log.round_log(home.round_dir(slug)))
+                events = log.read_round(path)
             except NoLog:  # removed since the folder was listed
                 continue
             except Unreadable as exc:

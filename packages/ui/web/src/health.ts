@@ -1,8 +1,10 @@
 // <moxi-ui-health>: the shell's own row on Home. It says in one line whether the doctor's
 // checks pass, from the run the shell keeps (the topic `ui.checks`), and reports that line
 // to Home with a `moxi-home-row` event. Home sets the attribute `open` to show it in
-// place: then it lists only the checks that fail or warn, each with its fix, and a foot
-// with the way to the full list and `Check again`.
+// place: then it lists only the checks that fail or warn, each with its sentence (its
+// detail when it has none) and its fix, and a foot with the way to the full list and
+// `Check again`. A fix's words are text; its command, or a fix given whole, is code with
+// `Copy`, which takes that alone.
 //
 // A `Check again` that held the focus hands it to `Checking…` while the run lasts and
 // takes it back when the run ends, so the focus stays in the row when the row moves.
@@ -15,7 +17,7 @@
 import { css, html, LitElement, nothing } from "lit";
 import { api, gateway, navigate, subscribe, times } from "/m/ui/client.js";
 
-import { clock, healthEntries, healthLine, healthRest, runFailed } from "./health-model.ts";
+import { clock, dimDetail, firstLine, fixView, healthEntries, healthLine, healthRest, runFailed } from "./health-model.ts";
 import type { Checks, HealthEntry } from "./health-model.ts";
 
 const TAG = "moxi-ui-health";
@@ -39,6 +41,8 @@ export class HealthRow extends LitElement {
     .more { font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     .failing { font-weight: 600; }
     code { font: 12px/18px var(--moxi-font-mono); color: var(--moxi-text); }
+    .w { margin-right: 8px; }
+    .only { color: var(--moxi-text); }
     .foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 18px; padding: 8px 0 3px;
             border-top: 1px solid var(--moxi-border); font-size: 13px; line-height: 18px; color: var(--moxi-text-dim); }
     .sep { margin: 0 8px; }
@@ -158,12 +162,16 @@ export class HealthRow extends LitElement {
 
   #entry(entry: HealthEntry) {
     const where = `${entry.module} · ${entry.name}`;
+    const first = firstLine(entry);
+    const detail = dimDetail(entry);
+    const fix = fixView(entry);
     return html`<div class="check" data-check=${`${entry.module}.${entry.name}`}>
-      <div class="line first"><span>${entry.detail ?? where}</span>${this.#state(entry)}</div>
-      ${entry.detail ? html`<div class="line more"><span>${where}</span><span></span></div>` : nothing}
-      ${entry.fix ? html`<div class="line more"><span><code>${entry.fix}</code></span>
+      <div class="line first"><span>${first ?? where}</span>${this.#state(entry)}</div>
+      ${first ? html`<div class="line more"><span>${where}${detail ? ` · ${detail}` : ""}</span><span></span></div>` : nothing}
+      ${fix.code === null && fix.words ? html`<div class="line more"><span class="only" data-line="fix-words">${fix.words}</span><span></span></div>` : nothing}
+      ${fix.code ? html`<div class="line more"><span>${fix.words ? html`<span class="w" data-line="fix-words">${fix.words}</span>` : nothing}<code>${fix.code}</code></span>
         <button type="button" aria-label=${`Copy the fix for ${entry.name}`}
-          @click=${() => this.#copy(entry.fix as string)}>${this.copied === entry.fix ? "Copied" : "Copy"}</button></div>` : nothing}
+          @click=${() => this.#copy(fix.code as string)}>${this.copied === fix.code ? "Copied" : "Copy"}</button></div>` : nothing}
     </div>`;
   }
 

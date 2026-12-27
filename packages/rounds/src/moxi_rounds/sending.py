@@ -30,7 +30,8 @@ lifeline; every part of the exchange is a frame (`frames`). In order:
    the worktree holds now (its path, its `sha256` as read here, its bytes), then
    `frames.FILES_END`. stdin then stays open, unused.
 4. **The run**: `frames.NOT_READY` (a brought file, a preflight line or the far tree
-   failed) raises `NotReady`; `frames.STARTED`, then the command's output, kept in
+   failed) raises `NotReady`; `frames.STARTED`, which says the preflight lines passed
+   (kept for the doctor, `preflight_passes`), then the command's output, kept in
    memory and written whole to the output file (`files.atomic_write`) every
    `LOG_EVERY_S` while output not yet written waits, whether more arrives or not, at
    each waiting line and at the end, so the file trails the output received by up to
@@ -76,7 +77,7 @@ from pathlib import Path
 
 from moxi import files, proc
 
-from . import check_line, checking, frames, serving, write
+from . import check_line, checking, frames, preflight_passes, serving, write
 from .errors import RoundsError
 from .gitreads import Git
 
@@ -657,6 +658,7 @@ class _Exchange:
                 raise self.lost(f"a {kind} frame came where the refs were due")
 
     def not_ready(self, value: Mapping) -> NotReady:
+        preflight_passes.failed(self.name, self.host, str(self.request.get("repo")))
         reason = str(value.get("reason"))
         tail = value.get("tail")
         if tail:
@@ -722,6 +724,9 @@ class _Exchange:
                 started = True
                 deadline = (time.monotonic() + float(self.request["timeout_s"])
                             + checking.GRACE_S + BACKSTOP_S)
+                if self.request.get("preflight"):
+                    preflight_passes.passed(self.name, self.host, str(self.request["repo"]),
+                                            self.request["preflight"])
             elif kind == frames.RESULT:
                 return value
             else:

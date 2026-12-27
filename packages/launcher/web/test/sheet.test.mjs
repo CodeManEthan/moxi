@@ -231,13 +231,68 @@ test("an empty list the preset holds stays when another row is saved, and emptyi
   assert.equal(body.values.model, "sonnet");
   assert.equal(body.values.skills, undefined);
   assert.equal(body.cleared.includes("skills"), false);
-  assert.equal(body.was.skills, "");
+  assert.deepEqual(body.was.skills, []);
   assert.ok(body.was_rows.includes("skills"));
   sheet = open(["review"]);
   sheet = editField(sheet, sheet.fields.find((item) => item.name === "skills"), { name: "skills", remove: "review" });
   body = presetSave(sheet);
   assert.equal(body.values.skills, undefined);
   assert.ok(body.cleared.includes("skills"));
+});
+
+test("an empty list the preset holds goes in a save's and a removal's was as an empty list", () => {
+  const listed = [...FIELDS, field("start_text_off", { type: "list", group: "config", label: "Start text off" })];
+  const held = preset("seat", "scout", { harness: "claude", start_text_off: null, brief: null, unknown_row: null });
+  const filled = form([row("harness", "claude", "preset"), row("start_text_off", null, "preset"),
+    row("brief", null, "preset", { withheld: true })]);
+  const sheet = adoptForms(openSheet(held), presentFields(listed, filled, { kind: "seat", name: "scout" }), filled, form([]), false);
+  for (const body of [presetSave(editName(sheet, "scout-2")), presetRemove(sheet)]) {
+    assert.deepEqual(body.was.start_text_off, []);
+    assert.equal(body.was.brief, "");
+    // A row whose field the sheet does not know is named alone.
+    assert.equal(Object.hasOwn(body.was, "unknown_row"), false);
+    assert.deepEqual(body.was_rows, ["harness", "start_text_off", "brief", "unknown_row"]);
+  }
+  // Before the form arrives no field is known, so such a row is named alone.
+  const early = presetRemove(openSheet(held));
+  assert.deepEqual(early.was, { harness: "claude" });
+  assert.deepEqual(early.was_rows, ["harness", "start_text_off", "brief", "unknown_row"]);
+});
+
+test("emptying start_text_off sends [] over a list from the defaults and clears it without one", () => {
+  const listed = [...FIELDS, field("start_text_off", { type: "list", group: "config", label: "Start text off" }),
+    field("skills", { type: "list", group: "config", label: "Skills" })];
+  const open = (base) => {
+    const held = preset("seat", "scout", { harness: "claude", start_text_off: ["memory"], skills: ["review"] });
+    const filled = form([row("harness", "claude", "preset"), row("start_text_off", ["memory"], "preset"),
+      row("skills", ["review"], "preset")]);
+    return adoptForms(openSheet(held), presentFields(listed, filled, { kind: "seat", name: "scout" }), filled, base, false);
+  };
+  const emptied = (sheet) => {
+    let out = editField(sheet, sheet.fields.find((item) => item.name === "start_text_off"), { name: "start_text_off", remove: "memory" });
+    out = editField(out, out.fields.find((item) => item.name === "skills"), { name: "skills", remove: "review" });
+    return presetSave(out);
+  };
+  // `[defaults]` names one: the emptied list goes as it is, and another emptied list clears.
+  let body = emptied(open(form([row("harness", "claude", "shipped"), row("start_text_off", ["notes"], "defaults"),
+    row("skills", [], "shipped")])));
+  assert.deepEqual(body.values.start_text_off, []);
+  assert.equal(body.cleared.includes("start_text_off"), false);
+  assert.equal(body.values.skills, undefined);
+  assert.ok(body.cleared.includes("skills"));
+  // No list in `[defaults]`: emptying clears, as for any other list.
+  for (const base of [form([row("harness", "claude", "shipped"), row("start_text_off", [], "shipped")]),
+    form([row("harness", "claude", "shipped"), row("start_text_off", [], "defaults")])]) {
+    body = emptied(open(base));
+    assert.equal(body.values.start_text_off, undefined);
+    assert.ok(body.cleared.includes("start_text_off"));
+  }
+  // A new preset that empties the list over the defaults' writes it empty too.
+  let fresh = openNew("seat");
+  const base = form([row("harness", "claude", "shipped"), row("start_text_off", ["notes"], "defaults")]);
+  fresh = adoptForms(editName(fresh, "fresh"), presentFields(listed, base, { kind: "seat", name: "" }), base, base, false);
+  fresh = editField(fresh, fresh.fields.find((item) => item.name === "start_text_off"), { name: "start_text_off", remove: "notes" });
+  assert.deepEqual(presetSave(fresh).values.start_text_off, []);
 });
 
 test("replace keeps the inline text until a value is set, and clear takes it out", () => {

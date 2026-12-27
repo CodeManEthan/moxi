@@ -28,6 +28,9 @@ installed, turns older than `TURNS_INTERFACE`, and anything raised on the way ar
 `lines(asked, env=...)` is the block `preview` prints, and `json_fields(asked)` the two
 keys `preview --json` adds, `start_cost` (`StartCost.as_dict` with `used_tokens` and
 `room_tokens`) and `start_cost_problem`: sizes, names and short notes, never a text.
+`about(row, tokens)` is a row's words, in the block and on the page alike. The page's
+routes (`start_count_page`) send `ESTIMATE`, how the count is made, and `not_counted`,
+what it leaves out, as they stand here.
 """
 
 from __future__ import annotations
@@ -47,6 +50,11 @@ OLD_TURNS = "update moxi-turns"
 FAILED = "the count failed ({kind})"
 #: The most of the person's own files printed one to a line.
 FILES_SHOWN = 20
+#: How the count is made, as the page says it.
+ESTIMATE = "Estimated from the text itself."
+#: What the page says the count leaves out, `{tool}` the tool's name in the possessive.
+NOT_COUNTED = ("Not counted: {tool} own prompt, tools and memory notes, and other tools' "
+               "servers. Guards add nothing here and always run.")
 #: The setting comms reads as an ACP session's mode, and the flag that carries it.
 MODE_SETTING = "mode"
 MODE_FLAG = "--mode"
@@ -182,7 +190,7 @@ def cost_lines(cost, *, cwd: str, env: Mapping[str, str] | None = None) -> list[
                      f"{tokens(cost.room_chars):,}")
     out = [f"at its start, {total} on {cost.harness} ({estimate}):"]
     rows = [row for row in cost.rows if cost.reached or not _start_list_text(row)]
-    out += _columns([(_name(row), _figure(row), _about(row, tokens))
+    out += _columns([(_name(row), _figure(row), about(row, tokens))
                      for row in _ordered(rows)])
     if not cost.reached:
         out.append("  start text doesn't reach this launch")
@@ -215,6 +223,11 @@ def _possessive(name: str) -> str:
     return f"{name}'" if name.endswith("s") else f"{name}'s"
 
 
+def not_counted(tool: str) -> str:
+    """`NOT_COUNTED` for the tool a person knows as `tool`."""
+    return NOT_COUNTED.format(tool=_possessive(tool))
+
+
 def _name(row) -> str:
     return f"{_possessive(row.name)} tools" if row.kind == "tools" else row.name
 
@@ -227,8 +240,9 @@ def _figure(row) -> str:
     return f"about {row.tokens:,}"
 
 
-def _about(row, tokens) -> str:
-    """The third column of a row (module text of `cli`'s `preview`)."""
+def about(row, tokens) -> str:
+    """A row's words: the third column of its line in the printed block, and its `about`
+    on the page. `tokens` is turns' `rounded_tokens`."""
     from moxi import times
 
     if row.is_off:
@@ -327,5 +341,6 @@ def _inside(path: str, base: str) -> str | None:
     return None if relative in (".", "") else relative
 
 
-__all__ = ["FAILED", "NO_TURNS", "OLD_TURNS", "TURNS_INTERFACE", "Asked", "ask",
-           "cost_lines", "json_fields", "lines", "preview_request"]
+__all__ = ["ESTIMATE", "FAILED", "NOT_COUNTED", "NO_TURNS", "OLD_TURNS", "TURNS_INTERFACE",
+           "Asked", "about", "ask", "cost_lines", "json_fields", "lines", "not_counted",
+           "preview_request"]

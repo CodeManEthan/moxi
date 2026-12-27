@@ -88,7 +88,8 @@ test("live rows keep only sessions with an id, facts and capabilities", () => {
     { harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], facts: { turn_open: true } },
     { harness: "codex", session_id: null, capabilities: [], facts: { turn_open: false } },
   ] });
-  assert.deepEqual(parsed, [{ harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], turn_open: true,
+  assert.deepEqual(parsed, [{ key: null, asks: null, interactions: null,
+                              harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], turn_open: true,
                               agents: [] }]);
 });
 

@@ -254,6 +254,29 @@ def test_an_empty_value_or_a_row_both_set_and_cleared_is_refused():
     assert text() == FILE
 
 
+def test_start_text_off_alone_may_be_saved_as_an_empty_list():
+    from moxi_launcher import start_text
+
+    write('[defaults]\nstart_text_off = ["memory"]\n')
+    saved = save("seat", "scout", {"identity": "scout", "start_text_off": []})
+    assert saved.changed and saved.preset.values["start_text_off"] == []
+    assert 'start_text_off = []' in text()
+    assert presets.read().get("seat", "scout").values["start_text_off"] == []
+    # A launch of the seat gets every start text; one without it goes without memory's.
+    seat = presets.layered(presets.Request(seat="scout"), some_target=True)
+    assert start_text.names(seat.values) == () and start_text.stamp_value(seat.values) is None
+    alone = presets.layered(presets.Request(), some_target=True)
+    assert start_text.names(alone.values) == ("memory",)
+    before = text()
+    for values in ({"start_text_off": ""}, {"start_text_off": None}, {"skills": []},
+                   {"add_dir": []}):
+        with pytest.raises(catalog.BadValue) as caught:
+            save("seat", "scout", values)
+        assert "empty" in caught.value.problem
+    assert text() == before
+    assert presets.EMPTY_LIST_ROW == start_text.ROW
+
+
 # -- changed on disk ------------------------------------------------------------------------
 
 #: `[seat.planner]` as the page reads it: spelled, the inline brief named with no text.
