@@ -1035,6 +1035,7 @@ def test_the_brackets_open_and_close_each_side_and_the_backslash_both(ui_page):
     expect(_pinned(ui_page)).to_have_attribute("title", "Pinned panel  [")
     expect(_needs(ui_page)).to_have_attribute("title", "Needs you panel  ]")
     _calm(ui_page)
+    expect(ui_page.locator("body")).to_be_focused()
     ui_page.keyboard.press("[")
     _expect_poses(ui_page, "strip", "strip")
     ui_page.keyboard.press("]")
@@ -1119,7 +1120,86 @@ def test_a_key_typed_in_a_text_field_goes_to_the_field(ui_page):
     edited.focus()
     ui_page.keyboard.type("[]")
     expect(edited).to_have_text("[]")
+    for tag, attrs in (("textarea", {}), ("select", {}), ("input", {"type": "search"}),
+                       ("input", {"type": "number"})):
+        field = ui_page.evaluate_handle("""([tag, attrs]) => {
+          const field = document.createElement(tag);
+          for (const [name, value] of Object.entries(attrs)) field.setAttribute(name, value);
+          document.body.append(field);
+          field.focus();
+          return field;
+        }""", [tag, attrs])
+        assert _key(ui_page, "[") is False, (tag, attrs)
+        field.evaluate("(node) => node.remove()")
     _expect_poses(ui_page, "docked", "strip")
+
+
+def test_an_input_in_the_svg_namespace_does_not_claim_panel_keys(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    assert ui_page.evaluate("""() => {
+      const input = document.createElementNS("http://www.w3.org/2000/svg", "input");
+      document.body.append(input);
+      return !input.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "[", bubbles: true, composed: true, cancelable: true,
+      }));
+    }""")
+    _expect_poses(ui_page, "strip", "strip")
+
+
+@pytest.mark.parametrize("host_takes_focus", [False, True], ids=["hidden-focus", "editor-claims-key"])
+def test_a_closed_shadow_editor_keeps_all_four_panel_keys(ui_page, host_takes_focus):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    editor = ui_page.evaluate_handle("""(hostTakesFocus) => {
+      const host = document.createElement("div");
+      host.setAttribute("role", "listitem");
+      const root = host.attachShadow({mode: "closed"});
+      const input = document.createElement("input");
+      const pin = document.createElement("moxi-ui-pin");
+      input.dataset.presses = "0";
+      pin.toggle = () => { input.dataset.presses = String(Number(input.dataset.presses) + 1); };
+      if (hostTakesFocus) {
+        host.tabIndex = 0;
+        input.addEventListener("keydown", (event) => {
+          if (["[", "]", String.fromCharCode(92), "p", "P"].includes(event.key)) event.stopPropagation();
+        });
+      }
+      root.append(input, document.createElement("slot"));
+      host.append(pin);
+      document.body.append(host);
+      input.focus();
+      return input;
+    }""", host_takes_focus)
+    ui_page.keyboard.type("[]\\pP")
+    assert editor.evaluate("(input) => [input.value, input.dataset.presses]") == ["[]\\pP", "0"]
+    _expect_poses(ui_page, "docked", "strip")
+
+
+def test_panel_keys_work_with_focus_on_an_implicit_scroll_stop(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.evaluate("""() => {
+      const before = document.createElement("button");
+      before.textContent = "Before the scroll area";
+      const scroll = document.createElement("div");
+      scroll.dataset.scrollStop = "";
+      Object.assign(scroll.style, {overflow: "auto", height: "40px"});
+      const content = document.createElement("div");
+      content.style.height = "120px";
+      scroll.append(content);
+      document.body.append(before, scroll);
+    }""")
+    scroll = ui_page.locator("[data-scroll-stop]")
+    expect(scroll).not_to_have_attribute("tabindex", re.compile(".*"))
+    ui_page.get_by_role("button", name="Before the scroll area").focus()
+    ui_page.keyboard.press("Tab")
+    expect(scroll).to_be_focused(timeout=3000)
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "strip", "strip")
 
 
 def test_a_held_key_acts_once_and_none_acts_in_a_modal_dialog(ui_page):
@@ -1330,6 +1410,75 @@ def test_p_on_a_row_without_a_control_does_nothing(keys_page, keys_shell):
     keys_page.wait_for_timeout(300)
     assert [url for url in asked if url.endswith("/api/pin")] == []
     assert _pins(keys_shell) == []
+
+
+@pytest.mark.parametrize("own_pin", [False, True], ids=["child-only", "one-per-row"])
+def test_p_acts_only_on_the_focused_rows_own_control(keys_page, keys_shell, own_pin):
+    _rows(keys_page, "rows")
+    parent = keys_page.locator('li[data-key="r1"]')
+    child = keys_page.locator('li[data-key="r2"]')
+    parent.evaluate("""(parent, ownPin) => {
+      if (!ownPin) parent.querySelector("moxi-ui-pin").remove();
+      const child = parent.parentElement.querySelector('[data-key="r2"]');
+      const list = document.createElement("ul");
+      list.append(child);
+      parent.prepend(list);
+    }""", own_pin)
+    parent.focus()
+    assert _key(keys_page, "p") is own_pin
+    if own_pin:
+        expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    expect(_pin_button(keys_page, "Pin Round 2")).to_be_attached()
+    assert _pins(keys_shell) == (["round:r1"] if own_pin else [])
+
+    child.focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 2")).to_be_attached()
+    assert set(_pins(keys_shell)) == ({"round:r1", "round:r2"} if own_pin else {"round:r2"})
+
+
+def test_p_pins_the_focused_rows_slotted_control(keys_page, keys_shell):
+    _rows(keys_page, "rows")
+    keys_page.locator('li[data-key="r1"]').evaluate("""(original) => {
+      const host = document.createElement("div");
+      const root = host.attachShadow({mode: "open"});
+      const row = document.createElement("div");
+      row.setAttribute("role", "row");
+      row.setAttribute("aria-label", "Slotted round");
+      row.tabIndex = 0;
+      const slot = document.createElement("slot");
+      const nested = document.createElement("div");
+      nested.setAttribute("role", "row");
+      nested.append(original.parentElement.querySelector('li[data-key="r2"] moxi-ui-pin'));
+      row.append(slot);
+      root.append(row);
+      host.append(nested, original.querySelector("moxi-ui-pin"));
+      original.replaceWith(host);
+    }""")
+    keys_page.get_by_role("row", name="Slotted round").focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    expect(_pin_button(keys_page, "Pin Round 2")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r1"]
+
+
+def test_p_pins_a_kit_table_row_from_its_chevron(keys_page, keys_shell):
+    _rows(keys_page, "rows")
+    keys_page.locator('li[data-key="r1"]').evaluate("""(original) => {
+      const row = document.createElement("moxi-ui-row");
+      row.setAttribute("layout", "table");
+      row.setAttribute("name", "Round 1");
+      row.setAttribute("toggles", "");
+      const cell = document.createElement("div");
+      cell.slot = "cell";
+      cell.append(original.querySelector("moxi-ui-pin"));
+      row.append(cell);
+      original.append(row);
+    }""")
+    keys_page.get_by_role("button", name="Open Round 1").focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r1"]
 
 
 def test_p_on_a_row_of_pinned_unpins_it_and_the_focus_goes_on(keys_page, keys_shell):

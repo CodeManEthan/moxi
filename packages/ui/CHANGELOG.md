@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Panel keys leave typing to editors inside closed shadow roots when the host cannot
+  take focus itself. `P` finds the focused row's own pin, including through a slot.
 - Keys for Home's side panels: outside a text field, `[` opens or closes the left side,
   `]` the right, and `\` closes both or brings back what was open; `P`, with or without
   Shift, presses the focused row's `<moxi-ui-pin>`, or unpins a focused row of Pinned. A

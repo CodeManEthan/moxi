@@ -92,15 +92,23 @@ with or without Shift, pins or unpins the focused row: it presses the
 `<moxi-ui-pin>` of the row that holds the focus, or the control itself when it has the
 focus. A row is a list item, a table row, a `role="row"` or `role="listitem"`, or a
 `<moxi-ui-row>`. On a focused row of the Pinned section, `P` unpins it as its `Remove`
-does. `P` acts on any page the shell draws, and on a row with no control it does nothing.
+does. `P` acts on any page the shell draws. It finds the row's own control through slots
+and leaves nested rows' controls alone.
 
 The keys match the character typed, so a layout that types `[` with AltGr or with
-Option works. A key held down acts once. They act outside text fields only: not in a text
-input, a text area, a list box or editable text, and not in an open modal dialog. A key with Ctrl held is left to the browser unless AltGraph is on,
-since Windows reports AltGr as Ctrl and Alt; a key with Meta held is left to the browser.
+Option works. A key held down acts once. Text inputs, text areas, list boxes, editable text
+and open modal dialogs keep their keystrokes. A key with Ctrl held is left to the browser
+unless AltGraph is on, since Windows reports AltGr as Ctrl and Alt. A key with Meta held
+is left to the browser.
 Alt and Shift are not read, since macOS reports Option as Alt. So Ctrl+[, Ctrl+P and
 Cmd+P keep their own meaning. A key with nothing to act on, such as `[` with no left side
 or `P` with no row, is left to the page.
+
+If your editor uses a closed shadow root whose host has a `tabindex` attribute or can take
+focus itself (for example, as a scroll area), the shell sees only that host. Stop propagation
+of `keydown` for `[`, `]`, `\` and `P` (with or without Shift) inside the editor so the browser
+can still insert each character. If the editor inserts the character itself, it can use
+`preventDefault()` to claim the event.
 
 While the options panel is open, `]` does nothing and `\` takes the left side alone.
 With more than one thing open over the page, Escape closes the topmost: the options panel

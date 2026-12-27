@@ -66,7 +66,7 @@ import type { Count } from "./home-count-model.ts";
 import { CLEAR_PX, columnMoves, optionsReserve, readSide } from "./home-model.ts";
 import {
   DOCK_FROM, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, NUDGE_PX, PANELS_STORAGE, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, bothKey, canOpen, clampWidth, intent, isFilter, isTextField, keysOn, layout, nudge, panelKey, readKept,
+  RIGHT_MIN, bothKey, canOpen, clampWidth, intent, isFilter, keysOn, layout, nudge, panelKey, readKept,
   readSections, stripCount, stripIndex, toggleTip, windowKind, writeKept,
 } from "./panel-model.ts";
 import type { FeedFilter, PageFrame, Section, Side } from "./panel-model.ts";
@@ -78,6 +78,7 @@ import { placeOnceMore, scriptFailure } from "./place-model.ts";
 import type { Named } from "./place-model.ts";
 import { REVIEW_EVENT, reviewLine } from "./review-model.ts";
 import type { Review } from "./review-model.ts";
+import { isTextField } from "./text-field.ts";
 import type { PanelBlock, PinKind } from "./views.ts";
 import { BACK_INTO, backInto, pagePathOf, where as whereIn, windowLine } from "./window-model.ts";
 
@@ -377,34 +378,46 @@ function inModal(path: readonly EventTarget[]): boolean {
   return path.some((node) => node instanceof HTMLDialogElement && node.matches(":modal"));
 }
 
-/** The first `<moxi-ui-pin>` in `row` or in what its slots show. */
-function pinIn(row: Element): PinControl | null {
-  const own = row.querySelector("moxi-ui-pin");
-  if (own !== null) return own;
-  for (const slot of row.querySelectorAll("slot")) {
-    for (const part of slot.assignedElements({ flatten: true })) {
-      const found = part.localName === "moxi-ui-pin" ? part : part.querySelector("moxi-ui-pin");
-      if (found !== null) return found;
-    }
+/** Whether focus is retargeted to a closed shadow host that cannot itself take focus. */
+function hasHiddenFocus(node: Element | null): boolean {
+  if (!(node instanceof HTMLElement) || node.shadowRoot !== null || node.hasAttribute("tabindex")
+      || node.tabIndex !== -1 || node === document.body || node === document.documentElement) return false;
+  const root = node.getRootNode();
+  if (!(root instanceof Document || root instanceof ShadowRoot) || root.activeElement !== node) return false;
+  // Browsers can focus a scroll area even though its tabIndex is -1.
+  const { overflowX, overflowY } = getComputedStyle(node);
+  const scrollsX = (overflowX === "auto" || overflowX === "scroll") && node.scrollWidth > node.clientWidth;
+  const scrollsY = (overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight;
+  return !scrollsX && !scrollsY;
+}
+
+/** Whether `node` starts a row. The kit row's internal table lines are part of the host row. */
+function isPinRow(node: Element): boolean {
+  if (!node.matches(PIN_ROWS)) return false;
+  const parent = node.parentNode;
+  return !(node.localName === "div" && node.getAttribute("role") === "row"
+    && parent instanceof ShadowRoot && parent.host.localName === "moxi-ui-row");
+}
+
+/** The first pin among `parent`'s displayed descendants, stopping at any other row. */
+function pinIn(parent: Element | ShadowRoot): PinControl | null {
+  const parts = parent instanceof HTMLSlotElement && parent.assignedNodes().length > 0
+    ? parent.assignedElements() : parent.children;
+  for (const part of parts) {
+    if (isPinRow(part)) continue;
+    if (part.localName === "moxi-ui-pin") return part;
+    const found = pinIn(part.shadowRoot ?? part);
+    if (found !== null) return found;
   }
   return null;
 }
 
-/**
- * The `<moxi-ui-pin>` of the focused row, along a key event's composed `path`: the
- * control itself when it has the focus, else the one in the nearest row. A row drawn in a
- * component's shadow root that holds none gives way to the component, when it is a row
- * itself. Null when the row holds no control, and when no row holds the focus.
- */
+/** The focused pin control, or the pin in the nearest row on the key event's path. */
 function rowPin(path: readonly EventTarget[]): PinControl | null {
   for (const node of path) {
     if (!(node instanceof Element)) continue;
     if (node.localName === "moxi-ui-pin") return node;
-    if (!node.matches(PIN_ROWS)) continue;
-    const found = pinIn(node);
-    if (found !== null) return found;
-    const at = node.getRootNode();
-    if (!(at instanceof ShadowRoot) || !at.host.matches(PIN_ROWS)) return null;
+    if (isPinRow(node)) return pinIn(node.shadowRoot ?? node);
   }
   return null;
 }
@@ -1062,10 +1075,10 @@ function mountPanels(root: HTMLElement, top: HTMLElement, panel: HTMLElement, se
   document.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.isComposing) return;
     const path = event.composedPath();
-    const focus = path[0];
+    const focus = path[0] instanceof Element ? path[0] : null;
     const key = panelKey(event, { on: keysOn(document.documentElement.dataset.panelKeys),
-                                  typing: focus instanceof Element && isTextField(focus) });
-    if (key === null || inModal(path)) return;
+                                  typing: isTextField(focus) });
+    if (key === null || inModal(path) || hasHiddenFocus(focus)) return;
     if (key === "pin") {
       if (!pinned.pinKey(path)) {
         const control = rowPin(path);

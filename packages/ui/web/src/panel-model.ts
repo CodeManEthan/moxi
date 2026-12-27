@@ -352,26 +352,6 @@ export function panelKey(pressed: PanelPress, { on, typing }: { on: boolean; typ
   return PANEL_KEYS.get(pressed.key) ?? null;
 }
 
-/** The input types a person types text into. */
-const TEXT_INPUTS = new Set(["date", "datetime-local", "email", "month", "number", "password", "search", "tel",
-                             "text", "time", "url", "week"]);
-
-/** An element as `isTextField` reads it; an `Element` is one. */
-export interface FieldLike {
-  localName: string;
-  /** An input's type. */
-  type?: string;
-  isContentEditable?: boolean;
-}
-
-/** Whether `node` is a field typed in: a text area, a list box, a text input, or editable text. */
-export function isTextField(node: FieldLike | null): boolean {
-  if (node === null) return false;
-  if (node.localName === "textarea" || node.localName === "select") return true;
-  if (node.localName === "input") return TEXT_INPUTS.has(node.type ?? "text");
-  return node.isContentEditable === true;
-}
-
 /** Whether the root's `data-panel-keys` turns the keys on: anything but `off`, so a
  * document from before the setting keeps them. */
 export function keysOn(value: string | null | undefined): boolean {

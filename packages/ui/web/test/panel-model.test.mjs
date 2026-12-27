@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   DOCK_FROM, GUTTER, LEFT_DEFAULT, LEFT_MAX, LEFT_MIN, MIN_PAGE, PHONE_PX, RIGHT_DEFAULT, RIGHT_MAX,
-  RIGHT_MIN, STRIP_PX, bothKey, canOpen, clampWidth, defaultKept, intent, isTextField, keysOn, layout, nudge,
+  RIGHT_MIN, STRIP_PX, bothKey, canOpen, clampWidth, defaultKept, intent, keysOn, layout, nudge,
   panelKey, readKept, readSections, sectionShown, showsOf, stripCount, stripIndex, toggleTip, windowKind,
   writeKept,
 } from "../src/panel-model.ts";
@@ -263,18 +263,6 @@ test("no key acts in a text field or with the setting off", () => {
     assert.equal(panelKey(pressed(key), { on: true, typing: true }), null, key);
     assert.equal(panelKey(pressed(key), { on: false, typing: false }), null, key);
     assert.equal(panelKey(pressed(key, { ctrl: true, alt: true, altGraph: true }), { on: false, typing: false }), null);
-  }
-});
-
-test("a text field is a text area, a list box, a text input or editable text", () => {
-  for (const node of [{ localName: "textarea" }, { localName: "select" }, { localName: "input", type: "text" },
-                      { localName: "input", type: "search" }, { localName: "input", type: "number" },
-                      { localName: "input" }, { localName: "div", isContentEditable: true }]) {
-    assert.equal(isTextField(node), true, JSON.stringify(node));
-  }
-  for (const node of [null, { localName: "input", type: "checkbox" }, { localName: "input", type: "button" },
-                      { localName: "button" }, { localName: "li" }, { localName: "div", isContentEditable: false }]) {
-    assert.equal(isTextField(node), false, JSON.stringify(node));
   }
 });
 
