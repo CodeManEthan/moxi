@@ -13,7 +13,7 @@ from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_secrets import REDACT_VERSION
 from moxi_sessions import api
 
-from moxi_memory import index, ingest, links, rows, start, state, table
+from moxi_memory import index, ingest, links, old_sessions, rows, start, state, table
 
 
 T = api.testing
@@ -330,6 +330,7 @@ def test_a_held_writer_lock_makes_a_child_exit_at_once():
     from moxi import files
 
     claude().write()
+    old_sessions.settle(from_setup=True)
     with files.lock(index.writer_lock_path(), timeout_s=0):
         began = time.monotonic()
         done = subprocess.run([str(moxi.paths.script(start.SCRIPT)), "--walk"],
@@ -895,7 +896,9 @@ def test_sessions_storing_uploaded_sessions_starts_one_walk(monkeypatch):
     assert registered["memory"] == "moxi_memory.start:stored"
 
 
-def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path):
+def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path, monkeypatch):
+    # The walk the upload starts is not started: this test's own walk indexes the session.
+    monkeypatch.setattr(start, "spawn", lambda args: 1)
     export = tmp_path / "export"
     t = T.ClaudeTranscript(export, session_id="11111111-2222-4333-8444-555555555555")
     t.user("text from another machine")
@@ -903,7 +906,7 @@ def test_an_uploaded_session_is_indexed_as_uploaded(tmp_path):
     t.write()
     result = api.upload_files([str(export)])
     assert [s.outcome for s in result.sessions] == ["added"]
-    run()
+    assert not run().busy
     assert "text from another machine" in texts()
     with index.open_read() as r:
         held = r.conn.execute("SELECT DISTINCT held_in FROM rows").fetchall()
@@ -914,8 +917,9 @@ def test_the_real_child_ingests_detached():
     t = claude()
     t.user("detached child text")
     t.write()
+    old_sessions.settle(from_setup=True)
     start.start_walk()
-    wait_for(lambda: index.current() is not None and "detached child text" in texts(),
+    wait_for(lambda: index.pointer_path().exists() and "detached child text" in texts(),
              timeout=30)
 
 

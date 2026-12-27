@@ -20,11 +20,13 @@ sessions names the host's package. When that load fails, importing this package 
 * `status()` gives the `redaction` row and the `roots` row, and a `cloud ids` row, `warn`,
   while the last chat's session id couldn't be handed to the child that records it
   (`moxi_sessions.cloudtook`), until a later hand-off starts one.
-* Where the host offers `SESSION_INTERFACE`, it declares `on_chat_session_as`: for every
-  grant alike, each id `startup` is given goes to `cloudtook.hand_off`, which waits on
-  nothing and copies cloud sessions only while sessions' `cloud.enabled` is on. It always
-  answers False, not taken: sessions keeps no chat's address, so its taking an id never
-  stands for agents' mail having one. With an older host it declares nothing.
+* Where the host offers `SESSION_INTERFACE`, it declares `on_identified_session`: for
+  every grant alike, one that names an identity or none, each id `startup` is given goes
+  to `cloudtook.hand_off` with the identifier the call gave (never the grant's identity),
+  which waits on nothing and copies cloud sessions only while sessions' `cloud.enabled` is
+  on. It always answers False, not taken: sessions keeps no chat's address, so its taking
+  an id never stands for agents' mail having one. With an older host it declares
+  nothing.
 """
 
 from __future__ import annotations
@@ -47,8 +49,9 @@ INTERFACE = 1
 #: The host's interface that reads what a provider does with a grant's identity: this
 #: provider acts as no identity, so its tools answer the same whatever the grant.
 IDENTITY_INTERFACE = 8
-#: The host's interface that hands a chat's session id to `on_chat_session_as` by the grant,
-#: where an answer of False reads as not taken.
+#: The host's interface that hands a chat's session id by the grant, where an answer of
+#: False reads as not taken: a provider that declares `identity` and no
+#: `on_chat_session_as` gets it through `on_identified_session` for every grant.
 SESSION_INTERFACE = 11
 
 #: Each tool's structured-value render, for the connector contract's provider tests.
@@ -62,18 +65,18 @@ def _no_identity() -> dict[str, str]:
     return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
 
 
-def take_chat_session(session: str, identity: str | None) -> bool:
-    """The chat's session id, for every grant alike: handed to `cloudtook.hand_off`, which
-    never raises, and answered False, not taken."""
-    cloudtook.hand_off(session)
+def take_chat_session(identifier: str, session: str) -> bool:
+    """The chat's session id with the identifier the call gave, for every grant alike:
+    handed to `cloudtook.hand_off`, which never raises, and answered False, not taken."""
+    cloudtook.hand_off(session, identifier)
     return False
 
 
 def _session_taker() -> dict:
-    """`on_chat_session_as` while the host offers `SESSION_INTERFACE`; nothing for an older
-    host."""
+    """`on_identified_session` while the host offers `SESSION_INTERFACE`; nothing for an
+    older host."""
     found = modules.load(MODULE, interface=SESSION_INTERFACE)
-    return {"on_chat_session_as": take_chat_session} if found.ok else {}
+    return {"on_identified_session": take_chat_session} if found.ok else {}
 
 
 def _interface():

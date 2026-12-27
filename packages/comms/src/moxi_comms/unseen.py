@@ -198,7 +198,7 @@ def source_of(daemon, message_id: str, recipient: str) -> Source:
     if msg is None:
         return Source(None, None, held_at_send=False)
     try:
-        shown = daemon.attribute(msg, live=False).qualified
+        shown = daemon.attribute(msg).qualified
     except Exception:                                          # noqa: BLE001
         shown = str(msg.author_id)
     sender = shown if msg.author_kind == AUTHOR_IDENTITY else None

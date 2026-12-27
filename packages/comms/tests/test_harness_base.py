@@ -12,7 +12,8 @@ import pytest
 
 from moxi_comms.adapters import binding as binding_mod
 from moxi_comms.adapters import harness
-from moxi_comms.adapters.harness import TURN_COMPLETED, HarnessAdapter, TurnLedger
+from moxi_comms.adapters.harness import HarnessAdapter
+from moxi_comms.client import DaemonError
 
 IDENTITY = "planner@proj-a"
 
@@ -72,15 +73,6 @@ def test_nothing_is_delivered_while_catch_up_is_still_arriving():
     assert port.queue == []
 
 
-def test_the_turn_ledger_lives_in_the_shared_base():
-    """The pending-injection ledger stays in comms for each adapter's owed ids."""
-    ledger = harness.TurnLedger()
-    ledger.on_injected("prompt-1", "12")
-    assert ledger.completed({"id": "prompt-1", "status": harness.TURN_COMPLETED}) == "12"
-    ledger.on_injected("prompt-2", "13")
-    assert ledger.completed({"id": "prompt-2", "status": "error"}) is None
-    assert not ledger.tracks("prompt-2")
-
 # ------------------------------------------------------------------ the held ids
 
 class TurnPort(RecordingPort):
@@ -89,19 +81,20 @@ class TurnPort(RecordingPort):
 
     def __init__(self):
         super().__init__()
-        self.ledger = TurnLedger()
+        #: The ids of the digest in each running turn.
+        self.turns: dict[str, tuple] = {}
         self._turn_numbers = itertools.count(1)
 
     def deliver(self, text, high, identity, count):
         turn = f"turn-{next(self._turn_numbers)}"
-        self.ledger.on_injected(turn, high, self.digest_ids(high))
+        self.turns[turn] = self.digest_ids(high)
         self.delivered_batches.append((high, count))
         return turn
 
-    def end_turn(self, turn, status=TURN_COMPLETED):
-        through, ids = self.ledger.end({"id": turn, "status": status})
-        self.release_held(ids)
-        return through
+    def end_turn(self, turn, *, completed=True):
+        ids = self.turns.pop(turn)
+        self.report_turn_end(handled=ids if completed else (),
+                             unhandled=() if completed else ids)
 
 
 def push(port, *mids):
@@ -228,46 +221,14 @@ def test_a_digests_turn_end_releases_exactly_its_ids():
     port.flush()                          # 7 in turn-1
     push(port, 3)                         # a lower id, queued out of order
     assert held(port) == ["3", "7"]
-    assert port.end_turn("turn-1") == "7"
+    port.end_turn("turn-1")
     assert held(port) == ["3"], "not pruned by comparing ids with the cursor"
     push(port, 3)
     assert queued(port) == ["3"]
 
     port.flush()                          # 3 in turn-2
-    assert port.end_turn("turn-2", status="interrupted") is None
+    port.end_turn("turn-2", completed=False)
     assert held(port) == [], "an interrupted turn has ended too"
-
-
-def test_the_ledger_keeps_each_turns_ids():
-    ledger = TurnLedger()
-    ledger.on_injected("turn-1", "7", ("5", "7"))
-    ledger.on_injected("turn-1", "9", ("8", "9"))     # a second digest steered in
-    ledger.on_injected("turn-2", "4", ("4",))
-    assert ledger.ids("turn-1") == ("5", "7", "8", "9")
-    assert ledger.pending("turn-1") == "9"
-    assert ledger.end({"id": "turn-1", "status": "failed"}) == (None, ("5", "7", "8", "9"))
-    assert ledger.end({"id": "turn-2", "status": TURN_COMPLETED}) == ("4", ("4",))
-    assert ledger.end({"id": "operators", "status": TURN_COMPLETED}) == (None, ())
-    assert ledger.turns == ()
-
-
-def test_reregister_drops_the_queue(monkeypatch):
-    """`reregister` drops the queue, whose rows wait again and are handed to the new
-    binding; the register itself lets go of the rest (see the test above)."""
-    port = online_port()
-    push(port, 5)
-    port.flush()                          # 5 in turn-1, still running
-    push(port, 8)                         # queued
-    seen: list = []
-
-    def connect():
-        seen.append((held(port), queued(port)))
-
-    port.connect_daemon = connect
-    port.reregister()
-    assert seen == [(["5"], [])]
-    push(port, 8)                         # the new binding's catch-up
-    assert queued(port) == ["8"]
 
 
 def test_a_dropped_batch_and_a_returned_delivery_hold_nothing():
@@ -344,14 +305,12 @@ def test_a_turn_end_names_the_digests_that_held_its_ids():
     port.flush()                                   # 7 in turn-1, digest 100
     push(port, 3)
     port.flush()                                   # 3 in turn-2, digest 101
-    _, ids = port.ledger.end({"id": "turn-1", "status": TURN_COMPLETED})
-    port.report_turn_end(handled=ids)
+    port.end_turn("turn-1")
     frame = port._daemon.frames[-1]
     assert (frame["op"], frame["handled"], frame["unhandled"]) == ("turn_ended", [100], [])
     assert held(port) == ["3"] and port.digest_of == {"3": 101}
 
-    _, ids = port.ledger.end({"id": "turn-2", "status": "interrupted"})
-    port.report_turn_end(unhandled=ids)
+    port.end_turn("turn-2", completed=False)
     frame = port._daemon.frames[-1]
     assert (frame["handled"], frame["unhandled"]) == ([], [101])
     assert held(port) == [] and port.digest_of == {}
@@ -363,21 +322,18 @@ def test_a_turn_end_that_cannot_be_sent_is_dropped():
     port = bound_port(connected=False)
     push(port, 5)
     port.flush()                                   # 5 in turn-1
-    _, ids = port.ledger.end({"id": "turn-1", "status": "interrupted"})
-    port.report_turn_end(unhandled=ids)
+    port.end_turn("turn-1", completed=False)
     assert port._daemon.frames == []
-    assert port.unhandled_owed == [] and held(port) == []
+    assert port._owed_reports == [] and held(port) == []
 
 
-def test_owe_unhandled_names_each_digest_once():
+def test_a_turn_end_names_each_digest_once():
     port = bound_port()
     push(port, 4)
     port.flush()                                   # digest 100
     push(port, 6)
     port.flush()                                   # digest 101
-    port.owe_unhandled(["4", "4", 6])
-    port.owe_unhandled(["6"])
-    port.report_turn_end(unhandled=["4"])
+    port.report_turn_end(unhandled=["4", "4", 6, "6"])
     assert port._daemon.frames[-1]["unhandled"] == [100, 101]
 
 
@@ -405,8 +361,6 @@ class BooksDaemon(FakeDaemon):
         self._numbers = itertools.count(200)
 
     def call(self, method, params=None, **kw):
-        from moxi_comms.client import DaemonError
-
         self.frames.append(dict(params or {}, op=method))
         if self.refusing.get(method):
             self.refusing[method] -= 1
@@ -421,7 +375,7 @@ def rebind(port, daemon=None):
     """A new binding, as `connect_daemon`'s register makes it, then its install."""
     with port._lock:
         port.queue, port.held_ids, port.digest_of = [], set(), {}
-        port._opened, port.unhandled_owed, port._owed_reports = {}, [], []
+        port._opened, port._owed_reports = {}, []
         port.in_hand.bind()
     port._daemon = daemon or BooksDaemon()
     return port._daemon
@@ -557,27 +511,29 @@ def test_an_ack_read_under_an_earlier_bind_settles_nothing():
     assert port.in_hand.answered == {"5"}
 
 
-def test_a_requeued_batch_leaves_the_hand_and_goes_back_only_without_a_bind():
-    class Requeue(TurnPort):
+def test_a_batch_whose_open_is_refused_goes_back_in_order_and_only_without_a_bind():
+    class Refused(TurnPort):
         def __init__(self):
             super().__init__()
-            self.rebind_in_deliver = False
+            self.meanwhile = lambda: None
 
-        def deliver(self, text, high, identity, count):
-            if self.rebind_in_deliver:
-                rebind(self)
-            return harness.REQUEUE
+        def open_digest(self, ids):
+            self.meanwhile()
+            raise DaemonError("refused by the test")
 
         def retry_delay(self):
             return 0
 
-    port = online_port(Requeue)
+    port = online_port(Refused)
     push(port, 5)
-    port.flush()
-    assert queued(port) == ["5"] and port.in_hand.held == {}
-    port.rebind_in_deliver = True
-    port.flush()
+    port.meanwhile = lambda: push(port, 7)
+    assert port.flush() is None
+    assert queued(port) == ["5", "7"], "put back ahead of what came meanwhile"
+    assert held(port) == ["5", "7"] and port.in_hand.held == {}
+    port.meanwhile = lambda: rebind(port)
+    assert port.flush() is None
     assert port.queue == [] and port.in_hand.held == {}, "dropped after a bind"
+    assert port.delivered_batches == []
 
 
 def test_a_port_that_holds_nothing_past_deliver_repeats_after_a_bind():

@@ -145,7 +145,7 @@ def test_a_manifest_loadout_cant_read_leaves_the_row_out_until_it_reads_again(fu
 def test_without_loadout_nothing_is_drawn_placed_or_read(small, ui_contexts):
     page = page_on(ui_contexts, small)
     item = opened(page, "atlas-api")
-    expect(item.locator('[data-label="Folder"]')).to_be_visible()
+    expect(item.locator('[data-part="opened"] [data-label="Folder"]')).to_be_visible()
     page.wait_for_timeout(DRAWN_MS)
     # Only the rows projects draws itself, each with its words.
     assert labels(item) == ["Folder", "Agents"]

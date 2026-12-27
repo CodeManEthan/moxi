@@ -639,6 +639,52 @@ export function listEntries(listed: readonly string[], sections: ReadonlyMap<str
   });
 }
 
+/** One group of the list, under its small label: the core and ui, then the rest. */
+export interface ListGroup {
+  label: string;
+  entries: ListEntry[];
+}
+
+/** The list's two groups: `Core and shell` (the core and ui) and `Modules` (the rest, A to
+ * Z); a group with no entry is left out. */
+export function listGroups(entries: readonly ListEntry[]): ListGroup[] {
+  const core = entries.filter((entry) => entry.module === CORE || entry.module === PHONE_MODULE);
+  const rest = entries.filter((entry) => entry.module !== CORE && entry.module !== PHONE_MODULE);
+  return [{ label: "Core and shell", entries: core }, { label: "Modules", entries: rest }]
+    .filter((group) => group.entries.length > 0);
+}
+
+/** One part of the header's summary: its figure, in the text colour, or none; the dim
+ * words after it; and a command drawn as code after those, or none. */
+export interface SummaryPart {
+  figure: number | null;
+  text: string;
+  code?: string;
+}
+
+/**
+ * The header's summary: how many modules are listed, how many settings are changed from
+ * their defaults once every listed module's section is in (left out until then, as the
+ * list's total is), and how the page reads and writes them.
+ */
+export function settingsSummary(listed: readonly string[] | null, sections: ReadonlyMap<string, Section>,
+                                phone: boolean): SummaryPart[] {
+  if (listed === null) return [];
+  const modules = new Set(listed).size;
+  const parts: SummaryPart[] = [{ figure: modules, text: modules === 1 ? " module" : " modules" }];
+  const total = totalChanged(listed, sections, phone);
+  if (total !== null) {
+    parts.push({ figure: total, text: ` ${total === 1 ? "setting" : "settings"} changed from their defaults` });
+  }
+  parts.push({ figure: null, text: "read and written through ", code: "moxi config" });
+  return parts;
+}
+
+/** Whether a row carries the changed edge: its key, as shown, differs from its default. */
+export function changedEdge(key: Setting): boolean {
+  return key.changed === true;
+}
+
 /** What the pane shows for the module shown: its section not in yet, one that can't be
  * read, one with no drawn key, or its rows. */
 export type PaneState = "reading" | "unreadable" | "empty" | "rows";

@@ -11,15 +11,18 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
+from moxi import git as core_git
 from moxi import times as moxi_times
 from moxi import files, owned
+from moxi_dev.testing import PROC_WAIT_S
 
-from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, log, opening,
-                         places, removal, sweeping)
+from moxi_rounds import (batching, builds, checking, cli, commissioning, doctor, folders,
+                         gitreads, log, opening, places, removal, sweeping)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 
@@ -112,6 +115,93 @@ def test_the_dry_run_names_both_dirs_of_an_ended_build_and_changes_nothing(ended
     assert fates(swept) == {"worktree": ("would go", None), "scratch": ("would go", None)}
     assert placed(event, "worktree").is_dir() and placed(event, "scratch").is_dir()
     assert not sweeping.log_file().exists() and not sweeping.lock_file().exists()
+
+
+def test_a_deadline_dry_run_reads_git_side_by_side_and_keeps_candidate_order(
+        ended, tmp_path, monkeypatch):
+    _path, tree, _event = ended
+    opening.open_round(OTHER, description="a placeholder round", by="planner", flow="fix")
+    path = log.round_log(tmp_path / "notes" / "rounds" / "b-round")
+    log.append(path, "stage.declared",
+               {"id": "B1", "repo": "proj-a", "branch": "other", "after": []},
+               by="planner")
+    commissioning.commission(OTHER, "B1", builder="coder", by="planner")
+    other = commission(path)
+    log.append(path, "build.dropped", {"stage": "B1", "by": "lead", "record": POINTER},
+               by="planner")
+    expected = dry().leftovers
+    first, second = tree.root.resolve(), placed(other, "worktree").resolve()
+    reads = threading.Barrier(2)
+    second_read = threading.Event()
+    real_run, real_judge = core_git.run, removal.judge
+    read_roots = set()
+    monkeypatch.setattr(sweeping.os, "cpu_count", lambda: 2)
+    deadline = time.monotonic() + PROC_WAIT_S
+
+    def run(root, *args, **kwargs):
+        if args[-3:] == ("ls-files", "-v", "-z") and Path(root).resolve() in (first, second):
+            assert gitreads.sweep_deadline.get() == deadline
+            assert 0 < kwargs["timeout_s"] <= PROC_WAIT_S and kwargs["grace_s"] == 0
+            read_roots.add(Path(root).resolve())
+            reads.wait(timeout=PROC_WAIT_S)
+            if Path(root).resolve() == first:
+                assert second_read.wait(PROC_WAIT_S)
+        return real_run(root, *args, **kwargs)
+
+    def judge(name, commissioned, kind, **kwargs):
+        found = real_judge(name, commissioned, kind, **kwargs)
+        if name == OTHER and kind == removal.WORKTREE:
+            second_read.set()
+        return found
+
+    monkeypatch.setattr(core_git, "run", run)
+    monkeypatch.setattr(removal, "judge", judge)
+    assert sweeping.account(deadline=deadline).leftovers == expected
+    assert read_roots == {first, second}
+    assert second_read.is_set() and first.is_dir() and second.is_dir()
+
+
+def test_a_git_read_that_uses_the_sweeps_deadline_leaves_the_scan_unanswered(
+        ended, monkeypatch):
+    _path, tree, _event = ended
+    real_run = core_git.run
+    deadline = time.monotonic() + PROC_WAIT_S
+    monkeypatch.setattr(gitreads, "GIT_TIMEOUT_S", PROC_WAIT_S * 2)
+
+    def run(root, *args, **kwargs):
+        if Path(root).resolve() == tree.root.resolve():
+            assert gitreads.sweep_deadline.get() == deadline
+            assert 0 < kwargs["timeout_s"] <= PROC_WAIT_S
+            return core_git.Answer(("git", *args), core_git.TIMED_OUT, None, b"", b"",
+                                   kwargs["timeout_s"])
+        return real_run(root, *args, **kwargs)
+
+    monkeypatch.setattr(core_git, "run", run)
+    with pytest.raises(gitreads.SweepDeadline):
+        sweeping.account(deadline=deadline)
+
+
+def test_the_removing_sweep_reads_the_next_dir_only_after_removing_the_first(
+        ended, write_config, monkeypatch):
+    _path, _tree, event = ended
+    write_config(ARMED)
+    real_judge = removal.judge
+    reader = threading.current_thread()
+    seen = []
+
+    def judge(name, commissioned, kind, **kwargs):
+        assert gitreads.sweep_deadline.get() is None
+        assert threading.current_thread() is reader
+        if kind == removal.SCRATCH:
+            assert not placed(event, removal.WORKTREE).exists()
+        seen.append(kind)
+        return real_judge(name, commissioned, kind, **kwargs)
+
+    monkeypatch.setattr(removal, "judge", judge)
+    swept = sweeping.run(remove=True)
+
+    assert seen == [removal.WORKTREE, removal.WORKTREE, removal.SCRATCH, removal.SCRATCH]
+    assert fates(swept) == {"worktree": ("removed", None), "scratch": ("removed", None)}
 
 
 def test_an_open_build_is_never_a_candidate(made, later, write_config):
@@ -547,6 +637,40 @@ def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_
     assert f"would go {placed(event, 'worktree')}" in row.detail
     assert f"would go {placed(event, 'scratch')}" in row.detail
     assert "armed = true" in row.fix and sweeping.REMOVE in row.fix
+
+
+def test_the_doctor_folds_only_logs_that_name_a_place_here_with_the_same_answer(
+        ended, monkeypatch):
+    _path, _tree, event = ended
+    opening.open_round(OTHER, description="a placeholder round", by="planner", flow="fix")
+    whole = dry()
+    read, real = [], sweeping.log.read_round
+    monkeypatch.setattr(sweeping.log, "read_round", lambda path: read.append(path) or real(path))
+    homes, _unresolved = folders.homes()
+    readable: dict = {}
+    assert [row.state for row in doctor._logs(homes, readable)] == ["ok"]
+    assert set(readable.values()) == {False} and len(readable) == 2
+
+    known = sweeping.account(settings=own.load(), readable=readable)
+
+    assert (known.leftovers, known.unreadable) == (whole.leftovers, whole.unreadable)
+    assert {one.place for one in known.leftovers} == {placed(event, "worktree"),
+                                                      placed(event, "scratch")}
+    assert [path.parent.name for path in read] == ["a-round"]
+
+
+def test_a_log_not_known_to_be_readable_is_read_and_named(ended):
+    _path, _tree, _event = ended
+    opening.open_round(OTHER, description="a placeholder round", by="planner", flow="fix")
+    homes, _unresolved = folders.homes()
+    broken = log.round_log(homes[0].round_dir("b-round"))
+    with broken.open("ab") as fh:
+        fh.write(b"cut")
+    readable: dict = {}
+    list(doctor._logs(homes, readable))
+    assert broken not in readable
+    [reason] = sweeping.account(settings=own.load(), readable=readable).unreadable
+    assert "cut short" in reason
 
 
 def test_the_doctor_row_is_ok_with_nothing_left(made):

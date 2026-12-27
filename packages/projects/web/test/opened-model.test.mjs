@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { boxRoute } from "../../../launcher/web/src/address-model.ts";
+import { boxAddress, boxRoute } from "../../../launcher/web/src/address-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 import { inTurn, turnWord } from "../src/claims.ts";
 import { readReport } from "../src/facts.ts";
 import {
-  addBackBody, agentPhrase, agentsLine, emptySentence, folderAsk, folderGroup, GOES, joinNames, MAY_BE_REMOVED, mintJob,
+  addBackBody, agentPhrase, agentsLine, emptySentence, folderAsk, folderGroup, githubRow, GOES, joinNames, MAY_BE_REMOVED, mintJob,
   MISSING_SAYS, moreFolders, NO_PROJECTS, NOTHING_CHANGED, openedRows, pressedOf, refusedRows, refusedTitle,
   removedIndex, removedLine, removeStep, sessionRoute,
 } from "../src/opened-model.ts";
@@ -498,7 +498,28 @@ test("a folder row's Add fills the folder in its ~ form and the name from its la
 });
 
 test("Start a session opens Home's box on the project", () => {
-  assert.equal(sessionRoute("billing-export"), "box/project/billing-export");
-  assert.equal(sessionRoute("a/b c"), boxRoute("project", "a/b c"));
-  assert.equal(sessionRoute("a/b c"), "box/project/a%2Fb%20c");
+  assert.equal(sessionRoute("billing-export"), boxRoute("project", "billing-export"));
+  const key = "a/b c";
+  const route = sessionRoute(key);
+  assert.deepEqual(boxAddress(`/m/ui/${route}`), { state: "project", id: key });
+  assert.equal(route, "box/project/a%2Fb%20c");
+});
+
+// -- the GitHub row ---------------------------------------------------------------------------
+
+test("the GitHub row follows Folder, a link to the repo, once the repo is known", () => {
+  const rows = opened(ATLAS, [], { github: "acme/atlas-api" });
+  assert.deepEqual(labels(rows), ["Folder", "GitHub", "Agents", "Notes"]);
+  const row = rows[1];
+  assert.deepEqual(texts(row), ["acme/atlas-api"]);
+  assert.equal(row.href, "https://github.com/acme/atlas-api");
+  assert.equal(row.link, null);
+});
+
+test("without a repo there is no GitHub row and the rest is as before", () => {
+  for (const github of [null, undefined]) {
+    assert.deepEqual(opened(ATLAS, [], { github }), opened(ATLAS));
+    assert.equal(githubRow(github), null);
+  }
+  assert.ok(opened(ATLAS).every((row) => row.href === undefined));
 });

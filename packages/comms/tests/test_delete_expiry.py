@@ -397,7 +397,7 @@ def test_the_api_delete_offline_is_offline(rig):
 # --------------------------------------------------------------------------- help
 
 @pytest.mark.parametrize("form,term", [
-    ("interrupt", "interrupt"), ("--interrupt", "interrupt"), ("[interrupt]", "interrupt"),
+    ("interrupt", "steer"), ("--interrupt", "steer"), ("[interrupt]", "steer"),
     ("expiry", "expiry"), ("--expires", "expiry"), ("expired", "expiry"),
     ("withdrawn", "withdrawn"), ("delete", "withdrawn"), ("withdraw", "withdrawn"),
 ])

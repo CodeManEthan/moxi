@@ -12,7 +12,8 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
   with no record, one naming the target it would have), so the placer names the placement
   and keeps it; none of its steps is applied. An item never placed has nothing to carry.
 - Only an item the manifest drops (from its section, or a harness from its list) or
-  disables plans a `remove`, and a module skill whose module is not installed: it reads
+  disables plans a `remove` (from a harness that isn't present only as
+  `moxi_loadout.presence` says), and a module skill whose module is not installed: it reads
   `off`, and a placement of it loadout still holds (the module's uninstall failed to
   remove it) is removed.
 
@@ -42,7 +43,10 @@ A module skill, `<module>/<skill>` in `[user] skills`, is planned with the rest.
 nobody has placed it, install places it as the module and takes it over
 (`moxi_loadout.adoption`), so the module's own skills step finds it handed over.
 
-States: `ok`, `missing`, `stale`, `modified`, `blocked`, `would-commit`, `bad-source`, `off`.
+States: `ok`, `partly`, `missing`, `stale`, `modified`, `blocked`, `would-commit`,
+`bad-source`, `off`. `partly` is placed, and not holding in full in that harness: the
+reason names the part, and the row says whether the person can mend it. An install can't,
+so it leaves without fault.
 A step the placer refused for a path in the way reads `blocked`, one whose path git tracks
 `would-commit`, both by the step's cause, never its reason. A target git would commit
 because nothing ignores it reads `would-commit` too (`moxi_loadout.ignores`). A placement
@@ -62,16 +66,16 @@ from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import convert, ledger
+from moxi_loadout import convert, ledger, takes
 from moxi_loadout.manifest import USER, Manifest, Section, is_module_skill
 
 OWNER = "loadout"
 #: The kinds the core placer places.
 PLACED_KINDS = ("skill", "agent")
-STATES = ("ok", "missing", "stale", "modified", "blocked", "would-commit", "bad-source",
-          "off")
+STATES = ("ok", "partly", "missing", "stale", "modified", "blocked", "would-commit",
+          "bad-source", "off")
 #: The states a run leaves without fault.
-FINE = ("ok", "off")
+FINE = ("ok", "partly", "off")
 #: The exit code each state gives an install when it is left after the write.
 STATE_CODES = {"bad-source": ERROR, "missing": ERROR, "stale": ERROR, "blocked": REFUSED,
                "modified": REFUSED, "would-commit": REFUSED}
@@ -141,6 +145,12 @@ class Want:
     #: (copy-back copied the edit into the source, or both were edited alike): `stale`,
     #: and install places it again.
     same_as_source: bool = False
+    #: The harness takes no item of this kind or form (`Row.unsupported`).
+    unsupported: bool = False
+    #: What of it doesn't hold in its harness once placed, and whether the person can mend
+    #: that.
+    partly: str = ""
+    mendable: bool = False
 
     @property
     def scope(self) -> str:
@@ -158,7 +168,12 @@ class Row:
     """One line of the run's report: an item for one harness, or a placement no longer
     wanted (`kind` and `name` from its record, when it has one). `replaceable` says that
     `install --replace` places over what stands in its way: an occupant (one git tracks
-    among them) or a file edited by hand."""
+    among them) or a file edited by hand. `mendable` says that the person can mend
+    some of what a `partly` row doesn't hold, or bring calls to a hook that is `off` for the
+    way its matcher is written; it is false in every other state. `unsupported` marks an
+    `off` row whose harness takes no item of that kind or form, and no other `off` row: not
+    one switched off, or one whose module isn't installed or is broken. The page's view
+    has it (`moxi_loadout.view`), `status --json` doesn't."""
 
     scope: str | None
     kind: str
@@ -169,6 +184,14 @@ class Row:
     target: str | None = None
     code: int = 0
     replaceable: bool = False
+    mendable: bool = False
+    unsupported: bool = False
+
+    @property
+    def needs_you(self) -> bool:
+        """The person has something to do about it: any state not in `FINE`, or a `partly`
+        or `off` row they can mend."""
+        return self.state not in FINE or self.mendable
 
     def line(self) -> str:
         where = "" if self.scope in (None, USER) else f" in project {self.scope}"
@@ -178,7 +201,8 @@ class Row:
     def as_json(self) -> dict:
         return {"scope": self.scope, "kind": self.kind, "name": self.name,
                 "harness": self.harness, "state": self.state, "reason": self.reason,
-                "target": self.target, "replaceable": self.replaceable}
+                "target": self.target, "replaceable": self.replaceable,
+                "mendable": self.mendable}
 
 
 @dataclass
@@ -204,6 +228,15 @@ class Plan:
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
     #: agents}`, each relative to a project's root.
     project_dirs: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: The harnesses that aren't present, which get only the items that name them
+    #: (`moxi_loadout.presence`), and the scope of the run the plan is for.
+    absent: frozenset[str] = frozenset()
+    scope: Scope = field(default_factory=lambda: Scope())
+    #: The bytes the run leaves in a harness file, by path, for those it hasn't written yet,
+    #: and what OpenCode then finds for each project's agents (`opencode_agents.added`), by
+    #: root, None for every project's.
+    planned: dict[str, bytes] = field(default_factory=dict)
+    opencode: dict = field(default_factory=dict)
 
     @property
     def resolved_all(self) -> bool:
@@ -212,6 +245,18 @@ class Plan:
 
     def record(self, step) -> dict | None:
         return self.ledger["placed"].get(str(step.target))
+
+    def stands(self, step) -> bool:
+        """Whether the placement the placer would take out in `step` is left as it is,
+        since its harness isn't present (`presence.stands`)."""
+        from moxi_loadout import presence
+
+        if step.item.harness not in self.absent:
+            return False
+        r = self.record(step)
+        return r is None or presence.stands(self.manifest, self.scope, r.get("section"),
+                                            str(r.get("kind")), str(r.get("item")),
+                                            step.item.harness)
 
 
 @dataclass(frozen=True)
@@ -246,20 +291,23 @@ class Scope:
 # -- building the plan ---------------------------------------------------------------------
 
 def build(manifest: Manifest, machine, data: dict, *,
-          resolver: Callable[[str], Resolution] = resolve_key) -> Plan:
+          resolver: Callable[[str], Resolution] = resolve_key,
+          absent: frozenset[str] = frozenset(), scope: Scope = Scope(),
+          planned: dict[str, bytes] | None = None) -> Plan:
     """Every want of the manifest, resolved, with its generated file and its carried items.
-    Plans nothing yet (see `run`): a caller may write the generated files first."""
+    Plans nothing yet (see `run`): a caller may write the generated files first. A harness
+    in `absent` gets only the items that name it. `planned` gives the bytes the run will
+    leave in a harness file that an agent's file depends on."""
     from moxi import place
 
     rows, skipped = place.harnesses()
-    # Pi's skills folder follows PI_CODING_AGENT_DIR on this run. The core placer has no
-    # built-in Pi folder, so Pi is loadout's own adapter row and _want gives its skill an
-    # explicit destination below.
-    every = list(rows)
-    if "pi" not in every:
-        every.append("pi")
+    # A harness the core's table has no folder for (Pi) is loadout's own adapter row, and
+    # its placements get an explicit destination (`harness.place_dir`).
+    every = takes.names(rows)
+    given = [h for h in every if h not in absent]
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=every, project_dirs=dict(machine.project_dirs))
+                harnesses=every, project_dirs=dict(machine.project_dirs), absent=absent,
+                scope=scope, planned=planned or {})
     plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
     sticky = None
@@ -281,10 +329,10 @@ def build(manifest: Manifest, machine, data: dict, *,
         for kind in PLACED_KINDS:
             for name in section.names(kind):
                 harnesses = manifest.harnesses(kind, name)
-                for harness in (every if harnesses is None else harnesses):
+                for harness in (given if harnesses is None else harnesses):
                     plan.wants.append(_want(plan, machine, section, root, kind, name,
                                             harness, user_skills))
-    plan.wants += _global_wants(plan, manifest, every)
+    plan.wants += _global_wants(plan, manifest, given)
     return plan
 
 
@@ -448,8 +496,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     if section.is_disabled(kind, name, harness):
         want.state, want.reason = "off", "disabled"
         return want
-    if kind == "agent" and harness == "pi":
-        want.state, want.reason = "off", "Pi doesn't read loadout agent files"
+    if kind == "agent" and harness in takes.ROWS and takes.ROWS[harness].agent.form is None:
+        want.state, want.reason = "off", takes.ROWS[harness].agent.off
+        want.unsupported = True
         return want
     refusal = plan.refused.get(section.name) if section.where == "key" else None
     if refusal is not None:
@@ -466,8 +515,8 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
     want.description = description if isinstance(description, str) else None
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     if kind == "agent" and convert.is_toml(source):
-        if harness != convert.TOML_HARNESS:
-            want.state = "off"
+        if harness != takes.TOML_HARNESS:
+            want.state, want.unsupported = "off", True
             want.reason = (f"{source.name} is a Codex agent; {harness} doesn't read a "
                            f"{convert.TOML_SUFFIX} agent")
             return want
@@ -483,15 +532,14 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                 return _carry(plan, want, "bad-source", f"{source} {_why(exc)}", ERROR,
                               filename=filename, root=root, machine=machine)
             source = _generated(plan, want, root, name, source, text)
-    elif kind == "agent" and harness in convert.SUFFIX:
+    elif kind == "agent" and convert.converter(harness) is not None:
         source, filename = _generate(plan, want, root, name, source, fields, body)
+        if want.state is not None:
+            return want
         held = False
-    dest = None
-    if harness == "pi" and kind == "skill" and root is None:
-        from moxi.paths import pi_agent_dir
-
-        dest = pi_agent_dir() / "skills" / filename
-    elif root is not None:
+    if root is None:
+        dest = _own_dest(harness, kind, filename)
+    else:
         project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
         if project_dir is None:
             return _carry(plan, want, "blocked",
@@ -546,13 +594,18 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
         fields = {}
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
-    dest = None
-    if want.harness == "pi":
-        from moxi.paths import pi_agent_dir
-
-        dest = pi_agent_dir() / "skills" / skill
-    want.item = Item(want.source, want.harness, skill, dest=dest)
+    want.item = Item(want.source, want.harness, skill,
+                     dest=_own_dest(want.harness, "skill", skill))
     return want
+
+
+def _own_dest(harness: str, kind: str, filename: str) -> Path | None:
+    """Where `filename` goes at user scope for a harness loadout places for by itself;
+    None where the core's harness table gives the folder."""
+    from moxi_loadout import harness as hz
+
+    place_dir = hz.place_dir(harness, kind)
+    return None if place_dir is None else place_dir / filename
 
 
 class _BadSource(Exception):
@@ -612,13 +665,11 @@ def _theirs(machine, root, kind, name) -> list[Path]:
     the kind, and for an agent also its `.toml` form in Codex's. Empty outside a project."""
     if root is None:
         return []
-    forms = [("claude", convert.SOURCE_SUFFIX if kind == "agent" else "")]
-    if kind == "agent":
-        forms.append((convert.TOML_HARNESS, convert.TOML_SUFFIX))
     out = []
-    for harness, suffix in forms:
-        project_dir = machine.project_dirs.get(harness, {}).get(_KIND_DIRS[kind])
-        if project_dir is not None:
+    for row in takes.ROWS.values():
+        suffix = row.source_suffixes.get(kind)
+        project_dir = machine.project_dirs.get(row.name, {}).get(_KIND_DIRS[kind])
+        if suffix is not None and project_dir is not None:
             out.append(Path(root) / project_dir / (name + suffix))
     return out
 
@@ -652,14 +703,30 @@ def _why(exc) -> str:
 
 def _generate(plan: Plan, want: Want, root, name, source, fields, body):
     """The generated file of Markdown agent `name` for `want.harness` (`_generated`).
-    Returns its path and the placed file name."""
+    Returns its path and the placed file name. Where nothing is left for the agent to do
+    there, `want` reads `off` and has no file."""
     harness = want.harness
     extra = plan.manifest.item("agent", name).get(harness)
-    text, lost = convert.CONVERTERS[harness](name, fields, body, extra)
-    path = _generated(plan, want, root, name, source, text)
-    if lost:
-        want.notes = (f"{harness} agent {name}: " + "; ".join(lost),)
+    there = () if harness != "opencode" else (_added(plan, root),)
+    made = convert.converter(harness)(name, fields, body, extra, *there)
+    if made.off:
+        want.state, want.reason = "off", made.off
+        return source, ""
+    path = _generated(plan, want, root, name, source, made.text)
+    want.partly, want.mendable = made.partly, made.mendable
+    if made.notes:
+        want.notes = (f"{harness} agent {name}: " + "; ".join(made.notes),)
     return path, path.name
+
+
+def _added(plan: Plan, root):
+    """What a person or a project added to OpenCode, for the agents of the project at
+    `root`; read once per plan."""
+    from moxi_loadout import opencode_agents
+
+    if root not in plan.opencode:
+        plan.opencode[root] = opencode_agents.added(root, plan.planned)
+    return plan.opencode[root]
 
 
 def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
@@ -672,7 +739,7 @@ def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
     if root is not None:
         digest = hashlib.sha256(os.fspath(root).encode("utf-8", "surrogatepass"))
         generated_dir = generated_dir / f"project-{digest.hexdigest()[:16]}"
-    path = generated_dir / (name + convert.SUFFIX[harness])
+    path = generated_dir / (name + convert.suffix(harness))
     data = convert.with_header(os.fspath(source), text)
     try:
         now = path.read_bytes()
@@ -688,7 +755,7 @@ def _generated(plan: Plan, want: Want, root, name, source, text: str) -> Path:
 def _filename(kind: str, name: str, harness: str) -> str:
     if kind == "skill":
         return name
-    return name + convert.SUFFIX.get(harness, convert.SOURCE_SUFFIX)
+    return name + convert.suffix(harness)
 
 
 def _carry(plan: Plan, want: Want, state: str, reason: str, code: int, *,
@@ -738,7 +805,8 @@ def run(plan: Plan, *, git_seconds: float | None = None) -> Plan:
     for want, step in zip(owners, steps[:len(items)]):
         if want is not None:
             want.step = step
-    plan.removals = [s for s in steps[len(items):] if s.action == "remove"]
+    plan.removals = [s for s in steps[len(items):]
+                     if s.action == "remove" and not plan.stands(s)]
     adoptable = _adoptable(plan)
     states: dict[str, str] | None = None
     for want in plan.wants:
@@ -832,7 +900,7 @@ def state_of(want: Want) -> tuple[str, str, int]:
         return "missing", "", ERROR
     if step.action in ("keep", "skip"):
         return ("stale", "its generated file is out of date", ERROR) if pending \
-            else ("ok", "", 0)
+            else _standing(want)
     if step.action == "add":
         return "missing", "", ERROR
     if step.action == "update":
@@ -843,7 +911,18 @@ def state_of(want: Want) -> tuple[str, str, int]:
         if step.cause in ("source", "io"):
             return "bad-source", step.reason, ERROR
         return "blocked", step.reason, REFUSED
-    return "ok", "", 0
+    return _standing(want)
+
+
+def _standing(want: Want) -> tuple[str, str, int]:
+    """The state of a want that is placed as it should be: `ok`, or `partly` with what
+    doesn't hold."""
+    return ("partly", want.partly, 0) if want.partly else ("ok", "", 0)
+
+
+def placed_row(want: Want) -> Row:
+    """The row of a want this run placed or kept."""
+    return row(want, *_standing(want))
 
 
 def places(want: Want, *, forced: bool = False) -> bool:
@@ -886,7 +965,9 @@ def row(want: Want, state: str | None = None, reason: str | None = None,
     s, r, c = state_of(want)
     return Row(want.scope, want.kind, want.name, want.harness, state or s,
                r if reason is None else reason, target_of(want), c if code is None else code,
-               state is None and replaceable(want))
+               state is None and replaceable(want),
+               mendable=(state or s) == "partly" and want.mendable,
+               unsupported=want.unsupported)
 
 
 def removal_row(plan: Plan, step) -> Row:
@@ -929,6 +1010,6 @@ def exit_code(codes: Iterable[int]) -> int:
 
 
 __all__ = ["OWNER", "STATES", "FINE", "CAUSES", "Resolution", "resolve_key", "Want", "Row", "Plan",
-           "Scope", "build", "run", "state_of", "row", "removal_row", "rows", "sourced_rows",
+           "Scope", "build", "run", "state_of", "row", "placed_row", "removal_row", "rows", "sourced_rows",
            "exit_code",
            "places", "replaceable", "target_of", "placed_states", "edited"]

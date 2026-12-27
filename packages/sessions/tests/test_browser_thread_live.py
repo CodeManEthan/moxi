@@ -303,8 +303,9 @@ def test_now_says_the_turn_and_the_open_question_that_does_not_block_it(full_she
     stubs.live = [turns_session(sid(1), agents=[])]
     open_thread(page)
     top = head(page)
-    expect(top.locator('[data-line="now"]')).to_have_text(
-        re.compile(rf"^working on turn 2 since {clock_pattern(ui_times)} · 1 question open, not blocking$"))
+    # The turn opened minutes ago: just after midnight that was yesterday.
+    expect(top.locator('[data-line="now"]')).to_have_text(re.compile(
+        rf"^working on turn 2 since (?:yesterday )?{clock_pattern(ui_times)} · 1 question open, not blocking$"))
     expect(top.locator('[data-line="round"]')).to_have_text("atlas/tooltips B1 · build, waiting")
     expect(page.locator(PANEL).locator('[data-line="working"]')).to_have_text(f"{NAME} is working…")
     # rounds' read of the name covers its whole span, whatever the records reach.

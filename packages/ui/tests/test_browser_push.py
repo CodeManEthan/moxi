@@ -112,7 +112,7 @@ def test_a_fixture_act_changes_its_topic_and_its_components_show_it(ui_shell, ui
     expect(panel.get_by_test_id("summary")).to_have_text(f"Summary: {n + 3} from afar")
     panel.get_by_role("button", name="Modules").click()
     row = ui_page.locator("#moxi-panel moxi-ui-modules [data-module=fixture]")
-    row.locator("[data-action=open]").click()
+    row.locator(".chev button").click()
     row.locator("[data-action=show-components]").click()
     expect(block).to_have_text(f"Count: {n + 3}")
 

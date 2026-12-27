@@ -235,23 +235,6 @@ def window_argv(words: Sequence[str], start) -> list[str]:
     return [words[0], *flags, *words[1:]]
 
 
-def lock_path(socket: str) -> str:
-    """No leader, so no lock: kept so the host's leader steps read alike."""
-    return socket + ".lock"
-
-
-def read_lock(_path: str) -> int | None:
-    return None
-
-
-def is_leader(_cmdline: Sequence[str] | None) -> bool:
-    return False
-
-
-def leader_up(_socket: str) -> bool:
-    return True
-
-
 def outcome(stop_reason: str | None) -> str:
     """A turn's outcome from the `terminal` of Muse's record."""
     return {"cancelled": "aborted", "interrupted": "aborted", "aborted": "aborted",
@@ -679,8 +662,7 @@ class Way:
 __all__ = [
     "FIGHTING_FLAGS", "HARNESS", "HAS_LEADER", "HOST_SETTINGS", "MESSAGE_LIMIT",
     "MIN_VERSION", "NotNow", "Refusal", "SAY_FIRST", "SEEN_ON", "SUBCOMMANDS", "Sent",
-    "TITLE", "Unreadable", "Way", "fit", "flag_refusal", "is_leader", "leader_up",
-    "lock_path", "open_sessions", "outcome", "read_lock", "record_path", "refusal",
-    "registry_dir", "say_first", "version_of", "version_refusal", "window_argv",
-    "window_program",
+    "TITLE", "Unreadable", "Way", "fit", "flag_refusal", "open_sessions", "outcome",
+    "record_path", "refusal", "registry_dir", "say_first", "version_of",
+    "version_refusal", "window_argv", "window_program",
 ]

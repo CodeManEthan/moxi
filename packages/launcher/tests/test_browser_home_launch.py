@@ -765,7 +765,7 @@ def test_a_launch_followed_to_the_end_of_its_watch_says_it_stopped_watching(fake
     # place: Home is not drawn again, so the box keeps what it holds.
     said(piece, "stopped").get_by_role("link", name="Launches").click()
     expect(ui_page).to_have_url(re.compile(f"/m/ui/#launch-{request}$"))
-    launches = ui_page.locator("#moxi-panel moxi-ui-home .entry[data-row='launcher.launches'] "
+    launches = ui_page.locator("#moxi-panel moxi-ui-home [data-section='log'] "
                                "moxi-launcher-launches")
     row = launches.locator(f"li[data-request='{request}']")
     expect(row).to_have_attribute("data-open", "true")
@@ -1140,22 +1140,25 @@ def test_on_a_narrow_page_the_line_sits_over_the_box_and_nothing_scrolls_sideway
         ui_width_check(ui_page, width=400)
         ui_page.keyboard.press("Escape")
         expect(menu).to_have_count(0)
-    # A launch's line wraps under the box, and Home's rows stay under the piece.
+    # A launch's line wraps under the box, and Home's desk stays under the piece.
     piece.locator(".go").click()
     expect(said(piece, "started")).to_be_visible()
     ui_width_check(ui_page, width=400)
     ui_width_check(ui_page, width=360)
-    # The piece grows as the line wraps, and Home lays its rows out after it: the boxes
-    # are read again until the layout shows the rows under the piece.
-    rows_of = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-home .rows")
-    seen: list[dict] = []
+    # The piece grows as the line wraps, and Home lays its desk out after it: the boxes
+    # are read again until the layout shows the desk's first section under the piece.
+    home = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
+    seen: list = []
 
     def rows_under() -> bool:
-        seen[:] = [rows_of.bounding_box(), piece.bounding_box()]
-        rows, held = seen
-        return rows["y"] >= held["y"] + held["height"]
+        first = home.evaluate("""home => Math.min(...[...home.shadowRoot.querySelectorAll('[data-section]')]
+          .map((section) => section.getBoundingClientRect()).filter((box) => box.height > 0)
+          .map((box) => box.top))""")
+        seen[:] = [first, piece.bounding_box()]
+        held = seen[1]
+        return first >= held["y"] + held["height"]
 
-    wait_for(rows_under, PROC_WAIT_S, what=lambda: f"Home's rows under the piece {seen}")
+    wait_for(rows_under, PROC_WAIT_S, what=lambda: f"Home's desk under the piece {seen}")
 
 
 # --- the Sessions page ----------------------------------------------------------------------

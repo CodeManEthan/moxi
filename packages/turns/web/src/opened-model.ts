@@ -1,12 +1,13 @@
 // The lines of a session's opened row on turns' panel, worked out with no DOM so the Node
-// tests can read them: `Now`, `Agents`, `Prompt box`, `Session`, `Details` and the id
-// `Copy id` copies. Each line shows only when its fact is there. Every string goes into
-// the page as text, never as markup.
+// tests can read them: `Now`, `Agents`, `Prompt box`, `Session`, `Where`, `Details` and
+// the id `Copy id` copies. Each line shows only when its fact is there. Every string goes
+// into the page as text, never as markup.
 
 import type { Times } from "/m/ui/client.js";
 
 import type { Session } from "./feed.ts";
 import { DRAFT_NOT_SENT, harnessName, isBusy, sinceOf } from "./rows-model.ts";
+import type { Launch } from "./rows-model.ts";
 
 /** What the `Agents` line says when the list is not complete, or not read at all. */
 export const NOT_KNOWN = "not known · the list could not be read whole, so some may still run";
@@ -16,7 +17,7 @@ export const EMPTY_BOX = "empty";
 export const BOX_NOT_KNOWN = "not known · it could not be read, so it may hold a draft";
 /** The dim label at the left of each opened line, and the act that copies the id. */
 export const LABELS = { now: "Now", agents: "Agents", promptBox: "Prompt box", session: "Session",
-                        details: "Details" } as const;
+                        where: "Where", details: "Details" } as const;
 export const COPY_ID = "Copy id";
 
 /** One entry of the `Agents` line: its words before the state, and its state, set in the
@@ -42,6 +43,9 @@ export interface Opened {
   agents: AgentsLines | null;
   promptBox: string | null;
   session: string;
+  /** Where the launch paired with the row runs (`slot 2 · kestrel-web`), the table's
+   * Where cell, which a narrow table leaves out. */
+  where: string | null;
   details: string;
   /** The session id `Copy id` copies; null hides it. */
   copyId: string | null;
@@ -136,13 +140,15 @@ export function detailsLine(session: Session, now: number, times: Times): string
   return parts.join(" · ");
 }
 
-/** The opened row's lines for `session`. */
-export function openedOf(session: Session, home: string | null, now: number, times: Times): Opened {
+/** The opened row's lines for `session`, with where `launch` runs when one pairs with it. */
+export function openedOf(session: Session, home: string | null, now: number, times: Times,
+                         launch: Launch | null = null): Opened {
   return {
     now: nowLine(session, now, times),
     agents: agentsLines(session),
     promptBox: promptBoxLine(session),
     session: sessionLine(session, home, now, times),
+    where: launch?.where || null,
     details: detailsLine(session, now, times),
     copyId: session.session_id || null,
   };

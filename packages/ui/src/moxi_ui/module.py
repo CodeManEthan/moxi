@@ -12,6 +12,7 @@ ANNOUNCES = 2
 API = "moxi_ui.api"
 CLI = "moxi_ui.cli:main"
 SUMMARY = "The browser shell: one origin for every module's page"
+SHORT_SUMMARY = "these pages, in your browser"
 #: The `testing` extra brings only what moxi_ui.testing's browser fixtures need.
 OPTIONAL = {"testing": "Playwright and pytest for moxi_ui.testing, the plugin a module's "
                        "own tests use to run its pages in a test shell and a browser.",
@@ -20,11 +21,14 @@ OPTIONAL = {"testing": "Playwright and pytest for moxi_ui.testing, the plugin a 
 GATED = {}
 #: The gateway's state: its devices, its key and its audit log (one file per UTC day, kept
 #: 30 days by the gateway itself). And the doctor run the shell keeps, which the next run
-#: writes again.
+#: writes again. And the pins a person made on any page: the pins file, its lock file and
+#: any unreadable file set aside, which nothing writes again.
 STORES = {"gateway": {"root": "state", "path": "gateway", "kind": "dir", "private": True,
                       "retention": "keep", "rebuildable": False, "lazy": True},
           "checks": {"root": "state", "path": "checks.json", "kind": "file", "private": True,
-                     "retention": "keep", "rebuildable": True, "lazy": True}}
+                     "retention": "keep", "rebuildable": True, "lazy": True},
+          "pins": {"root": "state", "path": "pins", "kind": "dir", "private": True,
+                   "retention": "keep", "rebuildable": False, "lazy": True}}
 #: The variables of ui's prefix used outside moxi.paths and moxi.config, and why.
 INTERNAL_ENV = {
     "MOXI_UI_LOCKED_SETTINGS": "set by whoever starts the shell, for one run: the settings "

@@ -64,7 +64,9 @@ from the index (`moxi_usage.reports`). Days are cut in the shown zone, or UTC wi
 `--utc`; `--since` and `--until` are days (`YYYY-MM-DD`, `YYYYMMDD`, `Nov 5`, `today`),
 both included, or times (`YYYY-MM-DDTHH:MM`) in the same zone. A cost the model table
 cannot give is never printed as $0: the row is marked and the tokens are counted as
-unpriced.
+unpriced. A report that counts a stored cloud copy says once, under its rows, that its
+figures are a lower bound, with what sessions says the copies lack
+(`lower_bound_lines`); its `--json` holds the same as `lower_bound`.
 
 `terms` prints every term of each cost: per price group, each token class's tokens, the
 price it paid and the dollars, adding up to the group's cost; then the total and the cost
@@ -454,6 +456,7 @@ def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
+    from .claude_limits import NO_WINDOW
     from .limits import NOT_REPORTED, dollars, format_reset
 
     shown = dollars(row.extra)
@@ -469,6 +472,8 @@ def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
                 text += f" on a straight line over {_last_minutes(projection_minutes)}"
         return text + extra
     if row.state == "reset":
+        if row.reason == NO_WINDOW:
+            return f"{row.label} {row.reason}"
         if row.reason == NOT_REPORTED:
             return f"{row.label} not reported since {times.near(row.seen_at, now=now)}"
         return f"{row.label} reset since the last reading{extra}"
@@ -1205,11 +1210,25 @@ def _footnotes(found: Any, *, days: bool) -> list[str]:
     if total.get("unknown_rows"):
         lines.append(f"?: {total['unknown_rows']} requests had a token count their harness "
                      "did not report; those totals are at least the sums shown.")
+    lines.extend(lower_bound_lines(found))
     lines.extend(f"rule: {rule}" for rule in found.rules)
     zone = "local time" if found.tz == "local" else found.tz
     lines.extend(line for line in (f"days in {zone}" if days else None,
                                    found.index.get("note")) if line)
     return lines
+
+
+def lower_bound_lines(found: Any) -> list[str]:
+    """A report's word that it counts stored cloud copies, so its figures are at least
+    what they show: one line, then what sessions says the copies lack, a line each; none
+    for a report that counts no copy."""
+    bound = getattr(found, "lower_bound", None)
+    if not bound:
+        return []
+    count = bound["copies"]
+    said = f"{count} cloud cop{'y' if count == 1 else 'ies'}"
+    return [f"lower bound: these figures count {said}, so they are at least what they "
+            "show.", *(f"  {line}" for line in bound["lacks"])]
 
 
 #: Where the dollars start on a line of `terms`'s text.

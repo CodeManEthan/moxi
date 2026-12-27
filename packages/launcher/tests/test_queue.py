@@ -1180,3 +1180,68 @@ def test_remove_end_keeps_a_job_whose_run_still_runs_until_its_end(brief, capsys
     finally:
         conn.close()
     assert (new.state, new.reason) == ("removed", "removed by hand")
+
+
+# -- the listing's reads -----------------------------------------------------------------
+
+
+def _listed_store(brief, tmp_path) -> None:
+    """200 ended jobs, ended a second apart, but `e150` at the moment `e199` ended; two
+    waiting jobs and a held one."""
+    conn = store.connect()
+    try:
+        for n in range(200):
+            job = queue_store.add(
+                conn, job_id=f"e{n}", by="test", work="draft", harness="claude",
+                chain=f"e{n}", notify=None, cwd=str(tmp_path), brief=str(brief),
+                settings={}, at="2026-01-01T00:00:00Z")
+            ended_s = 199 if n == 150 else n
+            queue_store.update(
+                conn, job.seq, state=("done", "failed", "removed")[n % 3],
+                at=f"2026-01-01T01:{ended_s // 60:02d}:{ended_s % 60:02d}Z")
+        for job_id in ("w1", "w2", "h1"):
+            queue_store.add(conn, job_id=job_id, by="test", work="draft", harness="claude",
+                            chain=job_id, notify=None, cwd=str(tmp_path), brief=str(brief),
+                            settings={}, at="2026-01-01T02:00:00Z")
+    finally:
+        conn.close()
+    job_state("h1", "held", held_from="waiting")
+
+
+def test_the_listing_reads_the_open_jobs_and_the_last_ended_alone(brief, tmp_path,
+                                                                  monkeypatch):
+    _listed_store(brief, tmp_path)
+    real = queue_store._job
+    made: list[str] = []
+
+    def counted(values):
+        job = real(values)
+        if job is not None:
+            made.append(job.job_id)
+        return job
+
+    monkeypatch.setattr(queue_store, "_job", counted)
+    listed = tick.listing()
+    shown = ["e150", "e199", "e198", "e197", "e196", "e195", "e194", "e193", "e192", "e191"]
+    assert sorted(made) == sorted(["w1", "w2", "h1", *shown])
+    assert [row["job_id"] for row in listed.data["ended"]] == shown
+    assert [row["job_id"] for row in listed.data["waiting"]] == ["w1", "w2", "h1"]
+    lines = list(listed.lines)
+    ended = lines[lines.index("ended:") + 1:]
+    assert [line.split()[0] for line in ended] == shown
+    assert ended[0].startswith("  e150  done, ") and ended[1].startswith("  e199  failed, ")
+    assert ended[2].startswith("  e198  done, ") and ended[3].startswith("  e197  removed, ")
+
+
+def test_the_last_ended_are_those_a_sort_of_every_job_gives(brief, tmp_path):
+    _listed_store(brief, tmp_path)
+    everything = jobs()
+    want = sorted((j for j in everything if j.ended), key=lambda j: j.ended_at or "",
+                  reverse=True)[:tick.LIST_ENDED]
+    conn = store.connect()
+    try:
+        assert queue_store.last_ended(conn, tick.LIST_ENDED) == want
+        assert queue_store.jobs(conn, queue_store.OPEN) == [j for j in everything
+                                                            if not j.ended]
+    finally:
+        conn.close()

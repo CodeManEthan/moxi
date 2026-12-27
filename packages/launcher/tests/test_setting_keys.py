@@ -88,8 +88,8 @@ def test_each_guard_names_the_settings_it_reads(world):
     })
 
 
-#: The fields of turns' `Guard` in moxi-turns 0.2.11, the lowest turns the launcher's
-#: requirement admits.
+#: The fields of turns' `Guard` in moxi-turns 0.2.11, the first turns on PyPI, older
+#: than the lowest the launcher's requirement admits.
 FLOOR_FIELDS = ("name", "calls", "who", "match", "match_flags", "judge", "deny", "wants",
                 "on_error", "deadline_ms", "switch", "sessions", "doc", "step")
 

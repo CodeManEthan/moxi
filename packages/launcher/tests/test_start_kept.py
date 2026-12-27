@@ -10,7 +10,8 @@ import pytest
 from moxi_dev.testing import toml_string
 
 from launcher_fake_harness import Harness
-from moxi_launcher import api, children, cli, first, listen_children, listeners, presets, store
+from moxi_launcher import (api, children, cli, first, listen_children, listeners, presets,
+                           start_text, store)
 
 turns = first.turns_api(quiet=True)
 
@@ -170,10 +171,11 @@ def test_preview_passes_the_kept_length_to_the_start_plan_and_warns(
             "kept_chars": 2500, "size": None} in shown["entries"]
     monkeypatch.setattr(api, "preview", lambda request, **kw: got)
     assert cli.main(["preview", "--seat", "lead"]) == 0
-    out = capsys.readouterr()
-    assert "start context, 4000 characters on claude:" in out.out.splitlines()
-    assert f"  launcher: 2500 kept whole, then {launcher.share} for the rest" \
-        in out.out.splitlines()
+    out = capsys.readouterr().out.splitlines()
+    # The start count's block stands where the plan's figures stood.
+    assert not any(line.startswith("start context, ") for line in out)
+    assert [line for line in out if line.startswith("at its start")] == [
+        "at its start: not counted; not counted in this test"]
 
 
 def test_preview_of_a_launch_without_instructions_has_no_start_plan(tmp_path, monkeypatch):
@@ -278,10 +280,50 @@ def test_kept_text_after_another_start_entry_is_warned_of_within_the_separator(
                               session_id=None, actor="ann")
     got = api.preview(request)
     [launcher] = [e for e in got.start_plan.entries if e.name == children.START_ENTRY]
-    assert launcher.kept_chars == 3998 and got.start_kept == {"launcher": 3999}
+    assert launcher.kept_chars == 3998
     assert f"start context: {seat.problem}" in got.warnings
     monkeypatch.setattr(api, "preview", lambda request, **kw: got)
     assert cli.main(["preview", "--seat", "lead"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert "  launcher: 3999 to keep, cut to at most 3998, then 0 for the rest" in out
-    assert not any("kept whole" in line for line in out)
+    assert not any(line.startswith(("start context, ", "  launcher: ")) for line in out)
+
+
+def test_a_text_the_launch_goes_without_leaves_its_room_to_the_kept_text(
+        tmp_path, monkeypatch, turns_config):
+    Harness.on_path(tmp_path, monkeypatch)
+    note = tmp_path / "note.md"
+    note.write_text("n", encoding="utf-8")
+    turns_config(4000, first=str(note))
+    work = tmp_path / "work"
+    work.mkdir()
+    write_presets(f'[seat.lead]\nharness = "claude"\ncwd = {toml_string(work)}\n'
+                  f'start_text_off = [{toml_string(note)}]\n'
+                  '\n[child.helper]\nbrief = "Look."\ntrigger = "none"\n'
+                  f'parent_instructions = "{"i" * 3999}"\n'
+                  '\n[seat.lead.child.helper]\n')
+    # The check judges the whole start list, the note before the launcher's entry included.
+    [seat] = warnings_found()
+    assert "1 over the 3998 characters" in seat.problem
+    # A session that itself goes without another text changes nothing here.
+    monkeypatch.setenv("MOXI_TURNS_START_TEXT_OFF", '["launcher"]')
+    request = SimpleNamespace(**vars(presets.Request(seat="lead")), request_id="r1",
+                              session_id=None, actor="ann")
+    got = api.preview(request)
+    assert [e.name for e in got.start_plan.entries] == [children.START_ENTRY]
+    [launcher] = got.start_plan.entries
+    assert launcher.kept_chars == 3999
+    [line] = [w for w in got.warnings if w.startswith("start context:")]
+    assert "take 3999 of the 4000-character start context, leaving 1 " in line
+
+
+def test_an_older_turns_is_asked_for_a_plan_without_the_names_left_out(monkeypatch):
+    asked = []
+    real = turns.start_plan
+
+    def start_plan(harness, env=None, *, kept_chars=None):
+        asked.append(kept_chars)
+        return real(harness, env, kept_chars=kept_chars)
+    monkeypatch.setattr(turns, "start_plan", start_plan)
+    monkeypatch.setattr(start_text, "TURNS_INTERFACE", 10_000)
+    plan, _ = children.seat_start("claude", [kid("a", "x" * 10)], off=("memory",))
+    assert plan == real("claude", kept_chars={children.START_ENTRY: 10}) and len(asked) == 2

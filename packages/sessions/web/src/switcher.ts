@@ -8,7 +8,7 @@
 // idle (turns, at the desk), the mail held for the name comms' live binding gives the
 // session (comms' roster), and its open questions, which never block it (rounds' read of
 // that name since the session took it). A fact whose module is not installed, or whose
-// read failed, is left out.
+// read failed, is left out. An open request from turns leads its row and puts it first.
 //
 // Those questions also make the one answer place: `Questions N` at the right of the head
 // line opens a pane holding rounds' answers for each running session that has one open,
@@ -18,8 +18,10 @@
 // Every string here goes into the page as text.
 
 import type { Question } from "./activity.ts";
+import { askDetail, orderByAsk, WAITING_ON_YOU } from "./asks.ts";
+import type { WaitingAsk } from "./asks.ts";
 import { isHarness, routeOf } from "./views.ts";
-import { liveRow, pairsOf, sinceOf } from "./live.ts";
+import { busyWords, liveRow, pairsOf, sinceOf } from "./live.ts";
 import type { Live } from "./live.ts";
 import { ordered, whereText } from "./running.ts";
 import type { RunningEntry } from "./running.ts";
@@ -45,6 +47,8 @@ export interface SwitchRow {
   where: string | null;
   /** `working · 1 subagent busy`, or `idle since 14:31`. */
   busy: string | null;
+  /** The open request's words and time, under the leading state. */
+  waiting: { state: string; detail: string | null } | null;
   /** `1 held`. */
   held: string | null;
   /** `1 question · not blocking`. */
@@ -60,6 +64,7 @@ export interface SwitchFacts {
   harness: string;
   session: string;
   live: Live | null;
+  asks?: ReadonlyMap<string, WaitingAsk>;
   roster: unknown;
   /** Open questions by session id, from rounds' read of the name bound to it. */
   questions: ReadonlyMap<string, number> | null;
@@ -95,13 +100,17 @@ export function switchRows(facts: SwitchFacts, when: (at: number) => string): Sw
   const launches = facts.launches;
   if (launches === null) return [];
   const pairs = facts.live !== null ? pairsOf(launches, facts.live) : null;
-  return ordered(launches).map((entry) => {
+  const entries = ordered(launches);
+  const askOf = (entry: RunningEntry) =>
+    entry.session_id === null ? undefined : facts.asks?.get(`${entry.harness}/${entry.session_id}`);
+  return orderByAsk(entries, askOf).map((entry) => {
     const id = entry.session_id;
     const live = pairs?.get(entry.request_id) ?? null;
+    const ask = askOf(entry);
     let busy: string | null = null;
     if (live !== null) {
-      busy = liveRow(live).words;
-      if (busy === null && live.facts !== null && !live.facts.turn_open) {
+      busy = ask === undefined ? liveRow(live).words : busyWords(live).join(" · ") || null;
+      if (ask === undefined && busy === null && live.facts !== null && !live.facts.turn_open) {
         const since = sinceOf(live);
         busy = since !== null ? `idle since ${when(since)}` : "idle"; // noqa: MX7 -- when is the caller's times text
       }
@@ -113,6 +122,7 @@ export function switchRows(facts: SwitchFacts, when: (at: number) => string): Sw
       name: entry.name,
       where: whereText(entry.where) || null,
       busy,
+      waiting: ask === undefined ? null : { state: WAITING_ON_YOU, detail: askDetail(ask, when) },
       held: id !== null ? heldOf(facts.roster, id) : null,
       questions: id !== null ? questionWords(facts.questions?.get(id) ?? 0) : null,
       current: id === facts.session && entry.harness === facts.harness,
@@ -120,9 +130,10 @@ export function switchRows(facts: SwitchFacts, when: (at: number) => string): Sw
   });
 }
 
-/** A row as the picker's option says it: `builder-1 · slot 2 · atlas · question`. */
+/** A row's name and facts beside its request in the picker: `builder-1 · slot 2 · atlas · question`. */
 export function pickWords(row: SwitchRow): string {
-  return [row.name, row.where, row.questions !== null ? "question" : null].filter(Boolean).join(" · ");
+  return [row.name, row.where, row.questions !== null ? "question" : null]
+    .filter(Boolean).join(" · ");
 }
 
 // -- the one answer place -------------------------------------------------------------------

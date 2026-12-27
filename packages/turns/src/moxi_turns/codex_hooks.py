@@ -125,6 +125,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import codex_shell, hooktimes, protocol
+from .codex_env import HOST_ENV, IPC_HOST_ENV
 
 log = logging.getLogger("moxi.turns.codex.hooks")
 
@@ -183,12 +184,6 @@ _PLAIN = re.compile(r"[A-Za-z0-9_]+")
 _PLAIN_ALTERNATION = re.compile(r"[A-Za-z0-9_|]+")
 #: The ping's console script.
 PING_SCRIPT = "moxi-turns-ping"
-#: The variable a host sets on its app-server, so every hook Codex runs for its session
-#: reads it: the host's hook address (its socket, or its pipe on Windows). The
-#: user-level guards hook asks the host there whether it answers for a call (`HOLDS`).
-HOST_ENV = "MOXI_TURNS_CODEX_HOST"
-#: The shared ACP host's `moxi.ipc` hook-server name, inherited by Codex's hooks.
-IPC_HOST_ENV = "MOXI_TURNS_CODEX_ACP_HOST"
 #: The question the user-level guards hook asks the host: does it hold the call's thread
 #: now, and does its launch's matcher name the call's tool. Answered `{"ok", "holds"}`.
 HOLDS = "holds"

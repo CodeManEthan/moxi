@@ -49,10 +49,20 @@ export interface ComponentInfo {
      * component, the kinds of thing it draws and takes facts about: a session (by claim)
      * or a harness (by name). Null on any other component, and on one that takes no facts. */
     about: Array<"session" | "harness"> | null;
+    /** The side panel on Home a block takes a place in; null on any other component. */
+    panel: "left" | "right" | null;
+    /** On a panel block, the glyph its section's heading and strip item show; on a block
+     * with `pin_kind`, the glyph of its kind; null for none. */
+    icon: string | null;
+    /** The kind of pin a block draws a pin's row of: with its attribute `key` set it draws
+     * the row of that one pin, and with `find` set and no `key` it is asked what can be
+     * pinned that fits the text in `find`. Null on any other component. */
+    pin_kind: string | null;
     /** A page's group in the band of pages; null on a component that is no page. */
     group: "daily" | "setup" | null;
-    /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
-     * row's place among rows. Null on any other component. */
+    /** From 0 to 999, lower first: a page's place in its group, a main piece's rank, a
+     * row's place among rows or a panel block's place in its side. Null on any other
+     * component. */
     order: number | null;
     /** The modules whose presence takes a page's entry out of the band; its address still
      * opens it. Null on a component that is no page. */
@@ -574,6 +584,28 @@ export interface SegmentElement extends HTMLElement {
 export interface SwitchChange {
     value: string;
 }
+/**
+ * `<moxi-ui-toggle>`, an on/off switch, defined by this script; for one choice of a few,
+ * take `<moxi-ui-switch>`. It draws what it carries and decides nothing:
+ *
+ * - the element itself is the switch: `role="switch"`, `aria-checked`, its name and its
+ *   one tab stop are on it, beside the page's own attributes.
+ * - `on` present, it is on: its ground and edge `--moxi-text`, its knob at the right;
+ *   absent, it is off, edged in `--moxi-text-dim`, its knob at the left. With
+ *   `tone="danger"` it is `--moxi-danger` while on; any other tone draws as unset.
+ * - `label` names it, as `aria-label`; unset or blank, the name the page gave it stands.
+ *   `disabled` takes its tab stop away, marks it `aria-disabled` and sends nothing.
+ * - a click, or Space or Enter pressed once with no modifier, sends `moxi-toggle-change`
+ *   with the state asked for, bubbling and crossing shadow roots. The page sets or takes
+ *   away `on`; the toggle never changes by itself. Space does not scroll the page.
+ * - it is 36 by 20 px; `hidden` hides it.
+ */
+export interface ToggleElement extends HTMLElement {
+}
+/** The detail of `moxi-toggle-change`: the state a press asked for. */
+export interface ToggleChange {
+    on: boolean;
+}
 declare global {
     interface HTMLElementTagNameMap {
         "moxi-ui-markdown": MarkdownElement;
@@ -593,6 +625,7 @@ declare global {
         "moxi-ui-popover": PopoverElement;
         "moxi-ui-switch": SwitchElement;
         "moxi-ui-segment": SegmentElement;
+        "moxi-ui-toggle": ToggleElement;
     }
 }
 /** What a list key does: `next` (`j`), `previous` (`k`), `read` (Enter), `popOut` (`o`),
@@ -616,6 +649,23 @@ export interface ToastAction {
 /** A toast that is shown: `close()` takes it away at once. */
 export interface ToastHandle {
     close(): void;
+}
+/** One of the shell's pins, as `pins` gives it. */
+export interface Pin {
+    /** Lower-case words joined by hyphens: the kind of thing pinned. */
+    kind: string;
+    /** The thing's id within its kind. */
+    key: string;
+    /** The words a page shows for it. */
+    label: string;
+    /** When it was pinned, UTC, `YYYY-MM-DDTHH:MM:SSZ`. */
+    at: string;
+}
+/** What `pin` and `unpin` resolve with: `ok`, or the refusal's words in `text` ("" when
+ * `ok`). */
+export interface PinAnswer {
+    ok: boolean;
+    text: string;
 }
 /** Whether this page came through the gateway, on the phone. A component hides there what
  * the phone can't reach, such as a desk-only act. */
@@ -825,3 +875,25 @@ export declare class WaitClock {
     stop(): void;
     waitedMs(): number;
 }
+/**
+ * Calls `fn` with the shell's pins, `[{kind, key, label, at}]` in their order: now, when
+ * the tab has heard them, and at every change from the push topic or an act. Gives the
+ * function that ends it; call it in `disconnectedCallback`. Every caller of a tab shares
+ * one subscription to `ui.pins`, open while at least one listens. It shows nothing. Throws
+ * a TypeError when `fn` is no function.
+ */
+export declare function pins(fn: (pins: Pin[]) => void): () => void;
+/**
+ * Pins the thing of `kind` and `key` under `label`, at the end of the shell's pins; one
+ * pinned already keeps its place and takes `label`. Labels over 200 characters end with
+ * an ellipsis in place of the 200th character. Any kind is kept. Resolves with
+ * `{ok, text}`. If the result is unknown, `text` asks you to check the pin before trying
+ * again, as in `No answer from the shell. Look whether it is pinned before you try again.`
+ * A refusal gives its words in `text`. Callers of `pins` hear the act's list if no push
+ * came in while the request was out. It shows nothing. Throws a TypeError for an argument
+ * that is not a string, or is blank.
+ */
+export declare function pin(kind: string, key: string, label: string): Promise<PinAnswer>;
+/** Unpins the thing of `kind` and `key`; one that is not pinned is no error. Resolves and
+ * throws as `pin` does. */
+export declare function unpin(kind: string, key: string): Promise<PinAnswer>;

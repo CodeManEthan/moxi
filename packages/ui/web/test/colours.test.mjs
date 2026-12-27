@@ -226,10 +226,11 @@ test("the icons draw in the text's colour alone: icon.ts holds no colour literal
   assert.match(text, /stroke: "currentColor"/);
 });
 
-// The QR code is black on white for scanners, and the dialog scrim darkens whatever lies
-// beneath. The harness mark's tint and ring are color-mix() of the harness's colour and
+// The QR code is black on white for scanners, and a dialog's scrim darkens whatever lies
+// beneath: confirm.ts's, and the Add project dialog's on Home, whose shadow is dark in both
+// themes too. The harness mark's tint and ring are color-mix() of the harness's colour and
 // --moxi-bg-raised: both are the theme's tokens, but the check finds color-mix() by its name.
-test("the repository's pages pass, and only the QR code, the scrim and the harness mark are marked", () => {
+test("the repository's pages pass, and only the QR code, a dialog's scrim and shadow and the harness mark are marked", () => {
   const root = repoRoot();
   const inputs = listInputs(root);
   const configs = new Map(webPackages(inputs).map((name) => {
@@ -245,6 +246,7 @@ test("the repository's pages pass, and only the QR code, the scrim and the harne
     }
   }
   assert.deepEqual(fixed, [
+    "packages/projects/web/src/home-projects.ts", "packages/projects/web/src/home-projects.ts",
     "packages/ui/web/src/confirm.ts", "packages/ui/web/src/harness.ts", "packages/ui/web/src/harness.ts",
     "packages/ui/web/src/phones.ts", "packages/ui/web/src/phones.ts",
   ]);

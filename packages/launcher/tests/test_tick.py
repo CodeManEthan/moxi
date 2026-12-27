@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import config
-from moxi import exit as codes, modules
+from moxi import exit as codes, modules, proc
 from moxi_dev.testing import time_settings
 
 from moxi_launcher import (api, brief as brief_result, catalog, cli, module, presets,
@@ -811,6 +811,26 @@ def test_a_plain_harness_run_carries_no_start_posture(usage, brief, tmp_path):
         typed = tick.launch_request(job, rotation.entry("p1", {"harness": harness}), "r",
                                     first=True).typed
         assert "posture" not in typed and typed["brief"] == job.brief, harness
+
+
+def test_a_run_carries_the_name_its_job_notifies_as_its_lead(usage, brief, tmp_path,
+                                                             monkeypatch):
+    from moxi_launcher import lead
+
+    write_rotation(("a1", HARNESS_A, 1))
+    entry = rotation.entry("a1", {"harness": HARNESS_A})
+    told = add(brief, tmp_path, "--id", "j1", "--notify", "site-lead")
+    request = tick.launch_request(told, entry, "r1", first=True)
+    assert request.notify == "site-lead" and request.queued
+    resolved = SimpleNamespace(identity="builder", scope=None, values={})
+    assert lead.find(request, resolved, env={}, comms=None) == "site-lead"
+    monkeypatch.setattr(queue, "_notify_default", lambda: "ops")
+    assert tick.launch_request(add(brief, tmp_path, "--id", "j2"), entry, "r2",
+                               first=True).notify == "ops"
+    monkeypatch.setattr(queue, "_notify_default", lambda: "")
+    none = tick.launch_request(add(brief, tmp_path, "--id", "j3"), entry, "r3", first=True)
+    assert none.notify is None
+    assert lead.find(none, resolved, env={}, comms=None) is None
 
 
 def test_a_claude_queue_run_uses_the_stable_prefix_and_context_warning(
@@ -1832,7 +1852,10 @@ def test_a_failure_after_usage_begin_closes_the_observation(
 # -- a run that selects no account is watched under the account its own root belongs to --
 
 #: The harnesses whose sessions usage reads (usage's `session_readers`).
-SESSION_HARNESSES = ("claude", "codex", "opencode", "muse", "grok", "antigravity", "pi")
+SESSION_HARNESSES = ("claude", "codex", "opencode", "muse", "grok", "antigravity", "pi",
+                     "copilot")
+#: Those a queued run takes: Copilot runs over ACP only, which the queue doesn't launch.
+QUEUED_HARNESSES = tuple(name for name in SESSION_HARNESSES if name != "copilot")
 #: A harness's home variable, as a caller's environment names it, for the harnesses whose
 #: launch home a caller names in these tests.
 CALLER_HOMES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "grok": "GROK_HOME",
@@ -2014,7 +2037,7 @@ def test_the_session_harnesses_here_are_the_ones_usage_reads():
     assert tuple(found.api.session_readers()) == SESSION_HARNESSES
 
 
-@pytest.mark.parametrize("harness", SESSION_HARNESSES)
+@pytest.mark.parametrize("harness", QUEUED_HARNESSES)
 def test_watching_a_run_leaves_its_whole_launch_as_it_is(
         brief, tmp_path, monkeypatch, harness):
     monkeypatch.setattr(tick, "start_slot_waiter", lambda request_id, **kwargs: None)
@@ -2358,9 +2381,10 @@ def test_a_core_listed_harness_whose_selection_fails_is_never_watched(brief, tmp
 
 
 def test_a_harness_usage_reads_no_sessions_of_is_never_watched():
-    """Copilot runs over ACP only, which no queued run takes, so the tick's call into
-    usage is asked for it directly."""
+    """usage reads every harness the launcher launches, so this one reads Grok's sessions
+    alone, as an older usage names fewer than the launcher knows."""
     usage = Watching()
+    usage.session_readers = lambda: ("grok",)
     assert usage_client.observe("copilot", api=usage) is None
     assert usage_client.observe("copilot", api=usage, launch_env={}) is None
     assert usage.observed == []
@@ -5261,19 +5285,20 @@ def test_a_pre_merge_past_its_bound_is_stopped_and_aborted(tmp_path):
 
 
 def test_the_queue_s_git_starts_are_given_this_process_s_env(tmp_path, monkeypatch):
-    """The status read, the merge and its abort each start git with a copy of this
-    process's environment, so the repo's own drivers and hooks see what git alone
-    gives them."""
+    """The status read, the merge and its abort each start git through the core's call
+    with this process's environment, git's own variables apart, so the repo's own
+    drivers and hooks see what git alone gives them."""
     repo_dir = _two_branch_repo(tmp_path, conflict=True)
+    monkeypatch.setenv("QUEUE_MERGE_NOTE", "from-the-job")
     seen: list[tuple[list[str], object]] = []
-    real = subprocess.Popen
+    real = proc.run
 
-    def popen(argv, *args, **kwargs):
-        if list(argv)[:1] == ["git"]:
+    def run(argv, *args, **kwargs):
+        if Path(str(argv[0])).stem.lower() == "git":
             seen.append((list(argv), kwargs.get("env")))
         return real(argv, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(proc, "run", run)
     assert tick.pre_merge(str(repo_dir), ["topic"]) is None
     assert tick.pre_merge(str(repo_dir), ["topic"]) is None
     assert tick.uncommitted(str(repo_dir)) is not None
@@ -5281,7 +5306,7 @@ def test_the_queue_s_git_starts_are_given_this_process_s_env(tmp_path, monkeypat
     assert any("status" in argv for argv in started)
     assert any(argv[3:5] == ["merge", "--no-ff"] for argv in started)
     assert any(argv[3:5] == ["merge", "--abort"] for argv in started)
-    assert all(env == dict(os.environ) for _, env in seen), seen
+    assert all(env["QUEUE_MERGE_NOTE"] == "from-the-job" for _, env in seen), seen
 
 
 def test_a_merge_driver_of_the_repo_runs_in_the_queue_s_merge(tmp_path, monkeypatch):

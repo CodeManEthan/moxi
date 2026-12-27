@@ -8,10 +8,23 @@ import itertools
 import json
 import os
 import queue
+import site
+import sys
 import threading
 
 from moxi_turns import claude_leg as leg
 from moxi_turns import unix_link
+
+
+def python(source: str) -> list[str]:
+    """The argv that runs `source` with this environment's packages. On Windows it runs
+    the interpreter itself: there a virtual environment's `python.exe` is a launcher that
+    keeps the interpreter as its child, a process between a test and the one it starts."""
+    if sys.platform != "win32":
+        return [sys.executable, "-c", source]
+    dirs = site.getsitepackages()
+    return [getattr(sys, "_base_executable", None) or sys.executable, "-c",
+            f"import site\nfor d in {dirs!r}:\n    site.addsitedir(d)\n{source}"]
 
 #: A line only a test writes, through the endpoint's own line writer: the runner's reader
 #: parks on it until `resume()`, so the endpoint's next lines fill the pipe and block.

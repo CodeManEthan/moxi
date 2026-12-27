@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import sys
 
@@ -409,7 +410,11 @@ def test_a_terminal_target_there_is_refused_naming_where_it_came_from(
 
 @pytest.mark.parametrize("state, code, mark", [
     ("out", 3, "[signed-out-there]"), ("in", 0, None)])
-def test_the_sign_in_is_read_at_launch_there(rig, capsys, monkeypatch, state, code, mark):
+@pytest.mark.skipif(sys.platform == "win32" and shutil.which("node") is None,
+                    reason="an npm shim runs node, which isn't on PATH")
+def test_the_sign_in_is_read_at_launch_there(rig, capsys, monkeypatch, tmp_path, state,
+                                             code, mark):
+    write_harness(tmp_path / "bin", "codex", npm=True)
     there = rig.add("box-a")
     (there / "w").mkdir(parents=True)
     monkeypatch.setenv("FAKE_SIGNIN", state)

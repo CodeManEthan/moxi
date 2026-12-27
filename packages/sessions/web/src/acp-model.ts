@@ -1,10 +1,14 @@
+import { uniqueLiveById } from "./live.ts";
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type RecordLike = Record<string, unknown>;
 
-export type InteractionOption = { option: string; name: string; kind: string };
+/** `name` is the agent's own, null on the phone. */
+export type InteractionOption = { option: string; name: string | null; kind: string };
 export type Interaction = {
   interaction: string;
   session_id: string | null;
+  session_key: string | null;
   agent_id: string | null;
   kind: string;
   title: string;
@@ -38,7 +42,11 @@ export type ChatItem = {
   tool_kind: string | null;
   status: string | null;
   input: string | null;
+  /** The call's output as JSON text; null on the phone, except from a turns that still sends it. */
   content: string | null;
+  /** The call's content as the agent gave it, where `content` leaves some out; null where it
+   * doesn't, on the phone, and from a turns that doesn't send it. */
+  whole_content: string | null;
   locations: string[];
   plan: string | null;
   interaction: Interaction | null;
@@ -51,8 +59,11 @@ export type Chat = {
 /** One entry of a session's list of agents: its id and its title, null when it has none. */
 export type AgentTitle = { id: string; title: string | null };
 export type LiveSession = {
+  key: string | null;
   harness: string;
   session_id: string;
+  asks: string[] | null;
+  interactions: number | null;
   capabilities: string[];
   turn_open: boolean;
   /** The session's list of agents; empty when the list is null, absent or unreadable. */
@@ -106,6 +117,50 @@ const jsonValue = (value: unknown): value is Json => {
   return row !== null && Object.values(row).every(jsonValue);
 };
 
+/** The paths of a `locations` list, null when it isn't one. A path the gateway took out is
+ * null there, and is left out. */
+function parseLocations(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const paths: string[] = [];
+  for (const one of value) {
+    const path = object(one)?.path;
+    if (path === null) continue;
+    if (typeof path !== "string") return null;
+    paths.push(path);
+  }
+  return paths;
+}
+
+/** What a tool call does in plain words, by its ACP kind, as turns' `CALL_WORDS` has them. */
+const CALL_WORDS = new Map([
+  ["read", "Read"], ["edit", "Edit"], ["delete", "Delete"], ["move", "Move"],
+  ["search", "Search"], ["execute", "Run a command"], ["think", "Think"], ["fetch", "Fetch"],
+  ["switch_mode", "Switch mode"],
+]);
+export const callWords = (kind: string | null): string => CALL_WORDS.get(kind ?? "") ?? "Use a tool";
+
+/** Whether a tool call at `status` has output or may have: not one that is pending, or that
+ * has no status yet. */
+export const mayHaveOutput = (status: string | null): boolean =>
+  status !== null && status !== "pending";
+
+const ANSWER_WORDS = new Map([
+  ["allow_once", "Allow once"], ["reject_once", "Reject once"], ["reject_always", "Reject always"],
+]);
+export type PhoneAnswer = { option: string; words: string };
+/** A permission's answers as the phone offers them: each by its kind's words alone, since the
+ * agent's name can hold the command. `left` is true when an option is not among them: one that
+ * allows for good, since what it would allow is hidden there, one of an unknown kind, or two
+ * or more that would read the same. */
+export function phoneAnswers(options: readonly InteractionOption[]): { answers: PhoneAnswer[]; left: boolean } {
+  const answers = options.flatMap(({ option, kind }) => {
+    const words = ANSWER_WORDS.get(kind);
+    const alone = options.filter((one) => one.kind === kind).length === 1;
+    return words !== undefined && alone ? [{ option, words }] : [];
+  });
+  return { answers, left: answers.length < options.length };
+}
+
 export function parseInteraction(value: unknown): Interaction | null {
   const row = object(value);
   const detail = object(row?.detail);
@@ -115,20 +170,16 @@ export function parseInteraction(value: unknown): Interaction | null {
   const options: InteractionOption[] = [];
   for (const value of row.options) {
     const option = object(value);
-    if (option === null || typeof option.option !== "string" || typeof option.name !== "string"
-        || typeof option.kind !== "string") return null;
+    if (option === null || typeof option.option !== "string"
+        || (option.name !== null && typeof option.name !== "string") || typeof option.kind !== "string") return null;
     options.push({ option: option.option, name: option.name, kind: option.kind });
   }
-  const locations: string[] = [];
-  if (!Array.isArray(detail.locations)) return null;
-  for (const value of detail.locations) {
-    const location = object(value);
-    if (location === null || typeof location.path !== "string") return null;
-    locations.push(location.path);
-  }
+  const locations = parseLocations(detail.locations);
+  if (locations === null) return null;
   return {
     interaction: row.interaction,
     session_id: string(row.session_id),
+    session_key: string(row.session_key),
     agent_id: string(row.agent_id),
     kind: row.kind,
     title: row.title,
@@ -146,8 +197,8 @@ export function parseInteraction(value: unknown): Interaction | null {
   };
 }
 
-export function parseInteractions(value: unknown): Interaction[] | null {
-  const source = Array.isArray(value) ? value : object(value)?.interactions;
+export function parseInteractions(value: unknown, field: "interactions" | "asks" = "interactions"): Interaction[] | null {
+  const source = Array.isArray(value) ? value : object(value)?.[field];
   if (!Array.isArray(source)) return null;
   const parsed = source.map(parseInteraction);
   return parsed.every((one) => one !== null) ? parsed as Interaction[] : null;
@@ -176,16 +227,20 @@ export function agentName(agents: readonly AgentTitle[], agentId: string | null)
   return title !== null && title.trim() !== "" ? title : agentId;
 }
 
-/** The name of the subagent that opened a request in the waiting list: looked up in the
- * live row whose session id is the request's, else in the one live row whose agents hold
- * the subagent's id; with no such row, or more than one, its id. Null for the main agent. */
-export function requestAgentName(sessions: readonly LiveSession[], one: Interaction): string | null {
-  if (one.agent_id === null) return null;
+/** A waiting request links to its sole live session and takes its agent title from that
+ * row. Without any session match, a child can take its title from its sole roster holder. */
+export function requestOrigin(sessions: readonly LiveSession[], one: Interaction): {
+  session: LiveSession | null; agent: string | null;
+} {
   const agentId = one.agent_id;
-  const own = sessions.find((row) => row.session_id === one.session_id);
-  if (own !== undefined) return agentName(own.agents, agentId);
+  const matches = sessions.filter((row) => row.session_id === one.session_id);
+  const owner = uniqueLiveById(matches).get(one.session_id ?? "");
+  if (matches.length > 0 || agentId === null) {
+    const session = owner?.harness ? owner : null;
+    return { session, agent: agentName(session?.agents ?? [], agentId) };
+  }
   const holders = sessions.filter((row) => row.agents.some((agent) => agent.id === agentId));
-  return agentName(holders.length === 1 ? holders[0].agents : [], agentId);
+  return { session: null, agent: agentName(holders.length === 1 ? holders[0].agents : [], agentId) };
 }
 
 export function parseLiveSessions(value: unknown): LiveSession[] | null {
@@ -198,7 +253,8 @@ export function parseLiveSessions(value: unknown): LiveSession[] | null {
     const capabilities = strings(row?.capabilities);
     if (row === null || typeof row.harness !== "string" || typeof row.session_id !== "string"
         || capabilities === null) continue;
-    out.push({ harness: row.harness, session_id: row.session_id, capabilities,
+    out.push({ key: string(row.key), harness: row.harness, session_id: row.session_id, capabilities,
+               asks: strings(row.asks), interactions: number(facts?.interactions),
                turn_open: facts?.turn_open === true, agents: parseAgentTitles(row.agents) });
   }
   return out;
@@ -208,13 +264,8 @@ function parseChatItem(value: unknown): ChatItem | null {
   const row = object(value);
   if (row === null || typeof row.id !== "string" || number(row.cursor) === null
       || typeof row.kind !== "string" || number(row.at) === null) return null;
-  const locations: string[] = [];
-  if (!Array.isArray(row.locations)) return null;
-  for (const value of row.locations) {
-    const location = object(value);
-    if (location === null || typeof location.path !== "string") return null;
-    locations.push(location.path);
-  }
+  const locations = parseLocations(row.locations);
+  if (locations === null) return null;
   const interaction = row.interaction === null ? null : parseInteraction(row.interaction);
   if (row.interaction !== null && interaction === null) return null;
   return {
@@ -224,7 +275,7 @@ function parseChatItem(value: unknown): ChatItem | null {
     turn_id: string(row.turn_id), delivery: string(row.delivery), event: string(row.event),
     title: string(row.title), tool_kind: string(row.tool_kind),
     status: string(row.status), input: string(row.input), content: string(row.content),
-    locations, plan: string(row.plan), interaction, collapsed: typeof row.collapsed === "boolean" ? row.collapsed : null,
+    whole_content: string(row.whole_content), locations, plan: string(row.plan), interaction, collapsed: typeof row.collapsed === "boolean" ? row.collapsed : null,
   };
 }
 

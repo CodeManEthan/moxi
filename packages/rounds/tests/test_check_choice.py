@@ -65,6 +65,8 @@ class Places:
 @pytest.fixture
 def places(build, write_config, tmp_path, fenced, monkeypatch):  # noqa: F811
     monkeypatch.setattr(checking, "LANE_POLL_S", 0.1)
+    # A wait whose lanes and line stay as they are ends red here, not with the whole run.
+    monkeypatch.setattr(check_line, "STALL_S", 60.0)
     return Places(write_config, tmp_path)
 
 
@@ -178,9 +180,9 @@ def test_a_silent_lane_holds_this_machine_back_until_its_time_is_up(
     takes: list = []
     on_poll = check_line.own_lanes
 
-    def seen(lock_path, own, lanes=None):
+    def seen(lock_path, own, lanes=None, **how):
         takes.append(check_line.ticket_at(own).fields[check_line.TAKES])
-        return on_poll(lock_path, own, lanes)
+        return on_poll(lock_path, own, lanes, **how)
 
     monkeypatch.setattr(check_line, "own_lanes", seen)
     assert check().passed

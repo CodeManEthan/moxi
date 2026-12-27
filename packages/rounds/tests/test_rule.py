@@ -352,7 +352,7 @@ def test_rule_takes_no_by_and_one_pointer(rounds, capsys):
 
 def test_a_ruling_applies_to_every_stage_or_to_the_stages_it_names(rounds):
     declare(rounds, "B2", "B3", "B12")
-    assert run("proj-a/a-round") == 0
+    assert run("proj-a/a-round", "--build-kind", "work") == 0
     assert run("proj-a/a-round", "--stages", "B2,B3") == 0
     assert run("proj-a/a-round", "--stages", "B12") == 0
 
@@ -368,8 +368,8 @@ def test_a_stage_the_round_does_not_have_is_refused(rounds, capsys):
 
     err = capsys.readouterr().err
     assert "B9 is not a stage of proj-a/a-round: its stages are B1, B2, B3" in err
-    assert ("run: moxi rounds rule proj-a/a-round --text TEXT [--said SAID unless PTR is comms:<digits>] --record PTR "
-            "[--stages LIST]") in err
+    assert ("run: moxi rounds rule proj-a/a-round --text TEXT [--said SAID unless PTR is comms:<digits>] "
+            "--build-kind KIND --record PTR [--stages LIST]") in err
     assert logs(rounds) == before
 
 
@@ -462,7 +462,7 @@ def test_a_ruling_with_no_sentence_says_what_ptr_is_in_its_fix(staged, item, fix
 
 def test_an_answer_counts_among_the_rounds_rulings(staged, capsys):
     ask()
-    assert run("proj-a/a-round") == 0
+    assert run("proj-a/a-round", "--build-kind", "work") == 0
     assert run("proj-a/a-round", "Q1", text=ANSWER) == 0
     assert run("proj-a/a-round") == 0
 

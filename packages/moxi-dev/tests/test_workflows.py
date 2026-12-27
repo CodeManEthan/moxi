@@ -132,6 +132,32 @@ def test_the_strict_parser_refuses_a_quoted_command_followed_by_its_arguments():
         == {"steps": [{"run": '"$GITHUB_WORKSPACE/tools/ci/a.sh" retry\n'}]}
 
 
+def uv_setups(name: str) -> list[dict]:
+    """Each step of the workflow `name` that puts uv in."""
+    loaded = yaml.safe_load(text(name))
+    return [step for job in loaded["jobs"].values() for step in job.get("steps", ())
+            if str(step.get("uses", "")).startswith("astral-sh/setup-uv@")]
+
+
+def test_every_job_puts_the_same_uv_in_and_none_without_its_checksum():
+    # One pin of setup-uv, one exact uv version, and `require-checksums`, with which the
+    # step fails where the pinned setup-uv carries no checksum for that uv. No step turns
+    # off the mirror, which setup-uv asks for uv's version list before it asks GitHub.
+    setups = [step for path in sorted(WORKFLOWS.glob("*.yml"))
+              for step in uv_setups(path.name)]
+    assert len(setups) == sum(len(re.findall(r"^ *- uses: astral-sh/setup-uv@",
+                                             text(path.name), re.MULTILINE))
+                              for path in WORKFLOWS.glob("*.yml")) > 0
+    assert len({step["uses"] for step in setups}) == 1
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", setups[0]["uses"])
+    assert len({step["with"]["version"] for step in setups}) == 1
+    assert re.fullmatch(r"\d+\.\d+\.\d+", setups[0]["with"]["version"])
+    for step in setups:
+        assert step["with"]["require-checksums"] == "true"
+        assert not {"manifest-file", "checksum",
+                    "download-from-astral-mirror"} & step["with"].keys()
+
+
 def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
     assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
 
@@ -434,7 +460,7 @@ def test_queue_s_shared_jobs_are_ci_s_line_for_line():
 #: The jobs that decide a candidate's landing and that queue.yml's Windows and macOS
 #: jobs wait for. web gates too, but is not waited for: it is one matrix over all three
 #: systems, so a red Windows or macOS web leg would skip every leg.
-GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser"]
+GATING_NEEDS = ["pick", "scoped-tree", "scoped", "browser", EVERY_PART]
 
 
 def waits_for_the_gating_jobs(output: str) -> str:
@@ -477,19 +503,55 @@ def test_each_per_package_job_reads_the_pick_and_none_may_fail():
             assert "github.ref" not in block, (name, key)
 
 
+def starts(block: str, results: dict[str, str], rows: str) -> bool:
+    """Whether GitHub starts a job whose `if` is one `&&` chain opened by !cancelled(),
+    once its needs ended with `results`, in a run not cancelled whose pick gave `rows`.
+    A term this doesn't know fails the test that asks."""
+    condition = setting(block, "if")
+    assert condition.startswith("${{ !cancelled() && ") and condition.endswith(" }}")
+    met = []
+    for term in condition[len("${{ "):-len(" }}")].split(" && "):
+        refused = re.fullmatch(r"!contains\(needs\.\*\.result, '(\w+)'\)", term)
+        if refused:
+            met.append(refused.group(1) not in [results[need] for need in needs_of(block)])
+        elif re.fullmatch(r"needs\.pick\.outputs\.\w+ != '\[\]'", term):
+            met.append(rows != "[]")
+        elif term == "needs.pick.result == 'success'":
+            met.append(results["pick"] == "success")
+        else:
+            assert term in ("!cancelled()", "!github.event.deleted"), term
+    return all(met)
+
+
+@pytest.mark.parametrize("job", SYSTEM_JOBS)
+def test_a_system_job_waits_for_the_browser_count_and_runs_when_it_was_skipped(job):
+    """In a candidate's run the job starts after a green count of the browser jobs, and
+    also when the pick gave no browser rows, so that both were skipped; a red or a
+    cancelled count skips it, as a red browser job does."""
+    block = jobs("queue.yml")[job]
+    green = dict.fromkeys(needs_of(block), "success")
+    assert EVERY_PART in green
+
+    assert starts(block, green, '["a row"]')
+    assert starts(block, {**green, "browser": "skipped", EVERY_PART: "skipped"},
+                  '["a row"]')
+    assert not starts(block, green, "[]")
+    for need, ended in itertools.product(green, ("failure", "cancelled")):
+        assert not starts(block, {**green, need: ended}, '["a row"]'), (need, ended)
+
+
 def test_no_job_waits_for_web_and_ci_s_jobs_wait_for_no_gating_job():
     """web is waited for by no job of either workflow, and every system in ci.yml's run
     starts side by side: no ci.yml job needs scoped-tree, scoped or browser but the one
-    that counts the browser jobs, and no job needs that one."""
+    that counts the browser jobs, and no ci.yml job needs that one."""
     for name in ("ci.yml", "queue.yml"):
         for key, block in jobs(name).items():
             assert "web" not in needs_of(block), (name, key)
-            assert EVERY_PART not in needs_of(block), (name, key)
     for key, block in jobs("ci.yml").items():
         if key == EVERY_PART:
             assert needs_of(block) == ["pick", "browser"]
             continue
-        assert not {"scoped-tree", "scoped", "browser"} & set(needs_of(block)), key
+        assert not {"scoped-tree", "scoped", "browser", EVERY_PART} & set(needs_of(block)), key
 
 
 def test_every_part_counts_the_browser_jobs_after_they_end_with_its_own_token():
@@ -1601,10 +1663,12 @@ def test_a_bound_in_the_table_reaches_its_leg_s_row(monkeypatch):
     assert "MOXI_TEST_SUITE_BOUND_S: ${{ matrix.bound || '' }}" in jobs("ci.yml")["other"]
 
 
-def test_the_table_bounds_group_1_on_both_systems_and_no_other_leg():
+def test_the_table_bounds_group_1_everywhere_and_group_2_on_windows_alone():
     bounds = {(row["os"], row["group"]): row.get("bound")
               for row in PICK.rows(PICK.workspace(REPO))["other"]}
-    assert bounds == {(system, group): 1800 if group == "group-1" else None
+    held = {(system, "group-1"): 1800 for system in PICK.SYSTEMS}
+    held["windows-latest", "group-2"] = 1800
+    assert bounds == {(system, group): held.get((system, group))
                       for system in PICK.SYSTEMS for group in PICK.GROUPS}
 
 
@@ -1689,7 +1753,9 @@ def test_rounds_jobs_run_on_other_s_terms_and_system_setup():
     for system, job in PICK.ROUNDS_JOBS.items():
         block = ci[job]
         if job != "rounds-windows":
-            assert setting(block, "timeout-minutes") == setting(other, "timeout-minutes")
+            # `other` holds the launcher's suite on Windows, which needs the longer limit.
+            assert int(setting(block, "timeout-minutes")) <= int(
+                setting(other, "timeout-minutes"))
         assert needs_of(block) == needs_of(other) == ["pick"]
         assert runs_on(block, {})[0] == (system,)
         before_check = steps(block)[:next(
@@ -1764,13 +1830,15 @@ def test_the_jobs_that_check_rounds_on_linux_give_its_tests_longer_than_the_defa
     for step in linux:
         assert f'          {check.SUITE_BOUND_ENV}: "1800"\n' in step
 
-    for name in ("check.yml", "queue.yml"):
+    # The merge queue's job gets more: rounds' tests took 29 of 30 minutes there, and a
+    # run cut at the bound turns a whole batch red.
+    for name, bound in (("check.yml", "1800"), ("queue.yml", "2700")):
         scoped = [step for step in steps(jobs(name)["scoped"])
                   if "moxi-dev check" in step and "--package" in step]
         assert scoped, name
         for step in scoped:
             assert (f"          {check.SUITE_BOUND_ENV}: "
-                    "${{ matrix.package == 'rounds' && '1800' || '' }}\n") in step, name
+                    f"${{{{ matrix.package == 'rounds' && '{bound}' || '' }}}}\n") in step, name
 
 
 def test_every_group_and_rounds_job_uploads_a_cut_run_s_evidence():

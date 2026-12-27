@@ -404,6 +404,38 @@ def is_entry_name(entry: object) -> bool:
     return isinstance(entry, str) and bool(entry) and _ENTRY_CHARS.issuperset(entry)
 
 
+def switch_problem(schema, key: str) -> str | None:
+    """Why `key` cannot be a switch in `schema` (None for a module
+    with no settings), or None when it can.
+
+    A switch is a `bool` key read at use, with no `env` and `default = false`; or
+    `<table key>.<entry>` of a switch table (a `table` of bools read at use, no `env`,
+    `default = {}`). The name resolves one way only: the key itself when the schema
+    declares it, else the name less its last segment, which must be a switch table.
+    """
+    if schema is None:
+        return f"switch {key} names no setting: the module declares no SETTINGS"
+    spec = schema.keys.get(key)
+    if spec is not None:
+        if spec.retired is not None:
+            return f"switch {key} is a retired setting"
+        if (spec.type == "bool" and spec.read == "use" and spec.env is None
+                and spec.default is False):
+            return None
+        return (f"switch {key} must be a bool setting read at use, with no env and "
+                "default false")
+    table, dot, entry = key.rpartition(".")
+    spec = schema.keys.get(table) if dot else None
+    if spec is None:
+        return f"switch {key} is not a setting the module declares"
+    if not is_switch_table(spec):
+        return (f"switch {key} names an entry of {table}, which is not a switch table (a "
+                "table of bools read at use, with no env and default {})")
+    if not is_entry_name(entry):
+        return (f"switch {key}: an entry name is lower-case letters, digits, '-' and '_'")
+    return None
+
+
 class Schema:
     """A module's declared keys, by dotted name, retired ones included."""
 
@@ -2361,7 +2393,8 @@ def _keyed(exc: ConfigError, row: str, key: str) -> ConfigError:
 
 __all__ = ["TYPES", "READS", "FIELDS", "PAGE_FIELDS", "COMMON_MAX", "ITEMS", "DEFAULT",
            "FILE", "ENV", "HISTORY", "ConfigError", "SchemaError", "Key", "Schema", "Settings",
-           "is_switch_table", "is_entry_name", "schema_for", "check_text", "load", "Config",
+           "is_switch_table", "is_entry_name", "switch_problem", "schema_for", "check_text",
+           "load", "Config",
            "set_value", "unset", "add_item", "remove_item", "history", "set_many", "draft_text",
            "ConfigChanged", "table_hooks", "table_of", "change_table", "person_only",
            "FenceBroken", "Judged", "RowPreview", "judged"]

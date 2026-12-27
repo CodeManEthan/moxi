@@ -40,7 +40,7 @@ import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from . import design_block, ending, flows, folders, needs, questions, write
+from . import design_block, ending, flows, folders, needs, questions, walks, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, Problem, Unmet
@@ -108,9 +108,22 @@ def in_plan(state: states.State) -> tuple[states.Stage, ...]:
 def build_of(state: states.State, stage_id: str) -> str | None:
     """What the build of the stage is: `BUILDING` while one was commissioned and
     neither finished nor dropped, `FINISHED` once its finish is done, None for a stage
-    with no build that counts. A dropped build counts for nothing."""
+    with no build that counts. A dropped build counts for nothing. Every stage's is
+    worked out in one pass over the history and kept beside the state while it holds
+    that history (`walks.kept`)."""
+    every = walks.kept(state, "build_of", _builds_of)
+    try:
+        if every is not None:
+            return every.get(stage_id)
+    except TypeError:  # a stage id no event's stage can equal as a key
+        pass
+    return _build_of(state.history, stage_id)
+
+
+def _build_of(history: list[dict], stage_id) -> str | None:
+    """What the build of the stage is, read by walking `history`."""
     found = None
-    for event in state.history:
+    for event in history:
         if event.get("stage") != stage_id:
             continue
         if event["type"] == "build.commissioned":
@@ -119,6 +132,28 @@ def build_of(state: states.State, stage_id: str) -> str | None:
             found = None
         elif event["type"] == "finish.done":
             found = FINISHED
+    return found
+
+
+def _builds_of(state: states.State) -> dict | None:
+    """What `build_of` gives for every stage an event names, in one pass; None where an
+    event has no type, which the walk reads only for its own stage."""
+    found: dict = {}
+    for event in state.history:
+        if "type" not in event:
+            return None
+        stage = event.get("stage")
+        try:
+            hash(stage)
+        except TypeError:  # equal to no stage id a caller asks after
+            continue
+        kind = event["type"]
+        if kind == "build.commissioned":
+            found[stage] = BUILDING
+        elif kind == "build.dropped":
+            found[stage] = None
+        elif kind == "finish.done":
+            found[stage] = FINISHED
     return found
 
 

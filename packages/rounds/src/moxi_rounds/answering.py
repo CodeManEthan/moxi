@@ -55,9 +55,28 @@ from .errors import NoLog, NoRound, Refused, UnfencedTest, Unmet
 _QUESTION = re.compile(r"[QP][1-9][0-9]*")
 
 
-def of(ruling: states.Ruling, state: states.State) -> dict | None:
-    """What `ruling` answers, read from `state`, the state of the log that holds it, as
-    `of_item` gives it."""
+@dataclass(frozen=True)
+class Cited:
+    """What a round that cites rulings of another reads of that round, without the rest
+    of its log: its `rulings`, oldest first, and what each answers (`answers`, by the
+    item it `rules` and the option it `chose`, as `of_item` gives it)."""
+
+    rulings: tuple[states.Ruling, ...]
+    answers: Mapping[tuple[str | None, str | None], dict | None]
+
+
+def cited(state: states.State) -> Cited:
+    """What a citation reads of the round whose state is `state`."""
+    return Cited(tuple(state.rulings), {
+        (one.rules, one.chose): of_item(one.rules, one.chose, state)
+        for one in state.rulings})
+
+
+def of(ruling: states.Ruling, state: states.State | Cited) -> dict | None:
+    """What `ruling` answers, read from `state`, the state of the log that holds it or
+    what is kept of it for a citation, as `of_item` gives it."""
+    if isinstance(state, Cited):
+        return state.answers.get((ruling.rules, ruling.chose))
     return of_item(ruling.rules, ruling.chose, state)
 
 

@@ -70,7 +70,7 @@ def test_a_piece_added_from_the_page_is_in_the_repos_git_config(world):
     expect(confirm.locator("[data-line=said]")).to_have_text(
         f"added demo/gate (pre-commit, closed) in {world.atlas}")
     assert enabled(world, world.atlas, "demo/gate") == "true"
-    expect(kit.row(panel, world.atlas)).to_have_attribute("where", "gate · commit-rules")
+    expect(kit.cell(kit.row(panel, world.atlas), "pieces")).to_have_text("gate · commit-rules")
 
 
 def test_an_add_whose_repo_changed_under_its_confirm_shows_the_new_plan_first(world):
@@ -122,7 +122,7 @@ def test_a_piece_turned_on_from_the_page_runs_again(world):
     confirm.locator("[data-action=go]").click()
     expect(confirm.locator("[data-line=said]")).to_have_text(f"enabled demo/gate in {kestrel}")
     assert enabled(world, kestrel, "demo/gate") == "true"
-    expect(kit.row(panel, kestrel)).to_have_attribute("where", "gate")
+    expect(kit.cell(kit.row(panel, kestrel), "pieces")).to_have_text("gate")
 
 
 @NEEDS_CONFIG_GIT
@@ -170,7 +170,7 @@ def test_a_repo_added_from_the_page_joins_the_list_with_its_pieces(world):
     expect(adder.locator("[data-line=said]")).to_have_text(
         f"added repo/commit-rules (commit-msg, closed) in {orbit}")
     assert enabled(world, orbit, "repo/commit-rules") == "true"
-    expect(kit.row(panel, orbit)).to_have_attribute("where", "commit-rules")
+    expect(kit.cell(kit.row(panel, orbit), "pieces")).to_have_text("commit-rules")
 
 
 def test_a_repo_outside_the_copys_home_is_refused_and_left_alone(world, tmp_path):

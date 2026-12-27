@@ -36,6 +36,21 @@ resume would pay to write that context again, and `harness_sums` sums each harne
 requests over several spans of time in one connection, and `account_sums` one usage
 account's requests the same way.
 
+**A Copilot helper.** A Copilot session is one file, its `main` row, holding the requests of
+every agent of the session, a helper's with its `agent_id`. A Copilot request that names
+an agent is that helper's: its agent is its `agent_id`, its kind `subagent`, its title
+None, and it is not the main file's part of its session (`_HELPER_SQL`), so it counts in
+`subagent_cost`. Where an agent is asked for over files (the `session=` and `agent=`
+filters, `reader_calls`, the `requests` report's files), a helper's file is its session's
+main file when that holds a request of the helper, and only the helper's rows are read;
+for `main` only the rows that name no agent are. Every read that means the main agent
+by reading the main file takes those rows alone too: the main file's part in `sessions`,
+`_session_turns`, the newest request `session_context` reads, the cache writes of
+`session_resume`, the calls of `reader_calls` and `session_points`, and the compactions
+the `requests` report places (a helper has none). A Copilot request that names no agent,
+and every request of every other harness, whose rows carry an `agent_id` in a main file
+too with other meanings, is read by its file as before.
+
 **What a report reads.** Only the requests that hold their key's claim (`won = 1`), joined
 to their files, through the `requests_won_ts` index for a time range (the `session`
 report goes by its own files instead). It never reads the `claimed` view, which works the
@@ -70,6 +85,13 @@ had a token count the harness did not report, so its sums are at least what they
 `complete` is false for either. `rules` names a provider rule that stood in for an
 unknown cache-write count (`moxi_usage.cost`). `harness_cost` is the harness's own cost
 figure where it gave one (OpenCode), beside usage's, else None.
+
+**A lower bound.** A stored cloud copy (a file of the index's cloud lane) lacks the turns
+Claude Code compacted away before it was first copied, and always the subagents' own
+turns, so figures that count one are at least what they show. Each report that counts
+tokens (`COUNTED`) and counts a claimed request of a copy under its range and filters
+says so once, in `Report.lower_bound` (`lower_bound`): how many copies, and what sessions
+says they lack, in its own words. A report that counts none has no `lower_bound`.
 """
 
 from __future__ import annotations
@@ -102,6 +124,12 @@ MODEL_SQL = "COALESCE(r.model, r.response_model)"
 _SESSION_SQL = "COALESCE(f.parent_session, f.session_id, 'file:' || f.id)"
 #: Whether a file is a session's main file, not a subagent's, a workflow's or a child's.
 _MAIN_FILE_SQL = "(f.kind = 'main' AND f.parent_session IS NULL)"
+#: Whether a request is a Copilot helper's: one that names its agent in a Copilot file,
+#: which holds every agent's requests. Another harness's rows carry an `agent_id` in a
+#: main file too, with other meanings, so this reads Copilot's alone.
+_HELPER_SQL = "(f.harness = 'copilot' AND r.agent_id IS NOT NULL)"
+#: Whether a request is its main file's own: the main agent's part of its session.
+_MAIN_REQUEST_SQL = f"({_MAIN_FILE_SQL} AND NOT {_HELPER_SQL})"
 #: Requests whose `unknown` names input, cache read or output; or a cache-write column.
 _CORE_UNKNOWN = cost.CORE_CLASSES
 _WRITE_UNKNOWN = cost.WRITE_CLASSES
@@ -134,7 +162,8 @@ class Report:
     `unpriced_models` every model the report could not price; `rules` every provider rule
     that applied; `index` what the report knows of the index it read: `passed` (a pass ran
     first), `last_pass` (epoch seconds, or None), and `note`, set when the report read the
-    index without a fresh pass, or found none.
+    index without a fresh pass, or found none. `lower_bound` is set when the report counts
+    a stored cloud copy (`lower_bound`), else None, and `as_dict` leaves it out then.
     """
 
     kind: str
@@ -147,6 +176,7 @@ class Report:
     unpriced_models: list[str] = field(default_factory=list)
     rules: list[str] = field(default_factory=list)
     index: Mapping[str, Any] = field(default_factory=dict)
+    lower_bound: Mapping[str, Any] | None = None
 
     @property
     def complete(self) -> bool:
@@ -156,10 +186,14 @@ class Report:
     def as_dict(self) -> dict[str, Any]:
         """JSON-ready: an `UNKNOWN` value is left out and named in its object's
         `"unknown"` list (after the token columns a `requests` row names there)."""
-        return {"kind": self.kind, "since": self.since, "until": self.until, "tz": self.tz,
-                "filters": dict(self.filters), "rows": [_json(row) for row in self.rows],
-                "total": _json(self.total), "unpriced_models": list(self.unpriced_models),
-                "rules": list(self.rules), "index": dict(self.index)}
+        out = {"kind": self.kind, "since": self.since, "until": self.until, "tz": self.tz,
+               "filters": dict(self.filters), "rows": [_json(row) for row in self.rows],
+               "total": _json(self.total), "unpriced_models": list(self.unpriced_models),
+               "rules": list(self.rules), "index": dict(self.index)}
+        if self.lower_bound is not None:
+            out["lower_bound"] = {"copies": self.lower_bound["copies"],
+                                  "lacks": list(self.lower_bound["lacks"])}
+        return out
 
 
 def _json(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -322,8 +356,10 @@ class _Query:
     def where(self, *, claimed: bool = True) -> tuple[str, list[Any]]:
         """The `WHERE` text over `r` and `f` and its arguments: the claimed requests (every
         copy, with `claimed` false) in range, under the filters, of the session and, when
-        `agent` is set, of that agent's files, and of the usage account's files when
-        `usage_account` is set."""
+        `agent` is set, of that agent's files (`_AGENT_FILE_SQL`) and that agent's rows
+        (`_REQUEST_AGENT_SQL`: in a Copilot file the helper's alone, or for `main` those
+        that name no agent), and of the usage account's files when `usage_account` is
+        set."""
         # One session's read goes by its files and their requests' primary key; the `+`
         # keeps SQLite from taking the won-and-time index over the whole index instead.
         clauses, args = [], []
@@ -349,11 +385,13 @@ class _Query:
             clauses.append("f.usage_account_id = ?")
             args.append(self.usage_account)
         if self.session is not None:
-            agent = f" AND {_AGENT_SQL} = ?" if self.agent is not None else ""
+            agent = f" AND {_AGENT_FILE_SQL}" if self.agent is not None else ""
             clauses.append(f"r.file_id IN (SELECT f.id FROM files f WHERE {_SESSION_SQL} = ?"
                            f"{agent})")
             args.append(self.session)
             if self.agent is not None:
+                args.extend((self.agent, self.agent))
+                clauses.append(f"{_REQUEST_AGENT_SQL} = ?")
                 args.append(self.agent)
         return " AND ".join(clauses) or "1", args
 
@@ -721,13 +759,15 @@ def sessions(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     last request in range; the earliest session first.
 
     `subagent_cost` is the part of `cost` its subagent, workflow and child-session files
-    ran up in range: 0 with none, `UNKNOWN` when none of theirs could be priced. `turns`
-    is how many turns the session's main file holds (`_session_turns`: a Claude
-    transcript's prompts, a prompt that drew no request included; another harness's turn
-    ids), over the whole file whatever the range, as its title is; None with none."""
+    ran up in range, a Copilot session's helpers' requests among them: 0 with none,
+    `UNKNOWN` when none of theirs could be priced. `turns` is how many turns the
+    session's main file holds (`_session_turns`: a Claude transcript's prompts, a prompt
+    that drew no request included; another harness's turn ids, a Copilot session's of
+    its main agent), over the whole file whatever the range, as its title is; None with
+    none."""
     query = _query(since, until, harness, project, model, tz, work_dir=work_dir)
     groups = grouped(conn, query, {"harness": "f.harness", "session": _SESSION_SQL,
-                                   "main": _MAIN_FILE_SQL}, _table(table))
+                                   "main": _MAIN_REQUEST_SQL}, _table(table))
     rows, total = _fold(groups, _session_key, _session_values)
     subs, _ = _fold([group for group in groups if not group[0]["main"]], _session_key,
                     _session_values)
@@ -790,8 +830,8 @@ def _session_turns(conn: sqlite3.Connection,
     """How many turns each session's main file holds: for a Claude transcript the
     distinct prompt ids it wrote, a prompt that drew no request included; for a Codex
     rollout, an OpenCode session, and a Claude transcript not read since the index kept
-    prompts (`prompts_read` 0), the distinct turn ids its requests carry. A session with
-    none is left out."""
+    prompts (`prompts_read` 0), the distinct turn ids its requests carry, for a Copilot
+    session its main agent's requests alone. A session with none is left out."""
     ids = sorted({sid for _, sid in keys if not sid.startswith("file:")})
     file_ids = sorted({int(sid[5:]) for _, sid in keys if sid.startswith("file:")})
     found: dict[tuple[str, str], int] = {}
@@ -801,7 +841,7 @@ def _session_turns(conn: sqlite3.Connection,
              f" WHERE {{where}} AND {main} AND {prompted}"
              f" UNION ALL SELECT f.id, r.turn_id FROM files f"
              f" JOIN requests r ON r.file_id = f.id WHERE {{where}} AND {main}"
-             f" AND NOT ({prompted}) AND r.turn_id IS NOT NULL")
+             f" AND NOT ({prompted}) AND r.turn_id IS NOT NULL AND NOT {_HELPER_SQL}")
     for n in range(0, len(ids), _CHUNK):
         chunk = ids[n:n + _CHUNK]
         where = f"f.session_id IN ({','.join('?' * len(chunk))})"
@@ -832,22 +872,24 @@ def _window(reported: Any, facts: Any) -> Any:
     return UNKNOWN
 
 
-#: The newest claimed request of a session's main file. It goes by the session's files,
-#: named so that no SQLite version's planner walks a harness's files instead, and their
-#: requests' primary key; the `+` keeps SQLite off the won-and-time index.
+#: The newest claimed request of a session's main file, a Copilot helper's left out. It
+#: goes by the session's files, named so that no SQLite version's planner walks a
+#: harness's files instead, and their requests' primary key; the `+` keeps SQLite off the
+#: won-and-time index.
 _NEWEST_SQL = (
     f"SELECT r.input, {MODEL_SQL}, r.provider, r.ts, r.context_window, r.speed,"
     " r.service_tier"
     " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
-    " AND f.parent_session IS NULL AND +r.won = 1"
+    f" AND f.parent_session IS NULL AND +r.won = 1 AND NOT {_HELPER_SQL}"
     " ORDER BY r.ts IS NULL, r.ts DESC, f.id DESC, r.seq DESC LIMIT 1")
-#: The cache writes of a session's main file, and their 1-hour part, by the same files.
+#: The cache writes of a session's main file, and their 1-hour part, by the same files,
+#: a Copilot helper's left out.
 _WRITES_SQL = (
     "SELECT SUM(r.cache_write), SUM(r.cache_write_1h)"
     " FROM files f INDEXED BY files_session JOIN requests r ON r.file_id = f.id"
     " WHERE f.session_id = ? AND f.harness = ? AND f.kind = 'main'"
-    " AND f.parent_session IS NULL AND +r.won = 1")
+    f" AND f.parent_session IS NULL AND +r.won = 1 AND NOT {_HELPER_SQL}")
 #: The words for a resume's write: `1h` is the 1-hour write, `5m` the 5-minute one.
 _WRITE_WORDS = {"1h": "1-hour", "5m": "5-minute"}
 
@@ -903,8 +945,9 @@ def session_context(conn: sqlite3.Connection, harness: str | None, session_id: s
                     ) -> dict[str, Any] | None:
     """How full one session's context was at its newest request: `{tokens, window}`,
     where `tokens` is the whole prompt of the newest claimed request of the session's
-    main file, whenever it was made, and `window` the one it ran against (the `requests`
-    report's rule: the harness's own, else the model table's, else None). With `resume`
+    main file (its main agent's, on Copilot), whenever it was made, and `window` the one it
+    ran against (the `requests` report's rule: the harness's own, else the model table's,
+    else None). With `resume`
     it also holds `resume`, the `Resume` of that context, which reads the main file's
     cache writes too.
 
@@ -1149,6 +1192,17 @@ def session_origins(keys: Iterable[tuple[str | None, str]], *,
 #: agent id (a child session's is its own session id).
 _AGENT_SQL = ("CASE WHEN f.kind = 'main' AND f.parent_session IS NULL THEN 'main'"
              " ELSE COALESCE(f.agent_id, f.session_id, 'file:' || f.id) END")
+#: A request's agent, kind and title: a Copilot helper's own id, `subagent` and None,
+#: else its file's.
+_REQUEST_AGENT_SQL = f"(CASE WHEN {_HELPER_SQL} THEN r.agent_id ELSE {_AGENT_SQL} END)"
+_REQUEST_KIND_SQL = f"(CASE WHEN {_HELPER_SQL} THEN 'subagent' ELSE f.kind END)"
+_REQUEST_TITLE_SQL = f"(CASE WHEN {_HELPER_SQL} THEN NULL ELSE f.title END)"
+#: Whether file `f` is a file of the agent its two arguments name (the same agent twice):
+#: one whose agent `_AGENT_SQL` gives, or a Copilot session's main file that holds a
+#: request of that agent, a helper's.
+_AGENT_FILE_SQL = (f"({_AGENT_SQL} = ? OR (f.harness = 'copilot' AND {_MAIN_FILE_SQL}"
+                   " AND EXISTS (SELECT 1 FROM requests q WHERE q.file_id = f.id"
+                   " AND q.agent_id = ?)))")
 
 
 def reader_calls(harness: str, session_id: str, *, agent: str = "main",
@@ -1158,9 +1212,9 @@ def reader_calls(harness: str, session_id: str, *, agent: str = "main",
     reader's files with a whole prompt above 0, claimed or not, synthetic and carried
     parent requests left out and, for `main`, sidechain ones too. The files are the ones the `requests` report
     reads for that agent (`main` is the session's main file), in their first request's
-    order, and each file's rows in `seq` order; a request that two of them hold is read
-    from the first. A row's 5-minute write is its whole write less its 1-hour one where
-    both are known.
+    order, and each file's rows of that agent (`_REQUEST_AGENT_SQL`) in `seq` order; a
+    request that two of them hold is read from the first. A row's 5-minute write is its
+    whole write less its 1-hour one where both are known.
 
     None when there is no index, it is at an older version, or it holds no file of that
     reader. Raises `moxi.store.StoreTooNew` for an index a newer usage wrote. One read,
@@ -1192,9 +1246,10 @@ def _reader_files(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]],
                   agent: str) -> dict[tuple[str, str], list[int]]:
     """The ids of the files of `agent`'s reader in each `(harness, session id)` of
     `keys`, in their first request's order; a key the index holds no such file of is
-    left out. The files table is read once for every key (in chunks of `_FILES_CHUNK`
-    session ids), not once a key: the session and agent are worked out per file, so a
-    read scans the whole table."""
+    left out. A Copilot helper's file is its session's main file when that holds a
+    request of the helper (`_AGENT_FILE_SQL`). The files table is read once for every key
+    (in chunks of `_FILES_CHUNK` session ids), not once a key: the session and agent are
+    worked out per file, so a read scans the whole table."""
     wanted = set(keys)
     ids = list(dict.fromkeys(session_id for _, session_id in wanted))
     out: dict[tuple[str, str], list[int]] = {}
@@ -1205,16 +1260,18 @@ def _reader_files(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]],
         marks = ", ".join("?" * len(chunk))
         for file_id, session_id, harness in cursor.execute(
                 f"SELECT f.id, {_SESSION_SQL}, f.harness FROM files f"
-                f" WHERE {_AGENT_SQL} = ? AND {_SESSION_SQL} IN ({marks})"
+                f" WHERE {_AGENT_FILE_SQL} AND {_SESSION_SQL} IN ({marks})"
                 " ORDER BY f.first_ts IS NULL, f.first_ts, f.id",
-                (agent, *chunk)).fetchall():
+                (agent, agent, *chunk)).fetchall():
             if (harness, session_id) in wanted:
                 out.setdefault((harness, session_id), []).append(file_id)
     return out
 
 
 def _file_calls(conn: sqlite3.Connection, files: Iterable[int], agent: str) -> list:
-    """The calls of `files`, one reader's files in order, as `reader_calls` gives them."""
+    """The calls of `files`, one reader's files in order, as `reader_calls` gives them:
+    each file's rows of `agent` (in a Copilot file the helper's, or for `main` those that
+    name no agent)."""
     from .thresholds import Call
 
     cursor = conn.cursor()
@@ -1225,10 +1282,11 @@ def _file_calls(conn: sqlite3.Connection, files: Iterable[int], agent: str) -> l
         for key, context, read, written, one_hour, model, sidechain in cursor.execute(
                 "SELECT r.key, r.input, r.cache_read, r.cache_write, r.cache_write_1h,"
                 " COALESCE(NULLIF(r.model, ''), r.response_model), r.sidechain"
-                " FROM requests r"
+                " FROM requests r JOIN files f ON f.id = r.file_id"
                 " WHERE r.file_id = ? AND r.synthetic = 0 AND r.carried = 0"
+                f" AND {_REQUEST_AGENT_SQL} = ?"
                 " ORDER BY r.seq, r.key",
-                (file_id,)).fetchall():
+                (file_id, agent)).fetchall():
             if key in seen or agent == "main" and sidechain:
                 continue
             seen.add(key)
@@ -1284,7 +1342,8 @@ def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
             model: str | None = None, tz: Any = None, table: Table | None = None,
             work_dir: Keys = None, session: str | None = None) -> Report:
     """One session by agent and model: the main file's requests as agent `main`, each
-    subagent or workflow file's under its agent id, with the file's `kind` and title (for
+    subagent or workflow file's under its agent id, and a Copilot helper's requests
+    under its own id, kind `subagent` and no title, with the file's `kind` and title (for
     an agent of several titled files, the title of the one whose request in range comes
     first), and each row's first and last request in range. `main` comes first, then each agent's
     rows together, the agents by their first request.
@@ -1296,8 +1355,8 @@ def session(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     if not session:
         raise ReportError("the session report needs a session id")
     query = _query(since, until, harness, project, model, tz, session, work_dir=work_dir)
-    groups = grouped(conn, query, {"agent": _AGENT_SQL, "kind": "f.kind", "title": "f.title"},
-                     _table(table))
+    groups = grouped(conn, query, {"agent": _REQUEST_AGENT_SQL, "kind": _REQUEST_KIND_SQL,
+                                   "title": _REQUEST_TITLE_SQL}, _table(table))
     # An agent of several titled files takes the title of the one with the earliest request
     # in range (the lesser title on a tie), whatever order the groups come in.
     firsts: dict[str, tuple[bool, float, str]] = {}
@@ -1540,8 +1599,9 @@ def terms(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
                             _TermsRow, _terms_total())
         ordered = [rows[k].done() for k in sorted(rows, key=lambda k: k[0] or "")]
     elif by == "agent":
-        groups = grouped(conn, query, {"agent": _AGENT_SQL, "kind": "f.kind",
-                                       "title": "f.title"}, current)
+        groups = grouped(conn, query, {"agent": _REQUEST_AGENT_SQL,
+                                       "kind": _REQUEST_KIND_SQL,
+                                       "title": _REQUEST_TITLE_SQL}, current)
         rows, total = _fold(groups, lambda k, e: (k["agent"], k["kind"]),
                             lambda k, e: {"agent": k["agent"], "kind": k["kind"]},
                             _TermsRow, _terms_total())
@@ -1581,7 +1641,8 @@ def requests(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
              agent: str | None = "main") -> Report:
     """One row per request of one session's agent: `agent` is `main` (the default) or an
     agent id the `session` report gives, and its files are that report's files for that
-    agent. Without `session` the report is refused.
+    agent, its rows that agent's (a Copilot helper's in its session's file). Without
+    `session` the report is refused.
 
     The rows are the agent's claimed requests in range, ordered by their file's first
     request, the file, then the request's place in it. Each row: `n` (1 to N, the
@@ -1601,7 +1662,8 @@ def requests(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     no row has a turn id), `claimed_elsewhere` (the agent's requests in range that
     another file's copy counts), `copied_marks` (compactions copied from another file,
     not placed) and `marks_known` (false while a file of the agent is still to have its
-    compactions read)."""
+    compactions read). A Copilot helper has no compactions: the index keeps the main
+    agent's alone."""
     from . import store
 
     if not session:
@@ -1690,16 +1752,17 @@ def requests(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
 
 
 def _agent_files(conn: sqlite3.Connection, query: _Query) -> dict[int, Any]:
-    """The `requests` report's files: the session's files of its agent, under the
-    filters a file carries (harness and project), by id."""
-    clauses = [f"{_SESSION_SQL} = ?", f"{_AGENT_SQL} = ?"]
-    args: list[Any] = [query.session, query.agent]
+    """The `requests` report's files: the session's files of its agent
+    (`_AGENT_FILE_SQL`), under the filters a file carries (harness and project), by id."""
+    clauses = [f"{_SESSION_SQL} = ?", _AGENT_FILE_SQL]
+    args: list[Any] = [query.session, query.agent, query.agent]
     if query.harness is not None:
         clauses.append("f.harness = ?")
         args.append(query.harness)
     query.project_clause(clauses, args)
     return {row["id"]: row for row in conn.execute(
-        f"SELECT f.id, f.first_ts, f.marks_read FROM files f WHERE {' AND '.join(clauses)}",
+        f"SELECT f.id, f.first_ts, f.marks_read, f.harness FROM files f"
+        f" WHERE {' AND '.join(clauses)}",
         args)}
 
 
@@ -1714,7 +1777,8 @@ def _compactions(conn: sqlite3.Connection, query: _Query, files: Mapping[int, An
     are all counted under another file is a copy (a resumed or forked file carrying the
     original's marker), counted and not placed; one with no request of its file on
     either side is kept. A compaction is kept when its time lies in the range, and one
-    with no time when the range is open."""
+    with no time when the range is open. In a Copilot file only the main agent has
+    compactions, and its requests alone are its file's requests here."""
     import bisect
 
     if not files:
@@ -1731,7 +1795,11 @@ def _compactions(conn: sqlite3.Connection, query: _Query, files: Mapping[int, An
     placed: list[dict[str, Any]] = []
     copied = 0
     for file_id, marks in found.items():
-        requests = conn.execute("SELECT seq, won FROM requests WHERE file_id = ?"
+        copilot = files[file_id]["harness"] == "copilot"
+        if copilot and query.agent != "main":
+            continue                              # a helper's compactions aren't kept
+        own = " AND agent_id IS NULL" if copilot else ""
+        requests = conn.execute(f"SELECT seq, won FROM requests WHERE file_id = ?{own}"
                                 " ORDER BY seq", (file_id,)).fetchall()
         seqs = [row[0] for row in requests]
         merged: list[list] = []
@@ -1774,12 +1842,14 @@ HELD_SHOWN = 20
 DUPLICATES_SHOWN = 20
 #: `status`'s totals over its lanes.
 _STATUS_SUMS = ("files", "excluded", "held", "requests", "duplicates")
+#: Those of them that take a walk of every request to give by lane.
+_STATUS_WALKED = ("requests", "duplicates")
 
 
 def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
            harness: str | None = None, project: Keys = None,
            model: str | None = None, tz: Any = None, table: Table | None = None,
-           work_dir: Keys = None) -> Report:
+           work_dir: Keys = None, brief: bool = False) -> Report:
     """The index itself: one row per lane, the lanes in the order a pass runs them.
 
     A row holds what the last pass learnt of the lane (`state`, `reason`, `listed`,
@@ -1795,6 +1865,10 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
 
     `harness` keeps one harness's lanes. The index has no range, project, folder or
     model to filter, so `status` refuses those; `tz` and `table` are not used.
+
+    With `brief`, what only a walk of every request gives is left out: `requests` and
+    `duplicates`, of each row and of `total`, and `total`'s `duplicate_files` and
+    `duplicate_rows`.
     """
     import json
 
@@ -1808,19 +1882,23 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
     if not isinstance(known, dict):
         known = {}
     counts: dict[str, dict[str, Any]] = {}
+    # `+` keeps SQLite off the index on `lane`, which would read the table out of order:
+    # twice as slow with the index not in memory.
     for row in conn.execute(
             "SELECT lane, harness, count(*) AS files, count(excluded) AS excluded,"
-            " count(held) AS held FROM files GROUP BY lane, harness"):
+            " count(held) AS held FROM files GROUP BY +lane, +harness"):
         counts[row["lane"]] = {"harness": row["harness"], "files": row["files"],
                                "excluded": row["excluded"], "held": row["held"]}
-    for row in conn.execute(
+    for row in () if brief else conn.execute(
             "SELECT f.lane, count(*) AS requests, sum(r.won = 0) AS duplicates"
             " FROM requests r JOIN files f ON f.id = r.file_id GROUP BY f.lane"):
         counts.setdefault(row["lane"], {}).update(requests=row["requests"],
                                                   duplicates=row["duplicates"] or 0)
     reasons: dict[str, dict[str, int]] = {}
-    for row in conn.execute("SELECT lane, held, count(*) FROM files WHERE held IS NOT NULL"
-                            " GROUP BY lane, held ORDER BY lane, held"):
+    any_held = any(lane.get("held") for lane in counts.values())
+    for row in () if not any_held else conn.execute(
+            "SELECT lane, held, count(*) FROM files WHERE held IS NOT NULL"
+            " GROUP BY lane, held ORDER BY lane, held"):
         reasons.setdefault(row[0], {})[row[1]] = row[2]
     rows = []
     for lane in sorted(set(known) | set(counts),
@@ -1831,25 +1909,30 @@ def status(conn: sqlite3.Connection, *, since: Any = None, until: Any = None,
                "state": learnt.get("state"), "reason": learnt.get("reason")}
         row.update({name: value for name, value in learnt.items() if name not in row})
         for name in _STATUS_SUMS:
-            row[name] = int(held.get(name) or 0)
+            if not (brief and name in _STATUS_WALKED):
+                row[name] = int(held.get(name) or 0)
         row["held_reasons"] = reasons.get(lane, {})
         if harness is None or row["harness"] == harness:
             rows.append(row)
     lanes = [row["lane"] for row in rows]
     held_rows = []
-    if lanes:
+    if lanes and any_held:
         marks = ",".join("?" * len(lanes))
         held_rows = [dict(row) for row in conn.execute(
             f"SELECT lane, path, part, held AS reason FROM files WHERE held IS NOT NULL"
             f" AND lane IN ({marks}) ORDER BY lane, path, part LIMIT ?",
             (*lanes, HELD_SHOWN))]
-    duplicate_files = store.duplicates(conn, lanes=lanes) if lanes else []
     last = store.get_meta(conn, store.META_LAST_PASS)
     total = _status_total(rows, held_rows,
                           last_pass=None if last is None else float(last),
                           version=conn.execute("PRAGMA user_version").fetchone()[0])
-    total["duplicate_files"] = len(duplicate_files)
-    total["duplicate_rows"] = duplicate_files[:DUPLICATES_SHOWN]
+    if brief:
+        for name in _STATUS_WALKED:
+            del total[name]
+    else:
+        duplicate_files = store.duplicates(conn, lanes=lanes) if lanes else []
+        total["duplicate_files"] = len(duplicate_files)
+        total["duplicate_rows"] = duplicate_files[:DUPLICATES_SHOWN]
     return Report(kind="status", rows=rows, total=total,
                   filters={} if harness is None else {"harness": harness})
 
@@ -1873,7 +1956,8 @@ def _lane_rank(learnt: Any) -> float:
 
 def _status_total(rows: list[dict[str, Any]], held_rows: list[dict[str, Any]], *,
                   last_pass: float | None, version: int) -> dict[str, Any]:
-    total: dict[str, Any] = {name: sum(row[name] for row in rows) for name in _STATUS_SUMS}
+    total: dict[str, Any] = {name: sum(row.get(name, 0) for row in rows)
+                             for name in _STATUS_SUMS}
     total.update(lanes=len(rows), held_rows=held_rows, last_pass=last_pass,
                  index_version=version)
     return total
@@ -2095,12 +2179,66 @@ def read(kind: str, *, since: Any = None, until: Any = None, harness: str | None
             extra["env"] = env
         result = fn(conn, since=since, until=until, harness=harness, project=project,
                     model=model, tz=tz, table=table, work_dir=work_dir, **extra)
+        copies = ([] if kind not in COUNTED else
+                  copies_counted(conn, _query(since, until, harness, project, model, tz,
+                                              session, _report_agent(kind, agent),
+                                              work_dir=work_dir)))
         last = store.get_meta(conn, store.META_LAST_PASS)
     finally:
         conn.close()
     return replace(result, index={"passed": passed,
                                   "last_pass": None if last is None else float(last),
-                                  "note": note})
+                                  "note": note},
+                   lower_bound=lower_bound(copies, env=env))
+
+
+#: The reports that count tokens, so may count a stored cloud copy.
+COUNTED = ("daily", "monthly", "sessions", "models", "projects", "session", "terms",
+           "requests")
+
+
+def _report_agent(kind: str, agent: str | None) -> str | None:
+    """The agent a report of `kind` keeps: `requests` keeps `main` unless asked."""
+    return (agent or "main") if kind == "requests" else None
+
+
+def copies_counted(conn: sqlite3.Connection, query: _Query) -> list[str]:
+    """The store ids of the stored cloud copies (files of the cloud lane) that hold a
+    claimed request `query` keeps, sorted."""
+    from .store import CLOUD_LANE
+
+    where, args = query.where(claimed=False)
+    # From the cloud lane's few files, each by its own requests' primary key.
+    return [row[0] for row in conn.execute(
+        "SELECT DISTINCT f.session_id FROM files f"
+        " WHERE f.lane = ? AND f.excluded IS NULL AND f.session_id IS NOT NULL"
+        " AND EXISTS (SELECT 1 FROM requests r WHERE r.file_id = f.id AND +r.won = 1"
+        f" AND {where}) ORDER BY f.session_id", (CLOUD_LANE, *args))]
+
+
+def lower_bound(copies: Sequence[str], *,
+                env: Mapping[str, str] | None = None) -> dict[str, Any] | None:
+    """What a report that counts the stored cloud copies `copies` (store ids) says of its
+    figures, None for none: `copies`, how many, and `lacks`, what sessions says the copies
+    don't hold, each line once: each copy's gaps (`cloud.lacks_of`), then the subagents'
+    turns no copy holds (`cloud.NO_SUBAGENTS`). `lacks` is empty where the sessions
+    installed doesn't offer them."""
+    if not copies:
+        return None
+    from .index import cloud_sessions
+
+    api = cloud_sessions()
+    lacks: list[str] = []
+    if api is not None:
+        alone = api.cloud.NO_SUBAGENTS
+        for sid in copies:
+            try:
+                said = api.cloud.lacks_of(sid, env)
+            except Exception:                   # the figures never wait on the list
+                said = []
+            lacks.extend(line for line in said if line != alone)
+        lacks.append(alone)
+    return {"copies": len(copies), "lacks": list(dict.fromkeys(lacks))}
 
 
 def _empty(kind: str, since: Any, until: Any, harness: str | None, project: Keys,

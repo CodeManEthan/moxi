@@ -1,6 +1,6 @@
 [project]
 name = "moxi-statusline"
-version = "0.1.2"
+version = "0.1.3"
 description = "A Claude Code status line: your directory, branch, model and context, with the figures installed modules add."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -19,11 +19,11 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development",
 ]
-dependencies = ["moxi>=0.1.15,<0.2"]
+dependencies = ["moxi>=0.1.16,<0.2"]
 
 [project.optional-dependencies]
 # The browser UI shell: with it, the status line page shows there.
-ui = ["moxi-ui>=0.2.9,<0.3"]
+ui = ["moxi-ui>=0.2.10,<0.3"]
 
 [project.urls]
 Homepage = "https://github.com/CodeManEthan/moxi"

@@ -12,6 +12,10 @@ whether a range holds a commit that is not a merge, the paths two commits differ
 with the lines added and removed in each,
 and how many files a commit tracks. It writes nothing.
 
+`remote` runs every git call of rounds that reaches a remote, and gives its answer
+whatever it was; `told`, `printed` and `entered` put that answer as its callers tell it.
+`make_commit` runs a merge or a commit.
+
 `Git.snapshot()` reads every branch head of the repo once, and gives a `Git` that answers
 `branch` from that read and every other question as `Git` does. Branch heads move, so a
 snapshot is kept only for one read of many builds (`Snapshots`, one per repo).
@@ -35,17 +39,31 @@ A git that fails, or gives no answer in `GIT_TIMEOUT_S` seconds, raises `GitErro
 
 from __future__ import annotations
 
+import errno
 import os
 import re
-from collections.abc import Iterable, Sequence
+import stat
+import threading
+import time
+from collections.abc import Iterable, Mapping, Sequence
+from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
 
 from moxi import git as core_git
 
+from . import kept_rows
 from .errors import RoundsError
 
 #: How long one git read gets to answer.
 GIT_TIMEOUT_S = 60.0
+#: The doctor's deadline, set only in the workers reading sweep candidates.
+sweep_deadline: ContextVar[float | None] = ContextVar("sweep_deadline", default=None)
+
+
+class SweepDeadline(Exception):
+    """The doctor stopped waiting for its dry run."""
+
 #: The variable that hands a check the passing checks rounds recorded for its build.
 #: Only rounds sets it, on the commands of the call that made the list, so `git_env`
 #: drops any value the caller held.
@@ -84,6 +102,63 @@ def failure(answer: core_git.Answer) -> str:
     return f"exited {answer.code}" + (f": {said}" if said else "")
 
 
+def remote(root: str | os.PathLike, *args: str, timeout_s: float,
+           extra_env: Mapping[str, str] | None = None) -> core_git.Answer:
+    """What came of git run with `args` in the repo at `root`, for a command that reaches
+    a remote: in `git_env` with `extra_env` set over it, for at most `timeout_s` seconds,
+    any question git or ssh has left to be asked."""
+    return core_git.run(root, *args, timeout_s=timeout_s, env=git_env(),
+                        extra_env=extra_env, asks=True)
+
+
+def entered(place: str | os.PathLike, answer: core_git.Answer) -> core_git.Answer:
+    """`answer`, or a `NOT_RUN` one with the system's error where git exited 128 and the
+    folder `place` it was to run in can't be entered: for a caller that tells a folder that
+    is gone from a git that refused. Entering a folder and listing it are two rights, and
+    git needs the first alone."""
+    if answer.code != 128:
+        return answer
+    try:
+        if not stat.S_ISDIR(os.stat(place).st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+        os.stat(os.path.join(place, os.curdir))
+    except OSError as exc:
+        exc.filename = os.fspath(place)
+        return replace(answer, state=core_git.NOT_RUN, code=None, error=exc)
+    return answer
+
+
+def printed(answer: core_git.Answer) -> str:
+    """What git printed, its output and then its errors, each stripped, with each line end
+    a line feed and bytes that are not UTF-8 replaced."""
+    parts = (part.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n").strip()
+             for part in (answer.out, answer.err))
+    return "\n".join(part for part in parts if part)
+
+
+def told(answer: core_git.Answer, verb: str) -> str:
+    """What the git command `verb` printed (`printed`), or why it gave no answer."""
+    if answer.state == core_git.TIMED_OUT:
+        return f"git {verb} gave no answer in {answer.timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        return f"git could not run: {answer.error}"
+    return printed(answer)
+
+
+def make_commit(root: str | os.PathLike, what: str, *args: str,
+                timeout_s: float) -> tuple[int, str]:
+    """Run the git command `args`, one that makes a commit, in the repo or worktree at
+    `root`: git's own exit code and what it printed (`printed`). One that ran past
+    `timeout_s` gives 124 and says so of `what`, as in "the merge". Raises `GitError` when
+    git can't run."""
+    answer = Git(root).answer(*args, timeout_s=timeout_s)
+    if answer.state == core_git.TIMED_OUT:
+        return 124, f"{what} gave no answer in {timeout_s:g} seconds"
+    if answer.state == core_git.NOT_RUN:
+        raise GitError(["git", "-C", str(root), *args], f"could not run: {answer.error}")
+    return answer.code, printed(answer)
+
+
 def is_id(value: object) -> bool:
     """Whether `value` is written as a full commit id."""
     return isinstance(value, str) and _ID.fullmatch(value) is not None
@@ -91,13 +166,17 @@ def is_id(value: object) -> bool:
 
 #: Answers only the commit graph decides: a commit's tree, parents, date and file
 #: count, and what ranges and ancestries hold. Commits are immutable and addressed by their
-#: content, so an answer, once read, holds for the life of the process, in any
-#: repo that holds the commit. Branch positions are not kept: they move. Nor is an
-#: answer about a commit the repo lacks: a fetch or an unbundle can bring it. The
-#: queue's passes re-read the same graph many times over, and on Windows each
-#: read is a git process the suite's bound pays for.
+#: content, so an answer, once read, always holds, in any repo that holds the commit.
+#: It is kept until a branch leaves a commit it names (`_let_go_of_left`), since a long
+#: process would else keep every head a branch ever had. Branch positions are not kept:
+#: they move. Nor is an answer about a commit the repo lacks: a fetch or an unbundle can
+#: bring it. The queue's passes re-read the same graph many times over, and on Windows
+#: each read is a git process the suite's bound pays for.
 _MEMO: dict = {}
 _MEMO_CAP = 100_000
+#: Every repo's branch heads as its last snapshot read them, by the repo's root.
+_HEADS: dict[str, frozenset[str]] = {}
+_heads_lock = threading.Lock()
 
 
 def _memo(key, make):
@@ -109,6 +188,29 @@ def _memo(key, make):
             _MEMO.clear()
         _MEMO[key] = value
         return value
+
+
+def _let_go_of_left(root: str, heads: Iterable[str]) -> None:
+    """Let go of every kept answer that names a commit which was a branch's head at the
+    last snapshot of the repo at `root` and is none in `heads`, its heads now. Most
+    answers name a target branch's head, and once it moves they are asked of the new one.
+    A commit stops being a head once per move, so an answer about it that is still
+    wanted is read once more and then kept."""
+    now = frozenset(heads)
+    with _heads_lock:
+        left = _HEADS.get(root, frozenset()) - now
+        _HEADS[root] = now
+    if not left:
+        return
+    for key in list(_MEMO):
+        if key[0] == root and _names(key[2:], left):
+            _MEMO.pop(key, None)
+
+
+def _names(asked: Iterable, commits: frozenset[str]) -> bool:
+    """Whether what a kept answer was `asked` about holds one of `commits`."""
+    return any(_names(one, commits) if isinstance(one, tuple) else one in commits
+               for one in asked)
 
 
 class Git:
@@ -145,10 +247,25 @@ class Git:
                stdin_data: str | bytes | None = None) -> core_git.Answer:
         """What came of git run with `args` at the root, whatever it was: for a caller
         that tells the failures apart in words of its own. `timeout_s` is `GIT_TIMEOUT_S`
-        when None."""
-        return core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
-                            timeout_s=GIT_TIMEOUT_S if timeout_s is None else timeout_s,
-                            asks=True)
+        when None. Inside `kept_rows.recording()` the answer is recorded
+        (`kept_rows.GIT`)."""
+        limit_s = GIT_TIMEOUT_S if timeout_s is None else timeout_s
+        deadline = sweep_deadline.get()
+        if deadline is None:
+            found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                                 timeout_s=limit_s, asks=True)
+        else:
+            left_s = deadline - time.monotonic()
+            if left_s <= 0:
+                raise SweepDeadline
+            found = core_git.run(self.root, *args, env=git_env(), stdin_data=stdin_data,
+                                 timeout_s=min(limit_s, left_s), grace_s=0, asks=True)
+            if found.state == core_git.TIMED_OUT and left_s <= limit_s:
+                raise SweepDeadline
+        if kept_rows.current() is not None:
+            kept_rows.record(kept_rows.GIT, (str(self.root), tuple(args), stdin_data),
+                             (found.code, found.out))
+        return found
 
     def _lines(self, *args: str, ok: tuple[int, ...] = (0,)) -> list[str]:
         return self._run(*args, ok=ok)[1].split()
@@ -179,8 +296,11 @@ class Git:
     def snapshot(self) -> Git:
         """This repo's git with every branch head read now, once: its `branch` answers
         from that read until the snapshot is dropped, so a branch moved after it is not
-        seen. Every other read runs git as this one does."""
-        return _Snapshot(self.root, self.heads())
+        seen. Every other read runs git as this one does. The kept answers about a
+        commit that a branch left since the last snapshot go."""
+        heads = self.heads()
+        _let_go_of_left(str(self.root), heads.values())
+        return _Snapshot(self.root, heads)
 
     def top(self) -> Path | None:
         """The top folder of the work tree the root is in, or None when the root is in
@@ -477,5 +597,5 @@ class Snapshots:
         return self._made[key]
 
 
-__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "failure",
-           "git_env", "is_id"]
+__all__ = ["GIT_TIMEOUT_S", "PASSED_ENV", "GitError", "Git", "Snapshots", "entered",
+           "failure", "git_env", "is_id", "make_commit", "printed", "remote", "told"]

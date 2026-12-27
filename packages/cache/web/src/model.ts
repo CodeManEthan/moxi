@@ -872,3 +872,45 @@ export function sessionPath(session: string): string {
 export function factText(row: RowModel): string {
   return row.code !== null && row.code !== "" ? `${row.fact} · ${row.code}` : row.fact;
 }
+
+// --- the table --------------------------------------------------------------------------
+
+/** The state a row's plain mark draws, and whether its words are the heavier words of a row
+ * that needs the person. */
+export interface RowMark {
+  state: "yours" | "running" | "off" | "idle";
+  need: boolean;
+}
+
+/** A row's mark by where it is listed: a warm row is running, and one waiting with nothing
+ * to keep it warm gets the amber diamond and heavier words; a cold row is off; a row with no
+ * clock time is idle. */
+export function rowMark(kind: "warm" | "cold" | "untimed", row: RowModel): RowMark {
+  if (kind === "untimed") return { state: "idle", need: false };
+  if (kind === "cold") return { state: "off", need: false };
+  return row.factHeavy ? { state: "yours", need: true } : { state: "running", need: false };
+}
+
+/** One count of the page's summary line: the number, drawn in the text colour, and its words. */
+export interface Count {
+  n: number;
+  words: string;
+}
+
+/** Whether the page draws its `Sessions` section: while it has a group, the line of the
+ * sessions with no clock time, or the empty state's sentences. A Watcher with none of them
+ * stands alone. */
+export function sessionsShown(page: PageModel): boolean {
+  return page.groups.length > 0 || page.untimed !== null || page.sentences.length > 0;
+}
+
+/** The summary line's counts, from the clocks answer: warm, cold, and those with no cache
+ * reading, each only when some are. */
+export function countsOf(page: PageModel): Count[] {
+  const of = (kind: "warm" | "cold"): number => page.groups.find((group) => group.kind === kind)?.count ?? 0;
+  const parts: Count[] = [];
+  if (of("warm") > 0) parts.push({ n: of("warm"), words: "warm" });
+  if (of("cold") > 0) parts.push({ n: of("cold"), words: "cold" });
+  if (page.untimed !== null) parts.push({ n: page.untimed.count, words: "with no cache reading" });
+  return parts;
+}

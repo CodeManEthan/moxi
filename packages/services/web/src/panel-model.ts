@@ -5,6 +5,8 @@
 
 import type { Times } from "/m/ui/client.js";
 
+import { adoptedScheduleOf } from "./feed.ts";
+import type { AdoptedSchedule } from "./feed.ts";
 import type { Said } from "./views.ts";
 
 /** The panel's two ways: a command Moxi writes a unit for, or a unit already there. */
@@ -89,6 +91,7 @@ export function moreLine(way: Way): string {
 /** `/api/unit`: what the supervisor says of a unit not yet adopted. `found` is null when it
  * wasn't read; `enabled` and `active` null when unread. */
 export interface UnitRead {
+  adopted_schedule: AdoptedSchedule | null;
   found: boolean | null;
   kind: "daemon" | "timer" | null;
   asks_kind: boolean;
@@ -107,7 +110,10 @@ export function parseUnit(data: unknown): UnitRead | null {
   if (!isObj(data) || !isBoolOrNull(data.found) || !(data.kind === null || data.kind === "daemon" || data.kind === "timer")
       || typeof data.asks_kind !== "boolean" || !isBoolOrNull(data.enabled) || !isBoolOrNull(data.active)
       || typeof data.wraps !== "boolean" || !(data.refused === null || typeof data.refused === "string")) return null;
-  return { found: data.found, kind: data.kind, asks_kind: data.asks_kind, enabled: data.enabled, active: data.active,
+  const schedule = adoptedScheduleOf(data.adopted_schedule);
+  if (schedule === undefined) return null;
+  return { adopted_schedule: schedule, found: data.found, kind: data.kind,
+           asks_kind: data.asks_kind, enabled: data.enabled, active: data.active,
            wraps: data.wraps, refused: data.refused };
 }
 

@@ -65,6 +65,15 @@ COMMIT_PROOF = {
     "doc": "Refuse a commit whose message lacks the Commit-Check line moxi repo rules "
            "prints for the staged tree.",
     "settings": {"salt": "one"},
+    "reasons": {
+        "malformed": "the Commit-Check line is not as moxi repo rules prints it",
+        "no-line": "the message has no Commit-Check line",
+        "no-salt": "the piece has no salt in this repo",
+        "no-tree": "git could not make a tree of the index",
+        "several": "the message has more than one Commit-Check line",
+        "stale": "the Commit-Check line is not the staged tree's",
+        "unwritten": "the pending pass could not be written",
+    },
 }
 
 PIECE_ID = "repo/commit-proof"
@@ -218,6 +227,12 @@ def check_message(text: str, want: str, top: str, *, comment: str = "#",
                   separators: str = ":") -> list[str]:
     """Why the message is refused, as the lines to print, or [] when exactly one line
     holds `want`, the value for the tree being committed in the work tree at `top`."""
+    return _check(text, want, top, comment=comment, separators=separators)[1]
+
+
+def _check(text: str, want: str, top: str, *, comment: str,
+           separators: str) -> tuple[str | None, list[str]]:
+    """`check_message`'s lines with the key of their declared reason (None when none)."""
     rules = f"moxi repo rules {quote_arg(top)}"
     read, unread = read_lines(text, comment=comment, separators=separators)
     if not read:
@@ -227,20 +242,22 @@ def check_message(text: str, want: str, top: str, *, comment: str = "#",
         lines += [f"commit proof: the {KEY} line on line {n} is not read: it is in the "
                   "subject's paragraph or in one with a prose line; put a blank line "
                   "before it" for n in unread]
-        return lines
+        return "no-line", lines
     if len(read) > 1:
         where = ", ".join(str(n) for n, _ in read)
-        return [f"commit proof: the message has {len(read)} {KEY} lines (lines {where}); "
-                f"keep only the one this prints: {rules}"]
+        return "several", [f"commit proof: the message has {len(read)} {KEY} lines "
+                           f"(lines {where}); keep only the one this prints: {rules}"]
     n, value = read[0]
     if not _VALUE.fullmatch(value):
-        return [f"commit proof: line {n} is not a {KEY} line as it is printed, "
-                f"{PROOF_CHARS} hex characters; copy the line this prints: {rules}"]
+        return "malformed", [f"commit proof: line {n} is not a {KEY} line as it is printed, "
+                             f"{PROOF_CHARS} hex characters; copy the line this prints: "
+                             f"{rules}"]
     if value != want:
-        return [f"commit proof: line {n} doesn't match the tree being committed in {top}: "
-                "the index changed after the line was printed, or the line is another "
-                f"repo's; stage first, run: {rules}, and commit with the line it prints"]
-    return []
+        return "stale", [f"commit proof: line {n} doesn't match the tree being committed in "
+                         f"{top}: the index changed after the line was printed, or the line "
+                         f"is another repo's; stage first, run: {rules}, and commit with the "
+                         "line it prints"]
+    return None, []
 
 
 def replaying(git_dir: str | os.PathLike) -> bool:
@@ -290,7 +307,7 @@ def commit_msg(ctx) -> Outcome:
         tree, why = index_tree(top, hook_env=True)
         if tree is None:
             return Outcome.refuse(f"commit proof: in {top}, {why}, so the pending pass "
-                                  "cannot be written")
+                                  "cannot be written", reason="no-tree")
         problem = _pending(ctx, tree, "committer")
         return problem or Outcome.ok()
     comment, _, separators = git_settings(ctx)
@@ -307,7 +324,7 @@ def commit_msg(ctx) -> Outcome:
     tree, why = index_tree(top, hook_env=True)
     if tree is None:
         return Outcome.refuse(f"commit proof: in {top}, {why}, so there is no tree to "
-                              f"check the {KEY} line against")
+                              f"check the {KEY} line against", reason="no-tree")
     salt = salt_of(ctx.settings)
     if ctx.git_dir and clean_merge(ctx, tree):
         if not salt:
@@ -315,11 +332,11 @@ def commit_msg(ctx) -> Outcome:
             return Outcome.ok()
         return _passed(ctx, text, comment, separators, value=proof_value(salt, tree))
     if not salt:
-        return Outcome.refuse(f"commit proof: {_no_salt(top)}")
-    problems = check_message(text, proof_value(salt, tree), top, comment=comment,
-                             separators=separators)
+        return Outcome.refuse(f"commit proof: {_no_salt(top)}", reason="no-salt")
+    reason, problems = _check(text, proof_value(salt, tree), top, comment=comment,
+                              separators=separators)
     if problems:
-        return Outcome.refuse(*problems)
+        return Outcome.refuse(*problems, reason=reason)
     problem = _pending(ctx, tree, "line")
     if problem:
         return problem
@@ -336,7 +353,8 @@ def _pending(ctx, tree: str, how: str) -> Outcome | None:
     try:
         write_pending(ctx.git_dir, entry)
     except (OSError, RuntimeError, TypeError, ValueError) as exc:
-        return Outcome.refuse(f"commit proof: could not write the pending pass: {exc}")
+        return Outcome.refuse(f"commit proof: could not write the pending pass: {exc}",
+                              reason="unwritten")
     return None
 
 

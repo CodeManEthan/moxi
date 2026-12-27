@@ -6,7 +6,7 @@ every hand-in, wait and look-up by ref goes through the library as it does in a 
 The endpoint plays the thread: its turns, its steers taken late, its going away.
 
 What is held here:
-- interrupt mail goes into a running turn by `steer`, marked `[interrupt]`, while plain
+- mail sent to steer goes into a running turn by `steer`, marked `[steered]`, while plain
   mail waits for the turn's end; to an idle thread it is delivered unmarked; a session
   without `steer` takes it at the boundary;
 - every hand-in carries `by="comms"` and the digest's senders, each once;
@@ -139,7 +139,7 @@ def test_interrupt_mail_is_steered_into_the_running_turn_and_acked_at_its_end(
     (method, did, ref, text) = ep.calls[0]
     assert method == "steer" and "stop and look" in text
     assert "plain, mid turn" not in text, "only the interrupt mail is steered"
-    assert "[interrupt]" in text, "the frame line says why it came mid-turn"
+    assert "[steered]" in text, "the frame line says why it came mid-turn"
     assert (ep.deliveries[did]["by"], ep.deliveries[did]["senders"]) == (
         "comms", ["main@proj-a"]), "a steer names comms and its senders"
     assert ep.turn["deliveries"] == [(did, "steered")], "the turn took it"
@@ -150,7 +150,7 @@ def test_interrupt_mail_is_steered_into_the_running_turn_and_acked_at_its_end(
     (steered,) = turn_frames(frames, "handled_ids")
     assert wait_until(lambda: len(ep.calls) == 2), "the turn's end hands the plain mail"
     assert ep.calls[1][0] == "deliver" and "plain, mid turn" in ep.calls[1][3]
-    assert "[interrupt]" not in ep.calls[1][3]
+    assert "[steered]" not in ep.calls[1][3]
     assert wait_until(lambda: started_at(ep.calls[1][2]) is not None), \
         "turn.started marks the opening digest started"
     assert steered not in a.held_ids
@@ -163,7 +163,7 @@ def test_interrupt_mail_to_an_idle_thread_is_delivered_unmarked(rig, adapter, en
     interrupt(rig, "while idle")
     assert wait_until(lambda: len(ep.calls) == 1)
     assert ep.calls[0][0] == "deliver"
-    assert "[interrupt]" not in ep.calls[0][3], "nothing came mid-turn"
+    assert "[steered]" not in ep.calls[0][3], "nothing came mid-turn"
 
 
 def test_a_session_without_steer_takes_interrupt_mail_at_the_boundary(
@@ -347,19 +347,6 @@ def test_an_unknown_whose_endpoint_no_longer_serves_is_unhandled_only_then(
     assert frame_kinds(frames, "turn")[-1]["hand_in_failed"] is True
     assert len(ep.calls) == 1
     assert wait_until(lambda: a.exits), "the session's end ends the launch"
-
-
-def test_a_failed_hand_in_with_an_owed_turn_end_is_not_marked(
-        rig, adapter, endpoints, frames):
-    ep = endpoints(auto=False)
-    a = adapter(ep)
-    ep.script.append(hold())
-    send(rig, "held by the endpoint")
-    hand = wait_until(lambda: next(iter(a.hands.values()), None))
-    a.owe_unhandled(hand.ids)
-    a.report_turn_end(unhandled=hand.ids, hand_in_failed=True)
-    assert wait_until(lambda: frame_kinds(frames, "turn"))
-    assert "hand_in_failed" not in frame_kinds(frames, "turn")[-1]
 
 
 def test_a_steer_the_harness_takes_past_the_read_bound_is_acked_once(

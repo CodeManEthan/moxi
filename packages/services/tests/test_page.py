@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +29,7 @@ import pytest
 from moxi_dev.testing import time_settings
 
 import moxi.times
+from moxi.units import TimerSchedule
 from moxi_services import acts, approvals, jobs, page, pagehandlers, store
 
 from page_kit import LB, send, served
@@ -47,6 +49,7 @@ def fresh_page(monkeypatch, site, fake):
     monkeypatch.setattr(pagehandlers, "JOBS", table)
     monkeypatch.setattr(pagehandlers, "_known", {})
     monkeypatch.setattr(pagehandlers, "_streaks", {})
+    monkeypatch.setattr(pagehandlers, "_next_runs", {})
     monkeypatch.setattr(pagehandlers, "_logged", set())
     yield fake
     table.close()
@@ -177,7 +180,7 @@ def test_rows_lists_every_row_with_its_verdict_and_state():
     assert nightly["verdict"]["state"] == "off"
 
 
-def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
+def test_rows_shows_an_adopted_timers_recorded_schedule_without_reading_the_supervisor_schedule(fake, monkeypatch):
     from fake_units import Unit
     from services_kit import add, adopted
 
@@ -185,10 +188,86 @@ def test_rows_shows_an_adopted_timers_recorded_schedule_and_no_timing(fake):
     add(**adopted("bare", unit="bare.timer", platform="linux"))
     fake.foreign["pulse.timer"] = Unit("timer", enabled=True)
     fake.foreign["bare.timer"] = Unit("timer", enabled=True)
+    read_refs = []
+
+    def schedule(ref):
+        read_refs.append(ref)
+        return TimerSchedule(ref, "systemd", every="2h")
+
+    monkeypatch.setattr(fake, "schedule", schedule, raising=False)
     by_id = {r["id"]: r for r in read("/api/rows")["rows"]}
     pulse, bare = by_id["services/pulse"], by_id["services/bare"]
     assert (pulse["schedule"], pulse["timing"]) == ("every 5m", None)
     assert (bare["schedule"], bare["timing"]) == (None, None)
+    assert read_refs == []
+
+
+def test_the_opened_timer_prefers_the_supervisors_schedule_and_falls_back_to_the_saved_one(fake, monkeypatch):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    ref = "backup.timer"
+    add(**adopted("backup", unit=ref, every="5m", doc="Backs up the files."))
+    fake.foreign[ref] = Unit("timer", enabled=True)
+    read_refs = []
+    result = TimerSchedule(ref, "systemd", at=("15:30",), days=("mon", "fri"))
+
+    def schedule(name):
+        read_refs.append(name)
+        return result
+
+    monkeypatch.setattr(fake, "schedule", schedule, raising=False)
+    expected = {"at": ["15:30"], "days": ["mon", "fri"], "every": None, "text": None}
+    one = read("/api/row", "id=backup")
+    assert one["adopted_schedule"] == expected
+    assert one["row"]["doc"] == "Backs up the files."
+    assert unit_read("ref=backup.timer")["adopted_schedule"] == expected
+    assert read_refs == [ref, ref]
+
+    result = TimerSchedule(ref, "systemd", text="*-*-* 08..11:00:00")
+    assert read("/api/row", "id=backup")["adopted_schedule"]["text"] == result.text
+    assert unit_read("ref=backup.timer")["adopted_schedule"]["text"] == result.text
+
+    result = TimerSchedule(ref, "systemd")
+    assert unit_read("ref=backup.timer")["adopted_schedule"] is None
+    assert read("/api/row", "id=backup")["adopted_schedule"] == {
+        "at": None, "days": None, "every": "5m", "text": None}
+
+
+@pytest.mark.parametrize("failure", ["problem", "error", "timeout"])
+def test_a_failed_or_slow_schedule_read_leaves_the_other_facts(fake, monkeypatch, failure):
+    from fake_units import Unit
+    from services_kit import add, adopted
+
+    ref = "backup.timer"
+    add(**adopted("backup", unit=ref, every="5m", doc="Backs up the files."))
+    fake.foreign[ref] = Unit("timer", enabled=True)
+
+    def schedule(name):
+        if failure == "error":
+            raise OSError("unreadable")
+        return TimerSchedule(name, "systemd", problem="unreadable")
+
+    monkeypatch.setattr(fake, "schedule", schedule, raising=False)
+    if failure == "timeout":
+        within = pagehandlers.verdict.within
+        calls = []
+
+        def timed(work, seconds):
+            calls.append(seconds)
+            return within(work, seconds) if len(calls) % 2 else (False, None)
+
+        monkeypatch.setattr(pagehandlers.verdict, "within", timed)
+
+    found = unit_read("ref=backup.timer")
+    assert (found["found"], found["enabled"], found["adopted_schedule"]) == (True, True, None)
+    one = read("/api/row", "id=backup")
+    assert one["adopted_schedule"] is None
+    assert one["row"]["doc"] == "Backs up the files."
+    if failure == "timeout":
+        assert len(calls) == 4
+        for status_s, schedule_s in zip(calls[::2], calls[1::2]):
+            assert 0 < schedule_s <= status_s
 
 
 def test_rows_carries_the_last_health_result_and_runs_no_check(monkeypatch):
@@ -220,6 +299,7 @@ def test_checked_at_is_when_the_health_pass_that_ran_the_check_began(monkeypatch
 # --- the row's fields beyond its verdict ----------------------------------------------
 
 CLOCK = '''
+ANNOUNCES = 5
 SUMMARY = "clock"
 SETTINGS = "settings.toml"
 DAEMONS = {"tick": {"command": "moxi-clock-tick"}}
@@ -277,10 +357,11 @@ def test_timing_is_a_written_or_module_timers_schedule_as_declared(site, fake):
     assert rows_now["clock/chime"]["timing"] == {"every": None, "at": ["09:00", "17:30"],
                                                  "days": ["mon", "fri"]}
     assert rows_now["clock/nudge"]["timing"] == {"every": "15m", "at": None, "days": None}
-    # An adopted timer's schedule is the supervisor's, which is not read; a daemon has none.
+    # The supervisor's schedule is read only by the detail routes.
     assert rows_now["services/backup"]["timing"] is None
     assert rows_now["services/web"]["timing"] is None
     assert rows_now["clock/tick"]["timing"] is None
+    assert [rows_now["clock/tick"][key] for key in ("title", "purpose", "needed_by")] == [None, None, None]
 
 
 def test_ends_slots_is_true_on_slots_server_only(site):
@@ -319,6 +400,56 @@ def test_has_settings_is_true_for_a_module_row_whose_module_has_settings(site):
     assert read("/api/row", "id=slots/keeper")["row"]["has_settings"] is False
 
 
+BELL = '''
+SUMMARY = "bell"
+SETTINGS = "settings.toml"
+TIMERS = {"ring": {"command": "moxi-bell-ring", "every": "1h", "switch": "ring.enabled"},
+          "hush": {"command": "moxi-bell-hush", "every": "1h", "switch": "hush.enabled"}}
+'''
+
+BELL_SETTINGS = '''
+[ring.enabled]
+type = "bool"
+default = true
+doc = "Whether the bell rings."
+read = "use"
+label = "Ring the bell"
+
+[hush.enabled]
+type = "bool"
+default = true
+doc = "Whether the bell hushes."
+read = "use"
+'''
+
+
+def test_one_rows_read_gives_its_switchs_label_or_null(site):
+    from services_kit import add, adopted
+
+    site.module("bell", BELL)
+    site.write("moxi_bell/settings.toml", BELL_SETTINGS)
+    a_daemon()
+    add(**adopted("backup", platform="linux"))
+    assert read("/api/row", "id=bell/ring")["switch_label"] == "Ring the bell"
+    assert read("/api/row", "id=services/alerts")["switch_label"] == "Alert on failing checks"
+    # A switch whose setting has no label, a switch table's entry, and a row with none.
+    assert read("/api/row", "id=bell/hush")["switch_label"] is None
+    assert read("/api/row", "id=backup")["row"]["switch"] == "adopted.backup"
+    assert read("/api/row", "id=backup")["switch_label"] is None
+    assert read("/api/row", "id=web")["switch_label"] is None
+    # The list's rows carry no label.
+    assert "switch_label" not in by_id()["bell/ring"]
+
+
+def test_a_switchs_label_is_marked_so_the_gateway_sends_it_null():
+    # The gateway sends every value marked `redact` as null; the phone's own read is
+    # `test_browser_phone.py`'s.
+    returns = next(r for r in LB.export(page.PAGE)["routes"]
+                   if r["path"] == "/api/row")["returns"]
+    label = returns["switch_label"]
+    assert (label["type"], label["mark"], label["nullable"]) == ("string", "redact", True)
+
+
 def test_a_settings_schema_that_cannot_be_read_gives_no_settings(site):
     site.module("clock", CLOCK)
     assert [i for i, r in by_id().items() if r["has_settings"]] == ["services/alerts"]
@@ -334,6 +465,100 @@ def test_last_run_carries_the_gate_lines_exit_code(fake):
                     "exit": 3}
     found = read("/api/row", "id=nightly")
     assert [r["exit"] for r in found["runs"]] == [0, 3]
+
+
+def test_a_down_daemon_carries_when_it_ended_and_its_exit_code(fake):
+    a_daemon(enable=True)
+    unit = fake.written["web"]
+    unit.active, unit.failed = False, True
+    unit.ended, unit.exit = 1_763_460_000.0, 137
+    web = by_id()["services/web"]
+    assert (web["ended"], web["exit"], web["next_run"]) == ("2025-11-18T10:00:00Z", 137, None)
+    assert (web["verdict"]["state"], web["verdict"]["cause"]) == ("fail", "not-running")
+    unit.ended, unit.exit = None, None
+    web = by_id()["services/web"]
+    assert (web["ended"], web["exit"]) == (None, None)
+    unit.active, unit.failed, unit.ended, unit.exit = True, False, 1_763_460_000.0, 1
+    web = by_id()["services/web"]
+    assert (web["state"], web["ended"], web["exit"]) == ("active", None, None)
+
+
+def test_an_armed_timer_carries_its_next_run_held_steady_within_two_seconds(fake):
+    a_timer()
+    unit = fake.written["nightly"]
+    unit.enabled = True
+    unit.next_run = 1_763_460_000.4
+    assert by_id()["services/nightly"]["next_run"] == "2025-11-18T10:00:00Z"
+    # Worked out anew at each read, it moves by a part of a second: the kept one stands.
+    for moved in (1_763_460_000.9, 1_763_460_001.3, 1_763_459_999.6):
+        unit.next_run = moved
+        assert by_id()["services/nightly"]["next_run"] == "2025-11-18T10:00:00Z"
+    assert read("/api/row", "id=nightly")["row"]["next_run"] == "2025-11-18T10:00:00Z"
+    unit.next_run = 1_763_463_600.0
+    assert by_id()["services/nightly"]["next_run"] == "2025-11-18T11:00:00Z"
+    unit.next_run = None
+    assert by_id()["services/nightly"]["next_run"] is None
+    unit.next_run, unit.stopped = 1_763_463_600.0, True
+    assert by_id()["services/nightly"]["next_run"] is None
+
+
+def test_a_paused_timer_with_unknown_enablement_omits_its_next_run(fake, monkeypatch):
+    from moxi.units import Pause
+
+    a_timer()
+    unit = fake.written["nightly"]
+    unit.enabled, unit.active, unit.next_run = None, True, 1_763_460_000.0
+    before = by_id()["services/nightly"]
+    assert (before["verdict"]["cause"], before["next_run"]) == ("unknown", "2025-11-18T10:00:00Z")
+    read_state = fake._state
+
+    def paused(module, name, unit, *args, **kwargs):
+        found = read_state(module, name, unit, *args, **kwargs)
+        if name == "nightly":
+            return replace(found, pause=Pause("warn", "kept off", "pause.json"))
+        return found
+
+    monkeypatch.setattr(fake, "_state", paused)
+    after = by_id()["services/nightly"]
+    assert (after["verdict"], after["next_run"]) == (before["verdict"], None)
+
+
+def test_a_state_from_a_core_that_gives_no_end_exit_or_next_run_reads_as_today(fake, monkeypatch):
+    from types import SimpleNamespace
+
+    a_daemon(enable=True)
+    unit = fake.written["web"]
+    unit.active, unit.failed, unit.ended, unit.exit = False, True, 1_763_460_000.0, 1
+    plain = fake._state
+
+    def older(*args, **kwargs):
+        st = plain(*args, **kwargs)
+        fields = {k: v for k, v in vars(st).items() if k not in ("ended", "exit", "next_run")}
+        return SimpleNamespace(**fields)
+    monkeypatch.setattr(fake, "_state", older)
+    web = by_id()["services/web"]
+    assert (web["ended"], web["exit"], web["next_run"]) == (None, None, None)
+    assert (web["state"], web["verdict"]["cause"]) == ("failed", "not-running")
+
+
+def test_the_list_makes_one_core_status_read_with_or_without_state_facts(fake):
+    a_daemon(enable=True)
+    a_timer()
+    daemon, timer = fake.written["web"], fake.written["nightly"]
+    daemon.active, daemon.failed, timer.enabled = False, True, True
+
+    def calls_of_one_list() -> list:
+        fake.calls.clear()
+        by_id()
+        return list(fake.calls)
+    before = calls_of_one_list()
+    daemon.ended, daemon.exit, timer.next_run = 1_763_460_000.0, 1, 1_763_463_600.0
+    after = calls_of_one_list()
+    found = by_id()
+    assert (found["services/web"]["exit"], found["services/nightly"]["next_run"]) == (
+        1, "2025-11-18T11:00:00Z")
+    assert after == before
+    assert [c[0] for c in after].count("status") == 1
 
 
 def test_since_and_pid_are_read_only_while_a_daemon_is_active(fake):
@@ -406,7 +631,7 @@ def test_no_refusal_the_gateway_can_reach_names_the_store_or_the_home(store_path
             assert not any(s in text for s in hidden), (path, text)
     row_routes = [r.path for r in reached
                   if r.path in ("/api/row", "/api/ends") or r.confirmed]
-    assert len(row_routes) == 10, row_routes
+    assert len(row_routes) == 11, row_routes
     for path in row_routes:
         assert answers[path] == (422, {"refused": says}), (path, answers[path])
     if spoil is not None:
@@ -1039,7 +1264,7 @@ def test_unit_reads_a_found_timer_which_adopting_wraps(fake):
     fake.foreign["backup.timer"] = Unit("timer", enabled=True)
     assert unit_read("ref=backup.timer") == {
         "found": True, "kind": "timer", "asks_kind": False, "enabled": True,
-        "active": True, "wraps": True, "refused": None}
+        "active": True, "wraps": True, "refused": None, "adopted_schedule": None}
 
 
 def test_unit_reads_a_found_service(fake):
@@ -1048,7 +1273,7 @@ def test_unit_reads_a_found_service(fake):
     fake.foreign["web.service"] = Unit("daemon", enabled=False, active=False)
     assert unit_read("ref=web.service") == {
         "found": True, "kind": "daemon", "asks_kind": False, "enabled": False,
-        "active": False, "wraps": False, "refused": None}
+        "active": False, "wraps": False, "refused": None, "adopted_schedule": None}
 
 
 def test_unit_says_a_missing_unit_is_not_found():

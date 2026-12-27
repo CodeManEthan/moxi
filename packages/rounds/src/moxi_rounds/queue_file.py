@@ -9,6 +9,12 @@ from the whole of it. Nothing else holds the queue's state: `read` folds the fil
 parsed and parses only what was appended since, and `read` folds those; a process that
 reads the file once opens nothing.
 
+**The short form** (`kept` and `read` with `short`) gives each `run` event without the
+fields `SHORT_LEFT_OUT` names, the bulk of a long file, which no reader of the page's
+board reads: a run's members, batches, notices and lines read as in the whole form, each
+event at its line. It is a kept file of its own: a reader that does not ask for it gets
+whole events, whichever form this process opened first.
+
 The kinds:
 
 - `join`: a build joined, at its tip `tip` (`T`) with the target's head `main` (`J`),
@@ -117,12 +123,15 @@ Several batches run at once while candidates stack, or while a red batch is spli
 (`running_batches`); a group an ended batch named and no batch has been built from yet
 is `regrouped`.
 
-**Trees** (`Queue.trees`). A batch's parent is the batch its `source` names, or, for a
-stacked batch, the batch its `on` names; its root is the first batch up that chain with
-neither. A root's tree is the root and every batch whose root it is. A batch belongs to
-a hunt when a batch of its root's tree ended `halved` (`HALVED`); a hunt is such a tree
-with a batch running. A batch built `beside` (`Batch.beside`) is an ordinary batch the
-lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
+**Trees** (`Queue.trees`). A batch's parent is the batch its `on` names, the batch it
+stands on, else the batch its `source` names; its root is the first batch up that chain
+with neither. Only a survivors group outside a hunt, built on a running batch as a stack
+is, in a full pass or during a carry's check, has both, and it belongs to the tree of the
+batch it stands on. A file with no batch that has both reads the same whichever of the two
+is asked first. A root's tree is the root and every batch whose
+root it is. A batch belongs to a hunt when a batch of its root's tree ended `halved`
+(`HALVED`); a hunt is such a tree with a batch running. A batch built `beside`
+(`Batch.beside`) is an ordinary batch the lander built while a hunt ran, and a tree whose root is one is a beside tree. A batch
 stacked on a beside batch, or on a batch stacked on one, belongs to its tree; while one
 hunt runs, the stack stands on the newest running batch of the one beside tree
 (`Trees.beside_tree`). The
@@ -263,6 +272,29 @@ def queue_file(repo: str, env=None) -> Path:
     return queue_dir(repo, env) / QUEUE_FILE
 
 
+#: The fields of a `run` event the short form leaves out: what a read found of the
+#: run's workflows, what a move waited on and the jobs before it, and the command lines
+#: (`argv`, also within its `check`).
+SHORT_LEFT_OUT = frozenset({"argv", "before_jobs", "waiting", "workflows"})
+
+
+def _short(event):
+    """`event` as the short form gives it: a `run` event without `SHORT_LEFT_OUT`;
+    every other event, and a line that is no object, as it is."""
+    if not isinstance(event, dict) or event.get("event") != RUN:
+        return event
+    made = {key: value for key, value in event.items() if key not in SHORT_LEFT_OUT}
+    check = made.get("check")
+    if isinstance(check, dict) and "argv" in check:
+        made["check"] = {key: value for key, value in check.items() if key != "argv"}
+    return made
+
+
+def _kept_key(path: Path, *, short: bool) -> str | tuple[str, str]:
+    """What the kept events of the file at `path` are held under, in the form asked."""
+    return (str(path), "short") if short else str(path)
+
+
 @dataclass
 class _Kept:
     """The events one process keeps of one queue file while `kept` is open: the parsed
@@ -278,21 +310,23 @@ class _Kept:
         self.events, self.mark, self.stamp, self.partial = [], None, None, False
 
 
-#: The kept events of each open queue file, by its path, and how many `kept` blocks
-#: hold each; `_kept_lock` guards both, so two threads of one process can read.
+#: The kept events of each open queue file, by its path (with "short" beside it for the
+#: short form, `_kept_key`), and how many `kept` blocks hold each; `_kept_lock` guards
+#: both, so two threads of one process can read.
 _kept_lock = threading.Lock()
-_kept_open: dict[str, _Kept] = {}
-_kept_depth: dict[str, int] = {}
+_kept_open: dict[str | tuple[str, str], _Kept] = {}
+_kept_depth: dict[str | tuple[str, str], int] = {}
 
 
 @contextmanager
-def kept(repo: str, env=None) -> Iterator[None]:
+def kept(repo: str, env=None, *, short: bool = False) -> Iterator[None]:
     """Keep the parsed events of the repo's queue file in this process for the block:
     while it is open, `read` and `appending` parse only what was appended since the
     last read, through the core's onward read, and each call still folds its own
     `Queue`. The events are shared between those queues, so nothing may change one.
-    Outside the block every read parses the whole file, as before."""
-    key = str(queue_file(repo, env))
+    Outside the block every read parses the whole file, as before. With `short` the
+    short form is kept, for `read` with `short` alone."""
+    key = _kept_key(queue_file(repo, env), short=short)
     with _kept_lock:
         if key not in _kept_open:
             _kept_open[key] = _Kept()
@@ -307,12 +341,13 @@ def kept(repo: str, env=None) -> Iterator[None]:
                 del _kept_open[key], _kept_depth[key]
 
 
-def _refresh(entry: _Kept, path: Path) -> None:
+def _refresh(entry: _Kept, path: Path, *, short: bool = False) -> None:
     """Bring `entry`'s events up to the file at `path`, under `_kept_lock`: parse only
     what was appended since `entry`'s mark, or the whole file when the onward read's
     checks refuse the mark or the file kept its size with another time of change. A
     last line with no line end is left for the next read (`entry.partial`); a file
-    taken away reads as no events."""
+    taken away reads as no events. With `short` the events are kept in the short
+    form."""
     try:
         before = path.stat()
     except FileNotFoundError:
@@ -325,7 +360,10 @@ def _refresh(entry: _Kept, path: Path) -> None:
     try:
         with files.open_onward(path, mark) as onward:
             whole = not onward.same
-            new = [json.loads(raw) for _start, raw in onward.lines() if raw.strip()]
+            # Each event is shortened as it is parsed: the whole ones, several times the
+            # file's size in memory, are never all held at once.
+            parsed = (json.loads(raw) for _start, raw in onward.lines() if raw.strip())
+            new = [_short(one) if short else one for one in parsed]
             new_mark = onward.mark()
             new_stamp = (onward.end, onward.stat.st_mtime_ns)
             partial = onward.position < onward.end
@@ -385,10 +423,24 @@ def bad_line(repo: str, env=None) -> BadLine | None:
     one, or there is no file. Read without the file's lock and changing nothing, so the
     doctor can name the line that `read` raises on; a cut-off last line is one too, which
     `ends_partly` reads under the lock."""
+    found = _events_or_bad(repo, env)
+    return found if isinstance(found, BadLine) else None
+
+
+def read_or_bad(repo: str, env=None) -> Queue | BadLine:
+    """The repo's queue as `read` gives it from the whole file, or its `bad_line`, from
+    one parse of the file. Raises what `fold` does on a line whose fields can't be
+    folded."""
+    events = _events_or_bad(repo, env)
+    return events if isinstance(events, BadLine) else fold(repo, events)
+
+
+def _events_or_bad(repo: str, env=None) -> list[dict] | BadLine:
     try:
         data = queue_file(repo, env).read_bytes()
     except FileNotFoundError:
-        return None
+        return []
+    events = []
     for number, raw in enumerate(data.split(b"\n"), start=1):
         try:
             text = raw.decode("utf-8")
@@ -402,7 +454,8 @@ def bad_line(repo: str, env=None) -> BadLine | None:
             return BadLine(number, "not JSON")
         if not isinstance(event, dict):
             return BadLine(number, "JSON but no object")
-    return None
+        events.append(event)
+    return events
 
 
 @dataclass
@@ -797,7 +850,7 @@ class Queue:
         return self._by_id.get(batch_id, [])
 
     def trees(self) -> Trees:
-        """The batches as trees: each one's root (parents through `source`, then `on`),
+        """The batches as trees: each one's root (parents through `on`, then `source`),
         the roots whose tree holds a halving, and the running batches."""
         by_id = {one.id: one for one in self.batches}
         roots: dict[str, Batch] = {}
@@ -809,7 +862,8 @@ class Queue:
             while found.id not in roots:
                 chain.append(found)
                 seen.add(found.id)
-                parent_id = found.source[0] if found.source else found.on
+                parent_id = found.on if found.on is not None else (
+                    found.source[0] if found.source else None)
                 parent = by_id.get(str(parent_id)) if parent_id is not None else None
                 if parent is None or parent.id in seen:
                     roots[found.id] = found
@@ -828,22 +882,24 @@ class Queue:
                      running=tuple(one for one in self.batches if not one.ended))
 
 
-def read(repo: str, env=None) -> Queue:
+def read(repo: str, env=None, *, short: bool = False) -> Queue:
     """The repo's queue as its file reads now; empty when there is no file. While
     `kept` is open for the repo, the kept events are brought up to date and folded;
     otherwise the whole file is parsed. A line ends at its line end only: a text may
-    hold another mark that `str.splitlines` would split at."""
+    hold another mark that `str.splitlines` would split at. With `short` the events
+    are the short form's, kept while `kept` with `short` is open."""
     path = queue_file(repo, env)
-    entry = _kept_open.get(str(path))
+    entry = _kept_open.get(_kept_key(path, short=short))
     if entry is not None:
         with _kept_lock:
-            _refresh(entry, path)
+            _refresh(entry, path, short=short)
             return fold(repo, entry.events)
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    return fold(repo, [json.loads(line) for line in text.split("\n") if line.strip()])
+    events = [json.loads(line) for line in text.split("\n") if line.strip()]
+    return fold(repo, [_short(one) for one in events] if short else events)
 
 
 def fold(repo: str, events: list[dict], *, levels: tuple | None = None) -> Queue:
@@ -1066,6 +1122,7 @@ __all__ = [
     "RESUMED",
     "ROUND_WRITE",
     "RUN",
+    "SHORT_LEFT_OUT",
     "TOLD",
     "Trees",
     "URGENT",

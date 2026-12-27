@@ -6,137 +6,168 @@
 # with its release tag): `moxi install` then wants `--from`. The core release after a
 # module's first release drops its mark. Every module on the workspace's not-ready list is
 # marked.
-version = 14
+#
+# `requires` lists, sorted, the Moxi modules a module needs outright besides the core: the
+# modules its package's own `[project] dependencies` name, an extra's left out. `[]` says
+# none; a row without the key leaves them unknown. `moxi modules --available --json` follows
+# it to say what installing a module would bring beside it.
+version = 15
 
 [[module]]
 name = "browsers"
 distribution = "moxi-browsers"
 summary = "Browser profiles your agents may use: register them, open them, and have your rules checked"
 unreleased = true
+requires = []
 
 [[module]]
 name = "cache"
 distribution = "moxi-cache"
 summary = "Know when a session's prompt cache goes cold, and act before it does"
+requires = ["sessions"]
 
 [[module]]
 name = "cloud"
 distribution = "moxi-cloud"
 summary = "Set up a Claude Code cloud session with your chosen Moxi modules and the project's data"
+requires = ["loadout"]
 
 [[module]]
 name = "comms"
 distribution = "moxi-comms"
 summary = "Messages between coding-agent sessions, delivered into their turns"
 unreleased = true
+requires = ["turns"]
 
 [[module]]
 name = "connector"
 distribution = "moxi-connector"
 summary = "An MCP server for the Claude apps: its sign-in, its address, and the tools other modules provide"
+requires = []
 
 [[module]]
 name = "directories"
 distribution = "moxi-directories"
 summary = "Named directory kinds for every project, such as media: found for each session, named in its start context and backed up by a command you set"
+requires = ["turns"]
 
 [[module]]
 name = "fleet"
 distribution = "moxi-fleet"
 summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start"
+requires = ["turns"]
 
 [[module]]
 name = "launcher"
 distribution = "moxi-launcher"
 summary = "Launch Claude Code and Codex sessions from presets: in this terminal, headless or in a tmux slot"
+requires = []
 
 [[module]]
 name = "loadout"
 distribution = "moxi-loadout"
 summary = "Your own skills, agents and settings, placed for Claude Code, Codex and OpenCode"
+requires = []
 
 [[module]]
 name = "machines"
 distribution = "moxi-machines"
 summary = "A record of your machines: how to reach each over ssh, its system and what it is for, checked over ssh and shown to every session at its start"
+requires = []
 
 [[module]]
 name = "memory"
 distribution = "moxi-memory"
 summary = "Search past sessions: a stemmed keyword index of every harness's transcripts, read where the harness keeps them"
+requires = ["secrets", "sessions", "turns"]
 
 [[module]]
 name = "notes"
 distribution = "moxi-notes"
 summary = "Where each session keeps its notes, snapshots of the notes repository, and the secret checks that guard it"
+requires = ["repo", "secrets", "turns"]
 
 [[module]]
 name = "projects"
 distribution = "moxi-projects"
 summary = "A list of named places: projects, their roots, kinds and agents"
+requires = []
 
 [[module]]
 name = "publishing"
 distribution = "moxi-publishing"
 summary = "Keep private text out of a public git repo, and release its packages"
+requires = ["repo", "secrets"]
 
 [[module]]
 name = "remote"
 distribution = "moxi-remote"
 summary = "Run commands on recorded machines, with work directories that clean up even when the sender stops"
+requires = ["machines"]
 
 [[module]]
 name = "repo"
 distribution = "moxi-repo"
 summary = "Git hooks run as declared pieces, and one shared committer"
+requires = []
 
 [[module]]
 name = "rounds"
 distribution = "moxi-rounds"
 summary = "A piece of work tracked from design to landing: its questions, rulings, builds and gates"
+requires = ["projects"]
 
 [[module]]
 name = "secrets"
 distribution = "moxi-secrets"
 summary = "Named pattern sets for credentials and personal data, and one way to scan text for them"
+requires = []
 
 [[module]]
 name = "services"
 distribution = "moxi-services"
 summary = "One list of every daemon and timer on the machine, to start, stop, enable, disable and watch"
+requires = []
 
 [[module]]
 name = "sessions"
 distribution = "moxi-sessions"
 summary = "Read a harness's own session records: find a session, read its transcript back"
+requires = []
 
 [[module]]
 name = "slots"
 distribution = "moxi-slots"
 summary = "Numbered tmux sessions to launch into, on one supervised tmux server"
+requires = []
 
 [[module]]
 name = "statusline"
 distribution = "moxi-statusline"
 summary = "A Claude Code status line: your directory, branch, model and context, with the figures installed modules add"
 unreleased = true
+requires = []
 
 [[module]]
 name = "tunnel"
 distribution = "moxi-tunnel"
 summary = "An address off the machine for a loopback service, through Tailscale or a Cloudflare tunnel"
+requires = []
 
 [[module]]
 name = "turns"
 distribution = "moxi-turns"
 summary = "Drive a coding-agent session's turns: start, hold, steer and read a turn on any harness"
+requires = []
 
 [[module]]
 name = "ui"
 distribution = "moxi-ui"
 summary = "The browser shell: one local web address for every module's page"
+requires = []
 
 [[module]]
 name = "usage"
 distribution = "moxi-usage"
 summary = "How much of each plan window is used, how full a session's context is, and what the tokens cost"
+requires = ["sessions"]

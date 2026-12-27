@@ -13,13 +13,22 @@
 // read of the variable that throws counts as unset, so the file is read. The file is read
 // at most once per module load, for the command and for the record's path (below).
 //
+// The system: the runner knows Windows by the form of `$.plugin.root`, a drive letter and
+// a slash of either kind, or two backslashes first. An absolute command there takes that
+// form; elsewhere it starts with `/`. One function judges both, the variable's and the
+// file's. On Windows the runner names Claude Code's process to the endpoint
+// (`--claude-pid`, the `CLAUDE_PID` of `$.process.hookEnv()`), waits up to 12 s for the
+// first line where it waits 2 s elsewhere (a first start after an install took 8 s
+// there), and settles a held report at the session's end (session.end, below). The first
+// ready's text bound comes in the first line (`first_ready_wait_ms`, 6 s there).
+//
 // The internal leg (not the socket contract; it changes only with the package). The
 // endpoint's half, moxi_turns.claude_leg, states it in full; the runner's part:
 //
 // Endpoint to runner: one JSON object per line on the child's stdout, by `op`:
-//   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, prompt_wait_ms,
-//            endpoint_version, pid, stop_after_clear, guards, guards_ok, stand_in,
-//            after_tool_wait_ms, floors, after_tool_io}
+//   hello    {op, leg: 6, mod_sock, stop_wait_ms, listen_wait_ms, first_ready_wait_ms,
+//            prompt_wait_ms, endpoint_version, pid, stop_after_clear, guards, guards_ok,
+//            stand_in, after_tool_wait_ms, floors, after_tool_io}
 //            the first line. Before it the runner sends nothing, and it sends nothing to an
 //            endpoint whose leg it does not speak. `stop_after_clear` false: after a clear
 //            the runner stops no shell (each listed one is left, `not-stopped-after-clear`).
@@ -88,6 +97,9 @@
 //                             endpoint decision
 //              fork.released  {delivery}  the checked completion hook returned
 //              fork.lost      {delivery, reason}  reason starts `denied` or `gone`
+//              asks           {asks: [{ask, kind, title, detail: {kind, rawInput},
+//                             agent_id, opened_at}]}  the whole set of open asks, each
+//                             time it changes (the asks, below)
 //   /ask/context {event: ready|prompt, source, session_id}  -> {context: string | null}
 //                a ready adds `transcript_path` (the hook input's), `is_interactive`
 //                (the non-interactive rule, below), and `late: true` for the late ready
@@ -126,15 +138,36 @@
 // The internal leg rule: no hook waits on the endpoint longer than a bound this plugin's
 // own timer keeps, and a request that misses its bound counts as unanswered. A reporting
 // hook waits at most 1 s for its report; the Stop ask stop_wait_ms + 1 s; a ready's context
-// ask listen_wait_ms + 1 s; a prompt's prompt_wait_ms + 1 s (the session's prompt bound,
-// listen_wait_ms when the line names none); a ready waits at most 2 s for the first line.
+// ask listen_wait_ms + 1 s, but the first one of an endpoint's life that is not late
+// first_ready_wait_ms + 1 s (listen_wait_ms when the line names none); a prompt's
+// prompt_wait_ms + 1 s (the session's prompt bound, listen_wait_ms when the line names
+// none); a ready waits at most 2 s for the first line (12 s on Windows).
+//
+// session.end, on Windows only: no signal reaches the endpoint there, so the runner posts
+// `/report/session-end {reason}` at once, outside the queue, ahead of what it holds, and
+// waits for its answer `{settled}` no longer than the hook's `next.budget` leaves (Claude
+// Code's one short bound for every session.end hook). It skips `clear` and `resume`, after
+// which the process goes on, and `unload`, after which the endpoint ends by itself. On
+// Linux and macOS the endpoint's SIGTERM settles it, and the hook does nothing.
 //
 // The queue: a report made before the first line waits in the queue and is sent after the
 // session report once the line comes; one whose hook stopped waiting (the 1 s) stays queued
 // and is still sent, in order. A send that fails while the endpoint lives is tried again
 // (5 tries, 100 ms apart, the same `seq`), then dropped and logged so the reports behind it
 // still go; the endpoint reads the gap in `seq` and fails an open window rather than tie it. When
-// the endpoint has ended the queue is dropped.
+// the endpoint has ended the queue is dropped. A report the full queue drops gets no `seq`,
+// so the endpoint sees no gap for it. After any dropped report, of any kind and for either
+// cause, the runner queues `asks` with the whole set again once the next report lands.
+//
+// The asks: the runner keeps the set of open permission prompts and questions by one rule
+// (`Asks` states it) over two things it hears, `classic.PermissionRequest` and Claude
+// Code's state, which it hears through the pattern `session.*` under a `status` matcher,
+// never by the name `session.state`: a Claude Code before that event refuses a module that
+// names it, and there nothing is heard and nothing opens. A request is tied to a call in
+// flight of the same tool and agent, by equal input first. The set is reported whole as
+// `asks`; the endpoint opens what is new and closes what is gone, and closes them all at a
+// gap in `seq`. Keeping the set never changes how a call or an ask is judged, and an
+// error in it is logged and changes nothing else.
 //
 // The tie rule: each plugin submit has one window, which closes exactly once, at the
 // first end the endpoint accepts: resolve (the submit resolved with its prompt entered),
@@ -238,7 +271,7 @@
 // late ready); if the decision came first, SessionStart makes it, headless or not.
 // The late ready: session.start, once it has spawned the endpoint, makes the missed
 // SessionStart's ready with that SessionStart's facts and checks (no wait and no ask once
-// the endpoint has ended, at most 2 s for the first line) before calling `next`. Its ask
+// the endpoint has ended, at most 2 s for the first line, 12 s on Windows) before calling `next`. Its ask
 // carries `late: true`, so the endpoint keeps a reporting child's duty line for the first
 // prompt's context. The rest of the answer's context has nowhere to go; the runner drops
 // it and logs that it did.
@@ -300,7 +333,7 @@
 // Each refusal's reason says the guard table or the guard didn't load and what to do; each
 // is logged, and the catches refuse the same way. Every other call and ask goes to the
 // table the runner holds, if any, else passes with no trip. In a headless session a call
-// or ask these rules refuse first waits for the endpoint's first line, at most 2 s (none
+// or ask these rules refuse first waits for the endpoint's first line, at most 2 s, 12 s on Windows (none
 // once the endpoint has ended or has no command), and is decided again once it comes. A
 // table that came stays when the endpoint ends; a headless session never holds question
 // mode's entry, even from an endpoint that sends it.
@@ -469,11 +502,19 @@ import type { MoxiTurnsSession } from '../types'
 
 type Dollar = EngineInterface
 
-const MOD_VERSION = '0.3.19'
+const MOD_VERSION = '0.3.22'
 const GATE = 'moxi-turns-gate'
 const MARGIN_MS = 1000
 const REPORT_WAIT_MS = 1000
 const HELLO_WAIT_MS = 2000
+/** The same on Windows, where a first start after an install took over 8 s. */
+const HELLO_WAIT_WINDOWS_MS = 12000
+/** The longest session.end waits for `/report/session-end` where its budget reads no
+ *  bound: under the hook's own 10 s. */
+const SESSION_END_WAIT_MS = 9000
+/** The session.end reasons after which nothing is owed: the process goes on (`clear`,
+ *  `resume`), or the endpoint ends by itself (`unload`). */
+const END_GOES_ON = new Set(['clear', 'resume', 'unload'])
 /** How long after the first line the runner reads the session record again for a carried
  *  turn (the carry, above). */
 const CARRY_RECHECK_MS = 2000
@@ -567,7 +608,7 @@ const ENDPOINT = { plugin: 'moxi-turns', key: 'endpoint' } as const
 const COMMAND = { plugin: 'moxi-turns', key: 'command' } as const
 const SESSION = { plugin: 'moxi-turns', key: 'session' } as const
 
-type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
+type Hello = { sock: string; stopWaitMs: number; listenWaitMs: number; firstReadyWaitMs: number; firstReadyAsked: boolean; promptWaitMs: number; stopAfterClear: boolean; afterToolWaitMs: number; afterToolIo: ReadonlySet<string> }
 type Json = Record<string, unknown>
 type Report = { kind: string; fields: Json; seq: number; landed: Promise<Json | undefined>; land: (answer?: Json) => void }
 /** One entry of the guard table, ready to match. */
@@ -870,6 +911,7 @@ function report($: Dollar, kind: string, fields: Json): Promise<Json | undefined
   if (ended) return Promise.resolve(undefined)
   if (queue.length >= QUEUE_MAX) {
     log($, `report queue full; ${kind} dropped`)
+    asksOwed = true
     return Promise.resolve(undefined)
   }
   queue.push({ kind, fields, seq: 0, landed, land })
@@ -913,6 +955,9 @@ async function pump($: Dollar): Promise<void> {
       }
       queue.shift()
       item.land(answer)
+      // A drop owes the whole set, even when it is empty.
+      if (answer === undefined) asksOwed = true
+      else if (asksOwed && queue.length < QUEUE_MAX) resendAsks()
     }
   } finally {
     sending = false
@@ -923,6 +968,359 @@ async function pump($: Dollar): Promise<void> {
 function dropQueue(): void {
   for (const item of queue) item.land(undefined)
   queue = []
+}
+
+// -- the asks -----------------------------------------------------------------------------
+
+/** The longest an ask's title or input runs, in characters. */
+export const ASK_TEXT_MAX_CHARS = 8000
+/** How long a wait stands with no request of its own before it opens an ask in Claude
+ *  Code's own word. */
+export const WAIT_ALONE_MS = 1000
+/** Claude Code's words for a wait on a prompt, which an ask with no request is titled by.
+ *  `dialog open` is no wait: the person most likely opened it. */
+export const WAIT_WORDS = new Set(['permission prompt', 'input needed', 'sandbox request', 'worker request', 'goal proposal'])
+/** The words whose ask with no request is a question; the others are permissions. */
+const QUESTION_WORDS = new Set(['input needed', 'goal proposal'])
+
+/** One open ask as the `asks` report carries it. */
+export type Ask = { ask: string; kind: 'permission' | 'question'; title: string; detail: { kind: string | null; rawInput: unknown }; agent_id: string | null; opened_at: number }
+
+type Request = Pick<Ask, 'agent_id' | 'opened_at'> & {
+  call: string | null
+  wait: number | null
+  during: boolean
+  record: Ask | null
+}
+
+/** The first line of `text` with words in it, cut at `ASK_TEXT_MAX_CHARS`, or null. */
+function firstLine(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  const start = text.search(/\S/)
+  if (start < 0) return null
+  const end = text.indexOf('\n', start)
+  const line = end < 0 ? text.slice(start) : text.slice(start, end) // noqa: MX7 -- command text
+  return line.trimEnd().slice(0, ASK_TEXT_MAX_CHARS) // noqa: MX7 -- a bound on command text
+}
+
+/** A permission request's title: the command's first line, the first question, a plan to
+ *  approve, or else the tool's name. */
+export function askTitle(tool: string, input: Json): string {
+  if (tool === 'ExitPlanMode') return 'a plan to approve'
+  const questions = input.questions
+  const first = Array.isArray(questions) && questions.length > 0 && questions[0] !== null && typeof questions[0] === 'object' ? (questions[0] as Json).question : undefined
+  return firstLine(input.command) ?? firstLine(first) ?? (tool === '' ? 'a tool' : tool)
+}
+
+/** The input as the record holds it: whole, or its JSON text cut at `ASK_TEXT_MAX_CHARS`. */
+export function askInputKept(input: Json): unknown {
+  // One extra character distinguishes an exact fit from a cut. Tool inputs are JSON
+  // values. Stop reading fields as soon as the prefix is full, even inside a string.
+  const limit = ASK_TEXT_MAX_CHARS + 1
+  let prefix = ''
+  const append = (part: string): void => {
+    prefix += part.slice(0, limit - prefix.length) // noqa: MX7 -- a bound on JSON text
+  }
+  const quoted = (text: string): void => {
+    append(JSON.stringify(text.slice(0, limit - prefix.length + 1))) // noqa: MX7 -- JSON text, with a lookahead for a surrogate pair
+  }
+  const write = (value: unknown): void => {
+    if (typeof value === 'string') quoted(value)
+    else if (value === null || typeof value !== 'object') append(JSON.stringify(value) ?? 'null')
+    else if (Array.isArray(value)) {
+      append('[')
+      for (let i = 0; i < value.length && prefix.length < limit; i++) {
+        if (i !== 0) append(',')
+        if (prefix.length < limit) write(value[i])
+      }
+      append(']')
+    } else {
+      append('{')
+      let first = true
+      for (const key in value) {
+        if (prefix.length >= limit) break
+        if (!Object.hasOwn(value, key)) continue
+        const field = (value as Json)[key]
+        if (field === undefined || typeof field === 'function' || typeof field === 'symbol') continue
+        if (!first) append(',')
+        quoted(key)
+        append(':')
+        if (prefix.length < limit) write(field)
+        first = false
+      }
+      append('}')
+    }
+  }
+  write(input)
+  return prefix.length < limit ? input : prefix.slice(0, ASK_TEXT_MAX_CHARS) // noqa: MX7 -- a bound on JSON text
+}
+
+/**
+ * The set of open asks, by one rule over what the runner hears: the permission requests
+ * (`classic.PermissionRequest`) and Claude Code's state (`session.state`, heard through
+ * `session.*`).
+ *
+ * A wait starts at each `waiting` but `dialog open`, and ends at the next state heard. A
+ * request belongs to the first wait that starts after it came; until one does, to the wait
+ * that stood when it came, if one did. It is finished when its wait ends, when its call
+ * returns, when it is decided without a person, or, for the main loop's own, when the main
+ * turn ends; a finished request never opens. One that came during a wait moves to the next
+ * wait when that wait ends in another `waiting`. A request is open while it isn't finished,
+ * its wait stands, and it was passed on undecided. A wait that stands `WAIT_ALONE_MS` with
+ * no known request opens one ask in Claude Code's word. The fallback ends when the wait
+ * ends or gains a request. The wait remembers that request even after it is finished.
+ */
+export class Asks {
+  private count = 0
+  private waits = 0
+  private readonly requests = new Map<string, Request>()
+  private alone: Ask | null = null
+  /** The wait that stands: its number and Claude Code's word, or null. */
+  wait: { id: number; word: string | null; known: boolean } | null = null
+
+  constructor(private readonly load: string) {}
+
+  private nextId(): string {
+    this.count += 1
+    return `${this.load}-${this.count}`
+  }
+
+  /** Note a request being judged. Return its id and whether it displaced a fallback. */
+  came(e: Json, at: number): { id: string; displaced: boolean } {
+    const id = this.nextId()
+    const displaced = this.alone !== null
+    if (this.wait !== null) this.wait.known = true
+    this.alone = null
+    this.requests.set(id, {
+      agent_id: typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : null, opened_at: at,
+      call: null, wait: this.wait?.id ?? null, during: this.wait !== null, record: null,
+    })
+    return { id, displaced }
+  }
+
+  has(id: string): boolean {
+    return this.requests.has(id)
+  }
+
+  /** The request was passed on undecided. A finished one stays finished. */
+  passed(id: string, tool: string, input: Json, call: string | null): void {
+    const r = this.requests.get(id)
+    if (r === undefined) return
+    r.call = call
+    r.record = {
+      ask: id, kind: tool === 'AskUserQuestion' ? 'question' : 'permission',
+      title: askTitle(tool, input),
+      detail: { kind: tool === '' ? null : tool, rawInput: askInputKept(input) },
+      agent_id: r.agent_id, opened_at: r.opened_at,
+    }
+  }
+
+  finish(id: string): void {
+    this.requests.delete(id)
+  }
+
+  /** The calls tied to an unfinished request. */
+  tied(): Set<string> {
+    const out = new Set<string>()
+    for (const r of this.requests.values()) if (r.call !== null) out.add(r.call)
+    return out
+  }
+
+  /** A state was heard; true when it started a wait. */
+  heard(status: unknown, word: unknown): boolean {
+    const waits = status === 'waiting' && word !== 'dialog open'
+    const next = waits ? { id: (this.waits += 1), word: typeof word === 'string' ? word : null, known: false } : null
+    const old = this.wait
+    for (const [id, r] of this.requests) {
+      if (old !== null && r.wait === old.id) {
+        if (r.during && next !== null) {
+          r.wait = next.id
+          r.during = false
+          next.known = true
+        } else {
+          this.requests.delete(id)
+        }
+      } else if (r.wait === null && next !== null) {
+        r.wait = next.id
+        r.during = false
+        next.known = true
+      }
+    }
+    this.alone = null
+    this.wait = next
+    return next !== null
+  }
+
+  /** Call `call` returned: its request is finished. */
+  returned(call: string): void {
+    for (const [id, r] of this.requests) if (r.call === call) this.requests.delete(id)
+  }
+
+  /** The main turn ended: the main loop's own requests are finished. */
+  mainTurnEnded(): void {
+    for (const [id, r] of this.requests) if (r.agent_id === null) this.requests.delete(id)
+  }
+
+  /** Whether wait `waitId` still stands with no request of its own and no ask of its own. */
+  lonely(waitId: number): boolean {
+    return this.wait?.id === waitId && !this.wait.known && this.alone === null
+  }
+
+  /** The standing wait, lonely, opens its ask in Claude Code's word; false when it has none. */
+  openAlone(waitId: number, at: number): boolean {
+    const word = this.wait?.word ?? null
+    if (!this.lonely(waitId) || word === null || !WAIT_WORDS.has(word)) return false
+    this.alone = { ask: this.nextId(), kind: QUESTION_WORDS.has(word) ? 'question' : 'permission', title: word, detail: { kind: null, rawInput: null }, agent_id: null, opened_at: at }
+    return true
+  }
+
+  /** The open asks, in the order they came. */
+  open(): Ask[] {
+    const out: Ask[] = []
+    const standing = this.wait?.id
+    for (const r of this.requests.values()) {
+      if (r.record !== null && standing !== undefined && r.wait === standing) {
+        out.push(r.record)
+      }
+    }
+    if (this.alone !== null) out.push(this.alone)
+    return out
+  }
+}
+
+/** This load's asks; its ids start with a token of its own, so no load reuses one. */
+const asks = new Asks(Math.random().toString(36).slice(2, 10))
+/** The ids of the set the last `asks` report carried. */
+let asksSent = '[]'
+/** Set when a report was dropped: the set goes again after the next report that lands. */
+let asksOwed = false
+/** The calls in flight that a permission request can be tied to, by `tool_use_id`. */
+const callsNow = new Map<string, Json>()
+
+/** Queues an `asks` report when the set changed. Nothing here throws. */
+function sendAsks($: Dollar): void {
+  try {
+    const now = asks.open()
+    const ids = JSON.stringify(now.map(a => a.ask))
+    if (ids === asksSent) return
+    asksSent = ids
+    void report($, 'asks', { asks: now })
+  } catch (err) {
+    log($, `the asks were not reported: ${String(err)}`)
+  }
+}
+
+/** Queues the whole set again, after a report was dropped. Nothing here throws. */
+function resendAsks(): void {
+  asksOwed = false
+  try {
+    const now = asks.open()
+    asksSent = JSON.stringify(now.map(a => a.ask))
+    let land: (answer?: Json) => void = () => {}
+    const landed = new Promise<Json | undefined>(resolve => { land = resolve })
+    queue.push({ kind: 'asks', fields: { asks: now }, seq: 0, landed, land })
+  } catch {
+    asksOwed = true
+  }
+}
+
+/** The call in flight a permission request is for: of the same tool and agent, not tied
+ *  to another request, by equal input first. */
+function callOf(e: Json, input: Json): string | null {
+  const tool = e.tool_name
+  const agent = typeof e.agent_id === 'string' && e.agent_id !== '' ? e.agent_id : undefined
+  const tied = asks.tied()
+  const candidates: [string, Json][] = []
+  for (const [id, call] of callsNow) {
+    if (tied.has(id) || call.tool !== tool || call.agentId !== agent) continue
+    candidates.push([id, call])
+  }
+  if (candidates.length > 1) {
+    for (const [id, call] of candidates) if (sameInput(input, inputOf(call))) return id
+  }
+  return candidates[0]?.[0] ?? null
+}
+
+/** Compare the JSON inputs without serializing either one. */
+function sameInput(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left) !== Array.isArray(right)) return false
+  const a = left as Json
+  const b = right as Json
+  const keys = Object.keys(a).filter(key => a[key] !== undefined)
+  const other = Object.keys(b).filter(key => b[key] !== undefined)
+  return keys.length === other.length && keys.every((key, i) => key === other[i] && sameInput(a[key], b[key]))
+}
+
+/** A permission request came; its id, or null where it could not be kept. */
+function askCame($: Dollar, e: Json): string | null {
+  try {
+    const { id, displaced } = asks.came(e, Date.now() / 1000)
+    if (displaced) void Promise.resolve().then(() => sendAsks($))
+    return id
+  } catch (err) {
+    log($, `the ${String(e.tool_name)} ask was not kept: ${String(err)}`)
+    return null
+  }
+}
+
+/** The request was decided without a person, or its hook ended without passing it on. */
+function askDecided($: Dollar, id: string | null): void {
+  if (id === null) return
+  try {
+    asks.finish(id)
+  } catch (err) {
+    log($, `the asks were not changed: ${String(err)}`)
+  }
+}
+
+/** The hooks behind answered the request: with a `decision` nobody was asked. */
+function askAnswered($: Dollar, id: string | null, e: Json, r: unknown): void {
+  if (id === null) return
+  try {
+    const decision = r !== null && typeof r === 'object' ? (r as Json).decision : undefined
+    if (decision !== undefined && decision !== null) asks.finish(id)
+    else if (asks.has(id)) {
+      const tool = typeof e.tool_name === 'string' ? e.tool_name : ''
+      const input = askInput(e)
+      asks.passed(id, tool, input, callOf(e, input))
+      sendAsks($)
+    }
+  } catch (err) {
+    log($, `the asks were not changed: ${String(err)}`)
+  }
+}
+
+/** Claude Code's state was heard. */
+function stateHeard($: Dollar, e: Json): void {
+  try {
+    if (asks.heard(e.status, e.waitingFor)) {
+      const waitId = asks.wait?.id
+      if (waitId !== undefined) {
+        $.clock.after(WAIT_ALONE_MS, () => {
+          try {
+            if (asks.openAlone(waitId, Date.now() / 1000)) sendAsks($)
+          } catch (err) {
+            log($, `the wait's ask was not opened: ${String(err)}`)
+          }
+        })
+      }
+    }
+    sendAsks($)
+  } catch (err) {
+    log($, `the state was not taken: ${String(err)}`)
+  }
+}
+
+/** A change the asks take from another hook: a call returned, the main turn ended. */
+function asksChange($: Dollar, change: () => void): void {
+  try {
+    change()
+    sendAsks($)
+  } catch (err) {
+    log($, `the asks were not changed: ${String(err)}`)
+  }
 }
 
 // -- the window (the tie) -----------------------------------------------------------------
@@ -1688,7 +2086,7 @@ async function onLine($: Dollar, line: string): Promise<void> {
       $.clock.after(CARRY_RECHECK_MS, () => { void recheckCarry($, sessionId, carried) })
     }
     queue.unshift({ kind: 'session', fields, seq: 0, landed, land })
-    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
+    hello = { sock, stopWaitMs: num(m.stop_wait_ms, 2000), listenWaitMs: num(m.listen_wait_ms, 2000), firstReadyWaitMs: num(m.first_ready_wait_ms, num(m.listen_wait_ms, 2000)), firstReadyAsked: false, promptWaitMs: num(m.prompt_wait_ms, num(m.listen_wait_ms, 2000)), stopAfterClear: m.stop_after_clear !== false, afterToolWaitMs: num(m.after_tool_wait_ms, AFTER_TOOL_WAIT_MS), afterToolIo: toolNames(m.after_tool_io) }
     if (m.guards !== undefined) takeTable($, m.guards, m)
     if (m.floors !== undefined) takeFloors($, m.floors)
     helloSeen()
@@ -1769,6 +2167,67 @@ function endpointEnded($: Dollar, why: string): void {
   helloSeen()
 }
 
+/** Whether `path` is written in Windows' absolute form: a drive letter and a slash of
+ *  either kind, or two backslashes first. */
+export function windowsForm(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\')
+}
+
+/** Whether `path` is absolute on the system the runner runs on: in Windows' form there
+ *  (`windows`), else starting with `/`. */
+export function absoluteCommand(path: string, windows: boolean): boolean {
+  return windows ? windowsForm(path) : path.startsWith('/')
+}
+
+/** Whether this runner runs on Windows, by the form of its own root. */
+function onWindows($: Dollar): boolean {
+  return windowsForm($.plugin.root)
+}
+
+/** How long a ready, or a headless call, waits for the endpoint's first line. */
+export function helloWaitMs(windows: boolean): number {
+  return windows ? HELLO_WAIT_WINDOWS_MS : HELLO_WAIT_MS
+}
+
+/** Whether session.end asks the endpoint to settle its report: on Windows only, and not
+ *  for a reason after which nothing is owed. */
+export function settlesAtEnd(reason: unknown, windows: boolean): boolean {
+  return windows && !(typeof reason === 'string' && END_GOES_ON.has(reason))
+}
+
+/** `--claude-pid N` from `CLAUDE_PID`, on Windows only; none when it is not a pid or
+ *  cannot be read. */
+async function claudePidArgs($: Dollar): Promise<string[]> {
+  if (!onWindows($)) return []
+  let pid: string | undefined
+  try {
+    pid = (await $.process.hookEnv()).CLAUDE_PID
+  } catch (err) {
+    log($, `CLAUDE_PID was not read: ${String(err)}; the endpoint takes its parent for Claude Code`)
+    return []
+  }
+  if (pid === undefined || !/^[1-9][0-9]*$/.test(pid)) {
+    log($, `CLAUDE_PID is ${JSON.stringify(pid ?? null)}, not a pid; the endpoint takes its parent for Claude Code`)
+    return []
+  }
+  return ['--claude-pid', pid]
+}
+
+/** session.end on Windows: the endpoint settles a report the session holds, and answers.
+ *  Posted outside the queue, ahead of it; waited for at most `boundMs`. */
+async function settleAtEnd($: Dollar, reason: string, boundMs: number): Promise<void> {
+  if (hello === undefined || ended) return
+  const t0 = performance.now()
+  const sent = post($, hello.sock, '/report/session-end', { reason }).catch(err => {
+    log($, `/report/session-end failed: ${String(err)}`)
+    return null
+  })
+  const answer = await Promise.race([sent, after<Json>($, boundMs)])
+  const took = Math.round(performance.now() - t0)
+  const said = answer === undefined ? `no answer within ${Math.round(boundMs)} ms` : answer === null ? 'failed' : `settled ${String(answer.settled)}`
+  log($, `session.end (${reason}): the report the session holds: ${said}, after ${took} ms of ${Math.round(boundMs)} ms`)
+}
+
 async function readArgv($: Dollar): Promise<string[] | undefined> {
   // The launch's own name for the endpoint wins. Set but not absolute is no endpoint: the
   // file beside the plugin may name another environment's command. A `$.env.get` that
@@ -1781,7 +2240,7 @@ async function readArgv($: Dollar): Promise<string[] | undefined> {
     named = undefined
   }
   if (named !== undefined) {
-    if (!named.startsWith('/')) {
+    if (!absoluteCommand(named, onWindows($))) {
       log($, `no endpoint: MOXI_TURNS_ENDPOINT is ${JSON.stringify(named)}, not an absolute command`)
       return undefined
     }
@@ -1794,7 +2253,7 @@ async function readArgv($: Dollar): Promise<string[] | undefined> {
   }
   const d = (read.doc ?? {}) as Json
   const argv = Array.isArray(d.argv) ? d.argv : typeof d.command === 'string' ? [d.command] : undefined
-  if (argv === undefined || argv.length === 0 || !argv.every(a => typeof a === 'string') || !(argv[0] as string).startsWith('/')) {
+  if (argv === undefined || argv.length === 0 || !argv.every(a => typeof a === 'string') || !absoluteCommand(argv[0] as string, onWindows($))) {
     log($, 'no endpoint: endpoint.json names no absolute command')
     return undefined
   }
@@ -1862,7 +2321,7 @@ async function spawn($: Dollar): Promise<void> {
   // The endpoint compares the runner file this session loaded, named as its own argument;
   // a headless session's endpoint leaves question mode out of its table.
   const pluginFile = `${$.plugin.root}/hooks/register.ts`
-  const argv = [...command, '--plugin-file', pluginFile, ...(headless === true ? [HEADLESS] : [])]
+  const argv = [...command, '--plugin-file', pluginFile, ...await claudePidArgs($), ...(headless === true ? [HEADLESS] : [])]
   void (async () => {
     let buf = ''
     try {
@@ -2004,12 +2463,13 @@ async function sessionIdOf($: Dollar): Promise<string | null> {
   }
 }
 
-/** The ready: keep its transcript path, wait at most 2 s for the first line (not when the endpoint has ended), write
- *  the mod.sock path again, and ask the listeners. Their answer (undefined when the ask
+/** The ready: keep its transcript path, wait at most 2 s for the first line, 12 s on Windows (not when the endpoint has ended), write
+ *  the mod.sock path again, and ask the listeners: the first ask of the endpoint's life
+ *  that is not late within `first_ready_wait_ms`, every other within `listen_wait_ms`. Their answer (undefined when the ask
  *  missed its bound), or null when no ask was made: no first line, or the endpoint ended. */
 async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json | undefined | null> {
   await keepRecord($, facts)
-  if (hello === undefined && !ended) await Promise.race([helloP, after($, HELLO_WAIT_MS)])
+  if (hello === undefined && !ended) await Promise.race([helloP, after($, helloWaitMs(onWindows($)))])
   if (hello === undefined || ended) return null
   // A /clear empties $.state (and a resume or compaction may): the mod.sock path is
   // written again at every ready, for the gate.
@@ -2020,7 +2480,9 @@ async function ready($: Dollar, facts: ReadyFacts, late = false): Promise<Json |
   // Claude Code's word on whether a person is at the prompt, as it came; the endpoint judges it.
   if (isInteractive !== undefined) body.is_interactive = isInteractive
   if (late) body.late = true
-  return contextAsk($, body, hello.listenWaitMs + MARGIN_MS)
+  const first = !late && !hello.firstReadyAsked
+  if (first) hello.firstReadyAsked = true
+  return contextAsk($, body, (first ? hello.firstReadyWaitMs : hello.listenWaitMs) + MARGIN_MS)
 }
 
 /** SessionStart's ready, made at session.start for a SessionStart whose hold ran out. The
@@ -2317,12 +2779,12 @@ function earlyAskDenyNow(e: Json): string | null {
 
 /** `early` again once the endpoint's first line has come, when the pre-table rule refused
  *  in a headless session: such a run's first call often comes at once, so it waits for
- *  that line at most HELLO_WAIT_MS. No wait once the endpoint has ended, or has sent its
+ *  that line at most `helloWaitMs`. No wait once the endpoint has ended, or has sent its
  *  first line. */
 async function afterHello<T>($: Dollar, early: () => T | null): Promise<T | null> {
   const d = early()
   if (d === null || headless !== true || hello !== undefined || ended) return d
-  await Promise.race([helloP, after($, HELLO_WAIT_MS)])
+  await Promise.race([helloP, after($, helloWaitMs(onWindows($)))])
   return early()
 }
 
@@ -2791,6 +3253,7 @@ export const register: Register = on => {
         return behind(hook, performance.now(), await next(e))
       }
       turnOpen = null
+      asksChange($, () => asks.mainTurnEnded())
       const sessionId = await sessionIdOf($)
       if (sessionId !== null && sessionId !== '') await keepInSession($, sessionId, { turn_id: null })
       if (ended) return behind(hook, performance.now(), await next(e))
@@ -2921,6 +3384,7 @@ export const register: Register = on => {
     const forks = heldFork(held, e.agentId)
     if (!own) {
       inflight.set(id, e.agentId)
+      callsNow.set(id, e as Json)
       tasksMarked = true
     }
     try {
@@ -2947,6 +3411,8 @@ export const register: Register = on => {
     } finally {
       if (!own) {
         inflight.delete(id)
+        callsNow.delete(id)
+        asksChange($, () => asks.returned(id))
         tasksMarked = true
       }
       timeHook($, 'tool.call', hook)
@@ -2964,21 +3430,30 @@ export const register: Register = on => {
 
   // The ask step: a permission ask Claude Code would put to a person, matched against the
   // `ask` entries. A guard here can refuse the ask and never approve it.
+  // Each request is kept for the asks (above) from its start, so it counts as judged until
+  // it is passed on undecided or decided; keeping it never changes how it is judged.
   on('classic.PermissionRequest', async ($, e, next) => {
     const hook = watch()
+    const ev = e as unknown as Json
+    const ask = askCame($, ev)
+    let passed = false
     try {
-      const ev = e as unknown as Json
       const early = await afterHello($, () => earlyAskDenyNow(ev))
       if (early !== null) {
         log($, `refused the ${String(ev.tool_name)} ask: ${tableGood() ? 'a stand-in applies' : 'no guard table has come from the endpoint'}`)
         return { decision: { behavior: 'deny', message: early } }
       }
       const d = guards.length === 0 ? null : decide(guards, String(ev.tool_name), ev.agent_id, askInput(ev), 'ask')
-      if (d === null || (d.covering.length === 0 && d.broken.length === 0)) return behind(hook, performance.now(), await next(e))
-      const message = await judgeAsk($, hook, ev, d)
-      if (message !== null) return { decision: { behavior: 'deny', message } }
-      return behind(hook, performance.now(), await next(e))
+      if (d !== null && (d.covering.length > 0 || d.broken.length > 0)) {
+        const message = await judgeAsk($, hook, ev, d)
+        if (message !== null) return { decision: { behavior: 'deny', message } }
+      }
+      const r = behind(hook, performance.now(), await next(e))
+      passed = true
+      askAnswered($, ask, ev, r)
+      return r
     } finally {
+      if (!passed) askDecided($, ask)
       timeHook($, 'ask', hook)
     }
   }).catch(($, e, next) => {
@@ -3012,12 +3487,29 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The session ends: on Windows the endpoint settles the report it holds first (above).
+  on('session.end', async ($, e, next) => {
+    if (settlesAtEnd(e.reason, onWindows($))) {
+      const left = next.budget.remainingMs
+      await settleAtEnd($, e.reason, Number.isFinite(left) ? left : SESSION_END_WAIT_MS)
+    }
+    return next(e)
+  })
+
   // A turn's abort stops its running tools: the main loop's calls leave the count, so a
   // frame that never returns cannot hold it for good.
   on('turn.abort', async ($, e, next) => {
     dropMainLoopCalls()
     return next(e)
   })
+
+  // Claude Code's state, for the asks (above). Heard through the pattern under a matcher,
+  // never by the event's name: a Claude Code without the event refuses a module that names
+  // it, and this module holds turns' guards. There nothing is heard, and nothing opens.
+  on('session.*', { status: ['busy', 'waiting', 'idle'] } as never, (async ($: Dollar, e: Json, next: (e: Json) => Promise<unknown>) => {
+    stateHeard($, e)
+    return next(e)
+  }) as never)
 }
 
 /** The main loop's calls leave the count. Each set the mark as it started, so the mark

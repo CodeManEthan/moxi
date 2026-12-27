@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -83,6 +84,61 @@ def test_a_key_is_told_once(clock, comms):
     assert comms.calls[0] == (MODULE, "usage", ("lead",), "near the limit")
     assert kinds() == [("key", None), ("try", None), ("resolved", None), ("try", 0),
                        ("outcome", 0)]
+
+
+@pytest.mark.parametrize("code", ["keyring-locked", "keyring-timeout"])
+def test_a_keyring_refusal_keeps_the_notice_owed_past_the_bound(clock, comms, code):
+    comms.script = [f"failed:{code}"]
+    waiting = teller.tell(MODULE, "usage", KEY, "lead", "notice", hold_s=120)
+    assert waiting.state == "trying"
+    assert waiting.sends[0].code == code
+    assert waiting.why == f"failed:{code} said"
+    assert len(comms.calls) == 1
+
+    clock.advance(teller.TELL_BOUND_S + 1)
+    (waiting,) = teller.retry_told(MODULE)
+    assert waiting.state == "trying"
+    comms.script = ["sent"]
+    (sent,) = teller.retry_told(MODULE)
+    assert sent.state == "sent"
+    assert teller.retry_told(MODULE) == ()
+    assert len(comms.calls) == 3
+
+
+def test_ten_tells_and_their_retry_each_ask_a_silent_keyring_once(clock, monkeypatch):
+    from moxi_comms import _keychain, secrets
+
+    attempts, posts = [], []
+    backend = object()
+    resolver = secrets.KeychainResolver(backend)
+
+    def request(*_args, **_kwargs):
+        attempts.append(clock())
+        return ("ok", "token") if len(attempts) > 2 else ("timeout", None)
+
+    def send(_module, _name, _to, notice, **_kwargs):
+        try:
+            assert resolver.get("notices")["value"] == "token"
+        except secrets.KeyringUnavailable as exc:
+            return SendResult("failed", refusal=Refusal(exc.code, str(exc)))
+        posts.append(notice)
+        return SendResult("sent", message_id=notice)
+
+    monkeypatch.setattr(_keychain, "request", request)
+    monkeypatch.setattr(secrets, "time", SimpleNamespace(monotonic=clock))
+    monkeypatch.setattr(secrets, "_recent_failure", None)
+    monkeypatch.setattr(teller, "_send_as", send)
+    for index in range(10):
+        told = teller.tell(MODULE, "usage", ("pending", str(index)), "lead", str(index))
+        assert told.state == "trying"
+    assert len(attempts) == 1
+
+    clock.advance(teller.TELL_BOUND_S + 1)
+    assert [told.state for told in teller.retry_told(MODULE, hold_s=60)] == ["trying"] * 10
+    assert len(attempts) == 2 and posts == []
+    assert [told.state for told in teller.retry_told(MODULE)] == ["sent"] * 10
+    assert posts == [str(index) for index in range(10)]
+    assert teller.retry_told(MODULE) == ()
 
 
 def test_one_send_to_all_or_one_per_name(clock, comms):

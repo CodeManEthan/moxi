@@ -14,15 +14,34 @@ a need out takes nothing off.
 A need whose stage left its round's plan, or whose round ended without finishing it,
 can never be met: it reads `GONE`, and the self-start tells the round's lead once.
 
+`read` takes a round that can't be found or read as waiting, which a gate may: someone
+runs into it. `look` is the same read of one round for a reader that has to know: it
+gives what the log says, the stages it declared and its status among them, and raises
+when the round can't be found or its log read. The put-off list's reader of a wait
+(`reaching.py`) reads through it.
+
 One call reads a needed round's log once while it is unchanged. Inside `reading()`,
 `read` keeps what each needed round's log said beside the log's stamp (its size,
 modification time and file id), and a later need of the same round in the block reads
 it from there while the stamp holds; a log that changed is read and folded again, so a
 need reads what it reads outside the block. Each entry of rounds (a verb, a call of the
 read API, the notice timer's pass, a page gather) opens one block. Nothing is kept past
-the block, and a thread the call starts reads as outside it. Inside a block each
-project's home is also resolved once, so a walk that asks after many needs does not
-look the project up again for every read.
+the block, also when it raises, but what a need and a citation read, when the caller
+hands in its `Kept` (the page's board does); and a thread the call starts reads as
+outside the block unless it is handed it (`handed`). Inside a block each project's home
+is also resolved once, so a walk that asks after many needs does not look the project up
+again for every read.
+
+The block keeps more than needs, each under the stamp taken before its file was read,
+so a file that changed is read again: the fold of each round's log a reader asks for
+through `round_state` (a need, a ruling of another round a trace row cites, whether a
+round is closed, a round shown), the fold of each project's own log (`project_state`),
+shared by every round of the project, and the index's summary of each log
+(`kept_summary`). A fold takes several times its log's size, so a walk that goes through
+many rounds whole lets go of each one's once done with it (`let_go`); what a need or a
+citation reads of that round (`cited`) stays. A read that fails is not kept. What the block gives is shared by its
+readers, and none of them changes it. Several threads handed one block read each file
+once between them: one reads it while the others wait for what it read.
 """
 
 from __future__ import annotations
@@ -30,15 +49,20 @@ from __future__ import annotations
 import contextvars
 import os
 import re
-from collections.abc import Callable, Iterator
+import threading
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from . import ending, folders, log, questions, write
+from . import ending, folders, kept_rows, log, questions, write
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoLog, NoRound, RoundsError, Unmet
+
+if TYPE_CHECKING:
+    from . import answering
 
 #: A need: the round, `<project>/<slug>`, and the stage of it, `B<n>`.
 NEED = re.compile(r"(?P<name>[^\s/:]+/[a-z0-9-]+):(?P<stage>B[1-9][0-9]*)")
@@ -89,16 +113,58 @@ def split(need: str) -> tuple[str, str]:
 @dataclass(frozen=True)
 class Needed:
     """What a need reads of its round: the stages it `finished`, the stages that `left`
-    its plan, and its `status`."""
+    its plan, its `status`, and the stages it ever `declared`."""
 
     finished: frozenset[str]
     left: frozenset[str]
     status: str
+    declared: frozenset[str] = frozenset()
 
 
-#: The reads of the innermost `reading()` block: each log's path to its stamp and what
-#: it said. None outside any block.
-_READS: contextvars.ContextVar[dict[Path, tuple[tuple[int, int, int], Needed]] | None] = (
+Stamp = tuple[int, int, int]
+
+
+@dataclass
+class Kept:
+    """What a need (`needed`) and a citation (`cited`) read of other rounds, kept from one
+    `reading()` block to the next by a caller that opens many: a few facts of each round
+    and no fold, each under its log's path with the stamp of the log it was read from and
+    the answers its read used, so a log that changed is read again. Used by one block at
+    a time."""
+
+    needed: dict[Path, tuple[Stamp, Needed, tuple]] = field(default_factory=dict)
+    cited: dict[Path, tuple[Stamp, answering.Cited, tuple]] = field(default_factory=dict)
+
+    def keep_only(self, paths: Collection[str]) -> None:
+        """Let go of every log that is not one of `paths`, once no reader names it."""
+        for table in (self.needed, self.cited):
+            for path in [path for path in table if str(path) not in paths]:
+                del table[path]
+
+
+@dataclass
+class _Block:
+    """What one `reading()` block keeps, each entry by its key with the stamp of the file
+    it was read from and the answers its read used (`kept_rows.recorded`): `needed`,
+    what each needed round's log said; `cited`, what a citation reads of each cited
+    round; `folds`, each log's fold; `summaries`, the index's summary of each log. `lock` guards the dicts, and each
+    key's own lock (`locks`) is held while that key is read, so one thread reads it."""
+
+    needed: dict[Path, tuple[Stamp, Needed, tuple]] = field(default_factory=dict)
+    cited: dict[Path, tuple[Stamp, answering.Cited, tuple]] = field(default_factory=dict)
+    folds: dict[tuple[str, Path], tuple[Stamp, states.State, tuple]] = field(
+        default_factory=dict)
+    summaries: dict[tuple, tuple[Stamp, Any, tuple]] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    locks: dict[object, threading.Lock] = field(default_factory=dict)
+
+    def key_lock(self, key: object) -> threading.Lock:
+        with self.lock:
+            return self.locks.setdefault(key, threading.Lock())
+
+
+#: The reads of the innermost `reading()` block. None outside any block.
+_READS: contextvars.ContextVar[_Block | None] = (
     contextvars.ContextVar("moxi_rounds_need_reads", default=None))
 
 #: The homes of the innermost `reading()` block, by project and the settings object
@@ -109,62 +175,210 @@ _HOMES: contextvars.ContextVar[
     contextvars.ContextVar("moxi_rounds_need_homes", default=None))
 
 
+#: Guards the writes of the threads a block was handed to into its homes.
+_homes_lock = threading.Lock()
+
+
 @contextmanager
-def reading() -> Iterator[None]:
+def reading(kept: Kept | None = None) -> Iterator[None]:
     """Read each needed round's log once inside the block while it is unchanged, and
-    resolve each project's home once there. A block inside another shares the outer
-    one's reads and homes; when the outermost ends, they go."""
+    resolve each project's home once there; keep there too the folds and summaries the
+    module's text names. A block inside another shares the outer one's reads and homes;
+    when the outermost ends, also by an exception, they go. With `kept`, what needs and
+    citations read is taken from it and stays in it past the outermost block."""
     if _READS.get() is not None:
         yield
         return
-    token = _READS.set({})
-    homes_token = _HOMES.set({})
+    block, homes = _Block(), {}
+    if kept is not None:
+        block.needed, block.cited = kept.needed, kept.cited
+    token = _READS.set(block)
+    homes_token = _HOMES.set(homes)
     try:
         yield
     finally:
         _READS.reset(token)
         _HOMES.reset(homes_token)
+        # A context copied inside the block may outlive it: what it read goes now.
+        with block.lock:
+            block.needed, block.cited = {}, {}  # `kept` has its own still
+            block.folds.clear()
+            block.summaries.clear()
+            block.locks.clear()
+        with _homes_lock:
+            homes.clear()
 
 
 def _home(project: str, settings) -> folders.Home:
     """The home of `project` under `settings`, from the block's homes inside
-    `reading()`, else resolved now. A home that can't be resolved is not kept."""
+    `reading()`, else resolved now. A home that can't be resolved is not kept. A kept
+    home is recorded as the projects list gave it (`kept_rows.HOME`)."""
     kept = _HOMES.get()
     if kept is None:
         return folders.home(project, settings)
     key = (project, id(settings))
     had = kept.get(key)
     if had is not None and had[0] is settings:
+        kept_rows.record(kept_rows.HOME, project, (str(had[1].rounds_dir), had[1].lead))
         return had[1]
     found = folders.home(project, settings)
-    kept[key] = (settings, found)
+    with _homes_lock:
+        kept[key] = (settings, found)
     return found
+
+
+def home(project: str, settings) -> folders.Home:
+    """The home of `project` under `settings`: inside `reading()` resolved once per
+    project and kept to the block's end, else resolved now."""
+    return _home(project, settings)
+
+
+#: The stamp of a file that is not there.
+_ABSENT: Stamp = (-1, -1, -1)
+
+
+def stamp(path: Path) -> Stamp | None:
+    """The file's size, modification time and id; `_ABSENT` when there is no file, and
+    None when it can't be stat'ed."""
+    try:
+        found = os.stat(path)
+    except FileNotFoundError:
+        return _ABSENT
+    except OSError:
+        return None
+    return (found.st_size, found.st_mtime_ns, found.st_ino)
+
+
+def _once(block: _Block, table: dict, key, path: Path, make: Callable[[], Any], *,
+          keeps: Callable[[Any], bool] = lambda _made: True):
+    """What `make()` reads of the file `path`, from `table` of the block while the
+    file's stamp is the one it was read at, else read now and kept there when `keeps`
+    says so. The stamp is the one taken before the read, so a file appended between the
+    two reads as changed next time and is read again. A read that raises is not kept.
+    The answers the read used (`kept_rows.recorded`) are kept beside it and handed to
+    every block a kept read is given to (`kept_rows.hand`)."""
+    with block.key_lock((id(table), key)):
+        current = stamp(path)
+        with block.lock:
+            had = table.get(key)
+        if had is not None and current is not None and had[0] == current:
+            kept_rows.hand(had[2])
+            return had[1]
+        made, answers = kept_rows.recorded(make)
+        if current is not None and keeps(made):
+            with block.lock:
+                table[key] = (current, made, answers)
+        return made
+
+
+def in_block() -> bool:
+    """Whether a `reading()` block is open here."""
+    return _READS.get() is not None
+
+
+def round_state(path: Path) -> states.State:
+    """The fold of the round's log `path`: inside `reading()` the block's while the
+    log is unchanged, else read and folded now. Raises as `log.read_round` does. The
+    state may be shared: a reader changes nothing of it."""
+    block = _READS.get()
+    if block is None:
+        return states.fold(log.read_round(path))
+    return _once(block, block.folds, ("round", Path(path)), Path(path),
+                 lambda: states.fold(log.read_round(path)))
+
+
+def project_state(path: Path) -> states.State:
+    """The fold of the project's own log `path`: inside `reading()` the block's while the
+    log is unchanged, shared by every round of the project, else read and folded now.
+    Raises as `log.read` does. The state may be shared: a reader changes nothing of
+    it."""
+    block = _READS.get()
+    if block is None:
+        return states.fold(log.read(path))
+    return _once(block, block.folds, ("project", Path(path)), Path(path),
+                 lambda: states.fold(log.read(path)))
+
+
+def cited(path: Path) -> answering.Cited:
+    """What a round that cites rulings of the round whose log is `path` reads of it:
+    inside `reading()` the block's while the log is unchanged, also once the fold was let
+    go (`let_go`), else read and folded now. Raises as `log.read_round` does."""
+    # The answering module reads through the write path, which reaches this one: it is
+    # loaded when a citation is first read.
+    from . import answering
+
+    block = _READS.get()
+    if block is None:
+        return answering.cited(round_state(path))
+    return _once(block, block.cited, Path(path), Path(path),
+                 lambda: answering.cited(round_state(path)))
+
+
+def let_go(path: Path) -> None:
+    """Let go of the fold the block keeps of the round's log `path`, once the walk that
+    goes through that round whole is done with it, so the walk doesn't hold every round
+    at once. What a need and a citation read of the round is taken from the fold first
+    and stays; whoever asks for the fold itself later reads the log again. Nothing
+    outside a block, or when the block keeps no fold of it."""
+    block, key = _READS.get(), ("round", Path(path))
+    if block is None or key not in block.folds:
+        return
+    try:
+        _needed(Path(path))
+        cited(path)
+    except RoundsError:  # written since and not readable now: its next reader says so
+        pass
+    with block.lock:
+        block.folds.pop(key, None)
+
+
+def kept_summary(key: tuple, path: Path, read: Callable[[], Any]):
+    """The index's summary `read()` gives of the log `path`, kept under `key`: inside
+    `reading()` the block's while the log is unchanged, else read now. A summary of a log
+    that can't be read is not kept."""
+    block = _READS.get()
+    if block is None:
+        return read()
+    return _once(block, block.summaries, key, Path(path), read,
+                 keeps=lambda made: getattr(made, "unreadable", None) is None)
+
+
+def handed(call: Callable[[], Any]) -> Callable[[], Any]:
+    """`call`, to run in another thread with this thread's context, the `reading()`
+    block and its homes included."""
+    context = contextvars.copy_context()
+    return lambda: context.run(call)
 
 
 def _needed(path: Path) -> Needed:
     """What the round log `path` says a need reads, from the block's reads while the
     log's stamp holds, else read and folded. Raises as `log.read_round` does; a log
     that can't be read is not kept."""
-    kept = _READS.get()
-    stamp = None
-    if kept is not None:
-        try:
-            found = os.stat(path)
-        except OSError:
-            pass
-        else:
-            stamp = (found.st_size, found.st_mtime_ns, found.st_ino)
-            had = kept.get(path)
-            if had is not None and had[0] == stamp:
-                return had[1]
-    state = states.fold(log.read_round(path))
-    needed = Needed(finished=questions.finished_stages(state),
-                    left=questions.left_stages(state), status=state.status)
-    if kept is not None and stamp is not None:
-        # The stamp is the one taken before the read, so a log appended between the
-        # two reads as changed next time and is read again.
-        kept[path] = (stamp, needed)
-    return needed
+    block = _READS.get()
+
+    def made() -> Needed:
+        state = round_state(path)
+        return Needed(finished=questions.finished_stages(state),
+                      left=questions.left_stages(state), status=state.status,
+                      declared=frozenset(one.id for one in state.stages))
+
+    if block is None:
+        return made()
+    return _once(block, block.needed, Path(path), Path(path), made)
+
+
+def log_of(name: str, *, settings=None) -> Path:
+    """The log of the round `name`, `<project>/<slug>`, its project's home resolved as
+    `home` does. Raises `BadName` and what `folders.home` raises."""
+    project, slug = folders.split(name)
+    return log.round_log(_home(project, settings).round_dir(slug))
+
+
+def look(name: str, *, settings=None) -> Needed:
+    """What the log of the round `name` says, as a need reads it: inside `reading()` an
+    unchanged log is read once. Raises `RoundsError` for a round that can't be found,
+    `NoLog` for one with no log, and `Unreadable` for a log that can't be read."""
+    return _needed(log_of(name, settings=settings))
 
 
 def read(need: str, *, settings=None) -> str:
@@ -174,9 +388,7 @@ def read(need: str, *, settings=None) -> str:
     read included. Inside `reading()` an unchanged log is read once."""
     name, stage = split(need)
     try:
-        project, slug = folders.split(name)
-        home = _home(project, settings)
-        needed = _needed(log.round_log(home.round_dir(slug)))
+        needed = look(name, settings=settings)
     except RoundsError:
         return WAITING
     if stage in needed.finished:
@@ -301,4 +513,6 @@ def add(target: str, stage_id: str, text: str, *, by: str, settings=None,
 
 __all__ = ["NEED", "UNFINISHED", "FINISHED", "WAITING", "GONE", "WAIT_KIND", "GONE_KIND",
            "Needed", "Needing", "Reader",
-           "add", "is_need", "parse", "read", "reading", "split", "unmet", "waits"]
+           "add", "cited", "handed", "home", "in_block", "is_need", "kept_summary", "let_go",
+           "log_of", "look", "parse", "project_state",
+           "read", "reading", "round_state", "split", "unmet", "waits"]

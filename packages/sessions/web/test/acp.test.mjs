@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  actVisibility, agentName, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
-  mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
-  questionErrors, questionFields, requestAgentName, toolBlocks,
+  actVisibility, agentName, callWords, CHAT_UNREADABLE, chatReadNote, closedWords, hasUndrawableRequired,
+  mayHaveOutput, mergeChat, parseChat, parseInteraction, parseLiveSessions, parseOptions, planEntries,
+  questionErrors, questionFields, phoneAnswers, requestOrigin, toolBlocks,
 } from "../src/acp-model.ts";
 
 const PERMISSION = {
@@ -32,6 +32,37 @@ test("interactions keep every permission option and reject malformed marked fiel
   assert.equal(parseInteraction({ ...PERMISSION, detail: { ...PERMISSION.detail, locations: [{}] } }), null);
 });
 
+test("a request and a tool row as the gateway sends them stay readable, the paths left out", () => {
+  const sent = { ...PERMISSION, title: "Run a command",
+    detail: { title: null, kind: "execute", locations: [{ path: null }], rawInput: null },
+    options: PERMISSION.options.map((one) => ({ ...one, name: null })) };
+  const parsed = parseInteraction(sent);
+  assert.deepEqual(parsed.detail.locations, []);
+  assert.deepEqual(parsed.options.map((one) => one.name), [null, null]);
+  const chat = parseChat({ session: "s-1", cursor: 1, items: [
+    item("tool", 1, 1, { kind: "tool", tool_kind: "edit", locations: [{ path: null }], content: null, whole_content: null })] });
+  assert.deepEqual([chat.items[0].locations, chat.items[0].content, chat.items[0].whole_content], [[], null, null]);
+});
+
+test("a call may have output unless it is pending or has no status", () => {
+  assert.deepEqual(["completed", "failed", "in_progress", "unknown", "pending", null].map(mayHaveOutput),
+    [true, true, true, true, false, false]);
+});
+
+test("the phone's answers go by kind, and leave out one that allows for good, an unknown kind and two that read the same", () => {
+  const option = (id, kind) => ({ option: id, name: "a secret", kind });
+  assert.deepEqual(phoneAnswers([option("a", "allow_once"), option("b", "reject_once")]),
+    { answers: [{ option: "a", words: "Allow once" }, { option: "b", words: "Reject once" }], left: false });
+  assert.deepEqual(phoneAnswers([option("a", "allow_once"), option("b", "allow_always"), option("c", "reject_always")]),
+    { answers: [{ option: "a", words: "Allow once" }, { option: "c", words: "Reject always" }], left: true });
+  assert.deepEqual(phoneAnswers([option("a", "reject_once"), option("b", "reject_once"), option("c", "reject_always")]),
+    { answers: [{ option: "c", words: "Reject always" }], left: true });
+  assert.deepEqual(phoneAnswers([option("a", "toString"), option("b", "")]), { answers: [], left: true });
+  assert.equal(callWords("execute"), "Run a command");
+  assert.equal(callWords("toString"), "Use a tool");
+  assert.equal(callWords(null), "Use a tool");
+});
+
 test("chat updates replace by id but stay ordered by creation time", () => {
   const first = parseChat({ session: "s-1", cursor: 2, items: [item("later", 20, 2), item("early", 10, 1)] });
   const update = parseChat({ session: "s-1", cursor: 3, items: [item("early", 10, 3, { text: "finished" })] });
@@ -57,7 +88,8 @@ test("live rows keep only sessions with an id, facts and capabilities", () => {
     { harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], facts: { turn_open: true } },
     { harness: "codex", session_id: null, capabilities: [], facts: { turn_open: false } },
   ] });
-  assert.deepEqual(parsed, [{ harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], turn_open: true,
+  assert.deepEqual(parsed, [{ key: null, asks: null, interactions: null,
+                              harness: "codex", session_id: "s-1", capabilities: ["chat", "cancel"], turn_open: true,
                               agents: [] }]);
 });
 
@@ -117,14 +149,25 @@ test("a waiting request's subagent is named from its own session's row, else fro
     live("s-4", [{ id: "child-2", title: "One" }]),
     live("s-5", [{ id: "child-2", title: "Two" }]),
   ];
-  assert.equal(requestAgentName(sessions, ask({})), "Check the links");
-  assert.equal(requestAgentName(sessions, ask({ agent_id: "agent-9" })), "agent-9");
-  assert.equal(requestAgentName(sessions, ask({ session_id: "child-1", agent_id: "child-1" })), "Read the logs");
-  assert.equal(requestAgentName(sessions, ask({ session_id: "child-2", agent_id: "child-2" })), "child-2");
-  assert.equal(requestAgentName(sessions, ask({ session_id: "child-9", agent_id: "child-9" })), "child-9");
-  assert.equal(requestAgentName(sessions, ask({ session_id: null, agent_id: "child-1" })), "Read the logs");
-  assert.equal(requestAgentName(sessions, ask({ agent_id: null })), null);
-  assert.equal(requestAgentName([], ask({})), "agent-1");
+  assert.deepEqual(requestOrigin(sessions, ask({})), { session: sessions[0], agent: "Check the links" });
+  assert.equal(requestOrigin(sessions, ask({ agent_id: "agent-9" })).agent, "agent-9");
+  assert.deepEqual(requestOrigin(sessions, ask({ session_id: "child-1", agent_id: "child-1" })),
+    { session: null, agent: "Read the logs" });
+  assert.equal(requestOrigin(sessions, ask({ session_id: "child-2", agent_id: "child-2" })).agent, "child-2");
+  assert.equal(requestOrigin(sessions, ask({ session_id: "child-9", agent_id: "child-9" })).agent, "child-9");
+  assert.equal(requestOrigin(sessions, ask({ session_id: null, agent_id: "child-1" })).agent, "Read the logs");
+  assert.equal(requestOrigin(sessions, ask({ agent_id: null })).agent, null);
+  assert.equal(requestOrigin([], ask({})).agent, "agent-1");
+});
+
+test("a waiting request with a shared session id shows the subagent id alone", () => {
+  const owner = { harness: "opencode", session_id: "s-1", capabilities: [], turn_open: true,
+    agents: [{ id: "agent-1", title: "OpenCode agent" }] };
+  const other = { ...owner, harness: "grok", agents: [{ id: "agent-1", title: "Grok agent" }] };
+  const ask = { ...PERMISSION, agent_id: "agent-1" };
+  const unlinked = { session: null, agent: "agent-1" };
+  assert.deepEqual(requestOrigin([other, owner], ask), unlinked);
+  assert.deepEqual(requestOrigin([other, { ...owner, agents: [] }], ask), unlinked);
 });
 
 test("mode, model and thought options parse both ACP option shapes", () => {

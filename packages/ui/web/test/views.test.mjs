@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ago, failurePanel, homeBlocks, homeFacts, homeRows, homeSections, mainPiece, refusedSeats, serverView, serverViews } from "../src/views.ts";
+import { ago, failurePanel, homeBlocks, homeFacts, homeRows, homeSections, mainPiece, pinKinds, refusedSeats, serverView, serverViews } from "../src/views.ts";
 
 const NOW = Date.parse("2026-10-30T12:00:00Z");
 
@@ -91,6 +91,28 @@ test("a module's blocks: those that ask for home and have no seat on Home, by na
     mod("gone", { state: "broken", components: [block("x")] }),
   ]);
   assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["fixture.later", "fixture.today"]);
+});
+
+test("a block that announces a kind of pin is no block of the Modules page", () => {
+  const blocks = homeBlocks([mod("fixture", { components: [block("today"), block("rounds", { pin_kind: "round" })] })]);
+  assert.deepEqual(blocks.map((item) => `${item.module}.${item.name}`), ["fixture.today"]);
+});
+
+test("the kinds of pin: present modules' blocks by module, then name, the first of a kind standing", () => {
+  const pin = (name, kind, extra = {}) => block(name, { home: false, pin_kind: kind, ...extra });
+  const kinds = pinKinds([
+    mod("zeta", { components: [pin("b-rows", "round", { icon: "start" }), pin("a-rows", "note")] }),
+    mod("alpha", { components: [pin("work", "work-session", { title: "Work sessions", icon: "Not An Icon" }),
+                                block("plain"), pin("inline", "lane", { place: "inline" }), pin("empty", "")] }),
+    mod("gone", { state: "broken", components: [pin("x", "ghost")] }),
+    mod("beta", { components: [pin("again", "round", { icon: "done" })] }),
+  ]);
+  assert.deepEqual(kinds, [
+    { kind: "work-session", module: "alpha", name: "work", title: "Work sessions", icon: "" },
+    { kind: "round", module: "beta", name: "again", title: "again", icon: "done" },
+    { kind: "note", module: "zeta", name: "a-rows", title: "a-rows", icon: "" },
+  ]);
+  assert.deepEqual(pinKinds([]), []);
 });
 
 test("Home's rows: present modules' row components by order, then module and name", () => {

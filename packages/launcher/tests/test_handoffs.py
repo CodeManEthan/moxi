@@ -331,10 +331,11 @@ def test_notes_with_no_dir_for_the_launch_gives_no_handoff_dir(notes):
     assert not handoffs.own_handoffs_dir(create=False).exists()
 
 
-def test_a_broken_notes_gives_no_handoff_dir(notes):
+def test_a_broken_notes_gives_no_handoff_dir(notes, caplog):
     notes.found.state = modules.BROKEN
     with pytest.raises(handoffs.NoNotesDir):
         handoffs.handoff_dir("/work")
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
     assert notes.calls == []
     assert not handoffs.own_handoffs_dir(create=False).exists()
 

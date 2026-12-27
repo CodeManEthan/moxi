@@ -52,6 +52,10 @@ memory any more than in rendering.
     filtered from BOTH sides -- the own-binding race would otherwise make the first
     prompt announce "you joined".
 
+A session that goes without comms' start text (`context.leaves_start_text_out`) is told no
+joins and leaves either, since they continue the roster it was not given
+(`tell_changes`). Its memory is seeded and advances as any session's does.
+
 The daemon being unreachable degrades honestly and never raises: a listener that fails
 costs its own context, and comms being down must never stop an agent from working.
 
@@ -315,7 +319,7 @@ def unanswered_for(info: dict, self_q: str | None, shown: list) -> tuple[list[st
 
 
 def delta(socket_path=None, state_path: Path | str = "", *, env=None,
-          timeout: float = 2.0) -> tuple[str | None, bool]:
+          timeout: float = 2.0, tell_changes: bool = True) -> tuple[str | None, bool]:
     """The delta envelope text (None = nothing to say), and whether the daemon
     answered.
 
@@ -327,7 +331,8 @@ def delta(socket_path=None, state_path: Path | str = "", *, env=None,
     Beside the joins and leaves it carries, once each, the ignored reminders that name
     this session as the author: one line per record, on a turn that happens anyway. An
     unknown roster baseline still announces no roster change; the records are shown,
-    since none has been shown to this memory yet.
+    since none has been shown to this memory yet. With `tell_changes` False the joins and
+    leaves are left out and the memory advances all the same.
     """
     env = env if env is not None else os.environ
     state_path = Path(state_path)
@@ -349,6 +354,7 @@ def delta(socket_path=None, state_path: Path | str = "", *, env=None,
     joins, leaves = diff(before, current, self_q)
     if (before != current or shown != shown_before) and not write_state(state_path, memory):
         return None, True                      # could not advance -> nothing announced
-    parts = [render_delta(joins, leaves, current)] if joins or leaves else []
+    parts = ([render_delta(joins, leaves, current)]
+             if tell_changes and (joins or leaves) else [])
     parts += owed_lines
     return ("\n".join(parts) or None), True

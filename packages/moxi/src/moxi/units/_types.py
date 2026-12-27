@@ -102,11 +102,13 @@ class Written:
 
     ``digest`` identifies the declaration that produced ``text``. ``program`` is the
     program and arguments that declaration starts, without Moxi's run gate. ``at`` is
-    the stored UTC write time. ``person`` is true only when a person answered yes to the
-    install question for this exact digest.
+    the stored UTC write time. ``person`` is true only when a person said yes to this
+    exact digest at their own terminal (``moxi install MODULE --units-only``).
 
     ``files`` holds each written file and its complete text for the core's restore path.
-    Callers normally use the other fields.
+    Callers normally use the other fields. The keys the record keeps beside a row for
+    the core alone (what Windows printed of a task, a launchd plist's mark that it is to
+    be loaded again, how its last detached restart went) are not here.
     """
 
     module: str
@@ -138,12 +140,14 @@ class Program:
 class PutBack:
     """Files copied and restored by ``moxi.units.put_back``.
 
-    ``copies`` are the backup paths made before any change. ``restored`` are the unit
-    files changed. ``left`` are files Moxi could not change or read and that may still
-    set the program, such as a systemd drop-in outside this account's unit folder or one
-    it can't read, and files a failed restore did not reach. ``problem`` names a failed
-    read, copy, restore or supervisor step; a copy failure leaves every unit file
-    unchanged. ``ok`` holds only when the recorded program is back with nothing left.
+    ``copies`` are the backup paths made before any change, and ``copied`` pairs each
+    with the file it is a whole copy of, ``(file, copy)``. ``restored`` are the unit
+    files changed: written as recorded, or, for a drop-in the person added, removed.
+    ``left`` are files Moxi could not change or read and that may still set the program,
+    such as a systemd drop-in outside the person's own folders or one it can't read, and
+    files a failed restore did not reach. ``problem`` names a failed read, copy, restore
+    or supervisor step; a copy failure leaves every unit file unchanged. ``ok`` holds when
+    nothing is left and there is no problem.
     """
 
     module: str
@@ -153,10 +157,76 @@ class PutBack:
     restored: tuple[Path, ...] = ()
     left: tuple[Path, ...] = ()
     problem: str | None = None
+    copied: tuple[tuple[Path, Path], ...] = ()
 
     @property
     def ok(self) -> bool:
         return self.problem is None and not self.left
+
+
+@dataclass(frozen=True)
+class DiffFile:
+    """One file a whole put-back would change, read by ``moxi.units.differs``.
+
+    ``now`` is its lines as they are, None when the file is not there. ``recorded`` is
+    its lines as Moxi wrote them, None for a file Moxi did not write, which the put-back
+    removes (a systemd drop-in). A launchd plist's lines are ``Key=<value>``, one per
+    top-level key in key order, each value in the form ``moxi.units.plist_json`` gives;
+    a task's are the lines of its XML without its on and off settings.
+    """
+
+    path: Path
+    now: tuple[str, ...] | None
+    recorded: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class LoadTry:
+    """How the last detached restart of a launchd daemon went: ``at`` the stored UTC time
+    it was tried, ``ok`` whether its ``bootstrap`` loaded the plist, and ``answer`` what
+    the supervisor said, or the step that failed."""
+
+    at: str
+    ok: bool
+    answer: str
+
+
+@dataclass(frozen=True)
+class Difference:
+    """What differs between a unit and what Moxi wrote of it, read by
+    ``moxi.units.differs``; a whole ``put_back`` changes exactly what it names.
+
+    ``files`` are the files the whole put-back would change. ``left`` are files it can't
+    change that set the program (``PutBack.left``). ``beside`` are other files it can't
+    change that apply to the unit: a systemd drop-in in the system's folders, in the
+    runtime folder, or for every service or a name's beginning; they never count as a
+    change. ``reload`` is set when systemd holds an older version of the unit than its
+    files (``NeedDaemonReload``). ``load_again`` is set when launchd may still run what it
+    loaded before a put-back wrote the plist, so a restart loads the plist again;
+    ``load_try`` is how the last such restart went, when one was tried in this login.
+    ``problem`` says what could not be read: what differs is then not known, and the
+    whole put-back changes nothing.
+    """
+
+    module: str
+    name: str
+    backend: str | None
+    files: tuple[DiffFile, ...] = ()
+    left: tuple[Path, ...] = ()
+    beside: tuple[Path, ...] = ()
+    reload: bool = False
+    load_again: bool = False
+    load_try: LoadTry | None = None
+    problem: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.problem is None
+
+    @property
+    def changed(self) -> bool:
+        """Whether a whole put-back would change a file or reload the supervisor."""
+        return bool(self.files) or self.reload
 
 
 @dataclass(frozen=True)
@@ -357,6 +427,34 @@ class UnitState:
     `pause` is set on a timer's state, marked or a wrapped foreign one, while an entry of
     its pause record stands or the record can't be read (`moxi.units.pause_of`, under the
     record name its gate's run lines carry: the wrap's for a wrapped timer); else None.
+
+    `ended` and `exit` are set only on a daemon that is not `active`. `ended` is when it
+    last stopped running, wall-clock seconds; `exit` what its last process exited with, 128
+    + the signal for one a signal ended, as a run line's `exit` is. `exit` is a code only
+    when a process ran and ended with it, never a supervisor's own error code. Each is None
+    where the system doesn't say it:
+
+        systemd       `InactiveEnterTimestamp`, and `ExecMainStatus` (128 + it for
+                      `ExecMainCode` 2 or 3); both None when `ExecMainCode` is 0 (nothing
+                      ran, such as a skipped condition), and `exit` None for one of
+                      systemd's own codes (`SYSTEMD_EXIT_CODES`)
+        launchd       `ended` None (the domain print gives no time); `exit` the last exit
+                      status, 128 + the signal for a negative one, None for 78, which
+                      launchd gives a program it could not start
+        Task Scheduler  Moxi's daemon: the gate's newest run line's `at` + `seconds` and its
+                      `exit` (None on a `not-started` line), both None unless that line is
+                      the last run's: not older than the task's `LastRunTime`, and no
+                      runtime file left naming a process started after it ended. A foreign
+                      task: `ended` None, `exit` its `LastTaskResult` when that is a failure
+                      and not Task Scheduler's own (`0x000413..`, `0x8004....`, `0x8007....`)
+
+    `next_run` is set only on a timer that will fire, wall-clock seconds: on systemd one
+    that is `active` (the earlier of `NextElapseUSecRealtime` and
+    `NextElapseUSecMonotonic`), on launchd and Task Scheduler one that is `active` and
+    `enabled` (launchd from the plist's `StartCalendarInterval`, None with a
+    `StartInterval`; Task Scheduler its `NextRunTime`). It is None where the system can't
+    say. A monotonic one is worked out anew at each read, so it may move by a part of a
+    second between reads.
     """
 
     module: str | None
@@ -375,6 +473,57 @@ class UnitState:
     triggers: str | None = None
     held: bool | None = None
     pause: Pause | None = None
+    ended: float | None = None
+    exit: int | None = None
+    next_run: float | None = None
+
+
+@dataclass(frozen=True)
+class TimerSchedule:
+    """A timer's schedule as its supervisor holds it, read by `moxi.units.schedule`, with
+    what is switched off left out.
+
+    `every` (`"15m"`, `"2h"`), `at` (`"HH:MM"` local times, sorted) and `days` (`mon`..`sun`
+    in week order, empty for every day) are in the form a declaration uses, and set only
+    when the triggers that are on say exactly that. Else `text` is the system's own words,
+    on systemd only (each `OnCalendar=` spec, or `<Name>=<length>` for a monotonic one,
+    joined by `, `). With neither the schedule is not known in either form. `problem` says
+    why nothing could be read (no supervisor, a unit the supervisor doesn't hold, a failed
+    read)."""
+
+    ref: str
+    backend: str | None
+    every: str | None = None
+    at: tuple[str, ...] = ()
+    days: tuple[str, ...] = ()
+    text: str | None = None
+    problem: str | None = None
+
+
+@dataclass(frozen=True)
+class LogLine:
+    """One whole line of a unit's log, read by `moxi.units.log_lines`: its `text`, with
+    colour codes and control characters taken out, and `at`, when the supervisor wrote it
+    (wall-clock seconds; None where the log keeps no times, a file's). `too_long` marks a
+    journal entry too long to be given, whose `text` is empty."""
+
+    text: str
+    at: float | None = None
+    too_long: bool = False
+
+
+@dataclass(frozen=True)
+class LogLines:
+    """The newest lines of a unit's log, oldest first, read by `moxi.units.log_lines`.
+    `ref` is the module's `<module>/<name>` or the foreign ref asked for. `problem` says
+    why fewer lines, or none, could be read (no supervisor, a unit that has no log here,
+    a log that is not a regular file, a failed read, a last line too long to read whole),
+    beside the lines that were."""
+
+    ref: str
+    backend: str | None
+    lines: tuple[LogLine, ...] = ()
+    problem: str | None = None
 
 
 @dataclass(frozen=True)

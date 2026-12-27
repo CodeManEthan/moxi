@@ -1,11 +1,14 @@
 // The shelf's sections and rows, from `/api/view` and `/api/items`, with each skill's use
-// from `use-model.ts`, and the kept lines from `/api/kept`. No DOM.
+// from `use-model.ts`, and the kept lines from `/api/kept`; the shelf's tables, the cells
+// of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
+import { cellsOf, harnessCounts, indexRows, isUnsupported, itemsView, shortOf } from "./items-model.ts";
+import type { CellView, RowIndex } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
 import type { SkillUse, Uses } from "./use-model.ts";
-import { harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
+import { counted, harnessWord, homeForm, joinAnd, kindWord } from "./words.ts";
 
 export type ShelfSort = "az" | "changed" | "used";
 export type ShelfOnly = "claude" | "unused" | null;
@@ -65,16 +68,24 @@ function unread(item: ViewItem, view: View): string[] {
     && note.name === item.name).map((note) => note.harness);
 }
 
-function gets(item: ViewItem, view: View): string[] {
-  const listed = item.harnesses === null ? view.harnesses : item.harnesses;
-  if (item.disabled.includes("*")) return [];
-  const notRead = unread(item, view);
-  return listed.filter((harness) => !item.disabled.includes(harness) && !notRead.includes(harness));
+/** The item's cells on the harnesses it is listed for, as the opened item reads them. */
+function listedCells(item: ViewItem, view: View, index: RowIndex): CellView[] {
+  return cellsOf(item, item.harnesses === null ? view.harnesses : item.harnesses, index, false);
 }
 
-/** The note on a row only where a shown harness doesn't get the item, by why: `Claude Code
- * only` (listed for it alone), `Off for Codex` (turned off there), `not read by Codex`
- * (listed and on, but the harness reads none of its kind). */
+/** The harnesses that take the item, as the note and the lens have it: not one it is
+ * switched off for, one that can't read it, or one that takes none of its kind or form. A
+ * skill whose module isn't installed or is broken has its reason in the opened item alone. */
+function gets(item: ViewItem, view: View, cells: readonly CellView[]): string[] {
+  if (item.disabled.includes("*")) return [];
+  const notRead = unread(item, view);
+  return cells.filter((cell) => !item.disabled.includes(cell.harness) && !notRead.includes(cell.harness)
+    && !isUnsupported(cell)).map((cell) => cell.harness);
+}
+
+/** The note on a row only where a shown harness doesn't get the item: `Claude Code only`
+ * (listed for it alone), `Off for Codex` (turned off there), `not read by Codex` (listed
+ * and on, but Codex's agents are off), `not for Pi` (loadout has no place for it there). */
 function limitNote(item: ViewItem, given: string[], view: View): string | null {
   const missing = view.shown.filter((harness) => !given.includes(harness));
   if (missing.length === 0) return null;
@@ -89,22 +100,35 @@ function limitNote(item: ViewItem, given: string[], view: View): string | null {
   if (off.length > 0) parts.push(`Off for ${joinAnd(off.map(harnessWord))}`);
   const unreadShown = missing.filter((harness) => listed.includes(harness) && notRead.includes(harness));
   if (unreadShown.length > 0) parts.push(`not read by ${joinAnd(unreadShown.map(harnessWord))}`);
+  const noPlace = missing.filter((harness) => listed.includes(harness) && !off.includes(harness)
+    && !notRead.includes(harness));
+  if (noPlace.length > 0) parts.push(`not for ${joinAnd(noPlace.map(harnessWord))}`);
   if (parts.length === 0) return null;
   const note = parts.join(" · ");
   return note.charAt(0).toUpperCase() + note.slice(1);
 }
 
+/** The note on a row where the item is in place and part of it doesn't hold: `Holds only
+ * partly for OpenCode`. */
+function partlyNote(cells: readonly CellView[], view: View): string | null {
+  const names = cells.filter((cell) => cell.rows.some((row) => row.state === "partly"))
+    .map((cell) => cell.harness).filter((harness) => view.shown.includes(harness));
+  return names.length === 0 ? null : `Holds only partly for ${joinAnd(names.map(harnessWord))}`;
+}
+
 function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
-               show: string | null): ShelfRow {
-  const given = gets(item, view);
+               index: RowIndex, show: string | null): ShelfRow {
+  const cells = listedCells(item, view, index);
+  const given = gets(item, view, cells);
   const project = item.scope === "user" ? null : item.scope;
+  const notes = [limitNote(item, given, view), partlyNote(cells, view)].filter((note) => note !== null);
   return {
     key: keyOf(item.scope, item.kind, item.name), scope: item.scope, kind: item.kind,
     name: item.name, kind_word: item.kind === "skill" ? null : kindWord(item.kind),
     description: summary?.description ?? null,
     description_chars: summary?.description_chars ?? 0,
     changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
-    gets: given, note: limitNote(item, given, view),
+    gets: given, note: notes.length === 0 ? null : notes.join(" · "),
     dimmed: show !== null && !given.includes(show), project, stray: null, use: null,
   };
 }
@@ -159,8 +183,9 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
   const sort = options.sort === "used" && uses === null ? "az" : options.sort ?? "az";
   const used = (row: ShelfRow): ShelfRow => ({ ...row, use: uses?.skills.get(row.key) ?? null });
   const summaries = new Map((facts?.items ?? []).map((item) => [keyOf(item.scope, item.kind, item.name), item]));
-  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, show))
-    .map(used);
+  const index = indexRows(view.rows);
+  let rows = view.items.map((item) => rowOf(item, summaries.get(keyOf(item.scope, item.kind, item.name)), view, index,
+                                            show)).map(used);
   const looseRows = (facts?.strays ?? []).map((stray) => used(strayRow(stray, show)));
   const unusedRows = [...rows, ...looseRows].filter((row) => row.use?.unused === true);
   const unused = uses === null || !uses.complete ? null : { count: unusedRows.length,
@@ -198,8 +223,94 @@ export function shelf(view: View, facts: ItemsRead | null, options: ShelfOptions
     sublabel: null, rows: ordered(strays, sort) });
   const skills = view.items.filter((item) => item.scope === "user" && item.kind === "skill");
   const lens = show === null ? null
-    : { given: skills.filter((item) => gets(item, view).includes(show)).length, of: skills.length };
+    : { given: skills.filter((item) => gets(item, view, listedCells(item, view, index)).includes(show)).length, of: skills.length };
   return { sections, rows: sections.flatMap((section) => section.rows), claude_only: claudeOnly, lens, unused };
+}
+
+/** One group of a shelf table's rows: what `data-shelf-section` names it (`yours`,
+ * `module:<name>`, `project:<key>`, `strays`), the words of its heading row (its module or
+ * project; null for the table's one group, which has none), and its rows. */
+export interface ShelfGroup {
+  key: string;
+  name: string | null;
+  rows: ShelfRow[];
+}
+
+/** One section of the shelf, drawn as one box with one table: its key, its heading, how
+ * many rows it holds, and its groups. Yours holds the global instructions too, first. */
+export interface ShelfTable {
+  key: "yours" | "modules" | "projects" | "strays";
+  label: string;
+  count: number;
+  global: boolean;
+  groups: ShelfGroup[];
+}
+
+/** The shelf's sections as tables, in its order: Yours, always, with the global
+ * instructions; From modules, with a group per module; Held by projects, with a group per
+ * project; and Loaded, but not in your loadout. A section with no row is left out, but
+ * Yours. */
+export function shelfTables(shown: Pick<Shelf, "sections">): ShelfTable[] {
+  const of = (prefix: string) => shown.sections.filter((section) => section.key.startsWith(prefix));
+  const grouped = (sections: ShelfSection[]): ShelfGroup[] =>
+    sections.map((section) => ({ key: section.key, name: section.sublabel, rows: section.rows }));
+  const table = (key: ShelfTable["key"], sections: ShelfSection[], global = false): ShelfTable | null => {
+    const groups = key === "yours" || key === "strays"
+      ? sections.map((section) => ({ key: section.key, name: null, rows: section.rows })) : grouped(sections);
+    const count = groups.reduce((sum, group) => sum + group.rows.length, 0) + (global ? 1 : 0);
+    if (count === 0) return null;
+    return { key, label: sections[0]?.label ?? YOURS, count, global, groups };
+  };
+  const yours = shown.sections.filter((section) => section.key === "yours");
+  return [
+    table("yours", yours.length > 0 ? yours : [{ key: "yours", label: YOURS, sublabel: null, rows: [] }], true),
+    table("modules", of("module:")), table("projects", of("project:")),
+    table("strays", shown.sections.filter((section) => section.key === "strays")),
+  ].filter((one): one is ShelfTable => one !== null);
+}
+
+/** The Yours section's heading. */
+export const YOURS = "Yours";
+
+/** A shelf row's cells, the Loads column's apart: its name, its kind's word (for a skill
+ * too), what it does (the description's first sentence, whole), its note (who doesn't get
+ * it, where it holds only partly, and `Not committed yet`, joined ` · `), and when it changed (its stamp, which the
+ * page words), each "" or null for none. */
+export interface RowCells {
+  name: string;
+  kind: string;
+  does: string;
+  note: string;
+  changed: string | null;
+}
+
+export function rowCells(row: ShelfRow): RowCells {
+  const note = [row.note, row.uncommitted ? NOT_COMMITTED : null].filter((part): part is string => part !== null);
+  return { name: row.name, kind: kindWord(row.kind), does: row.description ?? "", note: note.join(" · "),
+           changed: row.changed_at };
+}
+
+/** The note of an item git hasn't committed in the loadout folder. */
+export const NOT_COMMITTED = "Not committed yet";
+
+/** The global instructions' row: what it does says `Off`, or how many harness forms. */
+export function globalCells(view: Pick<View, "global">): RowCells {
+  return { name: GLOBAL, kind: "", does: view.global.mode === "off" ? "Off" : `${view.global.files.length} harness forms`,
+           note: "", changed: null };
+}
+
+/** The global instructions' name on the shelf. */
+export const GLOBAL = "Global instructions";
+
+/** The page header's summary line: how many items the loadout lists, how many placements
+ * need the user (left out with none, or while no problem stands), and how many items are
+ * for Claude Code alone (left out with none). `problems` counts what needs the user. */
+export function summaryOf(view: View, problems: number, claudeOnly: number): string {
+  const short = problems === 0 ? 0 : shortOf(harnessCounts(itemsView(view)));
+  const parts = [counted(view.items.length, "item")];
+  if (short > 0) parts.push(`${counted(short, "placement")} ${short === 1 ? "needs" : "need"} you`);
+  if (claudeOnly > 0) parts.push(`${claudeOnly} for ${harnessWord("claude")} alone`);
+  return parts.join(" · ");
 }
 
 /** One kept line: `Your edit to <target> is kept at <copy>`, with the way back as a command

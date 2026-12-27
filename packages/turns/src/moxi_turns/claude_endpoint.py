@@ -201,6 +201,7 @@ from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 import logging
 import os
 import secrets
@@ -321,7 +322,7 @@ class ClaudeHarness(Harness):
     name = "claude"
     can = frozenset({"deliver", "only-if-idle", "steer", "stop-handler", "clear", "exit",
                      "compact", "agents", "stop-shells", "guards", "after-tool", "usage",
-                     "reply-text",
+                     "reply-text", "interactions",
                      "environ", "fork", "keep", "stale-agents"})
     live_wait_s = LIVE_WAIT_S
     stop_ceiling_s = STOP_CEILING_S
@@ -361,6 +362,9 @@ class ClaudeHarness(Harness):
         self._pending: list[Delivery] = []
         self._last_seq = 0
         self._report_replies: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        #: The open permission prompts and questions, by the runner's ask id, as the
+        #: endpoint recorded them (the asks, `_take_asks`).
+        self._open_asks: dict[str, dict[str, Any]] = {}
         self._asks = itertools.count(1)
         self._live_lock = threading.Lock()
         self._live: dict[int, list] = {}
@@ -390,6 +394,9 @@ class ClaudeHarness(Harness):
         #: What the last `ready` said of a person at the prompt (`has_window`): its
         #: `is_interactive` when that is true or false, else None.
         self._interactive: bool | None = None
+        #: Set once a `ready` that is not late was asked: only the first is bounded by
+        #: `first_ready_wait_s` (the first line's `first_ready_wait_ms`).
+        self._first_ready_asked = False
         #: The ids of the table last handed to the runner (`held_guards`), from the first
         #: line or a `guards` line, whichever went out later; None before any did.
         self._handed: tuple[str, ...] | None = None
@@ -424,6 +431,7 @@ class ClaudeHarness(Harness):
             "op": leg.LINE_HELLO, "leg": leg.LEG, "mod_sock": str(self.server.path),
             "stop_wait_ms": int(ep.stop_bound_s * 1000),
             "listen_wait_ms": int(ep.listen_wait_s * 1000),
+            "first_ready_wait_ms": int(ep.first_ready_wait_s * 1000),
             "prompt_wait_ms": int(round(ep.prompt_wait_s * 1000)),
             "endpoint_version": ep.version, "pid": os.getpid(),
             "stop_after_clear": leg.STOP_AFTER_CLEAR, "guards": table,
@@ -774,6 +782,9 @@ class ClaudeHarness(Harness):
                     log.warning("reports %d to %d from the runner were lost; the open "
                                 "submit window fails", self._last_seq + 1, seq - 1)
                     self._close(leg.END_FAIL, "a report from the runner was lost")
+                if seq > self._last_seq + 1:
+                    # A lost `asks` may have changed the set; the runner sends it again.
+                    self._take_asks([])
                 self._last_seq = seq
             answer = self._apply(kind, body) or {}
             if isinstance(seq, int) and not isinstance(seq, bool):
@@ -866,6 +877,33 @@ class ClaudeHarness(Harness):
         elif kind in (leg.R_FORK_STARTED, leg.R_FORK_DONE, leg.R_FORK_RELEASED,
                       leg.R_FORK_LOST):
             return self._fork_report(kind, body)
+        elif kind == leg.R_ASKS:
+            asks = body.get("asks")
+            if not isinstance(asks, list):
+                raise leg.BadRequest("an asks report needs its list of asks")
+            self._take_asks(asks)
+
+    def _take_asks(self, asks: list[Any]) -> None:
+        """Under the lock: the runner's whole set of open asks. Each new id opens an
+        interaction and each one gone closes, `how` `closed` and `by` null, since Claude
+        Code doesn't say who answered. No listener is told of either: an ask here is
+        answered in its own window. A record has no options and no schema, so Moxi can't
+        answer it."""
+        ep = self.endpoint
+        now: dict[str, dict[str, Any]] = {}
+        for one in asks:
+            record = ask_record(one, ep.ledger.session_id)
+            if record is not None and record["interaction"] not in now:
+                now[record["interaction"]] = record
+        for interaction, record in list(self._open_asks.items()):
+            if interaction not in now:
+                del self._open_asks[interaction]
+                ep.interaction_closed({**record, "closed_at": time.time(), "how": "closed",
+                                       "by": None}, tell=False)
+        for interaction, record in now.items():
+            if interaction not in self._open_asks:
+                self._open_asks[interaction] = record
+                ep.interaction_opened(record)
 
     def _fork_report(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         """Under the lock: a `fork.*` report settles the fork delivery it names."""
@@ -946,7 +984,9 @@ class ClaudeHarness(Harness):
     def _learn(self, session_id: str | None) -> None:
         if not session_id:
             return
-        self.endpoint.learn_session(session_id)
+        if self.endpoint.learn_session(session_id):
+            with self._lock:
+                self._take_asks([])     # the old id's asks are no longer anyone's
         self.session_known.set()
         with self._lock:
             first, self._loaded = not self._loaded, True
@@ -979,7 +1019,14 @@ class ClaudeHarness(Harness):
                 self._handed = table_ids(table)
             if source == "clear":
                 self._clear_ran(session_id)
-            context = self.endpoint.ready(source, session_id, late=body.get("late") is True)
+            late = body.get("late") is True
+            with self._lock:
+                first = not late and not self._first_ready_asked
+                if first:
+                    self._first_ready_asked = True
+            context = self.endpoint.ready(
+                source, session_id, late=late,
+                wait_s=self.endpoint.first_ready_wait_s if first else None)
             notes = self.guards.take_notes()
             if notes:
                 context = turns_listeners.JOIN.join([*([context] if context else []),
@@ -1388,6 +1435,45 @@ def agents_from_runner(entries: Any, at: float) -> Agents:
                          _opt_str(raw, "description"), _opt_str(raw, "parentId"),
                          is_fork=raw.get("type") == FORK_TYPE))
     return Agents(tuple(out), complete, at)
+
+
+#: The kinds of an ask the runner reports.
+ASK_KINDS = ("permission", "question")
+#: The longest an ask's title or input text runs, in characters, as the runner cuts them.
+ASK_TEXT_MAX_CHARS = 8000
+
+
+def ask_record(one: Any, session_id: str | None) -> dict[str, Any] | None:
+    """The interaction record of one ask of an `asks` report, or None for one that isn't
+    one. The shape is an ACP interaction's, with no options and no schema."""
+    if not isinstance(one, dict):
+        return None
+    interaction, kind, title = one.get("ask"), one.get("kind"), one.get("title")
+    if not isinstance(interaction, str) or not interaction or kind not in ASK_KINDS:
+        return None
+    detail = one.get("detail") if isinstance(one.get("detail"), dict) else {}
+    raw = detail.get("rawInput")
+    if isinstance(raw, str):
+        raw = raw[:ASK_TEXT_MAX_CHARS]
+    elif raw is not None and len(json.dumps(raw, default=str)) > ASK_TEXT_MAX_CHARS:
+        raw = json.dumps(raw, default=str)[:ASK_TEXT_MAX_CHARS]
+    opened_at = one.get("opened_at")
+    return {
+        "interaction": f"claude:{interaction}",
+        "session_id": session_id,
+        "agent_id": _opt_str(one, "agent_id"),
+        "kind": kind,
+        "title": title[:ASK_TEXT_MAX_CHARS] if isinstance(title, str) and title else str(kind),
+        "detail": {"kind": _opt_str(detail, "kind"), "rawInput": raw},
+        "options": [],
+        "schema": None,
+        "turn_id": None,
+        "opened_at": float(opened_at) if isinstance(opened_at, (int, float))
+        and not isinstance(opened_at, bool) else time.time(),
+        "closed_at": None,
+        "how": None,
+        "by": None,
+    }
 
 
 def find_record(session_id: str, env: Mapping[str, str] | None = None) -> list[Path]:

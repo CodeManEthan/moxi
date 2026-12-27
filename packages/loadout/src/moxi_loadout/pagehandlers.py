@@ -386,13 +386,13 @@ def projects(call: Any) -> dict[str, Any]:
 
 
 def drift(call: Any) -> dict[str, Any]:
-    """`GET /api/drift`: how many items aren't `ok` or `off`, and the note that the
-    page would write elsewhere than the user's last run in a terminal (`moxi_loadout.homes`). An item counts once however many of its harnesses aren't ok (its rows share a
-    section, a kind and a name). Only the harnesses the page draws count
+    """`GET /api/drift`: how many items need the user (`planner.Row.needs_you`), and the
+    note that the page would write elsewhere than the user's last run in a terminal
+    (`moxi_loadout.homes`). An item counts once however many of its harnesses need them (its
+    rows share a section, a kind and a name). Only the harnesses the page draws count
     (`harness.shown`), so the block and the page's verdict agree. The note is never
     counted."""
     from moxi_loadout import harness, homes
-    from moxi_loadout.planner import FINE
 
     try:
         outcome = _status()
@@ -404,7 +404,7 @@ def drift(call: Any) -> dict[str, Any]:
     drawn = set(harness.shown(names, [(r.harness, r.state, r.target)
                                           for r in outcome.rows]))
     items = {(r.scope, r.kind, r.name) for r in outcome.rows
-             if r.state not in FINE and (r.harness is None or r.harness in drawn)}
+             if r.needs_you and (r.harness is None or r.harness in drawn)}
     return {"problem": None, "count": len(items), "note": note}
 
 

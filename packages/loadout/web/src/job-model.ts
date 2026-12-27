@@ -1,11 +1,11 @@
 // What the page says under an act once its job ends: one dim line naming the command and
 // how it ended, what the job kept with the way back (shown open), and behind `Show` its
-// lines and its rows not fine in Placed's words. A refused section's line is never shown as
+// lines and its rows that need the user in Placed's words. A refused section's line is never shown as
 // the job wrote it, so the small install never reads the install hint it carries. No DOM,
 // so the Node tests read it.
 
 import type { Job, KeptCopy, Row, View, ViewRow } from "./feed.ts";
-import { FINE } from "./feed.ts";
+import { FINE, needsYou } from "./feed.ts";
 import { commandOf } from "./acts-model.ts";
 import { problemsOf } from "./placed-model.ts";
 import type { Problem } from "./placed-model.ts";
@@ -17,7 +17,7 @@ export interface JobLine {
    * <what> still needs you`, `refused` or `failed`. */
   ended: string;
   line: string;
-  /** `Show` is offered: the job has lines, or rows not fine. */
+  /** `Show` is offered: the job has lines, or rows that need the user. */
   hasMore: boolean;
 }
 
@@ -30,7 +30,9 @@ function refusedProblems(view: View): Map<string, Problem> {
   return out;
 }
 
-const notFine = (job: Job): Row[] => (job.outcome?.rows ?? []).filter((row) => !FINE.has(row.state));
+/** The rows that need the user: those that failed the run, and a `partly` one they can
+ * mend, which fails none. */
+const needing = (job: Job): Row[] => (job.outcome?.rows ?? []).filter(needsYou);
 
 /** A row's section, for a row the run states for a whole section (`kind` `section`). */
 const sectionOfRow = (row: Row): string | null => row.kind === "section" ? row.name : row.scope;
@@ -76,9 +78,9 @@ function stillNeeds(rows: readonly Row[]): string {
  * run still needs the user; it reads `refused` only when its own rows were refused. */
 export function jobLine(job: Job, view: View | null): JobLine {
   const command = commandOf((job.argv ?? []).filter((word) => word !== "--json"));
-  const rows = notFine(job);
+  const rows = needing(job).filter((row) => !FINE.has(row.state));
   const lines = [...job.lines, ...(job.outcome?.lines ?? []), ...(job.outcome?.notes ?? [])];
-  const hasMore = lines.length > 0 || rows.length > 0;
+  const hasMore = lines.length > 0 || needing(job).length > 0;
   let ended: string;
   if (job.state === "running") ended = "running";
   else if (job.state === "interrupted") ended = "failed";
@@ -170,7 +172,7 @@ export function keptLines(kept: readonly KeptCopy[], home: string | null): KeptL
   });
 }
 
-/** What `Show` opens: each row not fine in Placed's words, and each line as the job wrote
+/** What `Show` opens: each row that needs the user in Placed's words, and each line as the job wrote
  * it, but a line holding a refused section's line, which reads as that section's
  * sentence. */
 export interface ShowView {
@@ -178,17 +180,19 @@ export interface ShowView {
   lines: string[];
 }
 
-/** A job row with the view's facts on it: the view's row of the same item and harness,
- * else none of them. */
+/** A job row with the view's facts on it: the view's row of the same item, harness and
+ * state, else of the same item and harness, else none of them. */
 function withFacts(row: Row, view: View): ViewRow {
-  const found = view.rows.find((r) => r.scope === row.scope && r.kind === row.kind && r.name === row.name
-                                      && r.harness === row.harness);
+  const same = view.rows.filter((r) => r.scope === row.scope && r.kind === row.kind && r.name === row.name
+                                       && r.harness === row.harness);
+  const found = same.find((r) => r.state === row.state) ?? same[0];
   return { form: found?.form ?? null, edited: found?.edited ?? false, covers: found?.covers ?? null,
-           prior: found?.prior ?? false, applies: found?.applies ?? null, ignores: found?.ignores ?? false, ...row };
+           prior: found?.prior ?? false, applies: found?.applies ?? null, ignores: found?.ignores ?? false,
+           unsupported: found?.unsupported ?? false, ...row };
 }
 
 export function showView(job: Job, view: View): ShowView {
-  const rows = notFine(job);
+  const rows = needing(job);
   const refused = refusedProblems(view);
   const sections = new Set(rows.map(sectionOfRow).filter((s): s is string => s !== null && refused.has(s)));
   const own = rows.filter((row) => row.kind !== "section").map((row) => withFacts(row, view));

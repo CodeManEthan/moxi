@@ -2,13 +2,207 @@
 
 ## Unreleased
 
+- `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
+  collection's lock state with a deadline and without starting an unlock prompt.
+- `moxi install` no longer asks about a module's switches, its timers, its skills or its
+  optional extras, and it comes out the same whoever runs it, you or an agent. A new
+  install takes what Enter gave at each question: turns' removal guard goes on, every
+  other switch and every new timer stays off, and no extra is added. Skills are placed
+  only with `--skills`, extras with `--with` or `--all`. What you set or answered before
+  stays, and an update changes no choice: a switch nobody ever answered keeps the value it
+  has. A timer whose command or schedule changed still goes off, and the install says so.
+  A module's own setup may still ask about something that was yours before Moxi.
+- The questions that are left in `moxi install` reach you, and only you, when you type it
+  at your own terminal: a setup's question about something of yours, whether to move a file
+  of yours aside under `--replace`, and those of `--units-only`, which held every such timer
+  and asked nobody. A script you run in your own terminal asks you too. In an install that
+  an agent, a timer or a service runs, or a script with nobody at its terminal, nothing is
+  asked and what is yours stays. `--replace` used to ask in an agent's terminal too.
+- `moxi install --replace` and `moxi uninstall` ask their questions in a Git Bash window on
+  Windows, where they took no for an answer without asking.
+- `moxi install` ends with one list: what is on, what is your own, what is off and what
+  isn't installed, with the command that changes each. An update prints only what is new
+  or changed. What failed stands on top, with the command to run again. The list takes
+  the place of the hints an install printed along the way.
+- `moxi modules --choices`, new, shows that list at any time, `moxi modules --choices
+  MODULE` one module's part of it, and `--json` gives it to a script.
+- Running `moxi install` again after one that was cut off also finishes the setup of each
+  required module and each installed extra that was left without one. It set up only the
+  module you named. The command a stopped install prints now has every option you typed.
+- `moxi config MODULE show --json`: a key's `install` has `settled`, true while the key
+  stands as an install left it and nobody has chosen. `moxi config set` and `unset` of
+  such a key now count as an answer, as `moxi config answer` does.
+- `moxi.choices`, new, for a module's code: `ask_own` asks the person about something of
+  their own during a setup, only at their terminal and only until the setup has finished
+  once; `Choice` is one line of the list; `listed` reads every line. A module adds lines
+  of its own with `CHOICES` in its announcement, which an older core ignores. `QUESTIONS`
+  and `QUESTIONS_YES` keep their form: they now name the switches an install settles and
+  those a new install turns on.
+- Core doctor warnings and failures say what went wrong before showing their detail, with
+  instructions and a separate command where the fix can be run on its own.
+- An agent's run no longer writes the record of your terminal's environment by two ways
+  that were open. `moxi.terminal.write`, the test kits' writer, refuses the account's
+  real record (`PermissionError`), where a program with a cleared environment used to
+  reach it; under `MOXI_ANCHOR_HOME`, or with another `path`, it writes as before. And
+  the terminal walk gives a run whose starter has ended as `Undecided`, `N1` with the new
+  `reason` `cut`, where it found nothing before: such a run doesn't record, says so in
+  one line, and fails the person test (`moxi.terminal.person`). A process view handed to
+  the walk needs a `session(pid)` method.
+- `moxi.owned` reads the files each process has mapped from its `maps` on Linux, in place
+  of the much slower `smaps`, and names the same files. `mount_table()`, new, reads the
+  mount points once, and `tree_problem` and `mount_points` take them as `mounts=`, so a
+  listing of thousands of folders reads the table once. `changed_since` walks a large
+  tree in less time, with the same answer.
+- `moxi.units` exports `run_unit` and `RUN_UNIT_ENV` for modules that read a unit's run.
+- `moxi doctor` keeps the rows a module's check gave before its 10 seconds ran out. Before,
+  one slow row at the end lost them all. The row that says the check did not finish still
+  fails, and now says how many rows came and that the rest was not looked at.
+- `moxi.run.run_unit(env)`, new: which unit's run a process is in, as `<module>/<name>`,
+  or None. The gate gives its command `MOXI_RUN_UNIT` (`moxi.run.RUN_UNIT_ENV`), naming the
+  unit and the gate's own process, which counts only while that gate runs. For a wrapped
+  systemd timer, the lookup finds `INVOCATION_ID` in the asking process's Moxi home until
+  `--result` clears the start stamp. No unit file changes.
+- `moxi.paths.socket_path` and `moxi.ipc.address` take `make=False` to resolve a short
+  Unix socket address without creating its directory or changing its permissions.
+- `moxi.owned.Processes.using` looks a folder up in the sorted paths of the processes it
+  read, in place of comparing it with each one, so asking about thousands of folders no
+  longer takes a minute. Its answer is the same.
+- Unit log reads track journal continuations by stream and join rolled files only
+  after checking that the files still belong to the same roll. A systemd timer whose
+  service cannot be identified returns a log problem.
+- `moxi.units.log_lines(module, name, count=)`, new: the newest whole lines of a unit's
+  log, oldest first, at most 400, as `LogLines`; a foreign unit's with `module` None. On
+  systemd it reads the journal through a new read-only fence verb, each line with its
+  time. On launchd and Windows it reads at most the last 256 KiB of the log file, on from
+  its rolled `.1`, and only a regular file. A line the read began inside, a last line
+  with no line end, and a journal entry that goes on from one cut at journald's line
+  limit are left out; colour codes and control characters are taken out. On Windows the
+  file is opened so that the gate may roll it meanwhile, and the gate's roll now waits
+  up to a second for a read of its `.1` to end instead of dropping that output.
+- Systemd timer schedules keep extra triggers and timing options in the native text.
+  Task Scheduler omits the next run for disabled tasks and leaves fixed-offset calendars
+  out of declaration fields. On Windows, a daemon's last end and exit require a run line
+  that can be matched to the task's latest start. Systemd setup errors 246 and 247 give
+  no program exit code.
+- `moxi.units.status` gives three more facts, each None where the system doesn't say it.
+  A daemon that is not running has `ended`, when it last stopped, and `exit`, what its
+  last process exited with (128 + the signal for one a signal ended). `exit` is never a
+  supervisor's own code: systemd's own codes from 200 up, launchd's 78 for a program it
+  could not start, and Task Scheduler's own results all give None. A timer that will
+  fire has `next_run`. On Windows, Moxi's daemon reads both from its newest run line only
+  when that line is its last run's, so a gate that was killed gives neither.
+- `moxi.units.schedule(ref)`, new: when a timer runs, as its supervisor holds it, with
+  what is switched off left out, as a `TimerSchedule`. It gives `every`, `at` and `days`
+  in a declaration's form only when the triggers that are on say exactly that; else, on
+  systemd only, the manager's own words in `text`; else neither.
+- On systemd, a unit's `since` is read from the wall time systemd kept, not worked out
+  from the monotonic clock, so a unit that started before the machine slept no longer
+  shows a start that is too late.
+- A doctor row (`moxi.doctor.Row`) and a record (`moxi.doctor.record`) may carry, by
+  keyword, `problem`, one plain sentence saying what is wrong, and their fix in parts:
+  `fix_words`, and `fix_command`, given as a list of words and held as a line quoted for
+  this system's shell. A fix in parts writes `fix` as `<words>. Run: <command>`, so every
+  reader of `fix` gets the whole fix; a ready-made `fix` may have words above it, and
+  `fix` with `fix_command` is refused. Only a `warn` or `fail` row keeps `problem`. A
+  copy, a pickle, `_make` and `_replace` take the held line as it is, and `_make` takes
+  nine values. A record's file entry adds each part that was given and keeps the whole
+  `fix`; the doctor's row for it names the command that clears it. `moxi doctor --json`
+  adds `problem`, `fix_words` and `fix_command` to a row that carries them, and the plain
+  report prints a row's problem before its detail.
+- An announcement may give `SHORT_SUMMARY`, a few words that read on from the module's
+  name, and `SHOWN_ON`, for a module with no page, the modules whose pages show its work
+  with the words read before each page's title; neither needs a raised `ANNOUNCES`, and
+  `Found` carries both as `short_summary` and `shown_on`. An empty or multi-line
+  `SHORT_SUMMARY`, or a `SHOWN_ON` that is no table of module names to one line each,
+  makes the module broken with the reason. `moxi.modules.CORE_SHORT_SUMMARY` is the
+  core's own line, which `moxi modules --json` gives as its top-level `short_summary`.
+  A catalogue row may give `requires`, the modules it needs besides the core
+  (`catalogue.Entry.requires`, None when the row doesn't say); `parse` refuses one that is
+  no list of module names, names one twice or names its own module. The shipped
+  catalogue, now version 15, gives every row's. Each row of `moxi modules --available
+  --json` gains `brings`, what installing it would add beside it
+  (`catalogue.Catalogue.brings`), null when that is unknown.
+- Announcement schema 6 adds a `DAEMONS` or `TIMERS` entry's words for a person, each
+  optional and one line: `title` (at most 40 characters), `purpose` (at most 160) and,
+  for a daemon only, `needed_by` (at most 160). A module that gives one without
+  announcing 6 is broken with the reason, and so is an empty, multi-line, too long or
+  non-text value, or `needed_by` on a timer; a run-time declaration is held to the same
+  rules. The unit's `Spec` in `moxi.units` carries them, None when not given. No unit
+  file and no declaration digest holds them, so adding or changing one rewrites no unit
+  and ends no approval. The README says how the announcement schema works.
+  If a module announces 6, a core capped at schema 5 refuses the whole module.
+- `moxi.proc.lower_priority`, new: a program that works in the background calls it to give
+  way to what you are doing. It lowers its own process, and what that starts afterwards,
+  to nice 10 on Linux and macOS and to the below-normal priority class on Windows. It
+  never raises a priority that is already lower, and returns False where the system
+  refuses.
+- `moxi install MODULE --set KEY=VALUE`, new: sets one of the module's settings before its
+  setup runs, checked as `moxi config set` checks it. `--set OTHER:KEY=VALUE` does the
+  same for an extra or a required module the install sets up. A value that is refused
+  stops that module's setup and the install exits 1. An install choice given this way
+  counts as answered. A timer's switch isn't taken: the refusal names the `moxi config set`
+  to run once the module is installed.
+- The documentation for `moxi.store.connect_read_only` explains when SQLite can
+  create WAL and SHM sidecars.
+- `moxi.harnessfile.backup` names a backup from one reading of the clock, so a backup made
+  as a second turns sorts after the ones before it and is not the one pruned.
+- `moxi uninstall` keeps every module the uninstalled one pulled in, and names each that
+  nothing else holds with its own uninstall line: in a uv tool environment it follows
+  what the receipt asks for, with its extras, all the way down, so a module that only an
+  extra nobody asked for would reach is written into the receipt instead of going
+  without its teardown. A module that the receipt asks for by itself is not named.
+  If an earlier `moxi uninstall` took turns away like that, its two plugins are still on
+  in Claude Code: `moxi install turns`, then `moxi uninstall turns`, takes them out.
+- On Windows, a Moxi program (a daemon, a helper in a Claude Code session, a command)
+  could end by itself some seconds after something in it read the system's name, in an
+  access violation: Python asked WMI on a thread it then left running. The core's import
+  now has every such question answered without WMI in Moxi's own programs, whoever asks,
+  a library included. A program of yours that imports the core is left as it was.
+- `moxi.place.Item` takes `form="copy"`: that one item is copied, a folder or a file, on
+  every system, whatever `skills.form` says. An item without it is placed as before.
+- `moxi.harnesses.config_dir`, new: the folder a harness reads your own files from, such as
+  skills, agents and rules. For OpenCode, Muse and Antigravity that is not the harness's
+  own folder. Antigravity's own folder, `~/.gemini/antigravity-cli`, is in the harness
+  table too, so `moxi.harnesses.own_dir` gives it. A test run that would write into your
+  own Muse or Antigravity config folder is refused, as for the other harnesses.
+- `moxi.modules.extensions` takes `module`, the name of one module: it then reads the
+  group's entries from that module's own distribution and opens no other, as
+  `moxi.modules.load` does. A command that wants one module's entry starts quicker with it.
+  Without it, the group's entries come from every distribution, as before.
+- `moxi.units.differs`, new: each part of a module's unit that is not as Moxi wrote it,
+  its files, drop-ins of the person's on Linux, and a pending reload, and whether a
+  restart still loads it again. `moxi.units.put_back` takes `whole=True` to copy and
+  restore all of them, and its result names each copy beside the file it was taken of
+  (`PutBack.copied`). On Windows a task, and each of its triggers, that is off stays off
+  when it is put back, with or without `whole`. On Linux a drop-in folder a put-back
+  leaves empty goes with the drop-in. On macOS a restart after a put-back of a changed program starts
+  Moxi's program: the restart loads the plist again instead of restarting the job
+  launchd still holds. `moxi.units.read_env_line` and `moxi.units.plist_json` read back
+  a systemd `Environment=` line and a plist value as values.
+- `moxi.config.switch_problem` is the switch check `moxi.units` has offered, which stays
+  there too; it loads none of `moxi.units`. `moxi.modules.extensions` reads the metadata of
+  the distributions with an entry in the group only.
+- On macOS `moxi.proc.run` with `end_leftovers=True` returns only once what it ended is off
+  the process list. It could return some milliseconds early, since macOS stops giving a
+  killed process's group before it stops listing the process.
+
+## 0.1.16 (2026-12-24)
+
+- `moxi.place.apply` takes `on_moved`, a function told of each path of the user's that a step
+  moved aside and that has not gone back whole, with the step and the copy's path. A
+  refusal of `moxi.harnessfile` says why as a word (`Refused.cause`: `unread`, `not-json`
+  or `not-object`), and its `write` takes `changed_line`, the line to return for a file that
+  changed since it was read. So a caller no longer has to read any of it out of a
+  sentence; the sentences are the same, and a caller that asks for none of it sees no
+  change.
 - On Windows, a program named without a folder is looked up on `PATH`, as on Linux and
   macOS. A program of yours that imports a Moxi package finds programs as it did before;
   the README says which programs are Moxi's own.
 - Programs start with the environment the command was given: the command `moxi run`
   runs, and a child of `moxi.proc.tie` given no `env`, get a copy of it.
-- The README's install example is `moxi install memory`, which PyPI holds. Before, it was
-  `moxi install comms`, which `moxi install` refuses until comms' first release.
+- The README's install example is `moxi install memory`. Before, it was
+  `moxi install comms`, which `moxi install` refuses while the catalogue marks comms
+  unreleased.
 - `moxi uninstall <module>` in a uv tool environment now checks that it can remove the
   package before it runs the module's teardown: uv on PATH, a uv new enough for the call,
   and a receipt it can write back. A no stops it with nothing changed, and names the fix.
@@ -31,9 +225,9 @@
   and names an unreadable record.
 - `moxi.terminal.pasted_line(words)` is the one line that runs `words` when a person
   pastes it into this system's shell: a POSIX shell's on Linux and macOS, PowerShell's on
-  Windows. The command `moxi config` gives when it leaves a change for the operator is that
-  line. On Windows it is now one line that runs the same in Windows PowerShell 5.1 and in
-  PowerShell 7; before, a word 5.1 passes otherwise gave two lines, one for each.
+  Windows. The command `moxi config` gives when it leaves a change for the operator is
+  that line. On Windows the line runs the same in Windows PowerShell 5.1 and in PowerShell
+  7.
 - `moxi.files.Onward.lines` no longer hashes every line it yields: `mark()` hashes the
   last one when it is taken. A read from the start is about a third faster, and a mark is
   the same to the byte as before.
@@ -41,7 +235,8 @@
   longer ends `moxi config set` or `unset` of a row, or `moxi config <module> show`, in a
   traceback. The change is refused as the file's (exit 2, or 75 for the lock), naming the
   whole key `<table>.<row>`, for the person and an agent alike; `show` lists the table as
-  one that can't be read (exit 1).
+  one that can't be read (exit 1). A lock held while the change is judged refuses an
+  agent's change at once (exit 75).
 - The install's source record and the skill placer now read git through `moxi.git`, so a
   `GIT_DIR` or another of git's own variables in the shell no longer points them at
   another repository.
@@ -61,26 +256,11 @@
   own uv settings, and a relative `--from` path still starts where you are. An index
   named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
   install`; name it in your own uv settings.
-
-- `moxi config set` and `unset` of a table's row now refuse it as the table's file, not
-  with a traceback, when the hook's `preview` or `file()` meets a held lock or a file that
-  isn't valid. A lock held while the change is judged refuses an agent's change at once
-  (exit 75); the person's goes on to the change, as before.
 - `moxi.proc.run` with `end_leftovers` no longer returns while a leftover it killed still
   runs. A process found by the run's tag stays among those it waits for until it has
   ended; before, one being killed dropped out as soon as its environment read empty
   (Linux shows it so once the process has let go of its memory), so `run` could return
   while it still held its files and ports.
-- `moxi config set` (with `--add` and `--remove`), `unset` and `answer` of a setting a
-  module keeps for the operator (`CONFIG_FENCE`, or a table hook's new `person_only` and
-  `preview`) now ask the operator through the launcher's shared approval when the run isn't
-  theirs, and write nothing (exit 75); after a yes, `--request ID` makes that change once.
-  Before, only a run inside an agent's session was refused, and `--add`, `--remove` and a
-  table's row were not judged. A fence that can't be read now refuses the change.
-- `moxi.code`: asking for a Moxi package that isn't installed no longer makes `look`
-  answer `unknown` for a minute. It is no sign of an update until this process loads a
-  file of it. A launcher relaunch on an install without comms, projects or notes went
-  back to its wait each minute because of it, and never restarted the session.
 - `moxi config set`, `unset` and `answer` now refuse to turn a timer on from any run that
   fails the person test (`moxi.terminal.person()`): an agent session, a run with no
   terminal, or a window Moxi started. The same holds for a daemon's switch (its `switch`
@@ -105,13 +285,17 @@
   `scrub_claude(env, *, is_windows=...)`, a copy of an environment without a Claude Code
   session's stamps: every `CLAUDE*` name but those in `CLAUDE_KEEP`, and `AI_AGENT`, names
   compared without case on Windows. The launcher's scrub and sessions' cloud pulls use it.
-- A module can keep a change of its settings for the person at the keyboard: its
-  announcement's new `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json`
-  lists it as `config_fence`) is given the settings as they stand and as the change would
-  leave them, and returns what only the person may do, or None. `moxi config set`,
-  `unset` and `answer` refuse such a change inside an agent's session with exit 3,
-  writing nothing, as they refuse one that turns a timer on. `moxi.config.person_only`
-  asks it. A module with no `CONFIG_FENCE` changes nothing.
+- A module can keep a change of its settings for the operator. Its announcement's new
+  `CONFIG_FENCE` (`"package.module:function"`; `moxi modules --json` lists it as
+  `config_fence`) is given the settings as they stand and as the change would leave them,
+  and returns what only the operator may do, or None; a table hook's new `person_only` and
+  `preview` do the same for a row. From a run that isn't the operator's, `moxi config set`
+  (with `--add` and `--remove`), `unset` and `answer` write nothing and ask the operator
+  through the launcher's shared approval (exit 75); after a yes, the same command with
+  `--request ID` makes that change once. Where nobody can be asked, or the fence can't be
+  read, the change is refused (exit 3) with the command for the operator to run.
+  `moxi.config.person_only` gives a fence's words. A module with no `CONFIG_FENCE` changes
+  nothing.
 - New `moxi.files.windows_retry(step)`: calls `step`, and on Windows tries it again while
   it raises `PermissionError`, for as long as `replace` does, so a read of a file another
   process replaces waits out the replace there. Elsewhere it calls `step` once.
@@ -194,12 +378,7 @@
   observer notices updates before later Moxi imports. Installed files are compared on one
   background worker that neither an import nor a look waits for; a look answers `unknown`
   until it ends. A placed plugin copy can be included in the reading. A RECORD newer than
-  the process on its first read now makes the process `old` without a timestamp tolerance.
-- On Linux, `moxi.code.Held` reads its process's start from `/proc` (start ticks against
-  `/proc/uptime`), floored so it is never later than the true start, instead of psutil's,
-  which can be up to a second early. A process started within about a second after an
-  install no longer reads `old` for that install and restarts once without need. Other
-  systems, and Linux when `/proc` can't be read, keep psutil's start.
+  the process on its first read makes the process `old`.
 - An IPC client's send no longer gives up its write-lock wait a few milliseconds before
   its deadline on Windows under Python 3.13 and later.
 

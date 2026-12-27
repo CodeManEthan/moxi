@@ -61,6 +61,7 @@ when it can't tell or the install would not fix it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -105,6 +106,8 @@ PACKAGE_DIR = ("moxi_turns", "claude")
 PLACED_ROW = "claude placed copy"
 #: The doctor row that reads the placed `endpoint.json`.
 ENDPOINT_ROW = "claude endpoint.json"
+#: The doctor row, on Windows alone, that says why the endpoint can't listen there.
+SOCKET_ROW = "claude session socket"
 #: How each doctor row that speaks of Claude's plugin, its endpoint or its runner says
 #: Claude Code isn't here (`installed`).
 NOT_INSTALLED = "Claude Code is not installed here"
@@ -440,6 +443,10 @@ def installed() -> bool:
 
 
 def _run(argv: list[str]) -> subprocess.CompletedProcess:
+    from .doctor import _READS, _probe_process
+
+    if _READS.get() is not None:
+        return _probe_process(argv, timeout_s=CLAUDE_TIMEOUT_S, env=dict(os.environ))
     return subprocess.run(argv, capture_output=True, text=True, check=False,
                           timeout=CLAUDE_TIMEOUT_S, stdin=subprocess.DEVNULL,
                           env=dict(os.environ))
@@ -604,12 +611,13 @@ def teardown() -> int:
 # -- doctor rows -------------------------------------------------------------------------
 
 
-def rows() -> list:
+def rows(*, read_entry=None, read_version=None) -> list:
     """`check()`'s Claude rows: each plugin's presence and version in the folders a launch
     would use, the placed copy against the package, whether the placed `endpoint.json`
     names the command the config and the environment give now, the leg of the runner
     Claude Code runs at user scope (its cached copy) against the endpoint's, and the
-    Claude Code version against the ones the probes passed.
+    Claude Code version against the ones the probes passed. On Windows a row follows
+    (`_windows_rows`): why the endpoint can't listen, when it can't.
 
     A missing or stale `endpoint.json` fails when the runner is installed at user scope,
     since every such session then runs without turns and nothing but SETUP rewrites the
@@ -619,8 +627,11 @@ def rows() -> list:
     wording (`_not_installed_rows`), a copy left from before included."""
     from moxi.doctor import Row
 
+    from .doctor import _Late, _late_row
+
     if not installed():
         return [*_not_installed_rows(Row, MODULE), _version_row(Row, MODULE)]
+    late_entry = False
     out = []
     try:
         state, detail = placed_copy()
@@ -655,10 +666,55 @@ def rows() -> list:
             problem = ("missing" if written is None else
                        f"names {written.get('command')!r}, but the config and this "
                        f"environment give {want!r}")
-            out.append(_endpoint_file_row(Row, MODULE, problem))
-    out.extend(_installed_runner_rows(Row, MODULE))
-    out.append(_version_row(Row, MODULE))
+            try:
+                out.append(_endpoint_file_row(Row, MODULE, problem, read_entry=read_entry))
+            except _Late:
+                out.append(_late_row(ENDPOINT_ROW))
+                late_entry = True
+    if not late_entry:
+        try:
+            out.extend(_installed_runner_rows(Row, MODULE, read_entry=read_entry))
+        except _Late:
+            out.append(_late_row("claude installed runner"))
+    try:
+        out.append(_version_row(Row, MODULE, read_version=read_version))
+    except _Late:
+        out.append(_late_row("claude code"))
+    if sys.platform == "win32":
+        out.extend(_windows_rows(Row, MODULE))
     return out
+
+
+def _windows_rows(row_type, module) -> list:
+    """The row Windows alone shows: `claude session socket` fails with the reason a trial
+    listen gave (`socket_problem`), and is left out when it listened."""
+    problem = socket_problem()
+    return [] if problem is None else [row_type(module, SOCKET_ROW, "fail", problem)]
+
+
+def socket_problem() -> str | None:
+    """Why the Claude endpoint can't listen here, or None when it can. It tries: a host's
+    run's endpoint (`claude_endpoint.GuardsOnly`) makes a folder of its own under version
+    2's root, listens on `mod.sock` there as the endpoint does
+    (`claude_endpoint.serve_private`), and is closed at once, which removes the folder.
+    The reason is that no Unix sockets open here, that both of `mod.sock`'s paths are too
+    long, or that a folder or the socket can't be made private."""
+    import io
+
+    from . import claude_endpoint, protocol, unix_link
+
+    if sys.platform == "win32" and not unix_link.has_unix_sockets():
+        return "Windows here opens no Unix sockets (version 1803 or later has them)"
+    harness = claude_endpoint.GuardsOnly(io.BytesIO())
+    try:
+        sock = protocol.endpoint_socket(harness.make_dir(), protocol.MOD_SOCK)
+        claude_endpoint.serve_private(harness, sock)
+    except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
+        return f"the endpoint can't listen: {exc}"
+    finally:
+        with contextlib.suppress(Exception):
+            harness.close()
+    return None
 
 
 def _not_installed_rows(row_type, module) -> list:
@@ -841,13 +897,13 @@ def _user_scope_runner() -> bool | None:
 _LEG_LINE = re.compile(r"^const LEG = (\d+)\s*$", re.MULTILINE)
 
 
-def _installed_runner_rows(row_type, module) -> list:
+def _installed_runner_rows(row_type, module, *, read_entry=None) -> list:
     """The runner Claude Code runs at user scope is its cached copy, not the placed one:
     one row comparing that copy's leg with the endpoint's. No row when the runner is not
     installed at user scope or Claude Code cannot say."""
     from .claude_leg import LEG
 
-    entry = _user_scope_entry()
+    entry = _user_scope_entry() if read_entry is None else read_entry()
     if not entry:
         return []
     name = "claude installed runner"
@@ -875,8 +931,12 @@ def _installed_runner_rows(row_type, module) -> list:
                 "moxi install turns")]
 
 
-def _endpoint_file_row(row_type, module, problem: str):
-    installed = _user_scope_runner()
+def _endpoint_file_row(row_type, module, problem: str, *, read_entry=None):
+    if read_entry is None:
+        installed = _user_scope_runner()
+    else:
+        entry = read_entry()
+        installed = None if entry is None else bool(entry)
     if installed:
         return row_type(module, ENDPOINT_ROW, "fail",
                    f"{problem}: {RUNNER}@{MARKETPLACE} is installed at user scope, so "
@@ -890,12 +950,12 @@ def _endpoint_file_row(row_type, module, problem: str):
                f"in {ENDPOINT_ENV} and needs no file", "moxi install turns")
 
 
-def _version_row(row_type, module):
+def _version_row(row_type, module, *, read_version=None):
     claude = _claude()
     if claude is None:
         return row_type(module, "claude code", "off", "`claude` is not on PATH")
     try:
-        done = _run([claude, "--version"])
+        done = _run([claude, "--version"]) if read_version is None else read_version()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return row_type(module, "claude code", "fail", f"`claude --version` failed: {exc}")
     version = (done.stdout.split() or ["?"])[0]

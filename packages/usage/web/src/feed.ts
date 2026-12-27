@@ -336,6 +336,9 @@ export interface Report<R, T extends Sums = Sums> {
   marks_reason?: string | null;
   /** `/api/session`'s session; null when no one harness holds a session of that id. */
   ref?: SessionRef | null;
+  /** `/api/session`'s word on a stored cloud copy: what sessions says it lacks, a line
+   * each; empty for a session that is no copy, and absent from an older server. */
+  lower_bound?: string[];
 }
 
 /** One transcript lane of `/api/status`. */

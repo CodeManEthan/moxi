@@ -30,12 +30,16 @@
 // `<moxi-ui-tabs>` with its `<moxi-ui-tab>` children, a strip of tabs, `<moxi-ui-meter>`,
 // a small bar with one or more ticks, `<moxi-ui-spark>`, a sparkline, `<moxi-ui-popover>`,
 // a box that hangs beside a control, `<moxi-ui-switch>` with its `<moxi-ui-segment>`
-// children, a segmented switch, `<moxi-ui-frame>`, a list with a pane beside it,
+// children, a segmented switch, `<moxi-ui-toggle>`, an on/off switch, `<moxi-ui-frame>`, a list with a pane beside it,
 // `<moxi-ui-harness>`, the mark of the harness a session runs on, `<moxi-ui-icon>`, one
 // small line glyph, `<moxi-ui-empty>`, what an empty section draws, `<moxi-ui-notice>`,
 // a failure or waiting notice, and `<moxi-ui-markdown>`, the safe Markdown reader, so every
 // page can use them. `kitStyles` draws the kit's page header, sections, tables, chips,
 // buttons, tiles and links, for a page to add to its own shadow root.
+//
+// It also defines `<moxi-ui-pin>`, the control a page puts in a row to pin the thing the
+// row shows, and holds the shell's pins for the tab: `pins`, `pin` and `unpin`, which share
+// one subscription to the topic `ui.pins` while any caller listens.
 
 import { defineConfirm } from "./confirm.ts";
 import { DESK_RUN, isConfirmed, isSheetLines, MAY_HAVE_ACTED, mintKey, outcomeOf, pagePath, SIGNED_OUT } from "./confirm-model.ts";
@@ -60,14 +64,17 @@ import { defineHarness } from "./harness.ts";
 import { defineIcon, ICON_NAMES as ICONS } from "./icon.ts";
 import { defineEmpty } from "./empty.ts";
 import { defineNotice } from "./notice.ts";
+import { definePin, pinLabel, pinsOf, refusalText } from "./pin.ts";
 import { kitSheet } from "./kit.ts";
 import { defineSpark } from "./spark.ts";
 import { definePopover } from "./popover.ts";
 import { defineSwitch } from "./switch.ts";
+import { defineToggle } from "./toggle.ts";
 import { apiTarget, checkAttributes, checkName, panelTarget, scriptUrl } from "./rules.ts";
 import { boot, where } from "./shell.ts";
 import { panels as sidePanels } from "./panels.ts";
 import { reviewOf } from "./review-model.ts";
+import { panelBlocks, pinKinds } from "./views.ts";
 import { hold, holds } from "./takeover.ts";
 import { duration as durationOf, times as timesOf, timesFor as timesForOf } from "./times.ts";
 import { POP_OUT_HEIGHT_PX, POP_OUT_WIDTH_PX, readBackInto, windowName, windowPath } from "./window-model.ts";
@@ -123,10 +130,20 @@ export interface ComponentInfo {
    * component, the kinds of thing it draws and takes facts about: a session (by claim)
    * or a harness (by name). Null on any other component, and on one that takes no facts. */
   about: Array<"session" | "harness"> | null;
+  /** The side panel on Home a block takes a place in; null on any other component. */
+  panel: "left" | "right" | null;
+  /** On a panel block, the glyph its section's heading and strip item show; on a block
+   * with `pin_kind`, the glyph of its kind; null for none. */
+  icon: string | null;
+  /** The kind of pin a block draws a pin's row of: with its attribute `key` set it draws
+   * the row of that one pin, and with `find` set and no `key` it is asked what can be
+   * pinned that fits the text in `find`. Null on any other component. */
+  pin_kind: string | null;
   /** A page's group in the band of pages; null on a component that is no page. */
   group: "daily" | "setup" | null;
-  /** From 0 to 999, lower first: a page's place in its group, a main piece's rank or a
-   * row's place among rows. Null on any other component. */
+  /** From 0 to 999, lower first: a page's place in its group, a main piece's rank, a
+   * row's place among rows or a panel block's place in its side. Null on any other
+   * component. */
   order: number | null;
   /** The modules whose presence takes a page's entry out of the band; its address still
    * opens it. Null on a component that is no page. */
@@ -649,6 +666,29 @@ export interface SwitchChange {
   value: string;
 }
 
+/**
+ * `<moxi-ui-toggle>`, an on/off switch, defined by this script; for one choice of a few,
+ * take `<moxi-ui-switch>`. It draws what it carries and decides nothing:
+ *
+ * - the element itself is the switch: `role="switch"`, `aria-checked`, its name and its
+ *   one tab stop are on it, beside the page's own attributes.
+ * - `on` present, it is on: its ground and edge `--moxi-text`, its knob at the right;
+ *   absent, it is off, edged in `--moxi-text-dim`, its knob at the left. With
+ *   `tone="danger"` it is `--moxi-danger` while on; any other tone draws as unset.
+ * - `label` names it, as `aria-label`; unset or blank, the name the page gave it stands.
+ *   `disabled` takes its tab stop away, marks it `aria-disabled` and sends nothing.
+ * - a click, or Space or Enter pressed once with no modifier, sends `moxi-toggle-change`
+ *   with the state asked for, bubbling and crossing shadow roots. The page sets or takes
+ *   away `on`; the toggle never changes by itself. Space does not scroll the page.
+ * - it is 36 by 20 px; `hidden` hides it.
+ */
+export interface ToggleElement extends HTMLElement {}
+
+/** The detail of `moxi-toggle-change`: the state a press asked for. */
+export interface ToggleChange {
+  on: boolean;
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     "moxi-ui-markdown": MarkdownElement;
@@ -668,6 +708,7 @@ declare global {
     "moxi-ui-popover": PopoverElement;
     "moxi-ui-switch": SwitchElement;
     "moxi-ui-segment": SegmentElement;
+    "moxi-ui-toggle": ToggleElement;
   }
 }
 
@@ -696,6 +737,25 @@ export interface ToastAction {
 /** A toast that is shown: `close()` takes it away at once. */
 export interface ToastHandle {
   close(): void;
+}
+
+/** One of the shell's pins, as `pins` gives it. */
+export interface Pin {
+  /** Lower-case words joined by hyphens: the kind of thing pinned. */
+  kind: string;
+  /** The thing's id within its kind. */
+  key: string;
+  /** The words a page shows for it. */
+  label: string;
+  /** When it was pinned, UTC, `YYYY-MM-DDTHH:MM:SSZ`. */
+  at: string;
+}
+
+/** What `pin` and `unpin` resolve with: `ok`, or the refusal's words in `text` ("" when
+ * `ok`). */
+export interface PinAnswer {
+  ok: boolean;
+  text: string;
 }
 
 /** The `localStorage` item that holds the session key the sign-in page stored. */
@@ -1416,6 +1476,165 @@ async function startWorker(): Promise<void> {
   if (why === "refused" || why === "redundant") console.warn("moxi: the gateway's worker didn't take this tab:", why);
 }
 
+// --- pins -------------------------------------------------------------------------------
+
+/** The pins last heard, as `same` spells them, while any caller of `pins` listens; null
+ * before the first value and while none listens. */
+let pinsText: string | null = null;
+let pinsHeld: Pin[] = [];
+const pinsCallers = new Set<{ fn: (pins: Pin[]) => void }>();
+let pinsStop: (() => void) | null = null;
+let pinsPushRevision = 0;
+/** The whole value last heard, `{pins, state, aside}`, for the shell's Pinned section,
+ * which shares the one subscription with `pins`; null before the first value. */
+let pinsWholeText: string | null = null;
+let pinsWholeHeld: PinsValue | null = null;
+const pinsWholeCallers = new Set<{ fn: (value: PinsValue) => void }>();
+
+/** Takes a value of `ui.pins`, or the pin act's answer, and tells each caller of `pins`
+ * when its list differs from the one last heard, and each caller of `pinsValue` when the
+ * whole value does. */
+function takePins(value: unknown): void {
+  if (pinsStop === null) return;
+  const list = pinsOf(value);
+  if (list === null) return;
+  const whole = pinsValueOf(list, value);
+  const wholeText = same(whole);
+  if (wholeText !== pinsWholeText) {
+    pinsWholeText = wholeText;
+    pinsWholeHeld = whole;
+    for (const caller of [...pinsWholeCallers]) caller.fn(copyPinsValue(whole));
+  }
+  const text = same(list);
+  if (text === pinsText) return;
+  pinsText = text;
+  pinsHeld = list;
+  for (const caller of [...pinsCallers]) caller.fn(pinsHeld.map((item) => ({ ...item })));
+}
+
+/** A TypeError unless `value` is a string that is not blank. */
+function wordArgument(call: string, name: string, value: unknown): void {
+  if (typeof value !== "string" || value.trim() === "") throw new TypeError(`${call} takes ${name} as a string that is not blank`);
+}
+
+/**
+ * Calls `fn` with the shell's pins, `[{kind, key, label, at}]` in their order: now, when
+ * the tab has heard them, and at every change from the push topic or an act. Gives the
+ * function that ends it; call it in `disconnectedCallback`. Every caller of a tab shares
+ * one subscription to `ui.pins`, open while at least one listens. It shows nothing. Throws
+ * a TypeError when `fn` is no function.
+ */
+export function pins(fn: (pins: Pin[]) => void): () => void {
+  if (typeof fn !== "function") throw new TypeError("pins takes a function");
+  const caller = { fn };
+  pinsCallers.add(caller);
+  if (pinsStop === null) openPins();
+  else if (pinsText !== null) fn(pinsHeld.map((item) => ({ ...item })));
+  return () => {
+    if (pinsCallers.delete(caller)) closePins();
+  };
+}
+
+/** The shell's pins with the file's state, `{pins, state, aside}`, as `/m/ui/api/pins`
+ * gives them. */
+interface PinsValue {
+  pins: Pin[];
+  state: "ok" | "unreadable" | "aside" | "unavailable";
+  aside: string | null;
+}
+
+function pinsValueOf(list: Pin[], value: unknown): PinsValue {
+  const record = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  const state = record.state === "unreadable" || record.state === "aside" || record.state === "unavailable"
+    ? record.state : "ok";
+  return { pins: list, state, aside: typeof record.aside === "string" ? record.aside : null };
+}
+
+function copyPinsValue(value: PinsValue): PinsValue {
+  return { ...value, pins: value.pins.map((item) => ({ ...item })) };
+}
+
+/** Opens the tab's one subscription to `ui.pins`. */
+function openPins(): void {
+  // Held before the subscription opens, so a value it gives at once is taken.
+  pinsStop = () => {};
+  pinsStop = subscribe("ui", "pins", (value) => {
+    pinsPushRevision += 1;
+    takePins(value);
+  });
+}
+
+/** Ends the subscription once no caller of `pins` or `pinsValue` listens. */
+function closePins(): void {
+  if (pinsCallers.size > 0 || pinsWholeCallers.size > 0 || pinsStop === null) return;
+  pinsStop();
+  pinsStop = null;
+  pinsText = null;
+  pinsHeld = [];
+  pinsWholeText = null;
+  pinsWholeHeld = null;
+}
+
+/** As `pins`, with the whole value: calls `fn` with `{pins, state, aside}` now, when the
+ * tab has heard it, and at every change, on the subscription `pins` shares. For the
+ * shell's Pinned section. */
+function pinsValue(fn: (value: PinsValue) => void): () => void {
+  const caller = { fn };
+  pinsWholeCallers.add(caller);
+  if (pinsStop === null) openPins();
+  else if (pinsWholeHeld !== null) fn(copyPinsValue(pinsWholeHeld));
+  return () => {
+    if (pinsWholeCallers.delete(caller)) closePins();
+  };
+}
+
+async function pinAct(body: Record<string, string>): Promise<PinAnswer> {
+  const revision = pinsPushRevision;
+  const answer = await api("ui", "api/pin", body);
+  if (answer.status !== 200) return { ok: false, text: refusalText(answer.status, answer.data) };
+  // A push heard while the act was out may already give a later state.
+  if (revision === pinsPushRevision) takePins(answer.data);
+  return { ok: true, text: "" };
+}
+
+/**
+ * Pins the thing of `kind` and `key` under `label`, at the end of the shell's pins; one
+ * pinned already keeps its place and takes `label`. Labels over 200 characters end with
+ * an ellipsis in place of the 200th character. Any kind is kept. Resolves with
+ * `{ok, text}`. If the result is unknown, `text` asks you to check the pin before trying
+ * again, as in `No answer from the shell. Look whether it is pinned before you try again.`
+ * A refusal gives its words in `text`. Callers of `pins` hear the act's list if no push
+ * came in while the request was out. It shows nothing. Throws a TypeError for an argument
+ * that is not a string, or is blank.
+ */
+export async function pin(kind: string, key: string, label: string): Promise<PinAnswer> {
+  wordArgument("pin", "kind", kind);
+  wordArgument("pin", "key", key);
+  wordArgument("pin", "label", label);
+  return await pinAct({ act: "add", kind, key, label: pinLabel(label) });
+}
+
+/** Unpins the thing of `kind` and `key`; one that is not pinned is no error. Resolves and
+ * throws as `pin` does. */
+export async function unpin(kind: string, key: string): Promise<PinAnswer> {
+  wordArgument("unpin", "kind", kind);
+  wordArgument("unpin", "key", key);
+  return await pinAct({ act: "remove", kind, key });
+}
+
+/** Moves the pin of `kind` and `key` before the pin `before` names, or to the end for
+ * null. When either is gone nothing changes. Resolves as `pin` does, and the list takes
+ * the act's answer only if no push came in while it was out. For the shell's Pinned
+ * section. */
+async function movePin(kind: string, key: string, before: { kind: string; key: string } | null): Promise<PinAnswer> {
+  const body: Record<string, string> = { act: "move", kind, key };
+  if (before !== null) {
+    body.before_kind = before.kind;
+    body.before_key = before.key;
+  }
+  return await pinAct(body);
+}
+
 // --- start ------------------------------------------------------------------------------
 
 defineForm(installed);
@@ -1433,6 +1652,19 @@ defineNotice();
 defineSpark();
 definePopover();
 defineSwitch();
+defineToggle();
+definePin({
+  gateway,
+  announced: (kind) => pinKinds(view.modules).some((item) => item.kind === kind),
+  onModules: (fn) => {
+    watchers.add(fn);
+    return () => { watchers.delete(fn); };
+  },
+  pins,
+  pin,
+  unpin,
+  toast,
+});
 if (here.gateway) await startWorker();
 push.start();
 // `Back into the page` in a pop-out this window opened shows that route here.
@@ -1470,6 +1702,14 @@ if (document.getElementById("moxi-shell") !== null) {
       refused: item.refused.find((comp) => comp.name === "page")?.reason ?? null,
     })),
     known: (module) => row(module) !== undefined,
+    blocks: () => panelBlocks(view.modules),
+    pinKinds: () => pinKinds(view.modules),
+    pinsValue,
+    pin,
+    unpin,
+    move: movePin,
+    toast,
+    clock: (dueMs) => new WaitClock(dueMs),
     onModules: (fn) => watchers.add(fn),
     onSession: (fn) => {
       sessionWatchers.add(fn);

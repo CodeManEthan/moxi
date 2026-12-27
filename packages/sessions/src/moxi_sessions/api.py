@@ -1,4 +1,4 @@
-"""sessions' interfaces 2 to 21, the module other Moxi modules import
+"""sessions' interfaces 2 to 22, the module other Moxi modules import
 (`moxi_sessions.api`).
 
 Interface 3 is interface 2 plus `retention()` and `Retention`; interface 4 is interface 3
@@ -67,7 +67,8 @@ read (`last_context`, `first_context` and `ContextSize`), and GitHub Copilot CLI
 harness (`copilot`): its sessions found, listed and read, a helper's lines read as the
 helper's source (the session's file and its `agent_id`), its helpers in `subagents()`,
 and `helpers=True` on `records` and `records_since`, which reads every agent's lines of
-a Copilot file, each record naming its agent.
+a Copilot file, each record naming its agent. Interface 22 is interface 21 plus one kept
+line for a session, `save_description` and `descriptions`.
 A caller loads sessions with the newest interface whose names it uses, or whose readers
 it relies on.
 
@@ -131,6 +132,19 @@ Reading one source (`Read`, `Back`, `LastRequest`, `Batch`, `Window`):
   `helpers` as `records` takes it.
 * `window(source, *, turns=5, before=None, limit=WINDOW_LIMIT)`: the last turns, with a
   position to page back.
+
+A session's description (interface 22; `moxi_sessions.descriptions` says how a line is
+made and kept):
+
+* `save_description(harness, session_id, text)`: keep one short line for a session, made
+  from `text`: one line, redacted when secrets is installed, at most 120 characters. True
+  when the store holds it, False when there is no line or it can't be kept. The wait for
+  another process that holds the store ends after about a second; the redaction before it
+  has no limit, and can take some seconds on secrets' fallback engine.
+* `descriptions(keys, *, timeout_s)`: the kept lines of the sessions `keys` names as
+  `(harness, session_id)` pairs, by pair, redacted again; `{}` when the store is missing
+  or can't be read, and while a cut list is configured. The call ends at `timeout_s`,
+  with `{}` when the answer isn't there, loading secrets and the redaction included.
 
 Archive folders (interface 6; `moxi_sessions.archives` says how a folder answers):
 
@@ -309,6 +323,7 @@ _HOMES: dict[str, str] = {
     **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
+    **dict.fromkeys(("save_description", "descriptions"), "descriptions"),
     **dict.fromkeys(("turn_end", "TurnEnd"), "turnend"),
     **dict.fromkeys(("retention", "Retention"), "retention"),
     **dict.fromkeys(("sessions_list", "sessions_more", "sessions_newest",

@@ -119,14 +119,59 @@ export function cardPath(key: string): string {
 
 // -- the add form ---------------------------------------------------------------------------
 
-/** What the add form holds, as typed. */
+/** What the add form holds, as typed. `named` becomes true once someone types in the name
+ * field, and stays true until the form resets so the folder never overwrites it again. */
 export interface AddForm {
   key: string;
   root: string;
+  named?: boolean;
   kind: string;
   lead: string;
   notesRoot: string;
   create: boolean;
+}
+
+/** `form` after the folder field changed to `root`: clears an auto-filled name when the
+ * folder is emptied; otherwise `/api/folder` fills the name once it answers. A name
+ * someone has typed is never overwritten. */
+export function rootTyped(form: AddForm, root: string): AddForm {
+  if (form.named === true) return { ...form, root };
+  return root.trim() === "" ? { ...form, root, key: "" } : { ...form, root };
+}
+
+/** `form` after `/api/folder` answered for the folder currently in the field: fills `key`
+ * from `answer.key` (or `""` when the last segment isn't a valid key) unless someone has
+ * typed a name, in which case `key` is never overwritten. */
+export function folderFilled(form: AddForm, answer: { key: string | null }): AddForm {
+  return form.named === true ? form : { ...form, key: answer.key ?? "" };
+}
+
+/** `form` after someone typed `key` in the name field: marks `named` so the folder never
+ * overwrites the name again for this form. */
+export function keyTyped(form: AddForm, key: string): AddForm {
+  return { ...form, key, named: true };
+}
+
+/** The dim line under `Name` on `<moxi-projects-add>`: says when `/api/folder` reported
+ * the name is already taken, else that it was taken from the folder while untouched. */
+export function addNameLine(form: AddForm,
+                            answer: { key: string | null; taken: boolean | null } | null): string {
+  if (answer !== null && answer.taken === true && answer.key !== null
+      && form.key.trim().toLowerCase() === answer.key.toLowerCase()) {
+    return "That name is taken.";
+  }
+  if (form.named !== true && form.key !== "") {
+    return "Taken from the folder. Change it if you like.";
+  }
+  return "";
+}
+
+/** Hint under the folder field for kinds whose contributing module may supply a default
+ * root; null for built-in kinds (`projects`) and while kinds are unknown. */
+export function folderHint(kinds: Kinds | null, name: string): string | null {
+  const kind = kindOf(kinds, name);
+  if (kind === null || kind.module === "projects") return null;
+  return "Leave it empty when the kind's module gives one.";
 }
 
 /** The kind the form starts with: `wanted` when it is one of the kinds, else the default
@@ -265,7 +310,7 @@ export function addSaid(acted: Acted<Added>, created: boolean): AddSaid {
 
 /** An empty form, with `kind`. */
 export function emptyForm(kind: string): AddForm {
-  return { key: "", root: "", kind, lead: "", notesRoot: "", create: false };
+  return { key: "", root: "", named: false, kind, lead: "", notesRoot: "", create: false };
 }
 
 // -- the page -------------------------------------------------------------------------------

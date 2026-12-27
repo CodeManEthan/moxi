@@ -114,7 +114,7 @@ The session's capabilities:
 | `fork` | yes | no | no | no | no | no | no | no | no | no | `fork` |
 | `guards` | yes | yes | no | profile | profile | profile | profile | profile | profile | profile | the guard list runs at the session's tool calls |
 | `interaction-guards` | no | no | no | profile | profile | profile | profile | profile | profile | profile | policy guards at ACP interaction points |
-| `interactions` | no | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
+| `interactions` | yes | no | no | profile | profile | profile | profile | profile | profile | profile | the `interaction.*` methods and notifications |
 | `keep` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `keep` on `deliver`, `fork` and `fork.continue`, and `ack` |
 | `mcp-token` | no | yes | no | no | no | no | no | no | no | no | `mcp.reload` |
 | `only-if-idle` | yes | yes | yes | yes | yes | yes | yes | yes | yes | yes | `deliver` with `only_if_idle` |
@@ -251,8 +251,9 @@ is null but for a `fork`'s. turns never acts on a
   answer within the bound, `failed` when its read failed (the line to the harness closed,
   or it answered with an error or with something that could not be read); null when it
   answered.
-- `interactions` is the count of open interactions; null where the session offers no
-  `interactions` capability.
+- `interactions` is the count of open interactions a caller can answer, each with
+  options or a schema; null where the session offers no `interactions` capability, and
+  for Claude Code, whose interactions none can answer here.
 - An endpoint of an older turns sends none of `ended_at`, `box` and `live_error`, and
   `moxi_turns` reads each as null. They are added result fields a caller of this version
   can ignore, so the version stays 2 (see "Versions"). From such an endpoint a null
@@ -1088,7 +1089,22 @@ report` command calls it.
 {interaction, option?, action?, content?}` answers one: `{taken}`, false when it already
 closed. It carries no author: the endpoint records `socket` for this path and `policy`
 for its own answers. A permission takes one of its own `option` ids; a question takes
-`accept` with `content`, `decline` or `cancel`.
+`accept` with `content`, `decline` or `cancel`. A record with neither options nor a
+schema can't be answered here, and `interaction.answer` answers it `{taken: false}`.
+
+Claude Code's interactions are its open permission prompts and questions, as its runner
+reports them (`asks`). Each is answered in Claude Code's own window: its record has `options`
+`[]` and `schema` null, and `interaction.answer` never takes it. Its id is `claude:` and
+the runner's id; `title` is the command's first line, the first question, `a plan to
+approve`, the tool's name, or for a prompt the runner saw no request for, Claude Code's
+own word for the wait (`permission prompt`, `input needed`, `sandbox request`, `worker
+request` or `goal proposal`); `detail` is `{kind, rawInput}`, the tool's name and its
+input, the title and the input's text cut at 8000 characters; `turn_id` is null. It opens
+with an `interaction.opened` notification and closes with `interaction.closed`, `how`
+`closed` and `by` null, since Claude Code doesn't say who answered; no listener hears
+either. Every open one closes when a report from the runner is lost and when the session
+id changes; the runner then sends its whole set again. A Claude Code without the
+`session.state` event (2.1.296, for one) opens none, since the runner hears no wait there.
 
 ### `chat`
 
@@ -1112,7 +1128,9 @@ replay once, so the chat shows what came before; a replay that fails is asked ag
 the next read. An item is `{id, kind, at, cursor, ...}`, `kind` being `message` (with
 `role` `user` or `agent`, and for a delivery its `delivery` and `state`: `queued`,
 `delivered`, `steered`, `held` or `failed`, with `reason`), `thought`, `plan`, `tool`
-(its `status`, `input`, `content` and `locations`; `status` reads `unknown` for a
+(its `status`, `input`, `content` and `locations`, and with `content` a bool
+`content_ran`: whether the call had run or was running when the agent wrote that content,
+since an agent may write a call's input there before it runs; `status` reads `unknown` for a
 subagent's call still open when the prompt's response comes, or when a turn the agent began
 is released, where the harness tells no more of a subagent after its prompt (OpenCode 2):
 it says neither that the call finished nor that it runs, and a later update for the call

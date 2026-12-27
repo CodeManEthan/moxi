@@ -127,7 +127,7 @@ def test_turns_runs_it_and_denies_with_its_text():
 
 def _job(tmp_path, target):
     return SimpleNamespace(job_id="j7", settings={"target": target}, runs=[], brief="b",
-                           actor="t", cwd=str(tmp_path), seq=1,
+                           actor="t", cwd=str(tmp_path), seq=1, notify=None,
                            created_at="2035-06-15T12:00:00.000001Z")
 
 
@@ -276,7 +276,7 @@ def test_a_failing_git_status_records_and_sends_nothing(usage, brief, tmp_path,
                                                         monkeypatch):
     job = started(usage, brief, tmp_path, git_dir=True)
     (Path(job.cwd) / "x.py").write_text("x\n")
-    monkeypatch.setattr(tick, "uncommitted", lambda work_dir: None)
+    monkeypatch.setattr(tick, "uncommitted", lambda work_dir, reads=None: None)
     end_row(job.request_id, 0)
     comms = Comms()
     run_tick(usage, comms=comms)

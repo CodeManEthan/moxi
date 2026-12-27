@@ -217,6 +217,19 @@ def _never(cmd, *, env=None, timeout=None):
     raise AssertionError(f"no supervisor call: {cmd}")
 
 
+#: The domain as `launchctl print gui/501` prints it, with the login's audit session.
+DOMAIN_PRINT = "gui/501 = {\n\tsecurity context = {\n\t\tasid = 100008\n\t}\n}\n"
+
+
+def _login_reads(cmd, *, env=None, timeout=None):
+    """The reads of the login a launchd put-back's mark names, and no other call."""
+    if cmd == ["sysctl", "-n", "kern.bootsessionuuid"]:
+        return _ran(cmd, "6F1A2B3C-0000-4000-8000-000000000001\n")
+    if cmd == ["launchctl", "print", "gui/501"]:
+        return _ran(cmd, DOMAIN_PRINT)
+    raise AssertionError(f"no supervisor call but the login's reads: {cmd}")
+
+
 def test_a_launchd_label_reads_its_plist_key_by_key(tmp_path):
     body = {"Label": "com.you.backup", "ProgramArguments": ["/opt/backup", "--all"],
             "StartCalendarInterval": {"Hour": 3, "Minute": 0},
@@ -509,7 +522,8 @@ def test_launchd_put_back_copies_and_restores_the_whole_plist(tmp_path):
                               "EnvironmentVariables": {"LEVEL": "9"}})
     path.write_bytes(current)
     with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
-        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=_never)
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_login_reads)
     assert result.ok and result.restored == (path,)
     assert plistlib.loads(path.read_bytes())["ProgramArguments"] == old_argv
     assert plistlib.loads(result.copies[0].read_bytes())["EnvironmentVariables"] == {
@@ -695,7 +709,8 @@ def test_launchd_put_back_returns_a_failed_restore_write(tmp_path, monkeypatch):
         (_ for _ in ()).throw(OSError("read-only")) if target == path
         else real(target, data, **kw)))
     with _backend.use(LaunchdBackend(agents=tmp_path, uid=501)):
-        result = units.put_back("demo", "backup", keep=tmp_path / "keep", runner=_never)
+        result = units.put_back("demo", "backup", keep=tmp_path / "keep",
+                                runner=_login_reads)
     assert not result.ok and "read-only" in result.problem
     assert len(result.copies) == 1 and result.restored == () and result.left == (path,)
 
@@ -818,3 +833,29 @@ def test_a_systemd_socket_daemon_is_recorded_whole_and_put_back_whole(tmp_path):
 
     io.delete(sockets)  # the daemon no longer listens: its socket files leave the record
     assert units.written("demo", "relay").files == ((service, service_text),)
+
+
+# -- moxi.units.schedule ---------------------------------------------------------------------
+
+def test_schedule_reads_the_timer_once_through_the_backend_here(tmp_path):
+    manager = Manager(schedule="OnCalendar=Mon,Tue *-*-* 03:15:00")
+    with _backend.use(SystemdBackend(tmp_path)):
+        read = units.schedule("backup.timer", runner=manager)
+    assert (read.ref, read.backend, read.at, read.days, read.every, read.text) == (
+        "backup.timer", "systemd", (), (), None,
+        "Mon,Tue *-*-* 03:15:00, AccuracyUSec=1min, Persistent=yes")
+    assert len(manager.calls) == 1 and manager.calls[0][-1] == "backup.timer"
+
+
+def test_schedule_gives_the_failed_read_and_the_fences_refusal_as_a_problem(tmp_path):
+    with _backend.use(SystemdBackend(tmp_path)):
+        failed = units.schedule("backup.timer", runner=Manager(fail="Access denied"))
+        refused = units.schedule("-x.timer", runner=Manager())
+    assert "Access denied" in failed.problem and failed.at == ()
+    assert refused.problem.startswith("-x.timer: ") and refused.problem.endswith("; not read")
+
+
+@pytest.mark.parametrize("ref", ["", " a.timer", 3])
+def test_schedule_refuses_a_ref_that_is_no_name(ref):
+    with pytest.raises(ValueError):
+        units.schedule(ref)

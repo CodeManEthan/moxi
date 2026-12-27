@@ -5,13 +5,15 @@ host (`moxi-turns-terminal-host`) behind it.
 
     moxi comms acp --harness H --name NAME [--scope SCOPE | --global]
                    [--project KEY] [--director NAME]... [--no-policy-directors]
+                   [--steered-by WHO] [--lead NAME]
                    [--cwd DIR] [--resume SESSION] [--instructions-file F]
                    [--mode MODE] [--keep-stricter] [--needs-guards]
                    [--model M] [--effort E] [--add-dir D]... [--off-posture]
-                   [--agent-arg WORD]... [--dry-run]
+                   [--agent-arg WORD]... [--comms-tools] [--dry-run]
 
     moxi comms terminal --harness H --name NAME [--scope SCOPE | --global]
                         [--project KEY] [--director NAME]... [--no-policy-directors]
+                        [--steered-by WHO] [--lead NAME]
                         [--cwd DIR] [--instructions-file F] [--dry-run]
                         -- COMMAND...
 
@@ -19,6 +21,21 @@ The host is a value of the launch (`Host`): its console script, the words the wr
 gives it, and, for the terminal host, the tool's own command line after `--`, passed on
 untouched. Both commands share the plan, the bind, the claim, the 15 s wait and the exit
 codes.
+
+`--steered-by anyone|director|nobody` and `--lead NAME` are comms' own options on both,
+as on the other wrappers (`session.add_steering_flags`): who may steer the session, whose
+message sent with `--steer` goes into its running turn (`directors.may_steer`), and
+who leads it where the launch declares no director. Without `--lead`, a launch typed in
+an agent's shell is led by that agent (`session.lead_for`). The wrapper finds the lead
+in `plan` before anything starts. Neither option goes to the host. Both reach the
+adapter and the session's environment (`MOXI_COMMS_STEERED_BY`, `MOXI_COMMS_LEAD`), and
+the plan prints who they come to. On `acp` a message goes in mid-turn only where turns'
+ACP host offers `steer`, which it does for a harness whose profile has `steer` or
+`steer_prompt` (`acp_steers`); elsewhere every message waits for the turn's end. On
+`terminal` both stand before the `--`; the tool's own words after it are untouched.
+The terminal adapter puts one message at a time in and none into a running turn, so
+there the setting is kept, stamped and printed, and decides nothing. `--resume` keeps
+what its own launch line names: comms stores no launch.
 
 On `acp` the person sits in the session through the Sessions page chat. comms binds the
 name with the daemon before `moxi-turns-acp-host` starts, forks `AcpAdapter` to deliver
@@ -28,7 +45,10 @@ and never start the host, and a name another session holds ends the launch with
 `moxi.exit.REFUSED` (3) and the daemon's words, before the host starts. The host's own options (`ACP_WRAPPER_FLAGS`) are handed on as
 given, each `--agent-arg` as one word (`--agent-arg=WORD`) so that a word starting with a
 dash reaches the agent; the host judges them and refuses what it doesn't take in its own
-words. An Antigravity launch that asks for its `auto` mode and carries comms' tools is
+words. Every launch on `acp` that comms' daemon serves the tools to gets them
+(`shell_send.on_acp_host`: its modes can change in the session, and its host may put
+each call to a person); `--comms-tools` asks for them all the same. An Antigravity launch
+that asks for its `auto` mode and carries comms' tools is
 stamped `MOXI_COMMS_SHELL_REACH=off`: that mode runs shell commands in the OS sandbox, so
 the session is taught comms' tools only.
 
@@ -44,7 +64,9 @@ host's own words and exit code, after the bind; the adapter then lets the name g
 Layer one is written to a private instructions file (`0600`) for every harness but
 Claude Code on `acp`, which receives layer one and per-prompt roster deltas from comms'
 turns listener (`moxi_comms.listener:answer`). Any caller `--instructions-file` is joined
-after layer one so a seat's text never hides it.
+after layer one so a seat's text never hides it. A launch that goes without comms' start
+text (`context.leaves_start_text_out`) gets no such file: the host is given the caller's
+own file as it is, or none.
 """
 
 from __future__ import annotations
@@ -67,8 +89,10 @@ from moxi import paths as moxi_paths
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
-from ..context import BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form, own_comms
-from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
+from ..constants import ACP_READY_WAIT_S, ACP_WRAPPER_FLAGS
+from ..context import (BARE_COMMS, COMMAND_ENV, PATH_CLASS_ENV, layer_one_form,
+                       leaves_start_text_out, own_comms)
+from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import acp as acp_mod
 from . import codex as codex_mod
@@ -76,7 +100,8 @@ from . import hosted_wrapper
 from .acp import AcpAdapter, AcpAgent
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
-from .session import MINTED_AT_LAUNCH, stamp_tools, tools_endpoint, tools_off
+from .session import (MINTED_AT_LAUNCH, add_comms_tools_flag, add_steering_flags, lead_for,
+                      stamp_tools, tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller
 
 PROG = "moxi-comms-acp"
@@ -88,23 +113,9 @@ TERMINAL_HOST = "moxi-turns-terminal-host"
 #: The turns interface the terminal host's calls (`Session.put_in`, `Session.shown`) need.
 TERMINAL_TURNS_INTERFACE = 12
 #: How long the wrapper waits for the adapter's word, in seconds.
-READY_WAIT_S = 15.0
+READY_WAIT_S = ACP_READY_WAIT_S
 #: Layer one's file, in the session's runtime directory.
 INSTRUCTIONS_NAME = "instructions.md"
-#: The options `moxi comms acp` hands to turns' ACP host as given (`_host_flags`). Not
-#: in it: comms' own options, and `--harness`, `--cwd` and `--instructions-file`, which
-#: the wrapper reads itself.
-ACP_WRAPPER_FLAGS = frozenset({
-    "--add-dir",
-    "--agent-arg",
-    "--effort",
-    "--keep-stricter",
-    "--mode",
-    "--model",
-    "--needs-guards",
-    "--off-posture",
-    "--resume",
-})
 #: The harness and the mode whose shell can't be shown to reach comms: a launch of
 #: them that carries comms' tools is taught the tools only.
 SANDBOXED_SHELL = ("antigravity", "auto")
@@ -145,8 +156,6 @@ class Launch(hosted_wrapper.HostedLaunch):
 
     #: The caller's own instructions text, joined after layer one; None for none.
     caller_instructions: str | None = None
-    #: The caller's instructions file path, kept when layer one is not written here.
-    caller_instructions_path: str | None = None
     #: The host the launch runs behind.
     host: Host = ACP
     #: The tool's own command line, passed to the terminal host after `--` untouched.
@@ -158,20 +167,19 @@ class Launch(hosted_wrapper.HostedLaunch):
     def __post_init__(self) -> None:
         # The launch's directory and log are named for its host.
         self.KIND = self.host.kind
+        super().__post_init__()
 
     @property
     def writes_layer_one(self) -> bool:
         """Claude Code sessions on the ACP host receive layer one through comms' turns
-        listener; every other session receives it in the host's instructions file."""
-        return self.host.tail or self.agent.harness != "claude"
+        listener; every other session receives it in the host's instructions file, unless
+        the launch goes without it."""
+        return super().writes_layer_one and (
+            self.host.tail or self.agent.harness != "claude")
 
     def host_argv(self, host) -> list[str]:
         argv = [str(host), "--harness", self.agent.harness, "--cwd", self.cwd,
-                *self.flags]
-        if self.writes_layer_one:
-            argv += ["--instructions-file", str(self.instructions)]
-        elif self.caller_instructions_path is not None:
-            argv += ["--instructions-file", self.caller_instructions_path]
+                *self.flags, *self.instructions_args]
         if self.host.tail:
             argv += ["--", *self.tail]
         return argv
@@ -181,19 +189,21 @@ class Launch(hosted_wrapper.HostedLaunch):
         """Whether the session is taught comms' tools only: an Antigravity launch that
         asks for its `auto` mode and carries comms' tools. It goes by the mode the launch
         asks for; a mode picked later in the session isn't followed."""
-        return (not self.host.tail and self.tools_url is not None
+        return (not self.host.tail and self.gives_tools
                 and (self.agent.harness, self.options.get("mode")) == SANDBOXED_SHELL)
 
     def env(self, base=None) -> dict:
         """The host's environment: `base` with comms variables scrubbed, the identity
         and claim socket stamped, `MOXI_COMMS_SHELL_REACH=off` when the session is
-        taught the tools only (`shell_reach_off`), and no inherited lifeline."""
+        taught the tools only (`shell_reach_off`), `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when
+        it carries no tools (`stamp_message_file_dir`), and no inherited lifeline."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
         if self.shell_reach_off:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
+        self.stamp_message_file_dir(env)
         if self.comms_path:
             env[COMMAND_ENV] = self.comms_path
         if self.comms_path_class:
@@ -220,6 +230,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                     help="declare a director for this session (repeatable)")
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for this session")
+    add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     ap.add_argument("--cwd", help="working directory for the ACP session (default: here)")
     ap.add_argument("--resume", metavar="SESSION",
                     help="resume this ACP session id instead of starting a new one")
@@ -269,6 +281,7 @@ def build_terminal_parser(prog: str = TERMINAL_PROG) -> argparse.ArgumentParser:
                     help="declare a director for this session (repeatable)")
     ap.add_argument("--no-policy-directors", action="store_true",
                     help="take none of the box's policy directors for this session")
+    add_steering_flags(ap)
     ap.add_argument("--cwd", help="working directory for the tool (default: here)")
     ap.add_argument("--instructions-file", metavar="F",
                     help="instructions file joined after comms layer one")
@@ -376,6 +389,8 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
         cfg = load()
         directors, policy = directors_mod.effective(
             args.director, cfg, own=qualified, use_policy=takes)
+        steered_by = directors_mod.launch_steered_by(getattr(args, "steered_by", None))
+        lead = lead_for(steered_by, getattr(args, "lead", None), directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     caller_text = None
@@ -392,31 +407,56 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
         qualified=qualified, name=args.name, scope=scope, cwd=work_dir,
         harness=args.harness, directors=list(directors),
         policy_directors=list(policy), project=args.project,
-        resume=resume,
+        resume=resume, steered_by=steered_by, lead=lead,
     )
     comms_path = own_comms() or BARE_COMMS
     tools_url, tools_why = (endpoint() if endpoint is not None and not host.tail
                             else (None, ""))
+    comms_tools = bool(getattr(args, "comms_tools", False))
+    if tools_url is not None and not comms_tools:
+        from .shell_send import on_acp_host
+
+        answer = on_acp_host()
+    else:
+        answer = None
     return Launch(
+        tools_asked=comms_tools, shell_answer=answer,
         agent=agent, source="cli", cwd=work_dir, flags=_host_flags(args),
         options={"harness": args.harness, "mode": mode},
         window=False, comms_path=comms_path, tools_url=tools_url,
         tools_why=tools_why, resume=resume,
         caller_instructions=caller_text, caller_instructions_path=caller_path,
+        start_text_off=leaves_start_text_out(os.environ),
         host=host, tail=list(getattr(args, "command", None) or ()) if host.tail else [],
     )
 
 
 def render_instructions(item: Launch, roster_info, *, form: str | None) -> str:
     """Layer one for an ACP launch, followed by the caller's instructions when given."""
-    declared = directors_mod.launch_declared(item.agent.directors,
-                                             item.agent.policy_directors)
-    layer = codex_mod.layer_one_text(
-        roster_info, comms=item.comms_path or BARE_COMMS, directors=declared,
-        form=form, path_class=item.comms_path_class)
+    layer = codex_mod.wrapper_layer_one(
+        roster_info, item.comms_path, directors=item.agent.directors,
+        policy_directors=item.agent.policy_directors, form=form,
+        path_class=item.comms_path_class)
     if item.caller_instructions:
         return f"{layer}\n\n{item.caller_instructions}"
     return layer
+
+
+def acp_steers(harness: str) -> bool | None:
+    """Whether turns' ACP host takes a message mid-turn for `harness`: it offers `steer`
+    where the harness's ACP profile (`moxi_turns.acp_profile`) has `steer` or
+    `steer_prompt` set. None for no profile, and for a turns whose profiles have neither
+    field. It reads the profile, not `moxi_turns.adapter_capabilities`, which speaks of
+    the harness's own host."""
+    import moxi_turns
+
+    find = getattr(moxi_turns, "acp_profile", None)
+    profile = find(harness) if find is not None else None
+    if profile is None or not (hasattr(profile, "steer")
+                               or hasattr(profile, "steer_prompt")):
+        return None
+    return (getattr(profile, "steer", None) is not None
+            or bool(getattr(profile, "steer_prompt", False)))
 
 
 def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
@@ -428,10 +468,13 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
     if item.host.tail:
         session_note = f"in this terminal, {session_note}"
     plan_head(agent, SimpleNamespace(source=item.source), say,
-              record=f"  {item.host.kind:<10} {agent.harness} ({session_note})")
+              record=f"  {item.host.kind:<10} {agent.harness} ({session_note})",
+              steers=lambda: False if item.host.tail else acp_steers(agent.harness))
     plan_comms(item.comms_path, say)
-    if item.tools_url is not None:
-        say(f"  tools      {item.tools_url} (token in {TOKEN_ENV}, minted at launch)")
+    if item.start_text_off:
+        say(hosted_wrapper.START_TEXT_OFF_LINE)
+    for line in item.tools_lines():
+        say(line)
     if item.shell_reach_off:
         say(f"  shell      can't reach comms; the agent sends through comms' tools "
             f"({SHELL_REACH_ENV}={SHELL_REACH_OFF})")
@@ -444,9 +487,15 @@ def print_plan(item: Launch, host_line: list[str], *, say=print) -> None:
 
 def adapter_spec(agent: AcpAgent, item: Launch, root_pid: int, root_started) -> dict:
     """What the Windows adapter needs, as JSON with no environment or secrets. A
-    terminal launch's spec says so (`terminal`); an ACP launch's has no such key."""
+    terminal launch's spec says so (`terminal`), and so does one that goes without comms'
+    start text (`start_text_off`); any other launch's has no such key. The agent's
+    `steered_by` and `lead` stand in it where the launch set them."""
     spec_agent = dataclasses.asdict(agent)
     spec_agent.pop("base_env", None)
+    # Who may steer the agent travels only where the launch says it.
+    for key in ("steered_by", "lead"):
+        if spec_agent.get(key) is None:
+            spec_agent.pop(key, None)
     spec = {
         "agent": spec_agent,
         "key": item.key,
@@ -457,14 +506,28 @@ def adapter_spec(agent: AcpAgent, item: Launch, root_pid: int, root_started) -> 
     }
     if item.host.tail:
         spec["terminal"] = True
+    if item.start_text_off:
+        spec["start_text_off"] = True
     return spec
 
 
 def agent_of_spec(spec: dict, env: dict) -> AcpAgent:
-    """Rebuild `AcpAgent` from `adapter_spec` with the spawned process's environment."""
+    """Rebuild `AcpAgent` from `adapter_spec` with the spawned process's environment. A
+    spec without `steered_by` or `lead` reads as a launch that set neither."""
     data = dict(spec["agent"])
     data["base_env"] = dict(env)
     return AcpAgent(**data)
+
+
+def launch_of(spec: dict, env: dict) -> Launch:
+    """The launch `adapter_spec` wrote, as far as its adapter reads it."""
+    agent = agent_of_spec(spec, env)
+    return Launch(agent=agent, source="cli", cwd=agent.cwd, flags=[], options={},
+                  window=False, comms_path=spec.get("comms_path"),
+                  comms_path_class=spec.get("comms_path_class"),
+                  key=spec["key"], resume=agent.resume,
+                  host=TERMINAL if spec.get("terminal") else ACP,
+                  start_text_off=bool(spec.get("start_text_off")))
 
 
 def make_adapter(item: Launch, agent: AcpAgent, harness_pid: int, *, launched=None):
@@ -527,12 +590,7 @@ def adapter_main(argv=None) -> int:  # pragma: no cover - Windows
     ctypes.WinDLL("kernel32").FreeConsole()
     ready_fd = os.dup(1)
     env = dict(os.environ)
-    agent = agent_of_spec(spec, env)
-    item = Launch(agent=agent, source="cli", cwd=agent.cwd, flags=[], options={},
-                  window=False, comms_path=spec.get("comms_path"),
-                  comms_path_class=spec.get("comms_path_class"),
-                  key=spec["key"], resume=agent.resume,
-                  host=TERMINAL if spec.get("terminal") else ACP)
+    item = launch_of(spec, env)
     line = LaunchedLine(0)
     pid, started = int(spec["root"][0]), spec["root"][1]
     try:
@@ -540,7 +598,7 @@ def adapter_main(argv=None) -> int:  # pragma: no cover - Windows
     except (OSError, ValueError) as exc:
         teller(ready_fd)(FAILED, f"its process could not be watched: {exc}")
         return moxi_exit.ERROR
-    return _adapter_process(item, agent, env, pid, RootWatch(handle, line), ready_fd,
+    return _adapter_process(item, item.agent, env, pid, RootWatch(handle, line), ready_fd,
                             launched=line.launched, stdin_lifeline=True)
 
 
@@ -620,7 +678,7 @@ def start(item: Launch, host: str, *, prog: str = PROG, ready_wait_s: float = RE
     write layer one when needed, and start the launch's host (`host`, its script)."""
     item.write()
     env = item.env()
-    stamp_tools(env, item.tools_url)
+    stamp_tools(env, item.given_url)
     item.agent.base_env = dict(env)
     argv = item.host_argv(host)
     if item.tools_url is None and item.tools_why:
@@ -674,7 +732,7 @@ def _run(item: Launch, args, prog: str) -> int:
         item.write()
         if item.writes_layer_one:
             env = item.env()
-            stamp_tools(env, item.tools_url, token=MINTED_AT_LAUNCH)
+            stamp_tools(env, item.given_url, token=MINTED_AT_LAUNCH)
             item.write_instructions(
                 render_instructions(item, None, form=layer_one_form(env)))
         print_plan(item, item.host_argv(host_str))
@@ -705,11 +763,13 @@ __all__ = [
     "TERMINAL_HOST",
     "TERMINAL_PROG",
     "TERMINAL_TURNS_INTERFACE",
+    "acp_steers",
     "adapter_main",
     "adapter_spec",
     "agent_of_spec",
     "build_parser",
     "build_terminal_parser",
+    "launch_of",
     "main",
     "make_adapter",
     "plan",

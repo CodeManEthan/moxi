@@ -65,7 +65,9 @@ name may stand first.
 
 `uname()` is `platform.uname()`, read on Windows without the WMI query that can corrupt
 the process (its docstring says how); Moxi's code reads the system, its release and
-machine and the host name through it.
+machine and the host name through it. In a process of Moxi's own `platform` makes no WMI
+query at all, whoever asks (`moxi._mark`, No WMI query); `uname()` keeps a user's
+program that imports the core from the query too.
 
 `link_target(path)` is the target a link or junction holds, spelled as this system spells
 a path (on Windows without the `\\\\?\\` prefix and with `\\` for `/`). Moxi's code reads
@@ -486,8 +488,10 @@ def uname():
     it. Here the query is refused while `uname()` and its processor are read, so
     `platform` takes its own fallback (`sys.getwindowsversion()`, the `ver` command, the
     `PROCESSOR_*` variables) and keeps the answer for the process: the six calls above
-    then make no query. `platform.win32_ver()` and `platform.platform()` still do. Moxi's
-    own code reads those six through this first.
+    then make no query. In a user's program that imports the core, `platform.win32_ver()`
+    and `platform.platform()` still do; in a process of Moxi's own nothing does, since the
+    core's import refuses the query there for good (`moxi._mark.no_wmi`). Moxi's own code
+    reads those six through this first.
 
     Elsewhere it is `platform.uname()`, which makes no query.
     """
@@ -552,17 +556,18 @@ def _windows_spelling(text: str) -> str:
 # -- sockets and this environment's programs --------------------------------------------
 
 def socket_path(module: str, name: str,
-                env: Mapping[str, str] | None = None) -> str:
+                env: Mapping[str, str] | None = None, *, make: bool = True) -> str:
     """The path of module `module`'s Unix socket `name`, under `SOCKET_MAX` bytes.
 
     `<runtime_dir>/<name>.sock` when that is short enough, else `/tmp/moxi-<uid>/<h>.sock`
-    with `h` the first 16 hex digits of the long path's SHA-256; `/tmp/moxi-<uid>` is made
-    private and refused when another user owns it. The hash is of the long path resolved
-    from `env`. Not `$TMPDIR`, which on macOS is long itself. The runtime directory is not
-    created here. `socket_path(module, "page")` is a page server's socket. This process
-    keeps each short path it has returned with the long path it stands for, so the write
-    guard judges a write there as one at the long path. Windows has no such sockets (its
-    endpoints are named pipes), so there it raises `NotImplementedError`.
+    with `h` the first 16 hex digits of the long path's SHA-256. By default the short
+    directory is made private. With `make=False` its address is returned without making
+    the directory or changing its mode. In either case a short directory that is a link
+    or belongs to another user is refused. The hash is of the long path resolved from
+    `env`. The short path is under `/tmp` because `$TMPDIR` can itself be long. The runtime
+    directory is never created here. This process keeps each short path it has returned
+    with the long path it stands for, so the write guard judges a write there as one at
+    the long path. On Windows, where endpoints are named pipes, raises `NotImplementedError`.
     """
     if _WINDOWS:
         raise NotImplementedError("Windows has no Unix socket paths; its endpoints are "
@@ -575,14 +580,34 @@ def socket_path(module: str, name: str,
         return path
     import hashlib
 
-    from . import files
+    short_dir = Path(_SHORT_ROOT) / f"moxi-{os.getuid()}"
+    if make:
+        from . import files
 
-    short = files.private_dir(os.path.join(_SHORT_ROOT, f"moxi-{os.getuid()}"))
-    found = os.path.join(short, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
+        files.private_dir(short_dir)
+    else:
+        _check_short_socket_dir(short_dir)
+    found = os.path.join(short_dir, f"{hashlib.sha256(encoded).hexdigest()[:16]}.sock")
     # The write guard judges a write at this short path as one at the long path.
-    _SHORT_SOCKETS[os.path.join(os.path.realpath(short), os.path.basename(found))] = \
+    _SHORT_SOCKETS[os.path.join(os.path.realpath(short_dir), os.path.basename(found))] = \
         os.path.realpath(path)
     return found
+
+
+def _check_short_socket_dir(short_dir: Path) -> None:
+    """Refuse an existing short socket directory with the wrong type or owner."""
+    import stat
+
+    try:
+        st = short_dir.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"{short_dir} is a symbolic link; a private directory must not be")
+    if not stat.S_ISDIR(st.st_mode):
+        raise NotADirectoryError(f"{short_dir} is not a directory")
+    if st.st_uid != os.getuid():
+        raise PermissionError(f"{short_dir} is owned by user {st.st_uid}, not by this user")
 
 
 def script(name: str) -> Path:
@@ -1140,9 +1165,28 @@ def anchor_dir(env: Mapping[str, str] | None = None) -> Path:
         if base is None:
             raise NoAnchor(f"the account has no entry in the user database (uid {uid})",
                            f"give uid {uid} an entry in the user database", uid)
+    return _anchor_under(base)
+
+
+def _anchor_under(base: str) -> Path:
     if _WINDOWS:
         return Path(base) / names.NAMESPACE / "data" / names.HARNESS
     return Path(base) / ".local" / "share" / names.NAMESPACE / names.HARNESS
+
+
+def real_terminal_record() -> Path | None:
+    """The account's own `terminal.json`, which no variable moves, `MOXI_ANCHOR_HOME`
+    included, or None when the account's folder can't be placed. It asks the resolvers the
+    write guard kept when it was armed, so a test that patches the account's folder has a
+    stand-in here as it has for the guard."""
+    _arm()
+    from . import _guard
+
+    try:
+        base = _guard.SHELL_FN("local") if _WINDOWS else _guard.ACCOUNT_HOME_FN()
+    except OSError:
+        return None
+    return None if base is None else _anchor_under(base) / TERMINAL_RECORD
 
 
 def terminal_record(env: Mapping[str, str] | None = None) -> Path:
@@ -1283,6 +1327,7 @@ __all__ = [
     "pi_path",
     "publish_real_places",
     "python",
+    "real_terminal_record",
     "register_fence",
     "running_under_pytest",
     "script",

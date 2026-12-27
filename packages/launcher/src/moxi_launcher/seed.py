@@ -45,12 +45,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PureWindowsPath
 
-from moxi import files, harnesses as harness_table, paths
+from moxi import files, git, harnesses as harness_table, paths
 
 from . import folder_trust
 
@@ -149,16 +148,9 @@ def trust_root(cwd: str | os.PathLike) -> Path:
     """The folder Claude Code keys `cwd`'s trust by: its git root, else itself,
     resolved."""
     here = Path(cwd).resolve()
-    try:
-        found = subprocess.run(["git", "-C", str(here), "rev-parse", "--show-toplevel"],
-                               capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                               timeout=GIT_WAIT_S, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return here
-    top = found.stdout.strip()
-    if found.returncode != 0 or not top:
-        return here
-    return Path(top).resolve()
+    found = git.run(here, "rev-parse", "--show-toplevel", timeout_s=GIT_WAIT_S)
+    top = found.line.strip() if found.ok else ""
+    return Path(top).resolve() if top else here
 
 
 def seed(cwd: str | os.PathLike, env: Mapping[str, str], *,
@@ -225,10 +217,10 @@ def read_trust(cwd: str | os.PathLike, env: Mapping[str, str], *,
     if found is not None:
         return read(TRUSTED, f"the entry for {found}")
     if trusting:
-        try:
-            common = _common_dir(cwd)
-        except (OSError, subprocess.SubprocessError) as exc:
-            return read(UNKNOWN, f"git gave no answer: {type(exc).__name__}")
+        shared = common_dir_of(Path(cwd).resolve())
+        if isinstance(shared, git.Answer) and not shared.answered:
+            return read(UNKNOWN, shared.said)
+        common = None if isinstance(shared, git.Answer) else Path(shared).resolve()
         found = entry_for(str(common)) if common is not None else None
         if found is not None:
             return read(TRUSTED, f"the entry for {found}, above the worktree's git folder")
@@ -239,17 +231,16 @@ def read_trust(cwd: str | os.PathLike, env: Mapping[str, str], *,
     return read(UNTRUSTED, HOME_WHY if is_home else "no entry trusts it")
 
 
-def _common_dir(cwd: str | os.PathLike) -> Path | None:
-    """The git folder `cwd`'s checkout shares with its main checkout, or None outside a
-    repository. Raises when git can't be run or does not answer in time."""
-    here = Path(cwd).resolve()
-    found = subprocess.run(["git", "-C", str(here), "rev-parse", "--git-common-dir"],
-                           capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                           timeout=GIT_WAIT_S, check=False)
-    common = found.stdout.strip()
-    if found.returncode != 0 or not common:
-        return None
-    return (here / common).resolve()
+def common_dir_of(cwd: str | os.PathLike, *,
+                  timeout_s: float = GIT_WAIT_S) -> str | git.Answer:
+    """The git folder `cwd`'s checkout shares with its main checkout (`git rev-parse
+    --git-common-dir`), as git names it joined to `cwd`, in the case git gives, or git's
+    answer when it names none: outside a repository, a git that refused, or one that
+    gave no answer (not `answered`). Its two readers make what they need of the path:
+    `read_trust` resolves it, `forkbase.common_dir` folds its case too."""
+    found = git.run(cwd, "rev-parse", "--git-common-dir", timeout_s=timeout_s)
+    common = found.line.strip() if found.ok else ""
+    return os.path.join(os.fspath(cwd), common) if common else found
 
 
 def _done(root: Path, path: Path) -> Callable[[str], Seeded]:

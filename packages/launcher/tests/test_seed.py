@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi import proc
 from moxi.paths import Layout
 
 import launcher_starts as starts
@@ -351,10 +352,11 @@ def test_unknown_when_git_gives_no_answer(tmp_path, env, monkeypatch):
     write_config(config_of(env))
 
     def run(argv, **kw):
-        raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        raise subprocess.TimeoutExpired(argv, kw["timeout_s"])
 
-    monkeypatch.setattr(seed.subprocess, "run", run)
-    assert read_unwritten(repo, env).verdict == seed.UNKNOWN
+    monkeypatch.setattr(proc, "run", run)
+    found = read_unwritten(repo, env)
+    assert (found.verdict, found.why) == (seed.UNKNOWN, "git gave no answer in 5 seconds")
 
 
 @pytest.mark.parametrize("key", ["C:/Work/Repo", "c:\\work\\repo", "c:/work"])

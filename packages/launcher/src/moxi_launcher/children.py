@@ -724,14 +724,6 @@ def _check_keys(name: str, values: Mapping[str, object], harness: str) -> dict:
     return settings
 
 
-def check_child_keys(name: str, values: Mapping[str, object], harness: str
-                     ) -> list[ChildRefused]:
-    """Every refusal among the child's own keys alone, without the rules between
-    them: for a table whose resolved values can't be had, whose keys can still be
-    checked one by one."""
-    return _check_keys_all(name, values, harness)[1]
-
-
 def runs_children(harness: object) -> bool:
     """Whether a launch on `harness` may run children: false for one in `NO_CHILDREN`."""
     return harness not in NO_CHILDREN
@@ -746,8 +738,7 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
                 parent: bool = True, caller: bool = False,
                 has_parent_name: bool | None = None,
                 origin: str = USER, briefs: Callable[[str], bool] | None = None,
-                has_reference_kind: Callable[[str], bool] | None = None,
-                hook_bounds: Callable[[], tuple[float, float] | None] | None = None) -> Child:
+                has_reference_kind: Callable[[str], bool] | None = None) -> Child:
     """One child's resolved values checked for a launch on `harness`. `available(module)`
     says whether a module is installed, `conditions(name)` whether a catalog condition
     holds here; `parent` whether the launch has a parent session, `caller` whether a
@@ -755,15 +746,13 @@ def check_child(name: str, values: Mapping[str, object], harness: str, *,
     or None when no launch is being resolved; `briefs(name)` whether a brief builder is
     registered under `name` (`registered`, when None); `has_reference_kind(name)` whether
     turns or an installed module provides a report reference kind
-    (`registered_reference_kinds`, when None);
-    `hook_bounds()` is retained for callers of the former Codex child check, though Codex
-    children are now refused before that check. Raises `ChildRefused`."""
+    (`registered_reference_kinds`, when None). Raises `ChildRefused`."""
     from . import catalog
 
     problems = check_child_problems(
         name, values, harness, available=available, conditions=conditions,
         parent=parent, caller=caller, has_parent_name=has_parent_name, origin=origin,
-        briefs=briefs, has_reference_kind=has_reference_kind, hook_bounds=hook_bounds)
+        briefs=briefs, has_reference_kind=has_reference_kind)
     if problems:
         raise problems[0]
     return Child(name, MappingProxyType(_check_keys(name, values, harness)), origin)
@@ -775,8 +764,7 @@ def check_child_problems(name: str, values: Mapping[str, object], harness: str, 
                          parent: bool = True, caller: bool = False,
                          has_parent_name: bool | None = None,
                          origin: str = USER, briefs: Callable[[str], bool] | None = None,
-                         has_reference_kind: Callable[[str], bool] | None = None,
-                         hook_bounds: Callable[[], tuple[float, float] | None] | None = None
+                         has_reference_kind: Callable[[str], bool] | None = None
                          ) -> list[ChildRefused]:
     """Every refusal `check_child` meets for one child's resolved values, in the order
     `check_child` meets them: each key's refusal, then each rule between keys. The
@@ -960,44 +948,6 @@ def registered_reference_kinds(entries: Iterable | None = None) -> frozenset[str
 
         entries = modules.extensions(REFERENCE_KINDS_GROUP)
     return frozenset({"path", *(str(entry.name) for entry in entries)})
-
-
-def codex_hook_bounds() -> tuple[float, float] | None:
-    """turns' flight bound and the most Codex lets a turns hook run, in seconds; None when
-    turns can't be read (the child's need for turns is refused on its own)."""
-    from . import first
-
-    turns = first.turns_api(quiet=True)
-    limit = getattr(turns, "CODEX_HOOK_LIMIT_S", None)
-    read_flight = getattr(turns, "report_flight_s", None)
-    if limit is None or read_flight is None:
-        return None
-    try:
-        return float(read_flight()), float(limit)
-    except Exception:  # noqa: BLE001 -- an unreadable setting leaves the check to turns
-        return None
-
-
-def _check_hook_limit(name: str, settings: Mapping[str, object],
-                      hook_bounds: Callable[[], tuple[float, float] | None]) -> None:
-    """Refuse a Codex child whose hold, with turns' flight bound and the 1 s the prompt's
-    ask adds, reaches Codex's own limit on a hook: Codex would cut the held prompt."""
-    hold = settings["hold"]
-    if hold == "until-report":
-        key, wait = "hold_cap_s", float(settings["hold_cap_s"])
-    elif hold == "timed":
-        key, wait = "hold_s", float(settings["hold_s"])
-    else:
-        return
-    bounds = hook_bounds()
-    if bounds is None:
-        return
-    flight_s, limit_s = bounds
-    if wait + flight_s + 1 >= limit_s:
-        most = max(0, int(limit_s - flight_s - 1) - 1)
-        raise ChildRefused("child-key", name, f"{key} {wait:g} s, with turns' flight bound "
-                           f"of {flight_s:g} s and 1 s, reaches Codex's limit on a hook of "
-                           f"{limit_s:g} s", f"set {key} to {most} or less")
 
 
 def tool_rows(settings: Mapping[str, object],
@@ -1308,32 +1258,46 @@ def smallest_start_chars() -> int | None:
     return None if api is None else int(api.SMALLEST_START_CHARS)
 
 
+def _off(names: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """What turns' `start_plan` is passed for the start texts `names` leaves out: nothing
+    for none, or with a turns that takes no such list and so gives every text."""
+    from . import start_text
+
+    found = tuple(names)
+    return {"off": found} if found and start_text.turns_takes_it() else {}
+
+
 def start_plan(harness: str, kids: Iterable[Child], *,
-               env: Mapping[str, str] | None = None):
+               env: Mapping[str, str] | None = None, off: Iterable[str] = ()):
     """turns' start plan for a session of `harness` whose launch turns `kids` on, their
     `parent_instructions` taken off its total first as the launcher's kept text; None
     without turns, with a turns too old to keep text whole, or when no child sets
     `parent_instructions`. A harness turns does not know reads as the smallest total
-    turns gives any harness, with no entries."""
+    turns gives any harness, with no entries. `off` names the start texts the launch goes
+    without (`start_text.names`), which take no room."""
     api = kept_api()
     kept = parent_instructions(kid.settings for kid in kids)
     if api is None or not kept:
         return None
     try:
-        return api.start_plan(harness, env, kept_chars={START_ENTRY: len(kept)})
+        return api.start_plan(harness, env, kept_chars={START_ENTRY: len(kept)},
+                              **_off(off))
     except ValueError:
         least = int(api.SMALLEST_START_CHARS)
         return api.StartPlan(harness, least, 0, least, (), ())
 
 
-def kept_room(plan, *, env: Mapping[str, str] | None = None) -> int:
+def kept_room(plan, *, env: Mapping[str, str] | None = None,
+              off: Iterable[str] = ()) -> int:
     """The most kept text the launcher's start entry holds whole in `plan` (from
-    `start_plan`): its total less the separator turns puts before the entry when it is
-    not first on the start list. The total when the plan has no such entry."""
+    `start_plan`, with the same `off`): its total less the separator turns puts before the
+    entry when it is not first of the texts the launch gets. The total when the plan has
+    no such entry."""
     api = kept_api()
     if api is None or not any(e.name == START_ENTRY for e in plan.entries):
         return plan.total
-    full = api.start_plan(plan.harness, env, kept_chars={START_ENTRY: plan.total})
+    full = api.start_plan(plan.harness, env, kept_chars={START_ENTRY: plan.total},
+                          **_off(off))
     return next((e.kept_chars for e in full.entries if e.name == START_ENTRY),
                 plan.total)
 
@@ -1364,16 +1328,19 @@ def start_warnings(kids: Sequence[Child], total: int,
 
 
 def seat_start(harness: str, kids: Sequence[Child], *,
-               env: Mapping[str, str] | None = None):
+               env: Mapping[str, str] | None = None, off: Iterable[str] = ()):
     """The start plan of a launch of `harness` that turns `kids` on (`start_plan`) and
     the warnings `presets check` and `preview` give for it: `start_warnings`, or
-    `TURNS_TOO_OLD` alone, with no plan, when turns is too old to keep text whole."""
+    `TURNS_TOO_OLD` alone, with no plan, when turns is too old to keep text whole. `off`
+    names the start texts the launch goes without; `presets check` passes none, since it
+    judges the whole start list."""
+    off = tuple(off)
     if not parent_instructions(kid.settings for kid in kids):
         return None, ()
-    plan = start_plan(harness, kids, env=env)
+    plan = start_plan(harness, kids, env=env, off=off)
     if plan is None:
         return None, ((TURNS_TOO_OLD,) if turns_too_old() else ())
-    return plan, start_warnings(kids, plan.total, kept_room(plan, env=env))
+    return plan, start_warnings(kids, plan.total, kept_room(plan, env=env, off=off))
 
 
 def warnings(child: Child) -> tuple[str, ...]:
@@ -1726,9 +1693,7 @@ __all__ = [
     "builders",
     "can_steer",
     "check_child",
-    "check_child_keys",
     "check_child_problems",
-    "codex_hook_bounds",
     "customization",
     "later_text",
     "merge",

@@ -89,7 +89,8 @@ class Grok:
 class Muse:
     """A Muse parent session and the subagent its `child_session_bound` line names."""
 
-    def __init__(self, *, bound: bool = True, child: bool = True):
+    def __init__(self, *, bound: bool = True, child: bool = True,
+                 prompt: str = "look into the build"):
         root = Path(sessions.root("muse"))
         self.parent = MuseSession(root, session_id=M_PARENT)
         self.parent.head()
@@ -108,7 +109,7 @@ class Muse:
         if not child:
             return
         self.child.head()
-        self.child.user("look into the build")
+        self.child.user(prompt)
         self.child.write()
 
     def context(self, tokens: int) -> None:

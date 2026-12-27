@@ -19,6 +19,8 @@
 import { css, html, LitElement, nothing } from "lit";
 import { gateway, installed } from "/m/ui/client.js";
 
+import { AsksFeed } from "./asks-feed.ts";
+import type { RunningEntry } from "./running.ts";
 import { BASE } from "./styles.ts";
 import { parseRoute } from "./views.ts";
 import "./acp.ts";
@@ -39,6 +41,27 @@ export class SessionsPage extends LitElement {
   };
 
   route = "";
+  #asks: AsksFeed | null = null;
+  #launches: readonly RunningEntry[] = [];
+  #refreshTurns = (): void => this.#asks?.refresh();
+  #reportLaunches = (launches: readonly RunningEntry[]): void => {
+    this.#launches = launches;
+    this.requestUpdate();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (!installed("turns")) return;
+    this.#asks = new AsksFeed({ changed: () => this.requestUpdate(), desk: !gateway() });
+    if (gateway()) this.#refreshTurns();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.#asks?.close();
+    this.#asks = null;
+    this.#launches = [];
+  }
 
   protected willUpdate(): void {
     if (parseRoute(this.route).view === "session") this.setAttribute("data-view", "session");
@@ -47,7 +70,9 @@ export class SessionsPage extends LitElement {
 
   render() {
     const route = parseRoute(this.route);
-    const waiting = installed("turns") ? html`<moxi-sessions-waiting></moxi-sessions-waiting>` : null;
+    const waiting = installed("turns")
+      ? html`<moxi-sessions-waiting .cards=${this.#asks?.cards ?? []} .launches=${this.#launches}></moxi-sessions-waiting>`
+      : nothing;
     if (gateway()) {
       // On a phone only turns' waiting list and live chat are drawn; every sessions
       // read behind the list and the stored transcript is desk-only.
@@ -56,10 +81,16 @@ export class SessionsPage extends LitElement {
         : nothing;
       return html`${waiting}${chat}`;
     }
+    const asks = this.#asks?.rows ?? null;
+    const sessions = this.#asks?.deskSessions ?? null;
     if (route.view !== "session") {
-      return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}></moxi-sessions-list>`;
+      return html`${waiting}<moxi-sessions-list .line=${route.view === "unknown" ? route.line : null}
+        .askRows=${asks} .turnsRead=${sessions?.read ?? null}
+        .refreshTurns=${this.#refreshTurns} .reportLaunches=${this.#reportLaunches}></moxi-sessions-list>`;
     }
-    return html`${waiting}<moxi-sessions-thread .route=${this.route}></moxi-sessions-thread>`;
+    return html`${waiting}<moxi-sessions-thread .route=${this.route}
+      .askRows=${asks} .turnsSessions=${sessions}
+      .refreshTurns=${this.#refreshTurns} .reportLaunches=${this.#reportLaunches}></moxi-sessions-thread>`;
   }
 }
 

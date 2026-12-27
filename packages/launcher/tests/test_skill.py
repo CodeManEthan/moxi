@@ -32,6 +32,19 @@ def test_the_skill_states_the_dir_and_the_file_name_rule():
     assert "`-2`, then `-3`" in text
 
 
+def test_the_skill_asks_first_for_the_line_the_launcher_reads(tmp_path):
+    section = skill_text().split("## What goes in it", 1)[1].split("\n## ", 1)[0]
+    first, second = section.strip().split("\n- ")[:2]
+    assert "Right under the title" in first and "120 characters" in first
+    assert "private things out" in first and "description of your session" in first
+    assert second.startswith("Where the work is")
+    example = next(line for line in first.splitlines() if "About this session:" in line)
+    path = tmp_path / "handoff.md"
+    path.write_text(f"# lead handoff\n{example.strip()}\n", encoding="utf-8")
+    assert handoffs.about_session(path).strip().startswith("Moved the checkout form")
+    assert len(handoffs.about_session(path).strip()) <= 120
+
+
 def test_the_skill_states_the_recycle_steps():
     text = skill_text()
     section = text.split("## Recycling yourself", 1)[1]

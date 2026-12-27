@@ -42,7 +42,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "usage_state_home", "memory_snapshot", "memory_snapshot_sandboxed",
                  "memory_snapshot_session",
                  "identity", "scope",
-                 "director", "takes_policy_directors",
+                 "director", "takes_policy_directors", "steered_by", "comms_tools",
                  "instructions", "instructions_file", "brief", "brief_file", "handoff",
                  "handoff_to",
                  "posture", "target", "slot", "extra_flags", "name", "notes_dir", "warn_at",
@@ -50,7 +50,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
                  "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
                  "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
-                 "stop_at_commit"}
+                 "start_text_off", "stop_at_commit"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -71,7 +71,8 @@ def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():
 #: What a fork does with each shipped row: the rows that shape the request are copied,
 #: the rows about who the session is, its first turn and its life are dropped, and the
 #: rows the launcher composes for each launch are its own.
-FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "posture",
+FORK_DROPPED = {"identity", "scope", "director", "takes_policy_directors", "steered_by",
+                "posture",
                 "instructions", "instructions_file", "brief", "brief_file", "handoff",
                 "handoff_to",
                 "keep_warm", "recycle_on_expiry", "recycle_at_limit", "limit_at", "warn_at",
@@ -180,6 +181,8 @@ def test_the_appended_prompt_file_is_hidden():
 
 @pytest.mark.parametrize(("name", "requires"), [("director", "comms"),
                                                 ("takes_policy_directors", "comms"),
+                                                ("steered_by", "comms"),
+                                                ("comms_tools", "comms"),
                                                 ("slot", "slots"),
                                                 ("notes_dir", "notes"),
                                                 ("warn_at", "usage"),
@@ -650,7 +653,7 @@ def test_each_pass_through_catalog_has_an_evidence_table():
     assert catalog.PASSTHROUGH_FLAG_CLASSES["pi"] == {}
     for table in catalog.PASSTHROUGH_FLAG_CLASSES.values():
         assert list(table) == sorted(table)
-        assert set(table.values()) <= catalog.PASSTHROUGH_CLASSES
+        assert set(table.values()) <= {"none", "one", "optional", "prompt", "several"}
 
 
 @pytest.mark.parametrize(("harness", "tokens", "mode", "issues"), [

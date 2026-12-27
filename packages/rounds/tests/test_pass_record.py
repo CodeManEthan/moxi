@@ -272,3 +272,69 @@ def test_what_a_streak_tried_is_kept_and_emptied_when_it_ends():
     assert pass_record.read(LOOP).tried == ["r B1 t", "s B1 u"]
     passed(teller)
     assert pass_record.read(LOOP).tried == []
+
+
+def test_a_loop_s_own_words_and_count_tell_its_stop_and_end(fenced):
+    comms = Comms(owner="owner-a")
+    teller = pass_record.Telling(
+        "the look", comms, tell_at=2, say=lambda _line: None,
+        fails_text=lambda record: f"own stop at {record.failed}: {record.words}",
+        runs_text=lambda _record: "own end", cleared_text=lambda _record: "own clear")
+    fail(teller)
+    assert comms.told == []
+    fail(teller)
+    assert [one.text for one in comms.told] == ["own stop at 2: gpg failed to sign the data"]
+    passed(teller)
+    assert comms.told[-1].text == "own end"
+    for _ in range(2):
+        fail(teller)
+    pass_record.clear(LOOP, telling=teller)
+    assert comms.told[-1].text == "own clear"
+
+
+def test_the_landers_words_keys_and_file_are_as_they_were(fenced):
+    """The lander's telling as `batching.pass_telling` builds it: no words of its own,
+    told at the third pass, its record at passes/lander-proj-a.json."""
+    from moxi_rounds import batching
+
+    comms = Comms(owner="queue-owner")
+    teller = batching.pass_telling("proj-a", comms=comms, say=lambda _line: None)
+    assert getattr(teller, "fails_text", None) is None
+    assert pass_record.lander_loop("proj-a") == LOOP
+    assert pass_record.path(LOOP).relative_to(pass_record.path(LOOP).parents[1]).as_posix(
+    ) == "passes/lander-proj-a.json"
+    teller = telling(comms)
+    for _ in range(3):
+        record = fail(teller)
+    since = record.since
+    passed(teller)
+    stop, end = comms.told
+    assert stop.text == (
+        "the lander of proj-a: 3 passes in a row failed, since "
+        f"{pass_record.times.near(since)}; the newest at the step merge: gpg failed to "
+        "sign the data. It keeps trying each minute, and says here once when that step "
+        "goes through again. See moxi doctor.")
+    assert end.text == ("the lander of proj-a: the step merge went through again, after 3 "
+                        "failed passes in a row.")
+    assert (stop.key, end.key) == ((pass_record.FAILS_KEY, LOOP, since),
+                                   (pass_record.RUNS_KEY, LOOP, since))
+
+
+@pytest.mark.parametrize("repo", ["proj-a", "look.x", "notices", "a/b", "proj a"])
+def test_the_looks_record_never_meets_a_landers_or_the_timers(fenced, repo):
+    names = {pass_record.path(loop).name
+             for loop in (pass_record.lander_loop(repo), pass_record.NOTICES_LOOP,
+                          pass_record.lander_loop("look.x"), pass_record.lander_loop("notices"))}
+    look = pass_record.path(pass_record.look_loop(repo))
+    assert look.name not in names and look.parent.name == pass_record.RECORDS_DIR
+    assert pass_record.look_loop("look.x") != pass_record.look_loop("look_x")
+
+
+def test_a_record_an_older_rounds_wrote_reads(fenced):
+    path = pass_record.path(LOOP)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"failed": 2, "step": "merge", "since": "2026-12-01T10:00:00Z", '
+                    '"words": "no answer", "told": null}', encoding="utf-8")
+    record = pass_record.read(LOOP)
+    assert (record.failed, record.step, record.words, record.told) == (
+        2, "merge", "no answer", None)

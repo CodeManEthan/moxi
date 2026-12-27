@@ -3,9 +3,9 @@ import test from "node:test";
 
 import { healthEntries, healthLine, healthRest } from "../src/health-model.ts";
 import {
-  BlockHold, HOLD_CAP_MS, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthView,
-  installedCount, installedRows, joinAnd, missingLine, moduleWords, openedBy, ownHolds, phoneCounts, pressFailure,
-  requiresLine, routeOf, serversView, usedByLine, verdictOf,
+  BlockHold, HOLD_CAP_MS, catalogueFailure, checksView, componentsView, couldAdd, doctorFailure, footItems, healthMark,
+  healthView, installedCount, installedRows, joinAnd, missingLine, modulesSummary, moduleWords, openedBy, ownHolds,
+  phoneCounts, pressFailure, problemKind, requiresLine, routeOf, serversView, usedByLine, verdictMark, verdictOf,
 } from "../src/modules-model.ts";
 import { timesFor } from "../src/times.ts";
 
@@ -165,7 +165,7 @@ test("Installed: the core from core and every listed module, failing then warnin
                       row("alpha", "m", "fail", { needs: null }), row("ui", "t", "off", { needs: "tunnel" })]);
   const rows = installedRows(value, checks);
   assert.deepEqual(rows.map((r) => r.name), ["alpha", "zeta", "cache", "moxi", "ui"]);
-  assert.deepEqual(rows.find((r) => r.name === "moxi"), { name: "moxi", summary: "", version: "0.1.12",
+  assert.deepEqual(rows.find((r) => r.name === "moxi"), { name: "moxi", line: "", summary: "", version: "0.1.12",
                                                           verdict: { text: "1 check passes", weight: "dim" } });
   assert.equal(rows.find((r) => r.name === "ui").verdict, null);
   assert.equal(installedCount(value), "5 modules");
@@ -376,7 +376,7 @@ test("Could add: absent modules by name with each installer's sentence whole; ex
   assert.deepEqual(view.modules.map((m) => m.name), ["sessions", "usage"]);
   assert.deepEqual(view.modules[0], {
     name: "sessions", summary: "sessions's line", install: "moxi install sessions",
-    with: ["With cache: Reads session lengths.", "With comms: Names each message's session, and more."],
+    with: ["With cache: Reads session lengths.", "With comms: Names each message's session, and more."], also: "",
   });
   assert.deepEqual(view.modules[1].with, []);
   assert.deepEqual(view.extras, [{ module: "ui", extra: "gateway", title: "gateway, an extra for ui",
@@ -434,4 +434,88 @@ test("the route the page writes for what it has open", () => {
   assert.equal(routeOf("cache", null, false), "modules/cache");
   assert.equal(routeOf("cache", "components", false), "modules/cache/components");
   assert.equal(routeOf("ui", "servers", false), "modules/ui/servers");
+});
+
+// --- The header and the marks ----------------------------------------------------------------
+
+
+test("the header's summary counts what is installed, then failing and warning checks only where there are some", () => {
+  assert.deepEqual(modulesSummary(null, null), []);
+  const value = { error: null, core: { version: "2.0.0" }, modules: [mod("ui"), mod("cache")] };
+  assert.deepEqual(modulesSummary(value, null), [{ figure: 3, text: " installed" }]);
+  assert.deepEqual(modulesSummary({ ...value, core: null }, run([row("ui", "a", "ok")])), [{ figure: 2, text: " installed" }]);
+  assert.deepEqual(modulesSummary(value, run([row("ui", "a", "fail"), row("cache", "b", "warn")])),
+                   [{ figure: 3, text: " installed" }, { figure: 1, text: " failing" }, { figure: 1, text: " warning" }]);
+  assert.deepEqual(modulesSummary(value, run([row("ui", "a", "warn"), row("cache", "b", "warn")])),
+                   [{ figure: 3, text: " installed" }, { figure: 2, text: " warnings" }]);
+  // A check about a part not installed at the run counts for nothing.
+  assert.deepEqual(modulesSummary(value, run([row("ui", "a", "fail", { needs: "x" })])), [{ figure: 3, text: " installed" }]);
+});
+
+test("Health's mark: failed for a failing check or a run that could not run, the diamond for warnings alone", () => {
+  assert.equal(healthMark(null), null);
+  assert.equal(healthMark({ at: null, running: true, rows: [], error: null }), null);
+  assert.equal(healthMark(run([], { error: "boom" })), "failed");
+  assert.equal(healthMark(run([row("ui", "a", "fail"), row("ui", "b", "warn")])), "failed");
+  assert.equal(healthMark(run([row("ui", "a", "warn"), row("ui", "b", "ok")])), "yours");
+  assert.equal(healthMark(run([row("ui", "a", "ok"), row("ui", "b", "off")])), "done");
+});
+
+test("a failing check is a failure notice and a warning a waiting one", () => {
+  assert.equal(problemKind({ module: "ui", name: "a", failing: true, detail: null, fix: null }), "failure");
+  assert.equal(problemKind({ module: "ui", name: "a", failing: false, detail: null, fix: null }), "waiting");
+});
+
+test("a row's mark follows its verdict: failed, the diamond, done, idle, or none with no verdict", () => {
+  assert.equal(verdictMark("ui", null), null);
+  assert.equal(verdictMark("ui", run([])), null);
+  const value = run([row("ui", "a", "fail"), row("ui", "b", "warn"), row("cache", "c", "warn"), row("cache", "d", "ok"),
+                     row("comms", "e", "ok"), row("turns", "f", "off"), row("usage", "g", "fail", { needs: "x" })]);
+  assert.equal(verdictMark("ui", value), "failed");
+  assert.equal(verdictMark("cache", value), "yours");
+  assert.equal(verdictMark("comms", value), "done");
+  assert.equal(verdictMark("turns", value), "idle");
+  // Not checked yet: no row of the module at all.
+  assert.equal(verdictOf("notes", value)?.text, "not checked yet");
+  assert.equal(verdictMark("notes", value), "idle");
+  // Only rows about parts not installed: no verdict, and no mark.
+  assert.equal(verdictMark("usage", value), null);
+});
+
+test("Installed: each module's short line, else its summary; the core's line, else nothing", () => {
+  const value = modules([mod("repo", { summary: "Git hooks for every project, and one committer for shared files",
+                                       short_summary: "git hooks and one shared committer" }), mod("cache")],
+                        { version: "0.1.12", short_summary: "the core every module builds on" });
+  const rows = installedRows(value, null);
+  const repo = rows.find((r) => r.name === "repo");
+  assert.deepEqual([repo.line, repo.summary], ["git hooks and one shared committer",
+                                               "Git hooks for every project, and one committer for shared files"]);
+  const cache = rows.find((r) => r.name === "cache");
+  assert.equal(cache.line, cache.summary, "no short line: the summary, as today");
+  assert.equal(rows.find((r) => r.name === "moxi").line, "the core every module builds on");
+  assert.equal(installedRows(modules([mod("ui", { short_summary: "" })]), null).find((r) => r.name === "ui").line,
+               installedRows(modules([mod("ui")]), null).find((r) => r.name === "ui").line);
+});
+
+test("a page-less module says where its work shows, only while that module is installed and places its page", () => {
+  const page = { name: "page", title: "Git hooks", doc: "", place: "page", home: false, contract: 1 };
+  const notes = mod("notes", { shown_on: { repo: "its snapshot shows" } });
+  assert.deepEqual(footItems("notes", modules([notes, mod("repo", { page: true, mounted: true, components: [page] })])),
+                   [{ text: "No page of its own: its snapshot shows on Git hooks" }]);
+  assert.deepEqual(footItems("notes", modules([notes])), [{ text: "No page of its own." }], "repo not installed");
+  assert.deepEqual(footItems("notes", modules([notes, mod("repo")])), [{ text: "No page of its own." }], "no page placed");
+  assert.deepEqual(footItems("notes", modules([notes, mod("repo", { state: "broken", components: [page] })])),
+                   [{ text: "No page of its own." }], "a broken module places nothing");
+  const two = modules([mod("notes", { shown_on: { turns: "its files show", repo: "its snapshot shows" } }),
+                       mod("repo", { components: [page] }), mod("turns", { components: [{ ...page, title: "Live sessions" }] })]);
+  assert.deepEqual(footItems("notes", two), [{ text: "No page of its own: its snapshot shows on Git hooks and its files show on Live sessions" }]);
+});
+
+test("Could add says what else an install brings, and nothing when that is unknown or none", () => {
+  const value = modules([mod("ui")]);
+  const cat = catalogue([{ ...entry("memory", "absent"), brings: ["turns", "secrets", "sessions"] },
+                         { ...entry("usage", "absent"), brings: [] }, { ...entry("notes", "absent"), brings: null },
+                         entry("cache", "absent")]);
+  const also = Object.fromEntries(couldAdd(cat, value).modules.map((m) => [m.name, m.also]));
+  assert.deepEqual(also, { cache: "", memory: "also installs secrets, sessions and turns", notes: "", usage: "" });
 });

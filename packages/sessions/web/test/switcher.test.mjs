@@ -62,7 +62,7 @@ test("the rows are launcher's launches in the list's order, each with turns', co
   assert.deepEqual(rows.map((row) => row.key), ["builder-1", "kestrel", "pending"]);
   assert.deepEqual(rows[0], {
     key: "builder-1", route: `claude/${ID}`, session: ID, name: "builder-1", where: "slot 2 · atlas",
-    busy: "working · 1 subagent busy", held: "1 held", questions: "1 question · not blocking", current: true,
+    busy: "working · 1 subagent busy", waiting: null, held: "1 held", questions: "1 question · not blocking", current: true,
   });
   assert.equal(rows[1].busy, "idle since 01:00");
   assert.equal(rows[1].current, false);
@@ -86,6 +86,19 @@ test("a fact whose module was not read is left out, and no launches read draws n
   const idle = switchRows({ launches: [launch("a", { session_id: ID })], harness: "claude", session: ID,
                             live: { sessions: [live(ID)] }, roster: null, questions: null }, clock);
   assert.equal(idle[0].busy, "idle", "an idle session with no time says idle alone");
+});
+
+test("a waiting summary only leads the launch with the owning harness and session", () => {
+  const rows = switchRows({
+    launches: [launch("opencode", { harness: "opencode", session_id: ID }),
+               launch("grok", { harness: "grok", session_id: ID })],
+    harness: "opencode", session: ID, live: null, roster: null, questions: null,
+    asks: new Map([[`grok/${ID}`, { words: "asks: Verify the release", since: 3600 }]]),
+  }, clock);
+  assert.deepEqual(rows.map(({ key, waiting, current }) => [key, waiting, current]), [
+    ["grok", { state: "waiting on you", detail: "asks: Verify the release · since 01:00" }, false],
+    ["opencode", null, true],
+  ]);
 });
 
 const asked = (qualified, ids, since = 100) => ({

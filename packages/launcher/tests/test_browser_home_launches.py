@@ -1,13 +1,15 @@
-"""Home's Launches row in a browser, through a real shell that starts the launcher's real
-page server: the contract check on the component; the row last of Home's rows, held open
-with no line of Home's, under its own full-width heading with today's count and `All
-launches` at its right; each launch's time, name, preset, harness, model, effort and state word,
-a failed one's reason in the error colour; an opened launch's where, folder, request id,
-reason and, for a live one, its state cell going red; the address that opens a launch,
-on Home's first read and as Home stands, one older than the rows read among them;
-`All launches` reading older pages in place, and keeping a row a new launch pushes off the
-newest page; the row at 1280 and 390 px; and a small install, with no sessions,
-projects, comms or slots, at both widths.
+"""Home's Launches section in a browser, through a real shell that starts the launcher's real
+page server: the contract check on the component; the section last on Home's desk, with no
+line of Home's, under its own full-width heading with today's count, `the newest that
+ended`, and `All launches` and `Past sessions` at its right; each launch's time, name,
+preset, harness, model, effort and state word, a failed one's reason in the error colour;
+an opened launch's where, folder, request id, reason and, for a live one, its state cell
+going red; the address that opens a launch, on Home's first read and as Home stands, one
+older than the rows read among them, and a running one, which the list of ended launches
+shows only so; `All launches` reading older pages in place, and keeping a row a new launch
+pushes off the newest page; `Resume` at the end of an ended launch's line, open or not;
+the section at 1280 and 390 px; and a small install, with no sessions, projects, comms or
+slots, at both widths.
 
 Every test seeds launches of its own in the shell's one launch log and looks only at
 those, so a test never counts on the log being empty. The phone, through the gateway, is
@@ -40,7 +42,7 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
               pytest.mark.skipif(sys.platform == "win32",
                                  reason="a launch's process is read through the process table")]
 
-ROW, HEALTH = "launcher.launches", "ui.health"
+ROW = "launcher.launches"
 #: A time of day as a browser's locale writes it.
 HOUR = r"\d{1,2}[:.]\d{2}(\s?[AaPp][Mm])?"
 #: The rows one page of the launch log holds.
@@ -104,24 +106,21 @@ def _home(page):
     return page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
 
 
-def _entry(page, key: str = ROW):
-    return _home(page).locator(f".entry[data-row='{key}']")
-
-
 def _component(page):
-    return _entry(page).locator("moxi-launcher-launches")
+    """The Launches section, last on the desk."""
+    return _home(page).locator("[data-section='log'] moxi-launcher-launches")
 
 
 def _launch(page, request_id: str):
     return _component(page).locator(f"li[data-request='{request_id}']")
 
 
-def _shown(page) -> list[str]:
-    """The rows in sight, top first."""
-    return _home(page).locator(".entry").evaluate_all(
-        """entries => entries.filter((entry) => entry.getBoundingClientRect().height > 0)
+def _sections(page) -> list[str]:
+    """Home's desk sections in sight, top first."""
+    return _home(page).locator("[data-section]").evaluate_all(
+        """found => found.filter((section) => section.getBoundingClientRect().height > 0)
              .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
-             .map((entry) => entry.dataset.row)""")
+             .map((section) => section.dataset.section)""")
 
 
 # --- the contract ---------------------------------------------------------------------------
@@ -129,7 +128,7 @@ def _shown(page) -> list[str]:
 def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_colour(
         ui_shell, ui_page, ui_component_check):
     failed = seed(ui_shell, "contract", state="failed", reason="slots refused the slot")
-    check = ui_component_check(ui_page, "launcher", "launches", {"open": "true"},
+    check = ui_component_check(ui_page, "launcher", "launches", {},
                                tokens=("text-dim", "error"), keep=True)
     assert check.element == "moxi-launcher-launches"
     assert any(url.endswith("/m/launcher/api/launches") for url in check.requests), check.requests
@@ -143,24 +142,25 @@ def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_co
 
 # --- the row and its launches ---------------------------------------------------------------
 
-def test_the_row_is_last_held_open_under_its_own_heading_and_counts_today(
+def test_the_section_is_last_under_its_own_heading_and_counts_today(
         ui_shell, ui_times, ui_browser, ended):
     ui_page = ui_times.context(ui_shell).pages[0]
     seed(ui_shell, "counted")
     ui_page.goto("/m/ui/")
     heading = _component(ui_page).get_by_role("heading")
-    expect(heading).to_have_text(re.compile(r"^Launches\s*\d+\+? today$"))
-    expect(heading.locator("[data-line='count']")).to_have_text(re.compile(r"^\d+\+? today$"))
-    # Held open and bare: Home draws no line, and the list shows under the heading.
-    expect(_entry(ui_page).locator(".row")).to_have_count(0)
+    expect(heading).to_have_text(re.compile(r"^Launches\s*\d+\+? today, the newest that ended$"))
+    expect(heading.locator("[data-line='count']")).to_have_text(
+        re.compile(r"^\d+\+? today, the newest that ended$"))
+    # Bare: Home draws no line, and the list shows under the heading.
+    expect(_home(ui_page).locator(f".entry[data-row='{ROW}'] .row:visible")).to_have_count(0)
     first = _component(ui_page).locator("li").first
     expect(first).to_be_visible()
-    # The heading and the rows take the full width Home's lines take.
-    health = _entry(ui_page, HEALTH).locator(".row").bounding_box()
+    # The heading and the rows take the full width the tool boxes take.
+    tools = _home(ui_page).locator("moxi-launcher-tools").bounding_box()
     for box in (_component(ui_page).locator(".head").bounding_box(), first.bounding_box()):
-        assert box["x"] <= health["x"] + 2 and box["x"] + box["width"] >= health["x"] + health["width"] - 2, (box, health)
-    shown = _shown(ui_page)
-    assert shown[-1] == ROW and HEALTH in shown, shown
+        assert box["x"] <= tools["x"] + 2 and box["x"] + box["width"] >= tools["x"] + tools["width"] - 2, (box, tools)
+    shown = _sections(ui_page)
+    assert shown[-1] == "log" and "tools" in shown, shown
 
 
 def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, ui_browser, ended):
@@ -172,7 +172,8 @@ def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, 
     stale = seed(ui_shell, "kestrel-worker-2", state="spawning",
                  at=datetime.now(timezone.utc) - timedelta(hours=2))
     kit.published(ui_shell, "sessions", _live(running))
-    ui_page.goto("/m/ui/")
+    # The list shows launches that ended; its address shows the running one.
+    ui_page.goto(f"/m/ui/#launch-{running}")
     row = _launch(ui_page, running)
     expect(row.locator(".time")).to_have_text(re.compile(f"^{HOUR}$"))
     ui_times.check(_component(ui_page))
@@ -257,9 +258,12 @@ def test_an_opened_launch_shows_where_it_ran_its_id_and_its_state_cell_going_red
     running = seed(ui_shell, "opened", live=True, identity="kestrel-lead")
     ended.append(running)
     kit.published(ui_shell, "sessions", _live(running))
-    ui_page.goto("/m/ui/")
+    # The list shows launches that ended; its address shows the running one, opened.
+    ui_page.goto(f"/m/ui/#launch-{running}")
     row = _launch(ui_page, running)
     line = row.locator("button.line")
+    expect(line).to_have_attribute("aria-expanded", "true")
+    press(line)
     expect(line).to_have_attribute("aria-expanded", "false")
     expect(row.locator("[data-field='cwd']")).to_have_count(0)
     press(line)
@@ -313,11 +317,13 @@ def test_an_address_older_than_the_rows_read_is_read_by_its_id_and_all_launches_
     # All launches shows every launch read and reads the next page in place.
     ui_page.goto("/m/ui/")
     button = _component(ui_page).get_by_role("button", name="All launches")
-    # All launches sits at the heading's right.
+    # All launches sits at the heading's right, before Past sessions.
     heading = _component(ui_page).locator(".head").bounding_box()
     at = button.bounding_box()
+    past = _component(ui_page).get_by_role("link", name="Past sessions").bounding_box()
     assert heading["y"] <= at["y"] <= heading["y"] + heading["height"], (at, heading)
-    assert at["x"] + at["width"] >= heading["x"] + heading["width"] - 4, (at, heading)
+    assert at["x"] + at["width"] <= past["x"], (at, past)
+    assert past["x"] + past["width"] >= heading["x"] + heading["width"] - 4, (past, heading)
     expect(_launch(ui_page, newer[0])).to_have_count(0)
     reading = _component(ui_page).locator("button[data-act='all']:disabled")
     for _ in range(10):
@@ -410,7 +416,7 @@ def test_a_small_install_shows_the_row_with_each_launch_and_its_live_state(small
         expect(row.locator("[data-field='state']")).to_have_text("running")
         expect(row.locator("moxi-launcher-state span.state")).to_have_attribute("data-red", "false")
         expect(_launch(page, failed).locator("[data-field='reason']")).to_have_text("occupied")
-        assert _shown(page)[-1] == ROW
+        assert _sections(page)[-1] == "log"
         ui_width_check(page, width=width)
     finally:
         kit.end(small_shell, running)
@@ -435,9 +441,9 @@ def _resume_posts(page) -> list[str]:
 
 
 def _expect_resume_after_request(row, sid: str) -> None:
-    # One stale live-session push can briefly redraw a newly ended row as running. Match
-    # the request line and following action in one retrying assertion, after that redraw.
-    link = row.locator(".open [data-field='request'] + .acts [data-act='resume']")
+    # One stale live-session push can briefly redraw a newly ended row as running: one
+    # retrying assertion, after that redraw, on the link at the end of the line.
+    link = row.locator("button.line + .act [data-act='resume']")
     expect(link).to_be_visible()
     expect(link).to_have_attribute("href", f"/m/ui/box/resume/{sid}")
 
@@ -459,11 +465,13 @@ def test_resume_on_an_ended_row_opens_the_box_without_launching(ui_shell, ui_pag
     ui_page.set_viewport_size({"width": width, "height": 900})
     ui_page.goto("/m/ui/")
 
-    # Closed row keeps its four cells and shows no Resume.
+    # The closed line ends in Resume, a small button 26 px high; opened, it keeps it.
     row = _launch(ui_page, resumable)
     expect(row).to_be_visible()
-    expect(row.get_by_role("link", name="Resume")).to_have_count(0)
+    _expect_resume_after_request(row, sid)
+    assert round(row.get_by_role("link", name="Resume").bounding_box()["height"]) == 26
     press(row.locator("button.line"))
+    expect(row).to_have_attribute("data-open", "true")
     _expect_resume_after_request(row, sid)
     ui_width_check(ui_page, width=width)
 
@@ -478,7 +486,6 @@ def test_resume_on_an_ended_row_opens_the_box_without_launching(ui_shell, ui_pag
     _expect_resume_after_request(_launch(ui_page, newer_holder), held_sid)
 
     # Pressing Resume opens Home's box in resume state with no /api/resume post and no new row.
-    press(row.locator("button.line"))
     _expect_resume_after_request(row, sid)
     before_rows = _launch_count(ui_shell)
     press(row.get_by_role("link", name="Resume"))
@@ -525,7 +532,6 @@ def test_addressed_and_older_page_launches_join_sessions_for_resume(ui_shell, ui
             break
     assert sessions_before and set(launches_before) <= set(sessions_before), (launches_before, sessions_before)
     older_row = _launch(ui_page, old)
-    press(older_row.locator("button.line"))
     _expect_resume_after_request(older_row, old_sid)
     before_rows = _launch_count(ui_shell)
     press(older_row.get_by_role("link", name="Resume"))

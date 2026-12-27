@@ -4,7 +4,7 @@
 // No DOM, so the Node tests read it.
 
 import type { SourceDir, View } from "./feed.ts";
-import { FINE, parseView } from "./feed.ts";
+import { needsYou, parseView } from "./feed.ts";
 import { commandOf } from "./acts-model.ts";
 import { actArgv } from "./placed-model.ts";
 import type { Problem, ProblemAct } from "./placed-model.ts";
@@ -46,7 +46,7 @@ export function pageState(read: ViewRead, waitedMs: number): PageState {
     return "failed";
   }
   if (view.problem !== null) return "problem";
-  return view.items.length === 0 && view.rows.every((row) => FINE.has(row.state)) ? "empty" : "up";
+  return view.items.length === 0 && !view.rows.some(needsYou) ? "empty" : "up";
 }
 
 /** `view` cut to the harnesses the page draws (`shown`): a harness of the table that isn't
@@ -148,16 +148,12 @@ export function noteGroup(view: View): NoteGroup | null {
 /** `text` as a sentence: its first letter capital, and a stop at its end. */
 const sentence = (text: string): string => `${text[0].toUpperCase()}${text.slice(1)}${/[.!?]$/.test(text) ? "" : "."}`;
 
-/** The run's sentence that no run has confirmed what loadout writes for a harness begins so. */
-const UNCONFIRMED = "not yet confirmed by a run:";
-
 /** Whether `note`, one of the view's notes, is drawn on an item already: the run's sentence
- * about one item (`hook guard-rm: …`), or the sentence that no run has confirmed a harness,
- * when an item the page lists carries the note (`item_notes`) that stands beside it. */
+ * about one item (`hook guard-rm: …`), when an item the page lists carries the note
+ * (`item_notes`) that stands beside it. */
 function onAnItem(note: string, view: View): boolean {
   return view.item_notes.some((n) => view.items.some((i) => i.scope === "user" && i.kind === n.kind && i.name === n.name)
-    && (n.code === "unconfirmed" ? note.startsWith(UNCONFIRMED) && note.includes(n.harness)
-      : note.startsWith(`${n.kind} ${n.name}: `)));
+    && note.startsWith(`${n.kind} ${n.name}: `));
 }
 
 /** The dim lines at the page's foot: each of the view's notes that the page doesn't draw on

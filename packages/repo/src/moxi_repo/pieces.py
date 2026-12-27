@@ -13,11 +13,16 @@ name `<module>.<name>`, pointing at a table in a light module:
         "order": 20,                              # 0-99, default 50
         "doc": "Refuse a commit that adds a secret.",
         "settings": {"refused-name": "multi"},    # optional: per-repo settings, "one" or "multi"
+        "reasons": {"secret": "a staged file holds a secret"},  # optional: why it refuses
     }
 
 The piece's id is `<module>/<name>`. Its function takes a `HookContext` and returns an
 `Outcome`; one that raises, or can't be imported, has broken, and its fail policy says
 what that does to the event.
+
+A reason's key has a setting name's shape, and its sentence is one line of at most 120
+characters. A refusal may name one of the piece's reasons; the git hooks' history keeps the
+key, and a reader takes the sentence from the declaration.
 
 A setting's name is spelled the way git hands a config variable back: lower-case letters,
 digits and `-`, starting with a letter. So the name a piece declares, the name `--set`
@@ -43,17 +48,24 @@ GROUP = "moxi.repo.git_hooks"
 FAIL_POLICIES = ("closed", "open")
 SETTING_KINDS = ("one", "multi")
 #: Keys a declaration may hold.
-DECLARATION_KEYS = frozenset({"event", "target", "fail", "order", "doc", "settings"})
+DECLARATION_KEYS = frozenset({"event", "target", "fail", "order", "doc", "settings",
+                              "reasons"})
+#: The longest sentence a declared reason may have, in characters.
+REASON_CHARS = 120
 
 
 class Outcome:
     """What a piece returns. Make one with `ok()`, `refuse()`, `notice()` or `record()`."""
 
-    __slots__ = ("kind", "lines")
+    __slots__ = ("kind", "lines", "reason", "file", "history_line")
 
-    def __init__(self, kind: str, lines: tuple[str, ...] = ()):
+    def __init__(self, kind: str, lines: tuple[str, ...] = (), *, reason: str | None = None,
+                 file: str | None = None, history_line: str | None = None):
         self.kind = kind
         self.lines = lines
+        self.reason = reason
+        self.file = file
+        self.history_line = history_line
 
     @classmethod
     def ok(cls) -> "Outcome":
@@ -61,9 +73,24 @@ class Outcome:
         return cls("ok")
 
     @classmethod
-    def refuse(cls, line: str, *more: str) -> "Outcome":
-        """pre-* and commit-msg only: the event fails and the lines print."""
-        return cls("refuse", (str(line), *(str(m) for m in more)))
+    def refuse(cls, line: str, *more: str, reason: str | None = None,
+               file: str | None = None, history_line: str | None = None) -> "Outcome":
+        """pre-* and commit-msg only: the event fails and the lines print.
+
+        The keywords are for the git hooks' history, which never keeps a printed line:
+        `reason` is the key of one of the piece's declared `reasons`; `file` is the one
+        file the refusal is about, relative to the work tree's top, kept only when git
+        knows it by that name; `history_line` is one line the piece hands over to be kept.
+        A piece hands over a line only when it holds nothing of a file's content and no
+        secret: a word of the commit message it quotes may stand there, a match of a
+        secret never. The history keeps its first line, without control characters, cut
+        at 200 characters. A refusal with several problems gives the first one's reason
+        and line, and ends the line with `, and N more`; it gives `file` only when the
+        refusal is about exactly one file. A gate that refuses because of a file's name
+        gives no `file`.
+        """
+        return cls("refuse", (str(line), *(str(m) for m in more)), reason=reason, file=file,
+                   history_line=history_line)
 
     @classmethod
     def notice(cls, line: str) -> "Outcome":
@@ -77,14 +104,18 @@ class Outcome:
         return cls("record", (str(line),))
 
     def __eq__(self, other: object) -> bool:
-        return (isinstance(other, Outcome) and other.kind == self.kind
-                and other.lines == self.lines)
+        return (isinstance(other, Outcome) and other._tuple() == self._tuple())
 
     def __hash__(self) -> int:
-        return hash((self.kind, self.lines))
+        return hash(self._tuple())
+
+    def _tuple(self) -> tuple:
+        return (self.kind, self.lines, self.reason, self.file, self.history_line)
 
     def __repr__(self) -> str:
-        return f"Outcome.{self.kind}({', '.join(map(repr, self.lines))})"
+        kept = [f"{name}={getattr(self, name)!r}" for name in ("reason", "file", "history_line")
+                if getattr(self, name) is not None]
+        return f"Outcome.{self.kind}({', '.join([*map(repr, self.lines), *kept])})"
 
 
 class PushUpdate:
@@ -218,13 +249,15 @@ class Piece:
     """A checked declaration."""
 
     __slots__ = ("id", "module", "name", "event", "target", "fail", "order", "doc",
-                 "settings", "entry")
+                 "settings", "entry", "reasons")
 
     def __init__(self, *, piece_id: str, module: str, name: str, event: str, target: str,
-                 fail: str, order: int, doc: str, settings: dict[str, str], entry: str):
+                 fail: str, order: int, doc: str, settings: dict[str, str], entry: str,
+                 reasons: dict[str, str] | None = None):
         self.id, self.module, self.name = piece_id, module, name
         self.event, self.target, self.fail, self.order = event, target, fail, order
         self.doc, self.settings, self.entry = doc, dict(settings), entry
+        self.reasons = dict(reasons or {})
 
     def registration(self) -> dict[str, str]:
         """The keys the declaration gives, as they are written into git config."""
@@ -234,7 +267,8 @@ class Piece:
     def as_dict(self) -> dict:
         return {"id": self.id, "module": self.module, "event": self.event,
                 "target": self.target, "fail": self.fail, "order": self.order,
-                "doc": self.doc, "settings": dict(self.settings)}
+                "doc": self.doc, "settings": dict(self.settings),
+                "reasons": dict(self.reasons)}
 
     def __repr__(self) -> str:
         return f"Piece({self.id!r}, {self.event!r})"
@@ -291,8 +325,19 @@ def check(entry_name: str, value: object) -> Piece:
         if kind not in SETTING_KINDS:
             raise DeclarationError(pid, f"setting {key!r}: {kind!r} is not \"one\" or "
                                         "\"multi\"")
+    reasons = value.get("reasons", {})
+    if not isinstance(reasons, dict):
+        raise DeclarationError(pid, "reasons is not a table of key to one short sentence")
+    for key, sentence in reasons.items():
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9-]*", key):
+            raise DeclarationError(pid, f"reason {key!r}: a reason's key is lower-case "
+                                        "letters, digits and -, starting with a letter")
+        if (not isinstance(sentence, str) or not sentence.strip()
+                or any(c in sentence for c in "\r\n") or len(sentence) > REASON_CHARS):
+            raise DeclarationError(pid, f"reason {key!r}: its sentence is not one line of "
+                                        f"at most {REASON_CHARS} characters")
     return Piece(piece_id=pid, module=module, name=name, event=event, target=target, fail=fail,
-                 order=order, doc=doc, settings=settings, entry=entry_name)
+                 order=order, doc=doc, settings=settings, entry=entry_name, reasons=reasons)
 
 
 def setting_name_problem(name: object) -> str | None:

@@ -5,7 +5,7 @@ import test from "node:test";
 import { timesFor } from "../../../ui/web/src/times.ts";
 
 import { launchesOf, parseRunning, whereText } from "../src/launch-model.ts";
-import { rowLines } from "../src/rows-model.ts";
+import { rowCells } from "../src/rows-model.ts";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
 const TODAY = "2026-11-18";
@@ -28,12 +28,12 @@ test("a launch names the row its session id pairs it with, one to one", () => {
   const rows = [session("a", "id-a"), session("b", "id-b"), session("c", null)];
   assert.deepEqual(joined(running([entry("id-a", "planner"), entry("id-x", "elsewhere")]), rows),
                    { a: { name: "planner", where: "slot 3 · atlas-api" } });
-  // The name goes on the row's line one, the where dim beside it.
-  const lines = rowLines(rows[0], "idle", NOW, UTC, { name: "planner", where: "slot 3 · atlas-api" });
+  // The name goes in the row's Session cell, the where in its Where cell.
+  const lines = rowCells(rows[0], "idle", NOW, UTC, { name: "planner", where: "slot 3 · atlas-api" });
   assert.equal(lines.name, "planner");
   assert.equal(lines.where, "slot 3 · atlas-api");
   // Without a launch: the folder and the start, no where.
-  const plain = rowLines(rows[1], "idle", NOW, UTC);
+  const plain = rowCells(rows[1], "idle", NOW, UTC);
   assert.equal(plain.name, "b · started today 08:20");
   assert.equal(plain.where, null);
 });

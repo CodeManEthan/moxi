@@ -28,6 +28,15 @@ export interface RowItem {
   detail: string | null;
   /** Where the item links; null for none. */
   href: string | null;
+  /** The word for one such item and for many (`question`, `questions`), which the right
+   * panel's Waiting tile counts it under; null for none. */
+  noun: Noun | null;
+}
+
+/** The word for one thing and for many. */
+export interface Noun {
+  one: string;
+  many: string;
 }
 
 /** One of a row's numbers: a count, or a meter of `value` out of `max`. */
@@ -62,7 +71,7 @@ export interface RowReport {
   bare: boolean;
   /** What needs the user; always empty while `needs` is 0. */
   items: RowItem[];
-  /** At most `FIGURES_MAX`. */
+  /** At most `REPORT_FIGURES_MAX`. */
   figures: RowFigure[];
   /** One plain line about what the sender holds that is not counted; null for none. */
   also: RowAlso | null;
@@ -76,8 +85,11 @@ export interface RowAlso {
   href: string;
 }
 
-/** The most figures Home reads from one report. */
+/** The most figures Home reads from one fact. */
 export const FIGURES_MAX = 6;
+/** The most figures Home reads from one report: a tools section counts its jobs and hands
+ * each tool's plan meters. */
+export const REPORT_FIGURES_MAX = 12;
 
 function oneLine(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !/[\r\n]/.test(value);
@@ -119,20 +131,27 @@ function readItems(value: unknown, needs: number): RowItem[] {
       key, title, words: words as string,
       needs: finite(item.needs) && item.needs > 0 ? item.needs : needs,
       harness: text(item.harness), harness_label: text(item.harness_label), model: text(item.model),
-      detail: text(item.detail), href: link(item.href),
+      detail: text(item.detail), href: link(item.href), noun: readNoun(item.noun),
     });
   }
   return items;
 }
 
-/** The report's figures, the first `FIGURES_MAX` with a one-line `label` and a finite
- * `value`. An optional field of the wrong type reads as none, a `max` not above 0 too,
- * and `tick` counts only with `max`. */
-function readFigures(value: unknown): RowFigure[] {
+/** An item's `noun`: `{one, many}`, each one line; else null. */
+function readNoun(value: unknown): Noun | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { one, many } = value as Record<string, unknown>;
+  return oneLine(one) && oneLine(many) ? { one, many } : null;
+}
+
+/** The figures of a report or a fact, the first `most` (`FIGURES_MAX` unless told) with a
+ * one-line `label` and a finite `value`. An optional field of the wrong type reads as none,
+ * a `max` not above 0 too, and `tick` counts only with `max`. */
+function readFigures(value: unknown, most: number = FIGURES_MAX): RowFigure[] {
   if (!Array.isArray(value)) return [];
   const figures: RowFigure[] = [];
   for (const raw of value) {
-    if (figures.length === FIGURES_MAX) break;
+    if (figures.length === most) break;
     if (typeof raw !== "object" || raw === null) continue;
     const figure = raw as Record<string, unknown>;
     if (!oneLine(figure.label) || !finite(figure.value)) continue;
@@ -151,7 +170,7 @@ function readFigures(value: unknown): RowFigure[] {
  * not a report (no `parts` list), which both mean nothing to report. A part without a
  * text is left out; `needs` that is not a number above 0 reads as 0; `open` counts only
  * with `opens`, and `bare` only with `open`. `items` are read only while `needs` is above
- * 0, every one of them; `figures` up to `FIGURES_MAX`. An item or figure that breaks its
+ * 0, every one of them; `figures` up to `REPORT_FIGURES_MAX`. An item or figure that breaks its
  * type is left out, as a part without a text is. `also` needs a one-line `text` and an
  * `href` a link may carry, and `unread` counts only as `true`.
  */
@@ -168,7 +187,7 @@ export function readReport(detail: unknown): RowReport | null {
   const opens = raw.opens === true;
   const open = opens && raw.open === true;
   return { parts, time: typeof raw.time === "string" ? raw.time : "", needs, opens, open, bare: open && raw.bare === true,
-           items: readItems(raw.items, needs), figures: readFigures(raw.figures), also: readAlso(raw.also),
+           items: readItems(raw.items, needs), figures: readFigures(raw.figures, REPORT_FIGURES_MAX), also: readAlso(raw.also),
            unread: raw.unread === true };
 }
 
@@ -249,8 +268,11 @@ export const CLEAR_PX = 700;
 /** Half of COLUMN_PX. */
 const HALF_COLUMN_PX = COLUMN_PX / 2;
 
-/** Half of the desk layout's widest column. */
-export const HALF_DESK_PX = 560;
+/** The desk layout's widest column. */
+export const DESK_COLUMN_PX = 1120;
+
+/** `CLEAR_PX` for the desk layout, whose column narrows to the room it gets. */
+export const DESK_CLEAR_PX = 600;
 
 /**
  * Reads the `detail` of a `moxi-home-side` event: the width in px of the side panel the
@@ -284,9 +306,9 @@ export function optionsReserve(optionsWidth: number, rightTaken: number): number
   return Math.max(0, options - taken);
 }
 
-/** Whether the column moves aside for `reserve`: at least `CLEAR_PX` of the page area stay. */
-export function columnMoves(pageArea: number, reserve: number): boolean {
-  return pageArea - reserve >= CLEAR_PX;
+/** Whether the column moves aside for `reserve`: at least `clear` px of the page area stay. */
+export function columnMoves(pageArea: number, reserve: number, clear: number = CLEAR_PX): boolean {
+  return pageArea - reserve >= clear;
 }
 
 /**
@@ -299,6 +321,18 @@ export function columnBox(pageArea: number, reserve: number, named: number = COL
   return { room, width: Math.max(0, Math.min(named, room)) };
 }
 
+/**
+ * The desk layout's column beside a side panel `panel` px wide, in a page area `pageArea` px
+ * wide that holds the panel: its width, which narrows to the room the panel leaves, and its
+ * left margin. Null when there is no panel, or no room for both: the column then stays where
+ * it is and the panel lies over the page.
+ */
+export function deskBeside(pageArea: number, panel: number): { width: number; margin: string } | null {
+  if (panel <= 0 || !columnMoves(pageArea, panel, DESK_CLEAR_PX)) return null;
+  const { width } = columnBox(pageArea, panel, DESK_COLUMN_PX);
+  return { width, margin: sideMargin(panel, width / 2) };
+}
+
 /** A thing's state in a fact, drawn with `<moxi-ui-mark>`. */
 export type FactMark = "working" | "idle";
 
@@ -309,6 +343,8 @@ export interface Fact {
   mark?: FactMark;
   /** The state's word. */
   words?: string;
+  /** Present only as `true`, beside `words`: the words say the thing waits on the person. */
+  yours?: true;
   /** At most `FIGURES_MAX`, in a row figure's shape: a session's context. */
   figures?: RowFigure[];
   /** The one line of what the thing works on. */
@@ -343,10 +379,11 @@ export type About = "session" | "harness";
 
 /**
  * Reads the `detail` of a `moxi-home-facts` event:
- * `{facts: [{key, name?, mark?, words?, figures?, work?, since?}]}`. Null for `null` and
- * for anything without a `facts` list, which both mean nothing to report. A fact without a
- * key, or with a key a fact before it took, is left out; so is a field of the wrong type, a
- * `mark` other than `working` or `idle`, and a fact left with no field. `figures` are read
+ * `{facts: [{key, name?, mark?, words?, yours?, figures?, work?, since?}]}`. Null for `null`
+ * and for anything without a `facts` list, which both mean nothing to report. A fact
+ * without a key, or with a key a fact before it took, is left out; so is a field of the
+ * wrong type, a `mark` other than `working` or `idle`, a `yours` other than `true` or with
+ * no `words` beside it, and a fact left with no field. `figures` are read
  * as a report's are, and kept when one is good; `work` needs a one-line `text`, and an
  * `href` that is no link is left out of it; `since` is a time `Date.parse` reads.
  */
@@ -358,12 +395,15 @@ export function readFacts(detail: unknown): KeyedFact[] | null {
   const keys = new Set<string>();
   for (const raw of list) {
     if (typeof raw !== "object" || raw === null) continue;
-    const { key, name, mark, words, figures, work, since } = raw as Record<string, unknown>;
+    const { key, name, mark, words, yours, figures, work, since } = raw as Record<string, unknown>;
     if (typeof key !== "string" || key === "" || keys.has(key)) continue;
     const fact: KeyedFact = { key };
     if (oneLine(name)) fact.name = name;
     if (mark === "working" || mark === "idle") fact.mark = mark;
-    if (text(words) !== null) fact.words = words as string;
+    if (text(words) !== null) {
+      fact.words = words as string;
+      if (yours === true) fact.yours = true;
+    }
     const read = readFigures(figures);
     if (read.length > 0) fact.figures = read;
     if (typeof work === "object" && work !== null) {
@@ -389,7 +429,8 @@ export interface FactsSource {
 /**
  * The facts of kind `about` Home hands every row and section component that takes that
  * kind, by key. Of two sources about it that give one field of one key, the one with the
- * lower `order` wins, and of two with the same `order` the one that comes first. For
+ * lower `order` wins, and of two with the same `order` the one that comes first; `yours`
+ * goes with `words`, from the source whose words win, never from another. For
  * `harness`, a key also gets, after any figures a source gave, every figure of `reports`
  * that names that harness, in the reports' order, and as `notes` every item at `needs`
  * `NOTES_FROM` or more that names it. The object has no prototype: a key with no fact
@@ -411,7 +452,10 @@ export function handedFacts(sources: readonly FactsSource[], about: About,
       const fact = at(key);
       if (fields.name !== undefined && fact.name === undefined) fact.name = fields.name;
       if (fields.mark !== undefined && fact.mark === undefined) fact.mark = fields.mark;
-      if (fields.words !== undefined && fact.words === undefined) fact.words = fields.words;
+      if (fields.words !== undefined && fact.words === undefined) {
+        fact.words = fields.words;
+        if (fields.yours === true) fact.yours = true;
+      }
       if (fields.figures !== undefined && fact.figures === undefined) fact.figures = [...fields.figures];
       if (fields.work !== undefined && fact.work === undefined) fact.work = fields.work;
       if (fields.since !== undefined && fact.since === undefined) fact.since = fields.since;

@@ -246,7 +246,8 @@ class Seen:
     when that could not be read; `tree`, the worktree as `finish` reads it: None where
     it no longer exists, else `clean`, `changed` (a tracked change or an untracked path)
     or `elsewhere` (made on another machine); `check_on` and `land`, the repo's settings
-    of those names; `has_generated_files`, whether the repo names `generated_files`;
+    of those names; `has_merge_target`, whether the repo has `moxi rounds merge-target`
+    (`settings.has_merge_target`);
     `actions`, the repo's finish actions, each with its `id`; `shares`, a `builds.Share`
     for each build it shares commits with; `ratify`, the project's
     setting of that name; `design`, what `commission` refuses on while `design.md`
@@ -289,7 +290,7 @@ class Seen:
     tree: str | None = None
     check_on: str = "merged"
     land: str = "finish"
-    has_generated_files: bool = False
+    has_merge_target: bool = False
     actions: tuple[Mapping, ...] = ()
     shares: tuple[builds.Share, ...] = ()
     ratify: str = "majors"

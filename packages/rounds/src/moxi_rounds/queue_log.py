@@ -7,9 +7,10 @@ without another member) writes `queue.requeued` for it, so the gates, `next` and
 read a member's standing from the round alone. `standing(state, stage)` gives the
 newest of them for the stage's current build, or None when it never joined.
 
-A finish with `--urgent` writes `queue.urgent` (`URGENT`) once for the build: the build
-is urgent (`urgent_by`) from then until it lands or is dropped, in the queue and out of
-it, and every join of it is urgent. Once a `build.level` (`LEVEL`) of the stage is on
+A `queue.urgent` (`URGENT`) line marks the build urgent, once for the build: the build is
+urgent (`urgent_by`) from then until it lands or is dropped, in the queue and out of it,
+and every join of it is urgent. Such a mark stands only in a log from before levels: no
+command writes one now, and nothing rewrites one that stands. Once a `build.level` (`LEVEL`) of the stage is on
 record after the build's commission, the mark counts for nothing, whether it came before
 the level or after it: `urgent_by` answers None and `standing` gives `urgent` False, also
 where the join itself was urgent. A level or a mark of an earlier build of the stage
@@ -42,9 +43,8 @@ URGENT = "queue.urgent"
 #: The build's kind, level or rank was set; once one is on record, no urgent mark counts.
 LEVEL = "build.level"
 #: What a notice and `next` say of a build marked urgent that is out of the queue.
-STAYS_URGENT = ("it stays urgent: its next finish joins the queue urgent, with or "
-                "without --urgent, until it lands or is dropped; queue its fix job with "
-                "moxi launcher queue add --urgent")
+STAYS_URGENT = ("it stays urgent: its next finish joins the queue urgent until it lands "
+                "or is dropped; queue its fix job with moxi launcher queue add --urgent")
 
 
 @dataclass(frozen=True)

@@ -85,6 +85,27 @@ def pace(window, value):
     return {"window": window, "pace": value}
 
 
+def test_a_five_hour_mark_uses_an_explicit_absence_during_a_weekly_only_session():
+    mark = {"marks": [percent("5h", 75)]}
+    assert not ask("claude", mark).has_room
+    conn = readings.open_store()
+    try:
+        readings.keep_claude_answer(conn, "claude", [
+            Reading("claude", "plan", 300, "five_hour", None, None,
+                    NOW - 60, readings.CLAUDE_USAGE),
+            Reading("claude", "plan", 10080, "seven_day", 40, NOW + DAY,
+                    NOW - 60, readings.CLAUDE_USAGE),
+        ])
+    finally:
+        conn.close()
+    assert ask("claude", mark).has_room
+    put(claude(80, 10080, NOW + DAY, NOW - 30))
+    during = ask("claude", mark)
+    assert during.has_room and during.windows[0].used_percent == 0
+    put(claude(80, 300, NOW + HOUR, NOW - 10))
+    assert ask("claude", mark).reason == "at-mark"
+
+
 # --- no rule, no reader ---------------------------------------------------------------
 
 def test_no_rule_is_room_and_reads_no_store():

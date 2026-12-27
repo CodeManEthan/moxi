@@ -5,6 +5,7 @@ injected."""
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import signal
@@ -18,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from moxi import proc
+from moxi import files, proc
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
 from moxi_rounds import check_line, checking, paths, write
@@ -1641,6 +1642,211 @@ def test_a_first_ticket_taken_again_goes_to_the_end_of_its_level(fenced):
     assert "level_order" not in plain.fields and "rank" not in plain.fields
     assert "line_n" not in plain.fields and "kept_n" not in plain.fields
     assert rounds_in_line() == ["proj-a/after", "proj-a/run"]
+
+
+# -- a run's own ticket --------------------------------------------------------------------
+
+class Ended(Exception):
+    """How a test ends a wait it no longer needs."""
+
+
+def named_in_line(name: str) -> list[check_line.Ticket]:
+    return [one for one in check_line.tickets(lock()) if one.fields["round"] == name]
+
+
+def at_polls(monkeypatch, steps: dict) -> list[int]:
+    """Make each of a wait's polls a step of the test's: at its `n`-th sleep, the line's
+    clock moves on a poll and `steps[n]` is called, if there is one. The list gains one
+    entry per sleep."""
+    clock = [0.0]
+    slept: list[int] = []
+
+    def sleep(_wait_s) -> None:
+        slept.append(len(slept) + 1)
+        clock[0] += check_line.LINE_POLL_S
+        step = steps.get(len(slept))
+        if step is not None:
+            step()
+
+    monkeypatch.setattr(check_line, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(check_line, "_sleep", sleep)
+    return slept
+
+
+@pytest.mark.parametrize("taken_again", [False, True],
+                         ids=["its number free", "its number taken"])
+def test_a_waiter_whose_ticket_is_gone_takes_one_where_it_stood(
+        fenced, monkeypatch, taken_again):
+    """It stands ahead of a check that came after it and says so once; a ticket of another
+    run at its number stays as it is, the wait's end included."""
+    ahead = check_line.take(lock(), fields("proj-a/ahead"))
+    said: list[str] = []
+    seen: dict = {}
+
+    def lose() -> None:
+        if not taken_again:
+            seen["later"] = check_line.take(lock(), fields("proj-a/later"))
+        [seen["old"]] = named_in_line("proj-a/mine")
+        check_line.remove(seen["old"].path)
+        if taken_again:
+            seen["other"] = check_line.take(lock(), fields("proj-a/other"))
+            seen["other_fields"] = check_line.ticket_at(seen["other"]).fields
+            seen["later"] = check_line.take(lock(), fields("proj-a/later"))
+
+    def look() -> None:
+        seen["line"] = [one.path for one in
+                        sorted(check_line.tickets(lock()), key=check_line.order)]
+        [seen["new"]] = named_in_line("proj-a/mine")
+        raise Ended
+
+    at_polls(monkeypatch, {1: lose, 3: look})
+    with pytest.raises(Ended):
+        with check_line.slot(lock(), fields(), say=said.append):
+            pytest.fail("it took a place behind a live ticket")
+
+    old, new = seen["old"], seen["new"]
+    others = [seen["other"]] if taken_again else []
+    assert seen["line"] == [ahead, *others, new.path, seen["later"]]
+    assert new.path != old.path and new.fields["line_n"] == old.n
+    assert new.fields[check_line.TICKET_TAG] == old.fields[check_line.TICKET_TAG]
+    assert said.count(check_line.lost_words(old.path)) == 1
+    assert len([line for line in said if "is gone from the check line" in line]) == 1
+    if taken_again:
+        assert seen["other"] == old.path
+        assert check_line.ticket_at(old.path).fields == seen["other_fields"]
+    assert [one.path for one in check_line.tickets(lock())] == [
+        ahead, *others, seen["later"]]
+
+
+def test_a_ticket_that_cannot_be_read_for_a_moment_is_not_taken_as_gone(fenced):
+    """A second ticket would stand behind the wait's own first one."""
+    tag = check_line.new_tag()
+    own = check_line.take(lock(), {**fields(), check_line.TICKET_TAG: tag})
+    last, whole = check_line.ticket_at(own), own.read_bytes()
+    own.write_bytes(b"")
+    assert check_line.keep_place(lock(), own, tag, last) is None
+    own.write_bytes(whole)
+    assert check_line.keep_place(lock(), own, tag, last).fields == last.fields
+    assert [one.path for one in check_line.tickets(lock())] == [own]
+
+
+def test_a_ticket_an_older_rounds_wrote_is_waited_behind_and_removed_when_dead(
+        fenced, monkeypatch):
+    """It holds no wait's tag: the wait leaves it as it is while it lives."""
+    path = check_line.line_dir(lock()) / f"{1:012d}.json"
+    written = {**fields("proj-a/older"), "since": "2026-12-01T00:00:00Z"}
+    with check_line.changing(lock()):
+        files.atomic_write(path, json.dumps(written))
+    seen: list[dict] = []
+
+    def look() -> None:
+        seen.append(json.loads(path.read_text(encoding="utf-8")))
+
+    def end() -> None:
+        look()
+        files.atomic_write(path, json.dumps({**written, "created": 1.0}))
+    slept = at_polls(monkeypatch, {1: look, 2: end})
+    with check_line.slot(lock(), fields()) as taken:
+        assert taken.k == 1 and len(slept) == 2
+    assert seen == [written, written]
+    assert not path.exists() and check_line.tickets(lock()) == []
+
+
+def test_a_parked_waiter_takes_no_ticket_until_it_runs_again(fenced, monkeypatch):
+    """Out of the line it holds none, and none is taken for it; back in, it holds one."""
+    check_line.take(lock(), fields("proj-a/ahead"))
+    tag = check_line.new_tag()
+    clock = [0.0]
+    readings = [None, None, "never", "never", "never", None]
+    out_of_line: list[list[str]] = []
+
+    class Levels(checking._LevelWatch):
+        def __init__(self):
+            super().__init__(None, "proj-a/mine", "B1", None)
+
+        def read(self) -> None:
+            self.read_at = clock[0]
+            runs = readings.pop(0) if len(readings) > 1 else readings[0]
+            self.placed = None if runs is None else {
+                "level": "stop", "as_set": {"runs": runs}, "rank": 0, "less": 2}
+
+    def mine() -> list[str]:
+        return [one.fields.get(check_line.TICKET_TAG) for one in
+                named_in_line("proj-a/mine")]
+
+    def level_sleep(wait_s) -> None:
+        clock[0] += wait_s
+        out_of_line.append(mine())
+
+    in_line: list[list[str]] = []
+
+    def line_sleep(_wait_s) -> None:
+        clock[0] += checking.LEVEL_READ_S
+        in_line.append(mine())
+        if len(in_line) == 4:
+            raise Ended
+    monkeypatch.setattr(checking, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(checking, "_sleep", level_sleep)
+    monkeypatch.setattr(check_line, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(check_line, "_sleep", line_sleep)
+    watch = Levels()
+    watch.read()
+    said: list[str] = []
+    with pytest.raises(Ended):
+        with check_line.slot(lock(), fields(), say=said.append, ticket_tag=tag,
+                             on_poll=functools.partial(watch.poll, lock(), None, tag=tag)):
+            pytest.fail("it took a place behind a live ticket")
+
+    assert out_of_line == [[], [], []]
+    assert in_line == [[tag], [tag], [tag], [tag]]
+    assert not any("is gone from the check line" in line for line in said)
+    assert named_in_line("proj-a/mine") == []
+
+
+@pytest.mark.parametrize("act", [
+    "leave", "rewrite_takes", "restand", "step_out", "own_lanes", "place_away",
+    "release_own_lanes", "note_waiting", "remove_dead", "coordinated_place"])
+def test_no_act_of_a_wait_touches_a_ticket_another_took_at_its_number(fenced, act):
+    path = lock()
+    tag = check_line.new_tag()
+    own = check_line.take(path, {**fields(), "lanes": ["far"], check_line.TICKET_TAG: tag})
+    check_line.remove(own)
+    other = check_line.take(path, {**fields("proj-a/other"), "lanes": ["far"]})
+    assert other == own
+    check_line.own_lanes(path, other)
+    owners = check_line.lane_owners(path)
+    before = check_line.ticket_at(other)
+    os.utime(other, (before.touched_s - 30, before.touched_s - 30))
+    before = check_line.ticket_at(other)
+
+    if act == "leave":
+        check_line.leave(path, own, tag)
+    elif act == "rewrite_takes":
+        assert not check_line.rewrite_takes(path, own, ["here"], for_cloud=True, tag=tag)
+    elif act == "restand":
+        assert check_line.restand(path, own, -1, 5, tag=tag) is None
+    elif act == "step_out":
+        assert check_line.step_out(path, own, tag=tag) is None
+    elif act == "own_lanes":
+        assert check_line.own_lanes(path, own, tag=tag) == ()
+    elif act == "place_away":
+        assert check_line.place_away(path, own, "far", tag) is None
+    elif act == "release_own_lanes":
+        assert check_line.release_own_lanes(path, own, tag)
+    elif act == "note_waiting":
+        with check_line.changing(path):
+            check_line._note_waiting(own, "memory", tag=tag)
+    elif act == "remove_dead":
+        assert [one.path for one in check_line.remove_dead(path, own=own, tag=tag)] == [
+            other]
+    else:
+        with pytest.raises(check_line.NotFree):
+            with check_line.coordinated_place(path, own, fields(), tag=tag):
+                pytest.fail("it took a place for a ticket not its own")
+
+    assert check_line.ticket_at(other) == before
+    assert check_line.lane_owners(path) == owners
+    assert check_line.records(path) == [before]
 
 
 def test_a_place_keeps_the_level_and_rank_its_ticket_had_last(fenced, monkeypatch):

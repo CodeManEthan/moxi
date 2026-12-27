@@ -198,7 +198,7 @@ def test_a_commission_in_a_session_records_where_it_started_and_prints_the_act_l
                                                             sole=False))
     monkeypatch.setattr(acts, "new_act", lambda: ACT)
 
-    assert main(["commission", ROUND, "B1", "--builder", "coder", "--as", "planner"]) == 0
+    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work", "--as", "planner"]) == 0
 
     [event] = of(project, "build.commissioned")
     assert event["started_in"] == {"harness": "codex", "session": "thread-1", "act": ACT,
@@ -214,7 +214,7 @@ def test_a_commission_with_no_session_records_no_start_and_prints_no_act(
     opened(project)
     monkeypatch.setattr(acts, "caller", lambda: acts.NO_SESSION)
 
-    assert main(["commission", ROUND, "B1", "--builder", "coder"]) == 0
+    assert main(["commission", ROUND, "B1", "--builder", "coder", "--kind", "work"]) == 0
 
     [event] = of(project, "build.commissioned")
     assert "started_in" not in event

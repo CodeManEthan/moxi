@@ -51,7 +51,9 @@ repo's worktree included), so the export never goes to the project's own repo. W
 the push on, before anything is written, each push address of the folder's `origin`
 (`git remote get-url --push --all`) is refused when it is an address of the project's
 own repo, fetch or push. An https form and an ssh form of one address are the same,
-and so are a trailing slash, a trailing `.git` and another case. It is also refused when that
+and so are a trailing slash, a trailing `.git` and another case; a relative local path
+(`../proj.git`, `proj.git`) is read, on each side, from the folder git reads it from, the
+top of its work tree. It is also refused when that
 address reads with no credentials, which is a public repo. The refusal names the
 address without its credentials and what to do. A local path is pushed as before. When
 a remote host could not be asked, or git couldn't say whether the two folders share a
@@ -372,8 +374,25 @@ def _shown_address(url: str) -> str:
     return f"https://{host}/{path}"
 
 
-def _local_key(url: str) -> str | None:
-    """A local path's resolved form, or None when `url` is not a local path."""
+def _rooted(text: str) -> bool:
+    """Whether local path `text` is read as it stands, with no folder: an absolute path,
+    a `~` one, or a Windows drive path."""
+    return text[:1] in ("/", "\\", "~") or re.match(r"^[A-Za-z]:", text) is not None
+
+
+def _relative(url: str) -> bool:
+    """Whether git reads remote address `url` as a relative local path, from a folder: one
+    with a leading dot, or one that names no `scheme://` and has no colon before its first
+    slash, such as `proj.git` or `remotes/proj.git`."""
+    text = url.strip().rstrip("/\\")
+    if not text or _rooted(text) or "://" in text:
+        return False
+    return text[:1] == "." or ":" not in text.split("/", 1)[0]
+
+
+def _local_key(url: str, base: str | None = None) -> str | None:
+    """A local path's resolved form, a relative one read from folder `base`; None when
+    `url` is not a local path, or is a relative one and `base` is None."""
     text = url.strip()
     if text.lower().startswith("file://"):
         rest = text[7:]
@@ -385,22 +404,25 @@ def _local_key(url: str) -> str | None:
     text = text.rstrip("/\\")
     if not text:
         return None
-    if text[:1] not in ("/", "\\", "~", ".") and re.match(r"^[A-Za-z]:", text) is None:
+    if _rooted(text):
+        return os.path.realpath(os.path.expanduser(text))
+    if base is None or not _relative(text):
         return None
-    return os.path.realpath(os.path.expanduser(text))
+    return os.path.realpath(os.path.join(base, text))
 
 
-def _same_address(left: str, right: str) -> bool:
-    """Whether `left` and `right` name one repo: https and ssh forms match, and so do
-    a trailing slash, a trailing `.git` and another case of the path's letters, which
-    the large git hosts read as one repo. Two local paths match when they resolve to one
-    path."""
-    a, b = _host_path(left), _host_path(right)
+def _same_address(left: tuple[str, str | None], right: tuple[str, str | None]) -> bool:
+    """Whether `left` and `right`, each an address and the folder git reads it from (None
+    when git couldn't say), name one repo: https and ssh forms match, and so do a trailing
+    slash, a trailing `.git` and another case of the path's letters, which the large git
+    hosts read as one repo. Two local paths match when they resolve to one path, a
+    relative one from its own folder."""
+    a, b = _host_path(left[0]), _host_path(right[0])
     if a is not None or b is not None:
         return (a is not None and b is not None
                 and (a[0], a[1].casefold()) == (b[0], b[1].casefold()))
-    key = _local_key(left)
-    return key is not None and key == _local_key(right)
+    key = _local_key(*left)
+    return key is not None and key == _local_key(*right)
 
 
 def _remote_lines(start: str, *args: str) -> tuple[list[str], str | None]:
@@ -415,15 +437,43 @@ def _remote_lines(start: str, *args: str) -> tuple[list[str], str | None]:
     return [], _words(found)
 
 
-def _origin_push_urls(out_dir: str) -> tuple[list[str], str | None]:
-    """Every push address of `origin` in `out_dir`, git's own answer; and git's words when
-    it couldn't say, else None."""
-    return _remote_lines(out_dir, "get-url", "--push", "--all", REMOTE)
+def _remote_base(start: str) -> tuple[str | None, str | None]:
+    """The folder git reads a relative remote address of `start` from, and None; or None
+    and git's words when it couldn't say. It is the top of the work tree `start` is in, and
+    for a bare repo the folder git runs in, `start` itself."""
+    found = git.run(start, "rev-parse", "--is-bare-repository", "--show-cdup")
+    if not found.ok:
+        return None, _words(found)
+    bare, _, cdup = found.text.replace("\r\n", "\n").partition("\n")
+    if bare.strip() == "true":
+        return start, None
+    return os.path.realpath(os.path.join(start, cdup.strip("\n"))), None
 
 
-def _project_urls(root: str) -> tuple[list[str], str | None]:
-    """Every fetch address and every push address of every remote of `root` that git gave;
-    and git's words when it couldn't say them all, else None."""
+def _with_base(start: str, urls: list[str]) -> tuple[list[tuple[str, str | None]],
+                                                      str | None]:
+    """Each of `urls`, remote addresses of `start`, with the folder git reads it from,
+    asked of git only when one is a relative path; and git's words when it couldn't say
+    that folder, else None. Each address keeps None for a folder that wasn't read."""
+    base = said = None
+    if any(_relative(url) for url in urls):
+        base, said = _remote_base(start)
+    return [(url, base) for url in urls], said
+
+
+def _origin_push_urls(out_dir: str) -> tuple[list[tuple[str, str | None]], str | None]:
+    """Every push address of `origin` in `out_dir`, git's own answer, each with the folder
+    git reads it from (the top of `out_dir`'s work tree, where the push starts); and git's
+    words when it couldn't say them, or that folder for a relative one, else None."""
+    urls, unread = _remote_lines(out_dir, "get-url", "--push", "--all", REMOTE)
+    pairs, said = _with_base(out_dir, urls)
+    return pairs, unread or said
+
+
+def _project_urls(root: str) -> tuple[list[tuple[str, str | None]], str | None]:
+    """Every fetch address and every push address of every remote of `root` that git gave,
+    each with the folder git reads it from (the top of `root`'s work tree); and git's words
+    when it couldn't say them all, or that folder for a relative one, else None."""
     names, unread = _remote_lines(root)
     urls: list[str] = []
     for name in names:
@@ -431,7 +481,8 @@ def _project_urls(root: str) -> tuple[list[str], str | None]:
             found, said = _remote_lines(root, "get-url", *args)
             urls += found
             unread = unread or said
-    return urls, unread
+    pairs, said = _with_base(root, urls)
+    return pairs, unread or said
 
 
 def _compared_by_place(unread: str) -> str:
@@ -458,7 +509,7 @@ def _push_place(out_dir: str, root: str, *, unread: str | None,
         own, said = _project_urls(root)
         for url in urls:
             if any(_same_address(url, one) for one in own):
-                shown = _shown_address(url)
+                shown = _shown_address(url[0])
                 return _PushPlace(refused=(
                     f"{shown} is an address of the project's own repo; point origin at a "
                     "private export repo of its own, or pass --no-push to write the files "
@@ -470,7 +521,7 @@ def _push_place(out_dir: str, root: str, *, unread: str | None,
     if reader is None:
         return _PushPlace(unread=tuple(lines))
     unasked = None
-    for url in urls:
+    for url, _base in urls:
         if _host_path(url) is None:
             continue
         answer = reader(url)

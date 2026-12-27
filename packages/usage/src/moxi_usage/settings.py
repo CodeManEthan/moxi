@@ -41,7 +41,8 @@ timer reads. `notices(settings)` checks and fills those rows. `check` runs every
 `bounds(settings)`, which `check` runs first, refuses the whole-number values that would
 destroy state or switch a feature off without a word: the day and minute keys below 1,
 `limits.codex_pull_after_s`, `limits.muse_pull_after_s`,
-`limits.antigravity_pull_after_s` and `limits.max_age_s` below 0, a
+`limits.antigravity_pull_after_s` and `limits.max_age_s` below 0,
+`limits.claude_pull_after_s` below 60, a
 `ceiling.warn_tokens` at or above a set `ceiling.hard_tokens`, and a
 `marks.safety_limit_percent` outside 0 to 80 (`checked_safety_limit`).
 
@@ -335,6 +336,8 @@ MINIMA: Mapping[str, tuple[int, str]] = {
                             "prune, and the observation cannot be rebuilt whole"),
     "points.burn_hours": (1, "0 hours cannot measure a burn rate"),
     "limits.projection_minutes": (1, "0 would turn the burn-rate projection off"),
+    "limits.claude_pull_after_s": (60, "each read starts Claude Code, so wait at least "
+                                  "a minute before starting it again"),
     "limits.codex_pull_after_s": (0, "a reading cannot be stale before it is taken"),
     "limits.grok_pull_after_s": (900, "each read starts Grok's whole dashboard, so it runs "
                                  "at most every 15 minutes"),

@@ -489,10 +489,15 @@ def test_connector_names_an_unknown_harness_by_its_display_name():
     assert line is not None and line.startswith("Antigravity: ")
 
 
+#: Starts a grandchild, writes its pid to the file argv[1] names, whole (written beside it
+#: and moved into place, so a reader that finds the file finds the number), and sleeps.
 _SLEEPER = (
-    "import subprocess, sys, time\n"
+    "import os, subprocess, sys, time\n"
     "grand = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
-    "open(sys.argv[1], 'w').write(str(grand.pid))\n"
+    "part = sys.argv[1] + '.part'\n"
+    "with open(part, 'w') as fh:\n"
+    "    fh.write(str(grand.pid))\n"
+    "os.replace(part, sys.argv[1])\n"
     "time.sleep(30)\n"
 )
 
@@ -516,13 +521,24 @@ def test_interrupt_ends_only_the_running_command(tmp_path):
         finally:
             on_done()
 
-    timer = threading.Timer(0.5, lambda: os.kill(os.getpid(), signal.SIGINT))
-    timer.start()
+    stopped = threading.Event()
+
+    def interrupt_once_it_runs():
+        # The command runs once it has written its grandchild's pid.
+        deadline = time.monotonic() + 10
+        while not pid_file.exists() and time.monotonic() < deadline:
+            if stopped.wait(0.02):
+                return
+        os.kill(os.getpid(), signal.SIGINT)
+
+    interrupter = threading.Thread(target=interrupt_once_it_runs)
+    interrupter.start()
     try:
         with pytest.raises(KeyboardInterrupt):
             limit_commands.run_due([job])
     finally:
-        timer.cancel()
+        stopped.set()
+        interrupter.join()
         signal.signal(signal.SIGINT, previous)
     grand_pid = int(pid_file.read_text(encoding="utf-8"))
     try:

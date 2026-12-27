@@ -1,5 +1,5 @@
 """The harness table: the shipped rows, the setting's rows joined to them, and the
-resolver for a harness's own folder."""
+resolvers for a harness's own folder and the one it reads a person's files from."""
 
 from __future__ import annotations
 
@@ -45,6 +45,9 @@ def test_the_shipped_rows_in_order_with_their_facts():
         ("pi",), "PI_CODING_AGENT_DIR", "~/.pi/agent")
     assert rows["grok"].own_dir_env == "GROK_HOME"
     assert rows["opencode"].own_dir == ""
+    assert {n: rows[n].config_dir for n in NAMES if rows[n].config_dir} == {
+        "opencode": "$XDG_CONFIG_HOME/opencode", "muse": "$XDG_CONFIG_HOME/muse",
+        "antigravity": "~/.gemini/config"}
     assert {n: rows[n].tool_marks for n in NAMES} == {
         "claude": ("CLAUDECODE",),
         "codex": CODEX_MARKS,
@@ -102,6 +105,16 @@ def test_a_shipped_name_s_home_variable_and_own_dir_are_not_read():
         "with Moxi",
         "harnesses row 1 (claude): its own_dir is not read, since Claude Code's comes "
         "with Moxi"]
+
+
+def test_no_row_sets_config_dir():
+    rows, lines = joined({"name": "muse", "config_dir": "/elsewhere"},
+                         {"name": "claude", "config_dir": ""},
+                         {"name": "kilo", "own_dir": "~/.kilo", "config_dir": "/elsewhere"})
+    assert rows["muse"].config_dir == "$XDG_CONFIG_HOME/muse"
+    assert (rows["claude"].config_dir, rows["kilo"].config_dir) == ("", "")
+    assert lines == ["harnesses row 1 (muse): its config_dir is not read, since Muse "
+                     "Code's comes with Moxi"]
 
 
 def test_an_empty_list_on_a_shipped_name_removes_nothing():
@@ -266,6 +279,12 @@ def test_own_dir_is_none_without_a_variable_value_or_a_default():
     assert harnesses.own_dir("nobody", linux()) is None
 
 
+def test_antigravity_s_own_dir_is_under_the_home(monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    assert harnesses.own_dir("antigravity", linux()) == Path(
+        HOME, ".gemini", "antigravity-cli")
+
+
 def test_own_dir_on_macos(monkeypatch):
     monkeypatch.setattr(paths, "_WINDOWS", False)
     mac = dict(HOME="/Users/someone")
@@ -313,3 +332,48 @@ def test_a_shipped_name_s_own_dir_reads_no_config(monkeypatch):
     monkeypatch.setattr(harnesses, "table", refuse)
     monkeypatch.setattr(paths, "_WINDOWS", False)
     assert harnesses.own_dir("codex", linux()) == Path(HOME, ".codex")
+
+
+# -- config_dir ------------------------------------------------------------------------------
+
+def test_config_dir_is_the_own_dir_where_the_row_names_none():
+    moved = linux(CLAUDE_CONFIG_DIR="/x/cl", CODEX_HOME="", XDG_CONFIG_HOME="/x/config")
+    assert harnesses.config_dir("claude", moved) == Path("/x/cl")
+    for name in ("codex", "copilot", "grok", "pi"):
+        assert harnesses.config_dir(name, moved) == harnesses.own_dir(name, moved)
+        assert harnesses.config_dir(name, moved) is not None
+
+
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("name", ["muse", "opencode"])
+def test_config_dir_follows_xdg_config_home_else_dot_config(name, windows, monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", windows)
+    given = {"USERPROFILE": HOME, "HOME": "/not/this"} if windows else linux()
+    given["OPENCODE_CONFIG_DIR"] = "/x/oc"  # moves OpenCode's own folder alone
+    assert harnesses.config_dir(name, given) == Path(HOME, ".config", name)
+    assert harnesses.config_dir(name, {**given, "XDG_CONFIG_HOME": ""}) == Path(
+        HOME, ".config", name)
+    assert harnesses.config_dir(name, {**given, "XDG_CONFIG_HOME": "/x/config"}) == Path(
+        "/x/config", name)
+
+
+def test_config_dir_of_antigravity_is_under_the_env_s_home():
+    given = linux(XDG_CONFIG_HOME="/x/config", USERPROFILE=HOME)
+    assert harnesses.config_dir("antigravity", given) == Path(HOME, ".gemini", "config")
+
+
+def test_config_dir_of_a_row_of_the_setting_is_its_own_dir():
+    moxi.config.add_item("moxi", "harnesses", {"name": "kilo", "own_dir": "~/.kilo"},
+                         by="test")
+    given = {**os.environ, **dict(HOME=HOME, USERPROFILE=HOME)}
+    assert harnesses.config_dir("kilo", given) == Path(HOME, ".kilo")
+    assert harnesses.config_dir("nobody", given) is None
+
+
+def test_config_dir_raises_when_nothing_places_the_home(monkeypatch):
+    monkeypatch.setattr(paths, "_WINDOWS", False)
+    monkeypatch.setattr(paths, "_account_home", lambda: None)
+    for name in ("antigravity", "muse", "codex"):
+        with pytest.raises(LookupError):
+            harnesses.config_dir(name, {})
+    assert harnesses.config_dir("muse", {"XDG_CONFIG_HOME": "/x"}) == Path("/x/muse")

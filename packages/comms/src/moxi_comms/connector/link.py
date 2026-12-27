@@ -13,8 +13,6 @@ standing name), bound as the adapter kind `connector`, on a connection of its ow
   daemon's queue until a tool's digest is settled `handled` (`settle`). A daemon restart
   or a dropped connection puts every row the binding held back to waiting; the buffer
   is emptied and the next bind gets them again.
-* **Waiting unbound** (`wait_unbound`): a name the host can't act for yet is only
-  provisioned, and its status row says why; its mail waits in comms.
 * **Reconnects** follow comms' adapter backoff (`client.backoff_delays`). A name another
   binding holds is tried again every `HELD_RETRY` seconds, and the status row names the
   holder.
@@ -60,11 +58,6 @@ FIRST_WAIT = 5.0
 #: The link's states, as its status row says them.
 STARTING, BOUND, OFFLINE, HELD, REFUSED, STOPPED = (
     "starting", "bound", "offline", "held", "refused", "stopped")
-#: A name the host can't act for yet: provisioned and not bound (`wait_unbound`).
-WAITING = "waiting"
-#: A waiting link's row: what it waits for.
-WAITS_FOR = ("{name} is provisioned and not bound: comms' [connector] identities needs "
-             "the connector's provider interface 6; its mail waits in comms")
 
 
 class Link:
@@ -119,12 +112,6 @@ class Link:
         """Wait up to `wait` seconds for the first bind's answer, whatever it is. True
         once there is one."""
         return self._first.wait(wait)
-
-    def wait_unbound(self) -> None:
-        """Provision the name and leave it unbound (`WAITING`), in place of `start`, on a
-        host that can't act for it yet."""
-        self._provision()
-        self._set(WAITING, WAITS_FOR.format(name=self.identity))
 
     def stop(self, wait: float = 5.0) -> None:
         """Close the binding and end the supervisor. The daemon puts every row the binding
@@ -370,7 +357,7 @@ class Link:
             state, detail = self.state, self.detail
             provisioned = self.provisioned
         level = {BOUND: "ok", STARTING: "warn", OFFLINE: "warn", HELD: "fail",
-                 REFUSED: "fail", STOPPED: "warn", WAITING: "warn"}[state]
+                 REFUSED: "fail", STOPPED: "warn"}[state]
         rows = [("identity", level, detail or f"{self.identity}: {state}")]
         if provisioned is False:
             rows.append(("standing name", "warn",
@@ -385,4 +372,4 @@ def _as_id(mid) -> tuple:
 
 
 __all__ = ["BOUND", "HELD", "HELD_RETRY", "KIND", "Link", "OFFLINE", "REFUSED", "STARTING",
-           "STOPPED", "WAITING", "WAITS_FOR"]
+           "STOPPED"]

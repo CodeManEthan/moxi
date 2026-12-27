@@ -138,7 +138,8 @@ RESERVED_NAMES = ["usage"]
 TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
                      "switch": "notices.enabled",
                      "doc": "announce configured limit marks and resets"}}
-#: The install question: the worker ceiling's switch, asked as "usage: <text>? [y/N]".
+#: The install's one choice: the worker ceiling's switch, which an install leaves off and
+#: lists, asking nothing.
 QUESTIONS = {
     "ceiling.enabled": "the worker ceiling (warn a subagent, then refuse its tools except to "
                   "hand off, once its context grows past ceiling.warn_tokens and "
@@ -150,7 +151,9 @@ SEGMENT = "moxi_usage.segment"
 #: usage's page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_usage.page:PAGE"
 #: What usage offers the browser UI shell: its panel, two blocks for the Modules page, and
-#: its row on Home, which reads `/api/summary`.
+#: its row on Home, which reads `/api/summary`. `session-facts` draws nothing: it tells Home
+#: how full each recent session's context is, by session claim, for the rows that draw
+#: sessions.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Usage", "contract": 1, "place": "page",
              "group": "daily", "order": 30,
@@ -170,6 +173,10 @@ COMPONENTS = {
                                                   "doc": "the projects the page holds, JSON"},
                                      "open": {"type": "string",
                                               "doc": "the key of the opened project"}}},
+    "session-facts": {"script": "session-facts.js", "title": "Usage",
+                      "doc": "How full each recent session's context is, by session, for Home",
+                      "contract": 1, "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 40},
 }
 # The announcement's version, and the optional names it declares.
 ANNOUNCES = 1

@@ -9,7 +9,7 @@ import pytest
 from conftest import wait_until, write_config
 
 from moxi import config as moxi_config
-from moxi_comms import api, directory, name_holders, words
+from moxi_comms import api, directory, name_holders, words, words_rights
 from moxi_comms.paths import comms_db
 
 APP, RELAY, OTHER = "claude-app", "relay", "herald"
@@ -246,7 +246,7 @@ def test_a_history_that_cannot_be_read_is_an_error_and_not_an_answer(rig, monkey
     def broken(*args, **kwargs):
         raise sqlite3.OperationalError("disk I/O error")
 
-    monkeypatch.setattr(api._attribution, "tier_at", broken)
+    monkeypatch.setattr(words_rights.attribution_mod, "tier_at", broken)
     with pytest.raises(api.DaemonError, match="history can't be read.*disk I/O error"):
         api.operator_words(msg.id)
 

@@ -5,7 +5,7 @@ launches, and it lives as long as the session's `pi` process. It is a turns call
 on the shared hosted skeleton (`HostedAdapter`): it finds the session's Pi endpoint
 through turns, becomes its stop handler, watches its turn events and hands each
 digest to it, named by the digest's id as its `ref`, as a `deliver`, or a `steer`
-for interrupt mail into a running turn, and settles it from the turn's outcome.
+for mail sent to steer into a running turn, and settles it from the turn's outcome.
 turns is the only thing that touches Pi.
 
 Its evidence for comms' cache clock is the Pi session id its wrapper minted, the
@@ -39,6 +39,13 @@ class PiAgent:
     cwd: str
     directors: list = field(default_factory=list)
     policy_directors: list = field(default_factory=list)
+    #: Who may steer this agent (`directors.STEERED_BY`), None for a launch with no
+    #: setting, and the launch's lead, qualified.
+    steered_by: str | None = None
+    lead: str | None = None
+    #: Whether the session never got comms' start text (`context.gets_start_text`): its
+    #: delivered mail then says which messages are information (`delivered.INFO_LINE`).
+    without_start_text: bool = False
     #: The session id the launch names to Pi, or None until turns names one.
     session_id: str | None = None
     #: The session this launch resumes, or None for a fresh session.
@@ -69,12 +76,6 @@ class PiAdapter(HostedAdapter):
         from moxi.paths import pi_agent_dir
 
         return str(pi_agent_dir(env) / "sessions")
-
-    def record_read(self) -> tuple:
-        """The session this launch runs, once turns has named it."""
-        with self._lock:
-            thread_id = self.thread_id or self.agent.session_id
-        return ("recorded", thread_id) if thread_id else ("none", None)
 
     def _record_write(self, session_id: str, born_with: dict) -> None:
         """Pi keeps its own session file; comms writes no record of its own."""

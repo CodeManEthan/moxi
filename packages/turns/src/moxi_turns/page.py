@@ -3,11 +3,12 @@
     POST /api/answer        answer one interaction from the desk
     POST /api/answer-phone  answer one interaction through the phone's confirmed act
     GET  /api/answer-status the result of a confirmed phone answer
+    GET  /api/asks          every open interaction, those Moxi can't answer too
     POST /api/cancel        cancel one running ACP turn
     GET  /api/chat          one live ACP session's in-memory chat changes
     GET  /api/events        the sessions, interactions and open-chat stream
     GET  /api/hooks         kept OpenCode hook results for one session
-    GET  /api/interactions  open interactions across live sessions
+    GET  /api/interactions  open interactions Moxi can answer, across live sessions
     POST /api/interrupt     cancel, then deliver a message for the next turn
     POST /api/next          deliver a message for the next turn
     GET  /api/options       one ACP agent's picker definitions
@@ -22,8 +23,13 @@ Every act goes through turns' endpoint, so turns remains the one way into a sess
 The state routes answer from the live list `moxi_turns.pagereader` keeps in the page
 server's process; `pagehandlers` starts it on the page's first read or subscribe. The
 phone reaches the stream, chat and interactions reads and only the confirmed answer act.
-`cwd` and `home` are marked `path`; tool input is marked `redact`; text the agent or the
-person writes is marked `scrub` or `redact` according to its shape.
+`/api/interactions`, its topic and the chat hold only the interactions Moxi can answer;
+`/api/asks`, which the phone doesn't reach, holds every open one, a Claude Code permission
+prompt or question too, whose text the endpoint keeps only in its memory.
+`cwd` and `home` are marked `path`; text the agent or the person writes is marked `scrub`
+or `redact` according to its shape. Whatever holds or repeats a tool's input or output is
+marked `redact`: the input itself, a call's title, paths and content, and the names of a
+permission's options.
 
 The page's assets are what the repository's web build writes from `packages/turns/web/`
 into this package's `web/`: `page.js`, the panel, and its build stamp.
@@ -147,6 +153,11 @@ SHELLS_QUERY = {
 #: can't read (an OpenCode window's). `unread_since` is
 #: the page server's wall-clock time when a run of unread readings began (a facts or
 #: agents read failed, or the facts reading has `agents` null), null when none runs.
+#: `asks` is the ids of the session's open interactions, those Moxi can't answer too (a
+#: Claude Code permission prompt or question), as `/api/asks` gives them; it changes at
+#: every open and close. It is null on a session whose capabilities lack `interactions`,
+#: and marked `redact`, so the phone always gets null, as it would from a turns without
+#: the field.
 SESSION = lb.Out("table", items={
     "key": _TEXT,
     "harness": _TEXT,
@@ -166,6 +177,7 @@ SESSION = lb.Out("table", items={
     "has_box": _FLAG,
     "unread_since": _MAYBE_WHEN,
     "typed_name": lb.Out("string", mark="redact", nullable=True),
+    "asks": lb.Out("list", items=_TEXT, mark="redact", nullable=True),
 })
 
 #: The list. `listed` is false until the page server's first scan for sessions has
@@ -191,8 +203,13 @@ TOPIC = "sessions"
 CHAT_TOPIC = "chat"
 INTERACTIONS_TOPIC = "interactions"
 
-LOCATION = lb.Out("table", items={"path": lb.Out("string", mark="path")})
-#: One interaction's fields, shared by its own rows and the chat item that holds it.
+#: A file a tool call names. An agent takes it from the call's input, so the phone gets
+#: null in place of the path.
+LOCATION = lb.Out("table", items={"path": lb.Out("string", mark="redact")})
+#: One interaction's fields, shared by its own rows and the chat item that holds it. A
+#: permission's `title` is the kind of its call in plain words, and `detail.title` and the
+#: options' names are the agent's own, which can hold the call's input. A question's
+#: `title` and `schema` are what the person answers, so the phone gets both.
 _INTERACTION_FIELDS = {
     "interaction": _TEXT,
     "session_id": _MAYBE,
@@ -200,13 +217,13 @@ _INTERACTION_FIELDS = {
     "kind": _TEXT,
     "title": lb.Out("string", mark="scrub"),
     "detail": lb.Out("table", items={
-        "title": lb.Out("string", mark="scrub", nullable=True),
+        "title": lb.Out("string", mark="redact", nullable=True),
         "kind": _MAYBE,
         "locations": lb.Out("list", items=LOCATION),
         "rawInput": lb.Out("string", mark="redact", nullable=True),
     }),
     "options": lb.Out("list", items=lb.Out("table", items={
-        "option": _TEXT, "name": lb.Out("string", mark="scrub"), "kind": _TEXT,
+        "option": _TEXT, "name": lb.Out("string", mark="redact"), "kind": _TEXT,
     })),
     "schema": lb.Out("string", mark="scrub", nullable=True),
     "turn_id": _MAYBE,
@@ -215,8 +232,16 @@ _INTERACTION_FIELDS = {
     "how": _MAYBE,
     "by": _MAYBE,
 }
-INTERACTION = lb.Out("table", items=_INTERACTION_FIELDS)
+#: The desk's open interaction list also names the owning endpoint.
+INTERACTION = lb.Out("table", items={
+    **_INTERACTION_FIELDS,
+    "session_key": lb.Out("string", mark="redact"),
+})
 
+#: One chat item. A tool call's `content` holds only its output's text; when the agent's
+#: content holds anything else (an edit's diff, a block written before the call ran),
+#: `whole_content` is that content as the agent gave it, and null when it doesn't. The
+#: phone gets null in place of both, so it has the call's kind and status alone.
 CHAT_ITEM = lb.Out("table", items={
     "id": _TEXT,
     "cursor": lb.Out("int"),
@@ -232,11 +257,12 @@ CHAT_ITEM = lb.Out("table", items={
     "turn_id": _MAYBE,
     "delivery": _MAYBE,
     "event": _MAYBE,
-    "title": lb.Out("string", mark="scrub", nullable=True),
+    "title": lb.Out("string", mark="redact", nullable=True),
     "tool_kind": _MAYBE,
     "status": _MAYBE,
     "input": lb.Out("string", mark="redact", nullable=True),
-    "content": lb.Out("string", mark="scrub", nullable=True),
+    "content": lb.Out("string", mark="redact", nullable=True),
+    "whole_content": lb.Out("string", mark="redact", nullable=True),
     "locations": lb.Out("list", items=LOCATION),
     "plan": lb.Out("string", mark="scrub", nullable=True),
     "interaction": lb.Out("table", nullable=True, items=_INTERACTION_FIELDS),
@@ -293,6 +319,8 @@ PAGE = lb.Page(
         lb.Route("/api/answer-status", "read", _target("answer_status"),
                  query={"job": lb.Field("string", max=64)},
                  returns={"taken": lb.Out("bool", nullable=True)}, gateway=True),
+        lb.Route("/api/asks", "read", _target("asks"),
+                 returns={"asks": lb.Out("list", items=INTERACTION)}),
         lb.Route("/api/cancel", "act", _target("cancel"), body=SESSION_BODY,
                  returns={"result": _TEXT}),
         lb.Route("/api/chat", "read", _target("chat"),

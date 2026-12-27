@@ -927,13 +927,6 @@ _END_BYTES = {CLAUDE: (NOTIFICATION.encode(), b'"toolUseResult"'),
 #: The same for a Cowork `audit.jsonl`, which names a tool result's `tool_use_result`.
 _AUDIT_END_BYTES = (NOTIFICATION.encode(), b'"tool_use_result"')
 
-#: The catalog entry gatherer and subagent-end reader each harness uses. Catalog methods
-#: own the Codex call because it also returns the count of unopened compressed rollouts.
-GATHERERS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: "opencode", MUSE: "muse",
-             GROK: "grok", ANTIGRAVITY: "antigravity", PI: "pi", COPILOT: "copilot"}
-SUBAGENT_ENDS = {CLAUDE: "claude", CODEX: "codex", OPENCODE: None, MUSE: None,
-                 GROK: None, ANTIGRAVITY: None, PI: None, COPILOT: None}
-
 #: What one line tells of one subagent: `(how, at, status, interim, position)`.
 Told = tuple[str, float | None, str | None, bool, int]
 

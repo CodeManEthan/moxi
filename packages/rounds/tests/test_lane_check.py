@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import sys
 import threading
 import time
 import types
@@ -483,15 +484,42 @@ def test_urgent_with_lane_and_a_step_with_lane_are_refused(build, lanes):
     assert main(["check", ROUND, "B1", "--urgent", "--lane", "far"]) != 0
 
 
+class FreeOnceWaiting:
+    """A stderr that passes on what is written and lets `held`'s lock go once a line says
+    that the check waits for the lock, or after `after_s` at the latest: a check that is
+    slow to reach the lock still finds it held."""
+
+    def __init__(self, held, to, after_s: float = PROC_WAIT_S):
+        self.held, self.to, self.text = held, to, ""
+        self.timer = threading.Timer(after_s, self.free)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def free(self) -> None:
+        self.timer.cancel()
+        if not self.held.stdin.closed:
+            self.held.stdin.close()
+
+    def write(self, text: str) -> int:
+        self.text += text
+        if "waiting for the machine's check lock" in self.text:
+            self.free()
+        return self.to.write(text)
+
+    def __getattr__(self, name):
+        return getattr(self.to, name)
+
+
 def test_here_and_urgent_each_keep_the_check_here_with_the_same_output(
-        build, lanes, holder, capsys):
+        build, lanes, holder, capsys, monkeypatch):
     path, _tree, _made = build
     lanes.configure()
     said = {}
     for flag in ("--here", "--urgent"):
         held = holder(checking.lock_file())
-        free_later(held, 0.5)
-        assert main(["check", ROUND, "B1", flag]) == 0
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stderr", FreeOnceWaiting(held, sys.stderr))
+            assert main(["check", ROUND, "B1", flag]) == 0
         found = capsys.readouterr()
         said[flag] = [re.sub(r"pid [0-9]+|[0-9.]+ s|check-[0-9]+\.log|after .*", "N", line)
                       for line in (found.out + found.err).splitlines()]

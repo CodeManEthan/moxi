@@ -251,11 +251,15 @@ export function liveMotion(worker: Worker | null, sessions: readonly LiveSession
   return live.agents.entries.some(isBusyAgent) ? null : "stalled";
 }
 
+/** The worker in the role owed by a build line's current step. */
+export function lineWorker(line: Line, columns: readonly Column[]): Worker | null {
+  const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
+  return currentWorker(line.workers, line.cells[position]?.by ?? null);
+}
+
 /** Motion for one board line. Round-only cells never carry it. */
 export function lineMotion(line: Line, columns: readonly Column[], sessions: readonly LiveSession[]): Motion {
-  const position = line.cells.findIndex((cell, index) => columns[index]?.part === "stage" && cell?.here && cell.state === "owed");
-  if (position < 0) return null;
-  return liveMotion(currentWorker(line.workers, line.cells[position]?.by ?? null), sessions);
+  return liveMotion(lineWorker(line, columns), sessions);
 }
 
 /** Motion for one recent-build card. */
@@ -697,6 +701,7 @@ export type ItemAddress = { kind: ItemKind; holder: string; id: string };
 /** What the page has open, as its address names it. */
 export type Address =
   | { kind: "round"; round: string }
+  | { kind: "switch"; round: string; switch: string }
   | { kind: "step"; round: string; column: string; stage: string | null }
   | ItemAddress
   | { kind: "ruling"; holder: string; id: string }
@@ -720,6 +725,7 @@ export function addressRoute(address: Address | null): string {
   if (address === null) return "";
   switch (address.kind) {
     case "round": return `round/${holderSegments(address.round)}`;
+    case "switch": return `switch/${holderSegments(address.round)}/${enc(address.switch)}`;
     case "step": return `step/${holderSegments(address.round)}/${enc(address.column)}`
       + (address.stage ? `/${enc(address.stage)}` : "");
     case "walk": return address.item ? `walk/${addressRoute(address.item)}` : "walk";
@@ -748,6 +754,9 @@ export function parseAddress(route: string): Address | null {
   }
   if (!project || !slug) return null;
   if (kind === "round" && rest.length === 0 && slug !== "-") return { kind: "round", round: `${project}/${slug}` };
+  if (kind === "switch" && slug !== "-" && rest.length === 1 && rest[0]) {
+    return { kind: "switch", round: `${project}/${slug}`, switch: rest[0] };
+  }
   if (kind === "step" && slug !== "-" && (rest.length === 1 || rest.length === 2) && rest[0]) {
     return { kind: "step", round: `${project}/${slug}`, column: rest[0], stage: rest[1] || null };
   }
@@ -763,7 +772,7 @@ export function recordQuery(address: Address): string | null {
   const query = (pairs: Record<string, string | null>) => Object.entries(pairs)
     .filter(([, value]) => value).map(([key, value]) => `${key}=${enc(value!)}`).join("&");
   switch (address.kind) {
-    case "round": return `api/record?${query({ what: "card", round: address.round })}`;
+    case "round": case "switch": return `api/record?${query({ what: "card", round: address.round })}`;
     case "step": return `api/record?${query({ what: "step", round: address.round, column: address.column,
                                                stage: address.stage })}`;
     case "walk": case "key": return null;
@@ -786,6 +795,7 @@ const ITEM_NOUNS: Record<ViewKind, string> = {
 export function noLongerOpen(address: Address): string {
   switch (address.kind) {
     case "round": return `${address.round} is no longer open`;
+    case "switch": return `Switch ${address.switch} of ${address.round} no longer waits on you`;
     case "step": return `${stepName(address.column, address.stage)} on ${address.round} is no longer open`;
     case "walk": return "Nothing waits on you; the walk is no longer open";
     case "key": return "The key is no longer open";
@@ -803,6 +813,8 @@ export function isOpenNow(address: Address, board: Board): boolean {
   switch (address.kind) {
     case "round": return board.rounds.some((one) => one.name === address.round)
       || board.closed.some((one) => one.name === address.round);
+    case "switch": return (board.waiting.switches ?? []).some((one) => one.round === address.round
+                                                                  && one.id === address.switch);
     case "step": return board.rounds.some((one) => one.name === address.round)
       || board.recent.some((one) => one.round === address.round && one.stage === address.stage);
     case "walk": return items.length > 0 && (address.item === null
@@ -1170,6 +1182,14 @@ export function cardView(record: RecordValue, ctx: Context): { title: string; su
   const events = eventsSection(record.events ?? [], ctx);
   if (events) made.push(events);
   return { title: slugOf(record.name ?? ""), sub: record.project ?? "", sections: made };
+}
+
+/** The round's switches that wait on the operator, for its card: what each is, how it
+ * is done, and the command that records it. */
+export function switchesOf(board: Board, round: string)
+  : { id: string; what: string; how: string | null; command: string | null }[] {
+  return (board.waiting.switches ?? []).filter((one) => one.round === round)
+    .map((one) => ({ id: one.id, what: one.what || one.key || one.id, how: one.how, command: one.once_done }));
 }
 
 /** What a decision is, in one line. */
@@ -1594,14 +1614,24 @@ export const EMPTY_TEXT = "A round opens when a lead runs moxi rounds open on yo
   + "with the design's steps and a line per build.";
 export const OPEN_ROUNDS = "Open rounds";
 
-/** The foot: `Read 11:40`, the parked questions, and the last read's failure while the
- * board shown is an older one. */
+/** The one line the page shows while the server reads its first board: how many of the
+ * open rounds are read, and once all are, that the rest of the board is being made. */
+export function readingWords(reading: { done: number; of: number }): string {
+  if (reading.of > 0 && reading.done >= reading.of) {
+    return `Read ${count(reading.of, "round")}, putting the page together`;
+  }
+  return `Reading ${reading.done} of ${count(reading.of, "round")}`;
+}
+
+/** The foot: `Read 11:40`, when the board's files were read; `, reading again` while a
+ * newer board is made (`again`); the parked questions; and the last read's failure while
+ * the board shown is an older one. */
 export function footWords(board: Board | null, readAt: number | null, failed: string | null, today: string,
-                          clock: Times): string[] {
+                          clock: Times, again = false): string[] {
   const made: string[] = [];
   if (readAt !== null) {
-    made.push(failed ? `Read ${timeWord(readAt, today, clock)}; the last read failed: ${failed}`
-                     : `Read ${timeWord(readAt, today, clock)}`);
+    const read = `Read ${timeWord(readAt, today, clock)}`;
+    made.push(failed ? `${read}; the last read failed: ${failed}` : again ? `${read}, reading again` : read);
   }
   const parked = board ? parkedWords(board) : null;
   if (parked) made.push(parked);

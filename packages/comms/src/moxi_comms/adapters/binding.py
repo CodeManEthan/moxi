@@ -246,13 +246,13 @@ class InHand:
 
     `held` maps each id put in the session to the digest it was handed under, which
     stays its hand's name, from the `open_digest` answer (taken only when no bind came
-    since the batch left the queue) until its turn ends, or its hand-in fails, raises or
-    is put back. `answered` holds the ids whose turn ended with an answer, until a
-    `turn_ended` that names their digest goes through on that digest's own binding.
-    `digest` is each such id's digest on this binding, and `copies` the payloads the
-    daemon handed again for ids held or answered with no digest on this binding. A bind
-    clears `digest` and `copies`, never `held` or `answered`, and counts itself in
-    `binds`: an answer read under an earlier count does not count.
+    since the batch left the queue) until its turn ends, or its hand-in fails or raises.
+    `answered` holds the ids whose turn ended with an answer, until a `turn_ended` that
+    names their digest goes through on that digest's own binding. `digest` is each such
+    id's digest on this binding, and `copies` the payloads the daemon handed again for
+    ids held or answered with no digest on this binding. A bind clears `digest` and
+    `copies`, never `held` or `answered`, and counts itself in `binds`: an answer read
+    under an earlier count does not count.
 
     `injected_high` is the highest id reported `injected` on this binding, and
     `copy_injected` the (id, digest) of the copy whose text-less `injected` set it, if
@@ -347,8 +347,8 @@ class InHand:
         return digests
 
     def release(self, ids) -> None:
-        """A hand-in of `ids` failed, raised, or was put back: they stop being held, and
-        a copy of any of them goes in as new mail."""
+        """A hand-in of `ids` failed or raised: they stop being held, and a copy of any
+        of them goes in as new mail."""
         with self._lock:
             for mid in (str(m) for m in ids):
                 if self.held.pop(mid, "absent") != "absent":

@@ -439,7 +439,7 @@ def test_a_run_with_marks_or_commits_keeps_its_existing_outcome(
             tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired(notice=1.0))
     else:
         monkeypatch.setattr(tick, "marks_fired", lambda *args, **kwargs: tick.MarksFired())
-        monkeypatch.setattr(tick, "run_commits", lambda *args: {"commits": ["abc123"]})
+        monkeypatch.setattr(tick, "run_commits", lambda *args, **kwargs: {"commits": ["abc123"]})
     now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
 
     settled = _settle(job, row, usage, now, status=None, slot=True)

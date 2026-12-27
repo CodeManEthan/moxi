@@ -14,8 +14,8 @@ What differs from Codex's adapter is data:
   * on Windows the host is found under its console-script launcher (`by_launcher`).
 
 A window's `/new` reaches the hosted body as turns' `Ready(clear)`, which adopts the
-new session and writes its record. turns' OpenCode host offers no `steer`, so interrupt
-mail waits for the turn's end.
+new session and writes its record. turns' OpenCode host offers no `steer`, so mail sent
+to steer waits for the turn's end.
 """
 
 from __future__ import annotations
@@ -171,10 +171,6 @@ class OpenCodeHostedAdapter(HostedAdapter):
             self.log.warning("could not write the session file %s: %s", path, exc)
         super().start_port()
 
-    def record_read(self) -> tuple:
-        """Read this identity's session file."""
-        return opencode_record.read_outcome(self.agent.session_file)
-
     def _born_with_record(self) -> dict:
         if not self.layer_one:
             return {}
@@ -183,7 +179,11 @@ class OpenCodeHostedAdapter(HostedAdapter):
             path_class=self.comms_path_class)}
 
     def _record_write(self, session_id: str, born_with: dict) -> None:
-        opencode_record.update_record(self.agent.session_file, session_id=session_id,
+        # The file outlives a launch, so an earlier launch's hash goes when this one gave
+        # its session no layer one.
+        gone = () if "layer_one" in born_with else ("layer_one",)
+        opencode_record.update_record(self.agent.session_file, remove=gone,
+                                      session_id=session_id,
                                       identity=self.agent.qualified,
                                       cwd=str(self.agent.cwd), launch=self.launch,
                                       **born_with)

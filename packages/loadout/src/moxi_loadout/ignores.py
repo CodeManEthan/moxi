@@ -278,12 +278,23 @@ def _drop(data: dict, path: str) -> None:
                                and r.get("file") == path)]
 
 
-def settle(data: dict, placements, target_dirs=None, *, say) -> list[str]:
+def _under(path: str, home) -> bool:
+    """Whether `path` is in `home`, neither of which has to be there."""
+    try:
+        return os.path.commonpath([os.path.realpath(path), os.path.realpath(home)]) \
+            == os.path.realpath(home)
+    except ValueError:   # on two Windows drives
+        return False
+
+
+def settle(data: dict, placements, target_dirs=None, *, say, away=()) -> list[str]:
     """Bring each of loadout's ignore files in `target_dirs` (every recorded one when None)
     into line with `placements` (the `moxi.place.Placed` loadout holds now): rewritten,
     or removed once nothing of loadout's is left in its folder. An ignore file edited
     since loadout wrote it is left as it is, its record kept; one whose header is gone is
-    the user's, and its record is dropped. Returns the lines to show."""
+    the user's, and its record is dropped. The record of one that is gone from under a
+    folder of `away`, the homes of the harnesses that aren't present, is kept. Returns the
+    lines to show."""
     from moxi.place import IN_PLACE
 
     names: dict[str, set[str]] = {}
@@ -298,7 +309,8 @@ def settle(data: dict, placements, target_dirs=None, *, say) -> list[str]:
             continue
         found = state(path)
         if found == "absent":
-            _drop(data, path)
+            if not any(_under(path, home) for home in away):
+                _drop(data, path)
             continue
         if found == "theirs":
             # Without loadout's header the file is the user's (they may have folded

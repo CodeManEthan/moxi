@@ -23,9 +23,10 @@ appends that both read the log before either writes would give one `n` twice.
 
 from __future__ import annotations
 
+import io
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from moxi import files
@@ -68,32 +69,35 @@ def stamp(when_s: float | None = None) -> str:
 
 def read(path: Path) -> list[dict]:
     """Every event of the log `path`, oldest first. Raises `NoLog` when the file does not
-    exist and `Unreadable` when a line is not the next event."""
+    exist and `Unreadable` when a line is not the next event. The file is read a line at
+    a time, so a long log's bytes are never held beside its events."""
     path = Path(path)
     try:
-        data = path.read_bytes()
+        with path.open("rb") as fh:
+            return _events(path, fh)
     except FileNotFoundError:
         raise NoLog(path) from None
     except OSError as exc:
         raise Unreadable(path, 1,
                          f"can't be opened: {exc.strerror or exc}") from None
-    return parse(path, data)
 
 
 def parse(path: Path, data: bytes) -> list[dict]:
     """The events in `data`, the whole content of the log `path`, oldest first. For a
     caller that needs the bytes it read and the events they hold to be one reading of
     the file. Raises `Unreadable` as `read` does."""
-    path = Path(path)
-    if not data:
-        return []
-    lines = data.split(b"\n")
-    # What follows the last newline: empty in a whole file, a line cut short otherwise.
-    tail = lines.pop()
-    found = [_event(path, number, raw) for number, raw in enumerate(lines, start=1)]
-    if tail:
-        raise Unreadable(path, len(lines) + 1,
-                         "ends without a newline (a line that was cut short)")
+    return _events(Path(path), io.BytesIO(data))
+
+
+def _events(path: Path, lines: Iterable[bytes]) -> list[dict]:
+    """The event of each of `lines`, the whole of the log `path`, each with its line
+    end."""
+    found: list[dict] = []
+    for number, raw in enumerate(lines, start=1):
+        if not raw.endswith(b"\n"):
+            raise Unreadable(path, number,
+                             "ends without a newline (a line that was cut short)")
+        found.append(_event(path, number, raw))
     return found
 
 
@@ -101,21 +105,17 @@ def read_round(path: Path) -> list[dict]:
     """Every event of the round's log `path`, oldest first. Raises `NoLog` when the file
     does not exist, and `Unreadable` as `read` does and for a log that does not start
     with the event that opened the round."""
-    path = Path(path)
-    try:
-        data = path.read_bytes()
-    except FileNotFoundError:
-        raise NoLog(path) from None
-    except OSError as exc:
-        raise Unreadable(path, 1,
-                         f"can't be opened: {exc.strerror or exc}") from None
-    return parse_round(path, data)
+    return _of_round(Path(path), read(path))
 
 
 def parse_round(path: Path, data: bytes) -> list[dict]:
     """The events in `data`, the whole content of the round's log `path`, as
     `read_round` gives them."""
-    found = parse(path, data)
+    return _of_round(Path(path), parse(path, data))
+
+
+def _of_round(path: Path, found: list[dict]) -> list[dict]:
+    """`found`, the events of the round's log `path`, when the first one opened it."""
     if not found:
         raise Unreadable(path, 1, "is not there: the file is empty, and a round's log "
                                   f"starts with the event that opened the round ({OPENED})",

@@ -1,12 +1,14 @@
-"""Process checks for the kill guard use only injected process and session facts."""
+"""Process checks for the kill guard, including its live entry point."""
 
 from __future__ import annotations
 
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 
 import pytest
+import psutil
 
 from moxi_turns.guards import ToolCall, kill_process
 from moxi_turns.guards.kill import KillAction, KillTarget, decide
@@ -425,3 +427,38 @@ def test_the_composed_guard_refuses_a_literal_pid_without_a_session_root():
     )
     reason = decide(shell_call("kill 9"), processes=found, system="linux")
     assert "the session couldn't be identified" in reason
+
+
+def test_the_windows_pid_view_reads_only_the_named_process_paths(monkeypatch):
+    table = base_table()
+    stat_reads = []
+    process_reads = []
+
+    def read_stat(self, pid):
+        stat_reads.append(pid)
+        return table.stat(pid)
+
+    def read_process(pid):
+        process_reads.append(pid)
+        item = next(item for item in table.processes if item.pid == pid)
+        facts = {"name": item.name, "username": item.user}
+        return SimpleNamespace(
+            as_dict=lambda *, attrs: {name: facts[name] for name in attrs},
+            create_time=lambda: item.started,
+        )
+
+    monkeypatch.setattr(ProcessView, "stat", read_stat)
+    monkeypatch.setattr(psutil, "Process", read_process)
+    view = kill_process._WindowsPidView({130, 150}, current_pid=110)
+    assert {item.pid for item in view.all()} == {1, 50, 100, 110, 120, 130, 150}
+    assert set(process_reads) == set(stat_reads)
+    assert len(stat_reads) == len(set(stat_reads))
+
+
+def test_the_live_guard_reads_its_user_without_login_names_in_its_env(monkeypatch):
+    for name in ("LNAME", "LOGNAME", "USER", "USERNAME"):
+        monkeypatch.delenv(name, raising=False)
+    assert kill_process._current_user()
+    command = "taskkill /PID 4242 /F" if sys.platform == "win32" else "kill 4242"
+    call = ToolCall("claude", "s1", None, "Bash", input={"command": command}, env={})
+    assert "the session couldn't be identified" in decide(call)

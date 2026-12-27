@@ -20,8 +20,11 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: 11 together plus the ACP wrapper's host options (`api.ACP_WRAPPER_FLAGS`); interface
 #: 13 is 12 plus a send-only name's message that takes replies (`api.send_as`'s
 #: `replies_until`, `api.end_replies`, `api.keeps_marked_replies`, `api.replies_to`'s
-#: `person`).
-INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+#: `person`); interface 14 is 13 plus what a send that asks to steer is told
+#: (`api.Recipient.steers`) and who may steer each agent (`api.Agent`'s and
+#: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
+#: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
+INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
@@ -55,6 +58,9 @@ OPTIONAL = {
                "off and a ring carries only Moxi's notice, with no names.",
     "services": "One list of every daemon and timer: with it, a doctor row whose cure is a "
                 "restart of comms' daemon names `moxi services restart comms/daemon`.",
+    "memory": "Past sessions by comms name: memory keeps which name each session ran "
+              "under, so an agent's list of its own past sessions follows its name from "
+              "one session to the next.",
 }
 GATED = {"moxi-comms-codex": "codex"}
 #: Each variable of comms' prefix it reads outside moxi.paths and moxi.config, and why.
@@ -68,6 +74,10 @@ INTERNAL_ENV = {
                             "declared then the box's policy directors it takes",
     "MOXI_COMMS_POLICY_DIRECTORS": "wrapper stamp: the session's directors that only the "
                                    "box's [policy] directors gave",
+    "MOXI_COMMS_STEERED_BY": "wrapper stamp: who may steer the session in the middle of "
+                             "its turn, anyone, director or nobody",
+    "MOXI_COMMS_LEAD": "wrapper stamp: the agent that leads a session whose launch "
+                       "declared no director, for steering alone",
     "MOXI_COMMS_SOCKET": "wrapper stamp: the daemon socket the session was launched "
                          "against",
     "MOXI_COMMS_CLAIM_SOCKET": "wrapper stamp: the claim socket the session's adapter "
@@ -77,19 +87,27 @@ INTERNAL_ENV = {
     "MOXI_COMMS_MCP_URL": "wrapper stamp: the address of comms' tools for this session",
     "MOXI_COMMS_SHELL_REACH": "wrapper stamp: off when this session's shell can't reach "
                               "comms",
+    "MOXI_COMMS_MESSAGE_FILE_DIR": "wrapper stamp: cwd when this session writes its "
+                                   "message files in its working folder",
     "MOXI_COMMS_OPERATOR": "wiring: the operator lane's user id for one send",
     "MOXI_COMMS_PATH_CLASS": "wrapper stamp: whether bare moxi is this install, another "
                               "install, or unavailable in the agent shell",
     "MOXI_COMMS_SECRET_": "the secrets chain's env step: one credential per variable",
     "MOXI_COMMS_MOCK_BACKEND": "test seam: the mock record's JSON store",
 }
-#: The variables comms' wrappers stamp per session for comms' tools, which a launcher
-#: scrubs before every launch so no session inherits another's. comms reads them too, so
-#: each is also in INTERNAL_ENV.
+#: The variables a launcher scrubs before every launch: those comms' wrappers stamp per
+#: session, for comms' tools and for who may steer it, so no session inherits another's,
+#: and the operator's stamp, which belongs to the operator's own terminal and never to a
+#: session. comms reads them too, so each is also in INTERNAL_ENV.
 SESSION_ENV = {
+    "MOXI_COMMS_LEAD": "the agent that leads this session, for steering alone",
     "MOXI_COMMS_MCP_TOKEN": "this session's token for comms' tools",
     "MOXI_COMMS_MCP_URL": "the address of comms' tools for this session",
+    "MOXI_COMMS_MESSAGE_FILE_DIR": "cwd when this session writes its message files in "
+                                   "its working folder",
+    "MOXI_COMMS_OPERATOR": "the operator's stamp, which no session inherits",
     "MOXI_COMMS_SHELL_REACH": "off when this session's shell can't reach comms",
+    "MOXI_COMMS_STEERED_BY": "who may steer this session in the middle of its turn",
 }
 SETTINGS = "settings.toml"
 #: Provisioning at install, through the store's one opener: a comms 0.2 home whose files
@@ -108,9 +126,10 @@ RESERVED_NAMES = ["comms-notices"]
 #: --purge`. comms.db is the one SQLite store; chat-address.json is the default
 #: connector name's chat address, written when a chat first gives `startup` its session
 #: id, and chat-address.json.lock the lock file its writes take; chat-addresses holds
-#: every other listed name's address file and its lock; ring is the empty folder a ring
-#: runs `claude` in, which holds nothing private; the rest are folders a holder or an
-#: adapter makes on first use.
+#: every other listed name's address file and its lock; message-files holds the files
+#: sessions write for `--message-file`, each removed when it is sent, or a day later when
+#: comms names the next one; ring is the empty folder a ring runs `claude` in, which
+#: holds nothing private; the rest are folders a holder or an adapter makes on first use.
 STORES = {
     "comms": {"root": "state", "path": "comms.db", "kind": "sqlite", "private": True,
               "retention": "keep", "rebuildable": False},
@@ -131,6 +150,9 @@ STORES = {
     "chat-addresses": {"root": "state", "path": "chat-addresses", "kind": "dir",
                        "private": True, "retention": "keep", "rebuildable": False,
                        "lazy": True},
+    "message-files": {"root": "cache", "path": "message-files", "kind": "dir",
+                      "private": True, "retention": "1d", "rebuildable": False,
+                      "lazy": True},
     "ring": {"root": "state", "path": "ring", "kind": "dir", "private": False,
              "retention": "keep", "rebuildable": True, "lazy": True},
     "wakes": {"root": "state", "path": "wakes.json", "kind": "file", "private": True,
@@ -160,7 +182,9 @@ BUDGETS = {"idle_cpu": 0.01, "rss": "150M", "fds": 64}
 PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
 #: may place, its row on Home, which says how much mail waits for names no session
-#: holds, and its send box, which any page may place for one address (desk only).
+#: holds and, on the desk, which asks to the operator it counts, its facts for Home, which
+#: say which names wait on the operator's reply, its feed of asks on Home's right side,
+#: and its send box, which any page may place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -169,7 +193,10 @@ COMPONENTS = {
                "home": True, "doc": "Names held by live sessions, and standing names"},
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
-             "doc": "Mail waiting for names no session runs, on one line"},
+             "doc": "Mail waiting for names no session runs, and the asks to you it counts"},
+    "panel-feed": {"script": "panel-feed.js", "title": "Comms", "contract": 1,
+                   "place": "block", "panel": "right", "order": 200,
+                   "doc": "Asks to you, for the feed on Home's right side"},
     "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
              "doc": "A message to one address as the operator, checked before it is sent",
              "attributes": {
@@ -179,6 +206,10 @@ COMPONENTS = {
                              "doc": "the session id that holds the address, so the check "
                                     "can say when that session is working"},
              }},
+    "session-facts": {"script": "session-facts.js", "title": "Comms", "contract": 1,
+                      "place": "block", "home": True, "home_as": "facts",
+                      "about": "session", "order": 300,
+                      "doc": "Which names wait on your reply, for the sessions on Home"},
     "project-facts": {"script": "project-facts.js", "title": "Comms",
                       "doc": "Which of the opened project's agents no session holds, for the "
                              "Projects page",

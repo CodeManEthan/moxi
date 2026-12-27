@@ -156,7 +156,7 @@ def _seen_inputs(step: str, seen, state=None) -> dict:
         "fix": ("state", "head", "problem"),
         "finish": ("state", "tip", "head", "clean", "check", "full_check", "ci",
                    "since", "drift", "reported", "values", "commands", "target_before",
-                   "holds_target", "tree", "check_on", "land", "has_generated_files",
+                   "holds_target", "tree", "check_on", "land", "has_merge_target",
                    "actions", "shares", "private", "problem"),
         "ratify": ("ratify",),
         "retro": ("ratify",),

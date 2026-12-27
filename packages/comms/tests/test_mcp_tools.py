@@ -10,6 +10,7 @@ import inspect
 import json
 import math
 import re
+import threading
 import time
 
 import pytest
@@ -63,6 +64,11 @@ def send(tools, to, text, *, posture="none", **kw):
     return call(tools, "send", **params)
 
 
+def state_of(tools, message_id) -> str:
+    got = call(tools, "history", identity=None, limit=20)
+    return {m["id"]: m["state"] for m in got.structured_content["messages"]}[message_id]
+
+
 def text_of(result) -> str:
     assert len(result.content) == 1
     return result.content[0].text
@@ -88,9 +94,9 @@ def test_the_parameters_are_the_designed_ones():
     got = {t["name"]: t["inputSchema"] for t in listed()}
     props = {name: set(schema["properties"]) for name, schema in got.items()}
     assert props == {
-        "send": {"to", "text", "posture", "expires", "interrupt", "reply_to", "new",
+        "send": {"to", "text", "posture", "expires", "steer", "reply_to", "new",
                  "new_name", "ask", "asks", "see", "on", "words", "asked"},
-        "reply": {"message_id", "text", "posture", "expires", "interrupt", "ask", "asks",
+        "reply": {"message_id", "text", "posture", "expires", "steer", "ask", "asks",
                   "see", "on", "words", "asked"},
         "agents": set(), "whoami": set(), "history": {"identity", "limit", "skip"},
         "remove": {"message_id"}}
@@ -107,7 +113,7 @@ def test_the_parameters_are_the_designed_ones():
     assert (limit["minimum"], limit["maximum"], limit["default"]) == (1, 200, 20)
     assert got["history"]["properties"]["skip"] == {"type": "integer", "minimum": 0,
                                                     "default": 0}
-    for name in ("interrupt", "new", "new_name"):
+    for name in ("steer", "new", "new_name"):
         assert got["send"]["properties"][name] == {"type": "boolean", "default": False}
     for tool in ("send", "reply"):
         props = got[tool]["properties"]
@@ -124,11 +130,14 @@ def test_the_parameters_are_the_designed_ones():
 
 
 def test_each_signature_takes_exactly_the_published_parameters():
-    """The functions validate what the schemas publish: no parameter on one side only."""
+    """The functions validate what the schemas publish: no parameter on one side only,
+    but `interrupt`, the older spelling of `steer`, which `send` and `reply` take and no
+    schema names."""
     functions = mcp_tools.Tools(daemon=None)._functions()
     for name, fn in functions.items():
+        older = {"interrupt"} if name in ("send", "reply") else set()
         assert set(inspect.signature(fn).parameters) == set(
-            mcp_tools.INPUTS[name]["properties"]), name
+            mcp_tools.INPUTS[name]["properties"]) | older, name
 
 
 def test_no_tool_names_a_sender():
@@ -191,7 +200,10 @@ def test_every_tool_declares_an_output_schema():
 # ======================================================================= send, reply
 
 def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, tools):
+    # The send reads the wall clock, in whole seconds, between these two readings.
+    before = math.floor(time.time())
     got = send(tools, ["reviewer"], "hello", expires="6h", interrupt=True)
+    after = time.time()
     assert not got.is_error, text_of(got)
     s = got.structured_content
     assert s["outcome"] == "sent" and s["message_id"].isdigit()
@@ -199,7 +211,7 @@ def test_a_send_answers_its_fields_and_the_verbs_lines(rig, planner, reviewer, t
     assert s["interrupt"] is True
     posted = rig.record.get_message(s["message_id"])
     assert "[interrupt]" in posted.content.splitlines()[0]
-    assert abs(s["expires_at"] - (rig.clock() + 6 * 3600)) <= 2
+    assert before + 6 * 3600 <= s["expires_at"] <= after + 6 * 3600
     assert text_of(got).startswith(f"sent {s['message_id']} to reviewer")
     wait_until(lambda: any(s["message_id"] in d for d in reviewer.digests)
                or reviewer.digests)
@@ -345,7 +357,7 @@ def test_an_open_ask_names_the_reply_tool_and_new_goes_through(rig, planner, rev
     assert re.sub(r"\(\d+s ago\)", "(AGE)", text).splitlines() == [
         f"{reviewer.identity} asked you for a single reply in msg {ask} (AGE), and it is "
         "still open. If this message is that reply, send it with",
-        f"  the reply tool with message_id: {ask}, interrupt: true, posture: none",
+        f"  the reply tool with message_id: {ask}, steer: true, posture: none",
         "so it threads and closes the ask. If it is something else, set new: true and it "
         "goes as a new message. Nothing was sent."]
     passed = send(tools, ["reviewer"], "something else", new=True)
@@ -418,9 +430,9 @@ def test_the_cure_flags_in_the_tools_words():
     args = SimpleNamespace(held=True, standing=True, interrupt=True, expires="6h",
                            posture="once")
     assert sending._cure_flags(args, tool=True) == (
-        ", interrupt: true, expires: 6h, posture: once")
+        ", steer: true, expires: 6h, posture: once")
     assert sending._cure_flags(args) == (
-        " --held --interrupt --expires 6h --standing --posture once")
+        " --held --steer --expires 6h --standing --posture once")
 
 
 def test_a_context_takes_only_its_vocabularies():
@@ -488,6 +500,49 @@ def test_history_shows_each_messages_state(rig, planner, reviewer, tools):
     assert rows[waits]["state"] == "waiting"
     assert rows[withdrawn]["state"] == "withdrawn"
     assert "[withdrawn]" in text_of(got)
+
+
+def test_a_message_not_routed_yet_reads_as_waiting(rig, planner, reviewer, tools,
+                                                   monkeypatch):
+    """A send returns before the daemon routes its message. Until then nobody has had it
+    and no queue has a row for it."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, first) == "delivered", LIVE_S)
+    let_go, real = threading.Event(), rig.daemon._route
+
+    def held(msg, **kw):
+        assert let_go.wait(LIVE_S)
+        return real(msg, **kw)
+
+    monkeypatch.setattr(rig.daemon, "_route", held)
+    try:
+        unbound = send(tools, ["later-one"], "waits", new_name=True)
+        unbound = unbound.structured_content["message_id"]
+        bound = send(tools, ["reviewer"], "on its way").structured_content["message_id"]
+        assert rig.daemon.routed_to() < int(unbound)
+        assert state_of(tools, unbound) == state_of(tools, bound) == "waiting"
+    finally:
+        let_go.set()
+    assert wait_until(lambda: state_of(tools, bound) == "delivered", LIVE_S)
+    assert state_of(tools, unbound) == "waiting", "routed, and nobody has the name"
+    assert state_of(tools, first) == "delivered"
+
+
+def test_a_message_handed_over_above_a_held_mark_reads_as_delivered(rig, planner,
+                                                                    reviewer, tools):
+    """The stored mark stays below a message that wasn't routed, until a rescan. A later
+    message is routed all the same."""
+    first = send(tools, ["reviewer"], "first").structured_content["message_id"]
+    assert wait_until(lambda: (rig.daemon.books.routed_through() or 0) >= int(first),
+                      LIVE_S)
+    rig.daemon._hold_routed()
+    later = send(tools, ["reviewer"], "later").structured_content["message_id"]
+    unbound = send(tools, ["later-one"], "waits", new_name=True)
+    unbound = unbound.structured_content["message_id"]
+    assert wait_until(lambda: state_of(tools, later) == "delivered", LIVE_S)
+    assert wait_until(lambda: rig.daemon.routed_to() >= int(unbound), LIVE_S)
+    assert rig.daemon.books.routed_through() < int(later), "the mark is held"
+    assert state_of(tools, unbound) == "waiting"
 
 
 def test_history_lines_are_the_verbs(rig, planner, reviewer, tools):
@@ -608,6 +663,143 @@ def test_each_tool_answers_over_http(rig, serving):
     author = rig.record.get_message(sent.structured_content["message_id"])
     assert author is not None
     reviewer.stop()
+
+
+# ======================================================================= the start count
+
+def endpoint_listing(daemon, token) -> list[dict]:
+    """The tools the daemon's endpoint lists to an MCP client: name, description and input
+    schema of each."""
+    import httpx2
+    from mcp.client.session import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    async def run():
+        async with httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"},
+                                      timeout=20) as http:
+            async with streamable_http_client(daemon.mcp_url, http_client=http) as (r, w):
+                async with ClientSession(r, w) as session:
+                    await session.initialize()
+                    return (await session.list_tools()).tools
+
+    tools = asyncio.run(asyncio.wait_for(run(), 30))
+    return [{"name": t.name, "description": t.description, "inputSchema": t.input_schema}
+            for t in tools]
+
+
+def counted_tools(harness: str = "codex"):
+    """comms' tools part in turns' start count for a launch of `harness` as planner, or
+    None for none."""
+    import os
+
+    from moxi_turns import PreviewRequest
+
+    from moxi_comms import start_preview
+
+    parts = start_preview.preview(PreviewRequest(harness, os.getcwd(), "planner",
+                                                 {"scope": "proj-a"}, dict(os.environ)))
+    tools = [p for p in parts if p.kind == "tools"]
+    assert len(tools) <= 1
+    return tools[0] if tools else None
+
+
+def definitions_of(part) -> list[dict]:
+    return [json.loads(line) for line in part.later_text.splitlines()]
+
+
+def test_the_counted_tools_are_the_ones_the_endpoint_lists(serving):
+    daemon, token = serving
+    listing = endpoint_listing(daemon, token)
+    part = counted_tools()
+    assert definitions_of(part) == listing
+    assert part.text == "- mcp__comms"
+    assert counted_tools("claude").text.splitlines() == [
+        f"mcp__comms__{t['name']}" for t in listing]
+
+
+def test_the_online_count_keeps_the_served_expiry_and_question_text(
+        request, monkeypatch):
+    from moxi_comms import asks
+    from moxi_comms.mcp.definitions import definitions
+
+    monkeypatch.delenv("MOXI_COMMS_DELIVERY_EXPIRY")
+    write_config(None, '[delivery]\nexpiry = "24h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: True)
+    daemon, token = request.getfixturevalue("serving")
+    listing = endpoint_listing(daemon, token)
+    assert listing == definitions("24h", taught=True)
+    write_config(None, '[delivery]\nexpiry = "2h"\n')
+    monkeypatch.setattr(asks, "taught", lambda env=None: False)
+    assert definitions_of(counted_tools()) == listing
+    daemon.stop()
+    assert definitions_of(counted_tools()) == definitions("2h", taught=False)
+
+
+def test_an_online_count_with_no_definition_inputs_raises(serving, monkeypatch):
+    real = DaemonClient.call
+
+    def call(self, method, *args, **kw):
+        answer = real(self, method, *args, **kw)
+        if method == "mcp_endpoint":
+            return {key: answer[key] for key in ("served", "url", "why")}
+        return answer
+
+    monkeypatch.setattr(DaemonClient, "call", call)
+    with pytest.raises(ValueError, match="tool descriptions"):
+        counted_tools()
+
+
+def test_a_daemon_that_does_not_serve_them_counts_none(rig):
+    assert DaemonClient(daemon_socket()).connect().call("mcp_endpoint")["served"] is False
+    assert counted_tools() is None
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_with_the_daemon_off_the_counted_tools_are_those_it_will_serve(rig, enabled):
+    if not enabled:
+        write_config(None, "[mcp]\nenabled = false\n")
+    rig.daemon.stop()
+    part = counted_tools()
+    daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False,
+                    serve_tools=True, mcp_port=0)
+    rig.daemon = daemon
+    daemon.start()
+    client = DaemonClient(daemon_socket()).connect()
+    try:
+        served = client.call("mcp_endpoint")["served"]
+        assert served is enabled
+        if not enabled:
+            assert part is None
+            return
+        assert part.note == "its six message tools, once comms runs"
+        key = "64001-s64001"
+        claimfile.write(key, {"key": key, "keying": "pid", "state": "bound",
+                              "roots": [Root(64001, "s64001").as_dict()]})
+        daemon.proc_view = View({64001: (1, "s64001")})
+        client.bind(name="planner", scope="proj-a", adapter="codex", claim=key)
+        token = tokens.mint()
+        assert client.mcp_token(tokens.digest(token)) == {"served": True}
+        assert definitions_of(part) == endpoint_listing(daemon, token)
+    finally:
+        client.close()
+
+
+def test_the_definitions_and_the_preview_load_no_mcp_library():
+    """`mcp.definitions` and the start preview are read in a launch's own process."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import sys\n"
+            "import moxi_comms.mcp.definitions as d, moxi_comms.start_preview\n"
+            "d.definitions('24h', taught=True)\n"
+            "assert 'moxi_comms.daemon' not in sys.modules\n"
+            "print(sorted({n.split('.')[0] for n in sys.modules} & "
+            "{'mcp', 'uvicorn', 'starlette', 'pydantic', 'httpx2'}))")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True,
+                          text=True, timeout=120, env=dict(os.environ))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
 
 
 # ======================================================================= the operator's words

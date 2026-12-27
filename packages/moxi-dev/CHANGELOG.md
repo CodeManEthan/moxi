@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `moxi-dev check` and `moxi-dev contract` know the core's new public module
+  `moxi.choices`, so a module may import it.
+- The contract check gains check 10, which refuses a failing or warning doctor row in
+  `src/` without `problem=` or with its words in a form they don't take, but in the
+  files a package's `tests/rows-pending.txt` lists, and check 11, which refuses a
+  catalogue row whose `requires` differs from the package's dependencies. Check 7
+  holds a `SHORT_SUMMARY` to 48 characters with no full stop. `moxi-dev new` and the
+  release step name `requires` in the catalogue line they ask for.
+- `moxi-dev settle-changelogs --target REV --tip REV`: in a merge not committed yet, a
+  build's new CHANGELOG lines go back under `## Unreleased` where the target has released
+  since the build left it, and the released sections stay as the target has them. A merge
+  queue runs it through rounds' `settled_files` setting.
+- The test fence waits for the writes a module finishes on a thread of its own (turns'
+  record of a start's sizes) before it goes up and before it comes down, so such a write
+  never lands in another test's fence.
+
+## 0.1.3 (2026-12-24)
+
 - `moxi-dev check`'s skip and shown-time steps, its durations record, `moxi-dev timed`,
   `timed show`, `timed take` and `moxi-dev shots` run git through the core, with a limit of
   ten minutes. A git that gave no answer is said as that, where it could let a package
@@ -85,7 +103,6 @@
 - Under `moxi-dev timed`, a timed test that passes without calling `timed_reading` fails
   and says so. The timed record keeps a skip's and an xfail's reason, and
   `moxi-dev timed show` prints a row's cause after "no reading".
-
 - `moxi-dev check`'s release step refuses a `CHANGELOG.md` with no `## Unreleased`
   heading, and its fix says how to add one. Such a file used to pass when its first
   version heading was the package's version.

@@ -156,13 +156,16 @@ TYPES = _types(
     # applies it, and each of those is its own event: this one says neither.
     EventType("stage.changed", ("id", "after", "needs"), required=("id",)),
     # What the lead gave ahead for the self-start of a stage: the builder `commission`
-    # gets (`builder`), and the body of a queued builder's brief (`brief`, its
-    # `brief_sha256`, and `harness` as given). Each event holds the whole of it, so the
-    # newest for a stage is what stands; one with all four empty takes it back. `kind`
-    # is the kind the lead gives the stage's build ahead; the self-start reads only the
-    # builder and the brief.
+    # gets (`builder`), the body of a queued builder's brief (`brief`, its
+    # `brief_sha256`, and `harness` as given), and the start kind its build is
+    # commissioned with (`kind`), with what it unblocks (`unblocks`), the lead's
+    # `reason` and the pointer where that was said (`record`). Each event holds the whole
+    # of it, so the newest for a stage is what stands; one with all of it empty takes it
+    # back. The four of the kind are written only while a kind stands, each of the
+    # other three only when given.
     EventType("stage.start_set",
-              ("stage", "builder", "brief", "brief_sha256", "harness", "kind"),
+              ("stage", "builder", "brief", "brief_sha256", "harness", "kind", "unblocks",
+               "reason", "record"),
               required=("stage",)),
     # Work waits on purpose, or does so no longer: the `state` the mark gives it (`held`
     # or `released`) and the pointer to the ruling that says so (`record`). In a round's
@@ -185,6 +188,38 @@ TYPES = _types(
     EventType("fix.grouped", ("round", "packages", "branch", "names"),
               required=("round", "packages", "branch", "names")),
     EventType("fix.off", ("name", "reason"), required=("name", "reason")),
+    # The put-off list, in a project's log (`later.py`): an item put on it, with its
+    # `id`, what is put off (`text`), what it waits for (`until`), the `round` it came
+    # from, its `owner` if one was named, the `machine` it was written on, the
+    # pointer to where the user asked for the work (`record`), and either the `stage`
+    # to start (`<project>/<slug>:B<n>`) or the `landed_stage` that left a reminder.
+    EventType("later.added", ("id", "text", "until", "round", "owner", "machine", "record",
+                             "stage", "landed_stage"),
+              required=("id", "text", "until", "machine")),
+    # A wait of an item can't be read (`read` false), or can again (`read` true), with
+    # the `reason`.
+    EventType("later.unread", ("id", "wait", "read", "reason"),
+              required=("id", "wait", "read")),
+    # An item became due: `why` (`come`, `never`, `unread` or `landed`) and the `reason`.
+    EventType("later.due", ("id", "why", "reason"), required=("id", "why")),
+    # A machine that did not write an item took it over to send its message, and when
+    # it first saw the item due (`seen_at`).
+    EventType("later.taken", ("id", "machine", "seen_at"), required=("id", "machine")),
+    # A message about to go: comms' `key`, the recipient `to`, the `items` in it, each
+    # `{id, told}`, the `text`, whether it says it may be a repeat (`again`), and the
+    # `machine` that sends it.
+    EventType("later.telling", ("key", "to", "items", "text", "again", "machine"),
+              required=("key", "to", "items", "text", "machine")),
+    # How the send of `key` ended, in comms' words (`outcome`), whether its items go to
+    # the next name (`passes`), and what comms said with it (`detail`).
+    EventType("later.told", ("key", "outcome", "passes", "detail"),
+              required=("key", "outcome")),
+    # An item waits again, for `until`, and belongs from now on to `machine`.
+    EventType("later.waits", ("id", "until", "machine"),
+              required=("id", "until", "machine")),
+    # An item ended: `how` (`done`, `removed` or `started`), the pointer that shows it
+    # (`record`) and the `reason`.
+    EventType("later.ended", ("id", "how", "record", "reason"), required=("id", "how")),
     # A ruling: its id and sentence, the pointer to where the operator said it, a reason,
     # the repos and paths or the stages it applies to, its kind (of substance, or an act
     # on the process) and the item it rules, the key of the option an answer chose, and
@@ -239,12 +274,16 @@ TYPES = _types(
     # a kind records it (`kind`), the `level` the build went in at, what that level
     # declared then (`as_set`, as a `build.level` line keeps it), its `rank`, what it
     # unblocks (`unblocks`) and the lead's `reason`, each written only when given; the
-    # same append then holds the build's first `build.level` line.
+    # same append then holds the build's first `build.level` line. A self-start's
+    # commission records where its kind came from (`kind_from`: `stage`, `round` or
+    # `config`), written only with a kind, and each kind it passed over (`passed_over`,
+    # `{kind, from, why}` each), written only when it passed one over, also with no
+    # kind given.
     EventType("build.commissioned",
               ("stage", "repo", "branch", "base", "target", "worktree", "scratch",
                "builder", "record", "host", "build", "brought", "started_in", "render",
                "self_start", "project_hold", "kind", "level", "as_set", "rank", "unblocks",
-               "reason")),
+               "reason", "kind_from", "passed_over")),
     # A worker claimed a build: the stage, the build's id (`build`), the `role` it
     # works in, the `harness` and `session` turns found above the command (both None
     # where it found none), the act's id (`act`), the agents gate's answer at the
@@ -264,11 +303,12 @@ TYPES = _types(
     # `<round>:` before it), why in words (`reason`), the pointer to where that was said
     # (`record`), the ruling that agreed to a level that asks (`agreed`), the question
     # put to the operator for a level that asks while the answer is out (`asked`, `Q<n>`)
-    # and who set it (`by`). The newest after the build's commission is what stands; a
-    # later edit of the config changes nothing of it.
+    # and who set it (`by`). A project's park sets `parked_by` to `project`, which a
+    # rank-only mark keeps. The newest after the build's commission is what stands;
+    # a later edit of the config changes nothing of it.
     EventType("build.level",
               ("stage", "build", "kind", "level", "as_set", "rank", "unblocks", "reason",
-               "record", "agreed", "asked", "by"),
+               "record", "agreed", "asked", "by", "parked_by"),
               required=("stage", "level", "as_set", "rank", "by")),
     # A build or fix pass handed in: the `stage`, the queued `job` and its `run` when one
     # was named, the `state` as the block wrote it (`done`, `left`, `blocked: <why>`), what
@@ -531,16 +571,17 @@ TYPES = _types(
     EventType("queue.join",
               ("stage", "tip", "main", "urgent", "by", "level", "as_set", "rank"),
               required=("stage", "tip")),
-    # The build was marked urgent by `by`, by a finish with --urgent at `tip`: every join
-    # of it is urgent from then on, until it lands or is dropped. The mark counts only
-    # while the build has no `build.level` on record.
+    # The build was marked urgent by `by` at `tip`, by a `finish --urgent` from before
+    # levels: such a mark stands only in a log from before levels, since finish refuses
+    # the flag. Every join of it is urgent from then on, until it lands or is dropped.
+    # The mark counts only while the build has no `build.level` on record.
     EventType("queue.urgent", ("stage", "tip", "by"), required=("stage", "by")),
     # A member left the queue: by hand, because its branch moved, or a gate it failed.
     EventType("queue.left", ("stage", "tip", "reason", "by", "batch"),
               required=("stage", "reason")),
     # A member was taken into a batch: the batch's id, the target's head it was built on
     # and its candidate commit; `rebuilt`, every path its merge's rebuild of the
-    # generated files staged, when its merge was rebuilt.
+    # generated files, or the project's own commands over its `settled_files`, staged.
     EventType("queue.batch", ("stage", "tip", "batch", "main", "candidate", "rebuilt"),
               required=("stage", "batch")),
     # A member landed in its batch, at its landing commit, with the failures its

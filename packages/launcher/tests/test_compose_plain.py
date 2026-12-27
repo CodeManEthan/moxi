@@ -19,6 +19,7 @@ from moxi_dev.testing import console_script, wait_for
 
 import launcher_fake_turns as fake_turns
 from launcher_fake_harness import FAKE_HARNESS, Harness
+from launcher_remote_kit import NPM_SHIM
 from moxi_launcher import api, catalog, cli, compose, presets, store, targets
 from moxi_launcher.api import LaunchRequest
 from moxi_launcher.codex_trust import NO_ENTRY, TRUSTED, Trust
@@ -441,14 +442,6 @@ def test_a_flag_first_turn_to_a_batch_file_names_the_non_batch_remedy(monkeypatc
     assert "without a brief" not in caught.value.hint
 
 
-#: npm's cmd-shim as npm writes it today, for the script `{script}` under its folder.
-NPM_SHIM = (
-    '@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\n'
-    'SETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST "%dp0%\\node.exe" (\r\n'
-    '  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n'
-    '  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\n'
-    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  '
-    '"%dp0%\\{script}" %*\r\n')
 #: The shim an older npm wrote: node beside it, else `node` on PATH, named in place.
 OLD_NPM_SHIM = (
     '@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\{script}" %*\r\n'

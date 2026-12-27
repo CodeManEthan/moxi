@@ -57,6 +57,7 @@ SITECUSTOMIZE = textwrap.dedent('''\
         sys.path.insert(0, {tests!r})
         from fake_units import FakeUnits, Unit
 
+        from moxi import units
         from moxi_services import acts, lifecycle, state, verdict
 
         _fake = FakeUnits()
@@ -71,6 +72,12 @@ SITECUSTOMIZE = textwrap.dedent('''\
         _fake.fail = {{tuple(_pair) for _pair in _spec.get("fail", [])}}
         for _module in (acts, lifecycle, state, verdict):
             _module.units = _fake
+
+        def _log_lines(module, name, *, count, kind):
+            ref = name if module is None else f"{{module}}/{{name}}"
+            return units.LogLines(ref, _fake.backend())
+
+        units.log_lines = _log_lines
 
         _checks = {{_id: tuple(_said) for _id, _said in _spec.get("health", {{}}).items()}}
         _health = state.health
@@ -96,6 +103,11 @@ SITECUSTOMIZE = textwrap.dedent('''\
 
             _installed, _kept = moxi.modules.installed, set(_spec["installed"])
             moxi.modules.installed = lambda: [e for e in _installed() if e.name in _kept]
+
+        if _spec.get("setup"):
+            # The test module's own code, run once here with the fake in place.
+            with open(_spec["setup"], encoding="utf-8") as _file:
+                exec(compile(_file.read(), _spec["setup"], "exec"), {{"fake": _fake}})
 
         if _spec.get("slots"):
             import types
@@ -131,7 +143,9 @@ def fake_site(base: Path, spec: dict[str, Any]) -> Path:
     API answers from `<base>/slots.json`, which `slots_said` writes. `installed`, when
     given, names the only modules the page server finds installed, as on a small install.
     Every request to that server carries the person mark, as from a page opened at the
-    operator's own terminal, unless `person` is false or `unmarked` took it away."""
+    operator's own terminal, unless `person` is false or `unmarked` took it away.
+    The fake supervisor's log read gives no lines. `setup`, the path of a Python file,
+    is run once in that server after all of this, with the fake as `fake`."""
     site = base / "site"
     site.mkdir(parents=True)
     path = base / "units.json"

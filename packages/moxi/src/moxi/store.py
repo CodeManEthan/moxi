@@ -173,10 +173,11 @@ def connect(path: str | os.PathLike, *, private: bool = True, create: bool = Tru
 
 def connect_read_only(path: str | os.PathLike, *, timeout_s: float = 5.0,
                       check_same_thread: bool = True) -> sqlite3.Connection:
-    """Open an existing SQLite store with filesystem and SQL writes disabled.
+    """Open an existing SQLite store read-only.
 
-    The URI's ``mode=ro`` prevents SQLite from creating the database or its sidecars;
-    ``query_only`` also refuses write statements. The caller closes the connection.
+    The URI's ``mode=ro`` protects the database file and any pending WAL. SQLite can
+    still create WAL and SHM sidecars. ``query_only`` also refuses write statements.
+    The caller closes the connection.
     """
     import sqlite3
 

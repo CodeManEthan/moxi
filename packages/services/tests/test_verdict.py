@@ -120,13 +120,6 @@ def test_missing_module_unit_is_fixed_by_writing_its_units():
     assert (found.state, found.fix) == ("fail", "moxi install notes --units-only")
 
 
-def test_missing_module_unit_with_a_core_without_write_fix_is_fixed_by_install(monkeypatch):
-    # A core older than `--units-only` has no `write_fix`, and refuses the flag.
-    monkeypatch.delattr(verdict.units, "write_fix")
-    found = judge(module_row(), st(state="missing", enabled=None), is_enabled=True)
-    assert (found.state, found.fix) == ("fail", "moxi install notes")
-
-
 # --- a wrapped timer --------------------------------------------------------------------
 
 @pytest.mark.skipif(sys.platform != "linux", reason="adopted timers are wrapped on Linux")

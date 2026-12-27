@@ -10,6 +10,10 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+from moxi_dev.testing import console_script
+
+from moxi import harnesses
 from moxi.paths import link_target
 
 #: The form the core's placer gives a skill's folder by default: a link, and on Windows,
@@ -25,6 +29,60 @@ UI_STEP = ("log out and back in" if sys.platform in ("darwin", "win32")
 #: elsewhere the PATH to set (`moxi_ui.terminal.check`).
 GIT_PATH_STEP = ("moxi install ui in your own terminal" if sys.platform == "darwin"
                  else "PATH, with git's folder on it,")
+
+
+#: What a stand-in does when it is started: it records its name and arguments beside
+#: itself and fails.
+STAND_IN = '''\
+import os, sys
+name = os.path.splitext(os.path.basename(__file__))[0]
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "started.log")
+with open(log, "a", encoding="utf-8") as out:
+    out.write(" ".join([name, *sys.argv[1:]]) + "\\n")
+sys.exit(f"stand-in {name}: no test starts a real harness")
+'''
+
+
+class StandIns:
+    """A folder with a stand-in for every program the core's harness rows name."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.log = path / "started.log"
+        self._seen = 0
+
+    def make(self) -> None:
+        self.path.mkdir()
+        for facts in harnesses.built_in().values():
+            for program in facts.programs:
+                console_script(self.path, program, STAND_IN)
+
+    def _lines(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def started(self) -> list[str]:
+        """The stand-ins started since the last `forget` or `check`, each with its arguments."""
+        return self._lines()[self._seen:]
+
+    def forget(self) -> None:
+        """Leave out what has been started so far, for a test that starts one on purpose."""
+        self._seen = len(self._lines())
+
+    def check(self) -> None:
+        """Fail the test when it started a stand-in."""
+        started = self.started()
+        self.forget()
+        if started:
+            pytest.fail("the test started a harness's program: " + "; ".join(started),
+                        pytrace=False)
+
+
+def stand_ins(tmp_path_factory) -> StandIns:
+    """The stand-ins of this test run, made at the first call."""
+    found = StandIns(tmp_path_factory.getbasetemp() / "stand-ins")
+    if not found.path.exists():
+        found.make()
+    return found
 
 
 def configure(loadout_dir: Path) -> Path:
@@ -119,6 +177,16 @@ def codex_skills() -> Path:
 
 def codex_agents() -> Path:
     return Path(os.environ["CODEX_HOME"]) / "agents"
+
+
+def use_pi() -> Path:
+    """Pi's folder with a file of Pi's own in it, so Pi gets the items that don't name it."""
+    from moxi_loadout import harness
+
+    path = harness.pi_home() / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n", encoding="utf-8")
+    return path
 
 
 def core_ledger() -> dict:

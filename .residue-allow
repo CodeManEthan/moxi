@@ -51,6 +51,8 @@ packages/rounds/tests/test_verdict.py	L2	data: a finding id in the made-up repor
 packages/rounds/tests/test_render_rule.py	L1	data: a finding id in the made-up render reports the owed rule's tests record
 packages/rounds/tests/test_briefing.py	L1	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
 packages/rounds/tests/test_briefing.py	L2	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
+packages/rounds/tests/test_later.py	L2	data: a finding id in the item a landed build leaves, which the later tests build and read
+packages/rounds/tests/test_later.py	L5	data: a finding id in the item a landed build leaves, which the later tests build and read
 packages/rounds/tests/test_briefing.py	L3	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
 packages/rounds/tests/test_briefing.py	L4	data: a finding id in the made-up reports and slices files the brief tests feed the fix role
 packages/rounds/tests/test_briefing.py	L9	data: a finding id in the made-up reports and slices files the brief tests feed the fix role

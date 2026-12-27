@@ -1131,6 +1131,7 @@ def test_the_stored_group_is_read_through_the_core_and_a_lost_target_is_noted(mo
 
 
 def test_memory_registers_a_stored_entry_point():
+    pytest.importorskip("moxi_memory", reason="memory is not installed")
     from moxi import modules
 
     from moxi_sessions.formats import STORED_GROUP

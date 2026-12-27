@@ -10,7 +10,9 @@ process's `sys.path` too, so `moxi.modules.extensions` finds the demo declaratio
 Each demo piece does what the environment variable `DEMO_<NAME>` says (`ok` by default;
 `refuse`, `raise`, `notice`, `record`, `print`, `stage`, `none`, `input`, `slow`, `glob`),
 and
-appends one JSON line per run to the file `DEMO_LOG` names.
+appends one JSON line per run to the file `DEMO_LOG` names. A refusal hands the history
+`DEMO_REASON`, `DEMO_FILE` and `DEMO_LINE` when they are set, and `DEMO_SAY` ends what a
+refusal prints and what a raise says.
 
 Git runs with its own global config in tmp (`GIT_CONFIG_GLOBAL`) and no system config, so
 nothing here reads or writes the real ones.
@@ -72,7 +74,8 @@ def _piece(event, fail, order, doc, **more):
 FIRST = dict(_piece("pre-commit", "closed", 10, "Runs first."),
              target="demo_pieces.hooks:first")
 GATE = dict(_piece("pre-commit", "closed", 20, "A closed gate.",
-                   settings={"refused-name": "multi", "label": "one"}),
+                   settings={"refused-name": "multi", "label": "one"},
+                   reasons={"named": "a staged file is named as refused"}),
             target="demo_pieces.hooks:gate")
 LINT = dict(_piece("pre-commit", "open", 60, "An open check."),
             target="demo_pieces.hooks:lint")
@@ -119,10 +122,14 @@ def _run(name, ctx):
                             if ctx.message_path else None),
                 "glob": glob,
             }) + "\\n")
+    said = os.environ.get("DEMO_SAY", "")
     if action == "refuse":
-        return moxi_repo.Outcome.refuse(name + " says no", "a second line")
+        kept = {key: os.environ[env] for key, env in (
+            ("reason", "DEMO_REASON"), ("file", "DEMO_FILE"),
+            ("history_line", "DEMO_LINE")) if env in os.environ}
+        return moxi_repo.Outcome.refuse(name + " says no" + said, "a second line", **kept)
     if action == "raise":
-        raise ValueError(name + " fell over")
+        raise ValueError(name + " fell over" + said)
     if action == "notice":
         return moxi_repo.Outcome.notice(name + " noticed something")
     if action == "record":
@@ -212,12 +219,25 @@ DEMO_ENTRIES = {
 }
 
 
+DEMO_CLOCK = """import os
+import time
+
+if "DEMO_NOW" in os.environ:
+    now = float(os.environ["DEMO_NOW"])
+    gmtime = time.gmtime
+    time.time = lambda: now
+    time.gmtime = lambda at=None: gmtime(now if at is None else at)
+"""
+
+
 def _write_demo(site: Path) -> None:
     package = site / "demo_pieces"
     package.mkdir(parents=True)
     (package / "__init__.py").write_text(DEMO_INIT, encoding="utf-8")
     (package / "hooks.py").write_text(DEMO_HOOKS, encoding="utf-8")
     (package / "committing.py").write_text(DEMO_COMMITTING, encoding="utf-8")
+    # Both the page shell and the isolated hook Python load this site at startup.
+    (site / "sitecustomize.py").write_text(DEMO_CLOCK, encoding="utf-8")
     info = site / "moxi_demo-0.1.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text("Metadata-Version: 2.1\nName: moxi-demo\nVersion: 0.1.0\n",
@@ -502,7 +522,8 @@ def doctor(name: str | None = None) -> list:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         code = moxi.cli.main(["doctor", "repo", "--json"])
-    rows = [Row(**row) for row in json.loads(out.getvalue())]
+    rows = [Row._make(row.get(field) for field in Row._fields)
+            for row in json.loads(out.getvalue())]
     assert code == (1 if any(r.state == "fail" for r in rows) else 0)
     return [r for r in rows if name is None or r.name.startswith(name)]
 

@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-- Helper processes start with `-P`, so they run the same from every folder.
+- Name Windows in the machines start line and preview without starting a shell.
+- Answer turns' start count: `moxi_machines.start:preview`, in the group
+  `moxi.turns.start_previews`, gives the start line the session's start would get, with a
+  note counting the record's machines, and changes nothing. It needs a turns of interface
+  16 and gives nothing without one.
+
+## 0.1.1 (2026-12-24)
+
 - On Linux and macOS a session from `ssh_argv` starts ssh with SIGHUP ignored, so a
   session through a ProxyCommand jump closes on the far machine when ssh ends. The jump
   gets a bounded grace and is ended if it stays stuck; a timeout or terminal interrupt

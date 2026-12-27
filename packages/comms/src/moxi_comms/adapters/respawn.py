@@ -77,7 +77,9 @@ one-shot refusal note (`REFUSED_NOTE`) in the session's runtime directory; an ad
 the daemon started leaves its other word in `NOTE`, with the time the old one stopped.
 The listener prints each note once, at the session's next start or prompt, and removes
 it (`listener.take_note`). A refusal is printed before either the event's own line or an
-ordinary note, and neither can replace it before it is printed.
+ordinary note, and neither can replace it before it is printed. A session that goes without
+comms' start text is told at its next prompt instead: at its start the listener takes no
+note, and leaves `NOTE` itself for an adapter it started whose word is `OFFLINE`.
 
 **Wake.** Nothing more is needed for held mail: the new adapter's bind releases the
 name's waiting rows on a passing read (`Daemon._on_register`), and its first look at an
@@ -108,7 +110,8 @@ ASK = "respawn-ask"
 CLAUDE_KIND = "claude-shim"
 #: The lock a respawned adapter holds while it lives.
 LOCK_PREFIX = "respawn-"
-#: The one-shot note an adapter the daemon started leaves in the session's runtime dir.
+#: The one-shot note an adapter the daemon started leaves in the session's runtime dir, or
+#: the listener at a start whose text the session goes without.
 NOTE = "respawn-note.txt"
 #: A refused respawn's one-shot note, kept until the session is told.
 REFUSED_NOTE = "respawn-refused.txt"
@@ -644,7 +647,8 @@ def write_note(session_dir: Path, line: str, *, name: str = NOTE) -> Path:
 def session_of(key: str, env: dict):
     """The launch's `Session` for the session keyed `key`, from the stamps in its
     environment. The claim itself comes from the claim file, which the new shim reads,
-    both director lists with it; the stamps here are never merged again."""
+    both director lists with it; the stamps here are never merged again. Who may steer
+    the session and its lead stand in the stamps alone."""
     from .. import directors as directors_mod
     from ..constants import COMMAND_ENV, GLOBAL_ENV, NAME_ENV, PROJECT_ENV, SCOPE_ENV
     from .session import Session, _is_uuid
@@ -653,6 +657,8 @@ def session_of(key: str, env: dict):
                       global_=bool(env.get(GLOBAL_ENV)), project=env.get(PROJECT_ENV),
                       directors=directors_mod.from_env(env),
                       policy_directors=directors_mod.policy_from_env(env),
+                      steered_by=directors_mod.steered_by_from_env(env),
+                      lead=directors_mod.lead_from_env(env),
                       comms=env.get(COMMAND_ENV))
     session.stated_id = key if _is_uuid(key) else None
     return session

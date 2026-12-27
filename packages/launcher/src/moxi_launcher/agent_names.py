@@ -254,22 +254,23 @@ def _qualified(name: str, scope: str | None) -> str:
     return name if scope in (None, "", "global") else f"{name}@{scope}"
 
 
-def running_identities(*, env: Mapping[str, str] | None = None) -> frozenset[str]:
+def running_identities(*, env: Mapping[str, str] | None = None,
+                       read_only_log: bool = False) -> frozenset[str]:
     """The qualified comms names held by this launcher's live launches now (bare for global
-    scope). Empty when there is no launch log or it cannot be read."""
+    scope), from the few columns of each launch that may run (`store.candidates`), no row
+    read whole. Empty when there is no launch log or it cannot be read. With
+    `read_only_log`, the log is read at its current schema version."""
     if not store.path(env).exists():
         return frozenset()
     try:
-        conn = store.connect(env=env, create=False)
+        conn = store.connect(env=env, create=False, read_only=read_only_log)
     except (core_store.StoreError, OSError):
         return frozenset()
     try:
-        held: set[str] = set()
-        for row in store.running(conn):
-            if not row.identity or not live.alive(row):
-                continue
-            held.add(_qualified(str(row.identity), row.scope or None))
-        return frozenset(held)
+        named = [one for one in store.candidates(conn, include_child=False) if one.identity]
+        is_alive = live.alive_now()
+        return frozenset(_qualified(str(one.identity), one.scope or None)
+                         for one in named if is_alive(one))
     except (core_store.StoreError, OSError):
         return frozenset()
     finally:
@@ -432,6 +433,7 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
               available: Callable[[str], bool] | None = None,
               comms: Any = _UNSET,
               running: Iterable[str] | None = None,
+              read_only_log: bool = False,
               scope: str | None = None,
               timeout_s: float = COMMS_TIMEOUT_S) -> tuple[str | None, bool]:
     """The next free comms name for a project preset, and whether comms answered.
@@ -441,7 +443,8 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
     project preset that sets `identity`) or when comms is not installed. A name the
     launcher's own live launches hold (`running`, else read from the launch log) is never
     free, even when comms calls it free. When comms does not answer, those launches alone
-    decide, with `checked = False`."""
+    decide, with `checked = False`. With `read_only_log`, the launch log is read at its
+    current schema version."""
     if not has_sequence(preset):
         return None, False
     avail = _avail(available)
@@ -451,7 +454,7 @@ def next_name(preset: Any, *, project: Any | None = _UNSET,
     resolved_project = (_project_for_preset(preset, avail) if project is _UNSET
                         else project)
     held = (frozenset(running) if running is not None
-            else running_identities(env=env))
+            else running_identities(env=env, read_only_log=read_only_log))
     ours = _fallback_classify(held, scope)
     if identity.asks(comms_mod):
         found, ok = _walk_next(preset, resolved_project, _with_own_launches(

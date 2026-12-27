@@ -261,12 +261,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from moxi import exit as exits
+from moxi import git as core_git
 from moxi import proc
 
 from . import (builds, check_line, check_places, check_temp, check_wait, done_when,
-               findings, flows, folders, gitreads, levels, log, open_builds, paths, places,
-               proof_gate, queue_count, queue_file, quiet, render_step, report_block, skips,
-               write)
+               findings, flows, folders, gitreads, kept_rows, levels, log, open_builds,
+               paths, places, proof_gate, queue_count, queue_file, quiet, render_step,
+               report_block, skips, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, Refused, RoundsError, Unmet
@@ -342,14 +343,19 @@ LEVEL_READ_S = 30.0
 
 # -- what a gate compares ----------------------------------------------------------------
 
-def fill(words: Sequence[str], values: Mapping[str, str]) -> list[str]:
-    """`words` with each placeholder of `PLACEHOLDERS` replaced by its value in
-    `values`. Text in braces that is no placeholder, or one `values` lacks, is kept."""
+def fill(words: Sequence[str], values: Mapping[str, str], *,
+         also: Sequence[str] = ()) -> list[str]:
+    """`words` with each placeholder of `PLACEHOLDERS`, and of the names `also` adds for
+    one kind of command, replaced by its value in `values`. Text in braces that is no
+    placeholder, or one `values` lacks, is kept."""
+    pattern = _PLACEHOLDER if not also else re.compile(
+        r"\{(" + "|".join((*PLACEHOLDERS, *also)) + r")\}")
+
     def one(match: re.Match) -> str:
         value = values.get(match.group(1))
         return match.group(0) if value is None else str(value)
 
-    return [_PLACEHOLDER.sub(one, str(word)) for word in words]
+    return [pattern.sub(one, str(word)) for word in words]
 
 
 def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
@@ -782,7 +788,7 @@ def seen_of(state: states.State, name: str, *, settings,
     read from git when asked when it is left out. With `read_git` false only what sits
     under no stage is given, read from the settings and the files: no open build is
     read, so no process starts, and each step git decides reads as unread."""
-    from . import closing, skips, steps, system_check, versions
+    from . import closing, needs, skips, steps, system_check, versions
 
     found: dict = {}
     ratify = closing.RATIFY_DEFAULT
@@ -792,7 +798,7 @@ def seen_of(state: states.State, name: str, *, settings,
     if (flows.has(state.steps, steps.DESIGN) and not skips.is_skipped(state, steps.DESIGN)
             and versions.current(state) is not None):
         project, slug = folders.split(name)
-        moved = versions.unchanged(state, folders.home(project, settings).round_dir(slug),
+        moved = versions.unchanged(state, needs.home(project, settings).round_dir(slug),
                                    name)
         if moved is not None:
             # What sits under no stage reads as the settings read, so ratify is too.
@@ -824,7 +830,7 @@ def seen_of(state: states.State, name: str, *, settings,
             git = Git(root) if heads is None else heads.git(root)
             tip = tips.get(build.stage) or git.branch(build.branch)
             here = (places.made_here(commissioned, unrecorded_is_here=True)
-                    and commissioned.get("worktree") and worktree.is_dir())
+                    and commissioned.get("worktree") and kept_rows.is_dir(worktree))
             clean = bool(here) and _is_clean(Git(worktree), build.branch)
             head = tip if tip is not None else now.status.head
             tree = _tree(commissioned, worktree, here=bool(here))
@@ -875,7 +881,7 @@ def seen_of(state: states.State, name: str, *, settings,
             target_before=before, holds_target=holds, tree=tree,
             check_on=own.build_setting(settings, build.repo, "check_on"),
             land=own.build_setting(settings, build.repo, "land"),
-            has_generated_files=own.generated_files(settings, build.repo) is not None,
+            has_merge_target=own.has_merge_target(settings, build.repo),
             actions=tuple(own.build_setting(settings, build.repo, "finish")),
             shares=tuple(now.shares), ratify=ratify, private=private,
             first_commit_at=first_at, head_at=head_at, check_from_at=check_at,
@@ -1191,6 +1197,9 @@ class _Look:
     handed: Handed | None = None
     is_build: bool = False
     scratch_line: str = ""
+    #: The condition of `unmet` that the worktree holds changes not committed, None where
+    #: it holds none: the mark `unmet_but_changes` tells it apart by.
+    uncommitted: Unmet | None = None
 
 
 @dataclass(frozen=True)
@@ -2464,14 +2473,17 @@ class _LevelWatch:
 
     def poll(self, lock_path: Path, on_poll, ticket: Path, *more,
              look: Callable[[], None] | None = None,
-             before_leaving: Callable[[], None] | None = None) -> Path | None:
+             before_leaving: Callable[[], None] | None = None,
+             tag: str | None = None) -> Path | None:
         """At a poll of a wait whose ticket is `ticket`: call `on_poll` (the wait's own,
         None for none) with `ticket` and `more`; then, `LEVEL_READ_S` after the last read,
         read the level. At another level or rank the ticket is rewritten there
         (`check_line.restand`), and None given. Parked, the run leaves the line
         (`before_leaving` first, then `check_line.step_out`), waits out of it
         (`out_of_line` with `look`), and takes a ticket again (`check_line.take_again`),
-        its alert started again (`_alert_again`): that ticket's file."""
+        its alert started again (`_alert_again`): that ticket's file. Both act on the
+        ticket only while it is the wait's own, by its tag `tag`
+        (`check_line.own_ticket`)."""
         if on_poll is not None:
             on_poll(ticket, *more)
         if not self.parked:
@@ -2479,13 +2491,14 @@ class _LevelWatch:
                 return None
             self.read()
             if not self.parked:
-                if check_line.restand(lock_path, ticket, *self.stands()) is not None:
+                if check_line.restand(lock_path, ticket, *self.stands(),
+                                      tag=tag) is not None:
                     self._say(f"{self.name} {self.stage} is {self._words()} now, so its "
                               "ticket moves there in the check line")
                 return None
         if before_leaving is not None:
             before_leaving()
-        fields = check_line.step_out(lock_path, ticket)
+        fields = check_line.step_out(lock_path, ticket, tag=tag)
         if fields is None:
             return None
         self.out_of_line(look)
@@ -2525,20 +2538,23 @@ def _alert_again(alert) -> None:
 
 def _polling(held: _Held, **how) -> Callable | None:
     """What a wait in the line calls at each poll: `held.on_poll`, and, for a run of a
-    build, its level's poll with `how` (`_LevelWatch.poll`), which gives a new ticket's
-    file when the run left the line and came back."""
+    build, its level's poll with `how` (`_LevelWatch.poll`: `tag` names the wait's
+    ticket as its own), which gives a new ticket's file when the run left the line and
+    came back."""
     if held.level is None:
         return held.on_poll
     return functools.partial(held.level.poll, lock_file(held.env), held.on_poll,
                              look=held.on_look, **how)
 
 
-def _restand_restored(held: _Held, lock_path: Path, ticket: Path) -> None:
+def _restand_restored(held: _Held, lock_path: Path, ticket: Path,
+                      tag: str | None = None) -> None:
     """Read the build's level for a ticket restored after a lane's no-run answer, and
-    move it there (`check_line.restand`); a parked build leaves at its wait's next poll."""
+    move it there (`check_line.restand`, while it is the wait's own by its tag `tag`); a
+    parked build leaves at its wait's next poll."""
     if held.level is not None:
         held.level.read()
-        check_line.restand(lock_path, ticket, *held.level.stands())
+        check_line.restand(lock_path, ticket, *held.level.stands(), tag=tag)
 
 
 @dataclass(frozen=True)
@@ -2676,7 +2692,8 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
             yield taken
         return
 
-    polled = _polling(held)
+    ticket_tag = check_line.new_tag()
+    polled = _polling(held, tag=ticket_tag)
 
     def on_poll(ticket: Path) -> Path | None:
         _look_at_gate(held)
@@ -2698,7 +2715,8 @@ def _check_lock(held: _Held, found: _Look, *, memory_mib: int | None = None,
                     path, fields, memory_mib=memory_mib, workers=workers, alone=alone,
                     root=found.worktree, limits=held.limits, wait=held.wait,
                     say=held.say, on_poll=on_poll,
-                    available=held.available or check_line.available_mib))
+                    available=held.available or check_line.available_mib,
+                    ticket_tag=ticket_tag))
             except check_line.NotFree as exc:
                 fix = (f"run the check again: {held.again}" if exc.timed_out else
                        f"run it again once those are done: {held.again}, or leave "
@@ -2760,7 +2778,9 @@ def _choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack, settings,
     cloud is one of them: while it takes checks and may take this one, full or not, only
     the machines named ahead of it are polled (`CloudPlace.keeps`), and it is tried when
     a place there is free and no earlier check waits for it. Where it takes nothing, is
-    out or cut the check once, every machine is polled. What `_run` gives,
+    out or cut the check once, every machine is polled, and so is every one once the
+    cloud has had no place for the check for the project's `cloud_check.full_wait_s`
+    (`CloudPlace.note_wait`). What `_run` gives,
     with an `_OnLane` in place of the place held for a run on a lane, or a `_LostRun` for
     one lost there in a project that names its places. Raises
     `quiet.Blocked` where an update of the install is pending or was made: before a place
@@ -2850,8 +2870,10 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                        line_state: list[check_line.LineState | None],
                        close: Callable[[], None],
                        on_wait: Callable[[tuple, str], None],
-                       on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
-    """Run locally when the coordinated ticket is first and a place is free now, by the
+                       on_taken: Callable[[check_line.Taken], None],
+                       tag: str | None = None) -> tuple | None:
+    """Run locally when the coordinated ticket is the wait's own (by its tag `tag`),
+    first, and a place is free now, by the
     check lock's figures `limits`. A wait gives `on_wait` its reason with those figures
     and the run's own need, and its words. `line_state` is the one item its
     caller keeps between the tries of one wait: the line as the last try read it while
@@ -2867,7 +2889,7 @@ def _local_coordinated(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             memory_mib=found.memory_mib, workers=found.workers, alone=found.alone,
             root=found.worktree, limits=lambda: limits,
             available=held.available or check_line.available_mib,
-            previous_state=line_state[0]))
+            previous_state=line_state[0], tag=tag))
     except check_line.NotFree as exc:
         line_state[0] = exc.state
         on_wait((exc.reason or exc.words,
@@ -2918,10 +2940,19 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
     then goes to the cloud where it has room and no earlier check waits for it, waiting
     for the turn; else it waits in this line. While the cloud takes checks and may take
     this one, full or not, only those machines are polled, and the cloud is tried once a
-    place is free, the turn is free and no earlier check waits for it. Where it takes
-    nothing, every machine is, and the cloud is tried again once it may and no machine
-    named before it can start the check. A session that ends, or one that is counted,
-    starts the stall clock again."""
+    place is free, the turn is free and no earlier check waits for it. Once it has had no
+    place for the check for `cloud_check.full_wait_s` (`CloudPlace.note_wait`), every
+    machine is polled too and the first place that is free takes the check, the cloud
+    still tried as before; a full cloud is still looked at (`CloudPlace.note_full`).
+    Where it takes nothing, every machine is, and the cloud is tried again once it may and
+    no machine named before it can start the check. A session that ends, or one that is
+    counted, starts the stall clock again.
+
+    The ticket holds the wait's own tag (`check_line.TICKET_TAG`), and every act on it,
+    its giving up at the end included, is made only while the file holds that tag, so a
+    ticket another check took at its number once it was gone stays as it is. At each poll
+    of the wait a ticket found gone is taken again where it stood
+    (`check_line.keep_place`), said in a line of its own."""
     from . import sending
 
     lock_path = lock_file(held.env)
@@ -2939,17 +2970,21 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 
     def staying() -> bool:
         """Whether only the machines named ahead of the cloud are asked at this poll: the
-        cloud takes checks and may take this one (`CloudPlace.keeps`)."""
+        cloud takes checks and may take this one, and the check has waited for a place
+        there for less than `cloud_check.full_wait_s` (`CloudPlace.keeps`)."""
         return choice is not None and cloud is not None and cloud.keeps(choice)
 
     # The one item is the check's ticket in the line, replaced where a lane that ran
-    # nothing gives it a new one.
+    # nothing gives it a new one; `last` holds the ticket as the wait read it last.
+    own_tag = check_line.new_tag()
     mine = [check_line.take(lock_path, {
         **_coordinated_fields(found, held),
         **({} if choice is None else {
             check_line.TAKES: list((ahead or choice).takes(_monotonic()))}),
         **({} if cloud is None else {check_line.FOR_CLOUD: for_cloud() and ahead is None}),
+        check_line.TICKET_TAG: own_tag,
     })]
+    last = [check_line.own_ticket(mine[0], own_tag)]
     still = ("still trying this machine" if choice is None or choice.here
              else "it is asked again")
     output: Path | None = None
@@ -2968,7 +3003,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         takes = _takes_now(picked, on_silent=tell)
         return check_line.rewrite_takes(
             lock_path, mine[0], takes,
-            for_cloud=None if cloud is None else for_cloud()) and HERE in takes
+            for_cloud=None if cloud is None else for_cloud(), tag=own_tag) and HERE in takes
 
     def lanes_now() -> tuple[str, ...]:
         """The lanes this poll asks. While the check stays with the cloud, a lane named
@@ -2992,10 +3027,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             say(check_line._got_words(taken, _monotonic() - wait_started))
 
     def let_go() -> None:
-        current = check_line.ticket_at(mine[0])
-        if current is not None:
-            check_line.release_lanes(lock_path, current)
-            check_line.leave(lock_path, mine[0])
+        """Give up the ticket where it is still the wait's own: once the check has its
+        place, another check's may stand at its number."""
+        if check_line.own_ticket(mine[0], own_tag) is not None:
+            check_line.release_own_lanes(lock_path, mine[0], own_tag)
+            check_line.leave(lock_path, mine[0], own_tag)
 
     polls: dict[str, sending.PollSession] = {}
     next_try = {lane: 0.0 for lane in found.lanes}
@@ -3035,7 +3071,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         return _local_coordinated(
             found, fix, held=held, keep=keep, ticket=mine[0], output=output, limits=limits,
             line_state=line_state, close=close_all, on_wait=on_local_wait,
-            on_taken=on_local_taken)
+            on_taken=on_local_taken, tag=own_tag)
 
     try:
         if ahead is not None:
@@ -3044,7 +3080,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     dataclasses.replace(found, choice=ahead, lanes=ahead.lanes), fix,
                     held=held, keep=keep, settings=settings, mine=mine, output=output,
                     why=why, say=say, on_taken=on_local_taken,
-                    on_wait=lambda _reason, words: ahead.said(HERE, words))
+                    on_wait=lambda _reason, words: ahead.said(HERE, words), tag=own_tag)
                 if ran is not None:
                     return ran
             _look_at_gate(held)
@@ -3052,11 +3088,12 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             # the loop below, with the turn left free. Where the cloud has room and no
             # earlier check waits for it, wait for the turn and send, as before.
             if not cloud.sends or (cloud.has_room() and cloud.is_open(choice, mine[0])):
-                cloud.go(choice, mine[0], wait=True)
+                cloud.go(choice, mine[0], wait=True, tag=own_tag)
         if one_cycle:
             ran = _coordinated_once(found, fix, held=held, keep=keep, settings=settings,
                                     mine=mine, output=output, why=why, say=say,
-                                    on_wait=on_local_wait, on_taken=on_local_taken)
+                                    on_wait=on_local_wait, on_taken=on_local_taken,
+                                    tag=own_tag)
             if ran is not None:
                 return ran
             raise Refused([Unmet(
@@ -3065,12 +3102,18 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 "wait in line")])
         while True:
             _look_at_gate(held)
+            now_own = check_line.keep_place(lock_path, mine[0], own_tag, last[0])
+            if now_own is not None and now_own.path != mine[0]:
+                say(check_line.lost_words(mine[0]))
+                mine[0] = now_own.path
+            last[0] = now_own or last[0]
             limits = held.limits()
             for line in figures.note(limits):
                 say(line)
             if cloud is not None and choice is not None:
                 cloud.is_open(choice, mine[0])
-            if cloud is not None and staying() and not cloud.has_room():
+            if (cloud is not None and choice is not None and cloud.stays(choice)
+                    and not cloud.has_room()):
                 cloud.note_full(mine[0])
             if cloud is not None and cloud.is_next(choice, mine[0]):
                 # A machine named ahead of the cloud goes first. A lane there was asked
@@ -3080,7 +3123,11 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     if local is not None:
                         return local
                 close_all()
-                cloud.go(choice, mine[0], wait=False)
+                cloud.go(choice, mine[0], wait=False, tag=own_tag)
+            if cloud is not None and choice is not None:
+                # Still here: a cloud that had no place for it for its time opens the
+                # machines named after it to this poll.
+                cloud.note_wait(choice)
             tried_here = here_counts()
             no_machine = choice is not None and not choice.takes(_monotonic())
             if no_machine:
@@ -3092,7 +3139,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if local is not None:
                     return local
             asking = lanes_now()
-            owned = set(check_line.own_lanes(lock_path, mine[0]))
+            owned = set(check_line.own_lanes(lock_path, mine[0], tag=own_tag))
             for lane in tuple(polls):
                 if lane not in owned or lane not in asking:
                     polls.pop(lane).close()
@@ -3177,7 +3224,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         held, f"check line stalled for {check_line.STALL_S:g} s while "
                         "waiting for this machine or an eligible lane",
                         f"run the check again: {held.again}")
-                poll = _polling(held, before_leaving=before_leaving)
+                poll = _polling(held, before_leaving=before_leaving, tag=own_tag)
                 if poll is not None:
                     again = poll(mine[0], {lane: unreached[lane] for lane in found.lanes
                                           if lane in unreached})
@@ -3193,7 +3240,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 polls.pop(lane, None)
                 poll.close()
                 close_all()
-                cloud.go(choice, mine[0], wait=False)
+                cloud.go(choice, mine[0], wait=False, tag=own_tag)
                 continue
             if choice is None or (choice.is_here_before(lane) and here_counts()):
                 local = here_now(limits)
@@ -3208,7 +3255,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 reconnect[lane] = _monotonic() + LANE_RECONNECT_S
                 continue
             _now_held(held)
-            away = check_line.place_away(lock_path, mine[0], lane)
+            away = check_line.place_away(lock_path, mine[0], lane, own_tag)
             if away is None:
                 polls.pop(lane, None).close()
                 _place_gone(held)
@@ -3236,7 +3283,7 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                     _place_gone(held)
                     say(f"{reason}; so another place is tried")
                     mine[0] = _restore_ticket(lock_path, away, lane, again=held.again)
-                    _restand_restored(held, lock_path, mine[0])
+                    _restand_restored(held, lock_path, mine[0], own_tag)
                     if held.count is not None:
                         held.count.leave()
                     continue
@@ -3256,11 +3303,13 @@ def _coordinated_choose(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
 def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                       settings, mine: list[Path], output: Path | None, why: list[str],
                       say, on_wait: Callable[[tuple, str], None],
-                      on_taken: Callable[[check_line.Taken], None]) -> tuple | None:
+                      on_taken: Callable[[check_line.Taken], None],
+                      tag: str | None = None) -> tuple | None:
     """One sequential no-wait cycle, this machine first; with `found.choice`, in the order
     of its places. None where no machine starts the run now, each reason added to `why`.
     `mine` holds the check's ticket, replaced where a lane that ran nothing gives it a new
-    one; its caller lets it go."""
+    one; its caller lets it go. Each act on it is made only while it is the wait's own, by
+    its tag `tag` (`check_line.own_ticket`)."""
     from . import sending
 
     lock_path = lock_file(held.env)
@@ -3272,12 +3321,13 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         machine has not had its say."""
         if choice is not None:
             takes = _takes_now(choice)
-            if not check_line.rewrite_takes(lock_path, mine[0], takes) or HERE not in takes:
+            if not check_line.rewrite_takes(lock_path, mine[0], takes,
+                                            tag=tag) or HERE not in takes:
                 return None
         return _local_coordinated(found, fix, held=held, keep=keep, ticket=mine[0],
                                   output=output, limits=held.limits(),
                                   line_state=line_state, close=close, on_wait=on_wait,
-                                  on_taken=on_taken)
+                                  on_taken=on_taken, tag=tag)
 
     def lane_said(lane: str, reason: str) -> None:
         why.append(reason)
@@ -3289,7 +3339,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
         local = here_now()
         if local is not None:
             return local
-        if lane not in check_line.own_lanes(lock_path, mine[0], lanes=[lane]):
+        if lane not in check_line.own_lanes(lock_path, mine[0], lanes=[lane], tag=tag):
             lane_said(lane, f"lane {lane} has an earlier eligible check")
             continue
         try:
@@ -3299,7 +3349,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
             poll.ask()
         except sending.LaneError as exc:
             lane_said(lane, exc.reason)
-            check_line.release_lanes(lock_path, check_line.ticket_at(mine[0]) or {})
+            check_line.release_own_lanes(lock_path, mine[0], tag)
             continue
         if choice is not None:
             choice.if_silent(lane, poll.no_answer)
@@ -3325,7 +3375,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                 if local is not None:
                     return local
                 _now_held(held)
-                away = check_line.place_away(lock_path, mine[0], lane)
+                away = check_line.place_away(lock_path, mine[0], lane, tag)
                 if away is None:
                     poll.close()
                     _place_gone(held)
@@ -3347,7 +3397,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         _place_gone(held)
                         mine[0] = _restore_ticket(lock_path, away, lane, again=held.again)
                         if held.wait:
-                            _restand_restored(held, lock_path, mine[0])
+                            _restand_restored(held, lock_path, mine[0], tag)
                         break
                 finally:
                     poll.close()
@@ -3359,9 +3409,7 @@ def _coordinated_once(found: _Look, fix: str, *, held: _Held, keep: ExitStack,
                         _OnLane(lane, ran.host, ran.check_lock, tuple(here)), cap)
         finally:
             poll.close()
-            current = check_line.ticket_at(mine[0])
-            if current is not None:
-                check_line.release_lanes(lock_path, current)
+            check_line.release_own_lanes(lock_path, mine[0], tag)
     if choice is not None and choice.here and not (
             found.lanes and choice.is_here_before(found.lanes[-1])):
         _look_at_gate(held)
@@ -3652,7 +3700,7 @@ def hold(repo: str, name: str, argv: Sequence[str], *, workers: int = 1,
             # One that came as the ticket was written found no wait yet to remove it.
             for one in check_line.tickets(path):
                 if one.fields.get("run_tag") == tag:
-                    check_line.leave(path, one.path)
+                    check_line.leave(path, one.path, one.fields.get(check_line.TICKET_TAG))
             return 128 + exc.signum
     if code is None:
         raise RoundsError(f"{shlex.join(argv)} ran past its limit of {timeout_s:g} s and "
@@ -3719,19 +3767,6 @@ class CiChecked:
                 and self.reading.get("reading") == ci.GREEN)
 
 
-def _git_out(found: _Look, argv: list[str]) -> str | None:
-    """`argv`'s output, run in the worktree under the push time limit, or None when it
-    fails or runs past the limit."""
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        cwd=found.worktree)
-    except (subprocess.TimeoutExpired, OSError):
-        return None
-    if done.returncode != 0:
-        return None
-    return (done.stdout or b"").decode(errors="replace")
-
-
 #: The way on for a push of rounds' own that ran past its time limit.
 BY_HAND = "push it once by hand, which has no time limit"
 
@@ -3791,14 +3826,18 @@ def _at_tip(found: _Look, remote: str, name: str) -> bool:
     `git ls-remote`, under the push time limit. A read that fails, a remote with no
     URL listed, or a URL that lists no branch of exactly that name reads as not at the
     tip, so the push goes ahead and says what is wrong."""
-    said = _git_out(found, ["git", "remote", "get-url", "--push", "--all", remote])
-    urls = [] if said is None else [url for url in said.splitlines() if url.strip()]
+    answer = gitreads.remote(found.worktree, "remote", "get-url", "--push", "--all", remote,
+                             timeout_s=PUSH_TIMEOUT_S)
+    urls = [url for url in answer.text.splitlines() if url.strip()] if answer.ok else []
     return bool(urls) and all(_url_at_tip(found, url, name) for url in urls)
 
 
 def _url_at_tip(found: _Look, url: str, name: str) -> bool:
-    said = _git_out(found, ["git", "ls-remote", "--heads", url, f"refs/heads/{name}"])
-    for line in (said or "").splitlines():
+    answer = gitreads.remote(found.worktree, "ls-remote", "--heads", url,
+                             f"refs/heads/{name}", timeout_s=PUSH_TIMEOUT_S)
+    if not answer.ok:
+        return False
+    for line in answer.shown.splitlines():
         parts = line.split()
         if len(parts) == 2 and parts[1] == f"refs/heads/{name}":
             return parts[0] == found.tip
@@ -3813,7 +3852,8 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
     URLs: then nothing is pushed, since git would run the pre-push hook with no ref to
     push, which a guard may refuse. The name `full_ref` gives is never pushed here.
     The push runs through the repo's hooks. Raises `Refused` with git's message, and
-    the hooks', when the push is refused."""
+    the hooks', when the push is refused, and the `OSError` behind a git that could not
+    start."""
     from . import ci
 
     remote, branch, template = found.ci.remote, found.build.branch, found.ci.ref
@@ -3822,18 +3862,19 @@ def _push(found: _Look, *, again: str) -> tuple[str | None, bool]:
         return ref, True
     argv = (["git", "push", remote, f"+{found.tip}:refs/heads/{ref}"] if ref is not None
             else ["git", "push", remote, f"{found.tip}:refs/heads/{branch}"])
-    try:
-        done = proc.run(argv, timeout_s=PUSH_TIMEOUT_S, env=gitreads.git_env(),
-                        cwd=found.worktree)
-    except subprocess.TimeoutExpired:
+    answer = gitreads.entered(found.worktree, gitreads.remote(
+        found.worktree, *argv[1:], timeout_s=PUSH_TIMEOUT_S))
+    if answer.state == core_git.TIMED_OUT:
         raise Refused([Unmet(f"{shlex.join(argv)} ran past {PUSH_TIMEOUT_S:g} s, so CI "
                              "was not read and nothing is recorded",
-                             f"{by_hand(found.worktree, argv)}; then {again}")]) from None
-    if done.returncode == 0:
+                             f"{by_hand(found.worktree, argv)}; then {again}")])
+    if answer.state == core_git.NOT_RUN:
+        raise answer.error
+    if answer.ok:
         return ref, False
-    said = (done.stderr or b"").decode(errors="replace").strip()
+    said = answer.err.decode(errors="replace").strip()
     said = f"{shlex.join(argv)} was refused, so nothing is recorded: " + (
-        said or f"exit {done.returncode}")
+        said or f"exit {answer.code}")
     if ref is None:
         # git's words are shown, not read: the way on names both cases.
         raise Refused([Unmet(
@@ -3976,9 +4017,10 @@ def _step_name(name: str, stage: str, step: str | None) -> None:
                           "--step", plain)
 
 
-def _moved(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
+def _moved(before: _Look, *, name: str, stage: str, again: str,
+           changes: bool = True) -> list[Unmet]:
     """What changed in the worktree while the run ran, read again now: the tip, or
-    anything uncommitted. Empty when neither did."""
+    anything uncommitted, which `changes` false leaves out. Empty when neither did."""
     try:
         now = read_tip(before.worktree, before.build.branch)
     except GitError as exc:
@@ -3990,7 +4032,7 @@ def _moved(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
             f"the tip of {before.build.branch} moved from {before.tip[:12]} to "
             f"{(now.tip or 'nothing')[:12]} while the check ran, so nothing is recorded: "
             "the commit that ran is not known", again))
-    if not now.clean:
+    if changes and not now.clean:
         unmet.append(Unmet(
             f"the worktree {before.worktree} changed while the check ran, so nothing is "
             "recorded: what ran is not the commit", f"commit or put away the changes, "
@@ -4072,7 +4114,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
             f"the worktree of {stage} was made on {host}, and the check runs in it there",
             f"run moxi rounds check on {host}"))
         return found
-    if not commissioned.get("worktree") or not worktree.is_dir():
+    if not commissioned.get("worktree") or not kept_rows.is_dir(worktree):
         found.unmet.append(Unmet(f"the worktree {worktree} of {stage} is not there",
                                  show))
         return found
@@ -4081,7 +4123,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
     found.scratch_line = commissioning._restore_scratch(
         commissioned, scratch, name=name, stage=stage, repo=build.repo,
         branch=build.branch, again=again)
-    if not commissioned.get("scratch") or not scratch.is_dir():
+    if not commissioned.get("scratch") or not kept_rows.is_dir(scratch):
         found.unmet.append(Unmet(
             f"the scratch folder {scratch} of {stage}, where a run's output goes, is "
             "not there", show))
@@ -4135,10 +4177,20 @@ def look_build(view, *, name: str, stage: str, settings, again: str) -> _Look:
                  timeout_s=None, by_ci_run=False)
 
 
-def moved_since(before: _Look, *, name: str, stage: str, again: str) -> list[Unmet]:
+def moved_since(before: _Look, *, name: str, stage: str, again: str,
+                changes: bool = True) -> list[Unmet]:
     """What changed in the build's worktree since `before` was read (`look_build`): the
-    tip, or anything uncommitted; empty when neither did."""
-    return _moved(before, name=name, stage=stage, again=again)
+    tip, or anything uncommitted, which `changes` false leaves out, as for the record of
+    a cloud request that was sent (`unmet_but_changes`); empty when neither did."""
+    return _moved(before, name=name, stage=stage, again=again, changes=changes)
+
+
+def unmet_but_changes(found: _Look) -> list[Unmet]:
+    """What `look_build` found unmet, less the worktree's changes not committed
+    (`found.uncommitted`): what still refuses the wait for the result of a cloud request
+    that was sent, or may have been, its read and its record. The cloud checks a commit,
+    so the worktree's files have no part in that result."""
+    return [one for one in found.unmet if one is not found.uncommitted]
 
 
 def first_at(before: _Look) -> dict:
@@ -4288,9 +4340,10 @@ def _read_git(found: _Look, git: Git, worktree: Path, build: builds.Build,
             f"{build.branch}, the branch of {stage}",
             f"git -C {shlex.quote(str(worktree))} switch {shlex.quote(build.branch)}"))
     if here.has_changes():
-        unmet.append(Unmet(
+        found.uncommitted = Unmet(
             f"the worktree {worktree} holds changes not committed, and a check runs on a "
-            "commit", "commit them, or put them away, then run the check again"))
+            "commit", "commit them, or put them away, then run the check again")
+        unmet.append(found.uncommitted)
     tip = git.branch(build.branch)
     if tip is None:
         unmet.append(Unmet(f"the branch {build.branch} of {stage} is not in "
@@ -4527,17 +4580,10 @@ def merges_since(root: str | os.PathLike, key: str, since: str, tip: str, base: 
 def _merges(git: Git, since: str, tip: str, base: str) -> list[tuple[str, tuple[str, ...]]]:
     """Each merge commit reachable from `tip` and from neither `since` nor `base`, with
     its parents, the first first."""
-    argv = ["git", "-C", str(git.root), "rev-list", "--merges", "--parents", tip,
-            f"^{since}", f"^{base}"]  # noqa: MX7 -- since is a commit id
-    try:
-        done = proc.run(argv, timeout_s=gitreads.GIT_TIMEOUT_S, env=gitreads.git_env(),
-                        stdin_data="")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise GitError(argv, f"could not run: {exc}") from None
-    if done.returncode != 0:
-        raise GitError(argv, f"exited {done.returncode}")
+    _code, out = git._run("rev-list", "--merges", "--parents", tip,
+                          f"^{since}", f"^{base}")  # noqa: MX7 -- since is a commit id
     found = []
-    for line in _said(done.stdout).splitlines():
+    for line in out.splitlines():
         words = line.split()
         if words:
             found.append((words[0], tuple(words[1:])))
@@ -4704,6 +4750,7 @@ __all__ = ["CHECK", "RAN", "PLACEHOLDERS", "WITH_WORK", "OUTPUT", "DEFAULT_TIMEO
            "place_of",
            "refusal_line",
            "repo_line_first",
+           "unmet_but_changes",
            "argv_now", "runs", "newest", "why_not", "passes",
            "finding_waits", "recorded_argv",
            "step_entry", "stage_entry", "done_when_after", "report_steps", "verdict_steps",

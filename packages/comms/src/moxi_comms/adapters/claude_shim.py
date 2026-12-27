@@ -37,8 +37,8 @@ shared seam -- `adapters/codex` renders through the same two functions.
 Injection seam: `injector(text)` is the ONE place the harness is touched. In a session
 `moxi comms claude` launches, the session's adapter process (`claude_adapter`) sets
 `handover(text, digest, steer=, senders=)` in its place, which hands the digest to turns
-with the digest's id as its ref (`deliver`, or `steer` for interrupt mail into a running
-turn), `by="comms"` and the digest's senders (`digest_senders`), and settles it from the
+with the digest's id as its ref (`deliver`, or `steer` for mail sent to steer into a
+running turn), `by="comms"` and the digest's senders (`digest_senders`), and settles it from the
 turn's outcome; `--inject-file` fills `injector` with a file writer,
 which the tests read. While bound, the shim holds the
 binding's posting credential in memory and hands it only to sends inside its session.
@@ -73,6 +73,11 @@ line of a delivered body is indented two spaces, so a forged frame or closing li
 body renders indented and is therefore not one. The digest header's count went with it --
 see `digest_header`.
 
+A session that never got comms' start text (`without_start_text`, from the launch's
+environment at the adapter's start, as `layer_form` is) has `delivered.INFO_LINE` at
+column zero under the frame line of each message that isn't a directive
+(`render_message`): it was never told that other agents' messages are information.
+
 Reply enforcement: the shim keeps
 the ledger of owed replies (`owed.Ledger`), opened at injection, and at every Stop
 decides whether the Stop is a boundary or holds the turn open with one reminder
@@ -90,6 +95,7 @@ is a rendering choice, not a protocol one.
 from __future__ import annotations
 
 import calendar
+import functools
 import inspect
 import logging
 import os
@@ -106,6 +112,7 @@ from ..claimhold import ClaimHolder, is_given_refusal
 from ..attribution import TIER_CHOSEN, TIER_OPERATOR, VERIFIED
 from ..client import (DaemonClient, DaemonError, DaemonOffline, DaemonTimeout,
                       LauncherRequest, backoff_delays, own_work_dir)
+from ..client import steering as client_steering
 from ..directors import standing_of
 from ..scoping import GLOBAL, project_key, qualify
 from . import binding
@@ -262,8 +269,8 @@ def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False
     Silence is the common case and it is load-bearing: no parenthetical means chosen
     and verified, both of which the machinery guarantees rather than guesses.
 
-    `steered` is a digest handed into a running turn: a message whose sender asked to
-    interrupt says so (`[interrupt]`), so the reader knows why mail came mid-turn.
+    `steered` is a digest handed into a running turn: a message sent to steer says so
+    (`machine_line.STEERED_MARK`), so the reader knows why mail came mid-turn.
 
     A payload with `sent_again: true` carries `SENT_AGAIN_MARK` after the held mark,
     on every harness; one without it renders as it always did.
@@ -316,7 +323,7 @@ def frame_line(payload: dict, directors=(), *, suppress_unverified: bool = False
     elif payload.get("open_mark"):
         bits.append(machine_line.OPEN_TOKEN)
     if steered and payload.get("interrupt"):
-        bits.append(machine_line.INTERRUPT_TOKEN)
+        bits.append(machine_line.STEERED_MARK)
     return " · ".join(bits)
 
 
@@ -357,17 +364,28 @@ def end_line(payload: dict) -> str:
 
 def render_message(payload: dict, directors=(), *,
                    suppress_unverified: bool = False, now: float | None = None,
-                   steered: bool = False, policy=()) -> str:
+                   steered: bool = False, policy=(),
+                   without_start_text: bool = False) -> str:
     """ONE delivered message: the frame line, the body inside it, the closing line.
 
     The body is somebody else's prose arriving in a context comms does not own, so it gets
     the card treatment (`envelope.body`: scrubbed of control and format characters, every
     line indented). Nothing in the text is inspected, refused or rewritten -- the guard is
     positional, which is why it holds for text nobody anticipated.
+
+    `without_start_text` is a session that never got comms' start text, so was never told
+    how to read another agent's message: a message whose standing isn't a directive
+    (`directors.standing_of`) has `delivered.INFO_LINE` under its frame line, at column
+    zero like the frame line. Without it the message renders as it always did.
     """
+    told = []
+    if without_start_text and not standing_of(
+            payload.get("author"), directors, policy=policy).directive:
+        told.append(delivered.INFO_LINE)
     return "\n".join([
         frame_line(payload, directors, suppress_unverified=suppress_unverified, now=now,
                    steered=steered, policy=policy),
+        *told,
         *envelope.body(str(payload.get("text") or "")),
         end_line(payload),
     ])
@@ -509,6 +527,41 @@ def first_hand(batch: list) -> tuple[list, list]:
     return take, rest
 
 
+def lower_barred_interrupts(queue, steered_by: str | None, *, directors=(), policy=(),
+                            lead: str | None = None) -> None:
+    """Take the interrupt mark off each queued payload that may not go into the running
+    turn (`directors.may_steer`, by the launch's setting `steered_by`, its directors and
+    its `lead`). It is ordinary mail from then on: it waits for the turn's end, its frame
+    line carries no `[steered]`, and nothing asks about it again. A launch with no
+    setting keeps every mark.
+
+    `from_helper` is the payload's invocation: only the daemon writes one, on a granted
+    send, once the grant's credential proved the sender (`invocation_of`)."""
+    if steered_by is None:
+        return
+    for payload in queue:
+        if payload.get("interrupt") and not _is_let_in(
+                payload, steered_by, directors=directors, policy=policy, lead=lead):
+            payload["interrupt"] = False
+            log.info("message %s was sent to steer and waits for the turn's end: this "
+                     "session's setting doesn't let its sender in",
+                     payload.get("message_id"))
+
+
+def _is_let_in(payload: dict, steered_by: str, *, directors, policy, lead) -> bool:
+    """`directors.may_steer` on one payload. Whether it carries the operator's exact
+    words is read from comms' config and binding history, so only when nothing else lets
+    it in."""
+    may_steer = functools.partial(
+        directors_mod.may_steer, payload.get("author"), steered_by, directors=directors,
+        policy=policy, lead=lead, from_helper=invocation_of(payload) is not None)
+    if may_steer():
+        return True
+    from .. import words_rights
+
+    return words_rights.from_connector(payload) and may_steer(has_operator_words=True)
+
+
 def takes_report(fn) -> bool:
     """Whether `fn` accepts `report`, by that name or by `**kwargs`."""
     try:
@@ -550,7 +603,11 @@ def report_kw(fn, batch: list) -> dict:
 
 
 def render_digest(payloads: list, notice: str | None = None, directors=(), *,
-                  clock=time.time, steered: bool = False, policy=()) -> str:
+                  clock=time.time, steered: bool = False, policy=(),
+                  without_start_text: bool = False) -> str:
+    # `without_start_text` is the reading session's (`render_message`): False, the
+    # default, renders every message as a session that got comms' start text reads it.
+    #
     # The header's attribution note and the per-frame `(unverified)` marks are ONE
     # statement: whichever place says it, the other stays quiet. The note only ever
     # speaks for the REPLAYED frames (`replay_is_unverified`), so it can only silence
@@ -571,7 +628,8 @@ def render_digest(payloads: list, notice: str | None = None, directors=(), *,
     for p in payloads:
         suppress = note and bool(p.get("backlog"))
         parts.append(render_message(p, directors, suppress_unverified=suppress,
-                                    now=clock(), steered=steered, policy=policy))
+                                    now=clock(), steered=steered, policy=policy,
+                                    without_start_text=without_start_text))
     return "\n\n".join(parts)
 
 
@@ -586,6 +644,9 @@ class ClaudeShim:
     #: launch), read before the token leaves the environment; None is the CLI form. The
     #: reply reminder follows it.
     layer_form: str | None = None
+    #: Whether the session never got comms' start text (`context.gets_start_text` of its
+    #: launch); its mail then says which messages are information (`render_message`).
+    without_start_text: bool = False
 
     def __init__(self, *, name=None, scope=None, global_=False,
                  project=None, injector=None, socket_path=None, status_sink=None,
@@ -594,7 +655,7 @@ class ClaudeShim:
                  projects_root=None, work_dir=None,
                  claim_key=None, claim_socket=None, claim_roots=None,
                  listen_claims: bool = False, claim_proc=None, policy_directors=(),
-                 headless_exit=None):
+                 headless_exit=None, steered_by=None, lead=None):
         #: The live Claude session behind this shim, the latest it has been told. It
         #: starts from the environment Claude
         #: Code spawned the shim with, which is right at spawn and goes stale after a
@@ -629,6 +690,10 @@ class ClaudeShim:
         #: rides `register` and every `activity`, so the daemon reports a bound session
         #: with no endpoint as `waiting`.
         self.endpoint: bool | None = None
+        #: Whether the found session takes a message mid-turn, as its adapter last found
+        #: it: None until the Claude adapter finds a session it can read. It rides beside
+        #: `endpoint`, so the daemon can tell a sender whose `--steer` can't steer.
+        self.takes_steer: bool | None = None
         # only the catch-up header reads it; injectable so a test can age a backlog
         self.clock = clock
         self.name = name
@@ -639,6 +704,10 @@ class ClaudeShim:
         # whole list, and the part of it only the box's `[policy] directors` gave
         self.directors = tuple(directors or ())
         self.policy_directors = tuple(policy_directors or ())
+        #: Who may steer this session (`directors.STEERED_BY`), None for a launch with no
+        #: setting, and the launch's lead, qualified. `flush_interrupt` reads both.
+        self.steered_by = steered_by
+        self.lead = lead
         self.injector = injector or (lambda text: None)
         #: `handover(text, digest, *, steer, senders)`: when set, a flush hands its
         #: digest here instead of to `injector`, with the digest's id, so the caller can
@@ -688,8 +757,8 @@ class ClaudeShim:
         #: One `turn_ended` at a time: the next names only what the last one left. Taken
         #: before `_lock`, never under it.
         self._turn_sending = threading.Lock()
-        #: The digests handed apart from the boundary digest above (interrupt mail steered into
-        #: a running turn), by the digest id they were handed as: their message ids and
+        #: The digests handed apart from the boundary digest above (mail sent to steer,
+        #: handed into a running turn), by the digest id they were handed as: their message ids and
         #: the hold they went in under. Each settles on its own, from its own outcome,
         #: by message id; a bind keeps them, since their turns go on.
         self.steered: dict[int, tuple[tuple[str, ...], object]] = {}
@@ -698,7 +767,6 @@ class ClaudeShim:
         #: owed.
         self.owed_ready: dict | None = None
         self.replaying = False
-        self.replay_notice: str | None = None
         self.offline = True
         #: The supervisor's last report. `offline` cannot express this: it stays
         #: True across every refusal, so nothing distinguishes "refused again" from
@@ -902,14 +970,16 @@ class ClaudeShim:
                 self.in_hand.bind()
                 session_id, projects_root, turned = (self.session_id, self.projects_root,
                                                      self.turned)
-                endpoint = self.endpoint
+                endpoint, takes_steer = self.endpoint, self.takes_steer
+                steering = self.steering()
             return client.bind(name=self.name, scope=self.scope,
                                global_=self.global_, project=self.project,
                                adapter="claude-shim", session_id=session_id,
                                projects_root=projects_root,
                                turned=turned, endpoint=endpoint,
                                claim=self.claims.key, work_dir=self.work_dir,
-                               launch=self.launcher_request.value())
+                               launch=self.launcher_request.value(),
+                               steering=steering, takes_steer=takes_steer)
 
         owed_ready = None
 
@@ -1056,7 +1126,7 @@ class ClaudeShim:
         except DaemonError as exc:
             if exc.try_again or exc.code == wire.INTERNAL_ERROR:
                 # The daemon ANSWERED, but with an accident, not a refusal: a boundary
-                # read that 429'd under a restart burst, a broken record. Nobody holds
+                # read that failed under a restart burst, a broken record. Nobody holds
                 # the name; keep the backoff going. Falling into the ever-bound arm below
                 # would give the name up for good.
                 log.warning("register failed transiently (%s); retrying", exc)
@@ -1108,8 +1178,6 @@ class ClaudeShim:
         elif method == "replay_complete":
             with self._lock:
                 self.replaying = False
-                if params.get("truncated"):
-                    self.replay_notice = params.get("notice")
             log.info("replay complete for %s at cursor %s", params.get("identity"),
                      params.get("cursor"))
 
@@ -1238,12 +1306,14 @@ class ClaudeShim:
             identity, client = self.identity, self._client
             session_id, projects_root, turned = (self.session_id, self.projects_root,
                                                  self.turned)
-            endpoint = self.endpoint
+            endpoint, takes_steer = self.endpoint, self.takes_steer
         if not (identity and client and client.connected):
             return False
         fields = {"turned": turned}
         if endpoint is not None:
             fields["endpoint"] = endpoint
+        if takes_steer is not None:
+            fields["takes_steer"] = takes_steer
         if source:
             fields["source"] = source
         if session_id:
@@ -1255,13 +1325,21 @@ class ClaudeShim:
         client.notify(ACTIVITY_METHODS.get(kind, "activity"), {"identity": identity, **fields})
         return client.connected
 
-    def notify_endpoint(self, *, present: bool) -> bool:
+    def notify_endpoint(self, *, present: bool, takes_steer: bool | None = None) -> bool:
         """The session's turns endpoint was found (True) or went away (False): kept, and
         told to the daemon at once by an `activity` with no `kind`, which releases
-        nothing. A shim not bound now tells it on its next register."""
+        nothing. A shim not bound now tells it on its next register. `takes_steer` is
+        whether the found session takes a message mid-turn; None keeps what was told."""
         with self._lock:
             self.endpoint = bool(present)
+            if takes_steer is not None:
+                self.takes_steer = bool(takes_steer)
         return self.notify_activity(None)
+
+    def steering(self) -> dict:
+        """Who may steer this session, as a bind tells it (`client.steering`)."""
+        return client_steering(self.steered_by, self.lead, self.directors,
+                               self.policy_directors)
 
     def notify_ready(self, source: str | None) -> None:
         """A SessionStart: `activity kind=ready` with the hook's `source` (startup,
@@ -1382,7 +1460,7 @@ class ClaudeShim:
             binds = self.in_hand.binds
             session_id, projects_root, turned = (self.session_id, self.projects_root,
                                                  self.turned)
-            endpoint = self.endpoint
+            endpoint, takes_steer = self.endpoint, self.takes_steer
         if not (identity and client and client.connected):
             return
         fields = {"identity": identity, "handled": handled, "unhandled": unhandled,
@@ -1393,6 +1471,8 @@ class ClaudeShim:
             fields["answered"] = True
         if endpoint is not None:
             fields["endpoint"] = endpoint
+        if takes_steer is not None:
+            fields["takes_steer"] = takes_steer
         if session_id:
             fields["session_id"] = session_id
         if projects_root:
@@ -1581,7 +1661,6 @@ class ClaudeShim:
                 return None
             batch = sorted(self.queue, key=lambda p: int(p["message_id"]))
             self.queue = []
-            notice, self.replay_notice = self.replay_notice, None
             identity = self.identity
             client, binds = self._client, self.in_hand.binds
         batch, rest = first_hand(batch)
@@ -1589,17 +1668,14 @@ class ClaudeShim:
             with self._lock:
                 if binds == self.in_hand.binds:
                     self.queue = rest + self.queue
-                    if invocation_of(batch[0]) is not None and notice is not None:
-                        self.replay_notice = notice
-            if invocation_of(batch[0]) is not None:
-                notice = None
         batch, digest = self._open(batch, client, binds)
         if not batch:
             return None
         ids = tuple(str(p["message_id"]) for p in batch)
         try:
-            text = render_digest(batch, notice, self.directors, clock=self.clock,
-                                 policy=self.policy_directors)
+            text = render_digest(batch, None, self.directors, clock=self.clock,
+                                 policy=self.policy_directors,
+                                 without_start_text=self.without_start_text)
             if self.handover is not None:
                 self.handover(text, digest, steer=False, senders=digest_senders(batch),
                               **report_kw(self.handover, batch))
@@ -1632,14 +1708,16 @@ class ClaudeShim:
         return text
 
     def has_interrupt(self) -> bool:
-        """Whether a queued message carries the sender's interrupt mark."""
+        """Whether a queued message carries the sender's interrupt mark. A message
+        `flush_interrupt` turned down no longer does."""
         with self._lock:
             return any(p.get("interrupt") for p in self.queue)
 
     def flush_interrupt(self) -> str | None:
-        """Interrupt mail into the running turn: one digest of the queued messages whose
-        sender asked to interrupt, and only those, rendered with `[interrupt]` on their
-        frame lines and handed with `steer`. The rest of the queue waits for the
+        """Mail sent to steer, into the running turn: one digest of the queued messages
+        sent to steer whose sender may steer this session (`lower_barred_interrupts`),
+        and only those, rendered with `[steered]` on their frame lines and handed with
+        `steer`. The rest of the queue waits for the
         boundary. Returns the digest text, or None when nothing went. Like `_flush`, it
         holds while the shim is offline, and the next tick after a reconnect sends it.
 
@@ -1648,6 +1726,9 @@ class ClaudeShim:
         with self._lock:
             if self.offline or self.delivery_hold:
                 return None
+            lower_barred_interrupts(self.queue, self.steered_by,
+                                    directors=self.directors,
+                                    policy=self.policy_directors, lead=self.lead)
             batch = [p for p in self.queue if p.get("interrupt")]
             if not batch:
                 return None
@@ -1666,7 +1747,8 @@ class ClaudeShim:
         ids = tuple(str(p["message_id"]) for p in batch)
         try:
             text = render_digest(batch, None, self.directors, clock=self.clock,
-                                 steered=True, policy=self.policy_directors)
+                                 steered=True, policy=self.policy_directors,
+                                 without_start_text=self.without_start_text)
             if self.handover is not None:
                 self.handover(text, digest, steer=True, senders=digest_senders(batch),
                               **report_kw(self.handover, batch))
@@ -1684,7 +1766,7 @@ class ClaudeShim:
             if digest is not None:
                 self.steered[digest] = (ids, self.claims.hold_mark())
         self._notify_injected(identity, digest, text, max(int(mid) for mid in ids))
-        log.info("steered %d interrupt message(s) for %s (digest %s)", len(batch),
+        log.info("steered %d message(s) into the running turn for %s (digest %s)", len(batch),
                  identity, digest)
         return text
 

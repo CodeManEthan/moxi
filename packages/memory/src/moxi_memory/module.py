@@ -2,9 +2,10 @@
 
 memory keeps a stemmed keyword index of every harness's session transcripts, read where
 each harness keeps them. Its verb is `moxi memory` and its library is
-`moxi_memory.api`. Through turns it gives every session one start line, two lists of
-recent sessions and a short reminder at each prompt, and starts its ingest child as
-sessions run. comms, the launcher, notes and repo are optional links.
+`moxi_memory.api`. Through turns it gives every session one start line, a list of its
+agent's last sessions with the line sessions keeps for each (or, with no name, its
+project's), and a short reminder at each prompt, and starts its ingest child as sessions
+run. comms, the launcher, notes and repo are optional links.
 """
 
 ANNOUNCES = 1
@@ -16,7 +17,8 @@ SUMMARY = ("Search past sessions: a stemmed keyword index of every harness's tra
            "read where the harness keeps them")
 OPTIONAL = {
     "comms": "Each session's comms identity at start, so the start lists show an agent "
-             "its own recent sessions and name the agent behind each project session.",
+             "its own recent sessions and name the agent behind each project session, "
+             "and moxi memory list knows whose sessions to list.",
     "launcher": "Chat recall: the child preset memory ships runs through the launcher "
                 "from the recall tool. A child preset of your own can use memory's recall "
                 "brief. Without the launcher no recall child runs; search still works. "
@@ -61,7 +63,8 @@ SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
 CONFIG_CHECK = "moxi_memory.settings:check_text"
 #: Says which harness roots hold how many sessions and how long each harness keeps them,
-#: offers to turn Claude Code's auto memory off, and offers the first full ingest.
+#: offers to turn Claude Code's auto memory off, and offers the first full ingest, whose no
+#: turns old sessions off.
 SETUP = "moxi_memory.setup:setup"
 #: Leaves Claude Code's settings as they are, and says so.
 TEARDOWN = "moxi_memory.setup:teardown"

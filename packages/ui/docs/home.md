@@ -1,8 +1,12 @@
 # A module on Home
 
-Home is the shell's first page, at `/m/ui/`. `/m/ui/box/resume/<id>`,
-`/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` open the same page, and the main piece
-reads which one. Home has one main spot and, under it, a list of
+Home is the shell's first page, at `/m/ui/`. `/m/ui/box/<state>/<id>` opens the same
+page, for the states `resume`, `name`, `project`, `seat`, `preset`, `again`, `edit-seat`,
+`edit-preset` and `edit-helper`, and so do `/m/ui/box/new/project-preset`,
+`/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`. The main piece reads which one.
+An id uses a tilde and two hex digits per escaped UTF-8 byte. In a project preset address a bare
+colon separates the id and the optional comms name, as in `/m/ui/box/preset/crew:ops~3A2`.
+Other box addresses show "Nothing is here". Home has one main spot and, under it, a list of
 rows: one line per module that has something to say right now. A module gets onto Home by
 announcing a component for it; the shell names no module.
 
@@ -26,7 +30,8 @@ COMPONENTS = {
 - `home_as: "facts"` draws nothing. It reports facts about things another module's row
   draws, by key; see [Facts about another module's things](#facts-about-another-modules-things).
 - `home_as` `"agents"`, `"projects"`, `"tools"` or `"log"` is a component in one of the
-  desk's sections; see [The desk layout](#the-desk-layout).
+  desk's sections; see [The desk layout](#the-desk-layout). On the phone, which has no
+  sections, a `"log"` component is a row and the others are not placed.
 - Without `home_as`, a block with `home: True` is shown on the Modules page, under its
   module's Components, at `/m/ui/modules/<module>/components`.
 
@@ -53,7 +58,8 @@ needs the user. The phone gets no spot: its Home is the rows.
 
 ## A side panel beside the column
 
-Home's column is 680 px wide, centred in the window. A main piece that opens a panel at
+Home's column is 680 px wide (at most 1120 px on [the desk layout](#the-desk-layout)),
+centred in the window. A main piece that opens a panel at
 the window's right edge can ask Home to move the column aside, so the piece and the rows
 stay in view beside the panel. The piece draws the panel itself, in its own shadow root,
 with `position: fixed`, and says how wide it is by dispatching an event from itself or
@@ -77,12 +83,17 @@ What Home does with it:
   column ends 160 px short of the panel. Send the event again when the width changes.
 - **Under 1100 px** the column stays where it is and the panel lies over the page. Home
   keeps the width, so a window that grows past 1100 px moves the column then.
+- **On the desk layout** the column narrows to the room beside the panel, 32 px clear at
+  each side, so nothing in it lies under the panel: with a 400 px panel it is 816 px wide in
+  a 1280 px window and 1120 px from 1584 px up. It does so while the window less `width` is
+  600 px or more; under that it stays where it is and the panel lies over the page.
 - **`0` puts the column back.** So does the piece leaving the spot; a piece need not
   send `0` as it goes. A `detail` without a `width` that is a number above 0 reads as `0`.
 - **Only the main spot is heard.** A row component's event moves nothing, and the phone
   has no spot.
 
-Home moves the column with a margin, never with a transform, so the window stays the box
+Home moves the column with a margin and a width, never with a transform, so the window
+stays the box
 a `position: fixed` panel is placed in: `right: 0` is the window's right edge whether or
 not the column has moved. Home leaves the panel's own size and place to the piece.
 
@@ -174,7 +185,7 @@ detail: {
 | field | what it means |
 |---|---|
 | `items` | One per thing that needs the user. Read only while the report's `needs` is above 0, and then every one: there is no cap. |
-| `figures` | The row's numbers. Home reads the first 6 good ones and no more. |
+| `figures` | The row's numbers. Home reads the first 12 good ones and no more. |
 
 An item:
 
@@ -226,7 +237,8 @@ On the desk layout each value has one place:
 
 ### On the phone
 
-Home on the phone is the rows. The shell says on every phone page, first under the top
+Home on the phone is the rows, a component of the desk's `log` section among them. The
+shell says on every phone page, first under the top
 line, `This phone reads only here.` A row's
 component runs on the phone too, so every route and topic it reads must be one the
 gateway serves, with paths and free text marked. Leave out an act the phone cannot reach.
@@ -260,10 +272,11 @@ this.dispatchEvent(new CustomEvent("moxi-home-facts", {
 
 | field | what it means |
 |---|---|
-| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. |
+| `key` | What the fact is about: a session's claim, `<harness>/<session id>`, for `about: "session"`, a harness's name for `about: "harness"`. A session's key may also be `@<name>`, the name it was started by; whoever draws the session looks up its claim first. |
 | `name` | Optional. A name to show for the thing, on one line. |
 | `mark` | Optional. `working` or `idle`; another word is left out. |
 | `words` | Optional. The state's word. |
+| `yours` | Optional. `true` when `words` say the thing waits on the person, such as `waiting on you`; any other value, or `yours` with no `words`, is left out. |
 | `figures` | Optional. At most 6, each in a row figure's shape: a session's context. |
 | `work` | Optional. `{text, href?}`: the one line of what the thing works on, and where it links. |
 | `since` | Optional. An ISO time: when the thing's current state began. |
@@ -276,10 +289,11 @@ What Home does with them:
 
 - **Merged by key.** Home joins every facts component's facts of one kind by key. Two that
   give one field of one key: the lower `order` wins, then the module and name that sort
-  first.
+  first. `yours` goes with `words`: a key takes it only from the component whose `words`
+  it takes.
 - **Handed as data.** Home sets the result as the `facts` property of every row component
   whose `about` is the same kind: an object by key, each value
-  `{name?, mark?, words?, figures?, work?, since?, notes?}`, with no prototype. A component
+  `{name?, mark?, words?, yours?, figures?, work?, since?, notes?}`, with no prototype. A component
   whose `about` lists both kinds gets one object with the keys of both, which never meet. It sets it once the component is
   placed, `{}` while there are no facts, and again each time the facts change; a report
   that changes nothing sets nothing.
@@ -287,7 +301,8 @@ What Home does with them:
   a facts component gave, every figure of every row report that names that harness, in the
   rows' order; and `notes`: every item at `needs` 40 or more that names it.
 
-The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`.
+The row draws a fact in its own rows with ui's own elements, `<moxi-ui-mark>` for `mark`,
+and `<moxi-ui-mark state="yours">` beside the words of a fact with `yours`.
 Its own state for a thing wins over a fact's `mark`; a fact's `name` wins over its own
 name. With no fact for a thing it draws what it would without facts.
 
@@ -315,7 +330,21 @@ From the top, at most 1120 px wide:
 - **The sections**, in this order: `agents`, `projects`, `tools`, `log`, each component in
   it by `order`, shown at the column's full width with nothing drawn around it: it draws
   its own heading. A section with no component is left out. A section component reports
-  with `moxi-home-row` as a row does, and Home reads its report for the count line only.
+  with `moxi-home-row` as a row does. Home reads what the report says for the count line
+  only.
+
+**While the desk first fills in**, a section is shown once the main spot is placed and
+every section above it has sent its first report or failed to load, so sections appear from
+the top down and none pushes away a row that is already shown. A section component
+therefore sends its first report when it knows what it will draw, `null` for nothing to
+say, and not while its first read is out. One that never reports holds the rest back for
+one second at most, from when Home placed its first section. A press on a link or a button
+of Home counts though the page moved it between press and release.
+
+The first fill ends when every section has reported or failed, or when the limit expires.
+Sections announced during the first fill share that limit. After the first fill, a new
+section takes its place once it has reported or failed, or one second after it was
+announced. The sections already on the desk stay visible while it waits.
 
 Rows draw no line on the desk. They are placed and kept hidden, and reach the page only
 through the count line: their counted items, their failing words, and their figures and

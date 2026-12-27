@@ -5,7 +5,8 @@ the parent first imports after it would then come from a package folder that has
 or gone. Each case runs a fresh interpreter through `moxi.cli.main`, as a person runs the
 command, with fakes only where the process meets the world: uv found on PATH, the uv
 call (`install.run`) and the `uv --version` it is checked with, the fresh processes that
-read the environment (`install.snapshot`, `install.left_count`), the settle child's start
+read the environment (`install.snapshot`) and the list of choices
+(`install.choice_list`), the settle child's start
 (`_settle._start`, so `run_settle` and `child_argv` really run), the editable mark this
 suite's own moxi carries, and the environment's prefix (the test's own) with, for the uv
 tool environment, its receipt. The fake uv call records which moxi modules are loaded,
@@ -63,7 +64,7 @@ DRIVER = textwrap.dedent("""\
 
     class Child:
         def wait(self):
-            return 0
+            return cfg["settle_code"]
 
         def send_signal(self, signum):
             pass
@@ -87,7 +88,7 @@ DRIVER = textwrap.dedent("""\
     install.install_env = install_env
     install.run = run
     install.snapshot = snapshot
-    install.left_count = lambda python, modules: 0
+    install.choice_list = lambda python, request: {"lines": [], "text": "the list"}
     _settle._start = lambda argv, env, fd: Child()
 
     from moxi import cli
@@ -145,7 +146,7 @@ def _receipt(prefix: Path) -> None:
 
 
 def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool,
-           terminal: bool = False) -> dict:
+           terminal: bool = False, settle_code: int = 0) -> dict:
     site = tmp_path / "site"
     site.mkdir()
     if installed:
@@ -160,7 +161,7 @@ def _drive(tmp_path: Path, kind: str, argv: list[str], *, installed: bool,
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps({"site": str(site), "kind": kind, "prefix": str(prefix),
                                "uv": str(tmp_path / "uv"), "argv": argv, "out": str(out),
-                               "terminal": terminal}),
+                               "terminal": terminal, "settle_code": settle_code}),
                    encoding="utf-8")
     # PATH holds this interpreter's folder alone, so the stray check that opens a command
     # finds no other moxi on this machine.
@@ -188,6 +189,27 @@ def test_install_imports_no_moxi_module_after_its_uv_call(tmp_path, kind, extra)
     found = _drive(tmp_path, kind, argv, installed=False)
     assert found["code"] == 0, found["output"]
     assert found["calls"] == (2 if extra else 1), found["output"]
+    assert found["late"] == [], f"imported after the uv call: {found['late']}"
+
+
+def test_install_with_settings_imports_no_moxi_module_after_its_uv_call(tmp_path):
+    """One value for the module it sets up, and one for a module it doesn't, which the
+    report names."""
+    argv = ["install", "probe", "--from", SOURCE, "--set", "a=1", "--set", "other:b=2"]
+    found = _drive(tmp_path, "tool", argv, installed=False)
+    assert found["code"] == 1, found["output"]
+    assert "Run: moxi install other --from " in found["output"]
+    assert "--set b=2\n" in found["output"]
+    assert found["calls"] == 1, found["output"]
+    assert found["late"] == [], f"imported after the uv call: {found['late']}"
+
+
+def test_a_stopped_install_with_settings_imports_no_moxi_module_after_its_uv_call(tmp_path):
+    """The settle step fails, so the line that goes on is built after the uv call."""
+    argv = ["install", "probe", "--from", SOURCE, "--set", "a=1"]
+    found = _drive(tmp_path, "tool", argv, installed=False, settle_code=1)
+    assert found["code"] == 1, found["output"]
+    assert "run: moxi install probe --set a=1\n" in found["output"]
     assert found["late"] == [], f"imported after the uv call: {found['late']}"
 
 

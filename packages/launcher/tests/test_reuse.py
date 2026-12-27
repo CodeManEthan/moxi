@@ -107,6 +107,7 @@ def test_an_unsupported_layout_is_recorded_and_cannot_be_reused(
      "permission_mode"),
     ({"instructions": "Use the repository conventions."}, "instructions"),
     ({"profile_dir": "/profiles/second"}, "profile_dir"),
+    ({"start_text_off": ["memory"]}, "start_text_off"),
 ])
 def test_each_compared_catalog_class_names_its_mismatch(
         tmp_path, harness, spawned, typed, name):

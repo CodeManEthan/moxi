@@ -47,7 +47,7 @@ the alert still to be posted; and `alerted`, the kinds of trouble told this time
 writes how a ring ended, and counts it only when the ring went to the id now recorded or
 to the kept one.
 
-`record_session` is what startup's hand-off calls (`on_chat_session`). It writes only the
+`record_session` is what startup's hand-off calls (`on_identified_session`). It writes only the
 address fields; the ring state stays as it was, an open attempt included. The newest call
 wins: an id for the same session (the text after the first `_` matches, so the `session_`
 and `cse_` forms of one session are the same session) refreshes `at`, keeps the form

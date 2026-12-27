@@ -86,7 +86,7 @@ def test_after_an_ingest_the_index_and_ingest_rows_say_what_is_there():
     rows = by_name()
     index_row = rows["index"]
     assert index_row.state == "ok"
-    assert "generation 1" in index_row.detail and "schema 4" in index_row.detail
+    assert "generation 1" in index_row.detail and "schema 5" in index_row.detail
     assert "2 messages and calls" in index_row.detail
     assert "still filling" not in index_row.detail
     assert "claude: last walk " in rows["ingest"].detail
@@ -303,9 +303,9 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
         fh.write("[features]\nlocal_thread_store_compression = true\n")
     row = by_name()["retention"]
     assert row.state == "warn"
-    os.makedirs(api.root("muse"))           # the other two have no store here
+    os.makedirs(api.root("muse"))           # the other three have no store here
     row = by_name()["retention"]
-    harnesses = set(settings.read()["harnesses"]) - {"grok", "antigravity"}
+    harnesses = set(settings.read()["harnesses"]) - {"grok", "antigravity", "copilot"}
     items = api.retention()
     assert row.detail == "; ".join(item.brief for item in items if item.harness in harnesses)
     assert "Muse Code" in row.detail and "Grok Build" not in row.detail
@@ -314,14 +314,14 @@ def test_the_retention_row_is_sessions_brief_and_warns_where_sessions_does():
 
 # -- Grok, Muse and Antigravity --------------------------------------------------------------
 
-def test_no_row_names_one_of_the_three_where_it_has_no_store():
+def test_no_row_names_one_of_the_four_where_it_has_no_store():
     said = [by_name()]
     ingest_one()
     said.append(by_name())
     for rows in said:
         for name, row in rows.items():
             text = f"{row.detail} {row.fix}".lower()
-            assert not any(h in text for h in ("grok", "muse", "antigravity")), name
+            assert not any(h in text for h in ("grok", "muse", "antigravity", "copilot")), name
     assert said[1]["ingest"].state == said[1]["folders"].state == said[1]["start"].state == "ok"
     write_config("memory", 'harnesses = ["grok"]\n')
     rows = by_name()
@@ -404,11 +404,13 @@ def test_the_index_is_a_declared_rebuildable_store_and_the_session_table_is_kept
 
 # -- the additions -----------------------------------------------------------------------------
 
-def test_the_additions_let_the_two_commands_run_in_claude_and_opencode():
+def test_the_additions_let_the_three_commands_run_in_claude_and_opencode():
     got = additions.additions(object())
     assert got == {"tool_permissions": {
-        "claude": ("Bash(moxi memory search:*)", "Bash(moxi sessions read:*)"),
-        "opencode": ("bash moxi memory search*", "bash moxi sessions read*")}}
+        "claude": ("Bash(moxi memory search:*)", "Bash(moxi memory list:*)",
+                   "Bash(moxi sessions read:*)"),
+        "opencode": ("bash moxi memory search*", "bash moxi memory list*",
+                     "bash moxi sessions read*")}}
 
 
 def test_turns_puts_the_additions_into_a_launch(monkeypatch):
@@ -416,6 +418,7 @@ def test_turns_puts_the_additions_into_a_launch(monkeypatch):
 
     adds = turns.launch_additions("claude", cwd="/", env={})
     assert "--allowedTools=Bash(moxi memory search:*)" in adds.argv
+    assert "--allowedTools=Bash(moxi memory list:*)" in adds.argv
     assert "--allowedTools=Bash(moxi sessions read:*)" in adds.argv
     codex = turns.launch_additions("codex", cwd="/", env={})
     assert not any("moxi memory" in a for a in codex.argv)

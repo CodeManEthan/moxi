@@ -21,9 +21,10 @@ way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
-from the project's `[projects.<key>.render]` first, key by key, and its `brief` and
-`command` (the argv that takes a build's screenshots), which only a project's render
-table holds. `moxi config rounds check` warns of each project whose judge is on and that
+from the project's `[projects.<key>.render]` first, key by key, and its `brief`,
+`command` (the argv that takes a build's screenshots), and `memory_mib` and `workers`
+(what one run of it declares to the check line, as a check's table does), which only a
+project's render table holds. `moxi config rounds check` warns of each project whose judge is on and that
 sets no command (`render_notes`). A render page is named `<module>` or
 `<module>:<route>` (`page_problem`).
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
@@ -63,7 +64,10 @@ and the kinds of build that give them, each a table of named tables; a table set
 file replaces the whole shipped default. `check` holds them to the rules every reader
 leans on (`_check_levels`, `_check_kinds`): the order reads alone, then batched, then
 never; exactly one level is plain, batched and not asking; exactly one runs never; a
-kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`. What each level
+kind names configured levels and a rank from `RANK_MIN` to `RANK_MAX`; `start_kind`, in
+`defaults` and in each project's table, names a configured kind (`_check_start_kind`),
+except the shipped value where nobody set it, which a `[kinds]` table without it leaves
+to the self-start to pass over. What each level
 declares is read through `levels`. Under `moxi config rounds check` alone
 (`_under_file_check`), `check_text` also names each open build whose recorded level is
 gone or now declares other values (`levels.changed_notes`); that is never a refusal.
@@ -80,7 +84,7 @@ import math
 import re
 from collections.abc import Mapping
 
-from moxi.config import ConfigError, Schema
+from moxi.config import DEFAULT, ConfigError, Schema
 
 from . import flows, paths
 from .paths import MODULE
@@ -189,6 +193,7 @@ def check(settings):
                            settings["defaults.batches_at_once"])
     _check_levels(settings.file, "levels", settings["levels"])
     _check_kinds(settings.file, "kinds", settings["kinds"], settings["levels"])
+    _check_start_kind(settings, "defaults", None)
     _check_server_error_minutes(settings.file, "defaults.ci_server_error_minutes",
                                 settings["defaults.ci_server_error_minutes"])
     _check_let_finish_minutes(settings.file, "defaults.let_finish_minutes",
@@ -234,6 +239,7 @@ def check(settings):
                 f"keep the project's settings in one table, [projects.{first}]")
         _check_project(settings.file, name, table)
         _check_small_fixes_range(settings, f"projects.{name}", table)
+        _check_start_kind(settings, f"projects.{name}", table)
         if isinstance(table, dict) and LANES_KEY in table:
             _check_project_lanes(settings.file, f"projects.{name}.{LANES_KEY}",
                                  table[LANES_KEY])
@@ -258,6 +264,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "do
               "small_fixes_most",
               "stage_files",
               "stage_packages",
+              "start_kind",
               "start_when_ready",
               "widening_words")
 #: The round keys that cap one stage of a design: the files it declares, and its
@@ -280,7 +287,7 @@ BUILD_KEYS = ("into", "land", "check", "check_by", "check_places", "cloud_check"
               "shared_paths",
               "drift_ignore", "drift_merge", "keep_branch", "lock_ref", "brief", "disposable",
               "landed_to",
-              "director", "private_files", "generated_files", "batches_at_once",
+              "director", "private_files", "generated_files", "settled_files", "batches_at_once",
               "ci_server_error_minutes",
               "let_finish_minutes",
               "role_brief", "bookkeeping")
@@ -298,7 +305,7 @@ RENDER_KEY = "render"
 RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
                "timeout_s")
 #: The keys only a project's render table holds, each with what it reads when left out.
-RENDER_PROJECT_KEYS = {"brief": (), "command": None}
+RENDER_PROJECT_KEYS = {"brief": (), "command": None, "memory_mib": None, "workers": None}
 #: How a render page is named, in words, for a refusal to say.
 PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
@@ -341,10 +348,12 @@ PLACE_CLOUD = "cloud"
 #: cloud task (of the cloud module's `tasks`) that runs a check: with it a waiting check
 #: pushes the code and starts the session itself (`cloud_send`), at most `at_once` of the
 #: project's sessions going at a time from this machine, its push made with the variables
-#: of `push_env` set; empty, rounds sends nothing.
+#: of `push_env` set; empty, rounds sends nothing. `full_wait_s` is how many seconds a check
+#: that may go to the cloud waits for a place there before the machines named after it in
+#: `check_places` are asked too, 0 asking them as soon as it has to wait.
 CLOUD_CHECK_KEYS = {"branch": "claude/cloud-check-{slug}-{stage}-{tip8}", "wait_s": 4500,
-                    "remote": "origin", "packages_max": 0, "not_packages": (),
-                    "start": "", "at_once": 2, "push_env": {}}
+                    "full_wait_s": 1800, "remote": "origin", "packages_max": 0,
+                    "not_packages": (), "start": "", "at_once": 2, "push_env": {}}
 #: What the `cloud_check.branch` template may hold, each filled in for the request: the
 #: round's project and slug, the stage in lower case, and the first 8 characters of the
 #: tip. `{tip8}` is required.
@@ -360,8 +369,8 @@ BASE_FIELD = "{base}"
 #: The word of `ci.reach`'s command that becomes `--ignore PATH` for each bookkeeping path
 #: of the change the rank reaches, or nothing when there is none; only a whole word.
 IGNORE_FIELD = "{ignore}"
-#: What `{memory_mib}` in a check's `command` and `scoped`, and in `ci.local`'s `command`,
-#: is filled in with: that table's own `memory_mib`.
+#: What `{memory_mib}` in a check's `command` and `scoped`, and in the `command` of
+#: `ci.local`, `ci.retest` and a project's `render`, is filled in with: that table's own `memory_mib`.
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
@@ -388,14 +397,20 @@ _PROJECT_ONLY = {"into": None, "land": LAND_FINISH, "check": None,
                  "ci": None, "finish": DEFAULT_FINISH,
                  "shared_paths": (), "drift_ignore": (), "drift_merge": DRIFT_MERGE_ALWAYS,
                  "keep_branch": False, "lock_ref": None,
-                 "private_files": (), "generated_files": None, "bookkeeping": None}
+                 "private_files": (), "generated_files": None, "settled_files": None,
+                 "bookkeeping": None}
 
-#: The keys of a project's `generated_files` table: the globs of the paths its commands
-#: write, the command lines that remake them, and how long all of them together may run.
+#: The keys of a project's `generated_files` table, and of its `settled_files`: the globs
+#: of the paths its commands write, the command lines, and how long all of them together
+#: may run.
 GENERATED_KEYS = ("paths", "commands", "timeout_s")
 #: How long a rebuild's commands may run in all where `generated_files` gives no
 #: `timeout_s`, in seconds.
 GENERATED_TIMEOUT_S = 300
+
+#: How long the commands of `settled_files` may run in all where it gives no `timeout_s`,
+#: in seconds.
+SETTLED_TIMEOUT_S = 60
 
 
 def round_setting(settings, project: str, key: str):
@@ -494,6 +509,25 @@ def generated_files(settings, repo: str) -> dict | None:
             "timeout_s": found.get("timeout_s", GENERATED_TIMEOUT_S)}
 
 
+def settled_files(settings, repo: str) -> dict | None:
+    """The project `repo`'s `settled_files` table with `timeout_s` filled in where it is
+    left out, or None when the project names none: the files its own commands settle in
+    a merge before it is committed."""
+    found = build_setting(settings, repo, "settled_files")
+    if not found:
+        return None
+    return {"paths": list(found["paths"]), "commands": list(found["commands"]),
+            "timeout_s": found.get("timeout_s", SETTLED_TIMEOUT_S)}
+
+
+def has_merge_target(settings, repo: str) -> bool:
+    """Whether `moxi rounds merge-target` has work in the project `repo`: it names
+    `generated_files` or `settled_files`, which a merge made by hand would leave as git
+    merged them."""
+    return (generated_files(settings, repo) is not None
+            or settled_files(settings, repo) is not None)
+
+
 def project_setting(settings, project: str, key: str) -> list:
     """The value of `key`, one of `PROJECT_KEYS`, in the project `project`'s own table:
     a copy, empty when the table leaves it out."""
@@ -527,8 +561,9 @@ def _setting(settings, project, key):
 
 
 def memory_mib(table) -> int | None:
-    """The `memory_mib` a check's table (the project's `check`, or `ci.local`) declares:
-    the most memory one run of its command holds, in MiB; None when it declares none."""
+    """The `memory_mib` a check's table (the project's `check`, `ci.local`, `ci.retest`,
+    or its `render`) declares: the most memory one run of its command holds, in MiB; None
+    when it declares none."""
     if not isinstance(table, Mapping):
         return None
     value = table.get("memory_mib")
@@ -545,9 +580,9 @@ def fill_memory(words, table) -> list[str]:
 
 
 def workers(table) -> int | None:
-    """The `workers` a check's table (the project's `check`, `ci.local`, `ci.retest`, or a
-    project's lane table) declares: how many test workers one run of its command uses; None when it
-    declares none. It is read whatever the `check_lock` settings say."""
+    """The `workers` a check's table (the project's `check`, `ci.local`, `ci.retest`, its
+    `render`, or a project's lane table) declares: how many test workers one run of its
+    command uses; None when it declares none. It is read whatever the `check_lock` settings say."""
     return _whole(table, "workers")
 
 
@@ -946,6 +981,28 @@ def _check_small_fixes_range(settings, where: str, table) -> None:
                           "give small_fixes_least no more than small_fixes_most")
 
 
+def _check_start_kind(settings, where: str, table) -> None:
+    """Refuse a `start_kind` that names no configured kind: the `defaults` value (`table`
+    None), or a project's own (`table`, its table). The shipped value, where nobody set
+    it, is not refused, since a `[kinds]` table replaces the shipped one whole: the
+    self-start then finds no kind there and goes in with none."""
+    if table is not None:
+        if not isinstance(table, dict) or "start_kind" not in table:
+            return
+        value = table["start_kind"]
+    elif settings.source("defaults.start_kind") == DEFAULT:
+        return
+    else:
+        value = settings["defaults.start_kind"]
+    kinds = settings["kinds"]
+    if isinstance(value, str) and value in kinds:
+        return
+    listed = ", ".join(kinds) or "none"
+    raise ConfigError(settings.file, f"{where}.start_kind",
+                      f"is {value!r}, which names no configured kind",
+                      f"name one of the kinds: {listed}")
+
+
 def _check_director(file, where, value) -> None:
     """The director's comms name: empty, or a name with a lead's name's shape."""
     from . import leads
@@ -1013,6 +1070,14 @@ def _check_cloud_check(file, where, value) -> None:
                               "seconds above 0",
                               "give how long moxi rounds check --wait reads for a result, "
                               "in seconds: 4500 by default")
+    if "full_wait_s" in value:
+        found = value["full_wait_s"]
+        if isinstance(found, bool) or not isinstance(found, int | float) or found < 0:
+            raise ConfigError(file, f"{where}.full_wait_s", f"is {found!r}, not a number "
+                              "of seconds, 0 or more",
+                              "give how long a check waits for a place in the cloud before "
+                              "the machines named after it are asked too, in seconds: 1800 "
+                              "by default, 0 to ask them at once")
     if "remote" in value:
         _check_string(file, f"{where}.remote", value["remote"], "a git remote's name")
     if "packages_max" in value:
@@ -1847,8 +1912,8 @@ def _check_globs(file, where, value, *,
     written with `/`: an entry that is empty, holds a backslash, starts with `/` or `./`,
     or has no character besides `/` outside `*`, `?` and bracket expressions, which would
     match every path (`every` says what that would do). The legacy `drift_ignore`,
-    `bookkeeping.paths`, `generated_files.paths` and a render table's paths are held to
-    these rules."""
+    `bookkeeping.paths`, `generated_files.paths`, `settled_files.paths` and a render
+    table's paths are held to these rules."""
     _check_strings(file, where, value)
     for entry in value:
         if not entry:
@@ -1867,28 +1932,47 @@ def _check_globs(file, where, value, *,
 
 
 def _check_generated_files(file, where, value) -> None:
-    """Refuse a `generated_files` value that is not a table of `paths`, a non-empty list
-    of path globs held to `_check_globs`'s rules, `commands`, a non-empty list of
+    """Refuse a `generated_files` value `_check_path_commands` refuses."""
+    _check_path_commands(
+        file, where, value, key="generated_files",
+        example='generated_files = { paths = ["build/*"], commands = ["make build"], '
+                "timeout_s = 300 }",
+        paths_what="the globs of the paths the commands write",
+        commands_what="the command lines that remake them",
+        every="so every conflict would read as generated")
+
+
+def _check_settled_files(file, where, value) -> None:
+    """Refuse a `settled_files` value `_check_path_commands` refuses."""
+    _check_path_commands(
+        file, where, value, key="settled_files",
+        example='settled_files = { paths = ["CHANGELOG.md"], commands = '
+                '["python tools/settle.py {target} {tip}"], timeout_s = 60 }',
+        paths_what="the globs of the paths the commands settle",
+        commands_what="the command lines that settle them",
+        every="so the commands would run at every merge and could write any file")
+
+
+def _check_path_commands(file, where, value, *, key: str, example: str, paths_what: str,
+                         commands_what: str, every: str) -> None:
+    """Refuse a value of the setting `key` that is not a table of `paths`, a non-empty
+    list of path globs held to `_check_globs`'s rules, `commands`, a non-empty list of
     command lines that each split into a command, and an optional `timeout_s`."""
-    example = ('generated_files = { paths = ["build/*"], commands = ["make build"], '
-               "timeout_s = 300 }")
     if not isinstance(value, dict):
         raise ConfigError(file, where, f"is {flows.kind_of(value)}, not a table",
                           f"write it as {example}")
     for other in value:
         if other not in GENERATED_KEYS:
-            raise ConfigError(file, f"{where}.{other}", "is not a key of generated_files",
-                              "remove it; generated_files takes "
-                              + ", ".join(f"`{key}`" for key in GENERATED_KEYS))
-    for key, what in (("paths", "the globs of the paths the commands write"),
-                      ("commands", "the command lines that remake them")):
-        found = value.get(key)
+            raise ConfigError(file, f"{where}.{other}", f"is not a key of {key}",
+                              f"remove it; {key} takes "
+                              + ", ".join(f"`{one}`" for one in GENERATED_KEYS))
+    for name, what in (("paths", paths_what), ("commands", commands_what)):
+        found = value.get(name)
         if not isinstance(found, list) or not found:
-            raise ConfigError(file, f"{where}.{key}",
+            raise ConfigError(file, f"{where}.{name}",
                               "is missing" if found is None else "is not a non-empty list",
                               f"give {what} as a list with at least one item: {example}")
-    _check_globs(file, f"{where}.paths", value["paths"],
-                        every="so every conflict would read as generated")
+    _check_globs(file, f"{where}.paths", value["paths"], every=every)
     for command in value["commands"]:
         if not isinstance(command, str) or not command.strip():
             raise ConfigError(file, f"{where}.commands",
@@ -2777,6 +2861,7 @@ _PROJECT_CHECKS = {
     "lock_ref": lambda file, where, value: _check_string(file, where, value, "a git ref"),
     "private_files": _check_private_files,
     "generated_files": _check_generated_files,
+    "settled_files": _check_settled_files,
     "bookkeeping": _check_bookkeeping,
     "checklist": _check_checklist, "watched_paths": _check_watched_paths,
     "verifier_brief": _check_strings}
@@ -2793,7 +2878,9 @@ _RENDER_CHECKS = {
     "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
     "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
     "brief": _check_strings,
-    "command": _check_render_command}
+    "command": _check_render_command,
+    "memory_mib": _check_memory_mib,
+    "workers": _check_workers}
 
 #: A render page's name: a module, and after a `:` the route of one view of it.
 _PAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[^\s\x00-\x1f\x7f]+)?")
@@ -2827,6 +2914,7 @@ __all__ = [
     "MEMORY_FIELD",
     "MEMORY_MIB_MIN",
     "MERGE",
+    "SETTLED_TIMEOUT_S",
     "MODULE",
     "MOVED_LANE_KEYS",
     "PAGE_FORM",
@@ -2856,6 +2944,7 @@ __all__ = [
     "fill_precheck",
     "finish_actions",
     "generated_files",
+    "has_merge_target",
     "has_notes_dir",
     "has_render_command",
     "lane",
@@ -2865,6 +2954,7 @@ __all__ = [
     "machine_notes",
     "machines_api",
     "memory_mib",
+    "settled_files",
     "move_fix",
     "page_problem",
     "precheck_workers",

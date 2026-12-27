@@ -22,7 +22,8 @@ round it builds in alone, the events that belong to one of its stages. The newes
 
 **Its questions** are the operator's open questions asked in the span: those the name
 asked, where rounds records the asker (a question's `by`), and those of the rounds the
-name leads. Nothing is read here: the caller hands in the parts and what waits on the
+name leads. Nothing is read here: the caller hands in each round's facts (`facts`,
+made from its part while its row is made and kept beside it) and what waits on the
 operator, as the board's gather made them.
 """
 
@@ -30,7 +31,8 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Iterable, Mapping
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, NamedTuple
 
 from . import board, checking, step_workers
 
@@ -71,60 +73,111 @@ class Span:
         return found is not None and found >= self.since
 
 
-def _stages_built(part_: board.Part, name: str, span: Span) -> list[str]:
+class Built(NamedTuple):
+    """One build's act as the name read needs it: its stage, its builder now, when it
+    was commissioned, whether it ended and when its act was."""
+
+    stage: Any
+    builder: str | None
+    commissioned_at: Any
+    ended: bool
+    act_at: Any
+
+
+class Said(NamedTuple):
+    """One event as the name read needs it: its number, its time, its step and the
+    stage its step gives (`stage`), the stage it names (`named`), and its words."""
+
+    n: Any
+    at: Any
+    step: str | None
+    stage: Any
+    named: Any
+    words: str
+
+
+@dataclass(frozen=True)
+class Facts:
+    """What the name read needs of one round, with no log or fold of it: its name and
+    project, its lead's name (its own, else its project's), its step
+    (`board.step_of`), how and when it ended, each build's act (`Built`) and each event
+    (`Said`)."""
+
+    name: str
+    project: str
+    lead: str | None
+    step: Mapping | None
+    ended: Mapping | None
+    built: tuple[Built, ...]
+    said: tuple[Said, ...]
+
+
+def facts(part_: board.Part) -> Facts:
+    """The round's facts for the name read, from its part."""
+    state = part_.state
+    built = []
+    for act in board.acts(part_):
+        build = act["build"]
+        built.append(Built(build.stage, step_workers.build_worker(state, build).builder,
+                           checking.commission_of(state, build).get("at"),
+                           build.ended is not None, act["event"].get("at")))
+    said = []
+    for event in state.history:
+        step, stage = board.event_step(event)
+        said.append(Said(event.get("n"), event.get("at"), step, stage, event.get("stage"),
+                         board.act_words(event)))
+    lead = part_.lead
+    ended = state.ended
+    return Facts(part_.name, part_.found.project,
+                 None if lead is None else lead.get("name"), board.step_of(part_),
+                 None if ended is None else {"how": ended.how, "at": ended.at},
+                 tuple(built), tuple(said))
+
+
+def _stages_built(facts_: Facts, name: str, span: Span) -> list[str]:
     """The stages of the round whose build `name` holds within the span, in the order
     commissioned, each once."""
     made: list[str] = []
-    for act in board.acts(part_):
-        build = act["build"]
-        commission = checking.commission_of(part_.state, build)
-        builder = step_workers.build_worker(part_.state, build).builder
-        if builder != name or not span.started_by_end(commission.get("at")):
+    for one in facts_.built:
+        if one.builder != name or not span.started_by_end(one.commissioned_at):
             continue
-        if build.ended is None or span.after_start(act["event"].get("at")):
-            if build.stage not in made:
-                made.append(build.stage)
+        if not one.ended or span.after_start(one.act_at):
+            if one.stage not in made:
+                made.append(one.stage)
     return made
 
 
-def _event(name: str, event: Mapping) -> dict:
-    step, stage = board.event_step(event)
-    return {"round": name, "stage": stage if stage is not None else event.get("stage"),
-            "step": step, "n": event.get("n"), "at": event.get("at"),
-            "words": board.act_words(event)}
+def _event(name: str, said: Said) -> dict:
+    return {"round": name, "stage": said.stage if said.stage is not None else said.named,
+            "step": said.step, "n": said.n, "at": said.at, "words": said.words}
 
 
-def _of_stages(event: Mapping, stages: Iterable[str]) -> bool:
-    _step, stage = board.event_step(event)
-    return stage in stages or event.get("stage") in stages
+def _of_stages(said: Said, stages: Iterable[str]) -> bool:
+    return said.stage in stages or said.named in stages
 
 
-def named(name: str, span: Span, parts: Iterable[board.Part],
-          waiting: Mapping) -> dict:
-    """What the name read answers for `name` within `span`, from the rounds `parts` and
-    `waiting`, the board's value of what waits on the operator: the rounds the name is
-    on with their step, their events in the span and the open questions asked in it."""
+def named(name: str, span: Span, rounds_: Iterable[Facts], waiting: Mapping) -> dict:
+    """What the name read answers for `name` within `span`, from the rounds' facts
+    `rounds_` and `waiting`, the board's value of what waits on the operator: the rounds
+    the name is on with their step, their events in the span and the open questions
+    asked in it."""
     rounds: list[dict] = []
     found_events: list[dict] = []
     led: set[str] = set()
-    for part_ in parts:
-        state = part_.state
-        lead = part_.lead
-        leads_it = lead is not None and lead.get("name") == name
-        stages = _stages_built(part_, name, span)
+    for one in rounds_:
+        leads_it = one.lead is not None and one.lead == name
+        stages = _stages_built(one, name, span)
         if not leads_it and not stages:
             continue
         if leads_it:
-            led.add(part_.name)
-        ended = state.ended
+            led.add(one.name)
         rounds.append({
-            "round": part_.name, "project": part_.found.project, "leads": leads_it,
-            "stages": stages,
-            "step": board.step_of(part_),
-            "ended": None if ended is None else {"how": ended.how, "at": ended.at}})
-        for event in state.history:
-            if span.holds(event.get("at")) and (leads_it or _of_stages(event, stages)):
-                found_events.append(_event(part_.name, event))
+            "round": one.name, "project": one.project, "leads": leads_it,
+            "stages": stages, "step": None if one.step is None else dict(one.step),
+            "ended": None if one.ended is None else dict(one.ended)})
+        for said in one.said:
+            if span.holds(said.at) and (leads_it or _of_stages(said, stages)):
+                found_events.append(_event(one.name, said))
     found_events.sort(key=lambda one: (when(one["at"]), one["round"], one["n"] or 0))
     older = max(0, len(found_events) - EVENTS_MAX)
     asked = [dict(one) for one in waiting.get("questions", ())
@@ -136,4 +189,13 @@ def named(name: str, span: Span, parts: Iterable[board.Part],
             "questions": asked}
 
 
-__all__ = ["EVENTS_MAX", "Span", "when", "named"]
+__all__ = [
+    "Built",
+    "EVENTS_MAX",
+    "Facts",
+    "Said",
+    "Span",
+    "facts",
+    "named",
+    "when",
+]

@@ -12,7 +12,9 @@ reads `settled`, never `ruled`. A reject owes a fix, a waiting item until `mark 
 B2.M1 --done --record PTR` names it. The settlement is refused for a key that is no
 decision of the round, a major decision, one already ruled or settled, a minor one
 that is the operator's, or one that will be once its stage finishes, a missing or
-malformed pointer, and a round that has ended.
+malformed pointer, and a round that has ended. An accept whose follow-up is filed names
+the task as its pointer, the put-off item `<project>:D<n>` (`pointers.item_of`); it is
+refused where that project's list holds no such item.
 
     moxi rounds mark ROUND B2.M1 --major --record PTR
 
@@ -33,7 +35,7 @@ from dataclasses import dataclass
 from . import decisions, ending, folders, pointers, write
 from . import settings as own
 from . import state as states
-from .errors import BadArgument, NoLog, NoRound, Unmet
+from .errors import BadArgument, NoLog, NoRound, RoundsError, UnfencedTest, Unmet
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,9 @@ def _write(target: str, key: str, *, record: str | None, by: str, what: str,
         again = f"moxi rounds mark {name} {key} {what} --record PTR"
         if record is None:
             return Unmet(f"{what} names where the lead wrote why, with --record", again)
+        task = pointers.item_of(record) if what == f"--{decisions.ACCEPT}" else None
+        if task is not None:
+            return _item_unmet(task, again, settings)
         return pointers.unmet(record, again, names="where the lead wrote why")
 
     try:
@@ -90,6 +95,26 @@ def _write(target: str, key: str, *, record: str | None, by: str, what: str,
     after = decisions.find(states.fold(written.round_events), key)
     return Settled(name=name, decision=after, event=written.events[0],
                    failed=written.failed)
+
+
+def _item_unmet(task: tuple[str, str], again: str, settings) -> Unmet | None:
+    """Why the put-off item `task`, `(project, id)`, can't be an accept's pointer: its
+    project's list holds no such item, or can't be read; None where it holds it."""
+    from . import later
+
+    project, item_id = task
+    try:
+        home, listing = later.read(project, settings=settings)
+    except UnfencedTest:
+        raise
+    except RoundsError as exc:
+        return Unmet(f"the list of {project} can't be read, so {project}:{item_id} can't "
+                     f"be found: {exc.reason}", again)
+    if listing.find(item_id) is None:
+        return Unmet(f"{home.project} has no put-off item {item_id}",
+                     f"file the follow-up first: moxi rounds later add {home.project} "
+                     f"TEXT --until WAIT; then {again}")
+    return None
 
 
 def settle(target: str, key: str, chose: str, *, record: str | None, by: str,

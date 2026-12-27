@@ -38,7 +38,7 @@ import threading
 import time
 
 import pytest
-from conftest import LIVE_S, clock_reads_warm, wait_until
+from conftest import LIVE_S, clock_reads_warm, reregister, wait_until
 
 from moxi_comms import claimfile, codex_threads
 from moxi_comms import daemon as daemon_mod
@@ -276,7 +276,7 @@ def test_mail_after_a_reregister_is_delivered_when_the_old_close_lands_late(rig,
 
     replaced.append(adapter._daemon)
     late.set()
-    adapter.reregister()
+    reregister(adapter)
     assert wait_until(lambda: ran_late, LIVE_S), "the replaced connection's close ran"
     assert ran_late == [True], "it ran after the new connection was installed"
 
@@ -470,7 +470,7 @@ def test_a_reregister_keeps_the_name_and_its_mail_when_the_supervisor_tries_mean
 
     race.arm()
     try:
-        adapter.reregister()
+        reregister(adapter)
     except DaemonError as exc:
         pytest.fail(f"the reregister was refused: {exc}")
     assert race.tries > 1, "the reregister's first bind was refused"

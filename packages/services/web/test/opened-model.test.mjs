@@ -4,7 +4,7 @@ import test from "node:test";
 import { noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  APPROVAL_WORDS, approving, BLOCK_LONG, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
+  APPROVAL_WORDS, approving, BLOCK_LONG, puttingBack, BLOCK_UNREAD, footLinks, KNOWN, NO_MARK, lengthWords, needsIt, NOT_KNOWN, openedLines, runsAgain, runWords, TASK_JUDGED, TASK_KNOWN, TASK_NOT_KNOWN,
 } from "../src/opened-model.ts";
 import { moduleRow, row, timer, triggered } from "./fixtures.mjs";
 
@@ -81,6 +81,19 @@ test("Moxi's row: its check, Switch, Unit, and the foot's links", () => {
   assert.deepEqual(line(lines, "Switch"), { label: "Switch", text: "on", dim: "cache.watch.enabled",
                                             link: { text: "Settings › cache", module: "ui", route: "settings/cache" } });
   assert.equal(line(lines, "Unit").dim, "comes with cache");
+  // A setting with a label leads with it at the desk, its key dim after it; the phone,
+  // which gets no label, shows the line as without one.
+  const labelled = one({ unit: "moxi-cache-watch.service", switch_label: "Watch the caches" });
+  assert.deepEqual(line(openedLines(m, labelled, null, WHEN, DESK), "Switch"),
+                   { label: "Switch", text: "Watch the caches: on", dim: "cache.watch.enabled",
+                     link: { text: "Settings › cache", module: "ui", route: "settings/cache" } });
+  assert.equal(line(openedLines(moduleRow({ flag: false }), labelled, null, WHEN, DESK), "Switch").text,
+               "Watch the caches: off");
+  assert.equal(line(openedLines(moduleRow({ flag: null }), labelled, null, WHEN, DESK), "Switch").text,
+               "Watch the caches: can't be read");
+  assert.deepEqual(line(openedLines(m, labelled, null, WHEN, PHONE), "Switch"), line(lines, "Switch"));
+  assert.deepEqual(line(openedLines(m, one({ switch_label: null }), null, WHEN, DESK), "Switch"), line(lines, "Switch"));
+  assert.deepEqual(line(openedLines(m, null, null, WHEN, DESK), "Switch"), line(lines, "Switch"));
   const bare = moduleRow({ switch: null, has_switch: false, verdict: verdict("ok", "running") });
   assert.equal(line(openedLines(bare, one({ unit: "u" }), null, WHEN, DESK), "Unit").dim,
                "comes with cache · on while cache is installed");
@@ -169,4 +182,43 @@ test("the approve part: the block whole with its code, or why there is no Approv
   assert.equal(approving(waiting, NO_BLOCK("approved")), null);
   assert.equal(approving(waiting, null), null);
   assert.equal(approving(timer(), BLOCK), null);
+});
+
+test("the put-back part: the lines that go and come back, by file, the approved ones marked, and the notes", () => {
+  const changed = moduleRow({ approval: { state: "changed since approved", reason: null, request: null, digest: "d".repeat(64) } });
+  const drawn = { digest: "e".repeat(64), notes: ["a note"], why: null, lines: [
+    { file: "/u/a.service", text: "Environment=MODE=fast", goes: true, approved: true },
+    { file: "/u/a.service", text: "Environment=MODE=slow", goes: false, approved: false },
+    { file: "/u/a.service.d/limit.conf", text: "MemoryMax=1G", goes: true, approved: false },
+  ] };
+  assert.deepEqual(puttingBack(changed, drawn), { notes: ["a note"], files: [
+    { file: "/u/a.service", goes: [{ text: "Environment=MODE=fast", approved: true }], back: ["Environment=MODE=slow"] },
+    { file: "/u/a.service.d/limit.conf", goes: [{ text: "MemoryMax=1G", approved: false }], back: [] },
+  ] });
+  // No mark (the approve part says why), nothing to put back, no approval of its own.
+  assert.equal(puttingBack(changed, { digest: null, lines: null, notes: [], why: "mark" }), null);
+  assert.equal(puttingBack(changed, null), null);
+  assert.equal(puttingBack(moduleRow(), drawn), null);
+});
+
+test("a failed timer's State says when it runs again, only when that is known and ahead", () => {
+  const failing = (fields = {}) => timer({ verdict: verdict("warn", "last-run"), state: "active",
+    last_run: { failed: true, text: "exit 1", at: "2026-11-03T02:00:00Z", exit: 1 }, ...fields });
+  assert.deepEqual(line(openedLines(failing({ next_run: "2026-11-03T13:00:00Z" }), null, null, WHEN, DESK), "State").more,
+                   ["It runs again at 13:00.", "On schedule: every 5 minutes"]);
+  assert.deepEqual(line(openedLines(failing({ next_run: "2026-11-04T00:00:00Z" }), null, null, WHEN, PHONE), "State").more,
+                   ["It runs again tomorrow 00:00.", "On schedule: every 5 minutes"]);
+  for (const next of [null, "2026-11-03T11:00:00Z"]) {
+    assert.deepEqual(line(openedLines(failing({ next_run: next }), null, null, WHEN, DESK), "State").more,
+                     ["On schedule: every 5 minutes"]);
+  }
+  const fine = timer({ verdict: verdict("ok", "armed"), state: "active", next_run: "2026-11-03T13:00:00Z" });
+  assert.equal(line(openedLines(fine, null, null, WHEN, DESK), "State").text, "Last ran 10:00 · next 13:00.");
+  assert.equal(runsAgain("3:15 AM"), "It runs again at 3:15 AM.");
+});
+
+test("a down daemon's State is its exit code's sentence", () => {
+  const down = row({ verdict: verdict("fail", "not-running"), state: "failed", pid: null, since: null,
+                     ended: "2026-11-03T08:19:00Z", exit: 2 });
+  assert.equal(line(openedLines(down, null, null, WHEN, DESK), "State").text, "It exited with code 2 and is not running.");
 });

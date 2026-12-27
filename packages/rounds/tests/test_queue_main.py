@@ -764,7 +764,9 @@ def test_a_red_run_starts_a_spell_its_earliest_landings_lead_owns(
     assert "lead-a likely owns the fix" in comms.to("lead-a")[-1]
     assert f"The run covers: {ROUND} B1 at {head[:12]} (lead lead-a)." in comms.to(
         "lead-a")[-1]
-    assert "finish --urgent" in comms.to("lead-a")[-1]
+    assert ("Commission the fix with --kind red-main (critical), or give it to a build "
+            "that is open: moxi rounds mark ROUND B<n> --kind red-main --reason TEXT."
+            in comms.to("lead-a")[-1])
     assert comms.to("dir-a") == []
     assert queue_view.spell_line(queue()) == (
         f"main red since {read_at(head)}: lead-a owns the fix")
@@ -845,7 +847,7 @@ def test_an_owner_with_no_running_session_is_still_told_and_the_director_gets_th
     for words in ("main is red at", f"{ROUND} B1 at",
                   "lead-a likely owns the fix, and comms reads no running session",
                   "moxi launcher resume SESSION_ID --brief-file FILE",
-                  "finish --urgent"):
+                  "Commission the fix with --kind red-main (critical)"):
         assert words in notice, words
     record = told("director")[-1]
     assert (record["owner_state"], record["director_state"], record["delivery"]) == (

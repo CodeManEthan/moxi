@@ -22,9 +22,9 @@ CODEX_NAMES = {"TOP_KINDS", "EVENT_KINDS", "RESPONSE_KINDS", "META_KEYS", "HISTO
                "CHECKED_VERSIONS"}
 
 
-def test_the_announcement_offers_interfaces_2_to_21():
+def test_the_announcement_offers_interfaces_2_to_22():
     assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
-                                           21})
+                                           21, 22})
     assert module.API == "moxi_sessions.api"
     assert module.CLI == "moxi_sessions.cli:main"
     assert module.SETTINGS == "settings.toml"
@@ -40,6 +40,9 @@ def test_the_announcement_offers_interfaces_2_to_21():
 def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.ANNOUNCES == 1
     assert module.STORES == {
+        "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
+                         "private": True, "retention": "keep", "rebuildable": False,
+                         "lazy": True},
         "shell-tails": {"root": "state", "path": "shell-tails.jsonl", "kind": "jsonl",
                         "private": True, "retention": "8M", "rebuildable": False,
                         "lazy": True},
@@ -100,7 +103,21 @@ def test_load_finds_the_module_and_its_api():
     assert modules.load("sessions", interface=19).ok
     assert modules.load("sessions", interface=20).ok
     assert modules.load("sessions", interface=21).ok
-    assert not modules.load("sessions", interface=22).ok
+    assert modules.load("sessions", interface=22).ok
+    assert not modules.load("sessions", interface=23).ok
+
+
+def test_interface_22_adds_a_sessions_description():
+    from moxi_sessions import descriptions
+
+    assert {"save_description", "descriptions"} <= set(api.__all__)
+    assert api.save_description is descriptions.save_description
+    assert api.descriptions is descriptions.descriptions
+    assert list(inspect.signature(api.save_description).parameters) == [
+        "harness", "session_id", "text"]
+    parameters = inspect.signature(api.descriptions).parameters
+    assert list(parameters) == ["keys", "timeout_s"]
+    assert parameters["timeout_s"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_interface_16_adds_uploads():

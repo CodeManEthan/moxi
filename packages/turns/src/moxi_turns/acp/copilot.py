@@ -31,6 +31,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from moxi_turns.codex_hooks import render_claude
+from moxi_turns.jsonc import read_object
 
 from .profiles import (HookLaunch, HookPath, HookUnplaced, Mcp, NotInstalled, ProcessLaunch,
                        Profile, acp_command)
@@ -115,52 +116,10 @@ def _plugin(commands: tuple) -> dict[str, str]:
     }
 
 
-def _jsonc(text: str) -> Mapping[str, object]:
-    """Read Copilot's JSON-with-comments form: comments, trailing commas and a BOM."""
-    text = text.removeprefix("\ufeff")
-    out: list[str] = []
-    at, end = 0, len(text)
-    while at < end:
-        char = text[at]
-        if char == '"':
-            after = at + 1
-            while after < end and text[after] != '"':
-                after += 2 if text[after] == "\\" else 1
-            out.append(text[at:after + 1])
-            at = after + 1
-        elif text.startswith("//", at):
-            after = text.find("\n", at)
-            at = end if after < 0 else after
-        elif text.startswith("/*", at):
-            after = text.find("*/", at + 2)
-            at = end if after < 0 else after + 2
-        elif char == ",":
-            after = at + 1
-            while after < end and text[after] in " \t\r\n":
-                after += 1
-            rest = text[after:]
-            while rest.startswith(("//", "/*")):
-                mark = text.find("\n" if rest.startswith("//") else "*/", after)
-                after = end if mark < 0 else mark + (1 if rest.startswith("//") else 2)
-                while after < end and text[after] in " \t\r\n":
-                    after += 1
-                rest = text[after:]
-            if not rest.startswith(("}", "]")):
-                out.append(char)
-            at += 1
-        else:
-            out.append(char)
-            at += 1
-    given = json.loads("".join(out))
-    if not isinstance(given, dict):
-        raise ValueError("the top level is not an object")
-    return given
-
-
 def _settings(path: Path) -> tuple[Mapping[str, object] | None, str | None]:
     """One Copilot settings file, and why an existing one cannot be read."""
     try:
-        return _jsonc(path.read_text(encoding="utf-8-sig")), None
+        return read_object(path.read_text(encoding="utf-8-sig")), None
     except FileNotFoundError:
         return None, None
     except (OSError, UnicodeError, ValueError) as exc:

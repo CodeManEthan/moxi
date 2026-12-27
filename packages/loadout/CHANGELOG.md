@@ -2,8 +2,141 @@
 
 ## Unreleased
 
-- The push takes its commits from repo's `outgoing`, and says how far it is on a long
-  one. It loads repo's interface 4.
+- **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
+  worse: loadout now says what a harness doesn't hold, where it only left a note before or
+  said nothing. In Codex that is every agent with a `tools` list, and each
+  whose `disallowedTools` names something Codex has, skills included, since Codex takes
+  none away, whatever an agent's file says. In both Codex and OpenCode
+  it is an agent with `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk`, or one
+  that denies a tool loadout doesn't know. In OpenCode it is also an agent with a `tools`
+  list where a plugin of your own may add tools. You can't
+  mend those, so they don't count among what needs you: if a limit has to hold, use that
+  agent in Claude Code, or switch it off for the other harness. The README's new part, "What
+  holds in each harness", lists them, and the ones you can mend, such as an OpenCode config
+  that can't be read.
+- An agent's `tools` and `disallowedTools` now hold in OpenCode. Before, the agent got every
+  tool. Its file denies each tool the source doesn't allow, your MCP servers' tools and your
+  own tool files included, and never allows anything, so it lifts no limit of yours. The next
+  install rewrites those files. An agent of every project that shouldn't have MCP tools reads
+  `partly`, since a project may add servers loadout can't see; the reason gives the key that
+  closes that, and what the key leaves open.
+- An agent whose `tools` list names nothing OpenCode or Codex has now reads `off` there and
+  isn't placed; an older install's file for it is removed.
+- A hook in Codex reads `ok` only when you have trusted it in Codex and every call it means
+  reaches it. Codex skips one it doesn't trust without a word. The row says how to trust it,
+  and it needs turns to tell whether you have. A hook on `Bash`, `Edit` or `Write` reads
+  `partly` even then, and one on `Read`, `Grep` or `Glob` alone reads `off`.
+- A hook whose matcher works in Claude Code and misses calls in Codex says so and gives the
+  matcher that finds them in both: a list with commas or spaces (`Edit, Write`), and an MCP
+  server or tool with a `-` in its name, which Codex spells with `_`. Where loadout can't be
+  certain what a pattern finds, for a flag such as `(?i)` or a very large pattern, the hook is
+  placed, reads `partly` and says so.
+- Taking a hook out of Codex's `hooks.json` moves the ones below it up, and Codex then no
+  longer trusts them. The run now says how many hooks that aren't loadout's that concerns.
+- `moxi loadout take` and the page refuse an agent file from another harness's folder, such as
+  OpenCode's: its limits would be lost in Claude Code. A `.md` is taken from Claude Code's
+  folder alone, and a `.toml` from Codex's. The file is still listed, and `move-aside` still
+  moves it.
+- Adding or taking out one MCP server says which agents for OpenCode are out of date by it and
+  need a whole `moxi loadout install`.
+- The notes that no run had confirmed what loadout writes for Codex and OpenCode are gone:
+  runs have. So are the note on each Codex hook about its trust and the doctor's line about
+  it, since the hook's own row says it now.
+- Fixed: in Replace's confirm, a harness where the item holds only partly was left out of the
+  ones that keep what they have.
+- Fixed: two patterns for OpenCode that spell the home folder differently, such as
+  `~/.ssh/*` and `$HOME/.ssh/*` or the folder's full path, were taken for patterns of two
+  places. A deny read `ok` though a later allow undid it, and an ask could go after your own
+  deny and lift it. They are now compared as OpenCode compares them, with the home folder
+  filled in, and still written as you spelled them.
+- A new state, `partly`: an item is in place and doesn't hold in full in that harness. Its
+  reason names the part, the exit code stays 0, and `status --json` says in `mendable`
+  whether you can mend it. A permission rule for OpenCode that a later, laxer one overrules
+  reads so, where it read `ok` with a note; so does an item's own table, such as `edit`,
+  whose later entry undoes its deny or ask.
+- The page and the doctor know that state. On the page such an item reads `holds partly`,
+  with the reason; one you can mend stands under What needs you with what mends it, and
+  one you can't is only marked. `moxi doctor` warns of one you can mend and says how.
+- Fixed: where an item has several entries in one harness, such as an allow and a deny, the
+  opened item on the page showed only the first one's state, so it could say `placed` of one
+  that was in the way, changed or out of date. It now shows the state that needs you, with
+  every reason, and the counts go by the same one. What still stands of an item that is off
+  for a harness is said to go with the next install, not to get a new version.
+- The page's shelf says `Not for Pi` (or another harness) of an item loadout has no place
+  for there, and the Show lens dims it. Before, it looked as if the harness got it.
+- The block on the shell's home counts the items that need you, and says so: `2 items need
+  you`, where it said `2 items aren't ok`.
+- Fixed: a table such as `edit` in `opencode.json` whose entries had been put in another
+  order still read `ok`, although OpenCode obeys the last one that matches. It now reads
+  `stale`, and the next install puts it right.
+- An item of a kind a harness has no place for now has a row of its own there, `off` with the
+  reason: a hook for OpenCode, and a hook or permission rule for Pi. Before, only a note at
+  the end said so. The page shows the reason too, and no longer says you switched off an item
+  that the harness doesn't take, nor offers to turn it on.
+- On a machine without Pi, loadout no longer makes `~/.pi/agent`, and Pi has no rows in
+  `status` or on the page. Pi counts as there once its folder holds something loadout didn't
+  put in it; an item whose `harnesses` list names Pi goes there either way. If an earlier
+  install made the folder for you, what it put there stays and is no longer kept up to
+  date: `moxi loadout remove` for an item takes it out, or delete the folder. If Pi's
+  folder is gone for a while, nothing of loadout's is forgotten: once it is back, the next
+  install goes on where it was.
+- Which harnesses loadout writes for, and what each one takes, is now one table in its code,
+  and the folders come from the core's harness table. Every file, state and note stays as it
+  was.
+- Fixed: a hook, rule or global line you had in an account's own file before loadout wrote
+  the same one for another account could be removed with its item, once the other account's
+  file was a link to yours. It now stays.
+- Fixed: of two items that share a permission rule, dropping or disabling one could take the
+  rule out although the other still wants it: from a file two account folders share, with a
+  third account in use, or while the harness has no row in the harness table.
+- Fixed: after a change of account, the install removed an MCP server from the account in
+  use instead of the old one. Each server is now removed from the account it was added to.
+- Fixed: with two Claude (or Codex) account folders whose `CLAUDE.md` or settings file is a
+  link to one file, an install under the other account took loadout's global text, hooks and
+  permission rules out of that file, and removed a `CLAUDE.md` left empty. loadout now
+  treats one file as one file whichever account folder leads to it, and leaves a file
+  another account's folder still reaches when it cleans up after an account you no longer
+  use.
+- Fixed: in OpenCode, which obeys the last rule that matches, an allow or ask could undo a
+  deny written before it. loadout now places its rules so that the stricter of two rules
+  for one command holds, yours or another item's; your own entries keep their order. Rules
+  in the wrong order read `stale`, and the next `moxi loadout install` puts them right.
+  Where a later, laxer rule still wins, `status` and `install` name both. An allow that
+  can't be written without lifting a deny or ask, because of a wildcard such as
+  `"ba*": "ask"`, is left out and its item reads `blocked`.
+- Fixed: a rule for `curl` in OpenCode also held for `curlish`. loadout now writes
+  `curl *`, and the next install rewrites the older form; one you edited waits for
+  `--replace`.
+- Fixed: an item's own `bash` table under its `opencode` key replaced the shell rules of
+  every other item. Its patterns now stand beside them.
+- An OpenCode rule you had before loadout is changed only by `--replace`, also when the
+  item that lists it changes. Of two items that decide one command differently, the
+  stricter rule is written and the other item reads `blocked`; before, the item listed
+  first won.
+- With usage, what the skill counts cover and what they did not read stand under the page's
+  tables. They stood above them and came a moment after the rows, so on a wide page the
+  rows moved down and a click at that moment was lost or opened the row above.
+
+## 0.1.7 (2026-12-24)
+
+- The push asks each push address of its remote which branches and tags it has, and scans
+  every commit one of them lacks, 200 at a time, saying how far it is on a long push. The
+  question may ask you to sign in a second time. An address that doesn't answer within 90 s
+  fails the push, with git's reason and the command that shows what git says. It needs
+  repo's interface 4.
+- The page is drawn with the shell's ui kit: a header with its title, its counts, `Add…`
+  and `Settings › loadout`; what needs you, the kept lines and the folder each in one box;
+  a toolbar over the shelf; and each shelf section one table of the kit's rows, with a
+  heading row per module and per project. A row's chevron or line opens the item in the
+  pane and stands open while the pane reads it; `j`, `k`, Enter and Escape move, open and
+  close as before, and the focus goes back to the row. A read that fails after one that
+  didn't is a failure notice over the last shelf, dim and with no act.
+- A file `moxi loadout install --replace` moved aside and put back, because placing its own
+  failed, is no longer listed as a kept copy with a command to bring it back: nothing is
+  kept there.
+- The copies an install keeps, what it says of a harness file it can't use or that changed
+  while it planned, and uninstall's fix for one come from what the core tells loadout, no
+  longer from the core's sentences. This loadout needs the core that tells it.
 - Helper processes start with `-P`, so they run the same from every folder.
 - Once loadout has placed something, a loadout folder that isn't there, or has no
   `loadout.toml`, stops `moxi loadout install` before it changes anything (exit 3). Its
@@ -16,8 +149,7 @@
   still takes everything out.
 - loadout's git calls go through the core's `moxi.git`. A git that was ended before it
   finished counts as no answer, like one that ran out of time: `install` doesn't place the
-  target, and `status` says the would-commit check was skipped for it. Before, it read as
-  a folder outside git.
+  target, and `status` says the would-commit check was skipped for it.
 - With usage installed, the page shows how often each skill was loaded in the last 30
   days: a sparkline and count on its shelf row, the figure, the sessions and the last load
   in its pane, a `Most used` sort, and the skills loaded from outside your loadout with

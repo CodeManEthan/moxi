@@ -5,8 +5,8 @@
 [harnesses]
 type = "list"
 items = "str"
-default = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity"]
-doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok, muse and antigravity."
+default = ["claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot"]
+doc = "The harnesses whose transcripts are indexed: any of claude, codex, opencode, pi, grok, muse, antigravity and copilot."
 read = "use"
 
 [index.include_subagents]
@@ -46,6 +46,12 @@ read = "use"
 type = "path"
 default = ""
 doc = "The export folder moxi memory import built the index from. While it is set, the ingest child reads no transcripts of this machine, whatever starts it; unset it to index transcripts again."
+read = "use"
+
+[ingest.old_sessions]
+type = "bool"
+default = true
+doc = "Read sessions from before memory was set up on this machine too. Off keeps them out, whatever starts a read; what was read before stays searchable."
 read = "use"
 
 [weigh.glue]

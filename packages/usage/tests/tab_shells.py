@@ -19,15 +19,23 @@ read:
 
 Times are counted back from the moment the seed runs, and a session meant to be today is
 kept on today's local date with `today_at`, so the tests hold at any hour.
+
+`put_clock` writes cache's clock record for a session, so Sessions draws its Cache and To
+resume columns where cache is installed (`has_cache`). `cut_text` is what the clipped-text
+check found cut on a tab, but what lies past the shown edge of a box that scrolls by design
+(`SCROLL_BOXES`), and `sideways` how far a box scrolls sideways.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+from moxi import modules
 from playwright.sync_api import expect
 
 SONNET = "claude-sonnet-4-5"
@@ -189,6 +197,26 @@ def seed_shell(ui_shells, sessions: list[dict], *, projects: tuple[str, ...] = P
     return shell
 
 
+def has_cache() -> bool:
+    return any(found.name == "cache" for found in modules.scan())
+
+
+def put_clock(shell, session: str, *, cold: bool) -> None:
+    """Writes cache's clock record for a Claude session as cache's watcher does: cold since
+    an hour ago, or warm for most of an hour more."""
+    now = time.time()
+    last = now - 7200 if cold else now - 60
+    record = {"v": 1, "session": session, "harness": "claude", "pid": 4242,
+              "kind": "cold" if cold else "warm", "last_request": last, "ttl": 3600,
+              "read_at": now, "seen_at": now, "code": None, "warn_before": 900,
+              "stale_after": 3600}
+    records_dir = shell.runtime_dir("cache") / "clock"
+    records_dir.mkdir(parents=True, exist_ok=True)
+    tmp = records_dir / f"{session}.tmp"
+    tmp.write_text(json.dumps(record))
+    os.replace(tmp, records_dir / f"{session}.json")
+
+
 def open_tab(page, route: str = ""):
     """usage's page at `route`, once its strip is drawn; the page's element."""
     page.goto(f"/m/usage/{route}")
@@ -199,3 +227,22 @@ def open_tab(page, route: str = ""):
 
 def view_of(panel):
     return panel.locator("[data-part=view]")
+
+
+#: The boxes of usage's page that scroll sideways by design when what they hold is wider
+#: than they are, as at 390 px: the tab strip (ui's tabs) and a box of the page's own that
+#: scrolls (`.scroll`, as a table's). What lies past their shown edge is scrolled to, not cut.
+SCROLL_BOXES = ("the scroll box moxi-usage-page > moxi-ui-tabs > div.list",
+                "the scroll box moxi-usage-page > div.scroll")
+
+
+def cut_text(read: list[dict]) -> list[str]:
+    """What `read_clipped` found cut in `read`, a line `at <width> px, <band>: <what>` each,
+    but what lies past the shown edge of one of `SCROLL_BOXES`."""
+    return [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]
+            if not any(box in found for box in SCROLL_BOXES)]
+
+
+def sideways(box) -> dict:
+    """How wide what `box` (a locator) holds is, `scroll`, and how wide it shows, `client`."""
+    return box.evaluate("(node) => ({scroll: node.scrollWidth, client: node.clientWidth})")

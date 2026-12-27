@@ -76,7 +76,7 @@ key's:
 
 | field | on the page |
 |---|---|
-| `table_title` | the block's title. The block is drawn open after the module's other keys and their `More` line, never behind it, its rows under their `group` sub-heads |
+| `table_title` | the section's title. The section, its rows in a box of their own, is drawn open after the box of the module's other keys and their `More`, never behind it, its rows under their `group` sub-heads |
 | `table_line` | one dim line under the title |
 | `table_file` | the foot adds `<title> are kept in <file>`, the home folder written `~` |
 | `applies` | the row's mark, as a sentence |
@@ -122,8 +122,8 @@ closing the tab gets the browser's own prompt. The page does this with `holdLeav
 ## Find and the changed view
 
 Find filters every drawn key of every listed module, by its label, key, line and value, and
-each result can be changed in place, with a Save line per module. `N changed`, under the
-list, shows every key not at its default, with `default <value>` and Reset by the rule
+each result can be changed in place, with a section and a Save line per module.
+`All changed`, at the list's foot with its count, shows every key not at its default, with `default <value>` and Reset by the rule
 above.
 
 ## The Phone group

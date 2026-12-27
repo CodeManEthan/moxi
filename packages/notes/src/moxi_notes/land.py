@@ -100,7 +100,6 @@ UNSAFE = "notes/unsafe-path"
 REMOTE_TIMEOUT_S = 300.0
 #: Landing keeps at most this many landed tips to look for a base among.
 TIPS_KEPT = 500
-_ZERO = "0" * 40
 
 WHAT_TO_DO = {
     "conflict": "merge the session's copy into the original, then remove the copy",

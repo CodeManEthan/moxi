@@ -17,8 +17,9 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   step, waits on it), then one for each other
   step of the round's own (under no stage) that is ready. A group holds the step, its
   stage and state, `by`, `tier` and `model`, `reads`, `write`, `then` (each a command
-  that completes the step), `waits` (each with the command that meets it; the lines
-  leave out the one `instead` already says, and say `waits: nothing` only for a built
+  that completes the step; the commission step may add a second line naming the
+  configured kinds, which is not a command), `waits` (each with the command that meets
+  it; the lines leave out the one `instead` already says, and say `waits: nothing` only for a built
   step that is not waiting), and for the
   step that verifies the design the `pass` asked for, `why`, the two frozen `files` a
   re-check compares, and `instead`, what is done in place of a pass.
@@ -65,8 +66,14 @@ What is read is one dict (`read`), printed as lines (`as_text`) or as JSON
   obligation the lead owes and each mark of an install question answered off, its
   step `switch N<n>`, its switch details and the mark command in `then`; the
   stall-notice clock reads it as any other group.
-- `on_hold`: in the group of a stage on hold (`on_hold.of`), whose mark holds it, the
-  mark's pointer, who made it and when. Nothing in the group waits for it.
+- `on_hold`: in the group of a parked stage (`parked.of`), whose mark parks it, the
+  mark's pointer, who made it and when. Nothing in the group waits for it. `release`
+  beside it is the mark that releases the stage: `--level LEVEL --reason TEXT` where its
+  build's level parks it, `--release --record PTR` where a mark does.
+- `level`: in each group of a stage whose open build is not plain (`levels.is_plain`),
+  its `level`, `kind`, `rank`, `old_urgent` and the words `levels.words` gives (`said`),
+  printed below the group's head; left out where the build's level parks the stage,
+  since the `parked:` line names it.
 - `jobs`: in each group of a stage with an open build, when the launcher's queue was
   read (`queue_read`, one read from the commission of the round's oldest open build),
   the open queue jobs tied to the stage that carry the group's step, and those that
@@ -130,7 +137,7 @@ from moxi import times
 
 from . import (answer_block, brake, builds, checking, checklist, ci, closing,
                commission_block, decisions, drift, exists, finish_gates, fix_step, flows, hand_in, holds,
-               leads, log, model_tiers, notices, on_hold, places, questions, queue_file, queue_read,
+               later, leads, levels, log, model_tiers, notices, parked, places, questions, queue_file, queue_read,
                queue_view, render_step, rendering, report_block, showing, sizing, skips,
                stages, steps, switches, tracing, versions, waits as waiting_items)
 from . import numbers as counted
@@ -298,14 +305,25 @@ def _docket(found: showing.Shown, step: steps.Step) -> dict:
 
 
 def _commission(found: showing.Shown, step: steps.Step) -> dict:
-    if step.stage is not None:
-        return {"then": [f"moxi rounds commission {found.name} {step.stage} "
-                         "--builder NAME"]}
-    if flows.has(found.state.steps, steps.VERIFIES):
+    if step.stage is None and flows.has(found.state.steps, steps.VERIFIES):
         # The design declares the stage; nothing is commissioned until it does.
         return {}
-    return {"then": [f"moxi rounds commission {found.name} --repo KEY --branch NAME "
-                     "--builder NAME [--slice ID=TEXT --minutes N]..."]}
+    from . import commissioning
+
+    settings = found.settings if found.settings is not None else own.load()
+    state = found.state if found.state is not None else states.State()
+    if step.stage is not None:
+        told = commissioning.printed_kind(state, settings=settings, stage=step.stage)
+        command = (f"moxi rounds commission {found.name} {step.stage} "
+                   f"--builder NAME {told.words}")
+    else:
+        told = commissioning.printed_kind(state, settings=settings)
+        command = (f"moxi rounds commission {found.name} --repo KEY --branch NAME "
+                   f"--builder NAME {told.words} [--slice ID=TEXT --minutes N]...")
+    then = [command]
+    if told.kinds:
+        then.append(told.kinds)
+    return {"then": then}
 
 
 def _build(found: showing.Shown, step: steps.Step) -> dict:
@@ -880,9 +898,20 @@ def _groups(found: showing.Shown, models, seen, settings=None) -> list[dict]:
     _recheck_groups(found, every, found_groups, models, seen)
     for one in found_groups:
         hold = (None if one["stage"] is None
-                else on_hold.of(found.state, found.register, one["stage"]))
+                else parked.of(found.state, found.register, one["stage"]))
+        facts = None if one["stage"] is None else levels.of_build(found.state, one["stage"])
+        by_level = hold is not None and hold.whose == parked.LEVEL
+        if not levels.plain_facts(facts) and not by_level:
+            one["level"] = {key: facts[key] for key in ("level", "kind", "rank",
+                                                         "old_urgent")}
+            one["level"]["said"] = levels.words(facts["level"], facts["kind"],
+                                                facts["rank"],
+                                                old_urgent=facts["old_urgent"])
         if hold is not None:
             one["on_hold"] = hold.data()
+            one["release"] = (f"moxi rounds mark {found.name} {one['stage']} "
+                              + ("--level LEVEL --reason TEXT" if by_level
+                                 else "--release --record PTR"))
     if found.state.status == states.OPEN:
         found_groups += [switch_group(found.name, one, owed,
                                       by=_switch_by(found, owed, settings))
@@ -1146,6 +1175,7 @@ def read(name: str, *, settings=None, run_trial: bool = True,
                                 run_trial=run_trial)
     made = _groups(found, settings["models"], seen, settings)
     unread = _queue_jobs(found, made, jobs_read)
+    due, waiting = later.for_next(found.name, found.register, settings=settings)
     return {**said, "status": found.state.status, "flow": found.state.flow,
             "groups": made,
             **({} if unread is None else {"queue_unread": unread}),
@@ -1154,7 +1184,8 @@ def read(name: str, *, settings=None, run_trial: bool = True,
                           found.state, on_closed=found.on_closed,
                           ratify=closing.ratify_of(settings, found.name), seen=seen))}),
             "warnings": _warnings(found, seen),
-            "stalls": notices.stalled_rows(found.name, settings=settings)}
+            "stalls": notices.stalled_rows(found.name, settings=settings),
+            "later": due, "later_waiting": waiting}
 
 
 def groups_of(found: showing.Shown, *, settings,
@@ -1366,8 +1397,12 @@ _CHECKLIST_KIND = {steps.DESIGN: checklist.DRAFTING, steps.VERIFIES: checklist.C
 
 def _group_lines(said: dict, group: dict) -> list[str]:
     lines = [_head(said, group)]
+    if group.get("level") is not None:
+        lines.append(f"level: {group['level']['said']}")
     if group.get("on_hold") is not None:
-        lines.append(f"{on_hold.WORDS}: {on_hold.said(group['on_hold'])}")
+        lines.append(f"{parked.WORDS}: {parked.said(group['on_hold'])}")
+    if group.get("release") is not None:
+        lines.append(f"release: {group['release']}")
     if group.get("stepped") is not None:
         lines.append(f"stepped up: from {group['stepped']['was']} at its opening, by the "
                      f"checklist marks {', '.join(group['stepped']['marked'])}")
@@ -1510,6 +1545,10 @@ def as_text(said: dict) -> str:
             for one in stall.get("delivery") or ()) or "delivery pending"
         lines.append(f"stalled: {stall.get('scope')} step {stall.get('step')} since "
                      f"{times.moment(stall.get('since'))}; {delivery}")
+    if said.get("later_waiting"):
+        lines.append(f"later: {said['later_waiting']} waiting")
+    for due in said.get("later", ()):
+        lines.append(due["line"])
     if said["notice"] is not None:
         lines.append(said["notice"])
     return "\n".join(lines) + "\n"

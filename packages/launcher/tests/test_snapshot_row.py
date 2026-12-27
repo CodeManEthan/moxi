@@ -46,8 +46,9 @@ if memory_seat.memory_api() is None:
                 allow_module_level=True)
 
 #: memory's own parts, which cut the snapshots, and sessions' transcript writers.
-index, ingest, links, snapshot = (importlib.import_module(f"moxi_memory.{part}")
-                                  for part in ("index", "ingest", "links", "snapshot"))
+index, ingest, links, old_sessions, snapshot = (
+    importlib.import_module(f"moxi_memory.{part}")
+    for part in ("index", "ingest", "links", "old_sessions", "snapshot"))
 sessions = importlib.import_module("moxi_sessions.api")
 
 TESTS = Path(__file__).resolve().parent
@@ -108,6 +109,7 @@ def same(one, other) -> bool:
 
 
 def _ingest() -> None:
+    old_sessions.settle(from_setup=True)
     config = {"harnesses": ["claude"], "index.include_subagents": True,
               "index.tail_chars": 1000, "redact.sets": ["credentials", "broad"]}
     ingest.run("walk", None, None, config=config, launcher=links.Link(links.NONE),

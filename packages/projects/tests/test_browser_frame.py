@@ -113,7 +113,8 @@ def test_each_address_opens_what_it_names(small_page, route, opened, path):
         item = row(small_page, opened)
         expect(item).to_have_attribute("open", "")
         expect(open_rows(small_page)).to_have_count(1)
-        expect(item.locator('[slot="acts-one"]')).to_have_text("Close")
+        close_btn = item.get_by_role("button", name=f"Close {opened}")
+        expect(close_btn).to_have_attribute("aria-expanded", "true")
         expect(item).to_be_in_viewport()
     # The address says what is open, the stored key's case included.
     expect_path(small_page, path)
@@ -141,7 +142,7 @@ def test_an_address_that_names_no_project_opens_the_list_and_says_so(small_page)
     expect(open_rows(small_page)).to_have_count(0)
     expect_path(small_page, "/m/projects/")
     # Opening a row takes the line away.
-    row(small_page, "orbit-cli").locator('[slot="acts-one"]').click()
+    row(small_page, "orbit-cli").get_by_role("button", name="Open orbit-cli").click()
     expect(line).to_have_count(0)
 
 
@@ -153,18 +154,18 @@ def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page)
     entries = small_page.evaluate("() => history.length")
     count_writes(small_page)
 
-    act = row(small_page, "orbit-cli").locator('[slot="acts-one"]')
-    act.click()
-    expect(row(small_page, "orbit-cli")).to_have_attribute("open", "")
+    orbit = row(small_page, "orbit-cli")
+    orbit.get_by_role("button", name="Open orbit-cli").click()
+    expect(orbit).to_have_attribute("open", "")
     expect_path(small_page, "/m/projects/open/orbit-cli")
     # One press, one address write.
     assert small_page.evaluate("() => window.__writes") == 1
-    act.click()
+    orbit.get_by_role("button", name="Close orbit-cli").click()
     expect_path(small_page, "/m/projects/")
     assert small_page.evaluate("() => window.__writes") == 2
 
     # `Change folder` opens the project for its edit; `Add a project` closes it.
-    row(small_page, kit.MISSING).locator('[slot="acts"]').click()
+    row(small_page, kit.MISSING).get_by_role("button", name="Change folder").click()
     expect(row(small_page, kit.MISSING)).to_have_attribute("open", "")
     expect_path(small_page, f"/m/projects/edit/{kit.MISSING}")
     panel_of(small_page).get_by_role("button", name="Add a project").click()
@@ -180,7 +181,7 @@ def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page)
     expect_path(small_page, "/m/projects/")
     panel_of(small_page).get_by_role("button", name="Add a project").click()
     expect_path(small_page, "/m/projects/add")
-    row(small_page, "kestrel-web").get_by_role("button", name="kestrel-web").click()
+    row(small_page, "kestrel-web").locator('[data-line="name"]').click()
     expect_path(small_page, "/m/projects/open/kestrel-web")
 
     # No entry was added, so Back leaves the page.
@@ -190,11 +191,15 @@ def test_open_and_close_rewrite_the_address_and_back_leaves_the_page(small_page)
     expect(panel_of(small_page)).to_have_count(0)
 
 
-def test_the_page_draws_no_heading_of_its_own(small_page):
+def test_the_page_draws_its_header_in_the_kit_frame(small_page):
     small_page.goto("/m/projects/")
     expect(list_part(small_page)).to_have_attribute("data-state", "up")
     panel = panel_of(small_page)
-    for gone in ("h1", "h2", ".lede", 'section[data-part="where"]', '[data-action="read"]'):
+    expect(panel.locator("section.moxi-page")).to_have_count(1)
+    expect(panel.locator("h1.moxi-title")).to_have_text("Projects")
+    expect(panel.locator(".moxi-summary [data-line='count']")).to_have_text("7 projects")
+    expect(panel.locator(".moxi-header-acts [data-action='add']")).to_have_text("Add a project")
+    for gone in (".lede", 'section[data-part="where"]', '[data-action="read"]'):
         expect(panel.locator(gone)).to_have_count(0)
     expect(panel.get_by_role("button", name="Read again")).to_have_count(0)
     # The shell's top line names the page.
@@ -227,12 +232,13 @@ def test_a_page_server_that_isnt_answering_keeps_the_last_list_dim_with_no_acts(
     changed(small_page)
     # A 503 is read again three times, 1 s apart, before the page says so.
     expect(list_part(small_page)).to_have_attribute("data-state", "down")
-    first = list_part(small_page).locator('[data-line="failed"]')
-    expect(first).to_have_text(NOT_ANSWERING)
+    first = list_part(small_page).locator('moxi-ui-notice[data-line="failed"]')
+    expect(first).to_have_attribute("kind", "failure")
+    expect(first).to_contain_text(NOT_ANSWERING)
     panel = panel_of(small_page)
     expect(panel.locator("moxi-ui-row")).to_have_count(7)
     expect(panel.locator('.grps.kept')).to_have_count(1)
-    for gone in ('[slot="acts-one"]', '[slot="acts"]', '[data-action="add"]', "moxi-ui-row[open]",
+    for gone in ('[data-action="change-folder"]', '[data-action="add"]', "moxi-ui-row[open]",
                  "moxi-ui-row[toggles]"):
         expect(panel.locator(gone)).to_have_count(0)
     expect(panel.locator('moxi-projects-panel [data-part="panel"]')).to_have_count(0)
@@ -250,7 +256,7 @@ def test_a_page_server_that_isnt_answering_keeps_the_last_list_dim_with_no_acts(
     expect(list_part(small_page)).to_have_attribute("data-state", "up")
     expect(first).to_have_count(0)
     expect(row(small_page, "orbit-cli")).to_have_attribute("open", "")
-    expect(panel.locator('[slot="acts-one"]')).to_have_count(7)
+    expect(panel.locator("moxi-ui-row[toggles]")).to_have_count(7)
 
 
 def test_a_store_that_refuses_shows_its_reason_and_fix_and_no_rows(small_shell, small_page):
@@ -264,7 +270,8 @@ def test_a_store_that_refuses_shows_its_reason_and_fix_and_no_rows(small_shell, 
         where.write_bytes(b"this is not a projects store\n" * 64)
         small_page.goto("/m/projects/")
         expect(list_part(small_page)).to_have_attribute("data-state", "refused")
-        first = list_part(small_page).locator('[data-line="failed"]')
+        first = list_part(small_page).locator('moxi-ui-notice[data-line="failed"]')
+        expect(first).to_have_attribute("kind", "failure")
         expect(first).to_contain_text(str(where))
         expect(first).to_contain_text("fix:")
         panel = panel_of(small_page)
@@ -285,7 +292,7 @@ def test_the_fixtures_reads_stop_on_another_page_and_a_placement_anew_opens_the_
     expect(list_part(fixture_page)).to_have_attribute("data-state", "up")
     facts = panel_of(fixture_page).locator('[data-part="facts"] moxi-fixture-project-facts')
     expect(facts).to_have_count(1)
-    row(fixture_page, "kestrel-web").locator('[slot="acts-one"]').click()
+    row(fixture_page, "kestrel-web").get_by_role("button", name="Open kestrel-web").click()
     expect_path(fixture_page, "/m/projects/open/kestrel-web")
     # The fixture reads every 300 ms while it is placed.
     start = kit.reads(fixture_shell)

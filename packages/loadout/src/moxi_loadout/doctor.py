@@ -5,8 +5,10 @@ The core's own rows already show every loadout placement that isn't ok. These ad
 - config, manifest: loadout's settings and its manifest read, every unknown key named
   (`fail`); a folder with no manifest yet is `ok`, unless loadout holds what it placed
   from it (`fail`, naming the folder and what to do: `moxi_loadout.ledger.missing_manifest`).
-- harness <name>: each harness's items and entries not ok, `modified`, `blocked`,
-  `would-commit` and the rest, a harness file loadout can't read among them (`warn`).
+- harness <name>: each harness's items and entries that need the user, `modified`,
+  `blocked`, `would-commit` and the rest, a harness file loadout can't read and a `partly`
+  or `off` one they can mend among them (`warn`). A `partly` one they can't mend is named
+  in an `ok` row.
 - sections: project sections refused this run, and loadout's ignore files edited since
   it wrote them (`warn`).
 - generated: generated agent files no agent uses any more (`warn`): an install deletes
@@ -31,8 +33,7 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   lacks (its fix the pull that takes them, then the push) or git can't read the branch;
   else `ok`, saying never pushed, how many commits ahead of the remote, or that the
   remote has every commit.
-- codex: Codex's agents switch, its desktop import, and hooks waiting for trust (`ok`
-  with the detail).
+- codex: Codex's agents switch and its desktop import (`ok` with the detail).
 - module <name>: an adopted module skill whose module is gone (`off`, needing the module
   when it is not installed; one that is installed but won't load needs none).
 
@@ -79,7 +80,6 @@ _BUILTINS = frozenset({":", ".", "alias", "break", "builtin", "cd", "command", "
                        "eval", "exec", "exit", "export", "readonly", "return", "set",
                        "shift", "source", "trap", "type", "ulimit", "umask", "unset",
                        "wait", "true", "false", "echo", "printf", "test", "["})
-_NOT_OK = ("missing", "stale", "modified", "blocked", "would-commit", "bad-source")
 
 
 def rows() -> Iterator[Row]:
@@ -125,7 +125,7 @@ def rows() -> Iterator[Row]:
     yield _projects(found, outcome)
     yield _git_hook(machine)
     yield _push()
-    yield from _codex(found)
+    yield from _codex()
     yield from _modules(found)
 
 
@@ -155,13 +155,13 @@ def _harnesses(outcome) -> Iterator[Row]:
     by: dict[str, list] = {}
     for r in outcome.rows:
         if r.harness != "*" and r.kind != "global":
-            by.setdefault(r.harness, [])
-            if r.state in _NOT_OK:
-                by[r.harness].append(r)
+            by.setdefault(r.harness, []).append(r)
     for harness in sorted(by):
-        bad = by[harness]
+        bad = [r for r in by[harness] if r.needs_you]
         if not bad:
-            yield Row(MODULE, f"harness {harness}", "ok", "every item is ok or off")
+            partly = [r for r in by[harness] if r.state == "partly"]
+            yield Row(MODULE, f"harness {harness}", "ok", "every item is ok or off"
+                      if not partly else f"nothing to mend; {_listing(partly)}")
             continue
         yield Row(MODULE, f"harness {harness}", "warn", _listing(bad),
                   _fix(bad))
@@ -169,7 +169,7 @@ def _harnesses(outcome) -> Iterator[Row]:
 
 def _sections(outcome) -> Iterator[Row]:
     bad = [r for r in outcome.rows if r.harness == "*" and r.kind != "global"
-           and r.state in _NOT_OK]
+           and r.needs_you]
     if bad:
         yield Row(MODULE, "sections", "warn", _listing(bad), "moxi loadout status")
 
@@ -188,6 +188,9 @@ def _listing(bad) -> str:
 def _fix(bad) -> str:
     if all(r.state in ("missing", "stale") for r in bad):
         return "moxi loadout install"
+    if all(r.mendable for r in bad):
+        return ("mend it as its reason says" if len(bad) == 1 else
+                "mend each as its reason in moxi loadout status says")
     return "moxi loadout status"
 
 
@@ -200,10 +203,12 @@ def _global(found, outcome) -> Row:
     from moxi_loadout import harness as hz
 
     states: dict[str, str] = {}
+    needs: dict[str, bool] = {}
     for r in outcome.rows:
         if r.kind == "global":
             if r.state != "ok" or r.harness not in states:
                 states[r.harness] = r.state
+                needs[r.harness] = r.needs_you
 
     def reads(h: str) -> str:
         if mode == "off" or found.global_file is None or h not in hz.HARNESSES:
@@ -217,7 +222,7 @@ def _global(found, outcome) -> Row:
         if r.kind == "global" and r.state == "blocked" and r.reason]))
     warns = [line for level, line in said if level == "warn"]
     detail = "; ".join([detail] + [line for _, line in said])
-    if warns or any(s not in ("ok", "off") for s in states.values()):
+    if warns or any(needs.values()):
         return Row(MODULE, "global", "warn", detail, "moxi loadout global show --diff")
     return Row(MODULE, "global", "ok", detail)
 
@@ -360,7 +365,7 @@ def push_row(state) -> Row:
     return Row(MODULE, "push", "ok", state.line(), fix)
 
 
-def _codex(found) -> Iterator[Row]:
+def _codex() -> Iterator[Row]:
     import tomllib
 
     from moxi import place
@@ -388,12 +393,6 @@ def _codex(found) -> Iterator[Row]:
     if True in (config.get(key), desktop.get(key)):
         said.append("codex's desktop import is on, so codex may also import agents from "
                     "elsewhere")
-    hooks = [n for n in (found.user.names("hook") if found.exists else [])
-             if "codex" in (found.harnesses("hook", n) or table)
-             and not found.user.is_disabled("hook", n, "codex")]
-    if hooks:
-        said.append(f"codex runs a new hook only once you trust it in codex, and "
-                    f"loadout can't tell which you have trusted: {', '.join(hooks)}")
     yield Row(MODULE, "codex", "ok", "; ".join(said) if said else "nothing to note")
 
 

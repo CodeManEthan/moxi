@@ -122,6 +122,10 @@ fixture returns its value):
   `/tmp`). A `live` test lifts the network part, both the address check and the
   `AF_UNIX` connect check; its writes, a `bind` included, stay fenced.
 
+A write a module finishes on a thread of its own belongs to the test that asked for it.
+So the arming fixture waits, before its fence goes up and again before it comes down, for
+the writes still running in each loaded module of `LATE_WRITERS` (`_end_late_writes`).
+
 The hook can't be removed, so it checks a flag the arming fixture raises for the test's setup,
 call and teardown and lowers after. The fixture is function-scoped, so a fixture of any
 wider scope (class, module, package or session) runs outside every test's fence: it sees
@@ -3017,11 +3021,28 @@ def pytest_runtest_call(item: pytest.Item) -> Iterator[None]:
     return result
 
 
+#: The modules that finish a write on a daemon thread after the call that asked for it.
+#: Each has `wait_written(timeout_s)`, which waits for the writes its process has started.
+LATE_WRITERS = ("moxi_turns.start_sizes",)
+#: The most the fence waits for one module's writes, in seconds.
+LATE_WRITE_S = 30.0
+
+
+def _end_late_writes() -> None:
+    """Wait for the writes still running in each loaded module of `LATE_WRITERS`, so none
+    lands in another test's fence. A module that isn't loaded is left alone."""
+    for name in LATE_WRITERS:
+        wait = getattr(sys.modules.get(name), "wait_written", None)
+        if wait is not None:
+            wait(LATE_WRITE_S)
+
+
 @pytest.fixture(autouse=True)
 def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
                     tmp_path_factory: pytest.TempPathFactory) -> Iterator[Fence]:
     """Fence the test in: its environment, its writes and its connects (module doc)."""
     _install()
+    _end_late_writes()
     # A fence set up inside a fenced test (pytester's in-process run) puts the outer
     # one back when it ends; the outermost leaves the hook idle.
     outer = _GUARD.save()
@@ -3066,6 +3087,7 @@ def _moxi_dev_fence(request: pytest.FixtureRequest, tmp_path: Path,
         yield Fence(home=home, runtime=runtime, short=short, env=dict(env),
                     roots=tuple(Path(r) for r in roots), anchor_home=Path(env[ANCHOR_HOME_ENV]))
     finally:
+        _end_late_writes()
         late = _GUARD.breaches[_GUARD.reported:]
         patcher.undo()
         _GUARD.restore(outer)

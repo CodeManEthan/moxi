@@ -6,12 +6,14 @@ block: the contract check, reading only rounds' own routes; a round's lines draw
 page draws them, in one box, with its open questions; placed with a stage, that stage's
 step opened with its facts and `Next` folded; a mark opening its step and closing it
 again; the link to the round on the Rounds page; a round that is not open; a new
-question without a reload; at 390 px one vertical rail, with nothing past the edge; and
+question without a reload; while the server reads its first board, a block and its opened
+step that say they are reading, never that the round isn't open; at 390 px one vertical rail, with nothing past the edge; and
 each open build's words under its line at desk width."""
 
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 from playwright.sync_api import expect
@@ -157,6 +159,51 @@ def test_a_new_question_shows_without_a_reload(shell, ui_page, ui_component_chec
                    origin=page_kit.PTR)
     expect(block.locator(".q")).to_contain_text("Which day does the ledger close?",
                                                 timeout=30_000)
+
+
+def test_while_the_server_reads_its_first_board_the_block_says_it_is_reading(
+        ui_shells, ui_shell_options, times_page, ui_component_check):
+    # A shell of its own, so the question it adds changes no other test's counts.
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+    page = times_page(own)
+    held = {"board": True, "record": True}
+
+    def board(route):
+        if not held["board"]:
+            route.continue_()
+            return
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False,
+                            "reading": {"done": 1, "of": 3}, "now": time.time()})
+
+    def record(route):
+        if not held["record"]:
+            route.continue_()
+            return
+        route.fulfill(json={"gone": False, "reading": True, "record": None})
+
+    page.route("**/m/rounds/api/rounds", board)
+    page.route(re.compile(r".*/m/rounds/api/record\?.*"), record)
+    block = placed(page, ui_component_check, {"round": BUSY, "stage": "B1"})
+    expect(block.locator("p.dim")).to_have_text("Reading…")
+    expect(block.locator('[data-line="not-open"]')).to_have_count(0)
+    # The board is whole and the step's record is still being read: the lines show, and
+    # the step says it is reading, never that the round isn't open.
+    held["board"] = False
+    section = block.locator(f'section[data-round="{BUSY}"]')
+    expect(section.locator(".head .slug")).to_have_text("billing-export", timeout=10_000)
+    expect(section.locator(".opened")).to_have_text("Reading…")
+    expect(section.locator('[data-part="opened"]')).to_have_count(0)
+    expect(block.locator('[data-line="not-open"]')).to_have_count(0)
+    # The next board read again reads the record again.
+    held["record"] = False
+    with page_kit.under(own):
+        asking.ask(page_kit.FRESH, "Which day does the ledger close?", by="scout",
+                   origin=page_kit.PTR)
+    opened = section.locator('[data-part="opened"]')
+    expect(opened).to_have_attribute("data-step", re.compile(r"\|B1$"), timeout=30_000)
+    expect(opened.locator(".title")).to_contain_text("of B1")
 
 
 def test_at_390_px_the_block_is_one_vertical_rail_within_the_edge(shell, times_page,

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.3 (2026-12-24)
+
 - `CLAUDE_ADD_DIR` recognizes the question Claude Code 2.1.357 asks before it starts about
   each directory passed with `--add-dir` that it doesn't trust. `answer_screen` answers it
   only bound to one directory (`Screen.for_dir`), while the screen names exactly that one,

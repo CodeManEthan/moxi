@@ -29,16 +29,15 @@ def check(worker, name, result) -> None:
                  clock=lambda: move_connector_clock(worker))
 
 
-def interface_3(api):
-    """The host's interface as a host older than interface 6 offers it: sections, the
-    session hand-off and the note, no `check_identifier`, no reply line, and a
-    `Provider` that takes no `on_identified_session`."""
+def interface_8(api):
+    """The host's interface as a host offering 8 and nothing later gives it: no session
+    words, and a `Provider` that takes no reply line."""
     def provider(**kw):
-        assert not {"on_identified_session", "reply_key", "reply_line"} & set(kw), kw
+        assert not {"reply_key", "reply_line"} & set(kw), kw
         return api.Provider(**kw)
 
-    names = ("Ctx", "Gate", "NOTE_MAX_CHARS", "Reading", "Result", "Section", "StatusRow",
-             "Tool")
+    names = ("Ctx", "Gate", "IDENTIFIER_PATTERN", "NOTE_MAX_CHARS", "Reading", "Result",
+             "Section", "StatusRow", "Tool", "check_identifier")
     return SimpleNamespace(Provider=provider, **{n: getattr(api, n) for n in names})
 
 
@@ -57,4 +56,4 @@ def host_at(monkeypatch, top: int) -> None:
     monkeypatch.setattr(connector.modules, "load", load)
 
 
-__all__ = ["check", "host_at", "interface_3"]
+__all__ = ["check", "host_at", "interface_8"]

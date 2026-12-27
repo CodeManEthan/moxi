@@ -636,7 +636,7 @@ def _open(args) -> int:
         except launch.LaunchFailed as exc:
             now = lock.read_open(found, name)
             if now is not None and now.generation == generation:
-                lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
+                lock.end_recorded(now)
                 lock.release(found, name, generation)
             launch.clear_launches(found, name)
             audit.append(found, audit.line("open", "refused", who, profile=name, url=url,
@@ -687,7 +687,10 @@ def _agents_list(found: places.Places, profile: settings.Profile, comms: str,
 def _account_check(found: places.Places, name: str, store, who: audit.Who) -> None:
     """An agent's open, under the profile's mutex: the first signed-in one pins the
     store's accounts, and a later one whose store holds an account the pins don't name
-    holds the profile, ends an open of it and is refused."""
+    holds the profile, closes an open of it and is refused. A `close` line that can't be
+    written, as the hold's own, changes nothing else."""
+    from . import launch
+
     try:
         change = stores.account_change(found, name, store)
     except stores.StoreUnreadable as exc:
@@ -699,7 +702,8 @@ def _account_check(found: places.Places, name: str, store, who: audit.Who) -> No
         holds.hold(found, name, change, who)
     now = lock.read_open(found, name)
     if now is not None:
-        lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
+        with contextlib.suppress(lock.Busy, OSError):
+            launch.close_browser(found, now, who, why=f"profile {name} is held: {change}")
         lock.release(found, name, now.generation)
     raise Refusal(f"profile {name} is held: {change}. The person looks at its accounts, "
                   f"then lifts the hold with: {holds.CLEAR_COMMAND.format(name=name)}. "
@@ -762,7 +766,7 @@ def _say_open(profile: settings.Profile, endpoint: str, url: str, *, reused: boo
 
 
 def _close(args) -> int:
-    from . import caller, display
+    from . import caller, launch
 
     found = act_places()
     _profile(settings.read_at(found), args.name)
@@ -791,11 +795,7 @@ def _close(args) -> int:
                           "it again. Nothing has changed")
         if ticket is not None:
             who = ticket.take(lambda: requests.close_state(words, now))
-        ended = lock._end_recorded(now)  # noqa: SLF001 - the same ending recovery does
-        if now.display is not None:
-            display.clean(found, now.display)
-        audit.append(found, audit.line("close", "done", who, profile=args.name, detail={
-            "generation": now.generation, "ended": ended}))
+        launch.close_browser(found, now, who)
         lock.release(found, args.name, now.generation)
     print(f"closed profile {args.name}")
     return codes.OK
@@ -1022,7 +1022,7 @@ def _stop_agent_opens(found: places.Places) -> list[str]:
     """End every agent's open before a repair, each under its profile's mutex; the
     damaged audit takes no close line, the repair's own lines follow. Returns the
     profiles closed."""
-    from . import display
+    from . import launch
 
     closed = []
     root = found.state_dir / lock.LOCKS_DIR
@@ -1034,9 +1034,7 @@ def _stop_agent_opens(found: places.Places) -> list[str]:
                 continue
             if record is None or record.owner.kind != "agent":
                 continue
-            lock._end_recorded(record)  # noqa: SLF001 - the same ending recovery does
-            if record.display is not None:
-                display.clean(found, record.display)
+            launch.close_browser(found, record, None)
             lock.release(found, path.stem, record.generation)
             closed.append(path.stem)
     return closed

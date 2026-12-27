@@ -269,10 +269,10 @@ def test_clear_keeps_mail_the_bound_counted_before_its_payload_was_available(
     real_attribute = rig.daemon.attribute
     readable = [False]
 
-    def delayed_attribute(msg, *, live=False):
+    def delayed_attribute(msg):
         if "payload later" in msg.content and not readable[0]:
             raise RuntimeError("author unavailable")
-        return real_attribute(msg, live=live)
+        return real_attribute(msg)
 
     monkeypatch.setattr(rig.daemon, "attribute", delayed_attribute)
     message_id = post(rig, "payload later")

@@ -43,7 +43,8 @@ every logon. While the gateway is on, the shell also starts at login. The shell 
 each module's page server on the first request for its page.
 
 **Settings** (`moxi config ui`): `port` (8460), `idle_s` (900), `theme.mode` (`system`,
-`light` or `dark`), `theme.palette` (`plain` or `midnight-neon`), and the gateway's
+`light` or `dark`), `theme.palette` (`plain` or `midnight-neon`), `panels.keys` (on: the
+side panels' keys), and the gateway's
 `gateway.enabled` (off) and `gateway.port` (8461).
 A change to `port` takes effect once `moxi install ui` rewrites the unit.
 
@@ -70,18 +71,21 @@ refused and says why, and every other change of the same save is still made.
 
 Settings, at the right of the top line, opens `/m/ui/settings`: every installed module's
 settings and the core's, one module at a time, read and written only through `moxi
-config`.
+config`. Its header says how many modules are listed and, once every one is read, how
+many settings differ from their defaults; under it is the find field.
 
-- **The list.** The core (`moxi`), ui, then every other module with settings, A to Z. Beside
-  each, how many of its settings are changed from the default; under the list, the total,
-  which opens every changed setting in one view.
-- **A module's settings.** Each setting by its plain label and its dotted key, a control by
-  its type, and a dim line where it needs one. A module's schema can mark a few settings to
-  show first; the rest wait behind `More`. A changed setting says its default, with `Reset`
-  where the file holds it. The foot names the module's config file.
+- **The list.** Two groups: `Core and shell` (the core, `moxi`, and ui), then `Modules`,
+  every other module with settings, A to Z. Beside each, how many of its settings are
+  changed from the default; at the foot, `All changed` with the total, which opens every
+  changed setting in one view. The list stays in sight as the page scrolls.
+- **A module's settings.** Its name, how many are changed, and the file it is kept in, then
+  its settings in one box: each by its plain label and its dotted key, a dim line where it
+  needs one, and its control at the right. A module's schema can mark a few settings to
+  show first; the rest wait behind `More`, the box's foot. A changed setting has an edge at
+  its left and says its default, with `Reset` where the file holds it.
 - **A module's table.** A table a module keeps in a file of its own (the launcher's
-  `Launch defaults`) is one open block after the module's other settings and their
-  `More`, under its title and one line, and the foot names its file too. A row may carry
+  `Launch defaults`) is a section of its own after the module's other settings and their
+  `More`, under its title and one line, and the foot names its file. A row may carry
   the module's words for what its value meets, and a row the module can only remove shows
   its value with `Reset` alone. A file that can't be read locks only its own rows.
 - **Install choices.** A module's pane opens with the questions `moxi install` asks once
@@ -96,17 +100,17 @@ config`.
   `moxi config set` or `unset`, and says what was saved and when each change applies. A
   change that can hurt is asked about first. A setting changed since the page read it is
   not overwritten: the page says so, and Save again writes yours. Leaving with changes not
-  saved asks first.
+  saved asks first. While a change is held the Save line stays at the window's foot.
 - **Find**, above the list, searches every module's settings by name, key, description
   and value, and each result can be changed where it is.
-- **ui's Phone group**, while the gateway extra is installed: whether phones can reach the
+- **ui's Phone group**, a section after ui's settings while the gateway extra is installed: whether phones can reach the
   gateway, its port, the paired phones with `Revoke`, `Pair a phone` and the audit log.
   Phone access itself is turned on and off at the terminal, with `moxi ui gateway enable`
   and `disable`; no page changes it.
 
 A module's schema decides how its settings look on the page with page fields (`label`,
 `line`, `common`, `group`, `unit`, `choices`, `pick`, `hurts`, `terminal`, `elsewhere`;
-the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/settings.md)
+the core's README lists them). [docs/settings.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/settings.md)
 says what each does on the page, what a save does, and the page's routes. The page is not
 on the phone.
 
@@ -114,24 +118,35 @@ on the phone.
 
 Modules, in the band's setup group, opens `/m/ui/modules`: what is wrong, then every
 installed module, then what you could add. It reads the doctor run the shell keeps, the
-installed modules as `moxi modules --json` lists them, and the local catalogue.
+installed modules as `moxi modules --json` lists them, and the local catalogue. Its
+header counts what is installed, failing and warning, with `checked <time>` and
+`Check again` at the right.
 
-- **Health.** The line Home's Health row says, `checked <time>` and `Check again`. Under
-  it, each failing check and then each warning, in the doctor's order: its detail, its
-  module and name, and its fix to copy. Past five, the warnings fold into one line that
+- **Health.** The line Home's Health row says, with its mark. Under it, each failing check
+  as a failure notice and then each warning as a waiting notice, in the doctor's order: its
+  `problem` sentence (its detail when it gives none), its module, name and, under a sentence,
+  its detail, and its fix: `fix_words` dim before `fix_command` in mono with `Copy`, which
+  copies the command alone; words with no command in the text colour, with nothing to copy;
+  and a ready-made `fix` as before, to copy. Past five, the warnings fold into one line that
   names their modules. A row a module marks with `needs` (a part that isn't installed) is
   never shown or counted.
-- **Installed.** The core and every installed module, one row each: its summary, its
-  verdict from the kept run (`2 checks failing`, `1 warning`, `5 checks pass`, `not
-  checked yet` for a module installed after the run) and its version. Failing rows come
-  first, then warnings, then the rest by name. `Open` shows, under the row, its checks with
+- **Installed.** One table: the core and every installed module, one row each, with its
+  short line (`SHORT_SUMMARY`; its summary when it has none), its verdict from the kept run (`2 checks failing`, `1 warning`, `5 checks
+  pass`, `not checked yet` for a module installed after the run) after its mark, and its
+  version. Failing rows come first, then warnings, then the rest by name. In a narrow
+  window the table leaves out the summary, then the version, and the opened row says them
+  (the whole summary always, when the table shows a short line);
+  at a phone's width each row is a card. The chevron at a row's end opens, under the row, its checks with
   `Check <name>`, which runs the doctor for that module alone and shows its answer in the
   row; the checks not in use; on ui's row its page servers; the modules it requires and the
-  ones that use it; its page and `Settings › <name>`; and last its Components, whose `Show`
+  ones that use it; its page, or for a module with no page `No page of its own: <words> on
+  <page>` when an installed module whose page it names in `SHOWN_ON` places that page, and
+  `Settings › <name>`; and last its Components, whose `Show`
   places the module's blocks.
 - **Could add.** Folded, and shown only when there is something: each module in the
-  catalogue that isn't installed, with its summary and what each installed module says it
-  brings, and each extra of an installed module that isn't installed, each with its
+  catalogue that isn't installed, with its summary, what each installed module says it
+  brings, its install line, and `also installs a, b and c` when installing it brings
+  modules that aren't installed, and each extra of an installed module that isn't installed, each with its
   install line and `Copy`. No button installs anything.
 
 Each piece has an address: `modules/<name>` opens that module's row (`moxi` is the core),
@@ -145,15 +160,24 @@ and its Components; no fix, `Copy`, `Check again`, links or Could add.
 
 The page reads `GET /m/ui/api/modules` (the topic `ui.modules`), `GET /m/ui/api/checks`
 (the topic `ui.checks`) and `GET /m/ui/api/catalogue`, which the phone can't reach:
-`{at, error, modules: [{name, summary, install, state}]}`, each catalogue module with its
-state here (`present`, `broken` or `absent`). The shell reads the catalogue with `moxi
-modules --available --json` beside each read of the listing, never with `--refresh`, so it
-touches no network; a failed read keeps the last good rows with its reason in `error`.
+`{at, error, modules: [{name, summary, install, state, brings}]}`, each catalogue module
+with its state here (`present`, `broken` or `absent`) and `brings`, the sorted names of the
+modules its install also brings that aren't installed (null when the catalogue doesn't
+say). A check row carries `problem`, `fix_words` and `fix_command` when its module gives
+them, null otherwise, and through the gateway always null; each module in the listing
+carries `short_summary` and `shown_on`, and the core its `short_summary`. The shell reads
+the catalogue with `moxi modules --available --json` beside each read of the listing,
+never with `--refresh`, so it touches no network; a failed read keeps the last good rows
+with its reason in `error`.
 
 ## The band of pages
 
-The band lists every page by name under the top line, the day's pages first and the
-setup pages after. While it is shown it takes room there and the page moves down under
+The top line is 52 px tall (40 px at a phone's width) with one edge under it, and every
+line shown under it (the band, the review line, a notice) has one edge of its own under
+it, never two together. The band lists every page by name under the top line, the day's
+pages first and the setup pages after; the current page is in the accent, underlined
+wider than a phone, and each name keeps the width it has as the current page, so the band
+wraps the same on every page. While it is shown it takes room there and the page moves down under
 it, so none of the page is under it. Wider than a phone (above 720 px) it is shown until
 you hide it: the current page's name in the top line hides it and shows it again, the
 browser keeps that choice in its `localStorage` item `moxi-ui-band`, and a pick, Escape
@@ -179,9 +203,12 @@ address still opens it. turns' `Live sessions` names sessions this way.
 ## A module on Home
 
 Home, at `/m/ui/`, shows one main piece and a row per module with something to report.
-`/m/ui/box/resume/<id>`, `/m/ui/box/name/<id>` and `/m/ui/box/project/<id>` are Home too:
-the main piece reads which one and opens on that session, name or project. Any other
-`box` path is not Home. A module takes a seat there by announcing a component with
+An address that opens Home's box is Home too: `/m/ui/box/<state>/<id>`, where the state is
+`resume`, `name`, `project`, `seat`, `preset`, `again`, `edit-seat`, `edit-preset` or
+`edit-helper`, and the empty sheets `/m/ui/box/new/project-preset`, `/m/ui/box/new/helper`
+and `/m/ui/box/new/helper/<id>`. The main piece reads which one and opens on that session,
+name, project, preset, earlier launch or side sheet. Box paths use a tilde and two hex digits per
+escaped UTF-8 byte, as in `/m/ui/box/name/ops~2F2`. A module takes a seat there by announcing a component with
 `home_as` (`"main"`, `"row"`, `"facts"`, or a section of the desk: `"agents"`,
 `"projects"`, `"tools"` or `"log"`) and an `order`; a row component reports its line with a
 `moxi-home-row` event and Home draws it. The report may also carry `items`, what needs the
@@ -192,7 +219,7 @@ Home hands them, by key, to the rows and sections whose `about` names that kind.
 desk, once a `tools` component is installed, Home is the desk layout: a count line of what
 runs and what needs the user, whose button opens the counted items in place, then the main
 piece and the sections; the phone, and a desk without one, keep the rows. A main piece that opens a panel at the window's right edge sends
-`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/home.md)
+`moxi-home-side` with the panel's width, and Home moves its column aside. [docs/home.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/home.md)
 has the fields, how rows are ordered and opened, the items and figures, the facts join,
 the desk layout and its count line, the `needs` and `order` scales and the side panel's event.
 
@@ -200,9 +227,17 @@ Home can also hold a panel on the left, Pinned, and one on the right, Needs you.
 is drawn while a section fills it. With no section installed, Home keeps the layout it
 has today. With one, each side opens and closes to a 44 px strip, and the page's column
 centres in the room the sides leave. `panels` in `/m/ui/client.js` answers whether the
-right side is showing a section and opens it there.
-[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/panels.md)
-has the widths, what is kept, and the call.
+right side is showing a section and opens it there. Outside a text field, `[` opens or
+closes the left side, `]` the right, `\` closes both or brings back what was open, and
+`P` pins or unpins the focused row; `panels.keys` off turns the four off.
+[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md)
+has the widths, what is kept, the keys, and the call.
+
+While a module announces a kind of pin, the left side is there with a Pinned section at
+its top: the pins in their order, `Pin` to find more, Alt+Up and Alt+Down or a drag to put
+them in another order, and `Remove`. Each pin's row is drawn by its kind's block, and the
+closed side's strip shows an item for each pin with its state and its count. The section
+hears the pins on the push stream, and the phone reads them and changes none.
 
 ## The row of a list
 
@@ -215,7 +250,7 @@ unset, and a row opens by its lines only when it carries `toggles`. Every row bu
 in its parent draws a 1 px `--moxi-border` bottom divider; leave a hidden row out of the
 list rather than hiding it with `hidden`, so the last shown row draws no divider beside
 the list's own bottom edge.
-[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/row.md)
+[docs/row.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/row.md)
 has every attribute, the slots and the `moxi-row-toggle` event.
 
 ## A table whose rows open
@@ -287,7 +322,7 @@ bundles nothing. A marker is a button that sends `moxi-rail-mark` with the mark'
 and the page sets `open` on the mark while it shows that step; its hover title is its
 accessible name. A small rail is a picture for a card, and a vertical one stacks the steps
 for a phone.
-[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/rail.md)
+[docs/rail.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/rail.md)
 has every attribute, the line's rule, the event, widths and looks.
 
 A mark also stands alone before a state word in a row: `<moxi-ui-mark plain
@@ -380,6 +415,28 @@ Pressing the action runs it once and takes the toast away. Toasts stack upward t
 fourth sending the oldest away; each leaves six seconds after it shows, and stays while
 the pointer is over it or the focus is in it. A page may raise one at any time. It gives
 a handle whose `close()` takes the toast away.
+
+## Pins
+
+A page lets a person pin the thing a row shows by placing `<moxi-ui-pin kind key label>`
+in the row: one quiet `Pin` button, `Pinned` while the thing is pinned. `Pin` shows on
+hover and keyboard focus, and where the page sets `--moxi-pin-shown: 1` (on `.row:hover`,
+say). It draws nothing while no installed module announces its kind with `pin_kind`,
+unless it carries `own`, and nothing on the phone.
+
+```js
+import { pin, pins, unpin } from "/m/ui/client.js";
+
+const stop = pins((list) => draw(list));   // now and at every change
+const { ok, text } = await pin("work-session", id, name);
+```
+
+`pin` and `unpin` resolve with `{ok, text}`. If the result is uncertain, `text` asks you
+to check the pin before trying again. A refusal gives its words in `text`. `pins` gives
+the function that ends the subscription. The shell keeps the pins in its state directory
+and sends them as the topic `ui.pins`. No shipped module announces a kind yet.
+Home's Pinned section shows the pins of every kind announced.
+[docs/panels.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/panels.md) has the file, the routes and declaring a kind.
 
 ## The Markdown reader
 
@@ -548,6 +605,33 @@ The switch is one tab stop, the chosen segment, else the first. The arrow keys s
 choice, wrapping at the ends, and Home and End go to the first and the last; each moves
 the focus and sends `moxi-switch-change`, as a radio group's keys do. A setting with a few
 choices (a `choices` control on the Settings page) is drawn as one.
+The segmented switch picks one of a few; a thing that is only on or off is `<moxi-ui-toggle>`.
+
+`<moxi-ui-toggle>` is an on/off switch, defined by `/m/ui/client.js` like the others, so a
+page places it by its attributes and bundles nothing. Take it for one thing that is on or
+off, and `<moxi-ui-switch>` for one choice of a few, each with its own words. It draws
+what it carries and decides nothing: a press asks for the other state, and the page sets
+it.
+
+```html
+<moxi-ui-toggle label="Loud" data-control="loud" on></moxi-ui-toggle>
+```
+
+| `<moxi-ui-toggle>` | does |
+|---|---|
+| `on` | Present, it is on: its ground and edge `--moxi-text`, its knob in `--moxi-bg` at the right. Absent, it is off: `--moxi-bg-raised` edged in `--moxi-text-dim`, its knob at the left. |
+| `disabled` | It is no tab stop, carries `aria-disabled="true"`, is drawn at 0.6 opacity, and sends nothing. |
+| `label` | Its accessible name, as `aria-label`. Unset or blank, it sets none, and an `aria-label` or `aria-labelledby` the page gave it stands: an `aria-label` that gave way to `label` comes back. |
+| `tone="danger"` | While on, its ground and edge are `--moxi-danger`; off, it changes nothing. Any other tone draws as unset. |
+| `hidden` | Hides it. |
+| `moxi-toggle-change` | Sent with `{on}`, the state asked for, for a click, or Space or Enter pressed once with no modifier. It bubbles and crosses shadow roots. The page sets or takes away `on`; left as it is, the toggle stays as it is. |
+
+The element itself is the switch: `role="switch"`, `aria-checked`, its name and its one tab
+stop are on it, so a page's own attributes, such as `data-control`, stand beside the role,
+and the focus stays on it through a press and through the page's change. A key held down
+asks once, and Space does not scroll the page. It is 36 by 20 px, and the knob's place says
+the state as well as the colour, in forced colours too. A setting that is a `bool`, and each
+entry of a switch table, is drawn as one on the Settings page.
 
 ## The kind colours
 
@@ -581,7 +665,7 @@ The theme's sizes: `--moxi-font-size-xs` (12px, labels and chips), `--moxi-font-
 stroke of `currentColor`, as inline SVG: no font and no fetch. `/m/ui/client.js` defines it
 and exports the set's names as `ICON_NAMES`: home, session, round, project, service, hook,
 mail, cache, usage, time, settings, secret, find, add, open, elsewhere, copy, reset,
-problem, about, done, remove, start and hold. It also draws `chevron`, the arrow of a
+problem, about, done, remove, start, hold and pin. It also draws `chevron`, the arrow of a
 disclosure, pointing down: a part of a control, which whoever places it turns.
 
 ```html
@@ -634,7 +718,7 @@ gateway's worker passed on.
 
 An act the user should confirm a second time, such as stopping a service, is a confirmed
 act: it runs at most once, and only after the user says yes on a sheet the shell draws. The page declares it in its route table with `confirmed=True` and
-the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md), "Confirmed acts",
+the status route it reports on; [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md), "Confirmed acts",
 has the route's whole shape. For example:
 
 ```python
@@ -770,7 +854,7 @@ marks `gateway=True`, with marked fields redacted, and every request is in an au
 A text that may name a path, such as a check's name, reaches the phone with each path
 that starts a word, or follows `:` or `=`, with `/` or `~` cut to its last folder name, up
 to the next space; a path in another form is sent as it is
-([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md)
+([docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md)
 has the rule).
 
 To set it up, outside Moxi: a Tailscale account, Tailscale on the computer and the phone,
@@ -859,7 +943,7 @@ modules --json`, which has 10 seconds a run, and 30 for each run until one has l
 modules: the first after a cold start can take 20 seconds on a loaded Windows machine.
 Until then, a request for a module's address answers 503 with `{"error": "listing",
 "module": <name>}` and `Retry-After: 2` rather than 404. Both run on loopback, ui's
-page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/docs/loopback.md) has the request check, how a page
+page-server base: [docs/loopback.md](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/docs/loopback.md) has the request check, how a page
 is declared, and the runner's rules.
 
 ## Testing a module's pages
@@ -892,13 +976,14 @@ test opens something of that module; a test that reads Home opens `/m/ui/` itsel
 
 The clipped-text check reads the page at 1280, 1440, 1920 and 390 px, each with the
 shell's band of pages hidden, shown, hidden again and shown again, and fails on each text
-or control the layout cuts off: part or all of it outside a box that clips it (a box
-that scrolls sideways included, since what is past its shown edge is out of sight),
-past the page's edge, or under a layer placed `absolute` that paints over it. It tells a
-deliberate overlay apart by what it is, never by what it covers: a layer placed `fixed`,
+or control the layout cuts off past a clipping box or the page's edge, or under a layer
+placed `absolute` that paints over it. Text beyond the visible sideways edge of a scroll
+box counts as clipped. When a vertical scroll box can bring text or a control into
+view, the check measures the scroll box's visible area against its ancestors.
+A deliberate overlay may cover the page. The check recognises a layer placed `fixed`,
 a `dialog`, a `popover` element, or a dialog, menu, listbox, tooltip, status or alert
-role may cover the page. An ellipsis or line clamp that hides a quarter of its text or
-less passes (`ellipsis_share`).
+role as an overlay. An ellipsis or line clamp that hides a quarter of its text or less
+passes (`ellipsis_share`).
 
 A render test is a module's look at one of its pages over long, real-looking data, marked
 `render`, that calls `ui_render(page, module=..., route=...)` once the data is seeded. In
@@ -1036,4 +1121,4 @@ and `psutil`, which the shell uses to watch its page servers.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.9/packages/ui/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-ui-v0.2.10/packages/ui/LICENSE).

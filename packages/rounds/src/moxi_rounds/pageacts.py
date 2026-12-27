@@ -133,6 +133,9 @@ TEXT = "TEXT"
 #: Where the command an agent runs takes the operator's words themselves, as quoted, when
 #: its pointer is no comms message.
 SAID = "SAID"
+#: Where the command for a plain ruling takes the kind of build the round's work is,
+#: when the round owes one (`ruling.kinds_owed`).
+KIND = "KIND"
 #: The lines a message ends with when it holds nothing for the agent to record.
 NOTHING_TO_RECORD = "Nothing for you to record."
 #: What the message says, in place of a command, of a correction sent from rounds' own
@@ -157,6 +160,11 @@ WORDING = "The app's own wording of it, which you may use for TEXT:"
 #: filled with the item and what closes it.
 PLAIN = ("TEXT names {item}, since the ruling is a plain one and names no item; "
          "{item} stays open until it is {until}.")
+#: What the message says under each such command that takes `KIND`, filled with the
+#: kinds configured.
+OWED_KIND = (f"{KIND} is the kind of build the round's work is, since the round has stages "
+             "not yet commissioned and no kind; leave --build-kind out once it has one. "
+             "The kinds are: {kinds}.")
 #: What the message says once of such a plain ruling of a round.
 STAGES = ("A plain ruling applies to every stage unless --stages LIST narrows it, so in a "
           "round with a design it holds up commissions until a fold cites it.")
@@ -239,11 +247,14 @@ class Receipts:
 @dataclass
 class _Held:
     """A draft's holder as read now: its log's state, the project's log's state, its
-    rounds folder and the lead to tell."""
+    rounds folder and the lead to tell. `kinds` lists the kinds configured when the
+    holder is a round that owes a kind for its work (`ruling.kinds_owed`), so a plain
+    ruling of it takes `--build-kind`; None otherwise."""
 
     state: states.State
     register: states.State | None
     lead: str | None
+    kinds: str | None = None
 
 
 @dataclass
@@ -305,7 +316,8 @@ def _read(holder: str, settings) -> _Held:
     register = state if not slug else _fold(project_log)
     if slug:
         lead = leads.of(state, home.lead)
-        return _Held(state, register, None if lead is None else lead["name"])
+        return _Held(state, register, None if lead is None else lead["name"],
+                     ruling.kinds_owed(state, settings))
     return _Held(state, register, home.lead)
 
 
@@ -485,7 +497,9 @@ def command(draft: Draft, held: _Held | None, record: str) -> str | None:
     """The command that records an own-words answer or a correction, with `record` the
     pointer and `TEXT` where the agent's wording of the operator's words goes; None for
     any other kind, and for one `rule` takes in no form (`_way`). Words on a question
-    are its answer; words on any other item are a plain ruling, which names no item.
+    are its answer; words on any other item are a plain ruling, which names no item,
+    and takes `--build-kind KIND` before `--record` where the round owes a kind
+    (`_Held.kinds`).
     The words themselves go as `answering.said_flag` gives them: copied by `rule` from
     a comms message (`THIS_MESSAGE` included), `SAID` at any other pointer, and either
     at `answering.PTR`. It holds only names and ids rounds checks, so it reads the same
@@ -495,7 +509,9 @@ def command(draft: Draft, held: _Held | None, record: str) -> str | None:
         return None
     if draft.kind == WORDS:
         item = f" {draft.item}" if _QUESTION.fullmatch(draft.item or "") else ""
-        return (f"moxi rounds rule {draft.holder}{item} --text {TEXT}{said} "
+        kind = (f" --build-kind {KIND}" if not item and held is not None and held.kinds
+                else "")
+        return (f"moxi rounds rule {draft.holder}{item} --text {TEXT}{said}{kind} "
                 f"--record {record}")
     if draft.kind == CORRECT:
         ruled = None if held is None else corrections.find(held.state, draft.item)
@@ -553,6 +569,12 @@ def _way(draft: Draft, held: _Held | None,
     first = corrections.find(held.state, ruled.revokes)
     if first is not None and first.text:
         why += f" {ruled.revokes} said: {first.text.rstrip('.')}."
+    if first is not None and first.rules is None and held.kinds:
+        # A plain ruling, ruled again in a round that owes a kind, names one.
+        return pointer, (f"{why} Record that ruling with --record {pointer} and "
+                         f"--build-kind {KIND}, {TEXT} your wording, {SAID} the words "
+                         f"quoted above and {KIND} the kind of build the round's work "
+                         f"is; the kinds are: {held.kinds}.")
     return pointer, (f"{why} Record that ruling with --record {pointer}, {TEXT} your "
                      f"wording and {SAID} the words quoted above.")
 
@@ -678,7 +700,8 @@ def _correction_lines(one: _Done, held: _Held | None) -> list[str]:
 def _words_lines(one: _Done, held: _Held | None) -> list[str]:
     """Words on an item that is no question in a message: the words it quotes, the
     door's own wording, what the door's sign-in shows, and the command for a plain
-    ruling with what it leaves open, or why it gets none."""
+    ruling with what it leaves open and, where the round owes a kind, what `KIND` is
+    (`OWED_KIND`), or why it gets none."""
     draft = one.draft
     lines = [f"- {draft.holder} {draft.item}, in the operator's words:", quoted(draft.text)]
     if draft.said and draft.said != draft.text:
@@ -686,6 +709,8 @@ def _words_lines(one: _Done, held: _Held | None) -> list[str]:
     lines += _wording_lines(draft) + _way_lines(one, held)
     if one.pointer is not None and one.why is None:
         lines.append("  " + PLAIN.format(item=draft.item, until=_until(draft.item)))
+        if held is not None and held.kinds:
+            lines.append("  " + OWED_KIND.format(kinds=held.kinds))
     return lines
 
 

@@ -119,6 +119,7 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, TypeVar
 
 from . import state as states
+from . import walks
 from .errors import RoundsError
 from .gitreads import Git, is_id
 
@@ -277,22 +278,11 @@ class Status:
     hand_merge: str | None = None
 
 
-#: The builds last read, with the history they were read from and its length: a
-#: reader asks for one round's builds many times over, and a history only grows.
-_last: tuple[list, int, tuple[Build, ...]] | None = None
-
-
 def builds(round_state: states.State) -> tuple[Build, ...]:
-    """Every build the round's log records, in the order commissioned. The answer for
-    a history as long as it was at the last call is that call's, not read again."""
-    global _last
-    history = round_state.history
-    last = _last
-    if last is not None and last[0] is history and last[1] == len(history):
-        return last[2]
-    made = _builds(history)
-    _last = (history, len(history), made)
-    return made
+    """Every build the round's log records, in the order commissioned. The answer is
+    worked out once while the state holds the same history, and kept beside it
+    (`walks.kept`)."""
+    return walks.kept(round_state, "builds", lambda state: _builds(state.history))
 
 
 def _builds(history: list[dict]) -> tuple[Build, ...]:

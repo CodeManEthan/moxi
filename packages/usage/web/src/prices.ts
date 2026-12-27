@@ -2,19 +2,21 @@
 // this file reads, holds the tab's range and places what the model returns:
 //
 //   div[data-part=prices]
-//     div[data-part=range-line]   the range menu (`select[data-part=range]`)
+//     div[data-part=range-line]   the toolbar over the sections, with the range menu
+//                                 (`select[data-part=range]`)
 //     form[data-part=custom]      the two days of a range of one's own, while it is picked
 //     div[data-part=unpriced-line]  absent while every model of the range has a price
-//       p[data-part=unpriced]     the models of the range with no price, and what that
-//                                 leaves out of the total
-//       button[data-act=add-price]  `Add a price for it` (or for each model by name),
-//                                 which opens the price form (`price-form.ts`)
+//       moxi-ui-notice[data-part=unpriced]  a waiting notice: the models of the range with
+//                                 no price, and as its cause what that leaves out of the
+//                                 total
+//       button[data-act=add-price]  under it, `Add a price for it` (or one for each model
+//                                 by name), which opens the price form (`price-form.ts`)
 //     section[data-part=rates]    the range's models' prices per million tokens and where
-//                                 each came from
+//                                 each came from, in a box
 //     section[data-part=models]   the range's models with their figures and how each was
-//                                 priced; under it the paragraph and the acts (`Find a
-//                                 model`, `Check against a bill`, `Details`), each opening
-//                                 in place under them
+//                                 priced, in a box; under it the paragraph and the acts
+//                                 (`Find a model`, `Check against a bill`, `Details`), each
+//                                 opening under them
 //
 // The tab reads, once it is first shown, the range's models, its cost terms by model,
 // then the rates of the models and providers those priced, and each unpriced model's days.
@@ -36,7 +38,7 @@ import type { OtherRead } from "./frame-model.ts";
 import { READING } from "./frame-model.ts";
 import {
   modelCosts, modelsHeading, MODELS_NOTE, pricesChoices, pricesModelsPath, PRICES_RANGE, pricesTermsPath, RATE_HEADS, rateRows,
-  RATES_HEADING, RATES_NOTE, unpricedDaysPath, unpricedLine,
+  RATES_HEADING, RATES_NOTE, unpricedDaysPath, unpricedLine, unpricedSummary,
 } from "./prices-model.ts";
 import { addActs } from "./price-form-model.ts";
 import { choiceRange, CUSTOM, customDays } from "./projects-model.ts";
@@ -181,6 +183,7 @@ export class PricesTab {
     const range = held.range;
     const models = this.models();
     const unpriced = unpricedLine(models, this.#dayRows(), range, today, times);
+    const adds = facts.addPrice === null ? [] : addActs(models?.unpriced_models ?? []);
     const rates = this.rates();
     const terms = this.terms();
     const rows = rates === null ? null : rateRows(rates, modelCosts(models), today, times);
@@ -196,29 +199,30 @@ export class PricesTab {
     };
     const reading = (loading: boolean | undefined) => html`<p class="dim">${loading ? READING : nothing}</p>`;
     return html`<div class=${stale ? "prc stale" : "prc"} data-part="prices">
-      <div class="prtop" data-part="range-line">${this.#range()}</div>
+      <div class="moxi-toolbar prtop" data-part="range-line">${this.#range()}</div>
       ${held.custom || range.kind === "custom" ? this.#custom(today) : nothing}
       ${unpriced === null ? nothing : html`<div class="unpriced" data-part="unpriced-line">
-        <p data-part="unpriced">${unpriced}</p>
-        ${facts.addPrice === null ? nothing
-          : addActs(models?.unpriced_models ?? []).map((act) => facts.addPrice?.(act.model, act.label))}
+        <moxi-ui-notice kind="waiting" data-part="unpriced" summary=${unpricedSummary(models) ?? nothing}
+          cause=${unpriced}></moxi-ui-notice>
+        ${adds.length === 0 ? nothing : html`<p class="adds">${adds.map((act) => facts.addPrice?.(act.model, act.label))}</p>`}
       </div>`}
-      <section data-part="rates">
-        <p class="ph"><span class="b">${RATES_HEADING}</span> <span class="dim">${RATES_NOTE}</span></p>
-        ${rows === null ? reading(this.#rates?.feed.loading ?? this.#terms?.feed.loading) : html`<div class="scroll"><table class="tbl"
-          data-part="rate-rows">
-          <thead><tr>${RATE_HEADS.map((head, i) => html`<th class=${i > 0 && i < 6 ? "n" : ""}>${head}</th>`)}</tr></thead>
-          <tbody>${rows.map((row) => html`<tr data-rate=${row.key}><td class="b">${row.model}</td>
+      <section class="moxi-section" data-part="rates">
+        <div class="moxi-section-head"><h2>${RATES_HEADING}</h2><span class="moxi-note">${RATES_NOTE}</span></div>
+        ${rows === null ? reading(this.#rates?.feed.loading ?? this.#terms?.feed.loading) : html`<div class="moxi-box"><div
+          class="scroll"><table class="moxi-table" data-part="rate-rows">
+          <thead><tr>${RATE_HEADS.map((head, i) => html`<th class=${i > 0 && i < 6 ? "moxi-num" : ""}>${head}</th>`)}</tr></thead>
+          <tbody>${rows.map((row) => html`<tr data-rate=${row.key}><td>${row.model}</td>
             ${row.cells === null ? html`<td colspan="5" class="d">${row.text}</td>`
-              : row.cells.map((cell) => html`<td class="n">${cell}</td>`)}
+              : row.cells.map((cell) => html`<td class="moxi-num">${cell}</td>`)}
             <td class="d wrap">${row.from}</td></tr>`)}</tbody>
-        </table></div>
-        ${left ? html`<p class="dim">${left.toLocaleString("en-US")} more models of these days aren't listed; find one by name.</p>`
+        </table></div></div>
+        ${left ? html`<p class="dim left">${left.toLocaleString("en-US")} more models of these days aren't listed; find one by name.</p>`
           : nothing}`}
       </section>
-      <section data-part="models" ${ref(toModels)}>
-        <p class="ph"><span class="b">${modelsHeading(range, today, times)}</span> <span class="dim">${MODELS_NOTE}</span></p>
-        ${section === null ? reading(this.#models?.feed.loading) : facts.table(section.table)}
+      <section class="moxi-section" data-part="models" ${ref(toModels)}>
+        <div class="moxi-section-head"><h2>${modelsHeading(range, today, times)}</h2><span class="moxi-note">${
+          MODELS_NOTE}</span></div>
+        ${section === null ? reading(this.#models?.feed.loading) : html`<div class="moxi-box">${facts.table(section.table)}</div>`}
         <p class="para" data-part="paragraph">${PRICES_PARAGRAPH}</p>
         <p class="acts">${facts.acts}</p>
         ${facts.under}
@@ -239,7 +243,7 @@ export class PricesTab {
       }
       this.#onChange();
     };
-    return html`<select class="prange" aria-label="Range" data-part="range" @change=${pick}>
+    return html`<select aria-label="Range" data-part="range" @change=${pick}>
       ${pricesChoices().map((choice) => html`<option value=${choice.key} ?selected=${choice.key === shown}>${choice.label}</option>`)}
     </select>`;
   }
@@ -261,27 +265,30 @@ export class PricesTab {
     return html`<form class="pcustom" data-part="custom" @submit=${set}>
       <label>${CUSTOM.split(" ")[0]} <input type="date" name="since" .value=${days.since} max=${today}></label>
       <label>to <input type="date" name="until" .value=${days.until} max=${today}></label>
-      <button type="submit" class="act">Set</button>
+      <button type="submit" class="moxi-button moxi-small">Set</button>
     </form>`;
   }
 }
 
-/** The tab's styles, beside the page's own. */
+/** The tab's styles, beside the page's own. What the kit does not draw is drawn here, in
+ * the theme's tokens: the fields' height, a table that goes to its box's edges inside its
+ * round corners, the acts under the unpriced notice, and the words under a box. */
 export const PRICES_STYLES = css`
-  .prc { max-width: 960px; }
-  .prc section + section { margin-top: 22px; }
-  .prc .ph { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 6px; font-size: 14px;
-             line-height: 20px; }
-  .prc .ph .b, .prc td.b { font-weight: 600; }
-  .prc .prtop { display: flex; margin: 0 0 12px; }
-  .prc .prtop .prange { margin-left: 0; }
+  .prc .moxi-section { margin: 0 0 24px; }
+  .prc .prtop { margin: 0 0 16px; }
+  .prc :is(select, input[type=date]) { box-sizing: border-box; height: 36px; max-width: 100%; padding: 0 8px;
+                                       border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius);
+                                       background-color: var(--moxi-bg-raised); color: var(--moxi-text); font: inherit;
+                                       font-size: var(--moxi-font-size-sm); }
+  .prc .pcustom { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: -8px 0 16px;
+                  font-size: var(--moxi-font-size-sm); color: var(--moxi-text-dim); }
   .prc.stale section, .prc.stale .unpriced { opacity: 0.6; }
-  .prc .unpriced { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 16px; padding: 8px 12px;
-                   border: 1px solid var(--moxi-border); border-left: 3px solid var(--moxi-warn); background: var(--moxi-warn-soft); font-size: 14px;
-                   line-height: 20px; }
-  .prc .unpriced p { flex: 1 1 320px; min-width: 0; }
-  .prc td.wrap { white-space: normal; }
+  .prc .unpriced { margin: 0 0 24px; }
+  .prc .adds { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0; }
+  /* A table that is all its box holds goes to the box's edges, and scrolls inside its round
+     corners. */
+  .prc .moxi-box > .scroll { padding: 0; border-radius: calc(var(--moxi-radius-lg) - 1px); }
+  .prc .left { padding: 8px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; }
   .prc .para { padding: 10px 0 0; font-size: var(--moxi-font-size-sm); line-height: 18px; color: var(--moxi-text-dim); }
-  .prc .acts { padding: 8px 0 0; font-size: 14px; line-height: 20px; }
-  .prc .acts .act { color: var(--moxi-accent); }
+  .prc .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0 0; }
 `;

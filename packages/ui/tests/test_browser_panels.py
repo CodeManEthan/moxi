@@ -4,8 +4,16 @@ to a 44 px strip, the page area is the window less what the sides take, and Home
 column follows that area. `panels.shows("needs")` is true only while the right side is
 docked open.
 
-The sections arrive on `moxi-panel-sections` after Home is in the page. No installed
-module sends that, so a person sees nothing of either side."""
+The frame's sections arrive on `moxi-panel-sections` after Home is in the page. A module's
+right section is a block that declares `panel`: its tile and its feed show over the
+Waiting tile, which shows the number Home's count line does.
+
+The panel keys: `[`, `]` and `\\` move the sides, typed plainly, with AltGr or with
+Option, never in a text field, with Ctrl alone or with Meta; `P` presses the focused
+row's pin (a copy of `test_browser_pins`' fixture, which announces the kind `round`);
+and with `panels.keys` off none of the four acts and no tooltip names them. The modifier
+presses are dispatched as events, so the file runs the same on Windows, macOS and
+Linux."""
 
 from __future__ import annotations
 
@@ -15,10 +23,19 @@ import re
 import fixture_kit
 import pytest
 from moxi import modules
+from moxi_ui.testing import LANDING_PATH
 from moxi_ui.testing.browser import press, settled
 from playwright.sync_api import expect
+from test_browser_pins import _ROUNDS, _others, _site
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
+
+
+@pytest.fixture(scope="module")
+def ui_shell_options(fixture_site):
+    """The shell without launcher's desk or rounds' and comms' right sections. These tests
+    look at Home's column of rows and supply their own sections. `desk_shell` has the desk."""
+    return {"site": [fixture_site], "leave_out": ["launcher", "rounds", "comms"]}
 
 _COLUMN = 680
 _DESK = 1120
@@ -30,7 +47,6 @@ _STRIP = 44
 _FIRST_HOME_MS = 60_000
 
 _SEED = """(needs) => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {
-  needs,
   sections: [
     {side: "left", id: "fixture-left", title: "Fixture left", icon: "time", order: 0},
     {side: "right", id: "fixture-right", title: "Fixture right", icon: "start", order: 0, count: 2},
@@ -64,8 +80,17 @@ def _open(page, width: int) -> None:
     settled(page, wait_ms=_FIRST_HOME_MS)
 
 
+#: The fixture's first row reports `needs` items at needs 20, which Home counts.
+_NEEDS = """(needs) => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {row: "row-one",
+  report: {parts: [{text: `${needs} waiting`}], needs: 20,
+           items: Array.from({length: needs}, (_, n) => ({key: `k${n}`, title: `Item ${n}`, words: "waits"}))}}}))"""
+
+
 def _seed(page, needs: int = 0) -> None:
-    page.evaluate(_SEED, needs)
+    """Sections on each side; with `needs`, the fixture's row reports that many items."""
+    page.evaluate(_SEED)
+    if needs > 0:
+        page.evaluate(_NEEDS, needs)
 
 
 def _theme(page, mode: str) -> None:
@@ -209,7 +234,8 @@ def test_at_1440_each_toggle_closes_its_side_and_the_column_follows_the_page_are
     _expect_column(ui_page)
     assert _shows(ui_page) == {"needs": True, "live": False, "all": False, "other": False}
     assert {"section": "needs", "shows": True} in ui_page.evaluate("window.__panelShown")
-    expect(ui_page.locator("#moxi-side-right")).to_contain_text("Fixture right")
+    # The right side draws the tiles over the feed, the Waiting tile with Home's number.
+    expect(ui_page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"] .moxi-tile-figure')).to_have_text("4")
 
     press(_pinned(ui_page))
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
@@ -237,11 +263,13 @@ def test_the_strip_is_one_tab_stop_and_its_arrows_wrap(ui_page):
     _seed(ui_page, 0)
     press(_pinned(ui_page))
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "strip")
+    # Waiting on you, then the two sections.
     right = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button")
-    expect(right).to_have_count(2)
+    expect(right).to_have_count(3)
+    expect(right.nth(0)).to_have_accessible_name("Waiting on you")
     assert ui_page.evaluate(
         """() => [...document.querySelectorAll("#moxi-side-right .moxi-strip button")]
-          .map((button) => button.tabIndex)""") == [0, -1]
+          .map((button) => button.tabIndex)""") == [0, -1, -1]
     right.nth(0).focus()
     ui_page.keyboard.press("Tab")
     expect(right.nth(1)).not_to_be_focused()
@@ -249,9 +277,10 @@ def test_the_strip_is_one_tab_stop_and_its_arrows_wrap(ui_page):
     ui_page.keyboard.press("ArrowDown")
     expect(right.nth(1)).to_be_focused()
     ui_page.keyboard.press("ArrowDown")
+    ui_page.keyboard.press("ArrowDown")
     expect(right.nth(0)).to_be_focused()
     ui_page.keyboard.press("ArrowUp")
-    expect(right.nth(1)).to_be_focused()
+    expect(right.nth(2)).to_be_focused()
     ui_page.keyboard.press("Enter")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
     assert _shows(ui_page)["needs"] is True
@@ -318,7 +347,8 @@ def test_opening_the_right_side_is_a_call_and_a_covered_side_does_not_count(ui_p
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     assert ui_page.evaluate(_OPEN, "needs") is True
-    expect(ui_page.locator("#moxi-side-right")).to_be_focused()
+    # The focus is inside the content, which scrolls.
+    expect(ui_page.locator('#moxi-side-right [role="tab"][data-filter="needs"]')).to_be_focused()
     assert _shows(ui_page)["needs"] is True
     assert ui_page.evaluate(_OPEN, "live") is True
     shows = _shows(ui_page)
@@ -421,6 +451,13 @@ def test_other_routes_draw_no_panels_and_a_box_address_does(ui_page):
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     expect(ui_page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
+    ui_page.locator("#moxi-pages").get_by_role("link", name="Fixture", exact=True).click()
+    expect(ui_page.locator("moxi-fixture-page")).to_be_visible()
+    _expect_plain(ui_page)
+    assert ui_page.evaluate(_OPEN, "needs") is False
+    ui_page.locator("#moxi-pages").get_by_role("link", name="Home").click()
+    expect(ui_page.locator("moxi-ui-home")).to_be_visible()
+    expect(ui_page.locator("#moxi-shell")).to_have_attribute("data-panels", "")
     ui_page.locator("#moxi-pages").get_by_role("link", name="Modules").click()
     expect(ui_page.locator("moxi-ui-modules")).to_be_visible()
     _expect_plain(ui_page)
@@ -513,7 +550,7 @@ def test_a_strip_items_words_show_beside_the_strip_on_hover_and_on_focus(ui_page
     _open(ui_page, 1440)
     _seed(ui_page, 0)
     label = ui_page.locator(".moxi-strip-label")
-    item = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button").first
+    item = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button").nth(1)
     expect(label).to_be_hidden()
     item.hover()
     expect(label).to_have_text("Fixture right, 2")
@@ -535,7 +572,7 @@ def test_a_strip_items_count_leaves_its_glyph_readable(ui_page):
     ui_page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {needs: 0,
       sections: [3, 12, 128, 4000].map((count, order) =>
         ({side: "right", id: `count-${count}`, title: `Count ${count}`, icon: "done", order, count}))}}))""")
-    items = ui_page.locator("#moxi-side-right .moxi-strip").get_by_role("button")
+    items = ui_page.locator("#moxi-side-right .moxi-strip button[data-counted]")
     expect(items).to_have_text(["3", "12", "128", "999+"])
     expect(items.last).to_have_accessible_name("Count 4000, 4000")
     for item in items.all():
@@ -588,19 +625,37 @@ def test_the_desk_layout_is_as_wide_as_its_room_between_the_sides(desk_shell, ui
     _expect_column(page, 60, named=_DESK)
 
 
-def test_the_frame_draws_its_rule_only_with_no_band_and_no_line_above_it(desk_shell, ui_contexts):
+def test_the_desk_column_narrows_beside_options_while_600_px_of_the_page_area_stay(desk_shell, ui_contexts):
+    page = ui_contexts(desk_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    _open(page, 1280)
+    expect(page.get_by_role("button", name="Act on tools")).to_be_visible()
+    _seed(page, 0)
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    # The options panel reaches 356 px past the right side's strip, which leaves 600.
+    _options(page, 400)
+    _expect_area(page, _LEFT + _STRIP)
+    _expect_column(page, 400 - _STRIP, named=_DESK)
+    # One pixel less, and the panel lies over the page.
+    page.set_viewport_size({"width": 1279, "height": 900})
+    _expect_area(page, _LEFT + _STRIP)
+    _expect_column(page, named=_DESK)
+
+
+def test_the_frame_draws_no_rule_of_its_own_and_starts_on_the_line_above_it(desk_shell, ui_contexts):
     page = ui_contexts(desk_shell, viewport={"width": 1440, "height": 900}).pages[0]
     _open(page, 1440)
     _seed(page, 0)
     body, band = page.locator(".moxi-body"), page.locator("#moxi-pages")
     expect(band).to_be_visible()
     expect(body).to_have_css("border-top-width", "0px")
+    # With the band hidden the top line's own edge is the one above the frame.
     press(page.locator("#moxi-pages-button"))
     expect(band).to_be_hidden()
-    expect(body).to_have_css("border-top-width", "1px")
+    expect(body).to_have_css("border-top-width", "0px")
     line, frame = page.locator(".moxi-top").bounding_box(), body.bounding_box()
     assert line is not None and frame is not None
-    _near(frame["y"] - (line["y"] + line["height"]), 12, "room under the top line")
+    _near(frame["y"], line["y"] + line["height"], "the frame's top")
     page.evaluate("""() => { const line = document.querySelector("#moxi-review");
       line.textContent = "One line more"; line.hidden = false; }""")
     expect(body).to_have_css("border-top-width", "0px")
@@ -650,3 +705,815 @@ def test_the_open_sides_and_the_strips_clip_nothing(ui_page, ui_clip_check):
     expect(ui_page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
     expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
     ui_clip_check(ui_page)
+
+
+def test_a_side_lying_over_the_page_starts_under_the_top_line_and_each_line_shown_above(ui_page):
+    _open(ui_page, 1024)
+    _seed(ui_page, 0)
+    press(_needs(ui_page))
+    side = ui_page.locator("#moxi-side-right")
+    expect(side).to_have_attribute("data-pose", "over")
+
+    def starts_under(what: str) -> None:
+        # The side's top follows the frame's, which follows the lines above it.
+        frame = ui_page.locator(".moxi-body").bounding_box()
+        top = ui_page.locator(".moxi-top").bounding_box()
+        assert frame["y"] >= top["y"] + top["height"] - 0.5, what
+        ui_page.wait_for_function(
+            "() => Math.abs(document.getElementById('moxi-side-right').getBoundingClientRect().top"
+            " - document.querySelector('.moxi-body').getBoundingClientRect().top) < 0.5", timeout=5_000)
+        # One edge between the side and what is above it: the side draws no top edge.
+        assert side.evaluate("el => getComputedStyle(el).borderTopWidth") == "0px", what
+
+    starts_under("with the band")
+    ui_page.evaluate("""() => { const line = document.getElementById("moxi-band");
+      line.hidden = false; line.textContent = "Message"; }""")
+    starts_under("with a line under the band")
+    ui_page.locator("#moxi-pages-button").click()
+    expect(ui_page.locator("#moxi-pages")).to_be_hidden()
+    starts_under("with the band hidden")
+
+
+# --- a module's right section: the tiles over one feed -----------------------------------
+
+#: The fixture's right section and a row the shell refuses, on the desk.
+_FEED = _TOOLS + """
+COMPONENTS["agents"] = {"script": "agents.js", "title": "Fixture agents", "doc": "Agents, silent",
+                        "contract": 1, "place": "block", "home": True, "home_as": "agents"}
+COMPONENTS["feed"] = {"script": "feed.js", "title": "Fixture feed", "doc": "The feed's items",
+                      "contract": 1, "place": "block", "panel": "right", "icon": "start", "order": 10}
+COMPONENTS["broken"] = {"script": "missing.js", "title": "Fixture broken", "doc": "Refused",
+                        "contract": 1, "place": "block", "home": True, "home_as": "row"}
+"""
+
+#: The section sends `window.moxiFixtureFeed` when placed, and each `moxi-fixture-feed`.
+_FEED_JS = """customElements.define("moxi-fixture-feed", class extends HTMLElement {
+  connectedCallback() {
+    const send = (detail) => this.dispatchEvent(new CustomEvent("moxi-panel-feed", {detail, bubbles: true, composed: true}));
+    if (window.moxiFixtureFeed !== undefined) send(window.moxiFixtureFeed);
+    this.told = (event) => send(event.detail);
+    window.addEventListener("moxi-fixture-feed", this.told);
+  }
+  disconnectedCallback() { window.removeEventListener("moxi-fixture-feed", this.told); }
+});
+"""
+
+_QUESTION = {"one": "question", "many": "questions"}
+_ROWS = {
+    "row-one": {"parts": [{"text": "Mail for 2 names", "heavy": True}], "needs": 20},
+    "row-two": {"parts": [{"text": "2 questions"}], "needs": 20, "items": [
+        {"key": "q1", "title": "Pick a layout", "words": "waits for an answer", "noun": _QUESTION},
+        {"key": "q2", "title": "Pick a colour", "words": "waits for an answer", "noun": _QUESTION}]},
+}
+
+#: Sends the feed: `jobs` job items in one minute, then three items out of time order.
+_SEND = """(jobs) => {
+  const now = Date.now();
+  const at = (ms) => new Date(now - ms).toISOString();
+  const minute = Math.floor((now - 3_600_000) / 60_000) * 60_000;
+  const items = [
+    {key: "mid", at: at(600_000), kind: "build", title: "round B4", words: "handed in"},
+    {key: "new", at: at(60_000), kind: "launch", title: "planner", words: "launched", href: "/m/ui/modules"},
+    {key: "old", at: at(7_200_000), kind: "landing", title: "round B2", words: "landed by the queue"},
+    {key: "stale", at: at(90_000_000), kind: "build", title: "round B1", words: "too old"},
+  ];
+  for (let n = 0; n < jobs; n += 1) {
+    items.push({key: `job${n}`, at: new Date(minute + n * 1000).toISOString(), kind: "job", title: `job ${n}`, words: "started"});
+  }
+  window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {
+    tiles: [{key: "live", label: "Live", count: 2, words: "builds", opens: "live"}], items,
+  }}));
+}"""
+
+
+@pytest.fixture(scope="module")
+def feed_shell(ui_shells, tmp_path_factory):
+    """The desk with a right section that sends a feed, two rows that need the user, a
+    silent section and a row the shell refuses."""
+    site = fixture_kit.install(tmp_path_factory.mktemp("panels-feed"), main=True)
+    target = site / "moxi_fixture"
+    with (target / "module.py").open("a", encoding="utf-8") as fh:
+        fh.write(_FEED)
+    rows = target / "web" / "rows.js"
+    rows.write_text(f"window.moxiFixtureRows = {json.dumps(_ROWS)};\n" + rows.read_text(encoding="utf-8"),
+                    encoding="utf-8")
+    for name in ("tools", "agents"):
+        (target / "web" / f"{name}.js").write_text(
+            f'import {{ defineRow }} from "./rows.js";\n\ndefineRow("{name}");\n', encoding="utf-8")
+    (target / "web" / "feed.js").write_text(_FEED_JS, encoding="utf-8")
+    return ui_shells(site=[site], leave_out=[found.name for found in modules.scan() if found.name != "ui"])
+
+
+def _feed_page(feed_shell, ui_contexts):
+    page = ui_contexts(feed_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    _kept(page, left_open=False, right_open=True)
+    _open(page, 1440)
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", "docked")
+    return page
+
+
+def _waiting(page):
+    return page.locator('#moxi-side-right .moxi-tile[data-tile="ui:needs"]')
+
+
+def _home_needs(page):
+    return page.locator("moxi-ui-home moxi-ui-home-count").get_by_role("button", name=re.compile(r"needs? you$"))
+
+
+def _same_number(page, number: int) -> None:
+    """The Waiting tile, its strip item, the toggle and Home's line all say `number`."""
+    expect(_waiting(page).locator(".moxi-tile-figure")).to_have_text(str(number))
+    if number == 0:
+        expect(_home_needs(page)).to_have_count(0)
+        expect(page.locator(".moxi-panel-count")).to_be_hidden()
+        return
+    expect(_home_needs(page)).to_have_text(f"{number} need you" if number > 1 else "1 needs you")
+    expect(page.locator(".moxi-panel-count")).to_have_text(str(number))
+
+
+@pytest.mark.parametrize("path", [LANDING_PATH, "/m/fixture/"])
+def test_a_page_away_from_home_leaves_the_rounds_panel_server_idle(
+        path, ui_shells, fixture_site, ui_contexts):
+    if not modules.present("rounds"):
+        pytest.skip("Rounds is not installed")
+    leave_out = [entry.name for entry in modules.installed() if entry.name not in {"rounds", "ui"}]
+    shell = ui_shells(site=[fixture_site], leave_out=leave_out)
+    page = ui_contexts(shell).pages[0]
+    page.goto(path)
+    name = "moxi-fixture-page" if path == "/m/fixture/" else "moxi-ui-page"
+    expect(page.locator(f"#moxi-panel > {name}")).to_be_attached()
+    settled(page, wait_ms=_FIRST_HOME_MS)
+    expect(page.locator(".moxi-panel-host")).to_have_count(0)
+    assert shell.server("rounds") is None
+
+
+def test_home_removes_a_panel_block_and_places_it_once_again_on_return(feed_shell, ui_contexts):
+    page = ui_contexts(feed_shell).pages[0]
+    _kept(page, right=380, left_open=False, right_open=True)
+    _open(page, 1440)
+    page.evaluate(_SEND, 0)
+    side = page.locator("#moxi-side-right")
+    live = side.locator('[data-tile="fixture:live"] .moxi-tile-figure')
+    block = page.locator("moxi-fixture-feed")
+    expect(live).to_have_text("2")
+    expect(block).to_have_count(1)
+    pages = page.locator("#moxi-pages")
+    pages.get_by_role("link", name="Fixture", exact=True).click()
+    expect(page.locator("moxi-fixture-page")).to_be_visible()
+    expect(block).to_have_count(0)
+    page.evaluate("""() => { window.moxiFixtureFeed = {
+      tiles: [{key: "live", label: "Live", count: 5, words: "builds", opens: "live"}]
+    }; }""")
+    pages.get_by_role("link", name="Home", exact=True).click()
+    expect(live).to_have_text("5")
+    expect(block).to_have_count(1)
+    expect(side).to_have_attribute("data-pose", "docked")
+    _expect_side(page, "right", 380)
+
+
+def test_a_right_section_shows_its_tile_and_its_feed_in_time_order(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    tiles = page.locator("#moxi-side-right .moxi-tile")
+    expect(tiles).to_have_count(1)
+    page.evaluate(_SEND, 0)
+    expect(tiles).to_have_count(2)
+    expect(tiles.nth(1)).to_contain_text("Live")
+    expect(tiles.nth(1).locator(".moxi-tile-figure")).to_have_text("2")
+    press(page.locator('#moxi-side-right [role="tab"][data-filter="all"]'))
+    items = page.locator("#moxi-side-right .moxi-feed-list > li")
+    expect(items).to_have_count(3)
+    # The titles start in one column, a line that opens something included.
+    linked, plain = (page.locator(f'#moxi-side-right li[data-item="fixture:{key}"]') for key in ("new", "mid"))
+    room = [line.locator(".moxi-feed-title").bounding_box()["x"] - time["x"] - time["width"]
+            for line in (linked, plain) for time in [line.locator(".moxi-feed-time").bounding_box()]]
+    _near(room[0], room[1], "the room before a linked line's title")
+    assert [item.get_attribute("data-item") for item in items.all()] == [
+        "fixture:new", "fixture:mid", "fixture:old"]
+    # Live holds builds, landings, jobs and launches; a click on its tile shows it.
+    press(tiles.nth(1))
+    expect(page.locator('#moxi-side-right [role="tab"][data-filter="live"]')).to_have_attribute("aria-selected", "true")
+    expect(items).to_have_count(3)
+    # A line with a shell path moves within the document.
+    press(page.locator('#moxi-side-right li[data-item="fixture:new"] a'))
+    expect(page).to_have_url(re.compile(r"/m/ui/modules$"))
+
+
+def test_thirty_items_of_one_kind_in_a_minute_fold_to_one_line_that_unfolds(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    page.evaluate(_SEND, 30)
+    press(page.locator('#moxi-side-right [role="tab"][data-filter="all"]'))
+    items = page.locator("#moxi-side-right .moxi-feed-list > li")
+    expect(items).to_have_count(4)
+    fold = page.locator("#moxi-side-right li[data-fold] button")
+    expect(fold).to_have_count(1)
+    expect(fold).to_contain_text("30 jobs started")
+    press(fold)
+    expect(items).to_have_count(33)
+    # The focus is put inside the side's scroller, so Page Down scrolls it.
+    page.set_viewport_size({"width": 1440, "height": 500})
+    assert page.evaluate(_OPEN, "all") is True
+    tab = page.locator('#moxi-side-right [role="tab"][data-filter="all"]')
+    expect(tab).to_be_focused()
+    scroller = page.locator("#moxi-side-right .moxi-open")
+    page.keyboard.press("PageDown")
+    page.wait_for_function("() => document.querySelector('#moxi-side-right .moxi-open').scrollTop > 0")
+    # The key's smooth scroll has to end first, or it moves on after the click below.
+    scroller.evaluate("""(node) => new Promise((done) => {
+      let last = -1;
+      const look = () => {
+        if (node.scrollTop === last) return done();
+        last = node.scrollTop;
+        setTimeout(look, 150);
+      };
+      look();
+    })""")
+    # Scrolled away from the top, a new item waits behind `N new`.
+    page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {items: [
+      {key: "fresh", at: new Date().toISOString(), kind: "launch", title: "fresh", words: "launched"}]}}))""")
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_have_text("1 new")
+    expect(page.locator('#moxi-side-right li[data-item="fixture:fresh"]')).to_have_count(0)
+    press(page.locator("#moxi-side-right .moxi-feed-new"))
+    expect(page.locator('#moxi-side-right li[data-item="fixture:fresh"]')).to_have_count(1)
+    assert scroller.evaluate("(node) => node.scrollTop") == 0
+    # Far down the list the button is in sight, and the line being read stays where it is.
+    scroller.evaluate("(node) => { node.scrollTop = 700; }")
+    read = page.locator('#moxi-side-right li[data-item="fixture:job5"]')
+    before = read.bounding_box()["y"]
+    page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-feed", {detail: {items: [
+      {key: "later", at: new Date().toISOString(), kind: "launch", title: "later", words: "launched"}]}}))""")
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_have_text("1 new")
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_be_in_viewport(ratio=1)
+    _near(read.bounding_box()["y"], before, "the line being read")
+    # Scrolled back to the top by hand, what waited comes in without a click.
+    scroller.evaluate("(node) => { node.scrollTop = 0; }")
+    expect(page.locator('#moxi-side-right li[data-item="fixture:later"]')).to_have_count(1)
+    expect(page.locator("#moxi-side-right .moxi-feed-new")).to_be_hidden()
+
+
+def test_the_waiting_tile_shows_homes_number_at_every_report(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    # Two rows need the user; the agents section stays silent and the broken row was refused.
+    _same_number(page, 3)
+    expect(_waiting(page).locator(".moxi-tile-words")).to_have_text("2 questions, 1 other · couldn't read Fixture broken")
+    tell = """(detail) => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail}))"""
+    three = {"parts": [{"text": "3 questions"}], "needs": 20, "items": [
+        {"key": f"q{n}", "title": f"Question {n}", "words": "waits", "noun": _QUESTION} for n in range(3)]}
+    page.evaluate(tell, {"row": "row-two", "report": three})
+    _same_number(page, 4)
+    page.evaluate(tell, {"row": "row-one", "report": None})
+    _same_number(page, 3)
+    expect(_waiting(page).locator(".moxi-tile-words")).to_have_text("3 questions · couldn't read Fixture broken")
+    page.evaluate(tell, {"row": "row-two", "report": None})
+    _same_number(page, 0)
+    # The Needs you filter lists what Home counts, in Home's order.
+    page.evaluate(tell, {"row": "row-two", "report": three})
+    press(page.locator('#moxi-side-right [role="tab"][data-filter="needs"]'))
+    expect(page.locator("#moxi-side-right .moxi-feed-list > li")).to_have_count(3)
+    expect(page.locator("#moxi-side-right .moxi-feed-list > li").first).to_contain_text("Question 0")
+
+
+def test_a_feed_that_comes_after_home_opened_leaves_the_focus_where_it_was(feed_shell, ui_contexts):
+    page = _feed_page(feed_shell, ui_contexts)
+    act = page.get_by_role("button", name="Act on tools")
+    act.focus()
+    page.evaluate(_SEND, 30)
+    expect(page.locator("#moxi-side-right .moxi-tile")).to_have_count(2)
+    expect(act).to_be_focused()
+    page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-fixture-row", {detail: {row: "row-one",
+      report: {parts: [{text: "Mail"}], needs: 20}}}))""")
+    _same_number(page, 3)
+    expect(act).to_be_focused()
+
+
+# --- the panel keys ------------------------------------------------------------------------
+
+#: A keydown of `key` with the modifiers given, at the element that holds the focus, inside
+#: shadow roots too; true when the page took it. `altGraph` sets what
+#: `getModifierState("AltGraph")` answers, as AltGr does on Windows.
+_KEY = """([key, mods]) => {
+  let at = document.activeElement ?? document.body;
+  while (at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+  const event = new KeyboardEvent("keydown", {
+    key, bubbles: true, composed: true, cancelable: true, ctrlKey: mods.ctrl === true,
+    altKey: mods.alt === true, metaKey: mods.meta === true, shiftKey: mods.shift === true,
+    modifierAltGraph: mods.altGraph === true,
+  });
+  if (mods.altGraph === true && !event.getModifierState("AltGraph")) throw new Error("no AltGraph state");
+  at.dispatchEvent(event);
+  return event.defaultPrevented;
+}"""
+
+
+def _key(page, key: str, **mods: bool) -> bool:
+    return page.evaluate(_KEY, [key, mods])
+
+
+def _poses(page) -> tuple[str, str]:
+    return _pose(page, "left"), _pose(page, "right")
+
+
+def _expect_poses(page, left: str, right: str) -> None:
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", left)
+    expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", right)
+
+
+def _calm(page) -> None:
+    """The focus on the page's body, out of every field and control."""
+    page.evaluate("""() => {
+      let at = document.activeElement;
+      while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+      at?.blur();
+    }""")
+
+
+def test_the_brackets_open_and_close_each_side_and_the_backslash_both(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    expect(ui_page.locator("html")).to_have_attribute("data-panel-keys", "on")
+    expect(_pinned(ui_page)).to_have_attribute("title", "Pinned panel  [")
+    expect(_needs(ui_page)).to_have_attribute("title", "Needs you panel  ]")
+    _calm(ui_page)
+    expect(ui_page.locator("body")).to_be_focused()
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "strip", "docked")
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "docked", "docked")
+    _expect_area(ui_page, _LEFT + _RIGHT)
+    _expect_column(ui_page)
+    # The backslash closes both, then brings both back.
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "docked", "docked")
+    # It brings back only what was open, and the close is kept like a toggle's.
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.keyboard.press("\\")
+    ui_page.reload()
+    expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+    settled(ui_page)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "strip", "strip")
+    # The toggles still work, and a key with nothing to do is left to the page.
+    press(_pinned(ui_page))
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.set_viewport_size({"width": 700, "height": 900})
+    expect(ui_page.locator(".moxi-side")).to_have_count(0)
+    _calm(ui_page)
+    assert _key(ui_page, "[") is False and _key(ui_page, "\\") is False
+
+
+def test_altgr_and_option_type_the_keys_and_ctrl_alone_or_meta_leave_them_to_the_browser(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    _calm(ui_page)
+    # Windows reports AltGr as Ctrl and Alt, with AltGraph on.
+    assert _key(ui_page, "[", ctrl=True, alt=True, altGraph=True) is True
+    _expect_poses(ui_page, "strip", "strip")
+    assert _key(ui_page, "]", ctrl=True, alt=True, altGraph=True) is True
+    _expect_poses(ui_page, "strip", "docked")
+    # macOS reports Option as Alt, not as AltGraph, and Shift is not read.
+    assert _key(ui_page, "[", alt=True) is True
+    _expect_poses(ui_page, "docked", "docked")
+    assert _key(ui_page, "\\", alt=True, shift=True) is True
+    _expect_poses(ui_page, "strip", "strip")
+    # Ctrl+[, Ctrl+Alt without AltGraph, and Meta are the browser's.
+    for mods in ({"ctrl": True}, {"ctrl": True, "alt": True}, {"meta": True}, {"meta": True, "alt": True},
+                 {"meta": True, "ctrl": True, "altGraph": True}):
+        assert _key(ui_page, "[", **mods) is False, mods
+        assert _key(ui_page, "\\", **mods) is False, mods
+    _expect_poses(ui_page, "strip", "strip")
+    # A key that only looks like one is not one.
+    for key in ("{", "}", "|", "BracketLeft"):
+        assert _key(ui_page, key) is False, key
+    _expect_poses(ui_page, "strip", "strip")
+
+
+def test_a_key_typed_in_a_text_field_goes_to_the_field(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.locator("moxi-ui-home").locator(".spot").evaluate(
+        """(section) => {
+          const field = document.createElement("input");
+          field.dataset.typed = "";
+          const text = document.createElement("div");
+          text.contentEditable = "true";
+          text.dataset.edited = "";
+          section.firstElementChild.append(field, text);
+        }""")
+    field = ui_page.locator("moxi-ui-home").locator("input[data-typed]")
+    field.focus()
+    ui_page.keyboard.type("[]\\pP")
+    expect(field).to_have_value("[]\\pP")
+    assert _key(ui_page, "[", ctrl=True, alt=True, altGraph=True) is False
+    edited = ui_page.locator("moxi-ui-home").locator("[data-edited]")
+    edited.focus()
+    ui_page.keyboard.type("[]")
+    expect(edited).to_have_text("[]")
+    for tag, attrs in (("textarea", {}), ("select", {}), ("input", {"type": "search"}),
+                       ("input", {"type": "number"})):
+        field = ui_page.evaluate_handle("""([tag, attrs]) => {
+          const field = document.createElement(tag);
+          for (const [name, value] of Object.entries(attrs)) field.setAttribute(name, value);
+          document.body.append(field);
+          field.focus();
+          return field;
+        }""", [tag, attrs])
+        assert _key(ui_page, "[") is False, (tag, attrs)
+        field.evaluate("(node) => node.remove()")
+    _expect_poses(ui_page, "docked", "strip")
+
+
+def test_an_input_in_the_svg_namespace_does_not_claim_panel_keys(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    assert ui_page.evaluate("""() => {
+      const input = document.createElementNS("http://www.w3.org/2000/svg", "input");
+      document.body.append(input);
+      return !input.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "[", bubbles: true, composed: true, cancelable: true,
+      }));
+    }""")
+    _expect_poses(ui_page, "strip", "strip")
+
+
+@pytest.mark.parametrize("host_takes_focus", [False, True], ids=["hidden-focus", "editor-claims-key"])
+def test_a_closed_shadow_editor_keeps_all_four_panel_keys(ui_page, host_takes_focus):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    editor = ui_page.evaluate_handle("""(hostTakesFocus) => {
+      const host = document.createElement("div");
+      host.setAttribute("role", "listitem");
+      const root = host.attachShadow({mode: "closed"});
+      const input = document.createElement("input");
+      const pin = document.createElement("moxi-ui-pin");
+      input.dataset.presses = "0";
+      pin.toggle = () => { input.dataset.presses = String(Number(input.dataset.presses) + 1); };
+      if (hostTakesFocus) {
+        host.tabIndex = 0;
+        input.addEventListener("keydown", (event) => {
+          if (["[", "]", String.fromCharCode(92), "p", "P"].includes(event.key)) event.stopPropagation();
+        });
+      }
+      root.append(input, document.createElement("slot"));
+      host.append(pin);
+      document.body.append(host);
+      input.focus();
+      return input;
+    }""", host_takes_focus)
+    ui_page.keyboard.type("[]\\pP")
+    assert editor.evaluate("(input) => [input.value, input.dataset.presses]") == ["[]\\pP", "0"]
+    _expect_poses(ui_page, "docked", "strip")
+
+
+def test_panel_keys_work_with_focus_on_an_implicit_scroll_stop(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    ui_page.evaluate("""() => {
+      const before = document.createElement("button");
+      before.textContent = "Before the scroll area";
+      const scroll = document.createElement("div");
+      scroll.dataset.scrollStop = "";
+      Object.assign(scroll.style, {overflow: "auto", height: "40px"});
+      const content = document.createElement("div");
+      content.style.height = "120px";
+      scroll.append(content);
+      document.body.append(before, scroll);
+    }""")
+    scroll = ui_page.locator("[data-scroll-stop]")
+    expect(scroll).not_to_have_attribute("tabindex", re.compile(".*"))
+    ui_page.get_by_role("button", name="Before the scroll area").focus()
+    ui_page.keyboard.press("Tab")
+    expect(scroll).to_be_focused(timeout=3000)
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "strip", "strip")
+
+
+def test_a_held_key_acts_once_and_none_acts_in_a_modal_dialog(ui_page):
+    _open(ui_page, 1440)
+    _seed(ui_page, 0)
+    _expect_poses(ui_page, "docked", "strip")
+    _calm(ui_page)
+    # Down again without an up is the browser's repeat of a held key.
+    for _ in range(4):
+        ui_page.keyboard.down("[")
+    ui_page.keyboard.up("[")
+    _expect_poses(ui_page, "strip", "strip")
+    ui_page.locator("moxi-ui-home").locator(".spot").evaluate(
+        """(section) => {
+          const dialog = document.createElement("dialog");
+          dialog.dataset.over = "";
+          dialog.append(document.createElement("button"));
+          section.firstElementChild.append(dialog);
+          dialog.showModal();
+        }""")
+    dialog = ui_page.locator("moxi-ui-home").locator("dialog[data-over]")
+    expect(dialog.locator("button")).to_be_focused()
+    for key in ("[", "]", "\\"):
+        ui_page.keyboard.press(key)
+    _expect_poses(ui_page, "strip", "strip")
+    dialog.evaluate("(node) => { node.close(); node.remove(); }")
+    _calm(ui_page)
+    ui_page.keyboard.press("[")
+    _expect_poses(ui_page, "docked", "strip")
+
+
+def test_escape_closes_the_options_panel_before_a_side_lying_under_it(ui_page):
+    _open(ui_page, 1024)
+    _seed(ui_page, 0)
+    _calm(ui_page)
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "docked", "over")
+    _options(ui_page, 400)
+    # A stand-in for the options panel: while open, it takes the Escape typed in it and
+    # closes, as the launch box's does.
+    piece = ui_page.locator("moxi-ui-home").locator("[data-options]")
+    piece.evaluate(
+        """(piece) => {
+          piece.tabIndex = 0;
+          let open = true;
+          piece.addEventListener("keydown", (event) => {
+            if (event.key !== "Escape" || !open) return;
+            open = false;
+            event.stopPropagation();
+            piece.dispatchEvent(new CustomEvent("moxi-home-side", {
+              detail: { width: 0 }, bubbles: true, composed: true,
+            }));
+          });
+        }""")
+    # While it is open, ] does nothing and the backslash takes the left side alone; the
+    # right side stays open, and docks in the room the left one leaves.
+    _calm(ui_page)
+    assert _key(ui_page, "]") is False
+    _expect_poses(ui_page, "docked", "over")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "strip", "docked")
+    ui_page.keyboard.press("\\")
+    _expect_poses(ui_page, "docked", "over")
+    # Escape outside it leaves the side under it, and the shell's own Escape waits.
+    ui_page.keyboard.press("Escape")
+    _expect_poses(ui_page, "docked", "over")
+    piece.focus()
+    ui_page.keyboard.press("Escape")
+    _expect_poses(ui_page, "docked", "over")
+    ui_page.keyboard.press("Escape")
+    _expect_poses(ui_page, "docked", "strip")
+    _calm(ui_page)
+    ui_page.keyboard.press("]")
+    _expect_poses(ui_page, "docked", "over")
+
+
+def _keys_off(page) -> None:
+    """On Home with the keys off: none of `[`, `]` and `\\` acts, and no tooltip names them."""
+    expect(page.locator("html")).to_have_attribute("data-panel-keys", "off")
+    expect(_pinned(page)).to_have_attribute("title", "Pinned panel")
+    expect(_needs(page)).to_have_attribute("title", "Needs you panel")
+    before = _poses(page)
+    _calm(page)
+    for key in ("[", "]", "\\"):
+        assert _key(page, key) is False, key
+        assert _key(page, key, ctrl=True, alt=True, altGraph=True) is False, key
+        assert _key(page, key, alt=True) is False, key
+    assert _poses(page) == before
+    # Every act keeps its button.
+    press(_pinned(page))
+    expect(page.locator("#moxi-side-left")).not_to_have_attribute("data-pose", before[0])
+    press(_needs(page))
+    expect(page.locator("#moxi-side-right")).not_to_have_attribute("data-pose", before[1])
+
+
+def test_with_panel_keys_off_the_keys_do_nothing_after_a_save_and_after_a_reload(ui_page, ui_shell):
+    try:
+        ui_page.set_viewport_size({"width": 1440, "height": 900})
+        ui_page.goto("/m/ui/settings/ui")
+        view = ui_page.locator("#moxi-panel > moxi-ui-page moxi-ui-settings")
+        # Panel keys is not one of the common settings: it waits under More.
+        view.locator("[data-part=more]").get_by_role("button", name="Show").click()
+        row = view.locator(".set[data-key='panels.keys']")
+        expect(row).to_contain_text("Panel keys")
+        switch = row.locator("[role=switch][data-control='panels.keys']")
+        expect(switch).to_have_attribute("aria-checked", "true")
+        switch.click()
+        view.locator("[data-part=save]").get_by_role("button", name="Save", exact=True).click()
+        # The save sets the root at once, and the tab's Home follows with no reload.
+        expect(ui_page.locator("html")).to_have_attribute("data-panel-keys", "off")
+        ui_page.locator("#moxi-pages a").filter(has_text=re.compile(r"^Home$")).first.click()
+        expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+        settled(ui_page, wait_ms=_FIRST_HOME_MS)
+        _seed(ui_page, 0)
+        _keys_off(ui_page)
+        # A reload serves the document with the keys off.
+        ui_page.reload()
+        expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+        settled(ui_page)
+        _seed(ui_page, 0)
+        _keys_off(ui_page)
+        # Turned on again, the tooltips name the keys and the keys act.
+        assert ui_shell.moxi("config", "unset", "ui", "panels.keys").returncode == 0
+        ui_page.reload()
+        expect(ui_page.locator("moxi-ui-home")).to_be_attached()
+        settled(ui_page)
+        _seed(ui_page, 0)
+        expect(_pinned(ui_page)).to_have_attribute("title", "Pinned panel  [")
+        before = _pose(ui_page, "left")
+        _calm(ui_page)
+        ui_page.keyboard.press("[")
+        expect(ui_page.locator("#moxi-side-left")).not_to_have_attribute("data-pose", before)
+    finally:
+        ui_shell.moxi("config", "unset", "ui", "panels.keys")
+
+
+@pytest.fixture(scope="module")
+def keys_shell(ui_shells, tmp_path_factory):
+    """A shell over a fixture that announces the kind `round`, whose page draws rows with
+    the control."""
+    return ui_shells(site=[_site(tmp_path_factory, "keys-site", _ROUNDS)], leave_out=_others())
+
+
+@pytest.fixture
+def keys_page(keys_shell, ui_contexts):
+    """A page signed in to `keys_shell`, with no pin kept and the keys on."""
+    keys_shell.moxi("config", "unset", "ui", "panels.keys")
+    session = keys_shell.session()
+    status, value = session.get("/m/ui/api/pins")
+    assert status == 200
+    for item in value["pins"]:
+        session.post("/m/ui/api/pin", {"act": "remove", "kind": item["kind"], "key": item["key"]})
+    return ui_contexts(keys_shell).pages[0]
+
+
+def _pins(shell) -> list[str]:
+    status, value = shell.session().get("/m/ui/api/pins")
+    assert status == 200
+    return [f"{item['kind']}:{item['key']}" for item in value["pins"]]
+
+
+def _rows(page, route: str) -> None:
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"/m/fixture/{route}")
+    expect(page.locator("moxi-fixture-page")).to_be_attached()
+    settled(page, wait_ms=_FIRST_HOME_MS)
+
+
+def _pin_button(page, name: str):
+    return page.get_by_role("button", name=name, exact=True)
+
+
+def test_p_pins_and_unpins_the_focused_row_through_its_control(keys_page, keys_shell):
+    _rows(keys_page, "rows")
+    row = keys_page.locator('li[data-key="r1"]')
+    expect(_pin_button(keys_page, "Pin Round 1")).to_be_attached()
+    row.focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r1"]
+    expect(keys_page.locator("moxi-ui-toasts .toast")).to_contain_text("Pinned Round 1.")
+    # With Shift too, and on the control itself.
+    keys_page.keyboard.press("Shift+P")
+    expect(_pin_button(keys_page, "Pin Round 1")).to_be_attached()
+    assert _pins(keys_shell) == []
+    _pin_button(keys_page, "Pin Round 3").focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 3")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r3"]
+    # Ctrl+P and Meta+P are the browser's, and pin nothing.
+    row.focus()
+    assert _key(keys_page, "p", ctrl=True) is False
+    assert _key(keys_page, "p", meta=True) is False
+    assert _pins(keys_shell) == ["round:r3"]
+    # No row holds the focus: nothing.
+    _calm(keys_page)
+    assert _key(keys_page, "p") is False
+    assert _pins(keys_shell) == ["round:r3"]
+
+
+def test_p_on_a_row_without_a_control_does_nothing(keys_page, keys_shell):
+    _rows(keys_page, "plain")
+    asked: list[str] = []
+    keys_page.on("request", lambda request: asked.append(request.url) if "/api/pin" in request.url else None)
+    keys_page.locator('li[data-key="r1"]').focus()
+    assert _key(keys_page, "p") is False
+    keys_page.keyboard.press("P")
+    keys_page.wait_for_timeout(300)
+    assert [url for url in asked if url.endswith("/api/pin")] == []
+    assert _pins(keys_shell) == []
+
+
+@pytest.mark.parametrize("own_pin", [False, True], ids=["child-only", "one-per-row"])
+def test_p_acts_only_on_the_focused_rows_own_control(keys_page, keys_shell, own_pin):
+    _rows(keys_page, "rows")
+    parent = keys_page.locator('li[data-key="r1"]')
+    child = keys_page.locator('li[data-key="r2"]')
+    parent.evaluate("""(parent, ownPin) => {
+      if (!ownPin) parent.querySelector("moxi-ui-pin").remove();
+      const child = parent.parentElement.querySelector('[data-key="r2"]');
+      const list = document.createElement("ul");
+      list.append(child);
+      parent.prepend(list);
+    }""", own_pin)
+    parent.focus()
+    assert _key(keys_page, "p") is own_pin
+    if own_pin:
+        expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    expect(_pin_button(keys_page, "Pin Round 2")).to_be_attached()
+    assert _pins(keys_shell) == (["round:r1"] if own_pin else [])
+
+    child.focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 2")).to_be_attached()
+    assert set(_pins(keys_shell)) == ({"round:r1", "round:r2"} if own_pin else {"round:r2"})
+
+
+def test_p_pins_the_focused_rows_slotted_control(keys_page, keys_shell):
+    _rows(keys_page, "rows")
+    keys_page.locator('li[data-key="r1"]').evaluate("""(original) => {
+      const host = document.createElement("div");
+      const root = host.attachShadow({mode: "open"});
+      const row = document.createElement("div");
+      row.setAttribute("role", "row");
+      row.setAttribute("aria-label", "Slotted round");
+      row.tabIndex = 0;
+      const slot = document.createElement("slot");
+      const nested = document.createElement("div");
+      nested.setAttribute("role", "row");
+      nested.append(original.parentElement.querySelector('li[data-key="r2"] moxi-ui-pin'));
+      row.append(slot);
+      root.append(row);
+      host.append(nested, original.querySelector("moxi-ui-pin"));
+      original.replaceWith(host);
+    }""")
+    keys_page.get_by_role("row", name="Slotted round").focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    expect(_pin_button(keys_page, "Pin Round 2")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r1"]
+
+
+def test_p_pins_a_kit_table_row_from_its_chevron(keys_page, keys_shell):
+    _rows(keys_page, "rows")
+    keys_page.locator('li[data-key="r1"]').evaluate("""(original) => {
+      const row = document.createElement("moxi-ui-row");
+      row.setAttribute("layout", "table");
+      row.setAttribute("name", "Round 1");
+      row.setAttribute("toggles", "");
+      const cell = document.createElement("div");
+      cell.slot = "cell";
+      cell.append(original.querySelector("moxi-ui-pin"));
+      row.append(cell);
+      original.append(row);
+    }""")
+    keys_page.get_by_role("button", name="Open Round 1").focus()
+    keys_page.keyboard.press("p")
+    expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+    assert _pins(keys_shell) == ["round:r1"]
+
+
+def test_p_on_a_row_of_pinned_unpins_it_and_the_focus_goes_on(keys_page, keys_shell):
+    session = keys_shell.session()
+    for key in ("r1", "r2"):
+        status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": key, "label": f"Round {key[1]}"})
+        assert status == 200
+    keys_page.set_viewport_size({"width": 1280, "height": 900})
+    keys_page.goto("/m/ui/")
+    expect(keys_page.locator("moxi-ui-home")).to_be_attached()
+    settled(keys_page, wait_ms=_FIRST_HOME_MS)
+    left = keys_page.locator("#moxi-side-left")
+    expect(left).to_have_attribute("data-pose", "docked")
+    first = left.get_by_role("button", name=re.compile(r"^Unpin Round 1"))
+    expect(first).to_be_attached()
+    first.focus()
+    keys_page.keyboard.press("p")
+    expect(first).to_have_count(0)
+    assert _pins(keys_shell) == ["round:r2"]
+    expect(left.get_by_role("button", name=re.compile(r"^Unpin Round 2"))).to_be_focused()
+
+
+def test_with_panel_keys_off_p_pins_nothing(keys_page, keys_shell):
+    try:
+        assert keys_shell.moxi("config", "set", "ui", "panels.keys", "false").returncode == 0
+        _rows(keys_page, "rows")
+        expect(keys_page.locator("html")).to_have_attribute("data-panel-keys", "off")
+        keys_page.locator('li[data-key="r1"]').focus()
+        assert _key(keys_page, "p") is False
+        keys_page.keyboard.press("P")
+        keys_page.wait_for_timeout(300)
+        assert _pins(keys_shell) == []
+        # The control keeps its press.
+        press(_pin_button(keys_page, "Pin Round 1"))
+        expect(_pin_button(keys_page, "Unpin Round 1")).to_be_attached()
+        assert _pins(keys_shell) == ["round:r1"]
+    finally:
+        keys_shell.moxi("config", "unset", "ui", "panels.keys")

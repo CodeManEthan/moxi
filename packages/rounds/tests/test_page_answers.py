@@ -172,8 +172,10 @@ def test_the_agents_kinds_write_nothing_and_go_in_the_message(rounds, comms, kin
         assert "- atlas/billing-export Q1: When does the export run?" in message
         assert message.endswith(pageacts.NOTHING_TO_RECORD) and receipt.get("command") is None
     else:
+        # B2 is not commissioned yet and the round has no kind, so the command names one.
         assert receipt["command"] == (f"moxi rounds rule {ROUND} --text TEXT --said SAID "
-                                      f"--record {receipt['record']}")
+                                      f"--build-kind KIND --record {receipt['record']}")
+        assert "KIND is the kind of build the round's work is" in message
         assert not message.endswith(pageacts.NOTHING_TO_RECORD)
 
 
@@ -191,8 +193,10 @@ def test_the_command_takes_said_only_where_no_message_carries_the_words(rounds, 
     words = pageacts.command(draft(WORDS, item="B1.M1"), held, record)
     correct = pageacts.command(draft(CORRECT, item="C1"), held, record)
 
-    # Words on an item that is no question are a plain ruling, which names no item.
-    assert words == f"moxi rounds rule {ROUND} --text TEXT{said} --record {record}"
+    # Words on an item that is no question are a plain ruling, which names no item,
+    # and a kind while the round owes one.
+    assert words == (f"moxi rounds rule {ROUND} --text TEXT{said} --build-kind KIND "
+                     f"--record {record}")
     assert correct == (f"moxi rounds rule {ROUND} --text TEXT{said} --supersedes C1 "
                        f"--record {record}")
 
@@ -250,12 +254,13 @@ def corrected(which: str) -> tuple[str, str, str]:
 
 
 def run_unchanged(command: str, text: str, said: str) -> int:
-    """Run a printed command as a lead does, with only `TEXT` and `SAID` filled in."""
+    """Run a printed command as a lead does, with only `TEXT`, `SAID` and `KIND` (as
+    `work`) filled in."""
     from moxi import cli
     words = shlex.split(command)
     assert words[:2] == ["moxi", "rounds"]
-    return cli.main([text if one == pageacts.TEXT else said if one == pageacts.SAID else one
-                     for one in words[1:]])
+    filled = {pageacts.TEXT: text, pageacts.SAID: said, pageacts.KIND: "work"}
+    return cli.main([filled.get(one, one) for one in words[1:]])
 
 
 @pytest.mark.parametrize("which", list(CORRECTED))
@@ -421,12 +426,48 @@ def test_marked_words_on_an_item_that_is_no_question_record_a_plain_ruling(round
     assert commands_in(message) == [receipt["command"]]
     assert f"TEXT names {item}" in message and f"{item} stays open until" in message
     assert pageacts.STAGES in message and "--stages LIST" in message
+    assert "--build-kind KIND --record" in receipt["command"]
+    assert ("  KIND is the kind of build the round's work is, since the round has stages "
+            "not yet commissioned and no kind; leave --build-kind out once it has one. "
+            "The kinds are: red-main (critical): a fix to a red target, ") in message
     assert run_unchanged(receipt["command"], f"{item}: a failed export is retried three "
                          "times.", "retry it three times") == 0
     newest = newest_ruling()
     assert newest["record"] == pointer and newest.get("rules") is None
     assert newest["said"] == "retry it three times" and newest["said_from"] == "typed"
     assert still_open(rounds, item)
+
+
+def test_in_a_round_with_a_kind_words_and_a_taking_back_keep_the_plain_form(rounds, comms):
+    ruling.rule(ROUND, text="The export is nightly.", said="nightly", record=SAID,
+                by="atlas-lead", build_kind="work")
+    taken = ruling.rule(ROUND, item="revoke:C1", record=SAID, by="atlas-lead")
+    words = draft(WORDS, item="B1.M1", text="retry it three times")
+    correct = draft(CORRECT, item=taken.id, text="keep it, as a TSV file")
+
+    said, fixed = send([words, correct], comms=comms, person=True)["receipts"]
+
+    assert said["command"] == (f"moxi rounds rule {ROUND} --text TEXT --said SAID "
+                               f"--record {said['record']}")
+    assert fixed["reason"].endswith(f"Record that ruling with --record {fixed['record']}, "
+                                    "TEXT your wording and SAID the words quoted above.")
+    [message] = comms.to("atlas-lead")
+    assert "KIND" not in message
+    assert run_unchanged(said["command"], "B1.M1: a failed export is retried three times.",
+                         "retry it three times") == 0
+
+
+def test_a_pick_and_an_answer_by_a_ruling_are_recorded_in_a_round_that_owes_a_kind(
+        rounds, comms):
+    from moxi_rounds import level_asks
+
+    assert level_asks.owes_kind(folded(rounds))
+    picked, closed = send([draft(PICK, chose="a"),
+                           draft(ANSWERED_BY, item="Q2", ruling="C1")],
+                          comms=comms)["receipts"]
+
+    assert picked["state"] == closed["state"] == RECORDED
+    assert [one.rules for one in folded(rounds).rulings[-2:]] == ["Q1", "Q2"]
 
 
 def test_unmarked_words_on_a_decision_get_no_command_and_both_ways_out(rounds, comms):
@@ -489,10 +530,13 @@ def test_a_correction_of_a_taking_back_gives_no_command_and_the_pointer_to_rule_
     assert (f"{taken.id} is a taking back, which no second ruling replaces" in receipt["reason"]
             and "what C1 ruled is ruled again" in receipt["reason"]
             and "C1 said: The export is a CSV file." in receipt["reason"]
-            and f"--record {pointer}" in receipt["reason"])
+            and f"--record {pointer} and --build-kind KIND" in receipt["reason"]
+            and "KIND the kind of build the round's work is; the kinds are: red-main "
+                "(critical)" in receipt["reason"])
     [message] = comms.to("atlas-lead")
     assert receipt["reason"] in message and commands_in(message) == []
-    assert run_unchanged(f"moxi rounds rule {ROUND} --text TEXT --said SAID --record {pointer}",
+    assert run_unchanged(f"moxi rounds rule {ROUND} --text TEXT --said SAID --build-kind KIND "
+                         f"--record {pointer}",
                          "The export is a TSV file.", "keep it, as a TSV file") == 0
     assert newest_ruling()["record"] == pointer
 
@@ -585,7 +629,7 @@ def test_with_no_comms_words_keep_the_plain_form_and_a_taking_back_none(rounds):
 
     assert words["state"] == correct["state"] == KEPT
     assert words["fix"] == (f"moxi rounds rule {ROUND} --text TEXT [--said SAID unless PTR "
-                            "is comms:<digits>] --record PTR")
+                            "is comms:<digits>] --build-kind KIND --record PTR")
     assert correct["fix"] is None and "a taking back" in correct["reason"]
 
 

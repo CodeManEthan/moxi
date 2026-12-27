@@ -109,6 +109,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from moxi import files, proc
+from moxi import git as core_git
 from moxi.config import ConfigError
 
 from . import check_line, checking, frames, gitreads, paths, places, write
@@ -121,6 +122,8 @@ _WINDOWS = sys.platform == "win32"
 LANES_DIR = "lanes"
 #: The bare repositories, one per sending machine and project.
 REPOS_DIR = "repos"
+#: What the name of a bare repository still being made ends in (`ensure_bare`).
+MAKING_SUFFIX = ".making"
 #: The run trees, each `<id>` with `<id>.lock` and `<id>.log` beside it.
 TREES_DIR = "trees"
 #: The file in a bare repository holding when each ref was last named by a send.
@@ -429,20 +432,26 @@ def _version_words(found) -> str | None:
 
 # -- the bare repository -----------------------------------------------------------------
 
-def _git(args: list[str], *, cwd: Path | None = None, timeout_s: float = 600.0) -> str:
-    """Run git with `args`, with this process's environment less every `GIT_` variable;
-    its stdout. Raises `RoundsError` with git's words when it fails."""
-    try:
-        done = proc.run(["git", *args], timeout_s=timeout_s, env=gitreads.git_env(),
-                        cwd=cwd)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RoundsError(f"git {shlex.join(args)} could not run: {exc}",
-                          fix_line(host_name())) from None
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode(errors="replace").strip()
-        raise RoundsError(f"git {shlex.join(args)} failed: {said or done.returncode}",
+class NoAnswer(RoundsError):
+    """git could not start, ran past its time limit or was ended before it finished, so
+    what was asked isn't known."""
+
+
+def _git(args: list[str], *, timeout_s: float = 600.0) -> str:
+    """Run git with `args` and no folder, with this process's environment less every
+    `GIT_` variable; its stdout. Raises `NoAnswer` when git gave none, else `RoundsError`
+    with git's words when it fails."""
+    answer = core_git.run(None, *args, timeout_s=timeout_s, env=gitreads.git_env(),
+                          asks=True)
+    if not answer.answered:
+        why = (f"could not run: {answer.error}" if answer.state == core_git.NOT_RUN
+               else gitreads.failure(answer))
+        raise NoAnswer(f"git {shlex.join(args)} {why}", fix_line(host_name()))
+    if not answer.ok:
+        said = answer.err.decode(errors="replace").strip()
+        raise RoundsError(f"git {shlex.join(args)} failed: {said or answer.code}",
                           fix_line(host_name()))
-    return (done.stdout or b"").decode(errors="replace")
+    return answer.shown
 
 
 def held_refs(bare: Path) -> list[str]:
@@ -454,10 +463,24 @@ def held_refs(bare: Path) -> list[str]:
 
 
 def ensure_bare(bare: Path) -> None:
-    """Make the bare repository when it isn't there."""
-    if not (bare / "HEAD").is_file():
-        bare.mkdir(parents=True, exist_ok=True)
-        _git(["init", "--bare", "--quiet", str(bare)])
+    """Make the bare repository when it isn't there whole, under the lock its caller
+    holds. It is made beside its name and renamed there once git is done, so a session that
+    ends in the middle leaves none under that name. One that lacks its `HEAD` or its
+    `objects`, which git reads as no repository, is made anew: it holds nothing the near
+    side doesn't send again. Raises `RoundsError` when it can't be made."""
+    if (bare / "HEAD").is_file() and (bare / "objects").is_dir():
+        return
+    making = bare.with_name(f"{bare.name}{MAKING_SUFFIX}")
+    try:
+        for left in (making, bare):
+            if left.exists():
+                shutil.rmtree(left)
+        making.mkdir(parents=True)
+        _git(["init", "--bare", "--quiet", str(making)])
+        files.replace(making, bare)
+    except OSError as exc:
+        raise RoundsError(f"the lane's repository {bare} could not be made: {exc}",
+                          fix_line(host_name())) from None
 
 
 def _ref_times(bare: Path) -> dict[str, float]:
@@ -494,7 +517,7 @@ def take_bundle(bare: Path, bundle: Path | None, request: Request, *,
     """Fetch `bundle` (None when the near side sent none) into the bare repository,
     then set the build's branch to its tip and the target's branch to its head there,
     and prune idle refs. Raises `RoundsError` when the tip or the target's head is not
-    in it afterwards."""
+    in it afterwards, and `NoAnswer` when git doesn't say."""
     if bundle is not None:
         _git(["--git-dir", str(bare), "fetch", "--quiet", str(bundle),
               "+refs/heads/*:refs/heads/*"])
@@ -506,6 +529,8 @@ def take_bundle(bare: Path, bundle: Path | None, request: Request, *,
     for branch, commit in pairs:
         try:
             _git(["--git-dir", str(bare), "cat-file", "-e", f"{commit}^{{commit}}"])
+        except NoAnswer:
+            raise
         except RoundsError:
             raise RoundsError(f"the commit {commit[:12]} of {branch} is not in what was "
                               "sent", "run the check again; the near side sends what "
@@ -1148,7 +1173,7 @@ def main(*, probe_only: bool = False) -> int:
 __all__ = ["LANES_DIR", "REPOS_DIR", "TREES_DIR", "REF_TIMES_FILE", "PREFLIGHT_TIMEOUT_S",
            "REF_IDLE_DAYS", "TAIL_LINES", "STREAM_POLL_S", "PROBE_EOF_WAIT_S", "PROBE_TREE_S",
            "PROBE_REMOVE_S", "INTERRUPTED",
-           "fix_line", "host_name", "lanes_dir", "repo_dir", "Request", "Unreadable",
+           "fix_line", "host_name", "lanes_dir", "repo_dir", "NoAnswer", "Request", "Unreadable",
            "read_request", "held_refs", "ensure_bare", "prune_refs", "take_bundle",
            "trees_dir", "tree_lock", "tree_log", "sweep", "make_tree", "write_brought",
            "preflight", "stop_first", "serve", "probe", "main"]

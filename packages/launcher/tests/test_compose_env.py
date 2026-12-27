@@ -34,6 +34,7 @@ CALLER = {
     "MOXI_COMMS_NAME": "parent", "MOXI_COMMS_SCOPE": "moxi", "MOXI_COMMSX": "kept",
     "MOXI_TURNS_COMMANDS": "clear", "MOXI_USAGE_ACCOUNT": "parent-account",
     "MOXI_HOME": "/moxi",
+    "MOXI_RUN_UNIT": "demo/run 42 100.0", "INVOCATION_ID": "systemd-owned",
 }
 
 
@@ -43,7 +44,7 @@ def test_the_scrub_takes_claude_names_the_agent_marker_and_each_session_stamp():
     assert common.scrub(CALLER, session_env, is_windows=False) == {
         "PATH": "/usr/bin", "HOME": "/users/u", "LANG": "C.UTF-8",
         "MOXI_LAUNCHER_STATE_HOME": "/state", "MOXI_LAUNCHER_CONFIG_HOME": "/config",
-        "MOXI_COMMSX": "kept", "MOXI_HOME": "/moxi"}
+        "MOXI_COMMSX": "kept", "MOXI_HOME": "/moxi", "INVOCATION_ID": "systemd-owned"}
 
 
 def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays():
@@ -90,8 +91,8 @@ def test_the_scrub_keeps_the_users_claude_configuration_and_sign_in():
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
         "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"}
     assert got["CLAUDE_CONFIG_DIR"] == "/home/u/.claude-work"
-    # The launcher's scrub is the core's, then the modules' stamps.
-    assert got == modules.scrub_claude(caller, is_windows=False)
+    core_scrubbed = modules.scrub_claude(caller, is_windows=False)
+    assert got == {key: value for key, value in core_scrubbed.items() if key != "MOXI_RUN_UNIT"}
 
 
 def test_a_composed_claude_launch_runs_on_the_users_configuration_dir():
@@ -118,7 +119,8 @@ def test_compaction_off_replaces_a_parent_sessions_claude_switch():
 
 def test_on_windows_names_compare_without_case():
     got = common.scrub({"Claude_X": "1", "ai_agent": "x", "Path": "p",
-                        "moxi_launcher_request": "r", "Claude_Config_Dir": "c"},
+                        "moxi_launcher_request": "r", "Claude_Config_Dir": "c",
+                        "moxi_run_unit": "demo/run 42 100.0"},
                        frozenset({"MOXI_LAUNCHER_REQUEST"}), is_windows=True)
     assert got == {"Path": "p", "Claude_Config_Dir": "c"}
 
@@ -300,12 +302,15 @@ def test_the_additions_env_goes_in_only_for_claude_without_comms():
     assert "MOXI_EXTRA" not in wrapped.env
 
 
-def test_the_childs_env_is_the_scrubbed_caller_with_the_stamps():
-    composition = compose.compose({"harness": "claude", "cwd": "/work"}, ctx())
+@pytest.mark.parametrize("target", ["headless", "slot", "terminal"])
+def test_the_childs_env_is_the_scrubbed_caller_with_the_stamps(target):
+    composition = compose.compose({"harness": "claude", "cwd": "/work", "target": target},
+                                  ctx(brief="Check the work."))
     env = common.child_env(CALLER, composition, frozenset({"MOXI_LAUNCHER_REQUEST"}),
                              is_windows=False)
     assert env["MOXI_LAUNCHER_REQUEST"] == "r1" and env["PATH"] == "/usr/bin"
     assert not any(name.startswith("CLAUDE") for name in env) and "AI_AGENT" not in env
+    assert "MOXI_RUN_UNIT" not in env and env["INVOCATION_ID"] == "systemd-owned"
     # A launch records the stamps only, never the caller's environment.
     assert composition.env == {"MOXI_USAGE_WARN_AT": "2x", "MOXI_USAGE_CLI": "off",
                                "MOXI_LAUNCHER_REQUEST": "r1"}

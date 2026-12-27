@@ -696,7 +696,7 @@ def test_header_values_stay_one_line_and_parse(root, tool):
     assert header.fields["projects"] == ["key: one]", "two,three"]
     assert header.fields["project"] == "key: one]"
     found = chathandoffs.check("x", text)
-    assert chathandoffs.heading_items(found.body)["Open"] == 1
+    assert len(chathandoffs.heading_lists(found.body)["Open"]) == 1
 
 
 def test_an_unknown_project_key_is_named_with_projects_installed(root, tool, tmp_path):

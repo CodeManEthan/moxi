@@ -2,9 +2,10 @@
 Codex session with a comms identity, through turns' Codex host.
 
     moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
-                     [--no-policy-directors] [--model M] [--sandbox MODE | --permissions PROFILE]
+                     [--no-policy-directors] [--steered-by WHO] [--lead NAME]
+                     [--model M] [--sandbox MODE | --permissions PROFILE]
                      [--option KEY=VALUE]... [--options-file F]
-                     [--resume THREAD_ID] [--no-window] [--dry-run]
+                     [--resume THREAD_ID] [--no-window] [--comms-tools] [--dry-run]
     moxi comms codex --name NAME [--scope SCOPE | --global] [--director NAME]...
                      [--no-policy-directors] [settings flags] --headless [--exit WHEN]...
                      (--brief TEXT | --brief-file F) [--dry-run]
@@ -46,12 +47,19 @@ What the wrapper does, in order:
      a flag the host would refuse refuses the launch before anything starts (exit 2).
      Before it adds comms' flags it asks the daemon whether it serves comms' tools, since
      the answer decides the network default;
-  2. when the daemon serves the tools, mints the session's token and stamps it with the
-     URL the daemon answered (`MOXI_COMMS_MCP_TOKEN`, `MOXI_COMMS_MCP_URL`) into the
-     environment the adapter and the host get, so the host's launch additions carry
-     comms' MCP server, and layer one names the tools. When it doesn't, the session
-     starts without them, and the wrapper says so. When the agent's shell can't reach
-     comms, it stamps `MOXI_COMMS_SHELL_REACH=off` beside them;
+  2. keeps two facts apart: served, whether the daemon serves the tools, and given,
+     whether this agent gets them: served, and `--comms-tools` passed or the agent's
+     shell not shown to send under the settings as the host will run them, the network
+     default included (`shell_send.answer`). Given, it mints the session's token and
+     stamps it with the URL the daemon answered (`MOXI_COMMS_MCP_TOKEN`,
+     `MOXI_COMMS_MCP_URL`) into the environment the adapter and the host get, so the
+     host's launch additions carry comms' MCP server, and layer one names the tools.
+     Served and not given, the agent sends from its shell and the plan says so. Not
+     served, the session starts without them, and the wrapper says so. When the agent's
+     shell can't reach comms, it stamps `MOXI_COMMS_SHELL_REACH=off`; where the tools
+     are served, it stamps the comms command layer one names, `MOXI_COMMS_COMMAND`; and
+     where the agent has neither the tools nor a shell shown to send, it stamps
+     `MOXI_COMMS_MESSAGE_FILE_DIR=cwd`: its message files stay in its working folder;
   3. makes the session's runtime directory (0700), which holds layer one; the claim
      socket is beside it in comms' runtime directory (`paths.claim_socket`);
   4. forks the session's adapter (`codex.CodexAdapter`). The adapter binds the name with
@@ -62,7 +70,8 @@ What the wrapper does, in order:
      the host never starts under a name the daemon hasn't bound, and the adapter, finding
      nobody waiting for its word, lets the name go;
   5. writes layer one, the thread's developer instructions, to a 0600 file in that
-     directory;
+     directory; a launch that goes without comms' start text
+     (`context.leaves_start_text_out`) gets no file, and its host's line names none;
   6. execs `moxi-turns-codex-host` (found by `moxi.paths.script`, never on PATH) with
      the line and `--instructions-file`. The host keeps this process's pid, so it is the
      session's process in the terminal, and the adapter finds its session with
@@ -92,10 +101,10 @@ What comms adds to the host's settings, so the agent can use comms from its shel
   * with no sandbox and no permission profile named, `--sandbox workspace-write`, a
     roster row's default;
   * on a sandbox (not a permission profile), the `workspace-write` settings: network
-    access, unless the launch or its row sets it, off when the launch carries comms'
-    tools (the agent sends through them; Codex's MCP client runs outside the shell's
-    sandbox) and on when it doesn't (the agent's shell reaches the daemon socket only
-    with it), and the directory the agent's own `comms` writes the record into added to
+    access, unless the launch or its row sets it, off where comms' daemon serves the
+    tools (the agent then sends through them; Codex's MCP client runs outside the
+    shell's sandbox) and on where it doesn't (the agent's shell reaches the daemon socket
+    only with it), and the directory the agent's own `comms` writes the record into added to
     the writable roots.
 
 These give the thread parameters a roster row's `launch_options()` gives.
@@ -127,17 +136,19 @@ from moxi import files as moxi_files
 from .. import directors as directors_mod
 from ..claimhold import CLAIM_SOCKET_ENV
 from ..config import ConfigError
-from ..context import BARE_COMMS, comms_command, own_script
-from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF, TOKEN_ENV
+from ..constants import CODEX_READY_WAIT_S
+from ..context import BARE_COMMS, comms_command, leaves_start_text_out, own_script
+from ..mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
 from ..paths import claim_socket, codex_threads_dir, log_dir
 from ..scoping import GLOBAL, NAME_RE, qualify
 from . import codex_roster
 from . import headless as headless_mod
-from . import hosted_wrapper
+from . import hosted_wrapper, roster_rows
 from .cmdline import batch_refusal
 from .harness import plan_comms, plan_head
 from .hosted_wrapper import _open_log
-from .session import stamp_tools, tools_endpoint, tools_off
+from .session import (add_comms_tools_flag, add_steering_flags, harness_steers, lead_for,
+                      stamp_command, stamp_tools, tools_endpoint, tools_off)
 from .word import BOUND, FAILED, await_word, exit_of, teller, word_for
 
 PROG = "moxi-comms-codex"
@@ -145,7 +156,7 @@ PROG = "moxi-comms-codex"
 HOST = "moxi-turns-codex-host"
 #: How long the wrapper waits for the adapter's word. A launch whose bind isn't answered
 #: in this time ends with `moxi.exit.TEMPFAIL` and never starts the host.
-READY_WAIT = 15.0
+READY_WAIT = CODEX_READY_WAIT_S
 #: The option comms always sets: Codex's multi-agent mode off.
 MULTI_AGENT_OFF = "agents.enabled=false"
 #: The sandbox a launch gets when it names neither a sandbox nor a profile.
@@ -229,7 +240,7 @@ def comms_flags(options: dict, added_root=None, *, allow_network: bool = True) -
     """What comms adds to a launch whose host flags give `options` (the thread
     parameters `turns.codex.launch_args` reads from them). See the module's docstring.
     `allow_network` is the network access a sandbox gets when the flags name none: off for a
-    launch that carries comms' tools, on for one that doesn't."""
+    launch comms' daemon serves the tools to, on for one it doesn't."""
     flags: list[str] = []
     sandbox = options.get("sandbox")
     if sandbox is None and options.get("permissions") is None:
@@ -278,6 +289,36 @@ def launch_args(argv) -> dict:
         raise Refused(f"the host refuses this launch's settings: {exc}") from None
 
 
+def _thread_override_flags(sandbox, config, *, permissions=None) -> list[str]:
+    flags: list[str] = []
+    if sandbox:
+        flags += ["--sandbox", sandbox]
+    if permissions:
+        flags += ["--permissions", permissions]
+    for item in config:
+        flags += ["--option", item]
+    return flags
+
+
+def preview_options(sandbox, config, *, served: bool, extra=()) -> dict:
+    """The thread parameters a previewed launch runs with: its sandbox, its config
+    overrides and its `extra` host flags, then what comms adds, with the network default
+    `served` decides. Raises `Refused` for a flag the host refuses."""
+    # These flags carry only thread options. The host parser requires an existing cwd,
+    # and a launch's own directory may not exist yet.
+    flags = ["--cwd", os.curdir, *_thread_override_flags(sandbox, config), *extra]
+    asked = launch_args(flags)["options"]
+    flags += comms_flags(asked, allow_network=not served)
+    return launch_args(flags)["options"]
+
+
+def preview_shell_reach_off(sandbox, config, *, carries_tools: bool) -> bool:
+    """Whether the wrapper's network settings keep a previewed shell from reaching comms,
+    the network default as for a launch comms' daemon serves the tools to when
+    `carries_tools`."""
+    return shell_reach_off(preview_options(sandbox, config, served=carries_tools))
+
+
 # --------------------------------------------------------------------------- the launch
 
 def sessions_dir(env=None) -> Path:
@@ -304,14 +345,21 @@ class Launch(hosted_wrapper.HostedLaunch):
     def env(self, base=None) -> dict:
         """The host's environment: `base` (this process's) with comms' variables the
         launch didn't stamp scrubbed, the identity stamp and the claim socket over it,
+        where comms' daemon serves the tools the comms command layer one names
+        (`MOXI_COMMS_COMMAND`, with its class), by which usage's stop knows it,
         `MOXI_COMMS_SHELL_REACH=off` when the agent's shell can't reach comms, and no
-        lifeline. The tools' token and URL are stamped at the fork (`start`)."""
+        lifeline. `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when the agent keeps its words files in
+        its working folder (`stamp_message_file_dir`). The tools' token and URL are stamped
+        at the fork (`start`)."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
+        if self.tools_url is not None:
+            stamp_command(env, self.comms_path, self.comms_path_class)
         if self.shell_reach_off:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
+        self.stamp_message_file_dir(env)
         env.pop(moxi_proc.LIFELINE_ENV, None)
         return env
 
@@ -320,12 +368,7 @@ def settings_flags(args) -> list[str]:
     flags: list[str] = []
     if args.model:
         flags += ["--model", args.model]
-    if args.sandbox:
-        flags += ["--sandbox", args.sandbox]
-    if args.permissions:
-        flags += ["--permissions", args.permissions]
-    for item in args.option:
-        flags += ["--option", item]
+    flags += _thread_override_flags(args.sandbox, args.option, permissions=args.permissions)
     if args.options_file:
         flags += ["--options-file", args.options_file]
     if args.resume is not None:
@@ -334,7 +377,8 @@ def settings_flags(args) -> list[str]:
 
 
 def _named_agent(args, cwd: str) -> codex_roster.CodexAgent:
-    """The `--name` form's identity as a row: the name, its scope and its directors."""
+    """The `--name` form's identity as a row: the name, its scope, its directors, who may
+    steer it and its lead."""
     from ..config import load
 
     if not NAME_RE.match(args.name):
@@ -353,13 +397,15 @@ def _named_agent(args, cwd: str) -> codex_roster.CodexAgent:
         # The box's policy directors join the launch's own here, once (`effective`).
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
+        lead = lead_for(steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return codex_roster.CodexAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         thread_file=codex_threads_dir() / f"{qualified}.json", sandbox=None,
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes)
+        takes_policy_directors=takes, steered_by=steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -401,10 +447,13 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             ("--scope", args.scope), ("--global", args.global_ or None),
             ("--director", args.director or None),
             ("--no-policy-directors", args.no_policy_directors or None),
+            ("--steered-by", args.steered_by), ("--lead", args.lead),
             ("--model", args.model),
             ("--sandbox", args.sandbox), ("--permissions", args.permissions),
             ("--option", args.option or None), ("--options-file", args.options_file),
-            ("--no-window", args.no_window or None)) if value is not None]
+            ("--no-window", args.no_window or None),
+            ("--comms-tools", getattr(args, "comms_tools", False) or None))
+            if value is not None]
         if given:
             raise Refused(f"{', '.join(given)}: a roster launch takes its identity and "
                           "settings from its row; pass --name for a launch with its own")
@@ -413,6 +462,8 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.steered_by = directors_mod.launch_steered_by(agent.steered_by)
+        agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, bool(args.window), row_flags(agent)
         cwd = str(agent.cwd)
     else:
@@ -429,27 +480,36 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
     asked = launch_args(["--cwd", cwd, *settings])["options"]
     write_root, reason = codex_roster.record_write_root(agent.env(), cwd)
     tools_url, tools_why = endpoint() if endpoint is not None else (None, "")
-    # One fact, the stamped pair, decides the default: a launch that carries comms' tools
-    # starts with the network off.
+    # Served decides the default: a launch the daemon serves comms' tools to starts with
+    # the network off, unless it names its own.
     flags = settings + comms_flags(asked, write_root, allow_network=tools_url is None)
     if not window:
         flags.append("--no-window")
     read = launch_args(["--cwd", cwd, *flags])
     choice = _codex_comms(agent)
+    comms_tools = bool(getattr(args, "comms_tools", False))
+    answer = None
+    if tools_url is None or not comms_tools:
+        # Given goes by the settings as the host will run them, that default included.
+        from . import shell_send
+
+        answer = shell_send.answer("codex", cwd=cwd, env=agent.env(), options=read["options"],
+                                   command=None if choice is None else choice.command)
     return Launch(agent=agent, source=source, cwd=cwd, flags=flags,
+                  tools_asked=comms_tools, shell_answer=answer,
                   options=read["options"], window=window, write_root=write_root,
                   write_root_reason=reason,
                   comms_path=None if choice is None else choice.command,
                   comms_path_class=None if choice is None else choice.path_class,
                   tools_url=tools_url,
                   tools_why=tools_why, resume=read["resume"], exit_rule=exit_rule,
-                  brief=brief)
+                  brief=brief, start_text_off=leaves_start_text_out(os.environ))
 
 
 def reach_note(launch: Launch) -> str | None:
     """What a launch whose agent can't reach comms from its shell, and has no tools,
     costs; None otherwise."""
-    if launch.tools_url is not None or not launch.shell_reach_off:
+    if launch.gives_tools or not launch.shell_reach_off:
         return None
     return ("this agent's shell can't reach the daemon socket (its sandbox has the "
             "network off) and it has no comms tools, so it cannot send or run `moxi "
@@ -466,6 +526,7 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     thread = (f"resumes thread {launch.resume}" if launch.resume is not None
               else "a new thread at this launch")
     plan_head(agent, SimpleNamespace(source=launch.source), say,
+              steers=lambda: harness_steers("codex"),
               record=f"  thread     {codex_threads_dir() / (agent.qualified + '.json')} "
                      f"({thread})")
     settings = (options.get("config") or {}).get("sandbox_workspace_write") or {}
@@ -475,7 +536,7 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
         network = "on" if settings.get("network_access") else "OFF"
         say(f"  sandbox    {options.get('sandbox')} (network {network}, approvals never "
             "by turns)")
-        if launch.shell_reach_off and launch.tools_url is not None:
+        if launch.shell_reach_off and launch.gives_tools:
             say(f"  shell      can't reach comms; the agent sends through comms' tools "
                 f"({SHELL_REACH_ENV}={SHELL_REACH_OFF})")
         if options.get("sandbox") == "workspace-write":
@@ -486,8 +547,10 @@ def print_plan(launch: Launch, host_line: list, out=None) -> None:
     if options.get("model"):
         say(f"  model      {options['model']}")
     plan_comms(launch.comms_path, say)
-    if launch.tools_url is not None:
-        say(f"  tools      {launch.tools_url} (token in {TOKEN_ENV}, minted at launch)")
+    if launch.start_text_off:
+        say(hosted_wrapper.START_TEXT_OFF_LINE)
+    for line in launch.tools_lines():
+        say(line)
     say(f"  claim      {launch.claim_socket}")
     say(f"  adapter    log {launch.log_path()}")
     if launch.headless:
@@ -518,6 +581,8 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
                     help="take none of the box's policy directors ([policy] directors in "
                          "comms' config) for THIS session (with --name); --director still "
                          "declares")
+    add_steering_flags(ap)
+    add_comms_tools_flag(ap)
     host = ap.add_argument_group("settings", "turns' Codex host's own flags")
     host.add_argument("--model", help="the model the thread runs")
     choice = host.add_mutually_exclusive_group()
@@ -570,7 +635,7 @@ def main(argv=None, prog: str = PROG) -> int:
     except FileNotFoundError:
         host = None
     print_plan(launch, launch.host_argv(host or HOST))
-    if launch.comms_path is None:
+    if launch.comms_path is None and launch.writes_layer_one:
         print(f"{prog}: this environment has no `moxi` script; layer one names a bare "
               f"`{BARE_COMMS}`, which the agent's PATH decides", file=sys.stderr)
     if launch.tools_url is None:
@@ -642,7 +707,7 @@ def start(launch: Launch, host, *, prog: str = PROG, ready_wait: float = READY_W
     env = launch.env()
     # comms' tools: minted and stamped before the adapter forks, so the adapter and the
     # host it execs (turns' one caller of the launch additions here) both see the pair.
-    stamp_tools(env, launch.tools_url)
+    stamp_tools(env, launch.given_url)
     launch.write()
     if launch.headless:
         launch.write_brief()
@@ -661,17 +726,17 @@ def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
     """Layer one into the session's directory. A launch carrying comms' tools gets its
     tools form: the tools first, the CLI last as the fallback, or not at all when the
     shell can't reach comms. The director sentence keys on the launch's own directors,
-    not the policy ones."""
+    not the policy ones. Nothing for a launch that goes without comms' start text."""
+    if not launch.writes_layer_one:
+        return
     from ..context import layer_one_form
-    from .codex import fetch_roster, layer_one_text
+    from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    declared = directors_mod.launch_declared(launch.agent.directors,
-                                             launch.agent.policy_directors)
-    launch.write_instructions(layer_one_text(info, launch.comms_path or BARE_COMMS,
-                                             directors=declared,
-                                             form=layer_one_form(env),
-                                             path_class=launch.comms_path_class))
+    launch.write_instructions(wrapper_layer_one(
+        info, launch.comms_path, directors=launch.agent.directors,
+        policy_directors=launch.agent.policy_directors, form=layer_one_form(env),
+        path_class=launch.comms_path_class))
 
 
 # ------------------------------------------------------------- Windows: spawn and wait
@@ -691,7 +756,7 @@ def launch_spec(launch: Launch) -> dict:
         else str(launch.agent.thread_file)
     return {"agent": agent, "cwd": launch.cwd, "key": launch.key,
             "comms_path": launch.comms_path, "comms_path_class": launch.comms_path_class,
-            "resume": launch.resume,
+            "resume": launch.resume, "start_text_off": launch.start_text_off,
             "exit": list(launch.exit_rule.values) if launch.headless else None}
 
 
@@ -705,7 +770,8 @@ def launch_of(spec: dict) -> Launch:
                     flags=[], options={}, window=False, key=spec["key"],
                     comms_path=spec.get("comms_path"),
                     comms_path_class=spec.get("comms_path_class"),
-                    resume=spec.get("resume"))
+                    resume=spec.get("resume"),
+                    start_text_off=bool(spec.get("start_text_off")))
     if spec.get("exit") is not None:
         launch.exit_rule = headless_mod.parse_exit(spec["exit"], harness="codex")
         launch.brief = launch.brief_path.read_text(encoding="utf-8")
@@ -924,6 +990,7 @@ def _adapter_process(launch: Launch, env: dict, harness_pid: int, handle,
     adapter = CodexAdapter(launch.agent, harness_pid=harness_pid,
                            claim_socket=launch.claim_socket, comms_path=launch.comms_path,
                            comms_path_class=launch.comms_path_class,
+                           layer_one=launch.writes_layer_one,
                            wait_when_held=False, resume=launch.resume,
                            brief=launch.brief, exit_rule=launch.exit_rule,
                            launched=launched)
@@ -945,8 +1012,8 @@ def _remove(launch: Launch) -> None:
 __all__ = ["ADAPTER_CODE", "BRIEF_NAME", "HOST", "Launch", "MULTI_AGENT_OFF", "NobodyWaits",
            "PROG", "READY_WAIT", "Refused", "adapter_main", "build_parser", "comms_flags",
            "headless_plan", "launch_args", "launch_of", "launch_spec", "main", "option",
-           "plan", "print_plan", "reach_note", "row_flags", "serve", "shell_reach_off",
-           "spawn_and_wait", "start", "toml_key", "toml_value"]
+           "plan", "preview_options", "print_plan", "reach_note", "row_flags", "serve",
+           "shell_reach_off", "spawn_and_wait", "start", "toml_key", "toml_value"]
 
 
 if __name__ == "__main__":  # pragma: no cover

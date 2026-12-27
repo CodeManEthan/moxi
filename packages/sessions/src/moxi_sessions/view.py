@@ -68,6 +68,8 @@ TEXT_MAX = 65536
 SETS = ("credentials", "broad")
 #: The secrets interface the read asks for.
 SECRETS_INTERFACE = 1
+#: The placeholder secrets gives a text it could not scan.
+UNSCANNED = "[REDACTED:unscanned]"
 
 #: A function from text to its redacted text.
 Redact = Callable[[str], str]
@@ -369,11 +371,13 @@ def header_row(found: Any, rows: list[dict[str, Any]], *,
 class Redactor:
     """The read's redaction: `redact`, or None with `reason`, why the text goes as
     written. `secret_path` is secrets' test of a tool call's input, None when secrets
-    offers none (or there is no redaction)."""
+    offers none (or there is no redaction). `installed` is false only when there is no
+    secrets module here, and true when it is here and can't redact."""
 
     redact: Redact | None
     reason: str | None = None
     secret_path: SecretPath | None = None
+    installed: bool = True
 
 
 def redactor() -> Redactor:
@@ -384,7 +388,8 @@ def redactor() -> Redactor:
     found = modules.load("secrets", interface=SECRETS_INTERFACE)
     if not found.ok:
         return Redactor(None, f"the secrets module is {found.state}"
-                              + (f" ({found.reason})" if found.reason else ""))
+                              + (f" ({found.reason})" if found.reason else ""),
+                        installed=found.state != modules.ABSENT)
     scan_redact = getattr(found.api, "redact", None)
     if not callable(scan_redact):
         return Redactor(None, "the secrets module offers no redact")

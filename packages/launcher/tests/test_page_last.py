@@ -217,7 +217,7 @@ def test_a_replay_records_neither_and_the_log_takes_no_new_step(world):
     replayed = stored("r2")
     assert "sources" not in replayed.values and "filled" not in replayed.values
     assert replayed.values["model"] == "opus"
-    assert len(store.STEPS) == 17
+    assert len(store.STEPS) == 18
 
 
 def test_filled_goes_through_the_request_file():
@@ -417,7 +417,7 @@ def test_a_key_with_no_launch_or_no_key_fills_nothing(world):
 def test_a_launch_logged_before_launches_recorded_their_sources_fills_nothing(world,
                                                                               monkeypatch):
     with monkeypatch.context() as older:
-        older.setattr(api, "_recorded", lambda request, resolved, values: values)
+        older.setattr(api, "_recorded", lambda request, resolved, values, **_: values)
         row = launch({"values": {"cwd": str(world.work), "model": "opus"}}, "r1")
     assert "sources" not in row.values
     assert last(cwd=str(world.work))["values"] == []
@@ -430,7 +430,7 @@ def test_a_log_the_launcher_wrote_before_these_routes_is_read_by_all_three(world
     with monkeypatch.context() as older:
         # A row as the launcher wrote it before launches were named and recorded what
         # their request gave: no `name`, no `sources`, no `filled`.
-        older.setattr(api, "_recorded", lambda request, resolved, values: {
+        older.setattr(api, "_recorded", lambda request, resolved, values, **_: {
             k: v for k, v in values.items() if k != "name"})
         row = launch({"values": {"cwd": work, "model": "sonnet", "effort": "low"}}, "older")
     assert not {"name", "sources", "filled"} & set(row.values)
@@ -796,7 +796,7 @@ def test_recents_list_only_launches_this_user_made_afresh_that_ran(world, monkey
         assert launch({"values": {"cwd": work, "model": "fable"}}, "failed").state == "failed"
     launch({"values": {"scratch": "true", "model": "fable"}}, "scratch")
     with monkeypatch.context() as older:
-        older.setattr(api, "_recorded", lambda request, resolved, values: values)
+        older.setattr(api, "_recorded", lambda request, resolved, values, **_: values)
         launch({"values": {"cwd": work, "effort": "low"}}, "older")
     assert {r.request_id for r in _log()} == {"fresh", "relaunch", "resume", "theirs",
                                                "failed", "scratch", "older"}
@@ -1021,3 +1021,65 @@ def test_a_named_acp_launch_with_a_director_runs_again_from_its_card(world, monk
     argv = list(api.preview(request).argv)
     assert argv[1:7] == ["comms", "acp", "--harness", "antigravity", "--name", "agy-probe"]
     assert argv[argv.index("--director") + 1] == "lead"
+
+
+def test_a_card_fills_who_may_steer_it_as_the_directors_and_never_the_lead(world,
+                                                                          monkeypatch):
+    comms = SimpleNamespace(policy_directors=lambda: (),
+                            STEERED_BY_WRAPPERS=frozenset({"claude"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: comms)
+    real_links = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms" or real_links(name))
+    sources = {"harness": "typed", "identity": "typed", "director": "typed",
+               "steered_by": "typed", "cwd": "typed", "brief": "typed"}
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by=first.actor(), harness="claude",
+                     target="terminal", cwd=str(world.work),
+                     values={"harness": "claude", "target": "terminal",
+                             "cwd": str(world.work), "identity": "builder",
+                             "director": ["chief"], "steered_by": "nobody",
+                             "lead": "boss@acme", "sources": sources},
+                     argv=["moxi", "comms", "claude"], env={}, posture="", brief=BRIEF,
+                     identity="builder", session_id="5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f")
+        store.set_state(conn, "r1", "started", pid=os.getpid())
+    finally:
+        conn.close()
+    said = recent(request="r1", target="terminal")
+    assert said["refused"] is None, said["refused"]
+    body = body_from(said["request"])
+    assert body["values"]["steered_by"] == "nobody"
+    assert body["values"]["director"] == ["chief"]
+    assert "lead" not in body["values"]
+    request, _ = pagehandlers.launch_request(body, "again")
+    assert request.typed["steered_by"] == "nobody" and "lead" not in request.typed
+    assert "lead" not in handed_values(last(cwd=str(world.work)))
+
+
+def test_a_card_fills_always_gets_comms_tools_from_its_launch(world, monkeypatch):
+    comms = SimpleNamespace(policy_directors=lambda: (),
+                            COMMS_TOOLS_WRAPPERS=frozenset({"claude"}))
+    monkeypatch.setattr(presets, "comms_api", lambda: comms)
+    real_links = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name == "comms" or real_links(name))
+    sources = {"harness": "typed", "identity": "typed", "comms_tools": "typed",
+               "cwd": "typed", "brief": "typed"}
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by=first.actor(), harness="claude",
+                     target="terminal", cwd=str(world.work),
+                     values={"harness": "claude", "target": "terminal",
+                             "cwd": str(world.work), "identity": "builder",
+                             "comms_tools": True, "sources": sources},
+                     argv=["moxi", "comms", "claude"], env={}, posture="", brief=BRIEF,
+                     identity="builder", session_id="5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f")
+        store.set_state(conn, "r1", "started", pid=os.getpid())
+    finally:
+        conn.close()
+    said = recent(request="r1", target="terminal")
+    assert said["refused"] is None, said["refused"]
+    body = body_from(said["request"])
+    assert body["values"]["comms_tools"] in (True, "true")
+    request, _ = pagehandlers.launch_request(body, "again")
+    assert request.typed["comms_tools"] is True
+    assert "--comms-tools" in list(api.preview(request).argv)

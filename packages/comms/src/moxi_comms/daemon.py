@@ -101,6 +101,7 @@ from .attribution import Author
 from .machine_line import COLD_AT_LIVE, POSTURE_NONE, POSTURE_ONCE, parse as parse_machine_line
 from .record import AUTHOR_IDENTITY, AUTHOR_OPERATOR, Message
 from . import kinds as kinds_mod
+from . import directors as directors_mod
 from . import grants as grants_mod
 from . import name_holders as name_holders_mod
 from . import reply_marks as reply_marks_mod
@@ -381,6 +382,57 @@ class Binding:
     #: (`name_holders.SeatMark`), from the seat question at its bind; None for any
     #: other binding. Kept in memory only.
     mark: name_holders_mod.SeatMark | None = None
+    #: Who may steer the binding's session, as its bind told it (`steering`:
+    #: `steered_by`, `lead`, `directors`, `policy_directors`), None when it told
+    #: nothing usable. A `steered_by` of None in it is a launch that set none, which any
+    #: sender steers. Taken from the bind alone, kept in memory only.
+    steering: dict | None = None
+    #: Whether the binding's session takes a message mid-turn, as its adapter last told
+    #: it on its own connection (`takes_steer`); None until told. Kept in memory only.
+    takes_steer: bool | None = None
+
+
+#: The `session` answer's `steers_not` for a session that takes no message mid-turn;
+#: the others are the setting's own words (`directors.DIRECTOR`, `directors.NOBODY`).
+STEERS_NOT_HARNESS = "harness"
+
+#: The keys of a bind's `steering`, all of them told.
+STEERING_KEYS = ("steered_by", "lead", "directors", "policy_directors")
+
+
+def _steering_told(frame: dict, qualified: str) -> dict | None:
+    """The bind's `steering` as the binding keeps it, or None when it told none. One of
+    another shape, or with a `steered_by` this comms doesn't know, counts as not told,
+    with one log line; it never refuses the bind. A key it doesn't know is passed over."""
+    if "steering" not in frame:
+        return None
+    told = frame.get("steering")
+    names = (lambda v: isinstance(v, list)
+             and all(isinstance(n, str) and n for n in v))
+    if (not isinstance(told, dict) or any(k not in told for k in STEERING_KEYS)
+            or not (told["steered_by"] is None
+                    or told["steered_by"] in directors_mod.STEERED_BY)
+            or not (told["lead"] is None or (isinstance(told["lead"], str) and told["lead"]))
+            or not names(told["directors"]) or not names(told["policy_directors"])):
+        log.warning("bind %s: its `steering` is not one this comms reads; it counts as "
+                    "not told", qualified)
+        return None
+    return {"steered_by": told["steered_by"], "lead": told["lead"],
+            "directors": tuple(told["directors"]),
+            "policy_directors": tuple(told["policy_directors"])}
+
+
+def _steering_view(b: Binding) -> dict:
+    """What `agents` says of who may steer a binding: `steered_by`, `lead` (where it
+    counts, `directors.lead_beside`) and `takes_steer`, each None where not told, and
+    `steering_told`, since a None `steered_by` alone can't say whether a launch set none
+    or its adapter told nothing."""
+    told = b.steering
+    lead = (None if told is None else
+            directors_mod.lead_beside(told["lead"], told["directors"],
+                                      told["policy_directors"]))
+    return {"steered_by": None if told is None else told["steered_by"], "lead": lead,
+            "takes_steer": b.takes_steer, "steering_told": told is not None}
 
 
 def _pulls(binding: Binding) -> bool:
@@ -516,6 +568,8 @@ class Daemon:
         self.mcp_listen = None
         #: The endpoint (`mcp.server.Endpoint`) once it serves.
         self.mcp_endpoint = None
+        #: The settings used to write the serving endpoint's tool descriptions.
+        self._mcp_description_inputs: dict = {}
         #: What adds the tools to the endpoint's server, given the SDK's server; None
         #: serves comms' six tools (`mcp.tools`).
         self.mcp_tools = None
@@ -538,6 +592,9 @@ class Daemon:
         #: boot, too) still finds it. `_skips` counts every such skip, so a rescan knows
         #: whether the block skipped anything while it ran. Both under `_lock`.
         self._unrouted: int | None = None
+        #: How far routing has come in this process. The stored mark can stand lower,
+        #: held below a message that `block` or a failed rescan kept back.
+        self._routed_to = 0
         self._skips = 0
         #: Set under `_lock` by `stop()` before anything closes. From then on a register
         #: is answered with a close.
@@ -865,6 +922,7 @@ class Daemon:
         daemon runs outside its unit), a listener that may be that unit, and a bind that
         fails with nothing listening revoke none."""
         self.mcp_served, self.mcp_url, self.mcp_endpoint = False, None, None
+        self._mcp_description_inputs = {}
         self.mcp_held, self.mcp_detail, self.mcp_unit = False, None, None
         if not self.serve_tools:
             self.mcp_why = "disabled"
@@ -909,7 +967,8 @@ class Daemon:
         # Where tool calls run: on the host's pool, a few at a time, so adapters' and
         # the verbs' methods always find threads free. Made before the tools are added.
         self.tool_calls = inprocess.Calls(self.host)
-        tools = self.mcp_tools if self.mcp_tools is not None else mcp_tools.adder(self)
+        default_tools = mcp_tools.Tools(self) if self.mcp_tools is None else None
+        tools = default_tools.add if default_tools is not None else self.mcp_tools
         endpoint = mcp_server.Endpoint(sock, verifier, tools=tools,
                                        on_failure=self._endpoint_failed)
         # Set before the start, so a start that runs late is still stopped with the host.
@@ -924,6 +983,8 @@ class Daemon:
         self.mcp_endpoint = endpoint
         self.mcp_url = endpoint.url
         self.mcp_why = None
+        if default_tools is not None:
+            self._mcp_description_inputs = default_tools.description_inputs
         self.mcp_served = True
         log.info("comms' tools served at %s", endpoint.url)
 
@@ -973,14 +1034,16 @@ class Daemon:
         why not when it doesn't; `held`, whether the supervisor holds the port it serves
         on, `detail`, the plain line behind the answer, `unit`, the state comms' socket
         unit read after a failed bind (None when none was read), and `revoked`, the live
-        bindings whose session's token was revoked, for the doctor. Settled before any
-        method is answered."""
+        bindings whose session's token was revoked, for the doctor. A daemon serving
+        comms' own tools also gives the `expiry` and `teaches_questions` used in their
+        descriptions. Settled before any method is answered."""
         served = bool(self.mcp_served)
         return {"served": served, "url": self.mcp_url if served else None,
                 "why": None if served else (self.mcp_why or "disabled"),
                 "held": served and self.mcp_held, "detail": self.mcp_detail,
                 "unit": None if served else self.mcp_unit,
-                "revoked": self._revoked_bindings()}
+                "revoked": self._revoked_bindings(),
+                **(self._mcp_description_inputs if served else {})}
 
     def _revoked_bindings(self) -> list[dict]:
         """Each live binding whose claim holds no active tool token and whose newest
@@ -1235,7 +1298,7 @@ class Daemon:
                 message_author = (payload.get("author") or {}).get("name")
             elif reply_to is not None and str(message_reply_to) == reply_to:
                 try:
-                    message_author = self.attribute(msg, live=False).qualified
+                    message_author = self.attribute(msg).qualified
                 except Exception:                                  # noqa: BLE001
                     log.exception("unread could not attribute candidate reply %s",
                                   row.message_id)
@@ -1335,7 +1398,7 @@ class Daemon:
                 msg = self.record.get_message(str(reply_to))
                 ml = None if msg is None else parse_machine_line(msg.content)
                 if ml is not None:
-                    who = self.attribute(msg, live=False)
+                    who = self.attribute(msg)
                     if who.qualified == identity and ml.posture == POSTURE_ONCE:
                         return "reply"
             elif referent.author == identity and referent.posture == POSTURE_ONCE:
@@ -1725,7 +1788,7 @@ class Daemon:
         if ml is None:
             raise LookupError(f"message {message_id} has no machine line in the record")
         self._note_message(msg, ml)
-        return self._payload(msg, ml, self.attribute(msg, live=False), backlog=False,
+        return self._payload(msg, ml, self.attribute(msg), backlog=False,
                              held=True)
 
     def _expiry_of(self, message_id: str) -> int | None:
@@ -2544,7 +2607,8 @@ class Daemon:
                          "tier": b.tier, "adapter": b.adapter,
                          "endpoint": b.endpoint, "endpoint_since": b.endpoint_since,
                          "handed": len(b.delivered - b.handled), "asks": b.asks,
-                         "seat_mark": b.mark.as_dict() if b.mark is not None else None}
+                         "seat_mark": b.mark.as_dict() if b.mark is not None else None,
+                         **_steering_view(b)}
                         for b in sorted(self.bindings.values(), key=lambda x: x.qualified)]
             waits = {b.qualified: sorted(set(self.queue.get(b.qualified, {}))
                                          | (b.delivered - b.handled), key=_as_id)
@@ -2690,7 +2754,7 @@ class Daemon:
             ml = None if msg is None else parse_machine_line(msg.content)
             if ml is None or str(ml.reply_to or "") != reply_to:
                 continue
-            who = self.attribute(msg, live=False)
+            who = self.attribute(msg)
             if who.qualified != author:
                 continue
             lane = msg.author_kind == AUTHOR_OPERATOR
@@ -2742,31 +2806,127 @@ class Daemon:
         long, on this daemon's clock, it has had it or lacked it. `asks` is whether the
         binding asks before each text it puts into its terminal (`hand_next`). An unbound
         name answers `bound: false` with every other field None; never a refusal.
+
+        **A sender who asks to steer** adds `steer`: `{"sender": "<qualified name>",
+        "operator": false, "words": false}`. The answer then gains `steers`, and for
+        false `steers_not`, by `_steers`. It is information for that sender, read by the
+        one rule (`directors.may_steer`): it changes nothing and proves nothing about who
+        asks, and the recipient's adapter decides for itself when the message comes,
+        whatever was answered here. A read without `steer` answers neither field.
         """
         identity = str(frame.get("identity") or "")
+        steer = "steer" in frame
         now = self.clock()
         with self._lock:
             b = self.bindings.get(identity)
             if b is None:
-                return {"identity": identity, "bound": False, "adapter": None,
-                        "session_id": None, "session_seen_at": None, "bound_at": None,
-                        "bound_for": None, "cache_kind": None, "age_s": None,
-                        "cache_reason": None, "cache_ttl": None, "cache_key": None,
-                        "cache_code": None, "cache_source": None, "endpoint": None,
-                        "endpoint_for": None, "asks": None}
+                answer = {"identity": identity, "bound": False, "adapter": None,
+                          "session_id": None, "session_seen_at": None, "bound_at": None,
+                          "bound_for": None, "cache_kind": None, "age_s": None,
+                          "cache_reason": None, "cache_ttl": None, "cache_key": None,
+                          "cache_code": None, "cache_source": None, "endpoint": None,
+                          "endpoint_for": None, "asks": None}
+                if steer:
+                    answer["steers"] = None
+                return answer
             answer = {"identity": identity, "bound": True, "adapter": b.adapter,
                       "session_id": b.session_id, "session_seen_at": b.session_seen_at,
                       "bound_at": b.bound_at, "bound_for": now - b.bound_at,
                       "cache_source": b.cache_source, "endpoint": b.endpoint,
                       "endpoint_for": (None if b.endpoint_since is None
                                        else now - b.endpoint_since), "asks": b.asks}
+            told = (b.steering, b.takes_steer, b.endpoint)
         # The daemon's own read of the bound session's cache, by the function the gate
         # delivers by: the verb's hold and `moxi comms cache` read these.
         clock = self._read(b)
         answer.update(cache_kind=clock.kind, age_s=clock.age_s,
                       cache_reason=clock.reason, cache_ttl=clock.ttl_s,
                       cache_key=clock.key, cache_code=clock.code)
+        if steer:
+            asked = frame.get("steer")
+            steering, takes_steer, _ = told
+            author = (self._steer_author(asked, at=now)
+                      if steering is not None and takes_steer is not False else None)
+            steers, steers_not = self._steers(*told, author=author,
+                                             has_operator_words=isinstance(asked, dict)
+                                             and asked.get("words") is True)
+            answer["steers"] = steers
+            if steers is False:
+                answer["steers_not"] = steers_not
         return answer
+
+    def _steering_query(self, frame: dict) -> dict:
+        """One sender's steering verdicts for live agent sessions. As with `session`,
+        this is a read, and the recipient's adapter decides when a message comes."""
+        sender = frame.get("sender")
+        author = self._steer_author({"sender": sender}, at=self.clock())
+        if author is None:
+            return {"steers": {}}
+        with self._lock:
+            bindings = [(b.qualified, b.steering, b.takes_steer, b.endpoint)
+                        for b in self.bindings.values()
+                        if b.session_id and not _pulls(b) and b.qualified != OPERATOR_NAME
+                        and b.steering and b.steering["steered_by"] is not None]
+        return {"steers": {name: self._steers(steering, takes_steer, endpoint,
+                                             author=author)[0]
+                           for name, steering, takes_steer, endpoint in bindings}}
+
+    @staticmethod
+    def _steers(steering, takes_steer, endpoint, *, author,
+                has_operator_words: bool = False) -> tuple:
+        """`(steers, steers_not)` for one sender about one binding, by
+        what its adapter told (`steering`, `takes_steer`) and its `endpoint`, in this
+        order:
+
+          * its session takes no message mid-turn: `(False, "harness")`;
+          * no `steering` told: `(None, None)`;
+          * `directors.may_steer` turns the sender down: `(False, <the setting>)`,
+            `director` or `nobody`;
+          * the session's `takes_steer` not told, or its endpoint gone: `(None, None)`;
+          * else `(True, None)`.
+
+        The author the rule reads is the one the adapter would see on the message:
+        verified, at the tier `attribution.identity_tier` gives the name at `at`, or the
+        operator's for the operator's lane. A question it can't read, or a store it can't
+        read the tier from, answers `(None, None)` past the first step."""
+        if takes_steer is False:
+            return False, STEERS_NOT_HARNESS
+        if steering is None:
+            return None, None
+        if author is None:
+            return None, None
+        if not directors_mod.may_steer(
+                author, steering["steered_by"], directors=steering["directors"],
+                policy=steering["policy_directors"], lead=steering["lead"],
+                has_operator_words=has_operator_words):
+            return False, steering["steered_by"]
+        if takes_steer is None or endpoint is False:
+            return None, None
+        return True, None
+
+    def _steer_author(self, asked, *, at: float) -> dict | None:
+        """The author a steer question names, as a delivered payload would carry it, or
+        None for a question that names none."""
+        if not isinstance(asked, dict):
+            return None
+        if asked.get("operator") is True:
+            return {"name": OPERATOR_NAME, "tier": attribution.TIER_OPERATOR,
+                    "attribution": attribution.VERIFIED}
+        sender = asked.get("sender")
+        if not isinstance(sender, str) or not sender:
+            return None
+        name, scope = split_tag(sender)
+        if not name or not NAME_RE.match(name):
+            return None
+        scope = scope or GLOBAL
+        try:
+            with self._db() as db:
+                tier = attribution.identity_tier(db, name, scope, bindings.stamp(at))
+        except sqlite3.Error:
+            log.exception("session: the tier of %s couldn't be read", sender)
+            return None
+        return {"name": qualify(name, scope), "tier": tier,
+                "attribution": attribution.VERIFIED}
 
     def _owner_query(self, frame: dict) -> dict:
         """Which live binding owns one session id now, and whom that identity awaits.
@@ -2816,7 +2976,7 @@ class Daemon:
                 "text": "the body, line zero removed",
                 "timestamp": "2026-01-01T12:00:00Z", "person": false}
 
-        `author` is `attribute(msg, live=False)`: the record and the binding history,
+        `author` is `attribute(msg)`: the record and the binding history,
         the function replay delivers by and `moxi comms history` and `moxi comms reply` print. It
         answers for who held the posting seat at the message's own timestamp, never for
         whoever holds it now, so it can never say `verified` where live delivery said
@@ -2845,7 +3005,7 @@ class Daemon:
         msg = self.record.get_message(mid)
         if msg is None:
             raise _unknown_message(mid)
-        author = self.attribute(msg, live=False)
+        author = self.attribute(msg)
         ml = parse_machine_line(msg.content)
         tags = list(ml.recipients) if ml is not None else []
         resolved = []
@@ -3385,7 +3545,7 @@ class Daemon:
                         self._unrouted = seen
             return
         try:
-            author = self.attribute(msg, live=not backlog)
+            author = self.attribute(msg)
         except Exception:                                          # noqa: BLE001
             log.exception("reading the author of msg=%s failed; its recipients wait for "
                           "the next release point", msg.id)
@@ -3431,10 +3591,18 @@ class Daemon:
             if self._unrouted is None or through + 1 < self._unrouted:
                 self._unrouted = through + 1
 
+    def routed_to(self) -> int:
+        """The highest message id routing is done with, 0 when it has done none: a
+        message above it was given to nobody yet, and no queue has a row for it."""
+        stored = self.books.routed_through() if self.books.is_open else None
+        with self._lock:
+            return max(self._routed_to, stored or 0)
+
     def _raise_routed(self, through: int) -> None:
         """Raise the routed mark to `through`, but never to or past a message the block
         kept from routing: a rescan must still find that one."""
         with self._lock:
+            self._routed_to = max(self._routed_to, through)
             hold = self._unrouted
         if hold is not None:
             through = min(through, hold - 1)
@@ -3644,7 +3812,7 @@ class Daemon:
             ml = parse_machine_line(m.content)
             if ml is None:
                 continue
-            author = self.attribute(m, live=False)
+            author = self.attribute(m)
             self._index_sent(m, ml, author)
             count += 1
         with self._lock:
@@ -4146,7 +4314,8 @@ class Daemon:
     def _take_session(self, b: Binding, frame: dict, *, at: float, turn: bool = False,
                       register: bool = False) -> None:
         """A frame from `b`'s own connection: its session id, `projects_root` and
-        `turned`. Called under the lock.
+        `turned`, `takes_steer`, and, on the register that made `b`, `steering`. Called
+        under the lock.
 
         One session id, one live binding: an id another live binding holds is refused
         and logged, and `b` keeps the id it had (a new binding has none, so it reads
@@ -4197,7 +4366,11 @@ class Daemon:
         endpoint = frame.get("endpoint")
         if isinstance(endpoint, bool) and endpoint is not b.endpoint:
             b.endpoint, b.endpoint_since = endpoint, at
+        takes_steer = frame.get("takes_steer")
+        if isinstance(takes_steer, bool):
+            b.takes_steer = takes_steer
         if register:
+            b.steering = _steering_told(frame, b.qualified)
             b.new_session = frame.get("new_session") is True
         if b.session_id:
             b.new_session = False
@@ -4531,7 +4704,7 @@ class Daemon:
                             earliest_due, due)
                         continue                              # still backing off
                 try:
-                    author = self.attribute(msg, live=False)
+                    author = self.attribute(msg)
                     payload = self._payload(msg, ml, author, backlog=False, held=True)
                 except Exception:                                  # noqa: BLE001
                     log.exception("release for %s: building %s failed; that row waits "
@@ -5040,7 +5213,7 @@ class Daemon:
         return None, AUDIENCE_UNKNOWN
 
     # ------------------------------------------------------------------ attribution
-    def attribute(self, msg, *, live: bool) -> Author:
+    def attribute(self, msg) -> Author:
         """What the record proves."""
         with self._db() as db:
             return attribution.from_record(db, msg)
@@ -5056,16 +5229,6 @@ class Daemon:
         cursor = None if binding.tier == TIER_EPHEMERAL else self._cursor(q)
         binding.conn.notify_threadsafe("replay_complete", {"identity": q, "cursor": cursor,
                                                            "truncated": False})
-
-    def _position(self, ml, binding: Binding, msg) -> int | None:
-        """The position on line zero of the first tag that names this binding's
-        identity, or None when none does. The send's cold-at value at that position is
-        this recipient's."""
-        for position, tag in enumerate(ml.recipients):
-            r = self.resolve(tag)
-            if r.resolvable and r.qualified == binding.qualified:
-                return position
-        return None
 
     # ------------------------------------------------------------------ retention
     def trim_record(self) -> None:
@@ -5127,9 +5290,25 @@ class DaemonStopping(Exception):
 
 
 #: The read methods: any client may call them, and they take no connection.
-READS = ("resolve", "agents", "session", "owner", "asks", "owed", "readable", "explain",
-         "binding_window", "attributed_message", "rooms", "message", "history", "max_id",
-         "last_digest", "replies_to")
+READS = (
+    "agents",
+    "asks",
+    "attributed_message",
+    "binding_window",
+    "explain",
+    "history",
+    "last_digest",
+    "max_id",
+    "message",
+    "owed",
+    "owner",
+    "readable",
+    "replies_to",
+    "resolve",
+    "rooms",
+    "session",
+    "steering",
+)
 
 
 class Refusal(Exception):

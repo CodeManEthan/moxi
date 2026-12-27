@@ -53,7 +53,8 @@ from moxi import paths
 from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
-                own_key, presets, scratch, settings, skills, slots, store)
+                own_key, presets, scratch, settings, skills, slots, start_text,
+                store)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
@@ -77,7 +78,10 @@ COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one launch with its harness's composer: the general one for a plain
-    harness."""
+    harness. A launch under a comms wrapper that takes no `--steered-by` and set to
+    `steered_by = director` gets that row's warning (`common.steering_warning`); one that
+    chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
+    (`common.tools_warning`)."""
     harness = values.get("harness") or "claude"
     if values.get("target") == acp.TARGET:
         composition = acp.compose(values, ctx)
@@ -90,6 +94,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         raise ValueError(f"no composer for harness {harness!r}")
     else:
         composition = COMPOSERS[harness].compose(values, ctx)
+    for told in (common.steering_warning(values, ctx, composition.argv),
+                 common.tools_warning(values, ctx, composition.argv)):
+        if told is not None:
+            composition = dataclasses.replace(
+                composition, warnings=(*composition.warnings, told))
     if not ctx.compaction_enabled and not composition.compaction_controlled:
         warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
         composition = dataclasses.replace(
@@ -137,7 +146,8 @@ def context(values: Mapping[str, object], *, request_id: str,
             replay: Mapping[str, object] | None = None,
             launch_scratch_dir: str | None = None,
             given: catalog.Settings | None = None,
-            seat: memory_seat.Seat | None = None, persons: bool = False) -> Context:
+            seat: memory_seat.Seat | None = None, persons: bool = False,
+            lead: str | None = None) -> Context:
     """Gather the context of one launch. `mode` is the resolver's, None to let the
     composer work it out. `create` lets notes make its handoff folder when it is missing
     (a launch); `preview` leaves it alone. The launcher's own handoff folder is never made
@@ -146,7 +156,8 @@ def context(values: Mapping[str, object], *, request_id: str,
     `environ` is the caller's environment; `child_environ` the one the child's is built
     from, which turns' launch additions are asked with (default `environ`; a replay's
     differs). `replay` holds the `Context` fields a replay sets (`posture`, `resume`,
-    `fork_of`, `relaunched`, `extra_stamps`). `given` is the launch's settings as its
+    `fork_of`, `relaunched`, `extra_stamps`); with `handoff_by_path`, the first turn
+    gives the hand-off by its path alone (`first.HANDOFF_BY_PATH`). `given` is the launch's settings as its
     resolver read them, which are read here only when it did not. A harness whose catalog names its `links`
     sees only those of the installed modules: the links of the launch's target
     (`catalog.linked`), `terminal` when `values` name none. `launch_scratch_dir` is the
@@ -159,7 +170,9 @@ def context(values: Mapping[str, object], *, request_id: str,
     launch (`seat_names.is_persons_launch`): an ACP launch whose values carry the
     `mode_from_defaults` mark then takes its mode row unchosen (`Context.acp_saved_mode`),
     and at the row's loosest value it skips the files check and tells the host
-    `--off-posture`, since no file can make the harness ask less."""
+    `--off-posture`, since no file can make the harness ask less. `lead` is the launch's
+    lead as the launch found it (`lead.find`), which a launch with a comms name passes
+    on (`Context.lead`); this looks for none."""
     env = dict(os.environ if env is None else env)
     child = env if child_env is None else dict(child_env)
     launch_env = common.launch_env(values, child)
@@ -181,7 +194,12 @@ def context(values: Mapping[str, object], *, request_id: str,
         replay = {**(replay or {}), "resume": True}
 
     brief = values.get("brief") or _read("brief_file", values.get("brief_file"))
-    handoff_text = _read("handoff", values.get("handoff"))
+    replay = dict(replay or {})
+    if replay.pop("handoff_by_path", False) and values.get("handoff"):
+        # The launch with the hand-off's text was past a size limit: give its path.
+        handoff_text = first.HANDOFF_BY_PATH.format(path=values["handoff"])
+    else:
+        handoff_text = _read("handoff", values.get("handoff"))
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
 
@@ -335,6 +353,11 @@ def context(values: Mapping[str, object], *, request_id: str,
                                        and presets.comms_codex_resume()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
+                   comms_steered_by=(presets.comms_steered_by(comms_api) if comms
+                                     else frozenset()),
+                   lead=lead if comms else None,
+                   comms_tools_wrappers=(presets.comms_tools_wrappers(comms_api) if comms
+                                         else frozenset()),
                    comms_acp=(presets.comms_acp_flags(comms_api)
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
@@ -412,11 +435,13 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
           child_env: Mapping[str, str] | None = None,
           modules: frozenset[str] | None = None, create: bool = False,
           fork_of_name: str | None = None,
-          seat: memory_seat.Seat | None = None) -> Composition:
+          seat: memory_seat.Seat | None = None,
+          lead: str | None = None) -> Composition:
     """Compose the launch `request` asks for, from its `resolved` values
     (`presets.resolve`'s `Resolved`). `fork_of_name` is the comms name the session a
     fresh fork forks ran as (`identity.shown`'s form), read from that session's
-    launch row; a replay fork reads it from its own row.
+    launch row; a replay fork reads it from its own row. `lead` is the launch's lead
+    (`lead.find`), which `preview` and the launch find once and pass here alike.
 
     `request` gives `request_id`, `session_id` and `actor`, each read as None when it is
     missing (an id is then minted, the actor read from the environment). A scratch launch
@@ -438,6 +463,9 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     composes as the resume of that session, refused when its composer can't resume one.
     Nothing is copied here: a launch makes the copy (`memory_seat.copy_session`) and
     composes again with `seat`, the seat that names it, as the resume of the copy.
+
+    A launch whose `start_text_off` names a text that can't be left out carries a warning
+    for it (`start_text.warnings`), last.
     """
     values = dict(resolved.values)
     children = tuple(getattr(resolved, "children", ()) or ())
@@ -478,13 +506,19 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
                      replay if replay is not None else _stamped(request), fork_of_name),
                  launch_scratch_dir=launch_scratch_dir,
                  given=getattr(resolved, "settings", None),
-                 persons=bool(getattr(resolved, "persons_launch", False)))
+                 persons=bool(getattr(resolved, "persons_launch", False)),
+                 lead=lead)
     ctx = context(values, session_id=session_id, seat=seat, **asked)
     if ctx.seat is None:
-        return compose(values, ctx)
-    if ctx.seat.copy_of and ctx.seat.copy_id is None:
-        return _resuming(values, ctx, session_id)
-    return _on_seat(values, ctx)
+        composition = compose(values, ctx)
+    elif ctx.seat.copy_of and ctx.seat.copy_id is None:
+        composition = _resuming(values, ctx, session_id)
+    else:
+        composition = _on_seat(values, ctx)
+    told = start_text.warnings(composition.values, env=env)
+    if not told:
+        return composition
+    return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
 
 
 def _resuming(values: dict[str, object], ctx: Context,
@@ -556,7 +590,8 @@ def _replay(request) -> dict[str, object] | None:
 def _stamped(request) -> dict[str, object] | None:
     """The `Context` fields a fresh request sets: its `stamps`, a fresh child launch's
     mark's stamps (`api.ChildMark`), its reuse and prompt-layout fields, and a queued
-    run's hand-off words, stop file and job id, or None when it gives none of them."""
+    run's hand-off words, stop file, job id and whether its hand-off is given by its path
+    (`handoff_by_path`), or None when it gives none of them."""
     stamped = {str(k): str(v) for k, v in dict(getattr(request, "stamps", None) or {}).items()}
     child = getattr(request, "child", None)
     if child is not None:
@@ -564,6 +599,7 @@ def _stamped(request) -> dict[str, object] | None:
     reuse = getattr(request, "reuse", None)
     if (not stamped and reuse is None and not getattr(request, "stable_prefix", False)
             and not getattr(request, "context_handoff", None)
+            and not getattr(request, "handoff_by_path", False)
             and not getattr(request, "queue_stop", None)
             and not getattr(request, "queue_job", None)
             and not getattr(request, "queue_dirs", None)
@@ -575,6 +611,8 @@ def _stamped(request) -> dict[str, object] | None:
         out["fork_of"] = reuse.session_id if reuse.kind == "fork" else None
     out["stable_prefix"] = bool(getattr(request, "stable_prefix", False))
     out["context_handoff"] = getattr(request, "context_handoff", None)
+    if getattr(request, "handoff_by_path", False):
+        out["handoff_by_path"] = True
     out["queue_stop"] = getattr(request, "queue_stop", None)
     out["queue_job"] = getattr(request, "queue_job", None)
     out["queue_dirs"] = tuple(getattr(request, "queue_dirs", None) or ())

@@ -7,11 +7,15 @@ exists.
 **One fact decides whether a launch carries comms' entry: the pair of variables the
 wrapper stamps, `MOXI_COMMS_MCP_TOKEN` and `MOXI_COMMS_MCP_URL`, both non-empty.** The
 wrapper that launches a session with an identity asks the daemon whether it serves
-comms' tools; only when it does, the wrapper mints the session's token and stamps it
-with the URL the daemon answered. Everything that depends on the entry reads that pair:
-this contributor, the start text (`moxi_comms.context.layer_one_form`), and the Codex
-launch's network default. The contributor never reads comms' `[mcp]` settings, since
-the daemon read them at its start and its answer is what the wrapper stamped.
+comms' tools, and gives them to the agent only where it does and the agent needs them:
+the launch asks for them (`--comms-tools`), or its agent's shell can't be shown to send
+(`moxi_comms.adapters.shell_send`). Only then does the wrapper mint the session's token
+and stamp it with the URL the daemon answered. Everything that depends on the entry
+reads that pair: this contributor, Claude's rules for the tools and the start text
+(`moxi_comms.context.layer_one_form`). The Codex launch's network default goes by
+whether the daemon serves the tools, not by the pair. The contributor never reads
+comms' `[mcp]` settings, since the daemon read them at its start and its answer is what
+the wrapper stamped.
 
 The contribution is the server, `comms`, at exactly the stamped URL, with its token
 taken from `MOXI_COMMS_MCP_TOKEN`, and Claude's rules for its six tools. turns renders

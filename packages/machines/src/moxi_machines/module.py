@@ -21,8 +21,9 @@ OPTIONAL = {
              "when it answers again, under machines' reserved name; without comms the "
              "watch keeps its record and prints what it would tell.",
     "turns": "A line at every session's start naming your machines, how to reach each and "
-             "which run checks for their systems, and the doctor's row saying whether "
-             "machines is on turns' start list.",
+             "which run checks for their systems, counted by turns' start count before a "
+             "launch, and the doctor's row saying whether machines is on turns' start "
+             "list.",
 }
 GATED = {}
 #: The send-only name the watch tells under, through comms' teller.

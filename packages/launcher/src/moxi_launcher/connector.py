@@ -6,10 +6,9 @@ sessions run now, in which projects. It serves no tools. Offered through one ent
     launcher = "moxi_launcher.connector:PROVIDER"
 
 Only the host loads this module, and nothing else in the launcher imports it. It reaches
-the host through `moxi.modules.load("connector", interface=2)` (`_interface`); no import
-statement names the host's package. A host that offers only interface 1 gets a provider
-with no section, whose `section` status row says so. When neither loads, importing this
-module raises `ImportError` with the reason.
+the host through `moxi.modules.load("connector", interface=8)` (`_interface`); no import
+statement names the host's package. When the host doesn't offer it, importing this module
+raises `ImportError` with the reason.
 
 The section reads `api.running()`, the live launches only, and gives:
 
@@ -38,13 +37,10 @@ from typing import Any
 
 from moxi import modules
 
-#: The host's module name, the interface the section needs and the one it falls back to.
+#: The host's module name, and the interface the provider needs: the one whose `Provider`
+#: says what it does with a grant's identity.
 MODULE = "connector"
-INTERFACE = 2
-FALLBACK_INTERFACE = 1
-#: The host's interface that reads what a provider does with a grant's identity: this
-#: provider acts as no identity, so its tools answer the same whatever the grant.
-IDENTITY_INTERFACE = 8
+INTERFACE = 8
 #: The secrets interface the redaction asks for.
 SECRETS_INTERFACE = 1
 
@@ -147,11 +143,10 @@ class Launcher:
     """The provider's state for one connector process. `running` gives the live launches
     and `load_secrets` secrets' API (a test hands in its own)."""
 
-    def __init__(self, api, *, interface: int = INTERFACE,
+    def __init__(self, api, *,
                  running: Callable[[], Sequence[Any]] | None = None,
                  load_secrets: Callable[[], Any] = _load_secrets):
         self.api = api
-        self.interface = interface
         self._running = running
         self._load_secrets = load_secrets
 
@@ -212,11 +207,6 @@ class Launcher:
 
     def status(self):
         rows = []
-        if self.interface < INTERFACE:
-            rows.append(self.api.StatusRow(
-                "section", "warn", f"the connector offers no interface {INTERFACE}, so "
-                                   "startup gets no work section"))
-            return rows
         try:
             redactor(self._load_secrets)
         except Off as exc:
@@ -228,38 +218,26 @@ class Launcher:
 
     def provider(self):
         api = self.api
-        if self.interface < INTERFACE:
-            return api.Provider(status=self.status, **_no_identity())
+        # It acts as no identity: its section reads the same whatever the grant.
         return api.Provider(status=self.status,
-                            section=api.Section(KIND, TITLE, self.read), **_no_identity())
+                            section=api.Section(KIND, TITLE, self.read), identity="none")
 
 
-def _no_identity() -> dict[str, str]:
-    """`identity="none"` while the host offers `IDENTITY_INTERFACE`; nothing for an older
-    host, whose `Provider` has no such field."""
-    return {"identity": "none"} if modules.load(MODULE, interface=IDENTITY_INTERFACE).ok else {}
-
-
-def _interface() -> tuple[Any, int]:
-    """The host's provider interface and its number: 2, else 1. Only the host loads this
-    module, so the host is installed whenever this runs; one that is missing, broken or
-    lacks both raises `ImportError`."""
+def _interface() -> Any:
+    """The host's provider interface. Only the host loads this module, so the host is
+    installed whenever this runs; one that is missing, broken or doesn't offer
+    `INTERFACE` raises `ImportError`."""
     found = modules.load(MODULE, interface=INTERFACE)
     if found.ok and found.api is not None:
-        return found.api, INTERFACE
-    fallback = modules.load(MODULE, interface=FALLBACK_INTERFACE)
-    if fallback.ok and fallback.api is not None:
-        return fallback.api, FALLBACK_INTERFACE
+        return found.api
     raise ImportError(f"the launcher's connector provider needs the connector module, "
                       f"interface {INTERFACE}: {found.reason or found.state}")
 
 
-def build(api=None, *, interface: int = INTERFACE, **kw):
+def build(api=None, **kw):
     """A provider over the interface `api` (the host's, by default): `(Launcher,
     Provider)`."""
-    if api is None:
-        api, interface = _interface()
-    launcher = Launcher(api, interface=interface, **kw)
+    launcher = Launcher(_interface() if api is None else api, **kw)
     return launcher, launcher.provider()
 
 

@@ -18,7 +18,7 @@ events and hands each digest to it, named by the digest's id as its `ref`.
                        queued)
     a digest           Session.deliver(text, ref=<digest>, by="comms", senders=<its
                        senders>), settled from its turn's end
-    interrupt mail     Session.steer(text, ref=<digest>, by="comms", senders=<its
+    mail sent to steer Session.steer(text, ref=<digest>, by="comms", senders=<its
                        senders>) into the running turn
 
 **Whose endpoint.** comms knows the session's harness only from turns' record of it, the
@@ -61,13 +61,15 @@ hand-in, by `deliver` or `steer`, carries `by="comms"` and the names of the dige
 senders (`claude_shim.digest_senders`), which the session's `prompt` listeners read as
 the prompt's `delivery_by` and `delivery_senders`.
 
-**Interrupt mail.** A queued message whose sender asked to interrupt, while a turn runs
-on a session that offers `steer`, goes at once: the shim opens a digest of the interrupt
-mail alone, marks its frames `[interrupt]`, and the adapter steers it into the turn. A
+**Mail sent to steer.** A queued message sent to steer, while a turn runs on a session
+that offers `steer`, goes at once: the shim opens a digest of the mail sent to steer
+alone, marks its frames `[steered]`, and the adapter steers it into the turn. A
 steer refused `idle` (the turn ended between the check and the call) or `loading` falls
 back to `deliver` with the same text, ref and senders, once; turns runs the text once
-whichever way the race went. A session without `steer` takes interrupt mail at the
-boundary like any other.
+whichever way the race went. A session without `steer` takes mail sent to steer at the
+boundary like any other. Where the launch says who may steer the session
+(`ClaudeShim.steered_by`), any other sender's message is ordinary mail from then on and
+waits for the boundary, unmarked.
 
 **Settling.** The ack is the end of the turn that took the digest. turns' `turn.ended`
 names every delivery the turn took, the opening one and each steered one, by ref, so each
@@ -81,8 +83,8 @@ carries no `turn_id` is reported as it comes. The wait alone settles a digest wh
     turn ended answer                  handled: the daemon deletes its rows; a limit
                                        hold and its episode end
     turn ended otherwise               unhandled: the daemon hands it again later
-    turn ended synthetic (no request)  unhandled, and a limit hold stands: no plain or
-                                       interrupt mail is handed in until a turn ends
+    turn ended synthetic (no request)  unhandled, and a limit hold stands: no mail,
+                                       plain or sent to steer, is handed in until a turn ends
                                        answer or the hold's deadline passes (the stated
                                        reset, else a backoff from 60 s to 30 min); the
                                        session's directors, else the queue owner, are
@@ -445,7 +447,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self._learn_session(facts.session_id or s.session_id)
             if facts.turn_number > 0:
                 self.shim.note_turned()
-            self.shim.notify_endpoint(present=True)
+            self.shim.notify_endpoint(present=True, takes_steer=self.takes_steer())
             self._judge_carried(facts.turn.turn_id if facts.turn is not None else None)
         threading.Thread(target=self._watch, args=(watch, generation), daemon=True,
                          name="comms-claude-watch").start()
@@ -602,13 +604,27 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
             self.shim.note_session(session_id)
 
     def _can_steer(self) -> bool:
+        return self._offers_steer() is True
+
+    def _offers_steer(self) -> bool | None:
+        """Whether the found session offers `steer`; None with no session, or where its
+        capabilities can't be read."""
         s = self.session
         if s is None:
-            return False
+            return None
         try:
             return "steer" in s.capabilities
         except self.turns.TurnsError:
+            return None
+
+    def takes_steer(self) -> bool | None:
+        """What the shim tells the daemon of the found session (`ClaudeShim.takes_steer`):
+        whether it takes a message mid-turn. A headless run takes a steer but reads it at
+        its next turn (`headless.reads_steer_at_next_turn`), so it says false; else it is
+        `_can_steer`'s answer, None where that can't be read."""
+        if headless_mod.reads_steer_at_next_turn(headless=self.exit_rule is not None):
             return False
+        return self._offers_steer()
 
     # ------------------------------------------------------------------ events
     def _watch(self, watch, generation: int) -> None:
@@ -1094,7 +1110,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
     def tick(self) -> bool:
         """One check. True when it handed a digest over.
 
-        Interrupt mail while a turn runs, on a session that can steer, goes into that
+        Mail sent to steer while a turn runs, on a session that can steer, goes into that
         turn at once (`ClaudeShim.flush_interrupt`).
 
         An idle session with mail queued is standing at a boundary: once the queue has
@@ -1109,7 +1125,7 @@ class ClaudeAdapter(headless_mod.HeadlessEnding):
         with self._lock:
             shim = self.shim
             if self._hold_deadline is not None:
-                # A limit hold hands nothing in, plain or interrupt mail alike,
+                # A limit hold hands nothing in, plain mail or mail sent to steer alike,
                 # until its deadline passes with no turn open.
                 if not self.turn_open and self._clock() >= self._hold_deadline:
                     return self._hold_expired()
@@ -1251,7 +1267,7 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     `claude` still runs and the file is how its session learns that mail has stopped."""
     from moxi import exit as moxi_exit
 
-    from ..context import layer_one_form
+    from ..context import gets_start_text, layer_one_form, leaves_start_text_out
     from .binding import ToolToken
     from .word import BOUND, OFFLINE, exit_of, word_for
 
@@ -1263,6 +1279,10 @@ def serve(shim: ClaudeShim, harness_pid: int, harness_fd: Handle, *, say=None,
     if shim.tool_token is None:
         shim.layer_form = layer_one_form(os.environ)
         shim.tool_token = ToolToken.from_env()
+    # Read from the session's environment, which a respawned adapter and the Windows one
+    # are started with too.
+    shim.without_start_text = not gets_start_text(
+        off=leaves_start_text_out(os.environ), harness=HARNESS, writes_layer_one=False)
     adapter = ClaudeAdapter(shim, harness_pid, turns=turns, brief=brief,
                             exit_rule=exit_rule, launched=launched, unplaced=unplaced)
     adapter.on_headless_end = lambda cause, waiting, why: headless_mod.end(

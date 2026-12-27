@@ -59,6 +59,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 from moxi import files
@@ -129,12 +130,14 @@ class Where:
 class Entry:
     """One event a verb appends: its type, its fields, and the log it goes to (`ROUND` or
     `PROJECT`). `at` is the event's own time, for an event that holds something counted
-    up to it; left out, the write's."""
+    up to it; left out, the write's. An append error raises unless `on_error` handles it.
+    An error skips the remaining consecutive entries with that same handler."""
 
     type: str
     fields: Mapping[str, object]
     log: str = ROUND
     at: str | None = None
+    on_error: Callable[[Entry, Exception], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -466,12 +469,21 @@ def _append(view: View, entries: list[Entry], result: object, *, by: str,
     where = view.where
     appended = []
     after = {ROUND: list(view.events), PROJECT: list(view.project_events)}
-    for entry in entries:
-        path = where.round_log if entry.log == ROUND else where.project_log
-        written = log.append(path, entry.type, entry.fields, by=by,
-                             at=at if entry.at is None else entry.at)
-        appended.append(written)
-        after[entry.log].append(written)
+    for on_error, group in groupby(entries, key=lambda entry: entry.on_error):
+        for entry in group:
+            path = where.round_log if entry.log == ROUND else where.project_log
+            try:
+                written = log.append(path, entry.type, entry.fields, by=by,
+                                     at=at if entry.at is None else entry.at)
+            except UnfencedTest:
+                raise
+            except Exception as exc:
+                if on_error is None:
+                    raise
+                on_error(entry, exc)
+                break
+            appended.append(written)
+            after[entry.log].append(written)
     failed = []
     closed = None
     try:

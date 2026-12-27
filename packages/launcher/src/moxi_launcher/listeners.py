@@ -20,7 +20,9 @@ floor keeping turns from asking it on a launch with no such child. The status ro
 and each of that child's own children, while the child's firing is open; its floor keeps
 turns from asking it on the main loop of a launch with no such child. The hold
 (`listen_handoff.hold`) answers `stop`: a build job's marked run that stops past its stop
-mark with no state in its hand-off file is held once, with a line naming that file.
+mark with no state in its hand-off file is held once, with a line naming that file. The
+row beside it (`listen_handoff.describe`) hears each `ready` and `load`, and looks at a
+`turn` and a `gone` for a handoff the session wrote.
 
 **A launch belongs to the one session process the launcher started for it.** Each launch
 stamps `MOXI_LAUNCHER_REQUEST` into its session's environment, and every process the session
@@ -57,6 +59,7 @@ LISTENERS = (
     (("start",), "moxi_launcher.listen_codex:answer"),
     (("start",), "moxi_launcher.listen_handoff:answer"),
     (("stop",), "moxi_launcher.listen_handoff:hold"),
+    (("ready", "load", "turn", "gone"), "moxi_launcher.listen_handoff:describe"),
     (("start",), "moxi_launcher.listen_children:start"),
     (("prompt",), "moxi_launcher.listen_children:prompt",
      {"wait_ms": "moxi_launcher.listen_children:wait_ms",

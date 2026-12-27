@@ -2,6 +2,110 @@
 
 ## Unreleased
 
+- Home's box paths use tilde escapes so addresses with spaces or punctuation work on a
+  fresh load and reload. Malformed box addresses show "Nothing is here".
+- More addresses open Home: `/m/ui/box/<state>/<id>` for the states `seat`, `preset`,
+  `again`, `edit-seat`, `edit-preset` and `edit-helper`, and `/m/ui/box/new/project-preset`,
+  `/m/ui/box/new/helper` and `/m/ui/box/new/helper/<id>`, beside `resume`, `name` and
+  `project`. The shell names them Home and the launcher's box reads them; any other path
+  under `box` is still not Home.
+- A press in Home's Pinned list counts while the one before it is still being saved.
+  Unpin, `Alt+Up`, `Alt+Down` and dragging a row run in the order they were pressed. A
+  move uses the order as it stands when its turn comes, so `Alt+Down` three times moves
+  a pin three places. A press for a pin that has gone is left out, and a refusal still
+  shows its message while the presses after it go on.
+
+- In a simulated small install, Could add uses the core catalogue to include hidden
+  dependencies and leaves out the list when their requirements are unknown.
+
+- The Modules page and Home's Health lead each problem with its module's sentence when it
+  gives one, the detail moving under it, and draw the fix's words before its command, whose
+  `Copy` takes the command alone; words with no command have nothing to copy. Installed
+  shows each module's short line, with the whole summary in the opened row; a module with
+  no page says on which installed page its work shows; and Could add says what else each
+  install brings. `/api/checks` rows gain `problem`, `fix_words` and `fix_command` (null
+  on the phone), `/api/modules` gains `short_summary` and `shown_on`, and `/api/catalogue`
+  rows gain `brings`. A module or a kept run that gives none of these reads as before. ui
+  declares its own short line.
+
+- Panel keys leave typing to editors inside closed shadow roots when the host cannot
+  take focus itself. `P` finds the focused row's own pin, including through a slot.
+- Keys for Home's side panels: outside a text field, `[` opens or closes the left side,
+  `]` the right, and `\` closes both or brings back what was open; `P`, with or without
+  Shift, presses the focused row's `<moxi-ui-pin>`, or unpins a focused row of Pinned. A
+  held key acts once, and none acts in an open modal dialog. They match the typed
+  character, so AltGr and Option layouts work, and leave Ctrl (without AltGraph) and Meta
+  to the browser. The toggles' tooltips name them. The new `ui` setting
+  `panels.keys` (Panel keys, on) turns all four off; the document carries it as
+  `data-panel-keys`, and a save sets it in the tab at once.
+- A section announced while Home fills in joins the same wait. Once Home is filled, a new
+  section takes its place when it reports, fails, or reaches the one-second limit.
+- Home's desk shows its sections from the top down as they fill in, each once those above it
+  have reported, or after a second, so a late answer no longer pushes a row away from under
+  the pointer; and a press counts though the page moved its link or button before the release.
+- Keep focus while moving pins or reading new strip reports, move focus to a nearby
+  control when its pin disappears, and keep long strip labels within the window. Restore
+  the Escape order for ordinary popovers over a side. A cancelled drag leaves the next
+  click alone, and fractional pin counts are ignored.
+
+- While a module announces a kind of pin, Home's left side opens with a Pinned section at
+  its top: each pin's row drawn by its kind's block (`moxi-pin-state`), `Pin` and a finder
+  that asks each kind what fits the text typed (`moxi-pin-options`), `Remove`, Alt+Up and
+  Alt+Down or a drag to put the pins in another order, 12 rows before `Show all`, a line
+  for a pins file that can't be read, and an item per pin on the closed side's strip with
+  its state and count. The section hears `ui.pins` on the tab's one subscription; the
+  phone reads the pins and changes none. The icon set gains `pin`. No shipped module
+  announces a kind, so every page looks as it did.
+- A Home fact may carry `yours: true` beside its `words`, to say the words are a need of
+  the person's. Home hands it on with the words of the component whose words it hands, and
+  leaves out any other value or a `yours` with no words.
+- `/m/ui/client.js` defines `<moxi-ui-toggle>`, an on/off switch: the element is the
+  switch, with its state, its name from `label` and one tab stop; `disabled` and
+  `tone="danger"` as the Settings page drew them; a click, or Space or Enter once a press,
+  sends `moxi-toggle-change` with `{on}`, and the page sets `on`. The Settings page draws a
+  `bool` and each entry of a switch table as one, looking and working as before. The
+  README's "The popover and the switch" has its attributes and its event.
+- Pinning accepts long names and shortens their stored labels. The shell refuses invalid
+  UTF-8 pin text, the control keeps newer updates over delayed act replies, and uncertain
+  replies ask you to check the pin before retrying.
+- A person can pin a thing from any page. The shell keeps the pins in `pins/pins.json` in
+  its state directory, a declared store, reads them at `GET /m/ui/api/pins` and changes
+  them with `POST /m/ui/api/pin` (`add`, `remove`, `move`), and sends them as the topic
+  `ui.pins`; the phone reads them and changes none. A block may announce a kind of pin
+  with `pin_kind`. `/m/ui/client.js` gains `pins`, `pin` and `unpin`, and defines
+  `<moxi-ui-pin>`, the control a page puts in its rows. No shipped module announces a
+  kind and no shipped page places the control, so every page looks as it did.
+- The clipped-text check accounts for vertical scrolling inside a clipped container.
+- Side panel blocks load when you open Home and disconnect when you leave it.
+- Home's side panels stay off other modules' pages, giving those pages their full width.
+- On Home's desk layout the column narrows to the room beside a main piece's side panel, so
+  the panel covers none of it, and on the phone a `log` section's component is a row.
+- Home reads up to 12 figures from a row's report, up from 6, so a tools section's job
+  counts and per-tool counts all reach the count line; a fact still keeps 6.
+- The Settings and Modules pages are drawn with the shared kit. Each has a page header with
+  its title and a summary line of counts; the Modules page's checked time and Check again
+  sit at the header's right. Settings lists its modules in two groups, Core and shell and
+  Modules, with count chips and All changed at the foot; a module's settings are one box,
+  each row its text and a 340 px control, a changed row edged in the text colour, More the
+  box's foot, and the Save line held at the window's foot. Modules' Health shows failing
+  checks as failure notices and warnings as waiting notices; Installed is one table whose
+  rows open by their chevron, a plain mark before each state, columns left out in a
+  narrow window and each row a card at a phone's width. The top line is 52 px tall (40 px
+  at a phone's width) with its own bottom edge, each line under it shows one edge, and the
+  band's current page is in the accent at 600 with an underline, each name keeping its
+  width at 600 so the band wraps the same on every page.
+
+## 0.2.10 (2026-12-24)
+
+- In the gateway's audit log, the `summary` row that counts a day's last collapsed rows is
+  written to that day's file. After midnight it went to the new day's file before.
+- A module can fill Home's side panels. A block component that declares `panel`
+  (`left` or `right`), with an `order` and an `icon`, is placed in that side. A right
+  section sends `moxi-panel-feed`, and the right side shows its tile beside Waiting on
+  you over one feed in time order: All, Needs you and Live, with runs of one kind in a
+  minute folded to one line and `N new` while scrolled. Waiting on you shows the number
+  Home's count line does, from one list the shell keeps, and names its parts by an
+  item's new optional `noun`. `panels.open` now puts the focus inside the side's content.
 - Home can show a collapsible panel at each side. Nothing is drawn until a section fills
   a side, so Home is unchanged until then. With one installed, each side opens and closes
   to a 44 px strip, the page area is the window less what the sides take, and
@@ -15,20 +119,15 @@
   `<moxi-ui-mark plain>` draws a state's shape alone before its word, and marks gain the
   row states `running`, `scheduled`, `idle`, `held` and `off`. New `<moxi-ui-empty>` and
   `<moxi-ui-notice>`, and `kitStyles`, a stylesheet for a page's header, sections, tables,
-  chips, buttons, tiles and links. No page uses them yet; the kit page shows each.
-
+  chips, buttons, tiles and links. No page of Moxi's uses them yet.
 - An icon whose name isn't in the set now takes no room in a flex or grid row either; it
   took the parent's gap before.
-
 - Charts are drawn in six cool colours in every palette: `--moxi-series-1` to
   `--moxi-series-6` are now blues, violets and a pink, the same in each light set and in
   each dark set. Plain's series were greys, and midnight-neon's held its green and amber,
   which read as states. Each holds 3:1 on `--moxi-bg-raised`.
-
 - `<moxi-ui-icon>`, a set of 24 small line glyphs in `currentColor`, with `chevron` for a
-  disclosure, and `ICON_NAMES` in `/m/ui/client.js`. The kit page shows each beside its
-  name.
-
+  disclosure, and `ICON_NAMES` in `/m/ui/client.js`.
 - The theme gains sizes: `--moxi-font-size-xs`, `-lg`, `-xl` and `-figure`, the spacing
   scale `--moxi-space-1` to `--moxi-space-7`, `--moxi-page-width`, `--moxi-control-height`,
   `--moxi-row-height` and `--moxi-strip-width`. No token changes but the chart series.
@@ -51,7 +150,6 @@
   gain `notes`, its items at `needs` 40 or more. A refused component's entry carries its
   `title` and `home_as`. The `needs-drawn` attribute is gone from the docs: no Home ever set
   it. See docs/home.md.
-
 - The sign-in link `moxi ui open` makes works for 5 minutes, not 30 seconds, so a browser
   that starts cold, or a link from `--print` typed into another browser, gets there in
   time. It still works once, and an unused one is still removed once its time is over.
@@ -61,7 +159,6 @@
   60 s now waits at most 30 s; before, its wait of up to two minutes ran past its bound
   and ended its pytest-xdist worker. A `margin_s` given to `Days` or `wait_out_midnight`
   is kept as it is.
-
 - A page server whose stop its watchdog has to end now waits for its last line, "the stop
   passed its exit deadline", until the exit deadline itself. Before, it waited only
   0.05 s, so on a loaded machine the process could end with exit 1 and no line saying
@@ -129,6 +226,9 @@
   program ahead of the machine's programs on `PATH`. A fake harness a test put first in
   its temporary files still wins. Page servers and commands they start can no longer
   reach a real harness merely because it is installed on the machine running the tests.
+  `TestShell(without=…)`, and `without` in `ui_shell_options`, names harness programs the
+  shell must not find: their stand-ins are left out, and so is every `PATH` directory that
+  holds one.
 
 ## 0.2.9 (2026-12-18)
 

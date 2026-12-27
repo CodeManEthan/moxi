@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -40,11 +42,12 @@ def fresh(monkeypatch):
     """Each test gathers on a board of its own, logs each failure class anew and starts
     its own feed."""
     monkeypatch.setattr(ph, "BOARD", ph.Board())
+    # A slow machine finishes a small kit's gather inside the wait.
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
+    monkeypatch.setattr(ph, "FIRST_ROWS_AFTER_S", 60.0)
     monkeypatch.setattr(ph, "_logged", set())
     monkeypatch.setattr(ph, "_current", None)
-    ph._cards.clear()
     yield
-    ph._cards.clear()
 
 
 @pytest.fixture
@@ -132,8 +135,8 @@ def board_value(kit) -> dict:
 def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     value = board_value(kit)
     lb = loopback()
-    assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD}))
-    assert set(value) == {"now", *page.BOARD}
+    assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
+    assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
     assert value["state"] == "up"
     assert {one["name"] for one in value["rounds"]} == {BUSY, FRESH, SMALL}
     assert [one["name"] for one in value["unreadable"]] == [BROKEN]
@@ -160,6 +163,141 @@ def test_the_board_fits_its_shape_and_holds_every_kind_of_row(kit):
     assert dropped["on"] == {"step": "dropped", "state": "done"}
     assert all({"text", "code", "weight"} <= set(part)
                for one in value["rounds"] for part in one["phrase"])
+    assert all(set(one) == set(page.DOING.items) for one in value["doing"])
+    assert {(one["round"], one["stage"]) for one in value["doing"]} >= {
+        (BUSY, "B1"), (SMALL, "B1"), (FRESH, None)}
+
+
+def test_counted_is_what_the_summary_counts_and_the_board_still_fits_its_shape(kit):
+    from moxi_rounds import listing
+
+    switched(kit)
+    tally = page_kit.seed_ruled_round(kit)
+    value = board_value(kit)
+    lb = loopback()
+    assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
+    waiting, counted = value["waiting"], value["counted"]
+    # A question, a decision put to the operator and one that isn't, a job, a switch and
+    # a fix an agent owes are all on the board.
+    assert [(one["holder"], one["id"], one.get("not_put")) for one in waiting["decisions"]] == [
+        (BUSY, "B1.M1", "stage B1 is not finished"), (tally, "B1.M1", None)]
+    assert [one["id"] for one in waiting["waits"]] == ["B1.W1"]
+    assert [one["id"] for one in waiting["switches"]] == ["N1"]
+    fixes = dict(listing.waiting(read_git=False).found)["waits"]
+    assert [(one.round, one.id) for one in fixes] == [(BUSY, "B1.W1"), (tally, "B1.M2")]
+    # Only the operator's own are counted, in the listing's order.
+    assert counted == {
+        "questions": [{"holder": one["holder"], "id": one["id"]} for one in waiting["questions"]],
+        "decisions": [{"holder": tally, "id": "B1.M1"}], "jobs": 1, "switches": 1}
+    assert len(counted["questions"]) == 3
+    summary = listing.summary(listing.waiting(read_git=False))
+    assert dict(summary.counts) == {key: len(found) if isinstance(found, list) else found
+                                    for key, found in counted.items()}
+
+
+def test_the_feed_is_the_board_s_day_acts_counted_items_and_open_builds_in_its_shape(
+        kit, monkeypatch):
+    switched(kit)
+    page_kit.seed_ruled_round(kit)
+    gathered = []
+    real = ph.Board._gather_from
+    monkeypatch.setattr(ph.Board, "_gather_from",
+                        lambda self, *args, **kwargs: gathered.append(1)
+                        or real(self, *args, **kwargs))
+    [(status, value), (feed_status, fed)] = run(("/api/rounds", None), ("/api/feed", None))
+    assert (status, feed_status) == (200, 200), fed
+    # The feed answers from the board the server holds: it gathers nothing of its own.
+    assert len(gathered) == 1
+    lb = loopback()
+    assert conforms(fed, lb.Out("table", items={"now": lb.Out("float"), **page.FEED, **page.MARKED}))
+    assert set(fed) == {"now", *page.FEED, *page.MARKED} - {"so_far"}
+    assert (fed["mark"], fed["read_at"], fed["state"]) == (
+        value["mark"], value["read_at"], value["state"])
+    # The day's acts are the board's, newest first, each of a named kind.
+    assert fed["acts"] == value["acts"] != []
+    assert [one["at"] for one in fed["acts"]] == sorted(
+        (one["at"] for one in fed["acts"]), reverse=True)
+    assert {one["kind"] for one in fed["acts"]} <= {"build", "landing"}
+    assert {"commissioned", "dropped"} <= {one["act"] for one in fed["acts"]}
+    # Only the counted items, with the words and time the board shows them with.
+    waiting, counted = value["waiting"], value["counted"]
+    for listed in ("questions", "decisions"):
+        shown = {(one["holder"], one["id"]): one for one in waiting[listed]}
+        assert fed[listed] == [
+            {key: shown[(one["holder"], one["id"])].get(key)
+             for key in ("holder", "id", "text", "at")} for one in counted[listed]]
+    assert len(fed["questions"]) == 3 and len(fed["decisions"]) == 1
+    # Live counts the board's lines that have an open build.
+    assert fed["live"] == sum(1 for one in value["rounds"] for line in one["lines"]
+                              if line.get("building") is not None) > 0
+
+
+def test_the_feed_before_the_first_whole_board_is_its_mark_alone(kit, monkeypatch):
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.0)
+    go = threading.Event()
+    real = ph._make
+
+    def make(name, *args, **kwargs):
+        go.wait(10)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    try:
+        [(status, fed)] = run(("/api/feed", None))
+    finally:
+        go.set()
+    assert status == 200
+    assert set(fed) <= {"now", *page.MARKED} and fed["reading"] is not None
+    # The gather it started ends inside the test, with the whole board.
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 60.0)
+    [(status, fed)] = run(("/api/feed", None))
+    assert (status, fed["state"]) == (200, "up")
+
+
+def test_a_first_reading_s_rows_so_far_reach_the_page_in_their_shape(kit, monkeypatch):
+    monkeypatch.setattr(ph, "BOARD", ph.Board())
+    monkeypatch.setattr(ph, "ANSWER_WITHIN_S", 0.3)
+    go = threading.Event()
+    real = ph._make
+
+    def make(name, *args, **kwargs):
+        if name == SMALL:
+            go.wait(10)
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(ph, "_make", make)
+    lb = loopback()
+    shape = lb.Out("table", items={"now": lb.Out("float"), **page.MARKED})
+    try:
+        for _ in range(100):
+            [(status, value)] = run(("/api/rounds", None))
+            assert status == 200, value
+            if len(value.get("so_far", {}).get("rounds", ())) == 2:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"no rows read so far: {value}")
+    finally:
+        go.set()
+    assert conforms(value, shape)
+    assert set(value) == {"now", "mark", "behind", "reading", "so_far"}
+    assert set(value["so_far"]) == set(page.SO_FAR.items)
+    assert {one["name"] for one in value["so_far"]["rounds"]} == {BUSY, FRESH}
+
+
+def test_a_board_in_state_error_counts_nothing_has_no_work_and_fits_its_shape(kit, monkeypatch):
+    def failing(**_kwargs):
+        raise OSError("the open builds can't be read")
+
+    monkeypatch.setattr(ph.open_builds, "read", failing)
+    value = board_value(kit)
+    lb = loopback()
+    assert value["state"] == "error"
+    assert conforms(value, lb.Out("table", items={"now": lb.Out("float"), **page.BOARD, **page.MARKED}))
+    assert set(value) == {"now", *page.BOARD, *page.MARKED} - {"so_far"}
+    assert (value["counted"], value["work"], value["doing"]) == (
+        {"questions": [], "decisions": [], "jobs": 0, "switches": 0}, [], [])
+    assert ph._empty("2026-01-02T00:00:00Z")["counted"] == value["counted"]
 
 
 def test_every_line_serves_its_stage_s_facts_and_every_round_when_it_opened(kit):
@@ -182,12 +320,14 @@ def test_a_huge_question_is_cut_on_the_board(kit):
     assert longest == ph.TEXT_MAX_CHARS
 
 
-def test_the_topic_is_the_board_without_now(kit):
-    lb = loopback()
+def test_the_topic_is_the_board_s_mark_and_read_time_not_the_board(kit):
     route = next(one for one in page.PAGE.routes if one.path == "/api/events")
     assert set(route.topics) == {ph.TOPIC}
-    assert conforms(ph.BOARD.current(), route.topics[ph.TOPIC])
-    assert "now" not in route.topics[ph.TOPIC].items
+    value = ph.BOARD.current()
+    assert conforms(ph.BOARD.topic, route.topics[ph.TOPIC])
+    assert ph.BOARD.topic == {"mark": value["mark"], "read_at": value["read_at"],
+                              "reading": None}
+    assert set(route.topics[ph.TOPIC].items) == {"mark", "read_at", "reading"}
 
 
 def test_a_table_whose_keys_are_data_conforms_only_with_values_of_its_shape():
@@ -244,7 +384,7 @@ def test_every_record_fits_its_shape(kit):
     calls = _calls(value)
     answers = run(("/api/rounds", None), *(("/api/record", one) for one in calls))[1:]
     lb = loopback()
-    shape = lb.Out("table", items={"gone": lb.Out("bool"), "record": page.RECORD})
+    shape = lb.Out("table", items={"gone": lb.Out("bool"), "reading": lb.Out("bool"), "record": page.RECORD})
     whats = set()
     for query, (status, sent) in zip(calls, answers, strict=True):
         assert status == 200, (query, sent)
@@ -296,7 +436,7 @@ def test_a_record_of_a_round_no_longer_open_is_gone(kit):
     [_, (status, sent)] = run(("/api/rounds", None),
                               ("/api/record", {"what": "step", "round": "kestrel/nowhere",
                                                "column": "design"}))
-    assert (status, sent) == (200, {"gone": True, "record": None})
+    assert (status, sent) == (200, {"gone": True, "reading": False, "record": None})
 
 
 @pytest.mark.parametrize("query, key", [
@@ -392,7 +532,7 @@ def test_a_questions_record_holds_the_ruling_that_put_it_where_it_is(kit):
         ("/api/record", {"what": "question", "round": BUSY, "id": "Q2"}),
         ("/api/record", {"what": "question", "round": "kestrel", "id": "P1"}))
     lb = loopback()
-    shape = lb.Out("table", items={"gone": lb.Out("bool"), "record": page.RECORD})
+    shape = lb.Out("table", items={"gone": lb.Out("bool"), "reading": lb.Out("bool"), "record": page.RECORD})
     assert all(conforms(one, shape) for one in (q1, q2, project))
     assert q1["record"]["item"]["state"] == "ruled"
     assert q1["record"]["ruling"] == {"id": ruled.id, "text": ruled.text,
@@ -421,7 +561,7 @@ def test_a_ruled_project_question_answers_from_the_projects_log(kit):
 def test_a_question_no_log_holds_is_gone(kit):
     [_, (_, sent)] = run(("/api/rounds", None),
                          ("/api/record", {"what": "question", "round": BUSY, "id": "Q9"}))
-    assert sent == {"gone": True, "record": None}
+    assert sent == {"gone": True, "reading": False, "record": None}
 
 
 def _ruling_records(holder: str, *ids: str) -> list[dict]:
@@ -430,7 +570,7 @@ def _ruling_records(holder: str, *ids: str) -> list[dict]:
                   *(("/api/record", {"what": "ruling", "round": holder, "id": one})
                     for one in ids))[1:]
     lb = loopback()
-    shape = lb.Out("table", items={"gone": lb.Out("bool"), "record": page.RECORD})
+    shape = lb.Out("table", items={"gone": lb.Out("bool"), "reading": lb.Out("bool"), "record": page.RECORD})
     assert all(status == 200 and conforms(sent, shape) for status, sent in answers)
     return [sent["record"] for _status, sent in answers]
 
@@ -497,7 +637,7 @@ def test_an_older_ended_rounds_ruling_record_opens_outside_the_recent_strip(kit)
         ("/api/record", {"what": "ruling", "round": older, "id": "C1"}))
     assert status == 200
     assert older not in [one["round"] for one in value["recent"]]
-    assert older not in ph.BOARD.held.parts
+    assert older not in ph.BOARD.held.rows
     assert sent["gone"] is False
     assert (sent["record"]["holder"], sent["record"]["ruling"]["text"]) == (
         older, "Older rulings stay correctable.")
@@ -508,7 +648,7 @@ def test_a_ruling_no_log_holds_is_gone(kit):
         ("/api/rounds", None),
         ("/api/record", {"what": "ruling", "round": BUSY, "id": "C9"}),
         ("/api/record", {"what": "ruling", "round": "kestrel/nowhere", "id": "C1"}))
-    assert missing == nowhere == {"gone": True, "record": None}
+    assert missing == nowhere == {"gone": True, "reading": False, "record": None}
 
 
 def test_a_prepared_answer_rides_on_the_question_and_its_record(kit, tmp_path):

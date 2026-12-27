@@ -118,12 +118,13 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import moxi.paths
-from moxi import modules, times
+from moxi import modules, times, units
 
-from . import acts, approvals, jobs, rows, slotsuse, state, store, verdict
+from . import acts, approvals, daemons, jobs, rows, slotsuse, state, store, verdict
 from .cli import split_command
 from .errors import Busy, ServicesError, TooNew, Unreadable, UpgradeRefused
 from .page import STATUS_ROUTE, TOPIC, lb
+from .pagelog import log_value
 from .rows import MODULE, ModuleRow, UserRow
 
 # The poller's cost, measured against the real systemd user manager on Linux (Fedora 43,
@@ -301,12 +302,61 @@ def _list(value) -> list[str] | None:
     return None if value is None else list(value)
 
 
+#: How far a timer's next run may move between reads and still be the one kept: the core
+#: works a systemd monotonic next run out anew at each read, so it moves by a part of a
+#: second, and a row that changed by that alone would be published again for nothing.
+_NEXT_RUN_STEADY_S = 2.0
+
+#: Each timer's next run as last given, by row id.
+_next_runs: dict[str, float] = {}
+_next_runs_lock = threading.Lock()
+
+
+def _steady_next_run(ident: str, seconds: float | None) -> float | None:
+    """Row `ident`'s next run, `seconds`, or the one last given for it while the two
+    differ by less than `_NEXT_RUN_STEADY_S`. None forgets it."""
+    with _next_runs_lock:
+        if seconds is None:
+            _next_runs.pop(ident, None)
+            return None
+        kept = _next_runs.get(ident)
+        if kept is not None and abs(seconds - kept) < _NEXT_RUN_STEADY_S:
+            return kept
+        _next_runs[ident] = seconds
+        return seconds
+
+
 def _timing(row) -> dict[str, Any] | None:
     """A timer's schedule as declared: a written row's from the store, a module timer's
     from its declaration. None for a daemon and an adopted timer."""
     if row.kind != "timer" or (isinstance(row, UserRow) and row.form != "written"):
         return None
     return {"every": row.every, "at": _list(row.at), "days": _list(row.days)}
+
+
+def _adopted_schedule(ref: str, deadline: float, *,
+                      saved: UserRow | None = None) -> dict[str, Any] | None:
+    """Read the timer within the request's supervisor budget. Use the saved schedule
+    when a completed read gives no schedule in either form, or the core has no reader."""
+    read = getattr(state.units, "schedule", None)
+    if read is not None:
+        remaining_s = deadline - time.monotonic()
+        if remaining_s <= 0:
+            return None
+        try:
+            done, schedule = verdict.within(lambda: read(ref), remaining_s)
+        except Exception as exc:
+            _log_once(exc, "reading an adopted timer's schedule")
+            return None
+        if not done or (schedule is not None and schedule.problem):
+            return None
+        if schedule is not None and (schedule.every or schedule.at or schedule.text):
+            return {"every": schedule.every, "at": _list(schedule.at),
+                    "days": _list(schedule.days), "text": schedule.text}
+    if saved is not None and (saved.every or saved.at):
+        return {"every": saved.every, "at": _list(saved.at),
+                "days": _list(saved.days), "text": None}
+    return None
 
 
 #: True for slots' server, whose stop and restart end what runs in the slots.
@@ -364,10 +414,16 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
     row, st = view.row, view.st
     user = row if isinstance(row, UserRow) else None
     last = verdict.last_run(st) if row.kind == "timer" else None
+    next_run = getattr(st, "next_run", None)
+    # A verdict can be unknown before it reaches the pause check.
+    if view.verdict.unknown and getattr(st, "pause", None) is not None:
+        next_run = None
     return {
         "id": row.id, "module": row.module, "name": row.name, "form": row.form,
         "kind": row.kind, "doc": row.doc or "",
+        "needed_by": row.needed_by if isinstance(row, ModuleRow) else None,
         "project": user.project if user else None,
+        "purpose": row.purpose if isinstance(row, ModuleRow) else None,
         "launches_session": bool(user and user.launches_session),
         "flag": view.flag, "switch": _switch(row),
         "has_switch": not (isinstance(row, ModuleRow) and row.switch is None),
@@ -376,6 +432,10 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
         "enabled": None if st is None else st.enabled,
         "pid": None if st is None else st.pid,
         "since": None if st is None else _iso(st.since),
+        # An older core's state has no `ended`, `exit` or `next_run`: each is then null.
+        "ended": _iso(getattr(st, "ended", None)),
+        "exit": getattr(st, "exit", None),
+        "next_run": _iso(_steady_next_run(row.id, next_run)),
         "detail": (st.detail or None) if st is not None else None,
         "last_run": None if last is None else {"failed": last.failed, "text": last.text,
                                                "at": last.at, "exit": last.exit},
@@ -384,6 +444,7 @@ def row_value(view: verdict.View, *, settings: frozenset[str] = frozenset(),
                                                      "at": checked_at},
         "streak": streak,
         "timing": _timing(row),
+        "title": row.title if isinstance(row, ModuleRow) else None,
         "ends_slots": ends_slots(row),
         "has_settings": user is None and row.module in settings,
         "argv": _list(user.argv) if user else None,
@@ -560,6 +621,31 @@ def listing(call: Any) -> dict[str, Any]:
     return gather()
 
 
+def log_tail(call: Any) -> dict[str, Any]:
+    """Read a row's log separately from its other facts."""
+    count = int(call.query["lines"])
+
+    def read() -> dict[str, Any]:
+        row = acts.resolve(call.query["id"])
+        if isinstance(row, UserRow) and not row.here:
+            return {"lines": [], "problem": "This unit is for another system."}
+        log_lines = getattr(units, "log_lines", None)
+        if log_lines is None:
+            return {"lines": [], "problem": None}
+        kind = rows.unit_kind(row.kind)
+        module, name = (None, row.unit) if row.form == "adopted" else (row.module, row.name)
+        found = log_lines(module, name, kind=kind, count=count + 200)
+        return log_value(found, count, _iso)
+
+    try:
+        done, result = verdict.within(read, STATUS_SECONDS)
+    except ServicesError as exc:
+        raise _answer(exc) from None
+    if not done:
+        return {"lines": [], "problem": None}
+    return result
+
+
 def _shown_day(utc: Any) -> str | None:
     seconds = verdict.utc_seconds(utc) if isinstance(utc, str) else None
     return None if seconds is None else times.day(seconds)
@@ -577,8 +663,9 @@ def count_today(lines: list[dict], *, limit: int = TODAY_LINES) -> dict[str, Any
 
 def row(call: Any) -> dict[str, Any]:
     """`GET /api/row?id=ID`: one row, with a timer's newest runs, the count of its runs
-    today, the units the supervisor knows it by and its log hint; 422 for an id that
-    names no row."""
+    today, the units the supervisor knows it by, its log hint and its switch's label
+    (`switch_label`) and an adopted timer's schedule; 422 for an id that names no row."""
+    deadline = time.monotonic() + STATUS_SECONDS
     marked = page_person()
     try:
         def read() -> tuple[Any, verdict.Reading, store.Ledger]:
@@ -594,11 +681,19 @@ def row(call: Any) -> dict[str, Any]:
     except ServicesError as exc:
         raise _answer(exc) from None
     runs = lines[-RUNS_SHOWN:]
-    return {"row": row_value(view, settings=with_settings([found]),
+    schedule = None
+    if (isinstance(found, UserRow) and found.form == "adopted" and found.kind == "timer"
+            and found.here and found.unit):
+        schedule = _adopted_schedule(found.unit, deadline, saved=found)
+    return {"adopted_schedule": schedule,
+            "row": row_value(view, settings=with_settings([found]),
                              checked_at=_checked_at(view),
                              streak=_streaks_of([view], is_every_row=False)[found.id],
                              approval=held),
             "approve": to_approve,
+            "put_back": put_back_value(found, held, ledger, marked=marked),
+            "restarted": restarted_value(found),
+            "switch_label": switch_label(found),
             "runs": [{"at": r.get("at"), "result": r.get("result"), "exit": r.get("exit"),
                       "seconds": r.get("seconds")} for r in runs],
             "log": None if view.st is None else view.st.log,
@@ -619,7 +714,7 @@ def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
     if not marked:
         return {**none, "why": NO_BLOCK_MARK}
     request = held.request
-    if request is None and held.state == approvals.APPROVED:
+    if request is None and held.state in (approvals.APPROVED, approvals.NOT_KNOWN):
         return {**none, "why": NO_BLOCK_APPROVED}
     if request is not None:
         block, digest, code = request.block.split("\n"), request.digest, request.code
@@ -635,6 +730,109 @@ def approve_value(found, held: approvals.State | None, ledger: store.Ledger, *,
             "why": None}
 
 
+#: Why `/api/row` gives no lines for a press of Put it back: no person mark on the
+#: request.
+NO_PUT_BACK_MARK = "mark"
+
+
+def _approved(line: str, block: str, *, path: str = "") -> bool:
+    """Whether the approved block shows the whole file line or its whole setting."""
+    text = line.strip()
+    if not text:
+        return False
+    escaped = approvals.escape(text)
+    seen = {escaped}
+    if path:
+        seen.add(f"its file {approvals.escape(path)} now has: {approvals.escape(line)}")
+    key, eq, value = text.partition("=")
+    if eq and key.strip() == "Environment":
+        try:
+            assignment = "=".join(units.read_env_line(text))
+        except (ValueError, AttributeError):
+            assignment = value.strip().strip('"')
+        if assignment:
+            shown = approvals.escape(assignment)
+            seen.update((shown, f"its environment now: {shown}"))
+    elif eq:
+        shown = approvals.escape(f"{key.strip()}={value.strip()}")
+        seen.update((shown, f"its unit now sets {shown}", f"its plist now sets {shown}"))
+    return any(approved.lstrip() in seen for approved in block.split("\n"))
+
+
+def put_back_value(found, held: approvals.State | None, ledger: store.Ledger, *,
+                   marked: bool) -> dict[str, Any] | None:
+    """A row's `page.PUT_BACK`: what a press of Put it back puts back, for a module
+    daemon's row that reads changed since approved, whose approval stands, and that a
+    whole put-back would change; None for any other row, and from a core that can't say
+    what differs."""
+    if not (isinstance(found, ModuleRow) and found.kind == "daemon" and held is not None
+            and held.state == approvals.CHANGED):
+        return None
+    standing = ledger.standing(found.id)
+    if standing is None:
+        return None
+    offered = daemons.offered(found)
+    if not offered:
+        return None
+    if not marked:
+        return {"digest": None, "lines": None, "notes": [], "why": NO_PUT_BACK_MARK}
+    block = "\n".join(approvals.approved_lines(ledger, standing))
+    lines, notes = [], []
+    for ident, reading in offered:
+        for item in reading.files:
+            now = list(item.now or ())
+            then = list(item.recorded or ())
+            path = str(item.path)
+            lines += [{"file": path, "text": line, "goes": True,
+                       "approved": _approved(line, block, path=path)}
+                      for line in now if line not in then and line.strip()]
+            lines += [{"file": path, "text": line, "goes": False, "approved": False}
+                      for line in then if line not in now and line.strip()]
+        if reading.reload:
+            notes.append(f"{ident}: systemd holds an older version than its files; it is "
+                         "loaded again.")
+        notes += [f"{ident}: set outside this unit by {p}, which stays." for p in
+                  reading.beside]
+        if reading.backend == "schtasks":
+            notes.append(f"{ident}: the task is registered again whole from what Moxi "
+                         "wrote, so any other change made in the task goes too.")
+        if reading.load_again:
+            notes.append(f"{ident}: {daemons.LOAD_AGAIN}")
+    return {"digest": approvals.read_digest(found).value, "lines": lines, "notes": notes,
+            "why": None}
+
+
+def switch_label(found) -> str | None:
+    """The plain words `found`'s switch carries as its page `label` in its module's
+    settings schema (`moxi.config`); None for a row with no switch, for a key with no
+    label (a switch table's entry among them: the label is the table's), and for a
+    schema that can't be read."""
+    key = _switch(found)
+    if key is None:
+        return None
+    import moxi.config
+
+    try:
+        loaded = modules.load(found.module)
+        schema = moxi.config.schema_for(loaded) if loaded.ok else None
+    except Exception as exc:  # noqa: BLE001 - an unreadable schema gives no label
+        _log_once(exc, f"{found.module}'s settings schema couldn't be read")
+        return None
+    spec = None if schema is None else schema.keys.get(key)
+    return None if spec is None else spec.label
+
+
+def restarted_value(found) -> dict[str, Any] | None:
+    """A row's `page.RESTARTED`: how a module daemon's last detached restart went in this
+    login, as the core keeps it; None for any other row and for none tried."""
+    if not (isinstance(found, ModuleRow) and found.kind == "daemon"):
+        return None
+    tried = daemons.load_try(found.module, found.name)
+    if tried is None:
+        return None
+    return {"ok": bool(tried.ok), "line": daemons.restart_lines(tried)[0]}
+
+
 def unit(call: Any) -> dict[str, Any]:
     """`GET /api/unit?ref=REF&kind=KIND`: what the supervisor says of a unit not yet
     adopted, for the adopt panel. `kind` is the person's choice where the supervisor
@@ -644,7 +842,7 @@ def unit(call: Any) -> dict[str, Any]:
     backend = state.units.backend()
     answer: dict[str, Any] = {"found": None, "kind": asked, "asks_kind": False,
                               "enabled": None, "active": None, "wraps": False,
-                              "refused": None}
+                              "refused": None, "adopted_schedule": None}
     try:
         # On systemd the suffix decides; a kind that disagrees gets the page's sentence
         # below, never the command line's words about `--timer`.
@@ -658,6 +856,7 @@ def unit(call: Any) -> dict[str, Any]:
     if asked is not None and kind != asked:
         answer["refused"] = f"{ref} is a {_KIND_WORDS[kind]}, not a {_KIND_WORDS[asked]}"
         return answer
+    deadline = time.monotonic() + STATUS_SECONDS
     done, st = verdict.within(lambda: state.read_foreign(ref, kind), STATUS_SECONDS)
     if not done or st is None or st.state in ("unknown", "nobackend"):
         return answer
@@ -665,6 +864,8 @@ def unit(call: Any) -> dict[str, Any]:
     if answer["found"]:
         answer.update(enabled=st.enabled, active=st.state == "active",
                       wraps=backend == "systemd" and kind == "timer")
+        if kind == "timer":
+            answer["adopted_schedule"] = _adopted_schedule(ref, deadline)
     return answer
 
 
@@ -871,6 +1072,22 @@ def decline(call: Any) -> Any:
     return _approval_route(call, "decline")
 
 
+def _put_back(i: str, body: Mapping[str, Any]) -> acts.Outcome:
+    """Put it back on the job thread, for the person, at the digest the press drew."""
+    return _changing(lambda: acts.put_back(i, caller=approvals.PAGE_PERSON,
+                                           digest=body["digest"], by=BY))
+
+
+def put_back(call: Any) -> Any:
+    """`POST /api/put-back`, confirmed: the operator's whole put-back of a module
+    daemon's switch, from a page with the person mark, at `digest` as the page drew it;
+    refused without the mark (`NO_MARK`)."""
+    if not page_person():
+        raise lb.Refused(NO_MARK)
+    body = dict(call.body)
+    return _confirmed(call, "put_back", lambda i: _put_back(i, body), is_timer=False)
+
+
 def _run_act(i: str, *, restart: bool) -> acts.Outcome:
     return (acts.restart if restart else acts.start)(i, by=BY)
 
@@ -886,6 +1103,7 @@ _ACTS: dict[str, tuple[_Act, bool | None]] = {
         lambda: acts.disable(i, by=BY, caller=who)), None),
     "enable": (lambda i, body, who: _changing(
         lambda: acts.enable(i, by=BY, caller=who)), None),
+    "put_back": (lambda i, body, who: _put_back(i, body), False),
     "remove": (lambda i, body, who: _changing(
         lambda: acts.remove(i, by=BY, caller=who)), None),
     "restart": (lambda i, body, who: acts.restart(i, by=BY), False),
@@ -895,10 +1113,11 @@ _ACTS: dict[str, tuple[_Act, bool | None]] = {
 }
 #: The acts that need the person mark, refused without it before anything is queued,
 #: and whose body carries what the press showed.
-_SHOWN_ONLY = ("approve", "decline")
+_SHOWN_ONLY = ("approve", "decline", "put_back")
 #: Why an `/api/act` body's `request` or `digest` was refused.
-SHOWN_APPROVAL_ONLY = "request and digest go with approve and decline only"
-DIGEST_NEEDED = "approve and decline send the digest the page drew"
+SHOWN_APPROVAL_ONLY = "request and digest go with approve, decline and put_back only"
+REQUEST_APPROVAL_ONLY = "request goes with approve and decline only"
+DIGEST_NEEDED = "approve, decline and put_back send the digest the page drew"
 
 
 def act(call: Any) -> Any:
@@ -917,6 +1136,8 @@ def act(call: Any) -> Any:
         raise lb.Refused(ENDS_STOP_ONLY)
     if ("request" in body or "digest" in body) and name not in _SHOWN_ONLY:
         raise lb.Refused(SHOWN_APPROVAL_ONLY)
+    if "request" in body and name == "put_back":
+        raise lb.Refused(REQUEST_APPROVAL_ONLY)
     if name in _SHOWN_ONLY and not body.get("digest"):
         raise lb.Refused(DIGEST_NEEDED)
     who = caller()
@@ -1096,10 +1317,11 @@ def _feed() -> _Feed:
 
 
 __all__ = ["BY", "DAEMON_STARTS", "ENDS_NEGATIVE", "ENDS_ONE_CONFIRM", "ENDS_SLOTS_ONLY", "ENDS_STOP_ONLY",
-           "HEALTH_PERIOD", "JOBS", "JOB_SHAPE", "KEY_REUSED", "ON_OFF_IN_SETTINGS",
-           "PERIOD", "REPUBLISH_S", "RESTART_RUN_ONLY", "ROWS_WAIT_S", "RUNS_SHOWN", "SLOTS_IN_USE",
+           "HEALTH_PERIOD", "JOBS", "JOB_SHAPE", "KEY_REUSED", "NO_PUT_BACK_MARK", "ON_OFF_IN_SETTINGS",
+           "PERIOD", "REPUBLISH_S", "REQUEST_APPROVAL_ONLY", "RESTART_RUN_ONLY", "ROWS_WAIT_S", "RUNS_SHOWN", "SLOTS_IN_USE",
            "SLOTS_SERVER", "SLOTS_UNREAD", "STATUS_SECONDS", "STREAK_LINES", "TIMER_RUNS",
            "TODAY_LINES", "UNKNOWN", "act", "add", "count_streak", "count_today", "disable", "enable",
            "ends", "ends_slots", "events", "every_row", "gather", "guard_slots", "in_use",
-           "listing", "not_a_full_path", "projects", "read_ends", "restart",
-           "row", "row_value", "run", "start", "status", "stop", "unit", "with_settings"]
+           "listing", "not_a_full_path", "projects", "put_back", "put_back_value", "read_ends", "restart",
+           "restarted_value", "row", "row_value", "run", "start", "status", "stop", "switch_label", "unit",
+           "with_settings"]

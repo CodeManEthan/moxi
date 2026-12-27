@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from moxi import mentions
+from moxi import git, mentions
 
 from moxi_launcher import (api, brief_text, compose, presets, queue, queue_store, rotation,
                            store, tick)
@@ -47,8 +47,12 @@ def test_prepare_leaves_none_and_an_unlisted_harness_alone_without_git(
     work_dir.mkdir()
     (work_dir / "note.txt").write_text("x", encoding="utf-8")
     runs: list[tuple[str, ...]] = []
-    monkeypatch.setattr(brief_text, "_run_git",
-                        lambda work, *args, timeout_s: runs.append(args))
+
+    def not_run(work, *args, timeout_s):
+        runs.append(args)
+        return git.Answer(("git", *args), git.NOT_RUN, None, b"", b"", timeout_s)
+
+    monkeypatch.setattr(brief_text, "_run_git", not_run)
     text = "@note.txt\n`@note.txt`\n"
     for harness in ("claude", "grok"):
         assert brief_text.prepare(None, harness, str(work_dir),

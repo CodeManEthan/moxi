@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -25,6 +26,7 @@ import threading
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,7 +52,7 @@ LIVE_S = 30.0
 
 SESSION_KEYS = ["key", "harness", "pid", "session_id", "cwd", "started", "capabilities",
                 "endpoint_version", "mod_version", "transport", "trouble", "facts", "agents",
-                "read_error", "ended_at", "has_box", "unread_since", "typed_name"]
+                "read_error", "ended_at", "has_box", "unread_since", "typed_name", "asks"]
 
 
 #: The reader's own reach, before `fresh_reader` puts a stand-in in its place.
@@ -366,6 +368,7 @@ def test_the_page_routes_are_sorted_and_only_the_phone_reaches_the_gateway():
         "/api/answer": "act",
         "/api/answer-phone": "act",
         "/api/answer-status": "read",
+        "/api/asks": "read",
         "/api/cancel": "act",
         "/api/chat": "read",
         "/api/events": "read",
@@ -434,24 +437,25 @@ def _marks(shape: dict, prefix: str = "") -> dict[str, str]:
     return found
 
 
-def test_the_phone_shapes_redact_tool_input_and_handle_paths():
+def test_the_phone_shapes_redact_whatever_holds_a_tools_input_or_output():
     exported = loopback().export(page.PAGE)
     routes = {route["path"]: route for route in exported["routes"]}
     interaction = _marks(routes["/api/interactions"]["returns"])
     assert interaction == {
         "interactions[].title": "scrub",
-        "interactions[].detail.title": "scrub",
-        "interactions[].detail.locations[].path": "path",
+        "interactions[].detail.title": "redact",
+        "interactions[].detail.locations[].path": "redact",
         "interactions[].detail.rawInput": "redact",
-        "interactions[].options[].name": "scrub",
+        "interactions[].options[].name": "redact",
         "interactions[].schema": "scrub",
+        "interactions[].session_key": "redact",
     }
     chat = _marks(routes["/api/chat"]["returns"])
-    assert chat["items[].input"] == "redact"
-    assert chat["items[].locations[].path"] == "path"
-    assert chat["items[].interaction.detail.rawInput"] == "redact"
-    assert chat["items[].interaction.detail.locations[].path"] == "path"
-    for key in ("text", "reason", "title", "content", "plan"):
+    for key in ("input", "title", "content", "whole_content", "locations[].path",
+                "interaction.detail.rawInput", "interaction.detail.title",
+                "interaction.detail.locations[].path", "interaction.options[].name"):
+        assert chat[f"items[].{key}"] == "redact"
+    for key in ("text", "reason", "plan"):
         assert chat[f"items[].{key}"] == "scrub"
     topics = routes["/api/events"]["topics"]
     assert topics["interactions"]["items"] == routes["/api/interactions"]["returns"][
@@ -507,7 +511,7 @@ def test_each_session_carries_the_declared_fields_and_cwd_is_a_path():
     assert list(page.SESSION.items) == SESSION_KEYS
     assert page.SESSION.items["cwd"].mark == "path"
     marked = {key for key, out in page.SESSION.items.items() if out.mark is not None}
-    assert marked == {"cwd", "trouble", "typed_name"}
+    assert marked == {"asks", "cwd", "trouble", "typed_name"}
     assert page.SESSION.items["typed_name"].mark == "redact"
     assert page.LIST["home"].mark == "path"
     assert list(page.FACTS.items) == ["session_id", "turn_number", "turn_open",
@@ -625,6 +629,37 @@ def test_the_first_read_lists_the_session_with_its_facts_and_agents(make_endpoin
          "description": "look around", "parent_id": None},
         {"id": "a2", "kind": "subagent", "state": "done", "final": True,
          "description": None, "parent_id": "a1"}]}
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged(make_endpoint, caplog,
+                                                                        name):
+    make_endpoint()
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check()) == (422, {"refused": f"this session does not offer {name}"})
+    assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []
+
+
+@pytest.mark.parametrize("name", ["chat", "options"])
+def test_a_read_that_fails_for_another_reason_stays_an_error(make_endpoint, monkeypatch, name):
+    make_endpoint()
+
+    def broken(*args):
+        raise client.TurnsError("the endpoint broke", code=-32603)
+
+    monkeypatch.setattr(client.Session, name, broken)
+
+    async def check():
+        app = served()
+        await get(app)
+        return await get(app, f"/api/{name}", b"session=s-1")
+
+    assert run(check())[0] == 500
 
 
 def test_no_session_reads_as_listed_and_empty():
@@ -1654,6 +1689,35 @@ def test_a_stale_reading_is_read_again_up_to_three_times(stale, calls, kept_stal
     assert facts.stale is kept_stale
 
 
+@pytest.mark.parametrize("closed", [False, True], ids=["open-wins", "close-wins"])
+def test_a_watch_change_during_an_asks_read_wins_on_both_desk_routes(monkeypatch, *, closed):
+    reader = pagereader.Reader()
+    held = pagereader._Held(
+        reader, "claude-ask",
+        SimpleNamespace(info=info(), _capabilities=("interactions",)),
+    )
+    reader._held[held.key] = held
+    reader._listed.set()
+    held.first.set()
+    monkeypatch.setattr(pagehandlers, "_reader", lambda: reader)
+    record = {"interaction": "claude:one", "session_id": "s-odd", "kind": "permission",
+              "title": "git fetch", "options": [], "closed_at": None}
+    other = dict(record, interaction="claude:other")
+    if closed:
+        reader._on_interaction(held, record, closed=False)
+
+    def read():
+        snapshot = [*held.interactions, other]
+        reader._on_interaction(held, record, closed=closed)
+        return snapshot
+
+    held._read("interactions", read, lambda rows: [dict(row) for row in rows])
+    asks = pagehandlers.asks(None)["asks"]
+    [session] = pagehandlers.sessions(None)["sessions"]
+    expected = ["claude:other"] if closed else ["claude:one", "claude:other"]
+    assert ([row["interaction"] for row in asks], sorted(session["asks"])) == (expected, expected)
+
+
 # --- without the UI -------------------------------------------------------------------------
 
 WITHOUT_UI = textwrap.dedent("""
@@ -1721,13 +1785,13 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 def test_the_project_facts_component_is_declared_inline_with_the_contracts_attributes():
     from moxi_turns import module
 
-    assert module.COMPONENTS.keys() == {"page", "project-facts", "session-facts"}
+    assert module.COMPONENTS.keys() == {"asks", "page", "project-facts", "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert (facts["script"], facts["place"], facts["contract"]) == ("project-facts.js", "inline", 1)
     assert "home" not in facts and "band_unless" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
         "projects": "string", "open": "string"}
-    assert loopback().export(page.PAGE)["assets"] == ["build-stamp.txt", "page.js",
+    assert loopback().export(page.PAGE)["assets"] == ["asks.js", "build-stamp.txt", "page.js",
                                                       "project-facts.js", "session-facts.js"]
 
 
@@ -1741,6 +1805,16 @@ def test_the_session_facts_component_is_homes_facts_about_sessions():
     assert "attributes" not in facts and "band_unless" not in facts
 
 
+def test_the_asks_component_is_a_home_row_about_sessions():
+    from moxi_turns import module
+
+    asks = module.COMPONENTS["asks"]
+    assert (asks["script"], asks["place"], asks["contract"]) == ("asks.js", "block", 1)
+    assert (asks["home"], asks["home_as"], asks["about"], asks["order"]) == (
+        True, "row", "session", 90)
+    assert "attributes" not in asks and "band_unless" not in asks
+
+
 def test_the_shells_component_check_places_every_component_turns_declares():
     from moxi_turns import module
 
@@ -1749,8 +1823,10 @@ def test_the_shells_component_check_places_every_component_turns_declares():
     placed, refused = snapshot.check_components("turns", module.COMPONENTS, has_page=True,
                                                 assets=assets)
     assert refused == []
-    seat = {item["name"]: item for item in placed}["session-facts"]
-    assert (seat["home_as"], seat["about"]) == ("facts", ["session"])
+    seats = {item["name"]: item for item in placed}
+    assert (seats["session-facts"]["home_as"], seats["session-facts"]["about"]) == (
+        "facts", ["session"])
+    assert (seats["asks"]["home_as"], seats["asks"]["about"]) == ("row", ["session"])
 
 
 def test_the_page_leaves_the_band_where_sessions_is_installed():

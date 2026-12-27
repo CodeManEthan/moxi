@@ -241,7 +241,7 @@ def test_usage_at_a_key_it_holds_nothing_under_opens_overview_with_the_foot_line
 def test_without_usage_no_cost_is_drawn_and_nothing_of_usage_is_read(without_usage, ui_contexts):
     page = page_on(ui_contexts, without_usage)
     item = opened(page, "atlas-api")
-    expect(item.locator('[data-label="Folder"]')).to_be_visible()
+    expect(item.locator('[data-part="opened"] [data-label="Folder"]')).to_be_visible()
     page.wait_for_timeout(1_000)
     expect(cost_row(item)).to_have_count(0)
     expect(row(page, "atlas-api")).not_to_contain_text("today")

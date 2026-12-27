@@ -282,7 +282,7 @@ def test_leave_accepts_a_held_member_and_next_names_both_exits(ready, round_log)
         queue_file.LEFT)
 
 
-def test_next_says_a_stage_on_hold_and_its_held_member_each_in_its_own_words(
+def test_next_says_a_parked_stage_and_its_held_member_each_in_its_own_words(
         ready, round_log):
     tree = ready()
     hold_member(tree, round_log)
@@ -290,9 +290,9 @@ def test_next_says_a_stage_on_hold_and_its_held_member_each_in_its_own_words(
 
     said = next_step.as_text(next_step.read(ROUND)).splitlines()
 
-    assert "on hold: level parked, record comms:12" in said
+    assert "parked: level parked, record comms:12" in said
     assert "held: not compared; other builds keep landing" in said
-    assert sum("on hold" in line for line in said) == 1
+    assert sum(line.startswith("parked:") for line in said) == 1
 
 
 def test_finish_leave_of_a_held_member_starts_the_lander(
@@ -392,12 +392,12 @@ def test_leave_of_a_build_not_in_the_queue_is_refused(ready):
     assert "not in proj-a's queue" in caught.value.unmet[0].reason
 
 
-def test_urgent_and_leave_are_refused_where_the_repo_lands_by_finish(ready, configure):
+def test_leave_is_refused_where_the_repo_lands_by_finish(ready, configure):
     ready()
     configure(land="finish")
     with pytest.raises(BadArgument):
-        joining.refuse_flags(urgent=True, leave_=False,
-                             repo=joining.queue_repo(ROUND, "B1"), name=ROUND, stage="B1")
+        joining.refuse_flags(leave_=True, repo=joining.queue_repo(ROUND, "B1"),
+                             name=ROUND, stage="B1")
 
 
 # -- a level on record ends an urgent mark ----------------------------------------------
@@ -482,7 +482,7 @@ def test_an_ejected_build_stays_urgent_only_while_it_has_no_level(ready, round_l
 def test_a_build_finished_urgent_and_given_a_level_joins_plain_again(
         ready, round_log, capsys, leveled):
     ready()
-    assert main(["finish", ROUND, "B1", "--urgent"]) == 0
+    joining.join(ROUND, "B1", by="fixer", urgent=True)
     capsys.readouterr()
     assert main(["show", ROUND]) == 0
     assert "(marked urgent by " in capsys.readouterr().out

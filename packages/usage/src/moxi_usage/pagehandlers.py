@@ -565,7 +565,8 @@ def session(call: Any) -> dict[str, Any]:
     `context` and `marks` as that row carries them, whatever the range, and `ref`, what
     names the session. Without `harness`, the context, the marks and the reference are
     those of the one harness holding a session of that id: null, and no marks and no
-    reason, when none or two do."""
+    reason, when none or two do. `lower_bound` is what sessions says the stored cloud
+    copies it counts lack, empty when it counts none."""
     key = (call.query.get("harness"), call.query["session"])
     answer = _read("session", call.query, session=key[1])
     rows = [{"agent": str(row.get("agent")), "kind": str(row.get("kind")),
@@ -578,8 +579,10 @@ def session(call: Any) -> dict[str, Any]:
     if harness is not None:
         named = _refs([(harness, key[1])], work_dirs=[(harness, key[1])])(harness, key[1])
         marks = _marks(_points([(harness, key[1])]).get((harness, key[1])))
+    bound = answer.get("lower_bound") or {}
     return {**_report(answer, rows), "context": _context(_contexts([key]).get(key)),
-            "marks": marks[0], "marks_reason": marks[1], "ref": named}
+            "marks": marks[0], "marks_reason": marks[1], "ref": named,
+            "lower_bound": _words(bound.get("lacks"))}
 
 
 def projects(call: Any) -> dict[str, Any]:

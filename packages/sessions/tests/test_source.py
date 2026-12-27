@@ -264,6 +264,15 @@ def test_the_codex_and_opencode_roots_follow_the_env_handed_in(monkeypatch):
         root("gemini", {})
 
 
+def test_the_antigravity_root_is_under_the_env_s_home_whatever_else_it_names(monkeypatch):
+    monkeypatch.setattr(core_paths, "_WINDOWS", False)
+    env = {"HOME": "/h", "XDG_CONFIG_HOME": "/c", "XDG_DATA_HOME": "/d"}
+    assert root("antigravity", env) == Path("/h/.gemini/antigravity-cli")
+    monkeypatch.setenv("HOME", "/h")
+    origin = root_origin("antigravity")
+    assert (origin.source, origin.path) == ("default", Path("/h/.gemini/antigravity-cli"))
+
+
 def test_a_configured_root_wins_and_says_where_it_came_from(own_config, tmp_path,
                                                             monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

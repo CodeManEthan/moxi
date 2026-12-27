@@ -21,7 +21,11 @@ address that opens its popover; a ruling of a round with no docket, under its li
 words keeping their line break; a sent correction recorded with who recorded it; a sent
 correction of a closed round's ruling finding what replaced it; an older ended round's
 ruling outside the recent strip, from its card and its older address, offering its
-correction; a new question without a reload; the strip's way back to a line a filter
+correction; a new question without a reload; a board behind a newer one, saying "reading
+again" and read at the next mark; the count of the server's first reading, shown from the
+topic while the first read of the route waits; a server started again under an open page, its rows kept
+stale until the new board; an address opened during the first reading, opened once the
+board is whole; a change made while the stream is down, shown when it is back; the strip's way back to a line a filter
 hides; a closed round's card; the phone layout at 390 px; each step's times, on the
 board, the strip, a step's record and the phone; and each open build's words, under its
 line at desk width with the board no wider, and on the phone."""
@@ -142,13 +146,12 @@ def test_the_page_keeps_the_contract(shell, ui_page, ui_component_check):
 
 def test_the_operator_sees_what_waits_and_walks_it_in_order(shell, ui_page):
     panel = open_panel(ui_page)
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("Waiting on you")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks")
+    expect(waiting.locator(".nowhead .n")).to_have_text("4")
+    expect(waiting.get_by_role("button", name="Answer")).to_have_count(3)
     # B1's decision is not put to the operator while B1 is not finished.
-    expect(waiting).not_to_contain_text("decision")
-    expect(waiting).to_contain_text("1 job")
-    expect(waiting).not_to_contain_text("ruling")
+    expect(waiting.get_by_role("button", name="Decide")).to_have_count(0)
+    expect(waiting.get_by_role("button", name="Open")).to_have_count(1)
     waiting.get_by_role("button", name="Go through in order").click()
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("Question Q1")
@@ -755,6 +758,56 @@ def test_a_busy_board_cuts_off_no_text_at_any_width(ui_shells, install, install_
     assert panel.evaluate(ELLIPSES) == []
 
 
+#: Thirty started builds over three rounds, each round with one more not started.
+MANY_RUNNING = {f"kestrel/run-{n}": [f"run-{n}-build-{b}" for b in range(1, 12)] for n in range(1, 4)}
+
+
+def seed_many_running(own):
+    """`MANY_RUNNING` under `own`'s home: every build but each round's last commissioned now."""
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        page_kit.add_project("kestrel", home / "kestrel-notes")
+        for name, branches in MANY_RUNNING.items():
+            opening.open_round(name, description="a round with many builds", by="planner", flow="full")
+            rounds_dir = home / "kestrel-notes" / "rounds" / name.split("/")[1]
+            page_kit.design(rounds_dir, name, "\n".join(
+                f'[[stage]]\nid = "B{b}"\nrepo = "kestrel"\nbranch = "{branch}"\n'
+                'done_when = "tests"\nafter = []\n' for b, branch in enumerate(branches, 1)))
+            for b, branch in enumerate(branches[:-1], 1):
+                page_kit.append(rounds_dir, "build.commissioned", stage=f"B{b}", repo="kestrel",
+                                branch=branch, base=page_kit.BASE, target="main",
+                                builder="builder-1", build="0123456789abcdef", worktree=f"/w/B{b}")
+
+
+@pytest.mark.timeout(300, method="thread")
+def test_thirty_running_builds_all_show_without_a_click_at_desk_and_phone(ui_shells,
+                                                                          ui_shell_options,
+                                                                          times_page):
+    own = ui_shells(**ui_shell_options)
+    seed_many_running(own)
+    started = [branch for branches in MANY_RUNNING.values() for branch in branches[:-1]]
+    for width, height in ((1440, 900), (390, 844)):
+        page = times_page(own, viewport={"width": width, "height": height})
+        page.goto("/m/rounds/")
+        panel = page.locator("#moxi-panel > moxi-rounds-page")
+        running = panel.locator(".running")
+        expect(running.locator(".nowrow").filter(has_text="run-3-build-10")).to_have_count(1)
+        # The running list is never folded: every started build is a row, none behind a click.
+        expect(running.locator("[data-show-all]")).to_have_count(0)
+        for branch in started:
+            row = running.locator(".nowrow").filter(has=page.get_by_text(branch, exact=True))
+            expect(row).to_have_count(1)
+            expect(row).to_be_visible()
+            expect(row).to_contain_text("waiting for a builder")
+        # More than twelve: on the desk it stands under the other two, over the whole width.
+        if width == 1440:
+            expect(panel.locator(".now.wide")).to_have_count(1)
+        expect(panel.locator(".nowstuck")).to_contain_text("Nothing is stuck.")
+        expect(panel.locator("[data-turns]")).to_contain_text("3 more are waiting their turn.")
+        panel.locator("[data-turns]").get_by_role("button", name="Show them").click()
+        expect(panel.locator("[data-turns] .turnrow")).to_have_count(3)
+
+
 #: The busy board's shown width, its grid's least width with every branch whole, and
 #: whether the board lets its branches wrap.
 GRID_ROOM = """(page) => {
@@ -1041,11 +1094,410 @@ def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, ti
     with page_kit.under(own):
         page_kit.seed(page_kit.shell_home(own) / "notes")
     panel = open_panel(times_page(own))
-    waiting = panel.locator(".waiting")
-    expect(waiting).to_contain_text("3 questions in 2 rounds")
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
     with page_kit.under(own):
         asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
-    expect(waiting).to_contain_text("4 questions in 3 rounds", timeout=20_000)
+    expect(waiting).to_have_text("5", timeout=20_000)
+
+
+#: The board's route, as the page reads it.
+BOARD_ROUTE = "**/m/rounds/api/rounds"
+#: The shell's stream, while it carries rounds' topic.
+ROUNDS_STREAM = re.compile(r".*/m/ui/api/push\?topics=.*rounds\.rounds.*")
+
+
+def own_shell(ui_shells, ui_shell_options):
+    """A shell of its own with `page_kit`'s rounds, so what a test changes moves no other
+    test's counts."""
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.seed(page_kit.shell_home(own) / "notes")
+    return own
+
+
+def ask_one_more(shell) -> None:
+    """A question in a round with none, which turns the count of asks to 5."""
+    with page_kit.under(shell):
+        asking.ask("kestrel/ledger", "Which ledger comes first?", by="scout", origin="comms:1")
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_docket_and_ask_popovers_return_to_the_control_that_opened_them(
+        shell, ui_shells, ui_shell_options, ui_contexts, folded):
+    own = own_shell(ui_shells, ui_shell_options) if folded else shell
+    if folded:
+        with page_kit.under(own):
+            holder = "kestrel/extra-asks"
+            opening.open_round(holder, description="A design with questions", by="planner", flow="full")
+            for n in range(5):
+                asking.ask(holder, f"What should extra field {n} be?", by="scout", blocks="all",
+                           origin=page_kit.PTR, at="2026-01-01T00:00:00Z")
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    asker = panel.locator(".nowcard").filter(has_text="Which name does the export keep?")
+    question = asker.get_by_role("button", name="Answer")
+    if folded:
+        expect(asker).to_have_count(0, timeout=5_000)
+    else:
+        expect(question).to_be_visible()
+
+    docket = mark(panel, "docket")
+    docket.click()
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("Question Q1")
+    assert pop.evaluate("(pop, marker) => pop.anchor === marker", docket.element_handle())
+    page.keyboard.press("Escape")
+    expect(docket.get_by_role("button")).to_be_focused()
+
+    if folded:
+        panel.get_by_role("button", name="Show all 9").click()
+    question.click()
+    expect(pop.locator(".title")).to_have_text("Question Q1")
+    assert pop.evaluate("(pop, button) => pop.anchor === button", question.element_handle())
+    page.keyboard.press("Escape")
+    expect(question).to_be_focused()
+
+
+def test_switches_count_as_asks_without_entering_the_walk(ui_shells, ui_shell_options, ui_contexts):
+    own = ui_shells(**ui_shell_options)
+    name = "kestrel/switches"
+    with page_kit.under(own):
+        notes_dir = page_kit.shell_home(own) / "notes"
+        page_kit.add_project("kestrel", notes_dir)
+        opening.open_round(name, description="Two settings", by="planner")
+        round_dir = notes_dir / "rounds" / "switches"
+        for n in (1, 2):
+            page_kit.append(round_dir, "switch.recorded", id=f"N{n}", what=f"Setting {n}",
+                            how=f"Enable setting {n}", needs="operator")
+    page = ui_contexts(own).pages[0]
+    panel = open_panel(page)
+    asks = panel.get_by_role("region", name="waiting on you")
+    walk = asks.get_by_role("button", name="Go through in order")
+    expect(asks.get_by_role("heading", name="2 waiting on you")).to_be_visible()
+    expect(walk).to_have_count(0, timeout=5_000)
+
+    with page_kit.under(own):
+        asking.ask(name, "Which setting goes first?", by="scout", origin=page_kit.PTR)
+    open_panel(page)
+    expect(asks.get_by_role("heading", name="3 waiting on you")).to_be_visible()
+    expect(walk).to_have_count(0)
+
+    with page_kit.under(own):
+        asking.ask(name, "Who checks the settings?", by="scout", origin=page_kit.PTR)
+    open_panel(page)
+    expect(asks.get_by_role("heading", name=re.compile(r"^4 waiting on you"))).to_be_visible()
+    walk.click()
+    pop = popover(panel)
+    expect(pop.locator(".title")).to_have_text("Question Q1")
+    expect(pop).to_contain_text("1 of 2")
+    next_ = pop.get_by_role("button", name="Next")
+    next_.click()
+    expect(pop.locator(".title")).to_have_text("Question Q2")
+    expect(next_).to_be_disabled()
+
+
+@pytest.fixture
+def stuck_with_job(ui_shells, ui_shell_options):
+    own = own_shell(ui_shells, ui_shell_options)
+    with page_kit.under(own):
+        round_dir = page_kit.shell_home(own) / "notes" / "rounds" / "billing-export"
+        old = log.stamp(time.time() - 13 * 3600)
+        log.append(log.round_log(round_dir), "build.commissioned", {
+            "stage": "B3", "repo": "kestrel", "branch": "branch-b3", "base": page_kit.BASE,
+            "target": "main", "builder": "builder-1", "build": "3333333333333333",
+            "worktree": "/w/B3"}, by="lead", at=old)
+        log.append(log.round_log(round_dir), "verdict.recorded", {
+            "kind": "build", "verdict": "fold-first", "stage": "B3", "head": page_kit.TIP,
+            "by": "checker", "model": "m", "report": "report-3.md",
+            "waits": [{"id": "W1", "text": "Review the export names."}]}, by="lead", at=old)
+        page_kit.append(round_dir, "switch.recorded", id="N1", what="The export setting",
+                        how="Enable the export setting", needs="operator")
+    return own
+
+
+def test_stuck_card_actions_open_distinct_records_and_restore_focus(stuck_with_job, ui_contexts):
+    page = ui_contexts(stuck_with_job).pages[0]
+    panel = open_panel(page)
+    stuck = panel.get_by_role("region", name="stuck").locator(".nowcard").filter(has_text="branch-b3")
+    build = stuck.get_by_role("button", name="Open", exact=True)
+    job = stuck.get_by_role("button", name="You also have a job for it.")
+    pop = popover(panel)
+    build.click()
+    expect(pop).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/step/.+/B3$"))
+    job.click()
+    expect(pop.locator(".title")).to_have_text("Job B3.W1")
+    expect(job).to_have_attribute("aria-expanded", "true")
+    expect(build).to_have_attribute("aria-expanded", "false")
+    build.click()
+    expect(pop).to_be_visible()
+    expect(page).to_have_url(re.compile(r"/step/.+/B3$"))
+    page.keyboard.press("Escape")
+    expect(build).to_be_focused()
+    job.click()
+    expect(pop.locator(".title")).to_have_text("Job B3.W1")
+    page.keyboard.press("Escape")
+    expect(job).to_be_focused()
+
+    asks = panel.get_by_role("region", name="waiting on you")
+    asks.get_by_role("button", name=re.compile(r"^Show all")).click()
+    switch = asks.locator(".nowcard").filter(has_text="The export setting").get_by_role("button", name="Open")
+    switch.click()
+    expect(pop.locator("[data-switch-marked]")).to_contain_text("The export setting")
+    page.keyboard.press("Escape")
+    expect(switch).to_be_focused()
+
+
+def test_the_phone_opens_read_only_job_and_switch_records(stuck_with_job, ui_contexts):
+    page = ui_contexts(stuck_with_job, viewport={"width": 390, "height": 844}).pages[0]
+    panel = open_panel_phone(page)
+    stuck = panel.get_by_role("region", name="stuck").locator(".nowcard").filter(has_text="branch-b3")
+    stuck.get_by_role("button", name="You also have a job for it.").click()
+    job = panel.get_by_role("dialog", name="Job B3.W1")
+    expect(job).to_contain_text("Review the export names.", timeout=5_000)
+    expect(job.get_by_role("button")).to_have_count(1)
+    job.get_by_role("button", name="Close").click()
+    stuck.get_by_role("button", name="Open", exact=True).click()
+    expect(panel.get_by_role("dialog", name="billing-export")).to_be_visible()
+
+    page.goto(f"/m/rounds/switch/{BUSY}/N1")
+    card = panel.get_by_role("dialog", name="billing-export")
+    marked = card.locator("[data-switch-marked]")
+    expect(marked).to_contain_text("The export setting")
+    expect(marked).to_contain_text("Enable the export setting")
+    expect(marked).to_contain_text(f"moxi rounds rule {BUSY} N1=on|off --record PTR")
+    expect(card.get_by_role("button")).to_have_count(1)
+
+
+def first_reading(page, held: dict) -> list:
+    """While `held["on"]`, the board route answers as a server reading its first board
+    does: a mark of another start, `reading`, and no board keys. Gives the reads it
+    answered so."""
+    answered: list = []
+
+    def answer(route):
+        if not held["on"]:
+            route.continue_()
+            return
+        answered.append(route.request.url)
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False,
+                            "reading": {"done": 1, "of": 3}, "now": time.time()})
+
+    page.route(BOARD_ROUTE, answer)
+    return answered
+
+
+def wait_until(page, ready, what: str, timeout_s: float = 20.0) -> None:
+    """Lets the page run until `ready()`; fails naming `what`."""
+    end = time.monotonic() + timeout_s
+    while not ready():
+        assert time.monotonic() < end, f"no {what} in {timeout_s:g} s"
+        page.wait_for_timeout(100)
+
+
+def test_a_board_behind_says_reading_again_and_is_read_at_the_next_mark(ui_shells,
+                                                                       ui_shell_options,
+                                                                       times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own)
+    streams: list = []
+    page.on("request", lambda request: streams.append(request.url)
+            if ROUNDS_STREAM.match(request.url) else None)
+    panel = open_panel(page)
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
+    # The stream's first event, the board's own mark, has come and gone.
+    wait_until(page, lambda: len(streams) >= 1, "stream with rounds' topic")
+    page.wait_for_timeout(1_000)
+    reads: list = []
+
+    def behind(route):
+        reads.append(route.request.url)
+        answer = route.fetch()
+        route.fulfill(response=answer, json={**answer.json(), "behind": True})
+
+    page.route(BOARD_ROUTE, behind)
+    ask_one_more(own)
+    expect(waiting).to_have_text("5", timeout=25_000)
+    expect(panel.locator(".foot")).to_contain_text(re.compile(r"Read .+, reading again"))
+    # With the stream up and no new mark, the route isn't read again: past one of the
+    # poller's looks, and well short of the 30 s a behind board waits.
+    read = len(reads)
+    page.wait_for_timeout(7_000)
+    assert len(reads) == read, reads
+    with page_kit.under(own):
+        asking.ask("kestrel/ledger", "Which ledger closes first?", by="scout", origin="comms:2")
+    expect(waiting).to_have_text("6", timeout=25_000)
+    assert len(reads) > read
+
+
+def test_a_server_started_again_under_an_open_page_keeps_its_rows_until_the_new_board(
+        ui_shells, ui_shell_options, times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own)
+    panel = open_panel(page)
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
+    held = {"on": True}
+    answered = first_reading(page, held)
+    # The change's new mark reads the route, which answers as a server just started does.
+    ask_one_more(own)
+    wait_until(page, lambda: len(answered) >= 1, "read of the route after the new mark", 25.0)
+    expect(panel.locator(".foot")).to_contain_text("reading again")
+    expect(panel.locator(".stale")).to_have_count(1)
+    expect(panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]').first).to_be_visible()
+    expect(waiting).to_have_text("4")
+    expect(panel.locator('[data-line="reading"]')).to_have_count(0)
+    # It reads again by itself, with no event.
+    wait_until(page, lambda: len(answered) >= 2, "second read while the server reads")
+    held["on"] = False
+    expect(waiting).to_have_text("5", timeout=10_000)
+    expect(panel.locator(".stale")).to_have_count(0)
+    expect(panel.locator(".foot")).not_to_contain_text("reading again")
+
+
+def test_the_topics_count_shows_while_the_first_read_of_the_route_still_waits(shell,
+                                                                             ui_page):
+    told = {"mark": "0f0f0f0f.0", "read_at": None, "reading": {"done": 2, "of": 3}}
+    ui_page.add_init_script(
+        f"window.heldTopics = {json.dumps({'rounds.rounds': json.dumps(told)})}")
+    ui_page.add_init_script(HELD_TOPICS)
+    held, waiting = {"on": True}, []
+    ui_page.route(BOARD_ROUTE, lambda route: waiting.append(route) if held["on"]
+                  else route.continue_())
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    line = panel.locator('[data-line="reading"]')
+    expect(line).to_have_text("Reading 2 of 3 rounds")
+    # The one read made is still unanswered.
+    assert len(waiting) == 1
+    ui_page.evaluate("delete window.heldTopics['rounds.rounds']")
+    held["on"] = False
+    waiting[0].continue_()
+    expect(panel.locator(".nowasks .nowhead .n")).to_have_text("4")
+    expect(line).to_have_count(0)
+
+
+def test_an_address_opened_during_the_first_reading_opens_when_the_board_is_whole(shell,
+                                                                                ui_page):
+    held = {"on": True}
+    answered = first_reading(ui_page, held)
+    ui_page.goto("/m/rounds/step/kestrel/billing-export/check/B1")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 1 of 3 rounds")
+    wait_until(ui_page, lambda: len(answered) >= 2, "second read while the server reads")
+    expect(popover(panel)).to_have_count(0)
+    expect(panel).not_to_contain_text("no longer open")
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/step/kestrel/billing-export/check/B1$"))
+    held["on"] = False
+    expect(popover(panel).locator(".title")).to_have_text("check of B1", timeout=10_000)
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/step/kestrel/billing-export/check/B1$"))
+    expect(panel.locator('[data-line="reading"]')).to_have_count(0)
+
+
+def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_board(shell,
+                                                                               ui_page):
+    held = {"on": True}
+
+    def answer(route):
+        """While held, the server's first reading with every row but SMALL's read."""
+        if not held["on"]:
+            route.continue_()
+            return
+        whole = route.fetch().json()
+        so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted",
+                                              "closed", "notices")}
+        so_far["rounds"] = [one for one in whole["rounds"] if one["name"] != page_kit.SMALL]
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False, "now": time.time(),
+                            "reading": {"done": 2, "of": 3}, "so_far": so_far})
+
+    ui_page.route(BOARD_ROUTE, answer)
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 2 of 3 rounds")
+    read = panel.locator("[data-so-far]")
+    expect(read.locator(".nowasks .nowhead .n")).to_have_text("4")
+    # Where each build stands isn't served before the first whole board.
+    expect(read.locator(".nowstuck [data-reading]")).to_have_text("still reading")
+    expect(read.locator(".running [data-reading]")).to_have_text("still reading")
+    expect(mark(panel, "docket")).to_have_count(1)
+    expect(panel.locator(f'moxi-ui-rail[data-round="{page_kit.SMALL}"]')).to_have_count(0)
+    expect(panel.locator(".foot")).to_have_count(0)
+    # A marker pressed now is kept, and opens once the board is whole.
+    mark(panel, "docket").click()
+    expect(popover(panel)).to_have_count(0)
+    expect(ui_page).not_to_have_url(re.compile(r"/m/rounds/$"))
+    held["on"] = False
+    pop = popover(panel)
+    expect(pop.locator(".question")).to_have_text("Which name does the export keep?",
+                                                  timeout=10_000)
+    expect(panel.locator('[data-line="reading"]')).to_have_count(0)
+    expect(panel.locator("[data-so-far]")).to_have_count(0)
+    expect(mark(panel, "build|B1", round_=page_kit.SMALL)).to_have_count(1)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_empty_asks_show_zero_only_after_the_first_read(ui_shells, ui_shell_options,
+                                                       ui_contexts, width):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.add_project("kestrel", page_kit.shell_home(own) / "notes")
+        opening.open_round("kestrel/reading", description="A round with no asks", by="planner")
+    page = ui_contexts(own, viewport={"width": width, "height": 844}).pages[0]
+    held = True
+
+    def answer(route):
+        if not held:
+            route.continue_()
+            return
+        whole = route.fetch().json()
+        so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted", "closed", "notices")}
+        so_far["rounds"] = []
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False, "now": time.time(),
+                            "reading": {"done": 0, "of": 1}, "so_far": so_far})
+
+    page.route(BOARD_ROUTE, answer)
+    page.goto("/m/rounds/")
+    asks = page.get_by_role("region", name="waiting on you")
+    expect(asks.get_by_role("heading")).to_contain_text("still reading", timeout=5_000)
+    expect(asks.get_by_text("Nothing waits on you.")).to_have_count(0)
+    held = False
+    expect(asks.get_by_role("heading", name="0 waiting on you")).to_be_visible()
+    expect(asks.get_by_text("Nothing waits on you.")).to_be_visible()
+
+
+def test_a_change_made_while_the_stream_is_down_shows_when_it_is_back(ui_shells,
+                                                                     ui_shell_options,
+                                                                     times_page):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = times_page(own)
+    streams: list = []
+    page.on("request", lambda request: streams.append(request.url)
+            if ROUNDS_STREAM.match(request.url) else None)
+    panel = open_panel(page)
+    waiting = panel.locator(".nowasks .nowhead .n")
+    expect(waiting).to_have_text("4")
+    wait_until(page, lambda: len(streams) >= 1, "stream with rounds' topic")
+    # The stream goes down: every reopen is turned away as busy, to be tried in 1 s, and
+    # one more topic makes the shell's client close the open stream and reopen it.
+    page.route(ROUNDS_STREAM, lambda route: route.fulfill(
+        status=503, json={"error": "busy"}, headers={"Retry-After": "1"}))
+    opened = len(streams)
+    page.evaluate("async () => { const client = await import('/m/ui/client.js');"
+                  " client.subscribe('ui', 'checks', () => {}); }")
+    wait_until(page, lambda: len(streams) > opened + 1, "reopen of the stream turned away")
+    ask_one_more(own)
+    key = page.evaluate("localStorage.getItem('moxi-ui-key')")
+
+    def gathered() -> bool:
+        board = page.request.get("/m/rounds/api/rounds", headers={"X-Moxi-Key": key}).json()
+        return not board.get("behind") and len(board.get("waiting", {}).get("questions", [])) == 4
+
+    wait_until(page, gathered, "board with the new question at the server", 30.0)
+    expect(waiting).to_have_text("4")
+    page.unroute(ROUNDS_STREAM)
+    expect(waiting).to_have_text("5", timeout=15_000)
 
 
 def test_a_ruling_opens_from_a_cards_newest_rulings_and_offers_its_correction(shell, ui_page):
@@ -1230,12 +1682,56 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
             "about": "B1 landed", "text": "B1 landed on main.",
             "delivery": telling.REFUSED, "why": "lead-a is unbound"})
 
-    panel = open_panel(times_page(own))
+    page = times_page(own)
+    panel = open_panel(page)
     expect(panel.locator('[data-stall="B1:check"]')).to_contain_text(
         "Stalled at B1 check; owner-a error (socket broke)")
     unresolved = panel.get_by_role("region", name="Unresolved queue notices")
     expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
     expect(unresolved).to_contain_text("refused (lead-a is unbound)")
+
+    mark(panel, "docket").click()
+    pop = popover(panel)
+    pop.get_by_role("button", name="old the old name").click()
+    pop.get_by_role("button", name="Add to answers").click()
+    expect(panel.get_by_role("region", name="Your answers")).to_contain_text("Pick old")
+    # In reading order, the strip follows the waiting-turn sentence, then notices and answers.
+    assert panel.evaluate("""panel => {
+      const root = panel.shadowRoot;
+      const strip = root.querySelector(".strip"), notices = root.querySelector(".noticebox");
+      const tray = root.querySelector(".tray");
+      return strip.previousElementSibling.previousElementSibling.matches("[data-turns]")
+        && strip.nextElementSibling === notices && notices.nextElementSibling === tray;
+    }""")
+
+
+@pytest.mark.parametrize("with_asks", [True, False])
+def test_the_phone_strip_precedes_the_rounds_with_or_without_your_turn(
+        shell, ui_shells, ui_shell_options, ui_contexts, with_asks):
+    own = shell if with_asks else ui_shells(**ui_shell_options)
+    if not with_asks:
+        with page_kit.under(own):
+            notes_dir = page_kit.shell_home(own) / "notes"
+            page_kit.add_project("kestrel", notes_dir)
+            name = "kestrel/no-asks"
+            opening.open_round(name, description="A build and its successor", by="planner", flow="full")
+            round_dir = notes_dir / "rounds" / "no-asks"
+            page_kit.design(round_dir, name, page_kit.stage("B1") + page_kit.stage("B2"))
+            page_kit.append(round_dir, "build.commissioned", stage="B1", repo="kestrel",
+                            branch="branch-b1", base=page_kit.BASE, target="main",
+                            builder="builder-1", build="1111111111111111", worktree="/w/B1")
+    page = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto("/m/rounds/")
+    panel = page.locator("moxi-rounds-page")
+    expect(panel.locator(".recent").first).to_be_visible()
+    expect(panel.locator(".roundbox").first).to_be_visible()
+    assert panel.evaluate("""panel => {
+      const root = panel.shadowRoot;
+      const recent = root.querySelector(".recent");
+      return recent.previousElementSibling.textContent.trim() === "Last acted on"
+        && recent.previousElementSibling.previousElementSibling.matches("[data-turns]")
+        && !!(recent.compareDocumentPosition(root.querySelector(".roundbox")) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }""")
 
 
 def test_a_parked_stage_is_shown_with_what_parks_it_and_its_pointer(
@@ -1250,7 +1746,7 @@ def test_a_parked_stage_is_shown_with_what_parks_it_and_its_pointer(
             page_kit.append(rounds_dir / "billing-export", "hold.marked", stage=stage,
                             state="held", record="comms:4")
     said = ["B1 parked (level parked, record comms:9)",
-            "B3, B4 parked (stage's mark, record comms:4)"]
+            "B3, B4 parked (own mark, record comms:4)"]
 
     held = open_panel(times_page(own)).locator(f'[data-on-hold="{BUSY}"]')
     expect(held).to_have_text(said)
@@ -1264,7 +1760,12 @@ def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_wi
     page = times_page(shell, viewport={"width": 390, "height": 844})
     ui_width_check(page, module="rounds", width=390)
     panel = open_panel_phone(page)
-    expect(panel.locator(".waiting")).to_contain_text(re.compile(r"\d+ wait on you in \d+ rounds"))
+    # The phone reads the asks with no button, and says where they are answered.
+    asks = panel.locator(".nowasks")
+    expect(asks.locator(".nowhead .n")).to_have_text("4")
+    expect(asks.locator(".nowcard").first).to_be_visible()
+    expect(asks.get_by_role("button", name="Answer")).to_have_count(0)
+    expect(asks).to_contain_text("Answer these at your desk.")
     expect(panel.get_by_role("button", name="Go through in order")).to_have_count(0)
     panel.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
     sheet = panel.locator(".sheet")
@@ -1430,6 +1931,62 @@ def attach_live_work(page):
         status=200, content_type="application/json", body=json.dumps(sessions)))
     page.route("**/m/comms/api/roster", lambda route: route.fulfill(
         status=200, content_type="application/json", body=json.dumps(roster)))
+
+
+@pytest.mark.parametrize("optional", [("sessions", "turns"), ("sessions",), ()])
+def test_right_now_links_the_worker_for_the_boards_current_role(ui_shells, ui_contexts, optional):
+    kept = (*SMALL, *optional)
+    own = ui_shells(leave_out=[found.name for found in modules.scan() if found.name not in kept])
+    name = "kestrel/live-work"
+    with page_kit.under(own):
+        notes_dir = page_kit.shell_home(own) / "notes"
+        root = page_kit.add_project("kestrel", notes_dir)
+        page_kit.git(root, "init", "-b", "main")
+        base = page_kit.commit(root, "base.txt")
+        page_kit.git(root, "branch", "branch-b1")
+        page_kit.git(root, "switch", "-c", "branch-b2")
+        tip = page_kit.commit(root, "checked.txt")
+        page_kit.git(root, "switch", "main")
+        opening.open_round(name, description="Build and check", by="planner", flow="full")
+        round_dir = notes_dir / "rounds" / "live-work"
+        page_kit.design(round_dir, name, page_kit.stage("B1") + page_kit.stage("B2"))
+        for stage, branch, act, agent, role in (
+            ("B1", "branch-b1", "1" * 16, "agent-1", "builder"),
+            ("B2", "branch-b2", "2" * 16, "agent-2", "checker"),
+        ):
+            page_kit.append(round_dir, "build.commissioned", stage=stage, repo="kestrel",
+                            branch=branch, base=base, target="main", builder="builder-1",
+                            build=act, worktree="/w/" + stage)
+            if role == "checker":
+                page_kit.append(round_dir, "build.claimed", stage=stage, build=act,
+                                role="builder", harness="codex", session="previous-worker",
+                                act="3" * 16, sole=True)
+                page_kit.append(round_dir, "build.handed_in", stage=stage, state="done",
+                                tip=tip, block="state: done")
+            page_kit.append(round_dir, "build.claimed", stage=stage, build=act, role=role,
+                            harness="codex", session="thread-1", act=act, sole=False)
+            page_kit.append(round_dir, "act.agent", act=act, agent=agent)
+
+    page = ui_contexts(own).pages[0]
+    attach_live_work(page)
+    running = open_panel(page).get_by_role("region", name="running")
+    builder = running.locator(".nowrow").filter(has_text="branch-b1")
+    checker = running.locator(".nowrow").filter(has_text="branch-b2")
+    expect(builder).to_contain_text("being built")
+    expect(checker).to_contain_text("being checked")
+    if "sessions" in optional:
+        expect(builder.get_by_role("link", name="branch-b1")).to_have_attribute(
+            "href", "/m/sessions/codex/agent-1", timeout=5_000)
+        expect(checker.get_by_role("link", name="branch-b2")).to_have_attribute(
+            "href", "/m/sessions/codex/agent-2", timeout=5_000)
+    else:
+        expect(running.get_by_role("link")).to_have_count(0)
+    if "turns" in optional:
+        expect(builder.locator("moxi-ui-mark[moving]")).to_have_count(1)
+        expect(checker.get_by_text("nobody is on it now", exact=False)).to_be_visible()
+    else:
+        expect(running.locator("moxi-ui-mark[moving]")).to_have_count(0)
+        expect(running.get_by_text("nobody is on it now", exact=False)).to_have_count(0)
 
 
 def test_live_work_and_session_links_follow_the_installed_modules(install, install_shell,

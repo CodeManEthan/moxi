@@ -23,6 +23,46 @@ Every module's code is a folder under `packages/` in one repository,
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), and its issues go to that
 repository's tracker: [CodeManEthan/moxi/issues](https://github.com/CodeManEthan/moxi/issues).
 
+### A module's announcement
+
+A module announces itself to the core in a small module of its own (`moxi.modules` lists
+the names it may define). `ANNOUNCES` is the announcement schema it is written to. A key
+that came with a raised schema is refused, and the module is broken, while the module
+announces less. A core that reads up to an older schema than a module announces refuses
+the whole module, with the reason to upgrade moxi, since the rest of its announcement may
+use keys that core does not know. So a release of a module whose `ANNOUNCES` rose raises
+its floor on the core to the release that reads that schema.
+
+A unit's declaration, an entry of `DAEMONS` or `TIMERS`, takes these keys:
+
+- both: `command`, `args`, `doc` (the unit's own line, which its unit file carries),
+  `platforms`, `switch`, and `stop` (a timer's from schema 3);
+- a daemon's: `upgrade`, `memory_high`, `memory_swap_max`, `socket`, `slice` (schema 4)
+  and `stop_command` (schema 5);
+- a timer's: `every` or `at`, and `days`;
+- the words a person reads, from schema 6, each one line: `title` (at most 40
+  characters), `purpose` (one sentence, at most 160) and, a daemon's only, `needed_by`
+  (what stops working without it, at most 160). No unit file and no declaration digest
+  holds them, so adding or changing one rewrites no unit and ends no approval.
+
+A run-time declaration (`UNITS_FROM`) may also give `argv` in place of `command`, `cwd`
+and `enabled`, and a timer there may have no `switch`.
+
+Two names give a person words about the module, each optional:
+
+- `SHORT_SUMMARY`: a few words that read on from the module's name, such as
+  `git hooks and one shared committer` for repo; at most 48 characters, with no full
+  stop. The core holds it to one non-empty line and to no length.
+- `SHOWN_ON`: for a module with no page of its own, the modules whose pages show its
+  work, each with the words read before that page's title, such as
+  `{"repo": "its snapshot shows"}` (read as "its snapshot shows on Git hooks"). Each key
+  is spelled as a module's name and each value is one non-empty line; whether the named
+  module is installed, or known, is the reader's to look at.
+
+Neither needs a raised `ANNOUNCES`: a core that doesn't know a name ignores it, so a
+module of any schema may give them. Only a new key inside a `DAEMONS`, `TIMERS` or
+`STORES` entry comes with a raised schema.
+
 ## What it needs
 
 - Linux. The core also has macOS and Windows code (launchd and Task Scheduler for
@@ -75,16 +115,53 @@ commands:
   install` and `moxi uninstall` run uv, which does too). A module the list marks
   `unreleased = true` is not on PyPI yet: `moxi install` refuses it unless `--from`
   gives its source.
-- `moxi install <module>` installs a module with the modules it requires, runs its setup,
-  and offers each optional extra with a line saying what it enables. `--with`,
-  `--without`, `--all` and `--none` answer ahead. `moxi install <module> --setup-only`
-  runs an installed module's setup again and records the version it ran at, installing
-  nothing and reaching no index, so it works for a module that isn't on PyPI or was
-  installed by other means. It is the doctor's fix when a module's setup last ran at
-  another version. `moxi install <module> --units-only` writes an installed module's
-  daemons and timers alone, installing nothing and reaching no index, with no setup,
-  skills or questions: the fix `moxi doctor` names for a unit that is missing, changed
-  or no longer declared.
+  In `moxi modules --json` the top-level `short_summary` is the core's own line,
+  `the core every module builds on`, and each module's object carries its
+  `short_summary` and `shown_on` as declared, empty when not. A catalogue row's
+  `requires` lists the modules it needs outright besides the core (`[]` for none; a row
+  without it leaves them unknown). In `moxi modules --available --json` each row's
+  `brings` is what installing it here would add beside it, sorted: `requires` followed
+  step by step, leaving out each module installed in any state, a broken one too, and
+  stopping there. It is `[]` for an installed module, and null when a row on the way
+  doesn't say what it requires or the way reaches a module the catalogue doesn't list.
+  `moxi modules --choices` lists what your installs left on, what is your own and what is
+  off, each with the command that changes it, then the modules you don't have. Name a
+  module to see only its lines and the modules it offers. `--json` prints
+  `{choices, not_installed}`: each choice has `module`, `state` (`on`, `off` or `yours`),
+  `words`, `change` (the command), `key` (its setting, or null) and `new` (whether the
+  last install added or changed it), and each module not installed has `name`, `words`
+  and `add`. It exits 1 when part of the list can't be read, with the reason on standard
+  error, and 3 for a module that isn't installed.
+- `moxi install <module>` installs a module with the modules it requires, runs their
+  setup, and ends with a list of what is on, what is your own, what is off and what isn't
+  installed, with the commands that change each. It asks nothing about switches, timers,
+  skills or extras, and does the same whoever runs it:
+  - a new module's install choices (its `QUESTIONS`, the switches it names for the
+    install) stay off, but for those in its `QUESTIONS_YES`, which a new install turns on;
+  - a new timer that has a switch is written off, and a timer whose command or schedule
+    changed goes off again, which the install says;
+  - a module's skills are placed only with `--skills`;
+  - an extra is installed only when `--with` names it, or with `--all` (`--without`
+    leaves some out).
+
+  Whatever was set or answered before stays as it is. When you install a module again, its
+  setup runs again, no choice changes but a changed timer's, and only what is new or
+  changed is listed. A choice whose setting `needs` a module that isn't installed waits
+  for that module. A module's own setup may still ask you about something that was yours
+  before Moxi; its README says what.
+  An install that you stop prints the command that finishes it, with everything you typed.
+  One that was killed prints nothing: run `moxi install <module>` again, and it finishes
+  the setup of each required module and each installed extra that was left without one.
+  Both then print the whole list. When a setup, a unit
+  or a skill fails, the list says so on top, with the command to run again, and the exit
+  is 1.
+  `moxi install <module> --setup-only` runs an installed module's setup again and records
+  the version it ran at, installing nothing and reaching no index, so it works for a
+  module that isn't on PyPI or was installed by other means. It is the doctor's fix when
+  a module's setup last ran at another version. `moxi install <module> --units-only`
+  writes an installed module's daemons and timers alone, installing nothing and reaching
+  no index, with no setup, skills or questions: the fix `moxi doctor` names for a unit
+  that is missing, changed or no longer declared.
   It restarts a daemon only when its own unit changed, so a second run with nothing to
   change writes nothing and says the units are current; it takes `--replace` and no
   other option. Writing a timer that will run turns it on, which is for the person at
@@ -94,14 +171,17 @@ commands:
   one at the keyboard, or inside an agent's session, such a timer is left unwritten with
   one line naming the command to run in your own terminal, and a timer whose switch
   other units share waits while that switch reads on. It exits 1 when a unit failed,
-  else 3 when it left a timer for the person, else 0. The full install asks about a new
-  timer's switch only of the person at the keyboard too. A module's install questions (its `QUESTIONS`, switches it asks about
-  once per machine) are asked `[y/N]`, or `[Y/n]` where the module's `QUESTIONS_YES`
-  suggests yes. With no one at the keyboard (no terminal on standard input, or a run
-  inside an agent's session) nothing is asked, written or recorded: each key keeps its
-  default, one line counts the choices left for the Settings page or `moxi config set`,
-  and a later install at a terminal asks them. A question whose setting `needs` a module
-  that isn't installed waits for that module: it isn't asked or counted until then.
+  else 3 when it left a timer for the person, else 0.
+  `--set KEY=VALUE` sets one of the module's settings before its setup runs, so setup
+  already goes by it: `moxi install memory --set recall.max_points=3`. Give it once per
+  setting, and write `--set MODULE:KEY=VALUE` for an extra or a required module that the
+  same install sets up. The value is checked as `moxi config set` checks it; one that is
+  refused stops that module's setup, and the install exits 1. An install choice you give
+  this way counts as answered. A timer's switch is refused, since an install
+  turns no timer on for you, and so is a value for a module the install didn't set up:
+  each names the command to run instead. When an install stops before a value was set, it
+  names the value, and the command it prints to go on gives it again. `--set` also works
+  when you run the install again for a module that is already there.
   In a plain environment `moxi install` runs the same from every folder: it reads your
   own uv settings, and a relative `--from` path still starts where you are. An index
   named only in a project's own `pyproject.toml` or `uv.toml` isn't used by `moxi
@@ -113,7 +193,14 @@ commands:
   and uv's record of the `moxi` tool one it can write back. If not, it stops with nothing
   changed and says what to fix. If removing the package fails all the same, the module
   stays installed without its teardown's work, units and skills, and
-  `moxi install <module>` sets them up again.
+  `moxi install <module>` sets them up again. The modules it pulled in stay installed:
+  each one nothing else holds is named with its own `moxi uninstall` line, so it can go
+  later with its own teardown. In a uv tool environment, what is held is what uv's record
+  asks for, with its extras, all the way down; a module only an extra nobody asked for
+  would bring is not held, so it is written into that record and named. A module that
+  another one named requires is held by that one, and named when that one goes. In a
+  plain environment only the module's package goes, and the report names in the same way
+  each module it requires that no other installed module requires.
 - `moxi shortcut <module>` puts a bare `<module>` command on PATH. It is off by default
   and refused when the name is already taken; `--remove` takes it off.
 - `moxi config <module>` shows a module's settings and its config file; `moxi config set
@@ -155,13 +242,15 @@ commands:
   changed in between is refused and the yes given back. Without the launcher, with no door
   to the operator, or where the fence can't be read, it is refused (exit 3) with the
   command for the operator to run at their own terminal.
-- Each key that is one of the module's install questions carries `install` in `show
-  --json`: the question, whether it is answered and whether it is suggested on. A key
-  counts as answered when an install recorded it or the config file sets it, the same
-  test that keeps an install from asking it, and `show` itself records nothing. `moxi
-  config answer <module> <key> on|off` answers one from outside an install, as the
-  Settings page does: it sets the key as `moxi config set` does and records it, so no
-  install asks it again. A key that is not an install question is refused (exit 3).
+- Each key that is one of the module's install choices carries `install` in `show
+  --json`: `question` (what it switches, in words), `answered` (somebody chose its
+  value), `suggested` (a new install turns it on) and `settled` (it stands as an install
+  left it, and nobody has chosen). `moxi config set`, `unset` and `answer` count as
+  choosing, also where the value stays the same, and so do `--set` and a value written
+  into the config file by hand. A timer's switch that an install sets off is settled
+  again, whoever had chosen. `show` itself records nothing. `moxi config answer
+  <module> <key> on|off` sets one as `moxi config set` does. A key that is not an install
+  choice is refused (exit 3).
 - A module may keep one TOML table of rows in a file of its own, which it reads, checks
   and writes itself, and name it in its announcement's `CONFIG_TABLES`
   (`{"defaults": "package.module:NAME"}`, listed by `moxi modules --json` as
@@ -176,12 +265,20 @@ commands:
 - `moxi paths <module>` prints where a module keeps its files: its data, state, cache,
   config and runtime directories, its config file and each store it declares.
 - `moxi doctor [<module>...]` checks the modules, their settings, daemons, timers and
-  stores, and exits 1 when a row fails. `--json` prints the rows as JSON, each with its
+  stores, and exits 1 when a row fails. A module's own check has 10 seconds: one that runs
+  past them keeps the rows it gave in time, and a failed row says how many came and that
+  the rest was not looked at. `--json` prints the rows as JSON, each with its
   `module`, `name`, `state`, `detail` and `fix`; an `off` row about a part that is not
   installed adds `needs`, naming it: a module (`projects`) or `<module>[<extra>]`
-  (`ui[gateway]`). `--costs` also measures each module's daemons. `--fix` ends each
-  Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>` removes a
-  record a program left for the doctor.
+  (`ui[gateway]`). A row that carries them adds `problem`, one plain sentence saying what
+  is wrong, and its fix in parts: `fix_words`, what to do in words, and `fix_command`,
+  the one command to run, quoted for this system's shell. `fix` is always the whole fix
+  as one text (`<words>. Run: <command>` for a fix in parts), null when there is none.
+  Each line of the plain report reads state, module, name, the problem when there is one,
+  the detail and the fix. `--costs` also measures each module's daemons. `--fix` ends
+  each Moxi memory scope whose waiter is gone. `moxi doctor --clear <module> <key>`
+  removes a record a program left for the doctor; the fix of a record's row names that
+  command.
   In an environment installed from a source tree that holds a source record (below), the
   doctor's `install source` row on module `moxi`, right after its setup versions row,
   compares the install with its branch: `ok` when it is level ("level with main at
@@ -270,6 +367,27 @@ reads back the same in Windows PowerShell 5.1 and in PowerShell 7. One word read
 same in PowerShell 7 only: one with a space after an odd number of double quotes that each
 come right after a backslash. An empty list of words has no line (`ValueError`).
 
+A module names the switches an install settles in its announcement's `QUESTIONS`, and
+those a new install turns on in `QUESTIONS_YES`. They get their lines in the list by
+themselves, as its timers, services and skills do. Of the units a module declares at run
+time (`UNITS_FROM`), those that give `command` are its own and get lines; one that gives
+`argv` counts as registered by somebody and gets none. A module adds lines of its own with
+`CHOICES`, which names a function (`package.module:function`) that takes the environment
+and returns a list of `moxi.choices.Choice(module, state, words, change)`. It only reads,
+and returns at once. A core that doesn't know `CHOICES` ignores it.
+`moxi.choices.listed(modules)` gives every line.
+
+A setup asks the person with `moxi.choices.ask_own(module, question, suggest=False)`, and
+only about something that was theirs before Moxi and that a yes would change. The answer
+is True, False or None. None means that nobody answered, as when no person is at the
+terminal or the module's setup has finished here before. The setup then leaves what is the
+person's as it is. In a setup that `moxi install` runs, a person is there when a person
+typed the install, in the terminal they typed it in, or ran a script of theirs there that
+installs. An agent's install, a timer's or a service's, and that of a script with nobody
+at its terminal have nobody, and so has a setup step that no install started, whatever its
+environment says. `moxi.terminal.person()` itself is False in every setup an install runs,
+since Moxi started it, so a setup asks with `ask_own` and not by that test.
+
 ## The harness table
 
 Moxi knows each harness by one row of facts (`moxi.harnesses`):
@@ -281,21 +399,22 @@ Moxi knows each harness by one row of facts (`moxi.harnesses`):
 | `programs` | the bare process names the agent test reads; a name followed by `-` and more counts too, and on Windows a name is matched without `.exe` and case |
 | `own_dir_env` | the variable that moves its own folder |
 | `own_dir` | its own folder when that variable is unset or empty, `~`-relative or absolute |
+| `config_dir` | the folder it reads a person's own files from, such as skills, agents and rules; empty where that is its own folder. A leading `$XDG_CONFIG_HOME/` is that variable's folder, else `~/.config`, on every system. Only a shipped row has one |
 | `tool_marks` | variables it sets in the environment of every command its tools run |
 | `accounts` | whether its home variable moves both its transcripts and its sign-in, so it may have several accounts (below); only a shipped row says so |
 | `signin_status` | the command that says whether its folder is signed in: its arguments, and the JSON fields of its answer for signed in, tier, the provider's plan id and `who`, the one that names the signed-in account (none when the answer names nobody); only a shipped row has one |
 
 Moxi ships these rows:
 
-| name | display_name | programs | own_dir_env | own_dir | tool_marks |
-|---|---|---|---|---|---|
-| `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | `CLAUDECODE` |
-| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
-| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `OPENCODE`, `OPENCODE_PID` |
-| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `GROK_AGENT`, `GROK_SESSION_ID` |
-| `muse` | Muse Code | `muse` | | | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
-| `antigravity` | Antigravity | `agy` | | | |
-| `pi` | Pi | `pi` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | `PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE` |
+| name | display_name | programs | own_dir_env | own_dir | config_dir | tool_marks |
+|---|---|---|---|---|---|---|
+| `claude` | Claude Code | `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude` | | `CLAUDECODE` |
+| `codex` | Codex | `codex` | `CODEX_HOME` | `~/.codex` | | `CODEX_CI`, `CODEX_SESSION_ID`, `CODEX_THREAD_ID` |
+| `opencode` | OpenCode | `opencode` | `OPENCODE_CONFIG_DIR` | | `$XDG_CONFIG_HOME/opencode` | `OPENCODE`, `OPENCODE_PID` |
+| `grok` | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | | `GROK_AGENT`, `GROK_SESSION_ID` |
+| `muse` | Muse Code | `muse` | | | `$XDG_CONFIG_HOME/muse` | `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, `MUSE_TOOL_USE_ID` |
+| `antigravity` | Antigravity | `agy` | | `~/.gemini/antigravity-cli` | `~/.gemini/config` | |
+| `pi` | Pi | `pi` | `PI_CODING_AGENT_DIR` | `~/.pi/agent` | | `PI_CODING_AGENT`, `PI_SESSION_ID`, `PI_SESSION_FILE` |
 
 Of these, `claude` and `codex` have `accounts`: `CLAUDE_CONFIG_DIR` holds Claude Code's
 `projects` and its sign-in, and `CODEX_HOME` holds Codex's `sessions` and `auth.json`.
@@ -304,14 +423,15 @@ the others are not checked. Only `claude` has `signin_status`: `claude auth stat
 `loggedIn`, `subscriptionType` and `planTier` say whether it is signed in, its tier and its
 plan, and whose `email` names the account signed in (`who`).
 
-An empty folder cell means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
-files in the system's standard user folders with no variable to move them. Antigravity's row means the agy
-CLI; its folder and tool marks are not known, since no Moxi build runs it.
+An empty `own_dir` means the harness has none: OpenCode has no single folder of its own, and Muse keeps its
+files in the system's standard user folders with no variable to move them. An empty `config_dir` means the
+harness reads your files from its own folder. `moxi.harnesses.config_dir(name)` gives the folder either way.
+Antigravity's row means the agy CLI; its tool marks are not known, since no Moxi build runs it.
 
 The core setting `harnesses` (`moxi config moxi`, labelled Harnesses) holds rows of your
 own, beside each row's `skills` and `agents` folders. A row whose name Moxi ships may set
 `display_name` and add `programs` and `tool_marks`, which join the shipped ones; it can't
-remove them, and its `own_dir_env` and `own_dir` are not read. A program or tool mark
+remove them, and its `own_dir_env`, `own_dir` and `config_dir` are not read. A program or tool mark
 another shipped harness has is not read from any row. So no row makes the agent test name
 fewer harnesses, or name another harness's process. To add a harness Moxi doesn't ship,
 give it a row with every key it has:
@@ -403,10 +523,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   `~/.claude/skills` and `~/.claude/agents` (under `$CLAUDE_CONFIG_DIR` when that is
   set), and Codex's `~/.codex/skills` and `~/.codex/agents` (under `$CODEX_HOME` when
   that is set), and the same folders of every other account the core setting `accounts`
-  lists. `moxi install` asks before it places a module's skills; `--skills` and
-  `--no-skills` answer ahead. They are links to the installed package on Linux and macOS
+  lists. `moxi install` places a module's skills only with `--skills`; once placed, later
+  installs keep them up to date. They are links to the installed package on Linux and macOS
   and copies on Windows (the core setting `skills.form`), and the core settings
-  `skills.harnesses` and `harnesses` choose the agents and folders.
+  `skills.harnesses` and `harnesses` choose the agents and folders. A module can have one
+  item copied on every system, with `form="copy"` on its `moxi.place.Item`.
 - A module's daemons and timers, written as systemd user units in
   `~/.config/systemd/user` (launchd agents on macOS, Task Scheduler tasks on Windows).
   On Windows a task runs with your user and system PATH, read at each start. On Linux and
@@ -423,6 +544,11 @@ behalf, and `moxi uninstall` removes what it wrote:
   nothing either: its run line reads `unreadable` with exit 3, as for a switch that
   can't be read, and carries `pause_file`, the record's path, which `moxi doctor` names.
   A daemon's gate never reads a pause record.
+  A command run by a timer or a daemon can ask which unit's run it is in with
+  `moxi.run.run_unit()`. The gate's command gets `<module>/<name>` while the gate runs.
+  For a wrapped Linux timer, the lookup finds the invocation's start stamp in the asking
+  process's own Moxi home until `--result` clears it. A wrapped command that keeps a
+  different Moxi home gets None.
   `moxi.units.armed_timers()` reads the account's armed timer refs without changing them:
   user-side and transient systemd timers, scheduled plists in `~/Library/LaunchAgents`,
   or this user's time-triggered tasks outside Task Scheduler's Microsoft folder. Its
@@ -439,15 +565,20 @@ behalf, and `moxi uninstall` removes what it wrote:
   Each file is marked as Moxi's, and a file Moxi didn't write is never touched unless
   `--replace` moves it aside. A link already pointing at the module's own skill (one you
   moved there by hand, say) is taken over as Moxi's, with no flag. A skill or agent file
-  in the way is first compared with the module's: equal, it is replaced; different,
-  `moxi install` asks at a terminal, refuses
-  without one, and replaces it without asking with `--accept-diff`. A place that fails
+  in the way is first compared with the module's under `--replace`: equal, it is
+  replaced; different, `moxi install` asks at your own terminal, refuses anywhere else,
+  and replaces it without asking with `--accept-diff`. A place that fails
   after the move puts the file back. `moxi.place.move_aside` moves a path no placement
   holds into the same `displaced/` folder the same way, for a module that clears one.
   The core records every module daemon and timer write in `unit-writes.json`. Python code
   can read that record with `moxi.units.written`, read the program a unit would start now
   with `moxi.units.program`, and copy the current files before restoring the recorded
-  program with `moxi.units.put_back`. A record file it can't read, or one a newer Moxi
+  program with `moxi.units.put_back`. `moxi.units.differs` names each part of a unit that
+  is not as Moxi wrote it: a file, a drop-in of the person's that changes the program,
+  a drop-in beside it, a pending reload. `put_back(..., whole=True)` copies and restores
+  every such part, not the program alone; a Windows task and each of its triggers keep
+  the on or off they have, and on macOS the next restart of a daemon put back loads its plist again, so Moxi's program
+  is the one that starts. A record file it can't read, or one a newer Moxi
   wrote, is left as it is and named: `written` raises `moxi.units.WriteRecordError`.
 - Whatever the module's own setup does, which its README describes.
 
@@ -487,7 +618,9 @@ moxi install <module>
 ```
 
 `moxi install memory`, for example, installs memory with turns, sessions and secrets,
-which it requires, runs their setup, and asks about memory's optional extras.
+which it requires, and runs their setup. It ends with a list of what is on, what is off
+and what else you can add, such as memory's optional extras, with the commands for it.
+`moxi modules --choices` shows that list again.
 
 Only the core provides the `moxi` command. `moxi install <module>` adds the module to the
 `moxi` tool's environment and runs its setup. A module installed on its own, such as
@@ -574,4 +707,4 @@ shortcut file, or reinstall.
 
 ## License
 
-MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.15/packages/moxi/LICENSE).
+MIT. See [LICENSE](https://github.com/CodeManEthan/moxi/blob/moxi-v0.1.16/packages/moxi/LICENSE).

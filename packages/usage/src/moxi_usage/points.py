@@ -1429,12 +1429,9 @@ def _floor_window(plan_window: accounts.PlanWindow, calibration: Calibration,
     left = _measured(None if used is None else max(0.0, 100.0 - used))
     common.update(usage_points_left=left, rate_age_s=age)
     if used is None:
-        clears = "the next reading of the account clears it"
-        if account.harness == "claude":
-            clears += ("; a Claude account is read only through a live session there, "
-                       "so an idle one waits until a session runs on it")
         return FloorWindow(state=POINTS_UNKNOWN, predicted=unknown, after=unknown,
-                           reason="the reading is stale or missing", clears=clears,
+                           reason="the reading is stale or missing",
+                           clears="a reading that names this window clears it",
                            **common)
     if profile is None or (profile.high is None and not profile.unpriced_models
                            and not profile.no_token_jobs):

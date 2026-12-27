@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -238,6 +239,7 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
         assert marks[said] == "redact", said
     for said in ("/api/items problem", "/api/items items[].scope",
                  "/api/items items[].description", "/api/items strays[].description",
+                 "/api/items strays[].not_taken",
                  "/api/item section", "/api/item description", "/api/item text",
                  "/api/item forms[].reason", "/api/item forms[].text",
                  "/api/item forms[].losses[]", "/api/item parts[].text",
@@ -252,7 +254,8 @@ def test_every_value_that_can_hold_a_path_carries_a_mark():
              "/api/view rows[].replaceable", "/api/view rows[].form",
              "/api/view rows[].edited", "/api/view rows[].covers[]",
              "/api/view rows[].prior", "/api/view rows[].applies",
-             "/api/view rows[].ignores", "/api/view resolved_all", "/api/view global.mode",
+             "/api/view rows[].ignores", "/api/view rows[].unsupported",
+             "/api/view resolved_all", "/api/view global.mode",
              "/api/view global.chosen", "/api/view global.files[].harness",
              "/api/view global.files[].changes", "/api/view global.files[].placed",
              "/api/view global.files[].state", "/api/view global.files[].form",
@@ -386,8 +389,24 @@ def test_global_answers_what_global_show_json_prints_and_whether_the_mode_is_cho
     assert any(f["changes"] for f in body["files"])
 
 
+@pytest.mark.parametrize("mendable", [True, False])
+def test_drift_counts_an_item_that_holds_partly_only_while_the_user_can_mend_it(
+        lo, monkeypatch, mendable):
+    from moxi_loadout import harness
+
+    harness.home("claude").mkdir(parents=True, exist_ok=True)
+    assert install.install().code == 0
+    done = install.status()
+    [row] = [r for r in done.rows if r.harness == "claude"]
+    done.rows[done.rows.index(row)] = replace(row, state="partly", reason="in part",
+                                              mendable=mendable)
+    monkeypatch.setattr("moxi_loadout.pagehandlers._status", lambda: done)
+    assert read("/api/drift")["count"] == int(mendable)
+
+
 def test_drift_counts_the_items_not_ok_and_notes_a_difference_without_counting_it(
         lo, monkeypatch, tmp_path, terminal_record):
+    kit.use_pi()
     from moxi_loadout import harness
 
     terminal_record()
@@ -440,7 +459,8 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     assert len(built) == 1
     assert body["problem"] is None
     status = read("/api/status")
-    facts = ("form", "edited", "covers", "prior", "applies", "ignores")
+    facts = ("form", "edited", "covers", "prior", "applies", "ignores",
+             "unsupported")
     assert [{k: v for k, v in r.items() if k not in facts} for r in body["rows"]] == \
         status["rows"]
     assert {k: body[k] for k in ("lines", "notes", "counts")} == {
@@ -448,7 +468,8 @@ def test_view_answers_from_the_one_plan_status_builds(lo, tmp_path, monkeypatch,
     by = {(r["kind"], r["name"], r["harness"], r["scope"]): r for r in body["rows"]}
     assert {k: by[("skill", "review", "claude", "user")][k] for k in facts} == {
         "form": kit.DIR_FORM, "edited": False, "covers": None, "prior": False,
-        "applies": "section", "ignores": False}
+        "applies": "section", "ignores": False,
+        "unsupported": False}
     assert body["resolved_all"] is True
     assert any(r["scope"] == str(proj) for r in body["rows"])
     listed = read("/api/list")
@@ -637,6 +658,7 @@ def test_items_give_descriptions_changes_and_an_uncommitted_mark(site, tree):
 
 
 def test_item_gives_the_document_files_forms_and_commits(site, tree):
+    kit.use_pi()
     body = read("/api/item", "section=user&kind=skill&name=review")
     assert (body["section"], body["kind"], body["name"]) == ("user", "skill", "review")
     assert "name: review" in body["text"] and body["text_truncated"] is False
@@ -674,10 +696,17 @@ def test_items_and_item_read_a_strays_description(site, lo):
     [stray] = read("/api/items")["strays"]
     assert stray == {"harness": "codex", "kind": "skill", "name": "outside",
                      "path": str(source), "description": "A skill.",
-                     "description_chars": len("A skill.")}
+                     "description_chars": len("A skill."), "not_taken": None}
     body = read("/api/item", "section=stray%3Acodex&kind=skill&name=outside")
     assert (body["section"], body["kind"], body["name"]) == ("stray", "skill", "outside")
     assert "name: outside" in body["text"] and body["forms"] == []
+
+
+def test_items_says_why_a_stray_cant_be_taken(site, lo):
+    kit.agent(kit.codex_agents() / "mine.md", "mine")
+    kit.agent(kit.claude("agents") / "own.md", "own")
+    why = {stray["name"]: stray["not_taken"] for stray in read("/api/items")["strays"]}
+    assert why["own"] is None and "its limits would be lost" in why["mine"]
 
 
 def test_an_item_that_is_no_longer_listed_is_refused(site, lo):
@@ -1012,6 +1041,7 @@ def test_a_harness_not_present_is_drawn_while_something_stands_there(state, monk
 
 
 def test_view_and_drift_leave_out_a_harness_not_present_with_nothing_there(lo, monkeypatch, tmp_path):
+    kit.use_pi()
     from moxi import paths
 
     paths.claude_home().mkdir(parents=True, exist_ok=True)
@@ -1246,6 +1276,7 @@ def test_two_presses_at_once_start_one_job(lo, monkeypatch):
 
 def test_a_job_read_through_to_its_end_does_what_the_verb_does(
         lo, spawned, monkeypatch, terminal_record):
+    kit.use_pi()
     terminal_record()                             # a command typed in the user's terminal
     assert install.install().code == 0
     kit.skill(lo / "skills", "lint")

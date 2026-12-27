@@ -2,14 +2,13 @@
 
     GET /api/roster   who can be messaged, one row per address, and the mail waiting per
                       name, with the server's `now` and local date
-    GET /api/events   the stream; its one topic, `roster`, is the same without `now` and
-                      the date
+    GET /api/events   the `roster` stream, with the latest message id when there is one
     GET /api/mail     Home's Comms row: the names with mail waiting that no session holds
     GET /api/messages one day's messages, newest first, each with its rows in the books,
                       and how many messages came before that day
     GET /api/mail-state  what the agent rows need beyond the roster: each address's
                       rows in the books, the asks that wait for the operator's reply,
-                      the open asks between agents, and each address's newest message
+                      open asks by recipient, and each address's newest message
     GET /api/queue    one address's messages in the books' queue, oldest first, each
                       with that address's row first
     GET /api/thread   the messages between two addresses, or by or to one, oldest
@@ -30,10 +29,11 @@ The roster and its stream answer from `api.roster_rows()`, which `moxi comms age
 `api.roster()`. The message reads ask the daemon nothing: they read comms' record and
 books in the page server's process on connections that can't write (`pagereads`), so
 they answer with the daemon down. `/api/roster`'s `today` is the page server's local date, `YYYY-MM-DD`,
-which the page words a day against; the topic leaves it out, so it publishes only when a
-row or the mail waiting changes. The acts run the send verb's own path as the operator's
-lane, in the page server's process (`pageacts`), and answer its outcome and refusal code,
-never its text. No act is the gateway's. `/api/mail` is the one route the gateway
+which the page words a day against. The topic leaves that date out and includes the
+record's latest message id when there is one, so it can signal a change to the feed even
+when the roster rows and waiting mail stay the same. The acts run the send verb's own
+path as the operator's lane in the page server's process (`pageacts`). They answer with
+the outcome and refusal code. No act is the gateway's. `/api/mail` is the one route the gateway
 reaches: it holds names, counts and times, and no message text or path, so it
 carries no mark. Every message's `text` is marked `redact`.
 
@@ -187,8 +187,10 @@ MESSAGES = {
 #: how many are in its session (`handed` or `in_digest`), and the authors of the waiting
 #: ones, oldest message first, each once, `is_operator` true for the operator (`operator`
 #: or a name the directory gives the operator). `owed`: the verified `[reply-once]` asks
-#: to the operator that no later message from the operator answers, oldest first. `asks`: each open ask
-#: between two agents, the newest per pair; `read` is false while the books hold the
+#: to the operator that no later message from the operator answers, oldest first, each
+#: with `kept_by`, the module that keeps its questions (`kept_asks`), or null while comms
+#: alone counts it. `asks`: open asks between agents, the newest per pair, followed by
+#: the open asks to the operator, oldest first. `read` is false while the books hold the
 #: awaited name's row for it, else null. `last`: each address's newest message, by it or
 #: to it. `operator_names`: the names that are the operator, `operator` and each name the
 #: directory gives the operator, in name order; the page makes no agent row of them. `state` and
@@ -212,6 +214,7 @@ MAIL_STATE = {
         "author": lb.Out("string"),
         "at": lb.Out("float"),
         "text": lb.Out("string", mark="redact"),
+        "kept_by": lb.Out("string", nullable=True),
     })),
     "asks": lb.Out("list", items=lb.Out("table", items={
         "asker": lb.Out("string"),
@@ -328,14 +331,17 @@ NOTICES = {
 
 #: The body of `/api/check` and `/api/send`: `to` one address, `text` the message
 #: without its address line, at most the record's cap in characters, `posture` the reply
-#: it wants, `held` to hold it for the recipient's next turn, and `reply_to` the id (a
-#: string of digits) of the message it answers.
+#: it wants, `held` to hold it for the recipient's next turn, `reply_to` the id (a
+#: string of digits) of the message it answers, and `steer`, not required and false when
+#: left out, to ask for it to go into the recipient's running turn (`--steer`; refused
+#: beside `held`, as the verb refuses it).
 SEND_BODY = {
     "to": lb.Field("string", max=200),
     "text": lb.Field("string", max=MAX_CONTENT_LENGTH),
     "posture": lb.Field("enum", values=POSTURES),
     "held": lb.Field("bool"),
     "reply_to": lb.Field("string", required=False, max=19),
+    "steer": lb.Field("bool", required=False),
 }
 #: The acts' body cap in bytes: 16,000 characters can be 64,000 bytes of UTF-8, and
 #: 96,000 once JSON escapes them.
@@ -345,7 +351,10 @@ SEND_BODY_CAP_BYTES = 128 * 1024
 #: `refused`, `cache-unread`, `blocked`, `offline`, `failed` or `unknown`); the posted
 #: message's id, a string of digits, or null; each recipient's `delivery` (`live`,
 #: `unchecked`, `held-cold`, `held-flag`, `waiting`, `unbound` or `operator`), with
-#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null; and
+#: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null, and
+#: `steers` (`api.Recipient.steers`) on a body with `steer` true: true where the daemon
+#: said the message may go into the recipient's running turn and it is delivered now,
+#: false where it said it can't, null where comms can't say and on every other body; and
 #: `refusal`, the code of why nothing was posted, or null. No answer carries the verb's
 #: text.
 SENT = {
@@ -355,6 +364,7 @@ SENT = {
         "qualified": lb.Out("string"),
         "delivery": lb.Out("string"),
         "cold_at": lb.Out("float", nullable=True),
+        "steers": lb.Out("bool", nullable=True),
     })),
     "refusal": lb.Out("table", nullable=True, items={"code": lb.Out("string")}),
 }
@@ -378,7 +388,9 @@ PAGE = lb.Page(
         lb.Route("/api/mail", "read", "moxi_comms.pagehandlers:mail", returns=MAIL,
                  gateway=True),
         lb.Route("/api/events", "read", "moxi_comms.pagehandlers:events", stream=True,
-                 topics={"roster": lb.Out("table", items=ROSTER)}),
+                 topics={"roster": lb.Out("table", items={
+                     **ROSTER, "last_message_id": lb.Out("string"),
+                 })}),
         lb.Route("/api/messages", "read", "moxi_comms.pagereads:messages",
                  query={"day": lb.Field("string", required=False, max=10),
                         "before": lb.Field("string", required=False, max=19),

@@ -597,6 +597,34 @@ def test_a_taking_back_is_not_itself_taken_back_or_replaced(rounds):
     assert logs(rounds) == before
 
 
+def test_the_way_out_from_a_taking_back_of_a_plain_ruling_names_the_kind_owed(rounds,
+                                                                             capsys):
+    from moxi_rounds import level_asks
+    from moxi_rounds import state as states
+
+    rule(text=SAID)
+    revoke("C1")
+    assert level_asks.owes_kind(states.fold(log.read(round_log(rounds))))
+
+    with pytest.raises(Refused) as refused:
+        revoke("C2")
+
+    [unmet] = refused.value.unmet
+    assert unmet.fix == (f"moxi rounds rule {ROUND} --text TEXT [--said SAID unless PTR is "
+                         "comms:<digits>] --build-kind KIND --record PTR")
+    assert main(["rule", ROUND, "--text", SAID, "--said", "the operator's words",
+                 "--build-kind", "work", "--record", "https://example.com/said/14", "--as",
+                 "planner"]) == 0
+    rule(text=OTHER)
+    revoke("C4")
+    with pytest.raises(Refused) as again:
+        revoke("C5")
+    # With a kind on record nothing is owed, and the way out is the plain ruling alone.
+    assert again.value.unmet[0].fix == (
+        f"moxi rounds rule {ROUND} --text TEXT [--said SAID unless PTR is comms:<digits>] "
+        "--record PTR")
+
+
 def test_a_move_of_a_question_is_not_taken_back_and_the_refusal_names_the_way_back(
         rounds):
     ask()

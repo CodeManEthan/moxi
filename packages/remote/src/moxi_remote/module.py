@@ -14,7 +14,8 @@ SUMMARY = ("Run commands on recorded machines, with work directories that clean 
            "when the sender stops")
 OPTIONAL = {
     "turns": "A line at every session's start naming moxi remote run for a live check on "
-             "a test machine, read while remote is on turns' start list.",
+             "a test machine, read while remote is on turns' start list and counted by "
+             "turns' start count before a launch.",
 }
 GATED = {}
 INTERNAL_ENV = {}

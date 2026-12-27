@@ -70,6 +70,7 @@ from moxi_ui.loopback.api import (
 from . import cli, config, listen
 from . import page as shell_page
 from .checks import CHECKS_FILE, Checks
+from .pins import PINS_DIR, PINS_FILE, Pins
 from .listen import Listeners
 from .gateway import Gateway, Parts
 from .gateway import audit as _audit
@@ -236,6 +237,9 @@ class Shell:
     `checks` is the shell's kept doctor run, `Shell.checks`. With `run_checks` False it
     starts no doctor and answers with what is kept (test shells, unless a test asks).
     `run()` cancels a run that is going before the shell's page servers stop.
+
+    `pins` is the shell's pins, `Shell.pins`, whose value it publishes as `ui.pins` at
+    once and at each read and change.
     """
 
     def __init__(self, listeners: Listeners, *, epoch: str | None,
@@ -271,6 +275,9 @@ class Shell:
                              run=lambda: shell_page.doctor_answer(self),
                              on_changed=self._checks_changed, enabled=run_checks)
         self._checks_changed(self.checks.value())
+        self.pins = Pins(self.layout.state_dir() / PINS_DIR / PINS_FILE,
+                         on_changed=self._pins_changed)
+        self._pins_changed(self.pins.value())
         self._proxy = proxy if proxy is not None else Proxy(
             self.starters, table=lambda: self.profile.table)
         if snapshot is True:
@@ -399,6 +406,11 @@ class Shell:
         """Send the kept doctor run's new value as `ui.checks`."""
         if isinstance(self.push, Push):
             self.push.publish("checks", value)
+
+    def _pins_changed(self, value: dict[str, Any]) -> None:
+        """Send the pins' new value as `ui.pins`."""
+        if isinstance(self.push, Push):
+            self.push.publish("pins", value)
 
     def set_table(self, table: Table) -> None:
         """Check every request from the next one on against `table`, which this freezes."""

@@ -121,6 +121,27 @@ def test_a_hook_has_no_source_so_no_git_facts_from_the_manifest(tmp_path):
     assert all("loadout.toml" not in call for call in git.calls)
 
 
+@pytest.mark.parametrize("turn", [1, -1])
+def test_a_form_speaks_for_every_row_of_its_item(monkeypatch, turn):
+    def form(*rows):
+        rows = [{"scope": "user", "kind": "permissions", "name": "git", "harness": "opencode",
+                 "form": "entry", "state": state, "reason": reason, "target": "/t/opencode.json"}
+                for state, reason in rows][::turn]
+        rows.append({**rows[0], "name": "*", "harness": "codex", "state": "ok", "reason": ""})
+        done = SimpleNamespace(plan=SimpleNamespace(harnesses=["codex", "opencode"], wants=[]),
+                               outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
+        monkeypatch.setattr(view_mod, "row_facts", lambda done: [
+            {"covers": ["git", "net"] if row["name"] == "*" else None} for row in rows])
+        codex, opencode = itemfacts._forms(done, "user", "permissions", "git", None)
+        assert (codex["form"], codex["state"]) == ("entry", "ok")   # the rules file holds it
+        return opencode["state"], opencode["reason"]
+
+    assert form(("ok", ""), ("partly", "a deny doesn't hold")) == ("partly", "a deny doesn't hold")
+    assert form(("partly", "a deny doesn't hold"), ("blocked", "in the way")) == (
+        "blocked", "in the way. a deny doesn't hold")
+    assert form(("ok", ""), ("off", "none there")) == ("ok", "none there")
+
+
 def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     source = tmp_path / "rev.md"
     # Bytes, so the file holds LF endings on every system: the form serves the file's
@@ -135,7 +156,7 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
                   notes=("codex agent rev: dropped model",)),
             _want("user", "agent", "rev", "codex", source=source, generated=(
                 "/g/rev.toml", b"name = 'rev'\n", None), notes=(
-                "codex agent rev: dropped model", "codex agent rev: dropped tools",
+                "codex agent rev: dropped model", "codex agent rev: dropped color",
                 "codex agent other: dropped model")),
         ]),
         outcome=SimpleNamespace(as_json=lambda: {"rows": rows}))
@@ -143,7 +164,7 @@ def test_conversion_losses_are_served_per_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(itemfacts, "codex_agents_off", lambda: False)
     forms = {form["harness"]: form for form in itemfacts._forms(done, "user", "agent", "rev", source)}
     assert forms["claude"]["losses"] == []
-    assert forms["codex"]["losses"] == ["dropped model", "dropped tools"]
+    assert forms["codex"]["losses"] == ["dropped model", "dropped color"]
     assert forms["codex"]["text"] == "name = 'rev'\n"
     assert forms["claude"]["text"].endswith("Review.\n")
     assert (forms["opencode"]["state"], forms["opencode"]["text"]) == ("not-given", None)

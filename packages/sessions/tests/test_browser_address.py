@@ -32,7 +32,7 @@ from moxi import modules
 from playwright.sync_api import Error, expect
 
 from moxi_sessions.testing import CodexRollout
-from test_browser_list import (ZONE, changed_at, claude, count_line, env_of, filter_button, group, in_zone,
+from test_browser_list import (SET, ZONE, changed_at, claude, count_line, env_of, filter_button, group, in_zone,
                                noon_words, row, sid, tid)
 from test_browser_running import running_topic
 
@@ -228,7 +228,7 @@ def show(view, key: str, line: str = "more") -> None:
 
 def open_row(view, session: str):
     one = row(view, "claude", session)
-    one.locator(".l1").click()
+    one.get_by_role("button", name=re.compile("^Open ")).click()
     expect(one).to_have_attribute("open", "")
     return one
 
@@ -389,7 +389,7 @@ def test_a_stale_address_narrows_to_nothing_or_reads_as_far_as_the_list_goes(fre
     page = fresh()
     view = open_list(page, "?folder=/no/such")
     expect(count_line(view)).to_have_text(f"0 of {ALL} sessions")
-    expect(filter_button(view, "folder")).to_have_class("set")
+    expect(filter_button(view, "folder")).to_have_class(SET)
     expect(view.locator('[data-action="clear"]')).to_be_visible()
     expect(view.locator('[data-line="address"]')).to_have_count(0)
 

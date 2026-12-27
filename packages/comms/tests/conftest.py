@@ -24,6 +24,7 @@ placeholders.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 import math
@@ -45,6 +46,7 @@ from moxi_comms import scoped as scoped_mod
 from moxi_comms.adapters.claude_shim import ACTIVITY_METHODS, ClaudeShim
 from moxi_comms.claimfile import HOLDS
 from moxi_comms.claimhold import CLAIM_SOCKET_ENV, ClaimServer
+from moxi_comms.client import DaemonError
 from moxi_comms.daemon import Daemon
 from moxi_comms.local_record import LocalRecord
 from moxi_comms.membership import SELF, root_of
@@ -1143,6 +1145,30 @@ def frame_kinds(frames, kind):
 # binding's own connection. These send them raw through an adapter's own daemon client,
 # so a test of the daemon does not depend on which adapter code sends them.
 
+def reregister(adapter) -> None:
+    """Replace a harness adapter's live registration: close its connection and register
+    again, trying until the daemon has dropped the old binding.
+
+    It holds `claims.register_lock` throughout, as `start` does, so the adapter's
+    supervisor skips its turn while the claim is offline here. The old connection's close
+    says nothing, since the adapter is marked offline before it."""
+    with adapter.claims.register_lock:
+        with adapter._lock:
+            old, adapter._daemon = adapter._daemon, None
+            adapter.offline = True
+        if old is not None:
+            old.close()
+        deadline = time.monotonic() + PROC_WAIT_S
+        while True:
+            try:
+                adapter.connect_daemon()
+                return
+            except DaemonError as exc:
+                if "already bound" not in str(exc) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
+
+
 def own_activity(adapter, **fields) -> None:
     """One `activity` frame on `adapter`'s own daemon connection, with its session
     report (session id, `projects_root`, `turned`) and `fields`. `adapter` is a
@@ -1213,3 +1239,38 @@ def record_rows(record, qualified: str | None = None) -> set:
     if qualified is None:
         return rows
     return {mid for mid, q in rows if q == qualified}
+
+
+@pytest.fixture(autouse=True)
+def _saved_settings_in_tmp(tmp_path, monkeypatch):
+    """The launcher's reading of a harness's saved settings (`saved_asking`, which comms'
+    wrappers ask whether an agent's shell sends) looks for the administrator's files in
+    tmp, so no test reads the machine's. Nothing without the launcher."""
+    try:
+        saved_asking = importlib.import_module("moxi_launcher.saved_asking")
+        claude_sandbox = importlib.import_module("moxi_launcher.compose.claude_sandbox")
+    except ImportError:
+        return
+    managed = tmp_path / "administrator"
+    monkeypatch.setattr(claude_sandbox, "MANAGED_DIRS",
+                        {system: str(managed / "claude")
+                         for system in claude_sandbox.MANAGED_DIRS})
+    monkeypatch.setattr(claude_sandbox, "MANAGED_PREFERENCES",
+                        str(managed / "claude-preferences"))
+    dirs = saved_asking._opencode_dirs
+    monkeypatch.setattr(saved_asking, "_opencode_dirs",
+                        lambda env: {**dirs(env), "managed": managed / "opencode"})
+    monkeypatch.setattr(saved_asking, "_codex_managed", lambda env: managed / "codex")
+
+    def no_registry_value(place: str) -> str:
+        raise FileNotFoundError(place)
+
+    monkeypatch.setattr(saved_asking, "_registry_text", no_registry_value)
+
+
+@pytest.fixture
+def pi_shell_available(monkeypatch):
+    """Treat Pi's default shell as installed in tests of its other settings."""
+    from moxi_comms.adapters import shell_send
+
+    monkeypatch.setattr(shell_send, "_pi_default_shell", lambda *_: True)

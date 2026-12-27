@@ -47,7 +47,7 @@ def test_every_name_is_built_from_moxi_names():
 
 def _code_strings(path: Path) -> list[str]:
     """Every string constant in a module's code, docstrings left out."""
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(path.read_text(encoding="utf-8"))
     docstrings = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef,
@@ -188,6 +188,33 @@ def test_comms_registers_its_report_route_as_session():
         "claim", "invocation", "text"]
 
 
+def test_comms_offers_memory_its_session_names():
+    """memory asks for the caller's name through this entry; the module gives the same
+    objects as comms' API."""
+    from moxi import modules
+
+    from moxi_comms import api, session_names
+
+    group = PYPROJECT["project"]["entry-points"]["moxi.memory.session_names"]
+    assert group == {"comms": "moxi_comms.session_names"}
+    (entry,) = modules.extensions("moxi.memory.session_names", module="comms")
+    assert entry.load() is session_names
+    for name in session_names.__all__:
+        assert getattr(api, name) is getattr(session_names, name), name
+
+
+def test_every_group_comms_registers_in_has_an_owner_it_requires_or_offers_as_an_extra():
+    """`moxi doctor` warns of an entry whose group's owner isn't installed, and reads it
+    `off` where the offering module has an extra named for that owner."""
+    project = PYPROJECT["project"]
+    cores = {"moxi.modules", "moxi.installs"}
+    owners = {group.split(".")[1] for group in project["entry-points"] if group not in cores}
+    assert {"memory", "connector"} <= owners
+    assert owners - {"comms", "turns"} <= set(module.OPTIONAL)
+    assert [_name_and_ceiling(d) for d in project["optional-dependencies"]["memory"]] == \
+        ["moxi-memory<0.2"]
+
+
 def test_the_config_schema_ships_in_the_package():
     assert PYPROJECT["tool"]["hatch"]["build"]["targets"]["wheel"]["packages"] == \
         ["src/moxi_comms"]
@@ -201,12 +228,12 @@ def test_the_announcement_offers_codex_and_gates_its_script():
     assert set(module.OPTIONAL) == set(PYPROJECT["project"]["optional-dependencies"])
     assert module.GATED == {"moxi-comms-codex": "codex"}
     assert module.API == "moxi_comms.api" and module.INTERFACES == frozenset(
-        {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+        {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
     assert module.RESERVED_NAMES == ["comms-notices"]
 
 
 def test_the_launcher_extra_describes_both_interfaces_once():
-    tree = ast.parse((SOURCE / "module.py").read_text())
+    tree = ast.parse((SOURCE / "module.py").read_text(encoding="utf-8"))
     optional = next(node.value for node in tree.body
                     if isinstance(node, ast.Assign)
                     and any(isinstance(target, ast.Name) and target.id == "OPTIONAL"
@@ -227,6 +254,7 @@ def test_internal_env_is_the_wrapper_wiring_the_secrets_step_and_the_test_seam()
         "MOXI_COMMS_PROJECT", "MOXI_COMMS_OPERATOR", "MOXI_COMMS_SECRET_",
         "MOXI_COMMS_MOCK_BACKEND", "MOXI_COMMS_MCP_TOKEN", "MOXI_COMMS_MCP_URL",
         "MOXI_COMMS_PATH_CLASS", "MOXI_COMMS_SHELL_REACH",
+        "MOXI_COMMS_STEERED_BY", "MOXI_COMMS_LEAD", "MOXI_COMMS_MESSAGE_FILE_DIR",
     }
     assert all(why.strip() for why in module.INTERNAL_ENV.values())
 

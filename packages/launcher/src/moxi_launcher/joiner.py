@@ -66,14 +66,14 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any
 
 from moxi import aio, config, modules
 
-from . import api, catalog, first, keepwarm, recycle, settings, store, target, waits
+from . import api, catalog, first, keepwarm, live, recycle, settings, store, target, waits
 from .waits import COMMS_TIMEOUT_S, Late
 
 #: Seconds after a pass ended before the next, when the set of running launches and
@@ -200,16 +200,15 @@ def _optional(name: str, interface: int) -> Any | None:
 
 
 def take(limit: int) -> list[Launch]:
-    """The newest `limit` live launches, each with its row; `[]` with no launch log."""
-    found = api.running(limit=limit)
-    if not found:
-        return []
+    """The newest `limit` live launches, each with its row as `store.get` gives it, read
+    anew as `api.running` reads them (`live.looked`), each row read once; `[]` with no
+    launch log."""
     with store.reading() as conn:
         if conn is None:
             return []
-        rows = {each.request_id: store.get(conn, each.request_id) for each in found}
-    return [Launch(each, row) for each in found
-            if (row := rows[each.request_id]) is not None]
+        found = live.looked(conn, limit=limit)
+    return [Launch(running, replace(row, newest_session_id=None))
+            for running, (row, _) in zip(api._running_of(found), found)]
 
 
 class Pass(waits.Reads):

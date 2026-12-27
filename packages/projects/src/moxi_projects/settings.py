@@ -1,5 +1,6 @@
 """projects' config, read through `moxi.config` at each use: which projects the chat
-apps may read through the connector, and what they may not read in each.
+apps may read through the connector, and what they may not read in each; and the agents
+folder, where a new agent's own folder goes (`agents_dir()`).
 
 The schema is `settings.toml` beside this file. `check_text(text)` is the module's whole
 loader over a config text, the announcement's `CONFIG_CHECK`: the schema's check, then
@@ -13,13 +14,16 @@ the rules the schema can't say (`chat`):
 - `chat.unblock` maps a project key to a list of names, each one of `LIFTABLE`, case
   ignored;
 - no two keys of `chat.blocked`, or of `chat.unblock`, name one project: keys are matched
-  ignoring case, as projects matches them.
+  ignoring case, as projects matches them;
+- each of `browse.roots` is a non-empty string with no NUL, an absolute path on this
+  system or one starting with `~/` (`~\\` too on Windows), or `~` alone.
 
 Standard library only at import; `moxi.config` is light.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -64,12 +68,48 @@ def read() -> Chat:
     return chat(config.load(MODULE, schema()))
 
 
+def agents_dir() -> str | None:
+    """The agents folder `agents_dir` names, read from projects' config now: an absolute
+    path, `~` expanded by the core's config; None when it isn't set. Raises
+    `moxi.config.ConfigError`, for a relative path among the rest."""
+    from moxi import config
+
+    found = config.load(MODULE, schema())["agents_dir"]
+    return None if found is None else os.path.normpath(str(found))
+
+
 def check_text(text: str) -> None:
     """The module's whole loader over config text `text`. Raises `ConfigError` when it
     refuses."""
     from moxi import config
 
-    chat(config.check_text(MODULE, schema(), text))
+    settings = config.check_text(MODULE, schema(), text)
+    chat(settings)
+    browse_roots(settings)
+
+
+def read_browse_roots() -> tuple[str, ...]:
+    """`browse.roots` from projects' config now, checked. Raises
+    `moxi.config.ConfigError`."""
+    from moxi import config
+
+    return browse_roots(config.load(MODULE, schema()))
+
+
+def browse_roots(settings) -> tuple[str, ...]:
+    """`browse.roots` of `settings`, checked by the rule the schema can't say. Raises
+    `ConfigError`."""
+    import os
+
+    seps = ("/", "\\") if os.name == "nt" else ("/",)
+    found = settings["browse.roots"]
+    for i, entry in enumerate(found):
+        tilde = entry == "~" or entry.startswith(tuple("~" + sep for sep in seps))
+        if not entry or "\x00" in entry or not (tilde or os.path.isabs(entry)):
+            raise ConfigError(settings.file, "browse.roots",
+                              f"item {i + 1} isn't an absolute folder: {entry!r}",
+                              "write a whole path, such as /srv/work, or one starting with ~/")
+    return tuple(found)
 
 
 def glob_fault(glob: object) -> str | None:
@@ -135,5 +175,5 @@ def chat(settings) -> Chat:
     return Chat(tuple(keys), blocked, unblock)
 
 
-__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "chat", "check_text",
-           "glob_fault", "read", "schema"]
+__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "agents_dir", "browse_roots",
+           "chat", "check_text", "glob_fault", "read", "read_browse_roots", "schema"]

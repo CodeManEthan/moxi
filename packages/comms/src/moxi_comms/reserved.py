@@ -66,6 +66,7 @@ from . import paths as _paths
 from .bindings import stamp
 from .release import MODULE
 from .scoping import AUTO_WORD, GLOBAL, NAME_RE, OPERATOR_NAME, is_auto_name
+from .secrets import KeyringUnavailable, keyring_pass
 
 log = logging.getLogger("comms.reserved")
 
@@ -153,6 +154,7 @@ class Result:
     word_failed: list = field(default_factory=list)
     #: Each granted sender this pass revoked: (grant id, name, why).
     grants_revoked: list = field(default_factory=list)
+    keyring_failures: dict = field(default_factory=dict)
 
 
 class Refused(Exception):
@@ -273,6 +275,7 @@ def _blocked(conn, name: str) -> str | None:
 
 # --------------------------------------------------------------------------- reconcile
 
+@keyring_pass()
 def reconcile(gone: str | None = None, *, declared=None, words=None, chain=None,
               env=None, target=None, clock=time.time, proc=None, launches=None) -> Result:
     """Bring the `reserved` table in line with the names every installed module but
@@ -695,8 +698,12 @@ def _remove_everywhere(chain, secret_id: str, holder) -> list[str]:
         except SecretStepFailed as exc:
             unreached.append(f"the {step.name} step ({exc})")
             continue
-        if step.name == STEP_KEYCHAIN and step.backend() is None:
-            unreached.append(f"the {step.name} step")
+        if step.name == STEP_KEYCHAIN:
+            try:
+                if not step.available():
+                    unreached.append(f"the {step.name} step")
+            except SecretStepFailed as exc:
+                unreached.append(f"the {step.name} step ({exc})")
     return unreached
 
 
@@ -928,6 +935,8 @@ def _mint(conn, chain, name: str, module: str, clock, result: Result, *,
     try:
         step = chain.put(secret_id(name), token, owner=owner(module))
     except SecretError as exc:
+        if isinstance(exc, KeyringUnavailable):
+            result.keyring_failures["reserved", name] = exc
         result.failed.append((name, module, str(exc)))
         result.lines.append(f"{module}: {name} isn't reserved: its token couldn't be "
                             f"written. {exc}")
@@ -1078,6 +1087,7 @@ def _say(lines) -> None:
 
 # --------------------------------------------------------------------------- doctor
 
+@keyring_pass()
 def doctor_rows(env=None, *, declared=None, words=None, chain=None, proc=None,
                 launches=None) -> list:
     """comms' doctor rows about reserved names: reconcile first (which catches a module
@@ -1104,16 +1114,19 @@ def doctor_rows(env=None, *, declared=None, words=None, chain=None, proc=None,
            for name, module, why in result.conflicts]
     out += [Row(MODULE, "reserved", "fail", f"{module}: {name} isn't reserved: {why}",
                 "check the credential chain, then run moxi doctor")
-            for name, module, why in result.failed]
+            for name, module, why in result.failed
+            if ("reserved", name) not in result.keyring_failures]
     out += [Row(MODULE, "scoped", "warn", f"{module or 'a module'}: the scoped sender word "
                 f"{word} isn't declared: {why}",
                 "moxi doctor runs again after the cause is gone")
             for word, module, why in result.word_conflicts]
     out += [Row(MODULE, "scoped", "fail", f"{module}: the scoped sender word {word} isn't "
                 f"declared: {why}", "check the credential chain, then run moxi doctor")
-            for word, module, why in result.word_failed]
-    out += token_rows(env=env, chain=chain)
-    out += _scoped_rows(env, _chain(chain, env))
+            for word, module, why in result.word_failed
+            if ("scoped", word) not in result.keyring_failures]
+    tokens = (token_rows(env=env, chain=chain) + _scoped_rows(env, _chain(chain, env))
+              + [exc.doctor_row() for exc in result.keyring_failures.values()])
+    out += list(dict.fromkeys(tokens))
     out += [Row(MODULE, "granted", "ok",
                 f"{name} was revoked ({why}), so the name is free")
             for _grant_id, name, why in result.grants_revoked]
@@ -1148,6 +1161,7 @@ def _scoped_rows(env, chain) -> list:
     return out
 
 
+@keyring_pass()
 def token_rows(*, env=None, chain=None, context: str = "this process's") -> list:
     """A row for each active send-only name whose token this process's chain can't
     read, or reads with a hash that doesn't match. A program's name is sent under from
@@ -1178,13 +1192,16 @@ def token_rows(*, env=None, chain=None, context: str = "this process's") -> list
             continue
         try:
             got = chain.get(secret_id(name), owner=owner(module))["value"]
+        except KeyringUnavailable as exc:
+            out.append(exc.doctor_row())
+            continue
         except SecretError:
             got = None
         if got is None or token_hash(got) != digest:
             out.append(Row(MODULE, "reserved", "warn",
                            f"comms can't read the token for {name} from {context} "
                            "environment", f"moxi comms reserved renew {name}"))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def _program_token_rows(chain, name: str, digest, context: str) -> list:
@@ -1196,6 +1213,8 @@ def _program_token_rows(chain, name: str, digest, context: str) -> list:
 
     try:
         step, value = _first_held(chain, name)
+    except KeyringUnavailable as exc:
+        return [exc.doctor_row()]
     except SecretError as exc:
         return [Row(MODULE, "reserved", "warn", f"comms can't read the token for {name}: "
                     f"{exc}", "check the credential chain, then run moxi doctor")]

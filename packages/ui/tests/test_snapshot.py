@@ -17,6 +17,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from moxi import catalogue as core_catalogue
 from moxi import files, modules
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S
@@ -127,6 +128,76 @@ def test_a_component_the_fields_do_not_apply_to_carries_none():
     (_ok(home=True, home_as="row", place="inline"), "not a block placed at home"),
 ])
 def test_a_home_as_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_a_panel_block_keeps_its_side_order_and_icon(side):
+    kept = _one(_ok(panel=side, order=20, icon="start"))
+    assert (kept["panel"], kept["order"], kept["icon"], kept["home_as"]) == (side, 20, "start", None)
+    assert _one(_ok(panel=side))["order"] == 500
+    assert _one(_ok(panel=side))["icon"] is None
+    for wrong in ("Start", "two words", 3, ""):
+        assert _one(_ok(panel=side, icon=wrong))["icon"] is None
+    plain = _one(_ok(icon="start"))
+    assert (plain["panel"], plain["icon"]) == (None, None)
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(panel="top"), "its panel is 'top'"),
+    (_ok(panel=True), "its panel is True"),
+    (_ok(panel="left", place="inline"), "it has panel but is not a block"),
+    (_ok(panel="right", home=True, home_as="row"), "it also has home_as"),
+    (_ok(panel="right", attributes={"key": {"type": "string", "required": True}}), "has a required attribute"),
+])
+def test_a_panel_that_does_not_fit_refuses_the_component(decl, reason):
+    placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
+    assert placed == [] and reason in refused[0]["reason"]
+
+
+_PIN_ATTRIBUTES = {"key": {"type": "string", "doc": "the pin's key"},
+                   "find": {"type": "string", "doc": "the text to find things by"}}
+
+
+def test_a_block_that_declares_a_pin_kind_keeps_it_and_its_icon():
+    kept = _one(_ok(pin_kind="work-session", icon="start", attributes=_PIN_ATTRIBUTES))
+    assert (kept["pin_kind"], kept["icon"], kept["order"], kept["home"]) == ("work-session", "start", None, False)
+    assert sorted(item["name"] for item in kept["attributes"]) == ["find", "key"]
+    assert _one(_ok(pin_kind="round", attributes=_PIN_ATTRIBUTES))["icon"] is None
+    for wrong in ("Start", "two words", 3, ""):
+        assert _one(_ok(pin_kind="round", icon=wrong, attributes=_PIN_ATTRIBUTES))["icon"] is None
+    more = {**_PIN_ATTRIBUTES, "dense": {"type": "bool"}}
+    assert _one(_ok(pin_kind="round", attributes=more))["pin_kind"] == "round"
+    assert _one(_ok(pin_kind="a" * 32, attributes=_PIN_ATTRIBUTES))["pin_kind"] == "a" * 32
+
+
+def test_every_other_component_carries_pin_kind_as_null():
+    for decl in (_ok(), _ok(home=True), _ok(home=True, home_as="row"), _ok(panel="left", icon="start"),
+                 _ok(icon="start"), _ok(pin_kind=None)):
+        assert _one(decl)["pin_kind"] is None
+    assert _one(_ok(icon="start"))["icon"] is None
+
+
+@pytest.mark.parametrize("decl, reason", [
+    (_ok(pin_kind="Two words", attributes=_PIN_ATTRIBUTES),
+     "its pin_kind is 'Two words', not lower-case words joined by hyphens"),
+    (_ok(pin_kind=True, attributes=_PIN_ATTRIBUTES), "its pin_kind is True, not lower-case"),
+    (_ok(pin_kind="", attributes=_PIN_ATTRIBUTES), "its pin_kind is '', not lower-case"),
+    (_ok(pin_kind="a" * 33, attributes=_PIN_ATTRIBUTES), "longer than 32 characters"),
+    (_ok(pin_kind="round", place="inline", attributes=_PIN_ATTRIBUTES), "it has pin_kind but is not a block"),
+    (_ok(pin_kind="round", home=True, attributes=_PIN_ATTRIBUTES), "it also has home, home_as or panel"),
+    (_ok(pin_kind="round", home=True, home_as="row", attributes=_PIN_ATTRIBUTES), "it also has home"),
+    (_ok(pin_kind="round", panel="left", attributes=_PIN_ATTRIBUTES), "it also has home, home_as or panel"),
+    (_ok(pin_kind="round"), "it has pin_kind but no string attribute key"),
+    (_ok(pin_kind="round", attributes={"key": _PIN_ATTRIBUTES["key"]}), "no string attribute find"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "key": {"type": "int"}}), "no string attribute key"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "find": {"type": "string", "required": True}}),
+     "it has pin_kind but has a required attribute"),
+    (_ok(pin_kind="round", attributes={**_PIN_ATTRIBUTES, "row": {"type": "string", "required": True}}),
+     "has a required attribute"),
+])
+def test_a_pin_kind_that_does_not_fit_refuses_the_component(decl, reason):
     placed, refused = check_components("usage", {"today": decl}, has_page=True, assets=ASSETS)
     assert placed == [] and reason in refused[0]["reason"]
 
@@ -779,10 +850,13 @@ def test_the_modules_value_holds_only_declared_keys():
 
     value = modules_value([{"name": "usage", "state": "present", "page": "p.q:R",
                             "components": {"today": _ok()}}],
-                          {"usage": {"assets": ["today.js"]}}, {}, at="now", core="0.1.12")
+                          {"usage": {"assets": ["today.js"]}}, {}, at="now",
+                          core={"version": "0.1.12", "short_summary": "the core"})
     assert set(value) == set(MODULES_SHAPE)
     assert set(value["core"]) == set(MODULES_SHAPE["core"].items)
     assert set(value["modules"][0]) == set(MODULES_SHAPE["modules"].items.items)
+    component = MODULES_SHAPE["modules"].items.items["components"].items.items
+    assert set(value["modules"][0]["components"][0]) == set(component)
     (extra,) = modules_value([_listed("ui", optional=[_extra("gateway")])], {}, {})["modules"]
     assert set(extra["optional"][0]) == set(MODULES_SHAPE["modules"].items.items["optional"].items.items)
 
@@ -804,8 +878,8 @@ def test_the_value_carries_the_core_and_each_modules_requires_extras_and_setting
         _listed("turns", requires=[], settings="settings.toml", optional=[]),
         _listed("gone", state="broken", settings="settings.toml"),
     ]
-    value = modules_value(listing, {}, {}, core="0.1.12")
-    assert value["core"] == {"version": "0.1.12"}
+    value = modules_value(listing, {}, {}, core={"version": "0.1.12"})
+    assert value["core"] == {"version": "0.1.12", "short_summary": ""}
     rows = {item["name"]: item for item in value["modules"]}
     assert rows["memory"]["requires"] == ["comms", "turns"]
     assert rows["comms"]["optional"] == [
@@ -821,8 +895,9 @@ def test_a_listing_without_the_new_fields_gives_none_of_them():
     assert value["core"] is None
     (usage,) = value["modules"]
     assert usage["requires"] == [] and usage["optional"] == [] and usage["has_settings"] is False
+    assert usage["short_summary"] == "" and usage["shown_on"] == {}
     odd = modules_value([_listed("usage", requires="comms", optional=[{"sentence": "x"}, "y"])],
-                        {}, {}, core="")
+                        {}, {}, core={"version": ""})
     assert odd["core"] is None
     assert odd["modules"][0]["requires"] == [] and odd["modules"][0]["optional"] == []
 
@@ -832,11 +907,12 @@ def test_a_refresh_keeps_the_cores_version_from_the_listing(tmp_path):
         _listed("memory", requires=["comms"], optional=[_extra("notes")])]}
     snap = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, []))
     view = snap.read()
-    assert view.value["core"] == {"version": "0.1.12"}
+    assert view.value["core"] == {"version": "0.1.12", "short_summary": ""}
     assert view.value["modules"][0]["requires"] == ["comms"]
     snap.current = view
     snap.run = lambda argv, **kw: SimpleNamespace(stdout="", stderr=b"", returncode=1)
-    assert snap.read().value["core"] == {"version": "0.1.12"}, "a failed listing keeps the last"
+    assert snap.read().value["core"] == {"version": "0.1.12", "short_summary": ""}, (
+        "a failed listing keeps the last")
     bare = ModuleSnapshot(cwd=tmp_path, run=_fake_run({"modules": []}, {}, []))
     assert bare.read().value["core"] is None
 
@@ -874,9 +950,9 @@ def test_each_refresh_reads_the_local_catalogue_with_the_listings_time_limit(tmp
     assert answer["error"] is None and answer["at"] == first.value["at"]
     assert answer["modules"] == [
         {"name": "comms", "summary": "Messages between agents.", "install": "moxi install comms",
-         "state": "absent"},
+         "state": "absent", "brings": None},
         {"name": "usage", "summary": "Limits and cost.", "install": "moxi install usage",
-         "state": "present"}]
+         "state": "present", "brings": None}]
     assert catalogue_value(None) == {"at": None, "error": None, "modules": []}
 
 
@@ -962,3 +1038,59 @@ def test_leave_out_takes_a_module_and_an_extra_out_of_every_read_the_page_joins(
     assert states == {"cache": "absent", "comms": "present", "turns": "present", "ui": "present"}
     whole = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, [], catalogue=catalogue))
     assert [m["name"] for m in whole.read().value["modules"]] == ["cache", "comms", "turns", "ui"]
+
+
+@pytest.mark.parametrize(("name", "brings"), [("alpha", ["beta"]), ("gamma", None)])
+def test_small_install_brings_uses_the_catalogue_for_absent_and_hidden_modules(
+        tmp_path, monkeypatch, name, brings):
+    from moxi_ui.snapshot import catalogue_value
+
+    entries = (
+        core_catalogue.Entry("alpha", "moxi-alpha", "Alpha", requires=("beta",)),
+        core_catalogue.Entry("beta", "moxi-beta", "Beta", requires=()),
+        core_catalogue.Entry("delta", "moxi-delta", "Delta"),
+        core_catalogue.Entry("gamma", "moxi-gamma", "Gamma", requires=("delta",)),
+    )
+    catalogue = core_catalogue.Catalogue(1, entries, "test")
+    monkeypatch.setattr(core_catalogue, "load", lambda env=None: catalogue)
+    installed = {"beta", "gamma"}
+    listing = {"modules": [_listed("beta", requires=[]), _listed("gamma", requires=["delta"])]}
+    answer = {"modules": [
+        {"name": entry.name, "state": "present" if entry.name in installed else "absent",
+         "brings": catalogue.brings(entry.name, installed)}
+        for entry in entries]}
+    snap = ModuleSnapshot(cwd=tmp_path, leave_out=["beta", "gamma"],
+                          run=_fake_run(listing, {}, [], catalogue=answer))
+    rows = {row["name"]: row for row in catalogue_value(snap.read())["modules"]}
+    assert rows[name]["state"] == "absent"
+    assert rows[name]["brings"] == brings
+
+
+def test_the_value_carries_the_cores_and_each_modules_short_line_and_where_its_work_shows(tmp_path):
+    listing = {"moxi": "0.1.12", "short_summary": "the core every module builds on", "modules": [
+        _listed("notes", short_summary="notes kept and shared",
+                shown_on={"repo": "its snapshot shows", "Bad!": "x", "turns": "", "cache": 3}),
+        _listed("repo", short_summary=7, shown_on=["repo"])]}
+    value = ModuleSnapshot(cwd=tmp_path, run=_fake_run(listing, {}, [])).read().value
+    assert value["core"] == {"version": "0.1.12", "short_summary": "the core every module builds on"}
+    rows = {item["name"]: item for item in value["modules"]}
+    assert rows["notes"]["short_summary"] == "notes kept and shared"
+    assert rows["notes"]["shown_on"] == {"repo": "its snapshot shows"}
+    assert rows["repo"]["short_summary"] == "" and rows["repo"]["shown_on"] == {}
+
+
+def test_a_catalogue_row_carries_what_its_install_brings_or_null_when_unknown(tmp_path):
+    from moxi_ui.snapshot import catalogue_value
+
+    catalogue = {"modules": [
+        {"name": "memory", "summary": "m", "state": "absent", "install": "moxi install memory",
+         "brings": ["turns", "secrets"]},
+        {"name": "usage", "summary": "u", "state": "absent", "install": "moxi install usage",
+         "brings": []},
+        {"name": "notes", "summary": "n", "state": "absent", "install": "moxi install notes",
+         "brings": None},
+        {"name": "odd", "summary": "o", "state": "absent", "install": "moxi install odd",
+         "brings": ["Bad!"]}]}
+    view = ModuleSnapshot(cwd=tmp_path, run=_catalogue_run([catalogue], [])).read()
+    brings = {row["name"]: row["brings"] for row in catalogue_value(view)["modules"]}
+    assert brings == {"memory": ["secrets", "turns"], "notes": None, "odd": None, "usage": []}

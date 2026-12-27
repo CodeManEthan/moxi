@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import math
 import os
 import re
 import shlex
@@ -735,6 +736,9 @@ def test_the_table_has_a_row_for_every_root_reader():
     assert set(check.ROOT_READERS) <= rows
 
 
+@pytest.mark.skipif(not (REPO / ".git").exists(),
+                    reason="it lists the repository's files with git ls-files, and this copy "
+                           "of them has no .git")
 def test_a_ui_change_with_generated_declarations_and_stamps_picks_ui_and_the_check():
     packages = _real_workspace()
     stamps = sorted(
@@ -1081,23 +1085,42 @@ def test_z_never_finishes():
 """
 
 
+#: The inner pytest run of the cut-run test, on its one file.
+PARTIAL_RUN = [sys.executable, "-m", "pytest", "-p", "moxi_dev.testing", "-p", "no:cacheprovider",
+               "-n", "0", "-q"]
+
+
+def bound_after_start(start_s: float) -> float:
+    """The shortest suite bound, 4 s at least, that gives a run twice the `start_s` an
+    empty run of the same file took and a second more: the cut run's first test fails at
+    once, and its second sleeps until the bound ends the run."""
+    return max(4.0, math.ceil(2 * start_s) + 1.0)
+
+
 def test_a_cut_pytest_run_keeps_and_prints_its_partial_failure_and_timings(
         repo, capfd):
     package = repo / "packages" / "cache"
     (package / "tests" / "test_partial_report.py").write_text(PARTIAL_REPORT)
+    # A run of the same file that selects no test starts and collects the same: the time
+    # it takes here sets the bound.
+    began = time.monotonic()
+    nothing = check._run([*PARTIAL_RUN, "-k", "no_test_has_this_name",
+                          "tests/test_partial_report.py"], package,
+                         check._base_env(os.environ), timeout_s=60)
+    bound_s = bound_after_start(time.monotonic() - began)
+    assert nothing == pytest.ExitCode.NO_TESTS_COLLECTED
+    capfd.readouterr()
     runs = Runs()
 
     def run(cmd, cwd, env, /, *, timeout_s=None):
         runs(cmd, cwd, env, timeout_s=timeout_s)
         if "pytest" in cmd and Path(cwd).name == "cache":
-            return check._run(
-                [sys.executable, "-m", "pytest", "-p", "moxi_dev.testing",
-                 "-p", "no:cacheprovider", "-n", "0", "-q",
-                 "tests/test_partial_report.py"], cwd, env, timeout_s=timeout_s)
+            return check._run([*PARTIAL_RUN, "tests/test_partial_report.py"], cwd, env,
+                              timeout_s=timeout_s)
         return 0
 
     result = run_check(repo, run, full=True,
-                       env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": "4"})
+                       env={**os.environ, "MOXI_TEST_SUITE_BOUND_S": f"{bound_s:g}"})
     assert result.code == 75 and result.cut == ["cache"]
     [journal] = testing.durations_journals(
         repo / check.RUN_DIR / "cache.durations.json")
@@ -1567,6 +1590,23 @@ def test_a_scoped_check_refuses_a_changelog_line_a_release_on_the_base_would_tak
     result = run_check(repo, Runs())
     assert result.code == 1 and result.release == "fail"
     assert lands(released_since[1]) in capsys.readouterr().out
+
+
+def test_a_wrong_line_the_target_holds_is_not_held_against_a_merge_onto_it(
+        repo, released_since, capsys):
+    """As a merge queue checks a batch it carries onto a target that moved: `--base` the
+    commit the batch was built on, `--target` the one it lands on."""
+    _, base = released_since
+    git(repo, "switch", "-q", "main")
+    commit_file(repo, LOG, (repo / LOG).read_text().replace("- landed\n",
+                                                            "- landed\n- misplaced\n"))
+    git(repo, "switch", "-q", "-c", "carry")
+    commit_file(repo, "packages/sessions/new.txt", "the batch's change\n")
+    run_check(repo, Runs(), base=base)
+    assert "the line '- misplaced' lands under" in capsys.readouterr().out
+    run_check(repo, Runs(), base=base, target="main")
+    out = capsys.readouterr().out
+    assert " lands under " not in out and "--target main" not in out
 
 
 def test_a_check_based_on_the_merge_base_reads_the_release_on_its_target(

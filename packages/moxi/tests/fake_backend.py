@@ -189,7 +189,7 @@ class FakeSupervisor:
                 f"ActiveState={active}",
                 f"SubState={'running' if state['active'] else 'dead'}",
                 f"MainPID={pid if state['active'] and unit.endswith('.service') else 0}",
-                "ActiveEnterTimestampMonotonic=0",
+                "ActiveEnterTimestamp=",
                 f"Result={props.get('Result', 'success')}",
                 f"ExecMainStatus={props.get('ExecMainStatus', 0)}",
                 f"UnitFileState={self._file_state(unit, state)}",
@@ -614,6 +614,14 @@ class FakeBackend:
 
         return Definition(ref, self.name, problem="the fake backend reads no definition")
 
+    def schedule(self, ref: str, fence: Fence):
+        from moxi.units import TimerSchedule
+
+        return TimerSchedule(ref, self.name, problem="the fake backend reads no schedule")
+
+    def log_lines(self, unit: UnitRef, count: int, fence: Fence):
+        return (), "the fake backend reads no log"
+
     def armed_timers(self, fence: Fence):
         from moxi.units import ArmedTimers
 
@@ -624,7 +632,13 @@ class FakeBackend:
 
         return Program(ref, self.name, problem="the fake backend reads no program")
 
-    def put_back(self, written, keep: Path, fence: Fence):
+    def differs(self, written, fence: Fence):
+        from moxi.units import Difference
+
+        return Difference(written.module, written.name, self.name,
+                          problem="the fake backend reads no difference")
+
+    def put_back(self, written, keep: Path, fence: Fence, *, whole: bool = False):
         from moxi.units import PutBack
 
         return PutBack(written.module, written.name, self.name,

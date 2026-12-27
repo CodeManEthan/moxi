@@ -4,10 +4,10 @@ import test from "node:test";
 import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, holdLines, holdOf, isOpenNow,
+  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, readingWords, holdLines, holdOf, isOpenNow,
   currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
-  parseAddress, parseMarkKey, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
+  parseAddress, parseMarkKey, switchesOf, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
@@ -263,6 +263,7 @@ test("a decision not put to the operator is neither walked nor counted", () => {
 test("addresses both ways, each segment encoded", () => {
   const cases = [
     [{ kind: "round", round: "kestrel/billing-export" }, "round/kestrel/billing-export"],
+    [{ kind: "switch", round: "kestrel/billing-export", switch: "N19" }, "switch/kestrel/billing-export/N19"],
     [{ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }, "step/kestrel/a/check/B1"],
     [{ kind: "step", round: "kestrel/a", column: "design", stage: null }, "step/kestrel/a/design"],
     [{ kind: "question", holder: "kestrel/a", id: "Q2" }, "question/kestrel/a/Q2"],
@@ -584,6 +585,17 @@ test("the foot: when it was read, the parked questions, and a failed read after 
   assert.deepEqual(footWords(board(), at, "no answer from the shell", "2026-11-21", UTC),
                    ["Read 11:40; the last read failed: no answer from the shell"]);
   assert.deepEqual(footWords(null, null, null, "2026-11-21", UTC), []);
+  assert.deepEqual(footWords(board(), at, null, "2026-11-21", UTC, true), ["Read 11:40, reading again"]);
+});
+
+test("the one line while the first board is read", () => {
+  assert.equal(readingWords({ done: 120, of: 222 }), "Reading 120 of 222 rounds");
+  assert.equal(readingWords({ done: 0, of: 1 }), "Reading 0 of 1 round");
+  assert.equal(readingWords({ done: 216, of: 217 }), "Reading 216 of 217 rounds");
+  assert.equal(readingWords({ done: 217, of: 217 }), "Read 217 rounds, putting the page together");
+  assert.equal(readingWords({ done: 1, of: 1 }), "Read 1 round, putting the page together");
+  // Before the server has counted the rounds, nothing is read yet.
+  assert.equal(readingWords({ done: 0, of: 0 }), "Reading 0 of 0 rounds");
 });
 
 test("a question's or a decision's popover is wide, any other's is not", () => {
@@ -901,12 +913,12 @@ test("the key says what the here mark's time and the age column mean", () => {
 
 test("parked stages are said once for each thing that parks them, with its pointer", () => {
   const held = (stage, whose, record) => ({ stage, whose, record, by: "planner", at: null,
-                                            said: `${whose}'s mark, record ${record}` });
+                                            said: `${whose === "stage" ? "own" : `${whose}'s`} mark, record ${record}` });
   const level = { stage: "B4", whose: "level", record: "comms:7", by: "lead", at: null,
                   said: "level parked, kind backlog, record comms:7" };
   assert.deepEqual(holdLines([held("B1", "project", "comms:4"), held("B2", "stage", "comms:9"),
                               held("B3", "project", "comms:4"), level]),
-    ["B1, B3 parked (project's mark, record comms:4)", "B2 parked (stage's mark, record comms:9)",
+    ["B1, B3 parked (project's mark, record comms:4)", "B2 parked (own mark, record comms:9)",
      "B4 parked (level parked, kind backlog, record comms:7)"]);
   assert.deepEqual(holdLines(undefined), []);
 });
@@ -981,4 +993,24 @@ test("a build claimed for its builder with no session gives no link and neither 
   assert.equal(sessionRoute(headingWorker(owed.workers)), null);
   assert.equal(lineMotion(owed, COLUMNS, live), null);
   assert.equal(usualWords(owed, { moxi: RANGE }, COLUMNS, LENGTHS).text, "B2 started 20m ago, usually built in 10m to 2h 30m");
+});
+
+test("a switch's address opens its round's card and stays open while the switch waits", () => {
+  const value = board({ waiting: { questions: [], decisions: [], waits: [], parked: 0, switches: [
+    { round: "kestrel/a", id: "N19", key: "rounds:render", what: "Turn on the render step", how: "Set render.command",
+      once_done: "moxi rounds switch kestrel/a --done N19" },
+    { round: "kestrel/b", id: "N2", key: "ui:theme", what: null, how: null, once_done: null }] } });
+  const address = { kind: "switch", round: "kestrel/a", switch: "N19" };
+  assert.equal(recordQuery(address), "api/record?what=card&round=kestrel%2Fa");
+  assert.equal(isOpenNow(address, value), true);
+  assert.equal(isOpenNow({ ...address, switch: "N20" }, value), false);
+  assert.equal(isOpenNow(address, board()), false);
+  assert.equal(noLongerOpen(address), "Switch N19 of kestrel/a no longer waits on you");
+  assert.deepEqual(switchesOf(value, "kestrel/a"), [{ id: "N19", what: "Turn on the render step",
+    how: "Set render.command", command: "moxi rounds switch kestrel/a --done N19" }]);
+  assert.deepEqual(switchesOf(value, "kestrel/b").map((one) => one.what), ["ui:theme"]);
+  assert.deepEqual(switchesOf(board(), "kestrel/a"), []);
+  for (const bad of ["switch/kestrel/-/N1", "switch/kestrel/a", "switch/kestrel/a/N1/x"]) {
+    assert.equal(parseAddress(bad), null, bad);
+  }
 });

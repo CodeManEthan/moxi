@@ -73,7 +73,8 @@ from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
 from moxi_loadout import (adoption, codex_skills, displaced, entries, homes, ignores, ledger,
-                          planner, repo_link)
+                          planner, presence, repo_link, stores, takes)
+from moxi_loadout import harness as hz
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
 from moxi_loadout.planner import FINE, Row, Scope
@@ -186,7 +187,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                 git_seconds: float | None = None) -> Status:
     """`status` with the plan and the entries run its outcome came from; the arguments
     are `status`'s."""
-    plan, run = _plan(loadout_dir, resolver, git_seconds)
+    plan, run = _plan(loadout_dir, resolver, git_seconds, scope)
     git = ignores.Git() if git is None else git
     notes = _check_placed(plan, git)
     for level, line in opencode_reads_claude(plan, run, after=False):
@@ -203,6 +204,10 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     rows = [r for r, _ in sourced]
     code = 0 if all(r.state in FINE for r in rows) else ERROR
+    if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
+               for r in rows):
+        notes += run.unordered   # a scoped run, whose rows don't say it
+    notes += entries.shortfall_notes(run, scope)
     differ = homes.note()
     if differ is not None:
         notes.append(differ)
@@ -281,7 +286,6 @@ def opencode_reads_claude(plan: planner.Plan, run: entries.Run, *,
     absent as OpenCode reads it. With `after` false, a file the run would write counts as
     there. The line names why the block isn't there and the fixes."""
     from moxi_loadout import globalfile
-    from moxi_loadout import harness as hz
 
     found = plan.manifest
     mode, source = found.global_mode, found.global_file
@@ -352,7 +356,8 @@ def _shown(scope: Scope, r: Row) -> bool:
     return scope.covers(r.scope, r.kind, r.name) if r.scope is not None else scope.whole
 
 
-def _plan(loadout_dir, resolver, git_seconds=None) -> tuple[planner.Plan, entries.Run]:
+def _plan(loadout_dir, resolver, git_seconds=None,
+          scope: Scope = Scope()) -> tuple[planner.Plan, entries.Run]:
     from moxi_loadout import manifest as manifest_mod
     from moxi_loadout import settings
 
@@ -361,9 +366,26 @@ def _plan(loadout_dir, resolver, git_seconds=None) -> tuple[planner.Plan, entrie
         machine.source = os.path.abspath(loadout_dir)
     found = manifest_mod.load(machine.source)
     data = ledger.read()
-    plan = planner.build(found, machine, data, resolver=resolver)
-    return (planner.run(plan, git_seconds=git_seconds),
-            entries.plan(found, machine.source, data))
+    absent = _absent(data)
+    run = entries.plan(found, machine.source, data, scope=scope, absent=absent)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
+                         planned=_planned(run, scope))
+    return planner.run(plan, git_seconds=git_seconds), run
+
+
+def _planned(run: entries.Run, scope: Scope) -> dict[str, bytes]:
+    """What `run` will leave in the harness file OpenCode's agent files depend on, by path:
+    the MCP servers and rules in it decide what they deny."""
+    file = str(hz.settings_file("opencode"))
+    return {path: then for path, (_, then) in
+            entries.preview(run, scope, files={file}).items()}
+
+
+def _absent(data: dict) -> frozenset[str]:
+    """The harnesses this run gives only the items that name them."""
+    from moxi import place
+
+    return presence.absent(takes.names(place.harnesses()[0]), data)
 
 
 # -- the global file's preview -----------------------------------------------------------
@@ -388,7 +410,6 @@ def global_preview_of(plan: planner.Plan, run: entries.Run) -> dict:
     import difflib
 
     from moxi_loadout import globalfile
-    from moxi_loadout import harness as hz
 
     mode, shared = plan.manifest.global_mode, plan.manifest.global_file
 
@@ -561,9 +582,12 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     notes: list[str] = []
     said: list[tuple[str, str]] = []
     ran: list[entries.Run] = []
+    # Asked once, before anything is written: what the run writes shows no harness.
+    absent = _absent(data)
 
     def harness_entries() -> None:
-        run = entries.plan(found, machine.source, data, claims=claims)
+        run = entries.plan(found, machine.source, data, claims=claims, scope=scope,
+                           absent=absent)
         ran.append(run)
         said.extend(run.global_lines)
         # The entries and their records land together: an interrupt waits for the ledger
@@ -574,14 +598,20 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                                          say=say, keeper=keeper))
             ledger.write(data)
         lines.extend(run.lines)
-        notes.extend(run.notes)
+        notes.extend(run.notes + entries.shortfall_notes(run, scope))
 
     # A mode change removes the old mode's part first: the managed parts go before the
     # placer places a global file, and a placed one goes before the managed parts are
-    # written, so neither is ever written through the other.
+    # written, so neither is ever written through the other. An agent file for OpenCode
+    # denies the servers its settings file will hold, so those are worked out first.
+    planned = {}
     if found.global_mode != "managed":
         harness_entries()
-    plan = planner.build(found, machine, data, resolver=resolver)
+    else:
+        planned = _planned(entries.plan(found, machine.source, data, claims=dict(claims),
+                                        scope=scope, absent=absent), scope)
+    plan = planner.build(found, machine, data, resolver=resolver, absent=absent, scope=scope,
+                         planned=planned)
     in_scope = [w for w in plan.wants if scope.covers(w.scope, w.kind, w.name)]
     for want in in_scope:
         _write_generated(want, claims, say, keeper)
@@ -617,18 +647,19 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     touched = _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
                      rows, say)
     removes = [s for s in plan.removals if _remove_in_scope(plan, s, scope)]
-    moves = _placer_moves(plan, forced, seeded, removes, keeper, say)
-    done = {str(p.path): p for p in place.apply(plain + removes, say=moves)}
+    on_moved = _placer_moves(plan, forced, seeded, removes, keeper)
+    done = {str(p.path): p for p in place.apply(plain + removes, say=say, on_moved=on_moved)}
     done.update({str(p.path): p for p in place.apply(forced, replace=True,
                                                      accept_diff=accept_diff, ask=ask,
-                                                     say=moves)})
+                                                     say=say, on_moved=on_moved)})
     now = {str(p.path) for p in place.status(planner.OWNER)}
 
     seeded_done: dict[str, object] = {}
     for want in seeded:
         result = adoption.place_seeded(want.module, want.item,
                                        replace=id(want) in replaced,
-                                       accept_diff=accept_diff, ask=ask, say=moves)
+                                       accept_diff=accept_diff, ask=ask, say=say,
+                                       on_moved=on_moved)
         if result.placed is not None:
             seeded_done[str(result.placed.path)] = result.placed
             say(f"placed skill {want.name} for {want.harness} ({result.placed.path})")
@@ -651,7 +682,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                 if step.action != "keep":
                     verb = "updated" if step.action == "update" else "placed"
                     say(f"{verb} {want.label()} ({target})")
-                rows.append(planner.row(want, "ok", "") if want.commit is None
+                rows.append(planner.placed_row(want) if want.commit is None
                             else planner.row(want))
             else:
                 rows.append(planner.row(want, "missing", f"not placed at {target}", ERROR))
@@ -666,7 +697,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     touched_dirs = None if scope.whole else touched | {os.path.dirname(str(s.target))
                                                   for s in removes}
-    lines.extend(ignores.settle(data, place.status(planner.OWNER), touched_dirs, say=say))
+    lines.extend(ignores.settle(data, place.status(planner.OWNER), touched_dirs, say=say,
+                               away=[hz.home(h) for h in absent]))
     if found.global_mode == "managed":
         harness_entries()
     rows += written
@@ -674,6 +706,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     unclaimed = [c for c in claims if not claims[c]]
     for text in unclaimed:
         lines.append(f"--replace {text}: nothing of loadout's is refused there")
+    if scope.item is not None and scope.item[0] == "mcp":
+        lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
     for name, res in plan.refused.items():
@@ -691,6 +725,21 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     repo_link.sync(machine.source, enabled=machine.reinstall_on_commit, say=say)
     return Outcome(rows, lines, list(dict.fromkeys(plan.notes + notes)),
                    planner.exit_code(codes), global_lines=said, kept=keeper.kept)
+
+
+def _behind_servers(plan) -> list[str]:
+    """The line a run over one MCP server says of the agents whose file for OpenCode names
+    the servers there, and which the run leaves out of date."""
+    names = list(dict.fromkeys(
+        want.name for want in plan.wants if (want.kind, want.harness) == ("agent", "opencode")
+        and want.generated is not None and planner.state_of(want)[0] == "stale"))
+    if not names:
+        return []
+    one = len(names) == 1
+    return [f"agent{'' if one else 's'} {', '.join(names)}: opencode's file{'' if one else 's'} "
+            f"for {'it' if one else 'them'} name{'s' if one else ''} the MCP servers there and "
+            f"{'is' if one else 'are'} out of date now; run moxi loadout install to write "
+            f"{'it' if one else 'them'} again"]
 
 
 def _cover(in_scope, plain, forced, seeded, placed, data, rows, say) -> set[str]:
@@ -883,39 +932,31 @@ def _ident(want) -> str:
     return f"{want.kind}:{want.name}@{want.harness}"
 
 
-def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper, say):
-    """`say` for the core placer's runs, which names in `keeper` each occupant the placer
-    moves aside, by reading the placer's own line for it: `moved <occupant> to <copy>` for
-    a step it places over (`replaced`, also a module skill's), `<target> was modified;
-    moved it to <copy>` for an edited copy it removes (`moved`). Each line names both
-    paths, so two moves of one name for one harness pair with their own targets."""
-    over = {}
-    for want in plan.wants:
-        step = want.step
-        if step is None or step.occupant is None:
-            continue
-        if any(step is s for s in forced) or any(want is w for w in seeded):
-            over[f"moved {step.occupant} to "] = (step.target, want)
+def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
+    """`on_moved` for the core placer's runs, which names in `keeper` each path the placer
+    moves aside: `moved` for an edited copy a `remove` step takes away, `replaced` for any
+    other, a module skill's included. The row is found by the step's target, since a
+    module skill's step is planned again as its module's, and only among the wants this
+    run places and its removes: another want for the same target, refused as a duplicate,
+    would name the wrong item and way back."""
+    steps = {id(step) for step in forced}
+    wants = [w for w in plan.wants if w.step is not None and id(w.step) in steps]
+    over = {str(want.step.target): want for want in wants + seeded}
     gone = {}
     for step in removes:
         record = plan.record(step) or {}
-        ident = None
         if record.get("kind") and record.get("item") and record.get("harness"):
-            ident = f"{record['kind']}:{record['item']}@{record['harness']}"
-        gone[f"{step.target} was modified; moved it to "] = (step.target, ident)
+            gone[str(step.target)] = f"{record['kind']}:{record['item']}@{record['harness']}"
 
-    def told(line: str) -> None:
-        say(line)
-        for lead, (target, want) in over.items():
-            if line.startswith(lead):
-                keeper.moved(target, line[len(lead):], how="replaced", ident=_ident(want),
-                             section=want.scope)
-                return
-        for lead, (target, ident) in gone.items():
-            if line.startswith(lead):
-                keeper.moved(target, line[len(lead):], how="moved", ident=ident)
-                return
-    return told
+    def on_moved(step, copy: Path) -> None:
+        target = str(step.target)
+        if step.action == "remove":
+            keeper.moved(target, copy, how="moved", ident=gone.get(target))
+        elif target in over:
+            want = over[target]
+            keeper.moved(target, copy, how="replaced", ident=_ident(want),
+                         section=want.scope)
+    return on_moved
 
 
 def _global_claims_out_of_scope(claims: dict[str, bool], scope: Scope) -> list[str]:
@@ -942,7 +983,6 @@ def _replace_generated_global(claims: dict[str, bool], keeper: displaced.Keeper,
     afresh (or places the shared file, when the harness has no part). A copy that can't be
     made leaves the file, and the run reads it `modified`."""
     from moxi_loadout import globalfile
-    from moxi_loadout import harness as hz
 
     for text in claims:
         if not text.startswith("global:"):
@@ -970,7 +1010,6 @@ def generated_in_use(data: dict, wanted: Iterable = ()) -> set[str]:
     links to."""
     from moxi import place
 
-    from moxi_loadout import harness as hz
 
     out = {os.path.realpath(p) for p in wanted}
     for h in hz.HARNESSES:
@@ -990,13 +1029,16 @@ def orphans(plan: planner.Plan, data: dict) -> list[tuple[str, str]]:
     """Each generated agent or global file no want names and no placement uses any more,
     with its state: `ok` as it was generated, `modified` when edited by hand."""
     from moxi_loadout import convert, globalfile, stores
-    from moxi_loadout import harness as hz
 
     wanted = [w.generated[0] for w in plan.wants if w.generated]
     used = generated_in_use(data, wanted)
     # A generated global file is in use while a want names it or a harness reads it.
     reached = {os.path.realpath(p) for p in wanted} | {
         os.path.realpath(hz.global_file(h)) for h in hz.HARNESSES}
+    # So is one placed for a harness that isn't present, whose placement stands.
+    reached |= {os.path.realpath(r["place"]["source"]) for r in data["placed"].values()
+                if r.get("harness") in plan.absent and isinstance(r.get("place"), dict)
+                and isinstance(r["place"].get("source"), str)}
     out = []
     for top, _, names in os.walk(stores.generated_dir()):
         for name in sorted(names):

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from itertools import islice
 from types import MappingProxyType, SimpleNamespace
 
+import psutil
 import pytest
+from moxi import proc
 
 from moxi_launcher import agent_names, presets, store
 
@@ -330,11 +333,43 @@ def test_fallback_reads_live_launches_from_store(monkeypatch, tmp_path):
         conn.close()
 
     monkeypatch.setattr(agent_names.live, "alive", lambda row: row.pid == 4242)
+    # The system's pids list both made-up processes, so each is asked about.
+    monkeypatch.setattr(psutil, "pids", lambda: [4242, 9999])
     comms = _comms_of({"kestrel-lead": "offline"})
     preset = _project_preset("kestrel", project="kestrel")
     proj = _project("kestrel", lead="kestrel-lead")
     name, checked = agent_names.next_name(preset, project=proj, env=env, comms=comms)
     assert (name, checked) == ("kestrel-helper", False)
+
+
+def test_the_names_held_now_are_read_with_no_row_read_whole(monkeypatch, tmp_path):
+    env = {"MOXI_HOME": str(tmp_path)}
+    me = proc.identity(os.getpid())
+    top = max(psutil.pids())
+    conn = store.connect(env=env)
+    try:
+        for n in range(50):
+            store.insert(conn, request_id=f"req-ended-{n}", by="you", harness="claude",
+                         target="terminal", cwd=str(tmp_path), values={}, argv=("claude",),
+                         env={}, posture="", session_id=f"sess-ended-{n}",
+                         identity=f"ended-{n}", scope="proj")
+            store.set_state(conn, f"req-ended-{n}", "started", pid=top + 1000 + 4 * n,
+                            pid_started=1.0)
+        for name, scope in (("kestrel-lead", None), ("kestrel-helper", "proj")):
+            store.insert(conn, request_id=f"req-{name}", by="you", harness="claude",
+                         target="terminal", cwd=str(tmp_path), values={}, argv=("claude",),
+                         env={}, posture="", session_id=f"sess-{name}", identity=name,
+                         scope=scope)
+            store.set_state(conn, f"req-{name}", "started", pid=me.pid,
+                            pid_started=me.started)
+    finally:
+        conn.close()
+    made = []
+    real = store._row
+    monkeypatch.setattr(store, "_row", lambda *args, **kwargs: made.append(1) or real(
+        *args, **kwargs))
+    assert agent_names.running_identities(env=env) == {"kestrel-lead", "kestrel-helper@proj"}
+    assert made == []
 
 
 def test_without_comms_there_is_no_sequence():

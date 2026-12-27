@@ -15,7 +15,8 @@ A pass (`run_pass`):
    `moxi services` (`acts.settle_seen`);
 3. reads each approved row against its supervisor (`approvals.settle` under the core
    lock): a change ends the approval, records the message and turns a timer off or holds
-   a daemon's new version back;
+   a daemon's new version back; then a module daemon's program that changed is put
+   back, and its other changes told (`daemons.run`);
 4. records a yes typed at `moxi install` that is not on record yet, reads the answers to
    the watch's own asks and does what each yes was asked for (`asking.read_asks`), and
    lets the launcher's requests of ended requests go (`asking.let_go`);
@@ -40,7 +41,7 @@ from collections.abc import Callable
 
 from moxi import units
 
-from . import approvals, asking, rows, store, told
+from . import approvals, asking, daemons, rows, store, told
 from .errors import ServicesError
 from .rows import MODULE, ModuleRow, UserRow
 
@@ -361,6 +362,7 @@ def run_pass(*, comms=told.LOAD, say: Callable[[str], None] = print) -> int:
             if approvals.applies(row) and ledger.standing(row.id) is not None:
                 with acts.between_acts(acts.LOCK_TIMEOUT):
                     acts._settle(acts.resolve(row.id), by=BY_WATCH, lines=lines)
+        daemons.run(lines)
         take_install_yes(lines)
         asking.read_asks(lines)
         asking.let_go(lines)

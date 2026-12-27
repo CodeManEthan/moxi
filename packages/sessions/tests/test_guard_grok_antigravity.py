@@ -6,6 +6,7 @@ strict, reading the same tools. Calls are turns' own `ToolCall`."""
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import logging
 from pathlib import Path
@@ -317,12 +318,27 @@ def test_an_antigravity_read_file_with_no_path_makes_the_judge_raise(home, tool_
     assert "could not check a call" in caplog.text
 
 
+#: The bound the runner and the guard get in the runner test: what a slow machine's first
+#: judging needs, where the guard's own bound would take it for one that ran over.
+RUNNER_WAIT_MS = 3000
+
+
+def held_to(wait_ms: int, loaded):
+    """`loaded`, the loader's answer, with each guard that runs bounded by `wait_ms` in
+    place of its own `deadline_ms`."""
+    return dataclasses.replace(loaded, on=tuple(
+        dataclasses.replace(on, found=dataclasses.replace(
+            on.found, guard=dataclasses.replace(on.guard, deadline_ms=wait_ms)))
+        for on in loaded.on))
+
+
 @pytest.mark.parametrize("tool_input", NO_PATH)
 def test_through_turns_runner_it_runs_with_the_line_that_it_was_not_checked(home,
                                                                            tool_input):
     run = importlib.import_module("moxi_turns.guards.run")
     runner = run.GuardRunner("antigravity",
-                             settings=lambda: (["sessions.transcript-read"], 3000),
+                             settings=lambda: (["sessions.transcript-read"], RUNNER_WAIT_MS),
+                             load=lambda on: held_to(RUNNER_WAIT_MS, runner._default_load(on)),
                              record=lambda *a: None, clear=lambda *a: None)
     try:
         runner.reload()

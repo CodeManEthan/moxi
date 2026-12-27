@@ -168,7 +168,7 @@ def test_a_path_typed_with_a_tilde_is_added_under_its_own_name(small_shell, smal
         expect(said).to_have_text("Added wren-tools at ~/code/wren-tools.")
         # The panel is empty again, and the list behind it read again.
         expect(field).to_have_value("")
-        expect(row(small_page, "wren-tools")).to_have_attribute("where", "~/code/wren-tools")
+        expect(row(small_page, "wren-tools").locator('[data-line="folder"]')).to_have_text("~/code/wren-tools")
         assert saved(small_shell, "wren-tools") == {"key": "wren-tools", "root": str(where), "kind": "project",
                                                     "lead": None, "notes_root": None}
         aside.get_by_role("button", name="Cancel").click()
@@ -210,7 +210,8 @@ def test_a_full_path_with_nothing_there_is_made_with_more_set_and_its_name_typed
         assert (where / ".git").is_dir()
         assert saved(small_shell, "wren-home") == {"key": "wren-home", "root": str(where), "kind": "agent",
                                                    "lead": "builder-3", "notes_root": None}
-        expect(row(small_page, "wren-home")).to_have_attribute("where", "~/agents/wren · agent's home")
+        expect(row(small_page, "wren-home").locator('[data-line="folder"]')).to_have_text("~/agents/wren")
+        expect(row(small_page, "wren-home").locator('[data-line="kind"]')).to_have_text("agent's home")
     finally:
         kit.seed(small_shell, with_notes=False)
         shutil.rmtree(where, ignore_errors=True)

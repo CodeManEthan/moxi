@@ -85,6 +85,8 @@ STATES = ("waiting", "held", "launching", "running", "continuing", "done", "fail
           "removed")
 #: A job's end states.
 ENDED = ("done", "failed", "removed")
+#: The states of a job not ended.
+OPEN = tuple(state for state in STATES if state not in ENDED)
 #: The states of a job that holds its folder: from its launch until it ends.
 HOLDING = ("launching", "running", "continuing")
 #: The states of a job the pick walks.
@@ -116,8 +118,7 @@ FAULTS = "faults"
 #: The reason of a job the tick put aside starts with it: `put aside: <words>`.
 PUT_ASIDE = "put aside"
 
-#: A base build's states and the failures in a row that latch its generation.
-BASE_STATES = ("building", "ready", "failed", "expired", "displaced")
+#: The failed builds in a row that latch a fork base's generation.
 LATCH_FAILURES = 3
 
 #: A fork base's key: its rotation entry, work, the repository's canonical Git common
@@ -456,6 +457,15 @@ def jobs(conn: sqlite3.Connection, states: Iterable[str] | None = None) -> list[
         _SELECT + f" WHERE state IN ({marks}) ORDER BY seq", states)]
 
 
+def last_ended(conn: sqlite3.Connection, limit: int) -> list[Job]:
+    """The `limit` jobs that ended last: by `ended_at`, the newest first, one with none
+    last, and those that ended at one moment in the order added."""
+    marks = ", ".join("?" * len(ENDED))
+    return [_job(v) for v in conn.execute(
+        _SELECT + f" WHERE state IN ({marks}) ORDER BY COALESCE(ended_at, '') DESC, seq "
+        "LIMIT ?", (*ENDED, int(limit)))]
+
+
 def stage_jobs(conn: sqlite3.Connection, ended_since: str) -> list[dict[str, Any]]:
     """Each open job, and each job that ended after `ended_since`, in added order.
 
@@ -700,14 +710,6 @@ def get_event(conn: sqlite3.Connection, event_id: int) -> QueueEvent | None:
 def has_once(conn: sqlite3.Connection, once_key: str) -> bool:
     return conn.execute("SELECT 1 FROM queue_events WHERE once_key = ?",
                         (once_key,)).fetchone() is not None
-
-
-def last_once(conn: sqlite3.Connection, prefix: str) -> QueueEvent | None:
-    """The newest event whose once key starts with `prefix`."""
-    like = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    values = conn.execute(_EVENT_SELECT + " WHERE once_key LIKE ? ESCAPE '\\' "
-                          "ORDER BY at DESC, id DESC LIMIT 1", (like,)).fetchone()
-    return _event(values) if values else None
 
 
 def last_event(conn: sqlite3.Connection, seq: int, kind: str) -> QueueEvent | None:
@@ -1583,7 +1585,6 @@ def notice_resolved(event: QueueEvent) -> bool:
 __all__ = [
     # keep-sorted start
     "AddChange",
-    "BASE_STATES",
     "Base",
     "BaseKey",
     "CHECK_AFTER",
@@ -1620,6 +1621,7 @@ __all__ = [
     "NEEDS_VALUES",
     "NewEvent",
     "NewJob",
+    "OPEN",
     "PICKABLE",
     "PUT_ASIDE",
     "QueueEvent",
@@ -1656,8 +1658,8 @@ __all__ = [
     "held_notices",
     "ids_like",
     "jobs",
+    "last_ended",
     "last_event",
-    "last_once",
     "levels_unread",
     "mark_last_run",
     "needs_of",

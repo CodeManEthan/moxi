@@ -82,7 +82,7 @@ export class RoundsRound extends LitElement {
   #opened: Opened | null = null;
   /** Whether the step the stage names was opened once already. */
   #firstDone = false;
-  #record: { route: string; read: RecordRead | null; rev: string | null } | null = null;
+  #record: { route: string; read: RecordRead | null; rev: string | null; again?: boolean } | null = null;
   #unfolded = new Set<string>();
   #nextOpen = false;
   /** The folds of the opened step's sections that were opened, by section and label. */
@@ -147,7 +147,8 @@ export class RoundsRound extends LitElement {
       if (fold) this.#unfolded.add(fold);
       const first = firstOpened(round, value.columns, this.#stage);
       if (first) this.#openStep(first);
-    } else if (round && this.#opened && this.#record && this.#record.rev !== round.rev) {
+    } else if (round && this.#opened && this.#record
+               && (this.#record.rev !== round.rev || (this.#record.again && feed.reading === null))) {
       void this.#readRecord();
     }
     this.requestUpdate();
@@ -168,10 +169,12 @@ export class RoundsRound extends LitElement {
     const route = recordQuery({ kind: "step", round: this.#name, column: opened.column, stage: opened.stage })!;
     const value = this.#feed?.value ?? null;
     const rev = value ? this.#round(value)?.rev ?? null : null;
-    this.#record = { route, read: this.#record?.route === route ? this.#record.read : null, rev };
+    const before = this.#record?.route === route ? this.#record.read : null;
+    this.#record = { route, read: before, rev };
     const read = await readRecord(() => api(MODULE, route));
     if (this.#record?.route !== route) return;
-    this.#record = { route, read, rev };
+    // While the server reads its first board, what was opened stays, read again once it is whole.
+    this.#record = read.kind === "reading" ? { route, read: before, rev, again: true } : { route, read, rev };
     this.requestUpdate();
   }
 
@@ -259,7 +262,7 @@ export class RoundsRound extends LitElement {
     const opened = this.#opened;
     if (opened === null) return nothing;
     const read = this.#record?.read ?? null;
-    if (read === null) return html`<div class="opened"><p class="dim">${READING}</p></div>`;
+    if (read === null || read.kind === "reading") return html`<div class="opened"><p class="dim">${READING}</p></div>`;
     if (read.kind === "failed") return html`<div class="opened"><p class="dim">${read.failure.why}</p></div>`;
     if (read.kind === "gone") return html`<div class="opened"><p class="dim">${notOpenWords(value, this.#name, times)}</p></div>`;
     const head = stepHead(read.record, null);

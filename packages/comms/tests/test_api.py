@@ -1,4 +1,4 @@
-"""comms' interfaces 2 through 13 (`moxi_comms.api`): the announcement, the pins, and
+"""comms' interfaces 2 through 14 (`moxi_comms.api`): the announcement, the pins, and
 the library's send against a live rig.
 
 The pins hold every public name and the send's signature, so a change to the interface
@@ -13,6 +13,7 @@ verb's output for the same send.
 
 from __future__ import annotations
 
+import ast
 import inspect
 import os
 import re
@@ -41,10 +42,10 @@ def backend():
 
 # --------------------------------------------------------------------------- the pins
 
-def test_the_announcement_offers_interfaces_2_through_13():
-    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+def test_the_announcement_offers_interfaces_2_through_15():
+    assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
     assert module.API == "moxi_comms.api"
-    assert api.INTERFACE == 13
+    assert api.INTERFACE == 15
 
 
 def test_the_codex_wrapper_takes_a_resume():
@@ -199,14 +200,37 @@ def test_load_finds_comms_and_its_api():
     assert callable(found.api.keeps_marked_replies)
     assert isinstance(found.api.ACP_WRAPPER_FLAGS, frozenset)
     modules.reset()
-    assert not modules.load("comms", interface=14).ok
+    found = modules.load("comms", interface=14)
+    assert found.api is api
+    assert "steers" in api.Recipient.__dataclass_fields__
+    assert "takes_steer" in api.RosterRow.__dataclass_fields__
+    modules.reset()
+    found = modules.load("comms", interface=15)
+    assert found.api is api
+    assert "steer" in inspect.signature(found.api.send).parameters
+    modules.reset()
+    assert not modules.load("comms", interface=16).ok
     modules.reset()
     assert not modules.load("comms", interface=1).ok
+
+
+def test_a_comms_whose_api_does_not_import_is_broken(monkeypatch):
+    """A caller goes on without a comms that reads broken, so an API that can't be
+    imported is found by the load itself, not at the first use of a name."""
+    monkeypatch.setitem(sys.modules, "moxi_comms.api", None)
+    modules.reset()
+    try:
+        found = modules.load("comms", interface=2)
+    finally:
+        modules.reset()
+    assert found.state == modules.BROKEN and found.api is None
+    assert "importing its API module moxi_comms.api failed" in found.reason
 
 
 def test_interface_2_holds_its_names():
     assert set(api.__all__) == {
         "INTERFACE", "send", "check", "Sender", "SendResult", "Recipient", "Refusal",
+        "check_tell_steering",
         "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",
         "session", "roster", "owner", "Roster", "Agent", "Standing", "Waiting", "Owner",
         "record_dir", "daemon_socket", "GLOBAL", "qualify", "split_tag", "NAME_RE",
@@ -230,7 +254,10 @@ def test_interface_2_holds_its_names():
         "TELL_KEEP_DAYS", "SENDING_S", "TOLD_STATES", "SEND_STATES", "RETRIED",
         "tell_operator", "OperatorTell", "OPERATOR_RING_WAIT_MAX_S",
         "chat_link", "ChatLink", "operator_words", "OperatorWords",
-        "keeps_person_mark", "end_replies", "keeps_marked_replies"}
+        "keeps_person_mark", "end_replies", "keeps_marked_replies",
+        "leaves_start_text_out",
+        "LEAD_ENV", "MESSAGE_FILE_DIR_ENV", "message_file_dir", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS",
+        "COMMS_TOOLS_WRAPPERS"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
@@ -286,7 +313,7 @@ def test_interfaces_4_and_5_are_the_teller_and_owner_route():
     assert {name: p.default for name, p in params.items()
             if p.kind is inspect.Parameter.KEYWORD_ONLY} == {
         "to_live_agents": False, "to_directors": False, "to_queue_owner": False,
-        "split": False, "expires": None,
+        "split": False, "expires": None, "steer": False,
         "interrupt": False, "bound_s": 3600.0, "hold_s": 0.0, "retry_reserved": False,
         "keep_days": 30, "fields": None, "why_nobody": "", "heads_up": None,
         "dry_run": False, "replies_until": None}
@@ -312,15 +339,16 @@ def test_the_send_and_check_signatures():
         params = inspect.signature(fn).parameters
         assert list(params) == ["sender", "to", "text", "posture", "reply_to", "new",
                                 "audience", "held", "cap", "no_cap", "timeout_s",
-                                "standing", "new_name", "interrupt", "expires", "ask",
-                                "asks", "see", "on", "words", "asked"], fn
+                                "standing", "new_name", "steer", "interrupt", "expires",
+                                "ask", "asks", "see", "on", "words", "asked"], fn
         assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                    for n in list(params)[3:])
         assert params["posture"].default is inspect.Parameter.empty
         assert params["timeout_s"].default == 30.0
         assert [params[n].default for n in ("reply_to", "new", "audience", "held", "cap",
-                                            "no_cap", "standing", "new_name")] == [
-            None, False, None, False, None, False, False, False]
+                                            "no_cap", "standing", "new_name", "steer",
+                                            "interrupt")] == [
+            None, False, None, False, None, False, False, False, False, False]
         assert [params[n].default for n in ("ask", "asks", "see", "on", "words",
                                             "asked")] == [(), (), (), None, None, None]
 
@@ -339,7 +367,7 @@ def test_the_outcomes_deliveries_and_exit_codes():
         "outcome", "message_id", "recipients", "refusal", "notes", "said", "code",
         "replies_until"]
     assert list(api.Recipient.__dataclass_fields__) == ["qualified", "delivery",
-                                                        "cold_at", "reason"]
+                                                        "cold_at", "reason", "steers"]
     assert list(api.Refusal.__dataclass_fields__) == ["code", "text"]
 
 
@@ -354,7 +382,7 @@ def test_waiting_has_one_meaning_bound_with_no_endpoint():
 def test_the_scoped_senders_are_pinned():
     params = inspect.signature(api.send_scoped).parameters
     assert list(params) == ["module", "parent", "to", "text", "word", "expires",
-                            "interrupt", "timeout_s"]
+                            "steer", "interrupt", "timeout_s"]
     assert all(params[n].kind is inspect.Parameter.KEYWORD_ONLY
                for n in list(params)[4:])
     assert list(inspect.signature(api.scoped_sender).parameters) == ["name"]
@@ -380,7 +408,8 @@ def test_the_reads_and_names_are_pinned():
         assert list(inspect.signature(getattr(api, name)).parameters) == params, name
     assert list(api.Agent.__dataclass_fields__) == ["qualified", "name", "scope", "tier",
                                                     "adapter", "directors",
-                                                    "policy_directors", "seat_mark"]
+                                                    "policy_directors", "seat_mark",
+                                                    "steered_by", "lead", "takes_steer"]
     assert list(api.Standing.__dataclass_fields__) == ["qualified", "name", "scope",
                                                        "kind", "module", "holder"]
     assert list(api.IdentityState.__dataclass_fields__) == ["qualified", "state", "holder",
@@ -399,7 +428,7 @@ def test_the_reads_and_names_are_pinned():
     assert list(api.RosterRow.__dataclass_fields__) == [
         "qualified", "name", "scope", "live", "kind", "module", "tier", "adapter",
         "directors", "session_id", "bound_at", "awaiting", "cache", "holder", "via",
-        "policy_directors", "seat_mark"]
+        "policy_directors", "seat_mark", "steered_by", "lead", "takes_steer"]
     assert list(api.CacheFact.__dataclass_fields__) == ["kind", "until"]
     params = inspect.signature(api.roster_rows).parameters
     assert params["timeout_s"].default == api.READ_DEADLINE
@@ -580,6 +609,44 @@ def test_importing_the_api_imports_nothing_of_the_connector():
                           env=dict(os.environ), timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "[]"
+
+
+def test_loading_the_api_loads_no_launch_wrapper():
+    """Every hook and command that asks comms something loads the api first, so it brings
+    in no wrapper that starts a harness, and nothing of turns, which each of them loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "assert modules.load('comms').api.BIND_WAIT\n"
+            "print(sorted(n for n in sys.modules if n.split('.')[0] == 'moxi_turns' "
+            "or n == 'moxi_comms.adapters.session' "
+            "or n.startswith('moxi_comms.adapters.') and n.endswith('_wrapper')))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "[]"
+
+
+def test_the_entry_memory_reads_loads_none_of_the_rest_of_the_api():
+    """The caller's name, the session behind a name and their errors come through the
+    entry in memory's group without `moxi_comms.api` and what it loads."""
+    code = ("import sys\n"
+            "from moxi import modules\n"
+            "(entry,) = modules.extensions('moxi.memory.session_names', module='comms')\n"
+            "names = entry.load()\n"
+            "assert names.caller_identity({}) is None\n"
+            "try:\n"
+            "    names.session_of('nobody')\n"
+            "except names.DaemonOffline:\n"
+            "    pass\n"
+            "print(sorted(n for n in sys.modules if n.startswith('moxi_comms.')))\n")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=dict(os.environ), timeout=60)
+    assert done.returncode == 0, done.stderr
+    loaded = set(ast.literal_eval(done.stdout))
+    assert "moxi_comms.session_names" in loaded
+    assert not loaded & {f"moxi_comms.{name}" for name in (
+        "adapters", "api", "cache", "checks", "config", "directory", "grants", "mcp",
+        "record", "ring", "sending", "store", "teller")}, loaded
 
 
 def test_api_tokens_holds_the_store_calls():

@@ -482,6 +482,19 @@ def test_a_posix_address_is_the_socket_path(monkeypatch):
         ipc.address("turns", "a/b")
 
 
+@POSIX
+def test_a_posix_address_can_leave_a_long_runtime_and_short_dir_absent(
+        monkeypatch, tmp_path):
+    short_root = tmp_path / "short"
+    monkeypatch.setattr(paths, "_SHORT_ROOT", str(short_root))
+    runtime_root = tmp_path / ("r" * 100)
+    given = {"MOXI_TURNS_RUNTIME_DIR": str(runtime_root)}
+    got = ipc.address("turns", "daemon", given, make=False)
+    assert not short_root.exists()
+    assert not runtime_root.exists()
+    assert ipc.address("turns", "daemon", given) == got
+
+
 def test_a_windows_address_is_a_pipe_named_for_the_user_and_runtime(monkeypatch,
                                                                     tmp_path):
     from moxi import _win
@@ -495,6 +508,8 @@ def test_a_windows_address_is_a_pipe_named_for_the_user_and_runtime(monkeypatch,
         os.path.realpath(runtime_root / "comms")))).hexdigest()[:8]
     assert ipc.address("comms", "daemon", env) == \
         f"\\\\.\\pipe\\moxi-comms-daemon-{u}-{r}"
+    assert ipc.address("comms", "daemon", env, make=False) == ipc.address(
+        "comms", "daemon", env)
     assert ipc._pipe_parts(ipc.address("comms", "my-page", env)) == \
         ("comms", "my-page", r)
     for module, name in (("Comms", "daemon"), ("comms", ""), ("comms", "a\\b"),

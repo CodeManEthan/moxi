@@ -376,3 +376,18 @@ def test_the_api_exports_weigh_and_note():
 
     assert api.weigh is weigh.weigh and api.note is weigh.note
     assert api.Weighing is weigh.Weighing
+
+
+def test_a_note_without_the_reminder_opens_with_its_own_heading_and_keeps_its_lines():
+    found = weighing(parts=[weigh.Part(text="capybara", sessions=3, last_at=None)],
+                     common=2)
+    whole = weigh.note(found)
+    alone = weigh.note(found, opens_with_reminder=False)
+    assert whole.splitlines()[0] == (
+        "memory: search past sessions if this turn needs them. Parts of this prompt they "
+        "mention (sessions, last time; a count, not a decision):")
+    assert alone.splitlines()[0] == (
+        "memory: parts of this prompt that past sessions mention (sessions, last time; a "
+        "count, not a decision):")
+    assert alone.splitlines()[1:] == whole.splitlines()[1:]
+    assert weigh.note(weighing(), opens_with_reminder=False) is None

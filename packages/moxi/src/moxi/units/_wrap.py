@@ -86,7 +86,8 @@ def _implementation():
 def _refusal(impl, ref: str, module: str, key: str, name: str) -> str | None:
     """Steps 1 and 2 of a wrap, with no supervisor call: the line refusing it, or None."""
     from .. import config, modules, names
-    from ._declare import merge, switch_problem
+    from ..config import switch_problem
+    from ._declare import merge
 
     if not isinstance(ref, str) or not ref:
         return f"a timer's name is a non-empty string, not {ref!r}"

@@ -1,7 +1,9 @@
-// The Modules page's words, worked out with no DOM so the tests can read them: Health from
-// the kept doctor run; Installed's rows, their verdicts and each opened row's lines from
-// the kept run, `ui.modules` and `ui.servers`; the hold on the blocks a `Show` places;
-// Could add from the catalogue; and what an address opens.
+// The Modules page's words, worked out with no DOM so the tests can read them: the
+// header's summary (how many are installed, failing and warning); Health from the kept
+// doctor run, its mark and the kind of notice each problem is; Installed's rows, their
+// verdicts and marks and each opened row's lines from the kept run, `ui.modules` and
+// `ui.servers`; the hold on the blocks a `Show` places; Could add from the catalogue; and
+// what an address opens.
 // Every line here is put into the page as text, never as HTML.
 //
 // The rule for a row about a part that is not installed: a kept row that carries the
@@ -9,8 +11,9 @@
 // decides it, and nothing here names a row or a module to hide.
 
 import type { Times } from "./client.ts";
-import { healthEntries, healthRest, healthWords, isMarked } from "./health-model.ts";
+import { healthEntries, healthRest, healthWords, isMarked, runFailed } from "./health-model.ts";
 import type { CheckRow, Checks, HealthEntry } from "./health-model.ts";
+import type { MarkState } from "./rail-model.ts";
 import type { Later } from "./reading-model.ts";
 import { FAILS_IN_ROW, homeBlocks } from "./views.ts";
 import type { DoctorRow, ModuleView, ServerRow } from "./views.ts";
@@ -97,6 +100,47 @@ export function healthView(value: Checks | null, listed: ReadonlySet<string> | n
   return { parts: healthWords(value), right, checkAgain: !running, problems: full, folded, foot };
 }
 
+/** One part of the header's summary: its figure, drawn in the text colour, and the dim
+ * words after it. */
+export interface SummaryPart {
+  figure: number;
+  text: string;
+}
+
+/**
+ * The header's summary: how many modules are installed, the core counted, then, where
+ * there are any, how many checks fail and how many warn in the kept run, the rows a
+ * module marks with `needs` left out (`21 installed · 1 failing · 2 warnings`). Empty
+ * before the first `ui.modules`.
+ */
+export function modulesSummary(value: ModulesValue | null, checks: Checks | null): SummaryPart[] {
+  if (value === null) return [];
+  const parts: SummaryPart[] = [{ figure: value.modules.length + (value.core ? 1 : 0), text: " installed" }];
+  const entries = healthEntries(checks);
+  const fails = entries.filter((entry) => entry.failing).length;
+  const warns = entries.length - fails;
+  if (fails > 0) parts.push({ figure: fails, text: " failing" });
+  if (warns > 0) parts.push({ figure: warns, text: warns === 1 ? " warning" : " warnings" });
+  return parts;
+}
+
+/** The plain mark before Health's line: `failed` while a check fails or the run could
+ * not run, `yours` (the amber diamond) while checks only warn, `done` when nothing is
+ * wrong, and none while no run is kept. */
+export function healthMark(value: Checks | null): MarkState | null {
+  if (value === null || value.at === null) return null;
+  if (runFailed(value)) return "failed";
+  const entries = healthEntries(value);
+  if (entries.some((entry) => entry.failing)) return "failed";
+  return entries.length > 0 ? "yours" : "done";
+}
+
+/** The kind of notice a failing or warning check is drawn as: a failure, or a waiting
+ * notice with the amber diamond. */
+export function problemKind(problem: HealthEntry): "failure" | "waiting" {
+  return problem.failing ? "failure" : "waiting";
+}
+
 /** What the page says, dim beside the press, when a press got no 200: `status` 0 is no
  * answer at all. */
 export function pressFailure(status: number): string {
@@ -111,7 +155,7 @@ export function pressFailure(status: number): string {
 export interface ModulesValue {
   at?: string | null;
   error: string | null;
-  core?: { version: string } | null;
+  core?: { version: string; short_summary?: string } | null;
   modules: ModuleView[];
 }
 
@@ -150,9 +194,27 @@ export function verdictOf(name: string, value: Checks | null): Verdict | null {
   return { text: `${shown.length} not in use`, weight: "dim" };
 }
 
+/**
+ * The plain mark before module `name`'s verdict, from the rows `verdictOf` counts:
+ * `failed` while one fails, `yours` (the amber diamond) while one warns, `done` while
+ * one passes, `idle` when the module is not checked yet or its rows are not in use;
+ * null where `verdictOf` gives no verdict.
+ */
+export function verdictMark(name: string, value: Checks | null): MarkState | null {
+  if (verdictOf(name, value) === null) return null;
+  const shown = (value as Checks).rows.filter((row) => row.module === name && !isMarked(row));
+  if (shown.some((row) => row.state === "fail")) return "failed";
+  if (shown.some((row) => isWarn(row.state))) return "yours";
+  if (shown.some((row) => row.state === "ok")) return "done";
+  return "idle";
+}
+
 /** One row of Installed. */
 export interface InstalledRow {
   name: string;
+  /** The row's What it is: the module's short line, or its summary when it has none. */
+  line: string;
+  /** The whole summary, which the opened row keeps. */
   summary: string;
   version: string;
   verdict: Verdict | null;
@@ -167,9 +229,13 @@ function byName(a: string, b: string): number {
 export function installedRows(value: ModulesValue | null, checks: Checks | null): InstalledRow[] {
   if (value === null) return [];
   const rows: InstalledRow[] = [];
-  if (value.core) rows.push({ name: CORE, summary: "", version: value.core.version, verdict: verdictOf(CORE, checks) });
+  if (value.core) {
+    rows.push({ name: CORE, line: value.core.short_summary || "", summary: "", version: value.core.version,
+                verdict: verdictOf(CORE, checks) });
+  }
   for (const mod of value.modules) {
-    rows.push({ name: mod.name, summary: mod.summary, version: mod.version, verdict: verdictOf(mod.name, checks) });
+    rows.push({ name: mod.name, line: mod.short_summary || mod.summary, summary: mod.summary, version: mod.version,
+                verdict: verdictOf(mod.name, checks) });
   }
   const rank = (row: InstalledRow): number => {
     const mine = (checks?.rows ?? []).filter((item) => item.module === row.name && !isMarked(item));
@@ -372,8 +438,20 @@ export interface FootItem {
   route?: string;
 }
 
+/** Where a page-less module's work shows: each installed module it names in `shown_on`
+ * that places its page, as `<words> on <that page's title>`, by module; "" when none. */
+function shownOn(mod: ModuleView, value: ModulesValue): string {
+  const places = Object.entries(mod.shown_on ?? {}).sort(([a], [b]) => byName(a, b)).flatMap(([name, words]) => {
+    const other = value.modules.find((item) => item.name === name);
+    if (other === undefined || !placesPage(other) || !words) return [];
+    return [`${words} on ${other.components.find((comp) => comp.name === "page")?.title || name}`];
+  });
+  return joinAnd(places);
+}
+
 /** The opened row's foot at the desk: the module's page, or why it can't be reached, or
- * that it has none; and its Settings section. */
+ * that it has none, with where its work shows when an installed module's page shows it;
+ * and its Settings section. */
 export function footItems(name: string, value: ModulesValue | null): FootItem[] {
   const items: FootItem[] = [];
   const mod = value?.modules.find((item) => item.name === name);
@@ -386,7 +464,8 @@ export function footItems(name: string, value: ModulesValue | null): FootItem[] 
       const title = mod.components.find((comp) => comp.name === "page")?.title || name;
       items.push({ text: `${title} page`, module: name, route: "" });
     } else if (!mod.page) {
-      items.push({ text: "No page of its own." });
+      const shown = shownOn(mod, value as ModulesValue);
+      items.push({ text: shown ? `No page of its own: ${shown}` : "No page of its own." });
     }
   }
   if (name === CORE || mod?.has_settings === true) {
@@ -482,16 +561,19 @@ export class BlockHold {
 export interface CatalogueValue {
   at: string | null;
   error: string | null;
-  modules: Array<{ name: string; summary: string; install: string; state: string }>;
+  /** Each row's `brings` is the modules its install would add here, null or absent when
+   * that is unknown. */
+  modules: Array<{ name: string; summary: string; install: string; state: string; brings?: string[] | null }>;
 }
 
-/** A module Could add offers: its line, each installed module's sentence about it, and
- * the line that installs it. */
+/** A module Could add offers: its line, each installed module's sentence about it, the
+ * line that installs it, and what else that install brings ("" when nothing is known). */
 export interface AddModule {
   name: string;
   summary: string;
   with: string[];
   install: string;
+  also: string;
 }
 
 /** An extra of an installed module that is not installed. */
@@ -508,7 +590,7 @@ const AUTHORS_EXTRA = "testing";
 
 /**
  * Could add, from the catalogue joined with `ui.modules`: the catalogue's absent modules,
- * by name, and each installed module's extras that are not installed, but `testing` and
+ * by name, each saying what else its install brings when the catalogue knows, and each installed module's extras that are not installed, but `testing` and
  * an extra named for a catalogue module, which that module's own entry carries. Null
  * when neither list has an item, or before both values are in.
  */
@@ -520,6 +602,7 @@ export function couldAdd(catalogue: CatalogueValue | null, value: ModulesValue |
   const modules = catalogue.modules.filter((row) => row.state === "absent").sort((a, b) => byName(a.name, b.name))
     .map((row): AddModule => ({
       name: row.name, summary: row.summary, install: row.install,
+      also: row.brings && row.brings.length ? `also installs ${joinAnd([...row.brings].sort(byName))}` : "",
       with: [...value.modules].sort((a, b) => byName(a.name, b.name)).flatMap((mod) => (mod.optional ?? [])
         .filter((extra) => extra.extra === row.name).map((extra) => `With ${mod.name}: ${extra.sentence}`)),
     }));

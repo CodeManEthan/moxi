@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  LOCKED, NOTHING_HERE, answerFailed, blocksOf, changedCount, controlOf, countOf, defaultsOf, drawnKeys, installChoices,
-  isInstall, joined, labelOf, linesOf, listEntries, markLine, moduleOrder, moreWords, ownKeys, paneKeys, paneState,
-  questionWords, readFailed, readKeys, readonlyKey, rowOf, splitMore, tableFileWords, tablesOf, terminalLine, totalChanged,
+  LOCKED, NOTHING_HERE, answerFailed, blocksOf, changedCount, changedEdge, controlOf, countOf, defaultsOf, drawnKeys, installChoices,
+  isInstall, joined, labelOf, linesOf, listEntries, listGroups, markLine, moduleOrder, moreWords, ownKeys, paneKeys, paneState,
+  questionWords, readFailed, readKeys, readonlyKey, rowOf, settingsSummary, splitMore, tableFileWords, tablesOf, terminalLine, totalChanged,
   unansweredWords, unreadableWords, valueWords,
 } from "../src/settings-model.ts";
 
@@ -443,4 +443,31 @@ test("an answer not taken says why", () => {
   assert.equal(answerFailed(500, null), "Not answered: the shell answered 500.");
   assert.equal(answerFailed(0, null), "Not answered: no answer from the shell, so the answer may not be written.");
   assert.equal(answerFailed(403, null), "Not answered: this browser is signed out.");
+});
+
+// --- the header, the list's groups and the changed edge -----------------------------------------
+
+test("the summary counts the modules, then the settings changed once every section is in, then how they are kept", () => {
+  const listed = ["moxi", "ui", "usage"];
+  const sections = new Map([["moxi", section("moxi", [key("a", "int", 2, 1)])], ["ui", section("ui", UI)]]);
+  const kept = { figure: null, text: "read and written through ", code: "moxi config" };
+  assert.deepEqual(settingsSummary(null, sections, true), []);
+  assert.deepEqual(settingsSummary(listed, sections, true), [{ figure: 3, text: " modules" }, kept]);
+  sections.set("usage", section("usage", [key("b", "int", 2, 1)]));
+  assert.deepEqual(settingsSummary(listed, sections, true),
+                   [{ figure: 3, text: " modules" }, { figure: 5, text: " settings changed from their defaults" }, kept]);
+  assert.deepEqual(settingsSummary(["moxi"], new Map([["moxi", section("moxi", [key("a", "int", 2, 1)])]]), false),
+                   [{ figure: 1, text: " module" }, { figure: 1, text: " setting changed from their defaults" }, kept]);
+});
+
+test("the list's groups: the core and ui under Core and shell, the rest under Modules, an empty group left out", () => {
+  const entries = listEntries(["moxi", "ui", "cache", "usage"], new Map(), true);
+  assert.deepEqual(listGroups(entries).map((group) => [group.label, group.entries.map((entry) => entry.module)]),
+                   [["Core and shell", ["moxi", "ui"]], ["Modules", ["cache", "usage"]]]);
+  assert.deepEqual(listGroups(listEntries(["moxi"], new Map(), true)).map((group) => group.label), ["Core and shell"]);
+});
+
+test("a row has its changed edge only when its saved value differs from its default", () => {
+  assert.equal(changedEdge(key("a", "int", 2, 1)), true);
+  assert.equal(changedEdge(key("a", "int", 1, 1)), false);
 });

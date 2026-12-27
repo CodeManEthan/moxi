@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, FIGURES_MAX, handedFacts, inOrder, optionsReserve, readFacts, readReport, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
+import { anyNeeds, CLEAR_PX, COLUMN_PX, columnBox, columnMoves, DESK_CLEAR_PX, DESK_COLUMN_PX, deskBeside, FIGURES_MAX, handedFacts, inOrder, optionsReserve, readFacts, readReport, REPORT_FIGURES_MAX, readSide, rowMode, rowOpen, shownRows, SIDE_FROM_PX, sideMargin } from "../src/home-model.ts";
 
 const entry = (key, order, detail) => ({ key, order, report: readReport(detail) });
 const keys = (entries) => shownRows(entries).map((item) => item.key);
@@ -43,15 +43,19 @@ const figure = (extra = {}) => ({ label: "running", value: 3, ...extra });
 test("an item keeps its fields, and its needs is its own above 0, else the report's", () => {
   const report = readReport({ parts: [], needs: 20, items: [
     item({ needs: 10, harness: "claude", harness_label: "Claude Code", model: "opus", detail: "slot 4",
-           href: "/m/launcher/sessions/x" }),
-    item({ key: "two", needs: 0 }), item({ key: "three", needs: "10" }), item({ key: "four" }),
+           href: "/m/launcher/sessions/x", noun: { one: "session", many: "sessions" } }),
+    item({ key: "two", needs: 0, noun: { one: "question" } }), item({ key: "three", needs: "10", noun: "questions" }),
+    item({ key: "four" }),
   ] });
   assert.deepEqual(report.items[0], {
     key: "20261201-1614-x", title: "planner", words: "goes cold at 05:07 PM", needs: 10, harness: "claude",
-    harness_label: "Claude Code", model: "opus", detail: "slot 4", href: "/m/launcher/sessions/x" });
+    harness_label: "Claude Code", model: "opus", detail: "slot 4", href: "/m/launcher/sessions/x",
+    noun: { one: "session", many: "sessions" } });
   assert.deepEqual(report.items.slice(1).map((one) => [one.key, one.needs]), [["two", 20], ["three", 20], ["four", 20]]);
   assert.deepEqual(report.items[3], { key: "four", title: "planner", words: "goes cold at 05:07 PM", needs: 20,
-                                      harness: null, harness_label: null, model: null, detail: null, href: null });
+                                      harness: null, harness_label: null, model: null, detail: null, href: null,
+                                      noun: null });
+  assert.deepEqual(report.items.slice(1, 3).map((one) => one.noun), [null, null]);
 });
 
 test("items are read only while the report needs the user, every one of them", () => {
@@ -93,14 +97,21 @@ test("figures: a count, a meter with its tick, and what each leaves out", () => 
   assert.deepEqual(readReport({ parts: [], needs: 30, figures: [figure()] }).figures.length, 1, "with needs too");
 });
 
-test("a figure without a one-line label or a finite value is left out, and past six no more are read", () => {
+test("a figure without a one-line label or a finite value is left out, and past twelve no more are read", () => {
   const broken = [null, figure({ label: "" }), figure({ label: "a\nb" }), figure({ value: "3" }), figure({ value: NaN }),
                   figure({ value: Infinity }), figure({ label: 5 })];
   assert.deepEqual(readReport({ parts: [], figures: broken }).figures, []);
-  const many = Array.from({ length: 9 }, (_, at) => figure({ label: `f${at}` }));
+  const many = Array.from({ length: 13 }, (_, at) => figure({ label: `f${at}` }));
+  const labels = (count) => Array.from({ length: count }, (_, at) => `f${at}`);
+  assert.equal(REPORT_FIGURES_MAX, 12);
+  // Twelve are kept, thirteen keep twelve.
+  assert.deepEqual(readReport({ parts: [], figures: many.slice(0, 12) }).figures.map((one) => one.label), labels(12));
   const read = readReport({ parts: [], figures: [broken[1], ...many] }).figures;
+  assert.deepEqual(read.map((one) => one.label), labels(12));
+  // A fact still keeps six.
   assert.equal(FIGURES_MAX, 6);
-  assert.deepEqual(read.map((one) => one.label), ["f0", "f1", "f2", "f3", "f4", "f5"]);
+  const [fact] = readFacts({ facts: [{ key: "claude/s1", figures: many }] });
+  assert.deepEqual(fact.figures.map((one) => one.label), labels(6));
   assert.deepEqual(readReport({ parts: [], figures: "x" }).figures, []);
 });
 
@@ -232,6 +243,28 @@ test("facts are merged by key, the lower order winning each field, and only of t
   assert.equal(handedFacts(tie, "session", []).s1.name, "first");
 });
 
+test("a fact's yours is kept only as true beside its words", () => {
+  assert.deepEqual(readFacts({ facts: [
+    { key: "s1", mark: "idle", words: "waiting on you", yours: true }, { key: "s2", words: "idle", yours: "yes" },
+    { key: "s3", mark: "working", yours: true }, { key: "s4", yours: true }, { key: "s5", words: "", yours: true },
+  ] }), [{ key: "s1", mark: "idle", words: "waiting on you", yours: true }, { key: "s2", words: "idle" },
+         { key: "s3", mark: "working" }]);
+});
+
+test("yours goes with the words of the source they come from, never from another", () => {
+  const asks = source("session", 20, readFacts({ facts: [{ key: "s1", mark: "idle", words: "waiting on you", yours: true }] }));
+  const plain = source("session", 10, readFacts({ facts: [{ key: "s1", words: "in a turn" }] }));
+  const later = source("session", 30, readFacts({ facts: [{ key: "s1", words: "quiet" }] }));
+  assert.deepEqual({ ...handedFacts([asks], "session", []) }, { s1: { mark: "idle", words: "waiting on you", yours: true } });
+  // Words from a source ahead of the one that asks take no yours of its.
+  assert.deepEqual({ ...handedFacts([asks, plain], "session", []) }, { s1: { mark: "idle", words: "in a turn" } });
+  // The asking source's words win over a later one's, and keep their yours.
+  assert.deepEqual({ ...handedFacts([later, asks], "session", []) }, { s1: { mark: "idle", words: "waiting on you", yours: true } });
+  // A yours with no words, from a source a facts component made by hand, is no yours.
+  const bare = source("session", 5, [{ key: "s1", yours: true }]);
+  assert.deepEqual({ ...handedFacts([bare, later], "session", []) }, { s1: { words: "quiet" } });
+});
+
 test("a harness takes every figure that names it, in the reports' order, and a session takes none", () => {
   const reports = [
     readReport({ parts: [], figures: [{ label: "Codex weekly", value: 92, unit: "%", max: 100, harness: "codex" },
@@ -305,8 +338,22 @@ test("a harness takes as notes the items at needs 40 or more that name it, and i
   assert.equal(handedFacts([], "session", reports).codex, undefined);
 });
 
-test("beside a side panel the desk's wider column takes its own half width", () => {
-  assert.equal(sideMargin(400, 560), "calc(50% - 760px)");
-  assert.equal(sideMargin(400), "calc(50% - 540px)");
-  assert.equal(sideMargin(0, 560), "");
+test("the desk's column narrows to the room beside a side panel, 32 px clear at each side", () => {
+  for (const [area, width] of [[1024, 560], [1280, 816], [1400, 936], [1520, 1056], [1600, 1120], [1920, 1120]]) {
+    assert.deepEqual(deskBeside(area, 400), { width, margin: `calc(50% - ${(width + 400) / 2}px)` });
+    // The block that holds the column is centred, so 50% of it stands at the middle of the area.
+    const left = area / 2 - (width + 400) / 2;
+    assert.equal(left, area - 400 - (left + width));
+    assert.ok(left >= 32);
+  }
+  assert.equal(DESK_COLUMN_PX, 1120);
+});
+
+test("with no panel, or no room for the desk's column and the panel, the column stays", () => {
+  assert.equal(deskBeside(1400, 0), null);
+  assert.equal(DESK_CLEAR_PX, 600);
+  assert.notEqual(deskBeside(1000, 400), null);
+  assert.equal(deskBeside(999, 400), null);
+  assert.equal(columnMoves(1000, 356, DESK_CLEAR_PX), true);
+  assert.equal(columnMoves(1000, 356), false);
 });

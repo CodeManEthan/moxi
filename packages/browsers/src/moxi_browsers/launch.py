@@ -691,6 +691,26 @@ def _session_opens(places: Places, session_id: str) -> list[OpenRecord]:
     return found
 
 
+def close_browser(places: Places, record: OpenRecord, who, *, why: str = "") -> None:
+    """End `record`'s browser, under its profile's mutex: end the recorded processes,
+    clean its own display, then append a `close` line by `who` (an `audit.Who`), with
+    `why` when given; None writes no line. The caller releases the record after. Raises
+    `lock.Refused`, with nothing cleaned or written, when a process outlives the cleanup
+    bound, and `lock.Busy` or `OSError` when the line can't be written."""
+    from . import audit, lock
+
+    ended = lock.end_recorded(record)
+    if record.display is not None:
+        display.clean(places, record.display)
+    if who is None:
+        return
+    detail = {"generation": record.generation, "ended": ended}
+    if why:
+        detail["why"] = why
+    audit.append(places, audit.line("close", "done", who, profile=record.profile,
+                                    detail=detail))
+
+
 def end_open(places: Places, record: OpenRecord, why: str) -> bool:
     """End `record`'s open and release it, under its mutex, while the record still holds
     its generation; whether it did. A mutex that can't be taken, or a process that
@@ -704,12 +724,7 @@ def end_open(places: Places, record: OpenRecord, why: str) -> bool:
             now = lock.read_open(places, record.profile)
             if now is None or now.generation != record.generation:
                 return False
-            ended = lock._end_recorded(now)  # noqa: SLF001 - the ending recovery does
-            if now.display is not None:
-                display.clean(places, now.display)
-            audit.append(places, audit.line("close", "done", who, profile=record.profile,
-                                            detail={"generation": now.generation,
-                                                    "ended": ended, "why": why}))
+            close_browser(places, now, who, why=why)
             lock.release(places, record.profile, now.generation)
             return True
     except (lock.Busy, lock.Refused, OSError, RecordError):
@@ -829,6 +844,7 @@ __all__ = [
     "browser_argv",
     "browser_env",
     "clear_launches",
+    "close_browser",
     "commit",
     "end_open",
     "install_missing",

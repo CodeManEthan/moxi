@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+- Give Projects doctor warnings plain problem sentences and separate the
+  instructions from the commands. Add a short module summary.
+
+- The Projects table gives short names and their pins room on one line in wider fonts.
+- The Projects table keeps short project names on one line beside the pin, including
+  when the pin appears on hover or keyboard focus.
+- Home's Projects row puts the pinned projects first, in the order they were pinned, then
+  the rest by last activity as before; the pins are ui's (kind `project`, the key as key
+  and label), heard on `ui.pins` with no request of their own. Each row of the Projects
+  page's list and of `Earlier` has `<moxi-ui-pin>` beside the project's name.
+- On narrow screens, an opened project's row link moves below the text when it would
+  leave less than 180 px for the text.
+- An opened project's labels sit in a 96 px column that keeps 8 px clear of the row's
+  words, so a label such as `Agents here` no longer touches them; a longer label wraps.
+  The foot and the remove step line up with the wider column. Under 720 px nothing
+  changes.
+- An agent's own folder: the setting `agents_dir` (`Agents folder`, no default) names
+  where a new agent's folder goes, and interface 4 of the API adds `agents_dir()`,
+  `make_agent_project(key, *, from_page=False)`, which makes the folder under the agents
+  folder and a project of kind `agent` at it together (no `git init`, no questions put),
+  leaving nothing when it fails, and `take_back(made)`, which undoes one, returning a
+  sentence for each thing that stays.
+- The Projects page now uses the shared UI kit: a page header (`Projects`, counts and
+  `Add a project`), a toolbar for the find field (`/` focuses it) and `Kind` filter past
+  twelve projects, one boxed table (`Project`, `Folder`, `Kind`, `Status`, `Last active`,
+  `Change folder` for missing folders, and each row's chevron) with plain status marks,
+  problem lines under rows in trouble, a boxed `Earlier` fold, a boxed `Not a project` /
+  `Worked in this week` table, failure notices, empty state, and stacked cards with
+  column labels on narrow screens.
+- The add form (`<moxi-projects-add>`, Home's Add project) gains `Browse`: a panel inside
+  the same dialog that lists the folders under the home folder and each folder of the new
+  `browse.roots` setting, folders alone with hidden ones left out, at most 200 by name with
+  how many more, and fills the folder and the name from the one picked. It reads the new
+  `/api/browse`, which refuses `..` and paths outside its roots once links and junctions
+  are resolved, says a root that is gone or can't be read, answers within 1.5 s on a folder
+  that hangs, reads each root on threads of its own so one that hangs holds up no other,
+  writes nothing, and isn't reached from the phone.
+
+## 0.1.6 (2026-12-24)
+
+- Home gains a `Projects` section (`home-projects`, `home_as: "projects"`): one row of as
+  many project tiles as fit the column, ordered by last activity (running sessions from
+  launcher's `/api/running` and recent launches from one page of `/api/launches` when
+  launcher is installed, falling back to projects' own time otherwise, with subtitles
+  `N running`, `last used <date>`, `changed <date>` or `added <date>`), linking each tile
+  to `/m/projects/open/<key>`, with `All N projects` and `Add project` (opening the add
+  form in a modal `<dialog>`). Needs the `moxi-ui` released with it for the desk sections.
+- The `Add a project` component (`<moxi-projects-add>`) puts the folder first (existing or
+  a new folder to create, with the empty-folder hint for kinds whose module may supply the
+  root), fills the name from `/api/folder`'s checked key (and says when that key is taken)
+  until someone types in the name field, and folds kind, lead and notes folder under
+  `More settings`.
+- A project's GitHub repo, `github`: the `owner/name` that the `origin` remote of the
+  root's own git repository names, asked of git each time and never stored. `moxi
+  projects show` prints it as a `github` row (`none` for none) and `show --json` carries
+  it, a string or `null`; the Projects page's opened project shows it under `Folder` as
+  a link to the repo, read apart from the list (`GET /api/github`) within 7 seconds, so
+  the list never waits on git. A root below the top of another repository's work tree
+  names none. It reads remotes with the core's `moxi.github`, so it needs the core
+  version that has it; with an older core, `github` is always none.
 - `--create` makes the repository in the new root whatever `GIT_DIR` and git's other
   variables say in the shell; with `GIT_DIR` set, `git init` went to that repository and
   the root stayed without one. A `git init` that fails is quoted with all its words, up

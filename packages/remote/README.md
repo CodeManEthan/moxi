@@ -182,3 +182,7 @@ With the turns module installed, remote registers a start row. Each session's st
 then reads one line naming `moxi remote run` for a live check on the record's test
 machines (role `test`, reached by ssh). turns reads it only while `remote` is on its
 start list, `start.order`. The line is absent when no test machine is recorded.
+
+turns' start count asks remote for this line before a launch (the group
+`moxi.turns.start_previews`, with a turns of interface 16). Asking changes nothing: it
+reads machines' record, writes nothing, starts no program and asks no machine.

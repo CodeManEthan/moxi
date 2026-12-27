@@ -92,7 +92,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -102,10 +101,10 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from moxi import modules, times
+from moxi import git, modules, times
 from moxi.config import ConfigError
 
-from . import api, catalog, presets, queue_store, rotation, store, usage_client
+from . import api, catalog, presets, queue_store, rotation, seed, store, usage_client
 
 #: How long a git read of a repository's identity may take, in seconds.
 GIT_WAIT_S = 10.0
@@ -147,17 +146,10 @@ def canonical(path: str) -> str:
 
 def common_dir(path: str) -> str | None:
     """The canonical Git common directory of the repository holding `path`, shared by all
-    its worktrees; None outside a repository or when git can't read it."""
-    try:
-        found = subprocess.run(["git", "-C", path, "rev-parse", "--git-common-dir"],
-                               capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                               timeout=GIT_WAIT_S, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    text = found.stdout.strip()
-    if found.returncode != 0 or not text:
-        return None
-    return canonical(text if os.path.isabs(text) else os.path.join(path, text))
+    its worktrees (`seed.common_dir_of`); None outside a repository or when git can't
+    read it."""
+    found = seed.common_dir_of(path, timeout_s=GIT_WAIT_S)
+    return None if isinstance(found, git.Answer) else canonical(found)
 
 
 def same_dir(one: str, other: str) -> bool:

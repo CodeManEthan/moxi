@@ -6,12 +6,13 @@
 //
 // On the phone the gateway sends every text the page server marks `redact` as null (a
 // verdict's reason and fix, the supervisor's detail, a command line, an act's lines), and
-// every path as a handle. So each of those reads as a string or null here.
+// every path as a handle. Unit display words, the switch label and the supervisor's
+// schedule text also read as a string or null here.
 
 import type { ApiResult } from "/m/ui/client.js";
 
 import type { Ends } from "./acts-model.ts";
-import type { Approve, One, Run } from "./opened-model.ts";
+import type { Approve, One, PutBack, Restarted, Run } from "./opened-model.ts";
 
 /** A verdict's states, best first. */
 export const VERDICTS = ["ok", "warn", "fail", "off"] as const;
@@ -61,6 +62,12 @@ export interface Timing {
   days: string[] | null;
 }
 
+/** An adopted timer's schedule, with the supervisor's original text when it cannot
+ * be expressed as declared timing. */
+export interface AdoptedSchedule extends Timing {
+  text: string | null;
+}
+
 /** A row's approval: `state` one of services' approval states (`none`, `waiting`,
  * `declined`, `approved`, `running without approval`, `changed since approved`, `ended`;
  * services may add more), `reason` why it ended or changed, and the waiting request's id
@@ -78,10 +85,12 @@ export interface Row {
   id: string;
   module: string;
   name: string;
+  needed_by: string | null;
   form: "module" | "written" | "adopted";
   kind: "daemon" | "timer" | "triggered";
   doc: string | null;
   project: string | null;
+  purpose: string | null;
   launches_session: boolean;
   /** Its on/off, null when it can't be read. */
   flag: boolean | null;
@@ -96,6 +105,12 @@ export interface Row {
   pid: number | null;
   /** UTC, ISO 8601 with `Z`. */
   since: string | null;
+  /** When a daemon that is not running last stopped, UTC; null when not known. */
+  ended: string | null;
+  /** The code a daemon's last process exited with; null when not known. */
+  exit: number | null;
+  /** When a timer that will fire fires next, UTC; null when not known. */
+  next_run: string | null;
   detail: string | null;
   last_run: LastRun | null;
   checked: Checked | null;
@@ -104,6 +119,7 @@ export interface Row {
   /** A written or module timer's schedule as declared; null for a daemon and an adopted
    * timer. */
   timing: Timing | null;
+  title: string | null;
   /** True on slots' server only: its stop and restart end what runs in the slots. */
   ends_slots: boolean;
   /** True for a module row whose module has settings. */
@@ -122,6 +138,11 @@ export interface Row {
   wrapped: boolean;
   /** Its approval; null for a row with no on and off of its own. */
   approval: Approval | null;
+}
+
+/** The name Services shows for a row, including an optional title from its module. */
+export function serviceName(row: Row): string {
+  return row.title || row.name;
 }
 
 /** A module whose run-time declarations failed. */
@@ -241,6 +262,14 @@ function timingOf(value: unknown): Timing | null | undefined {
            days: value.days === null ? null : [...value.days] };
 }
 
+/** A detail route's adopted timer schedule. Absence reads as null. */
+export function adoptedScheduleOf(value: unknown): AdoptedSchedule | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !isStrOrNull(value.text)) return undefined;
+  const timing = timingOf(value);
+  return timing ? { ...timing, text: value.text } : undefined;
+}
+
 function approvalOf(value: unknown): Approval | null | undefined {
   if (value === null || value === undefined) return null;
   if (!isObj(value) || !isStr(value.state) || !isStrOrNull(value.reason) || !isStrOrNull(value.request)
@@ -258,20 +287,26 @@ export function parseRow(value: unknown): Row | null {
   const streak = streakOf(v.streak);
   const timing = timingOf(v.timing);
   const approval = approvalOf(v.approval);
+  const neededBy = v.needed_by ?? null;
+  const purpose = v.purpose ?? null;
+  const title = v.title ?? null;
   if (approval === undefined || !isStr(v.id) || !isStr(v.module) || !isStr(v.name) || !isStr(v.form) || !FORMS.has(v.form)
       || !isStr(v.kind) || !KINDS.has(v.kind) || !isStrOrNull(v.doc) || !isStrOrNull(v.project)
+      || !isStrOrNull(neededBy) || !isStrOrNull(purpose) || !isStrOrNull(title)
       || !isBool(v.launches_session) || !isBoolOrNull(v.flag) || !isStrOrNull(v.switch)
       || !isBool(v.has_switch) || verdict === null || !isStrOrNull(v.state) || !isBoolOrNull(v.enabled)
       || !isIntOrNull(v.pid) || !isStrOrNull(v.since) || !isStrOrNull(v.detail) || last === undefined
+      || !isStrOrNull(v.ended ?? null) || !isIntOrNull(v.exit ?? null) || !isStrOrNull(v.next_run ?? null)
       || checked === undefined || streak === undefined || timing === undefined
       || !isBool(v.ends_slots) || !isBool(v.has_settings) || !isWords(v.argv) || !isStrOrNull(v.cwd) || !isStrOrNull(v.unit)
       || !isStrOrNull(v.schedule) || !isWords(v.health) || !isStrOrNull(v.stopped)
       || !isBool(v.removing) || !isStrOrNull(v.platform) || !isBool(v.wrapped)) return null;
   return {
     id: v.id, module: v.module, name: v.name, form: v.form as Row["form"], kind: v.kind as Row["kind"],
-    doc: v.doc, project: v.project, launches_session: v.launches_session, flag: v.flag,
+    doc: v.doc, needed_by: neededBy, project: v.project, purpose, title, launches_session: v.launches_session, flag: v.flag,
     switch: v.switch, has_switch: v.has_switch, verdict, state: v.state, enabled: v.enabled,
-    pid: v.pid, since: v.since, detail: v.detail, last_run: last, checked, streak, timing,
+    pid: v.pid, since: v.since, ended: (v.ended ?? null) as string | null, exit: (v.exit ?? null) as number | null,
+    next_run: (v.next_run ?? null) as string | null, detail: v.detail, last_run: last, checked, streak, timing,
     ends_slots: v.ends_slots, has_settings: v.has_settings,
     argv: v.argv === null ? null : [...v.argv], cwd: v.cwd, unit: v.unit, schedule: v.schedule,
     health: v.health === null ? null : [...v.health], stopped: v.stopped, removing: v.removing,
@@ -337,6 +372,30 @@ function approveOf(value: unknown): Approve | null | undefined {
            digest: value.digest, why: value.why };
 }
 
+function putBackOf(value: unknown): PutBack | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !isStrOrNull(value.digest) || !isStrOrNull(value.why)
+      || !Array.isArray(value.notes) || !value.notes.every(isStr)
+      || !(value.lines === null || Array.isArray(value.lines))) return undefined;
+  let lines: PutBack["lines"] = null;
+  if (Array.isArray(value.lines)) {
+    lines = [];
+    for (const item of value.lines) {
+      if (!isObj(item) || !isStr(item.file) || !isStr(item.text) || !isBool(item.goes) || !isBool(item.approved)) {
+        return undefined;
+      }
+      lines.push({ file: item.file, text: item.text, goes: item.goes, approved: item.approved });
+    }
+  }
+  return { digest: value.digest, lines, notes: [...value.notes], why: value.why };
+}
+
+function restartedOf(value: unknown): Restarted | null | undefined {
+  if (value === null || value === undefined) return null;
+  if (!isObj(value) || !isBool(value.ok) || !isStr(value.line)) return undefined;
+  return { ok: value.ok, line: value.line };
+}
+
 /** `/api/row`'s value less its row, which the list already has, or null when it isn't
  * one. */
 export function parseOne(data: unknown): One | null {
@@ -353,7 +412,15 @@ export function parseOne(data: unknown): One | null {
   const today = t === null ? null : { runs: t.runs as number, failed: t.failed as number, more: t.more as boolean };
   const approve = approveOf(data.approve);
   if (approve === undefined) return null;
-  return { runs, log: data.log, unit: data.unit, units: [...data.units], today, approve };
+  const putBack = putBackOf(data.put_back);
+  if (putBack === undefined) return null;
+  const restarted = restartedOf(data.restarted);
+  if (restarted === undefined) return null;
+  const label = data.switch_label ?? null;
+  const schedule = adoptedScheduleOf(data.adopted_schedule);
+  if (!isStrOrNull(label) || schedule === undefined) return null;
+  return { adopted_schedule: schedule, runs, log: data.log, unit: data.unit, units: [...data.units],
+           today, approve, put_back: putBack, restarted, switch_label: label };
 }
 
 /** `/api/ends`' value, or null when it isn't one. Unread counts stay null, never 0. */

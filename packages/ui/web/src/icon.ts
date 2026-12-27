@@ -64,11 +64,17 @@ const GLYPHS: ReadonlyMap<string, readonly IconShape[]> = new Map([
   ["remove", [path("M4 4l8 8M12 4l-8 8")]],
   ["start", [path("M5 3.5l7 4.5-7 4.5z")]],
   ["hold", [path("M5.5 4v8M10.5 4v8")]],
+  ["pin", [path("M6 2.5h4l-.6 4 2.1 2.1v1H4.5v-1l2.1-2.1z"), path("M8 9.6V14")]],
 ]);
 
 /** The names of the icon set, in the order the kit page shows them. `chevron` is not one
  * of them: it is a part of a control. */
 export const ICON_NAMES: readonly string[] = Object.freeze([...GLYPHS.keys()]);
+
+/** `value` when it is a name of the icon set, else "", as for a block that names none. */
+export function iconName(value: unknown): string {
+  return typeof value === "string" && GLYPHS.has(value) ? value : "";
+}
 
 /** The shapes `name` draws: a glyph of the set or `chevron`; null for any other name. */
 export function iconShapes(name: string | null): readonly IconShape[] | null {

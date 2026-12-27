@@ -9,16 +9,20 @@ from __future__ import annotations
 
 import shlex
 import shutil
+from types import SimpleNamespace
 
 import pytest
 from test_level_mark import LEVELS
 from test_queue_join import (  # noqa: F401 -- fixtures
     ROUND, configure, events, no_lander_process, read_state, repo, round_log)
 
-from moxi_rounds import (briefing, commissioning, dropping, levels, log, marking, on_hold,
-                         queue_file, ruling)
+from moxi import modules
+from moxi_rounds import (briefing, checking, commissioning, dropping, finishing, index,
+                         joining, levels, log, marking, needs, on_hold, places, queue_file,
+                         ruling)
 from moxi_rounds import settings as own
-from moxi_rounds.cli import main
+from moxi_rounds import state as states
+from moxi_rounds.cli import _parser, main
 from moxi_rounds.errors import BadArgument, Refused
 
 
@@ -80,12 +84,173 @@ def no_branch(repo, branch: str = "work-b1") -> bool:
 
 # -- no kind, and the kind's line ------------------------------------------------------------
 
+@pytest.fixture(params=["planned", "declaration"])
+def commission_words(request, declare):
+    options = ["commission", "--builder", "coder", "--as", "lead"]
+    if request.param == "planned":
+        declare()
+        return options, [ROUND, "B1"]
+    return [*options, "--repo", "proj-a", "--branch", "work-b1"], [ROUND]
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_cli_needs_a_kind_and_prints_a_retry_before_writing(
+        repo, declare, round_log, capsys, planned):
+    if planned:
+        declare(round_log)
+        form = ["B1"]
+    else:
+        form = ["--repo", "proj-a", "--branch", "work-b1",
+                "--slice", "1a=export", "--minutes", "10"]
+    before = round_log.read_bytes()
+    worktrees = repo.git("worktree", "list", "--porcelain")
+    argv = ["commission", ROUND, *form, "--builder", "coder", "--as", "lead"]
+    capsys.readouterr()
+
+    assert main(argv) == 2
+
+    said = capsys.readouterr().err
+    assert "give --kind for the build" in said
+    assert "work (normal):" in said and "red-main (critical):" in said
+    assert round_log.read_bytes() == before
+    assert no_branch(repo)
+    assert repo.git("worktree", "list", "--porcelain") == worktrees
+    assert not places.scratch_root().exists()
+    retry = shlex.split(said.split("  fix: ", 1)[1])
+    assert retry == ["moxi", "rounds", *argv, "--kind", "KIND"]
+    assert main([*retry[2:-1], "work"]) == 0
+    assert made(round_log)[0]["level"] == "normal"
+
+
+def test_cli_lists_custom_kinds_and_names_the_rounds_kind_in_the_retry(
+        repo, declare, round_log, configure, capsys, monkeypatch):
+    configure('[levels.steady]\norder = 1\nruns = "batched"\nplain = true\n'
+              '[levels.waiting]\norder = 2\nruns = "never"\n'
+              '[kinds.tidy]\nlevel = "steady"\ndoc = "Routine cleanup."\n')
+    declare(round_log)
+    give_kind("tidy")
+    capsys.readouterr()
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("the retry reads only the round log")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(index, "read", unexpected_read)
+        patch.setattr(needs, "project_state", unexpected_read)
+        assert main(["commission", ROUND, "B1", "--builder", "coder"]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "tidy (steady): Routine cleanup." in reason
+    assert "work (normal)" not in reason
+    assert "red-main" not in reason
+    retry = shlex.split(fix.removeprefix("  fix: "))
+    assert retry[-2:] == ["--kind", "tidy"]
+    assert main(retry[2:]) == 0
+    assert made(round_log)[0]["kind"] == "tidy"
+
+
+def test_cli_retry_for_red_target_kind_never_reads_the_queue(
+        commission_words, configure, capsys, monkeypatch):
+    configure('[kinds.repair]\nlevel = "critical"\nneeds_target_red = true\n')
+    give_kind("repair")
+    queue_path = queue_file.queue_file("proj-a")
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    queue_path.write_bytes(b'{"event":\n')
+    read_queue = queue_file.read
+    queue_reads = []
+
+    def record_read(repo, *args, **kwargs):
+        queue_reads.append(repo)
+        return read_queue(repo, *args, **kwargs)
+
+    monkeypatch.setattr(queue_file, "read", record_read)
+    options, positionals = commission_words
+    capsys.readouterr()
+
+    assert main([*options, *positionals]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "repair (critical)" in reason
+    assert fix.endswith(" --kind KIND")
+    assert queue_reads == []
+
+
+@pytest.mark.parametrize("blocked_read", [False, True])
+def test_cli_retry_lists_kinds_if_the_round_log_cannot_be_read(
+        commission_words, round_log, configure, capsys, monkeypatch, blocked_read):
+    configure('[kinds.tidy]\nlevel = "normal"\n')
+    give_kind("tidy")
+    if blocked_read:
+        def unreadable(path):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(log, "read_round", unreadable)
+    else:
+        with round_log.open("ab") as fh:
+            fh.write(b'{"event":')
+    options, positionals = commission_words
+    capsys.readouterr()
+
+    assert main([*options, *positionals]) == 2
+
+    reason, fix = capsys.readouterr().err.splitlines()
+    assert "tidy (normal)" in reason
+    assert fix.endswith(" --kind KIND")
+
+
+@pytest.mark.parametrize("unblocks", [None, "Q2"])
+def test_cli_retry_options_go_before_separator(
+        commission_words, configure, capsys, unblocks):
+    configure('[kinds.clear-path]\nlevel = "priority"\nnames_unblocked = true\n')
+    give_kind("clear-path")
+    options, positionals = commission_words
+    supplied = [] if unblocks is None else ["--unblocks", unblocks]
+    capsys.readouterr()
+
+    assert main([*options, *supplied, "--", *positionals]) == 2
+
+    fix = capsys.readouterr().err.splitlines()[-1]
+    retry = shlex.split(fix.removeprefix("  fix: "))[2:]
+    filled = ["Q2" if word == "REF" else word for word in retry]
+    parsed = _parser("moxi rounds").parse_args(filled)
+    assert (parsed.kind, parsed.unblocks) == ("clear-path", "Q2")
+    assert retry.count("--unblocks") == 1
+    assert retry[retry.index("--") + 1:] == positionals
+
+
+@pytest.mark.parametrize(("os_name", "quoted_slice"), [
+    ("posix", "'1a=two words'"),
+    ("nt", '"1a=two words"'),
+])
+def test_cli_declaration_retry_quotes_each_word_for_its_shell(
+        round_log, capsys, monkeypatch, os_name, quoted_slice):
+    # Exercise both shell renderings with the built-in fallback, even without repo.
+    load = modules.load
+
+    def without_repo(name, **kwargs):
+        if name == "repo":
+            return SimpleNamespace(ok=False)
+        return load(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", without_repo)
+    monkeypatch.setattr(checking, "os", SimpleNamespace(name=os_name))
+    capsys.readouterr()
+
+    assert main(["commission", ROUND, "--builder", "coder", "--repo", "proj-a",
+                 "--branch", "work-b1", "--slice", "1a=two words", "--minutes", "10"]) == 2
+
+    fix = capsys.readouterr().err.splitlines()[-1]
+    assert fix == (f"  fix: moxi rounds commission {ROUND} --builder coder --repo proj-a "
+                   f"--branch work-b1 --slice {quoted_slice} --minutes 10 --kind KIND")
+
+
 def test_no_kind_writes_no_field_no_level_line_and_no_block_line(repo, declare, round_log):
     declare(round_log)
     done = commission()
     assert done.level is None and done.notes == ()
     assert not {"kind", "level", "rank", "as_set"} & set(made(round_log)[0])
     assert lines(round_log) == []
+    assert levels.plain_facts(levels.of_build(states.fold(log.read(round_log)), "B1"))
     assert not any(line.startswith("level:") for line in done.block.lines)
     assert briefing.block_lines(ROUND, "B1") == list(done.block.lines)
 
@@ -297,13 +462,46 @@ def test_an_open_hurry_question_rides_on_the_build_and_its_answer_moves_it(
     done = commission(kind="work")
     assert (done.level["level"], done.level["asked"]) == ("normal", "Q1")
     declare(round_log, "B2")
-    other = commission("B2", kind="low")
+    other = commission("B2", kind="low", reason="it can wait")
     assert "asked" not in other.level
     answer = ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
     line = lines(round_log)[-1]
     assert (line["stage"], line["level"], line["agreed"]) == ("B1", "priority", answer.id)
     declare(round_log, "B3")
     assert commission("B3", kind="work").level["agreed"] == answer.id
+
+
+def test_a_kind_at_another_level_needs_a_reason_and_the_rounds_own_does_not(
+        repo, declare, round_log):
+    give_kind("work", "Do the export asap.")
+    declare(round_log)
+    commission(kind="work")
+    declare(round_log, "B2")
+    assert refused("B2", kind="low") == [
+        "kind low gives low, and the round's kind work goes in at normal: a kind at "
+        "another level needs --reason TEXT"]
+    assert refused("B2", kind="low", reason="  ") == [
+        "kind low gives low, and the round's kind work goes in at normal: a kind at "
+        "another level needs --reason TEXT"]
+    assert commission("B2", kind="low", reason="it can wait").level["level"] == "low"
+    ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
+    declare(round_log, "B3")
+    assert commission("B3", kind="work").level["level"] == "priority"
+    declare(round_log, "B4")
+    assert refused("B4", kind="lander") == [
+        "kind lander gives critical, and the round's kind work goes in at priority: a "
+        "kind at another level needs --reason TEXT"]
+    assert commission("B4", kind="lander", reason="the queue is stuck").level["kind"] == "lander"
+
+
+def test_a_kind_at_the_rounds_level_needs_no_reason(repo, declare, round_log):
+    give_kind("red-main", "Build the export.")
+    declare(round_log)
+    done = commission(kind="lander")
+    assert (done.level["kind"], done.level["level"]) == ("lander", "priority")
+    declare(round_log, "B2")
+    assert all("--reason" not in one and "another level" not in one
+               for one in refused("B2", kind="red-main"))
 
 
 def test_a_release_gives_the_level_the_commission_would(repo, declare, round_log):
@@ -370,7 +568,8 @@ def test_a_kind_after_the_self_start_names_the_mark(repo, declare, round_log):
         commission(kind="work")
     assert caught.value.unmet[0].fix == (
         f"moxi rounds mark {ROUND} B1 --kind work --reason TEXT")
-    assert lines(round_log) == []
+    [line] = lines(round_log)
+    assert (line["kind"], line["level"]) == ("work", "normal")
 
 
 # -- brief after a mark --------------------------------------------------------------------
@@ -394,3 +593,144 @@ def test_a_hurry_option_no_longer_configured_moves_nothing(repo, declare, round_
               + '[kinds.work]\nlevel = "normal"\n')
     ruling.rule(ROUND, item="Q1", chose="b", record="comms:2", by="operator")
     assert [line["level"] for line in lines(round_log)] == ["normal"]
+
+
+# -- printed commission lines --------------------------------------------------------------
+
+def test_no_build_refusals_for_brief_finish_join_and_mark_carry_the_kind(
+        repo, declare, round_log):
+    declare(round_log)
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    assert told.kinds is not None and told.kinds.startswith("the kinds are: red-main")
+
+    with pytest.raises(Refused) as brief_caught:
+        briefing.block_lines(ROUND, "B1")
+    assert brief_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND; {told.kinds}")
+
+    with pytest.raises(Refused) as finish_caught:
+        finishing.finish(ROUND, "B1", by="coder")
+    assert finish_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND; {told.kinds}")
+
+    with pytest.raises(Refused) as join_caught:
+        joining.join(ROUND, "B1", by="coder")
+    assert join_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND; {told.kinds}")
+
+    with pytest.raises(Refused) as mark_caught:
+        marking.set_level(ROUND, "B1", level="priority", reason="now", by="lead")
+    assert mark_caught.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --kind KIND; {told.kinds}")
+
+    give_kind("work")
+
+    with pytest.raises(Refused) as brief_kind:
+        briefing.block_lines(ROUND, "B1")
+    assert brief_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work")
+
+    with pytest.raises(Refused) as finish_kind:
+        finishing.finish(ROUND, "B1", by="coder")
+    assert finish_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work")
+
+    with pytest.raises(Refused) as join_kind:
+        joining.join(ROUND, "B1", by="coder")
+    assert join_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind work")
+
+    with pytest.raises(Refused) as mark_kind:
+        marking.set_level(ROUND, "B1", level="priority", reason="now", by="lead")
+    assert mark_kind.value.unmet[0].fix == (
+        f"moxi rounds commission {ROUND} B1 --kind work")
+
+
+def test_declare_refusals_carry_kind_and_the_kinds_sentence(repo, declare, round_log):
+    told = commissioning.printed_kind(states.State(), settings=own.load())
+    assert told.kinds is not None and told.kinds.startswith("the kinds are: red-main")
+
+    with pytest.raises(BadArgument) as mixed:
+        commissioning.commission(ROUND, "B1", repo="proj-a", builder="coder", by="lead")
+    assert mixed.value.fix == (
+        f"moxi rounds commission {ROUND} B1 --builder NAME --kind KIND, or leave the "
+        f"stage out to declare one; {told.kinds}")
+
+    with pytest.raises(BadArgument) as missing:
+        commissioning.commission(ROUND, repo="proj-a", builder="coder", by="lead")
+    assert missing.value.fix == (
+        f"moxi rounds commission {ROUND} --repo KEY --branch NAME --builder NAME --kind "
+        f"KIND, or name a stage of the plan: moxi rounds commission {ROUND} B<n> "
+        f"--builder NAME --kind KIND; {told.kinds}")
+
+
+# -- the level a ruling says the round's work goes in at, against the commission's --------
+
+def goes_in(line: str) -> str:
+    """The level a ruling's `goes in at` line names first: what a commission gives now."""
+    assert line.startswith("goes in at: ") and line.endswith(
+        "the round's kind); say another level to change it")
+    return line.removeprefix("goes in at: ").split(" ")[0].rstrip(",")
+
+
+def test_a_kind_that_does_not_ask_goes_in_at_the_level_the_line_says(
+        repo, declare, round_log):
+    declare(round_log)
+    line = give_kind("work").goes_in_at
+    assert line == "goes in at: normal (kind work, the round's kind); say another level to change it"
+    commission(kind="work")
+    assert made(round_log)[0]["level"] == goes_in(line) == "normal"
+
+
+@pytest.mark.parametrize("chose, line", [
+    (None, "priority, and critical once Q1 is answered yes"),
+    ("a", "critical"), ("b", "priority")])
+def test_a_kind_that_asks_goes_in_where_the_line_says_before_and_after_the_answer(
+        repo, declare, round_log, chose, line):
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "b" * 40})
+    declare(round_log)
+    given = give_kind("red-main")
+    if chose is not None:
+        given = ruling.rule(ROUND, item="Q1", chose=chose, record="comms:9", by="operator")
+    assert given.goes_in_at == (f"goes in at: {line} (kind red-main, the round's kind); say "
+                                "another level to change it")
+    commission(kind="red-main")
+    assert made(round_log)[0]["level"] == goes_in(given.goes_in_at)
+
+
+@pytest.mark.parametrize("unanswered, kind, reason, also, level", [
+    ("below", "lander", None, "", "priority"),
+    # Under target-red the line says both: the kind that needs its target red takes
+    # critical at once with the target red, the one that does not takes priority.
+    ("target-red", "red-main", None, " or while its target reads red", "critical"),
+    ("target-red", "lander", None, "", "priority"),
+    # Under reason, a commission with a reason takes critical at once.
+    ("reason", "lander", None, " or when its commission gives a reason", "priority"),
+    ("reason", "lander", "a red fix", " or when its commission gives a reason", "critical"),
+])
+def test_each_unanswered_value_reads_in_the_line_as_the_commission_places_it(
+        repo, declare, round_log, configure, unanswered, kind, reason, also, level):
+    configure(LEVELS.format(unanswered=unanswered))
+    queue_file.append("proj-a", {"event": queue_file.RED, "head": "b" * 40})
+    declare(round_log)
+    line = give_kind(kind).goes_in_at
+    assert line == (f"goes in at: priority, and critical once Q1 is answered yes{also} "
+                    f"(kind {kind}, the round's kind); say another level to change it")
+    commission(kind=kind, reason=reason)
+    assert made(round_log)[0]["level"] == level
+    # The line names what a commission takes now, and with a case it can't read, the
+    # level that case gives at once.
+    assert level in ({goes_in(line), "critical"} if also else {goes_in(line)})
+
+
+def test_under_wait_the_line_says_the_level_waits_and_the_commission_is_refused(
+        repo, declare, round_log, configure):
+    configure(LEVELS.format(unanswered="wait"))
+    declare(round_log)
+    line = give_kind("lander").goes_in_at
+    assert line == ("goes in at: critical, once Q1 is answered yes (kind lander, the "
+                    "round's kind); say another level to change it")
+    assert refused(kind="lander")[0].endswith("to Q1, so nothing is commissioned yet")
+    yes = ruling.rule(ROUND, item="Q1", chose="a", record="comms:9", by="operator")
+    commission(kind="lander")
+    assert made(round_log)[0]["level"] == goes_in(yes.goes_in_at) == "critical"

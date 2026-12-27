@@ -156,13 +156,19 @@ def _move_it_back(ruling: states.Ruling, state: states.State, name: str) -> Unme
 
 
 def _rule_it_again(ruling: states.Ruling, state: states.State, name: str) -> Unmet:
+    """The way out from correcting a taking back: rule again what it took back, a plain
+    ruling of a round that owes a kind for its work naming one (`level_asks.owes_kind`)."""
+    from . import level_asks
+
     first = find(state, ruling.revokes or "")
     item = "ITEM" if first is None else first.rules
     said = "" if first is not None and first.text is None else TEXT_AND_SAID
+    kind = (" --build-kind KIND" if first is not None and item is None
+            and "/" in name and level_asks.owes_kind(state) else "")
     return Unmet(
         f"{ruling.id} took {ruling.revokes} back, and a taking back is not itself "
         f"taken back: what {ruling.revokes} ruled is ruled again",
-        f"moxi rounds rule {name}{'' if item is None else ' ' + item}{said} "
+        f"moxi rounds rule {name}{'' if item is None else ' ' + item}{said}{kind} "
         "--record PTR")
 
 

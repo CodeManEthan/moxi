@@ -660,13 +660,6 @@ def _ring_locked(api) -> str | None:
     return state
 
 
-def about_json(message: store.Message) -> dict:
-    """A message for `--json` and the page."""
-    return {"id": message.id, "subject": message.subject, "text": message.text,
-            "state": message.state, "made": message.made, "mailed": message.mailed,
-            "heard": message.heard, "about": message.about()}
-
-
 __all__ = [
     # keep-sorted start
     "AGENT_HEAD",
@@ -690,7 +683,6 @@ __all__ = [
     "SHOW_WITH",
     "TOO_SOON_S",
     "UNHEARD",
-    "about_json",
     "agent_of",
     "approve_way",
     "ask_end",

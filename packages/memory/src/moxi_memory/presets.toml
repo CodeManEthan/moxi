@@ -17,7 +17,8 @@ lifetime = "until-report"
 brief_from = "memory.recall"
 tool_limit = "listed"
 tool_limit_list = ["read", "search", "command:moxi memory search",
-                   "command:moxi sessions read", "command:moxi turns report"]
+                   "command:moxi memory list", "command:moxi sessions read",
+                   "command:moxi turns report"]
 run_limit_s = 60
 run_limit_calls = 8
 

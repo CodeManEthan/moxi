@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { countedItems, countOf, GROUP_SHOWN, needsWords, nothingAtAll, runningWords, shownItems,
-         unreadWords } from "../src/home-count-model.ts";
+import { countedItems, countOf, GROUP_SHOWN, NeedsList, needsWords, nothingAtAll, nounWords, readHanded, runningWords,
+         shownItems, unreadWords } from "../src/home-count-model.ts";
 import { readReport } from "../src/home-model.ts";
 
 const sender = (key, detail, extra = {}) => ({ key, title: key, order: 500, page: `/m/${key}/`, tools: false, failed: false,
@@ -96,4 +96,57 @@ test("a group of more than ten shows ten and says how many more, and opened show
   assert.deepEqual(shownItems(group, true), { items: group.items, left: 0 });
   const small = countOf([sender("rounds", { parts: [], needs: 20, items: items.slice(0, 10) })]).groups[0];
   assert.equal(shownItems(small, false).left, 0);
+});
+
+test("the tile's parts add up to the count: by noun, first seen first, and the rest as other", () => {
+  const question = { one: "question", many: "questions" };
+  const count = countOf([
+    sender("rounds", { parts: [], needs: 20, items: [item("q1", { noun: question }), item("q2", { noun: question }),
+                                                    item("d1", { noun: { one: "decision", many: "decisions" } })] }),
+    sender("comms", { parts: [{ text: "Mail for 2 names" }], needs: 20 }),
+    sender("more", { parts: [], needs: 20, items: [item("q3", { noun: question }), item("x")] }),
+  ]);
+  assert.equal(nounWords(count), "3 questions, 1 decision, 2 other");
+  assert.equal(nounWords(countOf([])), "");
+});
+
+test("the shell's list keeps a sender's report until Home hears from it again, and drops one no longer named", () => {
+  const list = new NeedsList();
+  assert.equal(list.heard, false);
+  const needs = (key, n) => ({ ...sender(key, { parts: [], needs: 20, items: Array.from({ length: n }, (_, at) => item(`${key}${at}`)) }),
+                               heard: true });
+  list.take([needs("rounds", 3), needs("comms", 1)]);
+  assert.equal(list.heard, true);
+  assert.equal(list.count().needs, 4);
+  // Home drew again: its rows have not reported yet, so the list keeps what it had.
+  list.take([{ ...sender("rounds", null), heard: false }, { ...sender("comms", null), heard: false }]);
+  assert.equal(list.count().needs, 4);
+  // Each row's new report replaces its own part; one that says nothing now counts nothing.
+  list.take([needs("rounds", 2), { ...sender("comms", null), heard: false }]);
+  assert.equal(list.count().needs, 3);
+  list.take([needs("rounds", 2), { ...sender("comms", null), heard: true }]);
+  assert.equal(list.count().needs, 2);
+  list.take([needs("rounds", 2)]);
+  list.take([{ ...sender("comms", null), heard: false }]);
+  assert.equal(list.count().needs, 0);
+  list.clear();
+  assert.equal(list.heard, false);
+});
+
+test("the list is blank until a sender has reported, and a failed one counts as heard", () => {
+  const list = new NeedsList();
+  list.take([{ ...sender("rounds", null), heard: false }]);
+  assert.equal(list.heard, false);
+  // Home draws again before any row has reported: still nothing heard.
+  list.take([{ ...sender("rounds", null), heard: false }]);
+  assert.equal(list.heard, false);
+  list.take([{ ...sender("rounds", null), failed: true, heard: true }]);
+  assert.equal(list.heard, true);
+  assert.deepEqual(list.count().unread, ["rounds"]);
+});
+
+test("handed senders come from the event's list only", () => {
+  assert.equal(readHanded(null), null);
+  assert.equal(readHanded({ senders: "x" }), null);
+  assert.deepEqual(readHanded({ senders: [null, 3, { key: "a" }] }), [{ key: "a" }]);
 });

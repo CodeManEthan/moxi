@@ -535,11 +535,14 @@ def models(*, at: float | None = None, env: Mapping[str, str] | None = None) -> 
 
 
 def context_window(model: Any, reported: Any = None, *, provider: Any = None,
-                   env: Mapping[str, str] | None = None) -> Any:
+                   env: Mapping[str, str] | None = None, table: Table | None = None) -> Any:
     """A model's context window in tokens: the `reported` one when the harness gave one
-    (a positive number), else the table's by the ladder, else `UNKNOWN`."""
+    (a positive number), else the table's by the ladder, else `UNKNOWN`. `table` is the
+    model table; left out, the table in effect."""
     if (reported is not None and reported is not UNKNOWN
             and isinstance(reported, (int, float)) and not isinstance(reported, bool)
             and reported > 0):
         return int(reported)
-    return model_facts(model, provider=provider, env=env).window
+    if table is None:
+        return model_facts(model, provider=provider, env=env).window
+    return table.lookup(model, provider=provider).window

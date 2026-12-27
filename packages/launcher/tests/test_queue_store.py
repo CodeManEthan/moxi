@@ -322,7 +322,7 @@ def test_no_schema_step_and_jobs_without_the_key_keep_added_order(conn):
     b = add(conn, job_id="b", settings={"one_per": "repo"})
     c = add(conn, job_id="c")
     queue_store.update(conn, c.seq, state="continuing")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 17 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 18 == len(store.STEPS)
     assert [queue_store.get(conn, job.seq).first_rank for job in (a, b, c)] == [
         None, None, None]
     assert [job.job_id for job in queue_store.walk_order(queue_store.jobs(conn))] == [
@@ -377,7 +377,7 @@ def test_a_replace_refused_inside_its_write_leaves_the_row_and_its_events(conn):
         queue_store.replace(conn, job, brief="x" * (store.CAP + 1), settings={},
                             columns={}, event=queue_store.NewEvent("replaced"))
     assert _row_and_events(conn, job.seq) == before
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 17 == len(store.STEPS)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 18 == len(store.STEPS)
 
 
 def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):
@@ -388,3 +388,19 @@ def test_a_replace_writes_nothing_once_the_row_is_not_the_one_checked(conn):
     assert queue_store.replace(conn, job, brief="New.", settings={}, columns={},
                                event=queue_store.NewEvent("replaced")) is None
     assert _row_and_events(conn, job.seq) == before
+
+
+def test_the_last_ended_are_newest_first_and_a_tie_in_the_order_added(conn):
+    for job_id, state, ended in (("a", "done", "2026-01-01T00:00:03Z"),
+                                 ("b", "failed", "2026-01-01T00:00:05Z"),
+                                 ("c", "removed", "2026-01-01T00:00:01Z"),
+                                 ("d", "done", "2026-01-01T00:00:05Z"),
+                                 ("e", "done", "2026-01-01T00:00:04Z")):
+        job = add(conn, job_id=job_id)
+        queue_store.update(conn, job.seq, state=state, at=ended)
+    add(conn, job_id="open")
+    assert [j.job_id for j in queue_store.last_ended(conn, 3)] == ["b", "d", "e"]
+    assert [j.job_id for j in queue_store.last_ended(conn, 10)] == ["b", "d", "e", "a", "c"]
+    assert queue_store.last_ended(conn, 0) == []
+    assert [j.job_id for j in queue_store.jobs(conn, queue_store.OPEN)] == ["open"]
+    assert queue_store.OPEN == ("waiting", "held", "launching", "running", "continuing")

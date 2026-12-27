@@ -17,8 +17,8 @@ the session only through turns' public API. What this process owns:
 
   * one registration on the daemon socket for the roster identity, and the claim socket
     it stamps into that environment;
-  * the session record, read and written through the concrete adapter's `record_read`
-    and `_record_write` hooks once the session names its id;
+  * the session record, written through the concrete adapter's `_record_write` hook
+    once the session names its id;
   * the queue, the digests and the owed ledger. Each digest is handed to turns named by
     its digest id as its `ref`;
   * the stop handler: at each Stop turns asks `on_stop`, which runs the reply check
@@ -46,11 +46,13 @@ by `deliver` or `steer`, carries `by="comms"` and the names of its messages' sen
 `delivery_by` and `delivery_senders`. The brief of a headless launch is not mail and
 carries neither.
 
-**Interrupt mail.** A queued message whose sender asked to interrupt, while a turn runs
-on a session that offers `steer`, goes at once: one digest of the interrupt mail alone,
-its frame lines marked `[interrupt]`, by `steer` with `ref`. A steer refused `idle` (the
+**Mail sent to steer.** A queued message sent to steer, while a turn runs on a session
+that offers `steer`, goes at once: one digest of the mail sent to steer alone, its frame
+lines marked `[steered]`, by `steer` with `ref`. A steer refused `idle` (the
 turn ended between the check and the call) or `loading` falls back to `deliver` with the
 same text, ref and senders, once; turns runs the text once whichever way the race went.
+Where the launch says who may steer the agent (`steered_by`), any other sender's message
+is ordinary mail from then on and waits for the turn's end, unmarked.
 
 **comms' tools.** A launch the daemon serves comms' tools for carries the session's
 token (`MOXI_COMMS_MCP_TOKEN`), and this adapter registers its hash after every bind
@@ -99,7 +101,9 @@ ended through its handle (`headless.end`).
 The digest itself uses the shared `render_digest` / `frame_line` format -- one
 attributed frame line per message, the routing line already stripped by the daemon -- so
 the model sees the same digest shape across harnesses, directive standing for the
-roster's declared `directors` included.
+roster's declared `directors` included. A session that never got comms' start text,
+as its agent says (`without_start_text`), reads `delivered.INFO_LINE` under each message
+that isn't a directive, in a running turn as at a turn's end.
 """
 
 from __future__ import annotations
@@ -112,7 +116,8 @@ from pathlib import Path
 from . import headless as headless_mod
 from .headless import ANSWER
 from .claude_shim import (DELIVERY_BY, digest_senders, first_hand, invocation_of,
-                          render_digest, report_kind_of, takes_report, takes_report_kind)
+                          lower_barred_interrupts, render_digest, report_kind_of,
+                          takes_report, takes_report_kind)
 from .harness import (FLUSH_RETRY, SOURCE_CLEAR, SOURCE_COMPACT, SOURCE_RESUME,
                       SOURCE_STARTUP, HarnessAdapter, launch_stamp)
 
@@ -305,10 +310,6 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         """Where this session writes its cache, when it has one."""
         return None
 
-    def record_read(self) -> tuple:
-        """Read the adapter's session record. A concrete adapter owns its record."""
-        raise NotImplementedError
-
     def _born_with_record(self) -> dict:
         """Fields fixed when the hosted session is first found."""
         return {}
@@ -318,7 +319,9 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         raise NotImplementedError
 
     def session_report(self, *, register: bool) -> dict:
-        """The thread id, its sessions root and `turned`; on `register`, `new_session`.
+        """The thread id, its sessions root and `turned`; on `register`, `new_session`;
+        and, once the session is found, `takes_steer` (`takes_steer`, left out while it
+        can't be told).
 
         A launch not told to resume a thread starts its own, so a `register` before the
         launch reports `new_session: true`: the thread that follows is this launch's own
@@ -348,6 +351,9 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
         source = self.cache_source()
         if source:
             report["cache_source"] = source
+        takes = self.takes_steer()
+        if takes is not None:
+            report["takes_steer"] = takes
         return report
 
     # ------------------------------------------------------------------ the launch
@@ -810,17 +816,23 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             return self.thread_id
 
     def _can_steer(self) -> bool:
+        return self.takes_steer() is True
+
+    def takes_steer(self) -> bool | None:
+        """Whether the found session takes a message mid-turn (`steer` among its
+        capabilities), as the session report tells the daemon; None before the session
+        is found, or where its capabilities can't be read."""
         session = self.session
         if session is None:
-            return False
+            return None
         try:
             return "steer" in session.capabilities
         except Exception:                                   # noqa: BLE001
-            return False
+            return None
 
     def flush(self) -> str | None:
         """Plain mail goes only at a boundary: no turn runs and no plain digest waits
-        for its turn. While a turn runs, interrupt mail goes into it by `steer` when the
+        for its turn. While a turn runs, mail sent to steer goes into it by `steer` when the
         session offers it (`flush_interrupt`); the rest waits for the turn's end. A steer
         holds, as the base's flush does, while catch-up is arriving or the adapter is
         offline (a new binding's client is not installed yet). Nothing goes while a
@@ -844,14 +856,21 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
 
     @staticmethod
     def _steerable(payload) -> bool:
-        """Interrupt mail that may go into a running turn. Held mail never does."""
+        """Mail sent to steer, for a running turn. Held mail never goes into one, and a
+        message `flush_interrupt` turned down is no longer mail sent to steer."""
         return bool(payload.get("interrupt")) and not payload.get("held")
 
     def flush_interrupt(self) -> str | None:
-        """One digest of the queued interrupt mail, and only that, rendered with
-        `[interrupt]` on its frame lines and handed by `steer`. The rest of the queue
-        waits for the turn's end. Returns the digest text, or None when nothing went."""
+        """One digest of the queued mail sent to steer whose sender may steer this agent
+        (`lower_barred_interrupts`), and only that, rendered with `[steered]` on its
+        frame lines and handed by `steer`. The rest of the queue waits for the turn's
+        end. Returns the digest text, or None when nothing went. An agent with no
+        `steered_by` lets every sender in."""
         with self._lock:
+            lower_barred_interrupts(self.queue, getattr(self.agent, "steered_by", None),
+                                    directors=getattr(self.agent, "directors", None) or (),
+                                    policy=self._policy_directors(),
+                                    lead=getattr(self.agent, "lead", None))
             batch = sorted((p for p in self.queue if self._steerable(p)),
                            key=lambda p: int(p["message_id"]))
             if not batch:
@@ -865,15 +884,15 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
             with self._lock:
                 if binds == self.in_hand.binds:
                     self.queue = rest + self.queue
-        batch = self._open_batch(batch, None, binds=binds)
+        batch = self._open_batch(batch, binds=binds)
         if not batch:
             return None
         ids = tuple(str(p["message_id"]) for p in batch)
         high = max(int(mid) for mid in ids)
         try:
             text = render_digest(batch, None, self.agent.directors, clock=self.clock,
-                                 steered=True, policy=self._policy_directors())
-            self.marks[str(high)] = self.claims.hold_mark()
+                                 steered=True, policy=self._policy_directors(),
+                                 without_start_text=self._without_start_text())
             receipt = self._hand_in(text, high, ids, steer=True,
                                     senders=digest_senders(batch),
                                     report=invocation_of(batch[0]) if batch else None,
@@ -896,8 +915,8 @@ class HostedAdapter(headless_mod.HeadlessEnding, HarnessAdapter):
                 report_kind=None):
         """Hand the boundary digest to turns by `deliver`, named by its digest id. The
         receipt is the ref; the digest settles from its turn's end, or from its own
-        outcome when no turn will name it. Never `REQUEUE`: a hand-in whose answer did
-        not come may be in a turn already, so it is waited on, never handed again.
+        outcome when no turn will name it. A hand-in whose answer did not come may be in
+        a turn already, so it is waited on, never handed again.
         `report` is the invocation id when the digest is one granted send."""
         return self._hand_in(text, high, self.digest_ids(high), steer=False,
                              senders=digest_senders(self.digest_batch(high)),

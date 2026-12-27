@@ -362,6 +362,20 @@ def test_a_message_goes_in_once_names_its_sender_and_id_and_is_seen(rig, launch,
     assert [p.ref for p in a.host.put] == [ref]
 
 
+@pytest.mark.parametrize("off", [False, True], ids=["got-it", "never-got-it"])
+def test_a_session_that_never_got_comms_start_text_reads_that_it_is_information(
+        rig, launch, off):
+    from moxi_comms.delivered import INFO_LINE
+
+    a = launch()
+    a.agent.without_start_text = off
+    post(rig, "hello from the lead")
+    hand_of(a)
+    lines = a.host.put[0].text.split("\n")
+    assert (lines[1] == INFO_LINE) is off
+    assert lines[2 if off else 1] == "  hello from the lead"
+
+
 def _digest_rows(name: str) -> list:
     conn = open_read()
     try:

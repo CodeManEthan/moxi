@@ -49,7 +49,8 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   two implementations among them). Each package still names the plugin in its root
   `conftest.py`, which is the path when plugin autoload is disabled. The arming fixture
   keeps its own environment patcher, so undoing a test's patches restores the fenced
-  values. Outside the function-scoped fence, the core refuses writes into real Moxi
+  values, and waits for the writes a module finishes on a thread of its own, so none lands
+  in another test's fence. Outside the function-scoped fence, the core refuses writes into real Moxi
   config and state while the pytest run is active.
 - `moxi_dev.setting_keys` holds `check_setting_keys`, which a package that offers turns'
   guards calls in a test: it runs each guard on sample calls and fails one that reads a
@@ -58,6 +59,11 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `tests/test_contract.py` runs. `moxi-dev contract [--staged] [PATH]` runs it from a
   shell over any module's directory, inside the repository or not; `--staged` judges
   git's index, as the next commit lands, and in a git hook the index the hook was given.
+  It also holds each failing or warning doctor row in `src/` to its words (`problem=`,
+  and a fix the package writes itself given in parts), but in the files a package lists
+  in `tests/rows-pending.txt`, one path per line, which only shrinks; and it holds a
+  module's line in the core's catalogue to `requires` what the package's dependencies
+  name.
 - `moxi-dev new <module>` starts a new package under `packages/`.
 - `moxi-dev stamp` checks that each web page's committed build matches its sources.
 - `moxi-dev timed` runs the timed tests on their own, each counted only when little other
@@ -495,6 +501,43 @@ publishing needs on every package, whatever the change touched:
 
 Each problem's line names the package, the field and the fix. After `moxi-dev new`,
 the catalogue line is the one thing left to add by hand.
+
+## A CHANGELOG in a merge over a release
+
+A build writes its lines under `## Unreleased`. When main releases before the build
+lands, git's merge puts those lines under the version just released, and the release step
+refuses them. `moxi-dev settle-changelogs --target REV --tip REV` puts them right: run it
+in a checkout where the merge of the two commits is made and not committed
+(`git merge --no-ff --no-commit`), `--target` the commit of the branch the build lands on
+and `--tip` the build's own, whichever is checked out. In each package whose CHANGELOG
+dates a version on the target that it didn't where the build began:
+
+- the entries the build added go to the top of the target's `## Unreleased`, in the
+  build's order;
+- an entry the build reworded or took out is reworded or taken out where the target has
+  it. An entry put exactly where another was taken out is that one reworded. Where the
+  target has reworded the same entry, its wording stays there and the build's goes under
+  `## Unreleased`. An entry the build only moved stays where the target has it; one moved
+  under `## Unreleased` that the target no longer holds goes under `## Unreleased`, while
+  one moved down into a version that the target no longer holds stays for git's merge and
+  the release step;
+- everything else stays as the target has it, so a line the release dropped doesn't come
+  back; any other change the build made to the file is merged in as git merges it.
+
+A CHANGELOG with no release in between is left as git merged it, and a line the build
+itself wrote under a released version stays for the release step to refuse. It exits 0,
+also where it changed nothing, and 2 when a revision can't be read here or the two commits
+share no history.
+
+In a merge queue run by Moxi's rounds, the project's settings name it, and every merge of
+the queue and of `moxi rounds merge-target` runs it:
+
+```toml
+settled_files = { paths = ["packages/*/CHANGELOG.md"], commands = ["moxi-dev settle-changelogs --target {target} --tip {tip}"] }
+```
+
+The queue's check of a batch it lands on a main that moved is given `--target main`
+beside `--base`, so that a line main already holds isn't counted as the batch's.
 
 ## The web build's stamp
 
