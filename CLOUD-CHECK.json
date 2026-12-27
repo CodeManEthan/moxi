@@ -1,0 +1,27 @@
+{
+  "tip": "2064a90a5762616c99dab02e9ceca354aa4b771c",
+  "base": "c524fa4ab36b7a87da8e59fa0985c044bb7e2b5a",
+  "command": "timeout -s INT -k 30 3600 uv run --locked moxi-dev check --base c524fa4ab36b7a87da8e59fa0985c044bb7e2b5a",
+  "exit": 124,
+  "packages": {
+    "sessions": "passed",
+    "comms": "passed",
+    "launcher": "failed",
+    "projects": "failed",
+    "ui": "not run"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_lead.py::test_launch_request_keeps_its_positional_fields"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "comms": 75
+  },
+  "failure_text": {
+    "packages/launcher/tests/test_lead.py::test_launch_request_keeps_its_positional_fields": "    def test_launch_request_keeps_its_positional_fields():\n        parameters = signature(LaunchRequest).parameters\n>       assert tuple(name for name, param in parameters.items()\n                     if param.kind == Parameter.POSITIONAL_OR_KEYWORD) == (\n            ...\n            \"account_choice\", \"account_caller_env\", \"queue_dirs\", \"queue_dirs_line\",\n            \"extra_source\",\n        )\nE       AssertionError: assert ('seat', 'pro...posture', ...) == ('seat', 'pro...posture', ...)\nE         \nE         Left contains one more item: 'resolution'\nE         Use -v to get more diff\n\ntests/test_lead.py:133: AssertionError"
+  },
+  "duration_s": 3723,
+  "notes": "BOUND (3600 s) cut the run during projects' suite, so no summary line; launcher's suite ran past its 1800 s bound (ended at its bound) after its tests had all reported; ui (and any other dependent package) never ran; package list taken from the log and the changed paths. test_lead failure reproduced on rerun (failed). Static steps passed; git 2.43.0 (PPA blocked); browsers ran (Playwright 1248 symlinked to preinstalled 1243)."
+}
