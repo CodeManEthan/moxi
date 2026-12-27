@@ -3,6 +3,7 @@
 
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
+import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 
 import { doneLine, type BoxesView, type PlanRow, type SharedName } from "./boxes-model.ts";
@@ -41,8 +42,10 @@ function hyphenated(text: string): TemplateResult {
 }
 
 function boxesOf(row: PlanRow): TemplateResult {
-  return html`<span class="bxrow" aria-hidden="true">${row.boxes.map((box) => html`<span class="bx ${box.done ? "done" : ""}"
-    title=${box.stage}>${box.done ? "✓" : ""}</span>`)}</span>`;
+  return html`<span class="bxrow" aria-hidden="true"><span class="bxgrid"
+    ${ref((el) => (el as HTMLElement | undefined)?.style.setProperty("--box-count", String(row.boxes.length)))}>
+    ${row.boxes.map((box) => html`<span class="bx ${box.done ? "done" : ""}"
+      title=${box.stage}>${box.done ? "✓" : ""}</span>`)}</span></span>`;
 }
 
 function rowButton(row: PlanRow, hands: BoxHands): TemplateResult {
@@ -156,8 +159,11 @@ export const BOX_STYLES = css`
             font: inherit; }
   .rname { min-width: 0; overflow-wrap: anywhere; }
   .rname .project { color: var(--moxi-text-dim); margin-left: 6px; }
-  .bxrow { display: flex; flex-wrap: wrap; gap: 3px; flex: 1 1 120px; min-width: 0; }
-  .bx { box-sizing: border-box; flex: 1 0 24px; max-width: 56px; height: 14px;
+  .bxrow { flex: 1 1 120px; min-width: 0; }
+  /* All lines share columns. The cap gives a single line the same 56 px limit per box. */
+  .bxgrid { --box-gap: 3px; display: grid; grid-template-columns: repeat(auto-fit, minmax(24px, 1fr));
+    gap: var(--box-gap); max-width: calc((56px + var(--box-gap)) * var(--box-count) - var(--box-gap)); }
+  .bx { box-sizing: border-box; height: 14px;
         border: 1px solid var(--moxi-border-strong); border-radius: 3px; }
   .bx.done { background: var(--moxi-state-done); border-color: var(--moxi-state-done); color: var(--moxi-bg);
              display: flex; align-items: center; justify-content: center; font-size: 10px; line-height: 1; }

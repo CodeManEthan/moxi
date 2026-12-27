@@ -36,9 +36,10 @@ import json
 import re
 import textwrap
 import time
+from types import SimpleNamespace
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Route, expect
 
 import design_kit
 import page_kit
@@ -182,6 +183,52 @@ def test_closed_and_open_round_rows_fit_the_board(shell, times_page, width):
         "singleBorder": True,
         "sixOnOneLine": True,
     }
+
+
+@pytest.mark.parametrize("color_scheme", ["light", "dark"])
+def test_wrapped_boxes_keep_one_width_when_the_page_resizes(
+        ui_shells, ui_shell_options, times_page, color_scheme):
+    own = ui_shells(**ui_shell_options)
+    many = "kestrel/forty-shelf"
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        opening.open_round(many, description="a round with forty builds", by="planner")
+        page_kit.design(rounds_dir / "forty-shelf", many,
+                        "".join(page_kit.stage(f"B{n}") for n in range(1, 41)))
+
+    page = times_page(own, viewport={"width": 1280, "height": 900}, color_scheme=color_scheme)
+    page.goto("/m/rounds/")
+    wrapped = page.locator(f'[data-round-btn="{many}"] .bx')
+    single = page.locator(f'[data-round-btn="{BUSY}"] .bx')
+    expect(wrapped).to_have_count(40)
+    expect(single).to_have_count(6)
+    measure = """boxes => ({
+      boxes: boxes.map(box => {
+        const {top, width} = box.getBoundingClientRect();
+        return {top, width};
+      }),
+      stripWidth: boxes[0].closest(".bxrow").getBoundingClientRect().width,
+    })"""
+
+    widths_by_viewport = {}
+    for width in (1280, 390, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_function("""phone => {
+          const panel = document.querySelector("#moxi-panel > moxi-rounds-page");
+          const board = panel?.shadowRoot?.querySelector(".board");
+          return board && Boolean(board.closest(".phone")) === phone && board.clientWidth > 0
+            && board.style.getPropertyValue("--board-room") === `${board.clientWidth}px`;
+        }""", arg=width == 390, timeout=5_000)
+        boxes = wrapped.evaluate_all(measure)["boxes"]
+        assert len({box["top"] for box in boxes}) > 1, width
+        widths_by_viewport[width] = sorted({box["width"] for box in boxes})
+
+        short = single.evaluate_all(measure)
+        assert len({box["top"] for box in short["boxes"]}) == 1, width
+        usual_width = min(56, (short["stripWidth"] - 5 * 3) / 6)
+        assert [box["width"] for box in short["boxes"]] == pytest.approx([usual_width] * 6, abs=1)
+
+    assert all(max(widths) - min(widths) <= 1 for widths in widths_by_viewport.values()), widths_by_viewport
 
 
 def test_all_done_round_names_sit_apart_from_hide_them(ui_shells, ui_shell_options, times_page):
@@ -1468,7 +1515,13 @@ def hold_first_rows(ui_page):
         if not held["on"]:
             route.continue_()
             return
-        whole = route.fetch().json()
+        deadline = time.monotonic() + 10
+        while True:
+            timeout_ms = int((deadline - time.monotonic()) * 1_000)
+            assert timeout_ms > 0, "the server did not return a whole board within 10 s"
+            whole = route.fetch(timeout=timeout_ms).json()
+            if whole.get("reading") is None:
+                break
         so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted",
                                               "closed", "notices")}
         so_far["rounds"] = [one for one in whole["rounds"] if one["name"] != page_kit.SMALL]
@@ -1512,7 +1565,19 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
 
 @pytest.mark.parametrize("close", ["all", "one"])
 def test_closing_first_rows_after_expand_all_keeps_them_closed(
-        shell, ui_page, hold_first_rows, close):
+        shell, ui_page, hold_first_rows, close, monkeypatch):
+    fetch = Route.fetch
+    first = True
+
+    def fetch_board(route, **options):
+        nonlocal first
+        if first:
+            first = False
+            # The server can return a progress answer before it has a whole board.
+            return SimpleNamespace(json=lambda: {"reading": {"done": 1, "of": 3}})
+        return fetch(route, **options)
+
+    monkeypatch.setattr(Route, "fetch", fetch_board)
     ui_page.goto("/m/rounds/")
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
     read = panel.locator("[data-so-far]")
