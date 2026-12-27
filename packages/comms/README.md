@@ -61,9 +61,10 @@ as directives, and every other message as information from a peer.
 
 **Who may steer an agent.** A message sent with `--steer` asks to go into the recipient's
 running turn, between two tool calls, and every sender can send one. The recipient's
-frame line then shows `[steered]`. A launch can limit
-that: `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`,
-`pi`, `acp` and `terminal`, or `steered_by` on a `[codex]` or `[opencode]` roster row.
+frame line then shows `[steered]`. New launches default to `director`. The table shows
+whose message can go into the recipient's running turn when the sender asks to steer.
+Set `--steered-by anyone|director|nobody` on `moxi comms claude`, `codex`, `opencode`,
+`pi`, `acp` and `terminal`, or set `steered_by` on a `[codex]` or `[opencode]` roster row.
 
 | whose message goes into the running turn | `anyone` | `director` | `nobody` |
 |---|---|---|---|
@@ -80,9 +81,16 @@ Any other message isn't refused: it waits for the turn's end, like mail sent wit
 are. Without `--lead`, it is the agent whose session ran the launch command, which that
 session's adapter proves; a launch from your own terminal has none, and `--lead ""` says
 there is none. A lead's messages stay information. The launch prints a `steered by` line
-with the value and the names it comes to. The setting holds for the session, `/clear`
-included; a later launch, a resume too, says it again. A launch without `--steered-by` lets
-every sender steer.
+with the value and the names it comes to. The setting holds for the session, including
+across `/clear`. Sessions already running without a steering stamp keep their original
+behavior until the next launch, even if their adapter is replaced.
+
+A launcher resume or relaunch keeps the lead from its launch record. If the record has
+no lead, the default lets the operator and configured directors steer, along with the
+operator's words and the agent's own helper as shown above. Launch the agent anew from
+its lead's session to record that lead. For a fresh launch, you can also name a
+`director` in its preset or set `steered_by = "anyone"` to let every verified sender
+steer.
 
 The session's adapter tells comms its setting, so a send with `--steer` prints a
 `NOTE:` for each recipient whose setting keeps the sender out, or whose session takes no
@@ -101,8 +109,8 @@ setting is kept, stamped into the session's environment and printed, with `takes
 message mid-turn` on its line. That is so for OpenCode, for a tool in your own terminal
 (`moxi comms terminal`), and for an ACP session whose harness's ACP profile in turns
 offers no `steer`. On `moxi comms terminal` both flags go before the `--`; the words after
-it are the tool's own. A roster row's lead is its own `directors`; a row with `steered_by`
-and none of its own is led by the agent whose session ran the roster launch. An older
+it are the tool's own. A roster row uses its declared `directors`. For a row without
+declared directors, the lead is the agent whose session ran the roster launch, if any. An older
 comms refuses a roster row that carries `steered_by`, as it refuses any key it doesn't
 know.
 
@@ -111,11 +119,17 @@ know.
 Linux or macOS, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows a
 part of comms works:
 
+- **Linux.** If comms reports a locked Secret Service keyring, open it in your desktop
+  keyring manager. For GNOME Keyring, you can also run
+  `gnome-keyring-daemon --replace --unlock --components=secrets` with
+  `GNOME_KEYRING_CONTROL` set and supply the password on standard input. Check that
+  the collection's `Locked` property is false before retrying. The command can exit
+  successfully with a wrong password.
 - **macOS.** The daemon under launchd, mail between two Claude Code sessions, and a lost
   adapter's replacement have been checked on a real Mac. Not checked there yet: that the
   daemon comes back after you log out and in, and the keychain in a desktop login. Over
-  SSH the login keychain can be locked, so a step that writes a credential to it fails:
-  run `security unlock-keychain` in that SSH session, then try again.
+  SSH the login keychain can be locked. If comms reports the lock, run
+  `security unlock-keychain` in that SSH session, then retry the command.
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
   session, holds its name, replaces a lost adapter and ends with its console, but mail
   into the session isn't proved there yet. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on

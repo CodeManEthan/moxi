@@ -1,8 +1,8 @@
 """The shared runner for a harness's own usage command.
 
 One reader per harness runs that harness's usage command and decodes its reply
-into readings. Every reader shares this runner: the version check before every
-run, the run through `moxi.proc.run(..., leave_tree=True)`, the `commands/`
+into limits. Every reader shares this runner: the version check before every
+run, the run through `moxi.proc.run`, the `commands/`
 folder the command starts in, the deadlines, and the outcome words below. A
 reader is one row of `READERS`: its harness, the command's arguments after the
 program, the first version known to have the command, the settings that say how
@@ -10,7 +10,10 @@ often it runs and that turn it off, any extra environment variables and flags,
 the environment variables it drops, its decoder, and the refusals it knows by
 name in the command's stderr. A row may give its own words for any outcome
 (`reasons`), naming `{program}`, `{name}`, `{version}`, `{min}`, `{terminal}` and
-`{detail}`.
+`{detail}` and `{exit_code}`. A row that supplies `stdin` runs its usage command
+with that input, and the deadline ends the process tree. Other commands use
+`leave_tree`. A row with `account_env` can select any account's environment.
+Claude's direct answers use their own table.
 
 A row with `terminal` set reads a screen in place of a command: the runner first asks
 the core whether a private terminal can be opened (`NO_TERMINAL` when not, with no
@@ -47,19 +50,24 @@ import shutil
 import signal
 import subprocess
 import threading
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from moxi import proc
 
 from . import antigravity_limits
+from . import claude_limits
 from . import muse_limits
 from . import readings as store
-from .harnesses import ANTIGRAVITY, MUSE
+from .harnesses import ANTIGRAVITY, CLAUDE, MUSE
 from .readings import Reading
+
+if TYPE_CHECKING:
+    import sqlite3
 
 log = logging.getLogger("moxi.usage")
 
@@ -135,6 +143,9 @@ class Reader:
     reasons: Mapping[str, str] = field(default_factory=dict)
     terminal: Callable[..., Any] | None = None
     signed_in: Callable[[Mapping[str, str], Path], bool] | None = None
+    stdin: str | None = None
+    account_env: Callable[[str, Mapping[str, str] | None], dict[str, str]] | None = None
+    keep_answer: Callable[[sqlite3.Connection, str, Iterable[Reading]], int | None] | None = None
 
 
 def _no_decode(stdout: Any, **_: Any) -> Decoded:  # noqa: ARG001 - a screen row decodes no stdout
@@ -198,17 +209,44 @@ GROK_READER = Reader(
 
 #: The readers, one per harness. A harness reader adds its row here.
 READERS: tuple[Reader, ...] = (
-    Reader(harness=MUSE, args=("usage", "--json"), min_version=(1, 5, 0),
-           pull_after_key="limits.muse_pull_after_s", switch_key="limits.pull_muse",
-           source=muse_limits.SOURCE, decode=muse_limits.decode,
-           extra_env={"MUSE_NO_AUTO_UPDATE": "1"}, drop_env=("META_API_KEY",),
-           refusal_reasons={muse_limits.NO_DATA: muse_limits.NO_DATA_REASON}),
     Reader(harness=ANTIGRAVITY, args=("usage", "--json"), min_version=(1, 5, 22),
            pull_after_key="limits.antigravity_pull_after_s",
            switch_key="limits.pull_antigravity",
            source=antigravity_limits.SOURCE, decode=antigravity_limits.decode,
            extra_env={"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}),
+    Reader(
+        harness=CLAUDE,
+        args=("-p", "--input-format", "stream-json", "--output-format", "stream-json",
+              "--verbose", "--safe-mode", "--setting-sources", "",
+              "--no-session-persistence", "--tools", ""),
+        min_version=(2, 1, 353), pull_after_key="limits.claude_pull_after_s",
+        switch_key="limits.pull_claude", source=store.CLAUDE_USAGE,
+        decode=claude_limits.decode, stdin=claude_limits.STDIN,
+        account_env=claude_limits.account_env, extra_env={"DISABLE_AUTOUPDATER": "1"},
+        keep_answer=store.keep_claude_answer,
+        reasons={
+            FAILED: "Claude Code exited {exit_code} when Moxi asked it for the account's limits",
+            NOT_SIGNED_IN: "this account is signed out; sign in with `claude auth login`",
+            NOT_STARTED: "Claude Code could not be started when Moxi asked for the account's limits",
+            TIMED_OUT: "Claude Code did not answer within 10 seconds when Moxi asked "
+                       "for the account's limits",
+            TOO_OLD: "{program} {version} is older than {min}, the oldest Moxi reads "
+                     "limits from; update Claude Code",
+            UNSUPPORTED: "Moxi can't read this Claude Code's answer about limits; "
+                         "a Claude Code update may have changed it",
+            claude_limits.NO_PLAN: "Claude Code gave no plan limits for this account: "
+                                   "it isn't signed in to a Claude plan, or its sign-in has run out",
+            claude_limits.OLD_ANSWER: "Claude Code got no new limits from Anthropic; it gets none "
+                                      "without a network, or when "
+                                      "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set",
+            claude_limits.WRONG_SIGNIN: "this account's folder is signed in to another account",
+        }),
     GROK_READER,
+    Reader(harness=MUSE, args=("usage", "--json"), min_version=(1, 5, 0),
+           pull_after_key="limits.muse_pull_after_s", switch_key="limits.pull_muse",
+           source=muse_limits.SOURCE, decode=muse_limits.decode,
+           extra_env={"MUSE_NO_AUTO_UPDATE": "1"}, drop_env=("META_API_KEY",),
+           refusal_reasons={muse_limits.NO_DATA: muse_limits.NO_DATA_REASON}),
 )
 
 
@@ -267,7 +305,7 @@ def reason_for(reader: Reader, outcome: str, *, env: Mapping[str, str] | None,
         minimum = ".".join(str(part) for part in reader.min_version)
         return reader.reasons[outcome].format(
             program=program, name=name, version=version, min=minimum, detail=detail,
-            terminal=proc.terminal_here() or "")
+            terminal=proc.terminal_here() or "", exit_code=exit_code)
     if outcome in reader.refusal_reasons:
         return reader.refusal_reasons[outcome]
     if outcome == TURNED_OFF:
@@ -322,8 +360,10 @@ def is_on(reader: Reader, settings: Any) -> bool:
     return bool(_setting(settings, reader.switch_key, default=True))
 
 
-def _child_env(reader: Reader, env: Mapping[str, str] | None) -> dict[str, str]:
-    child = dict(os.environ if env is None else env)
+def _child_env(reader: Reader, usage_account_id: str,
+               env: Mapping[str, str] | None) -> dict[str, str]:
+    child = (dict(os.environ if env is None else env) if reader.account_env is None
+             else reader.account_env(usage_account_id, env))
     for name in reader.drop_env:
         child.pop(name, None)
     child.update(reader.extra_env)
@@ -346,7 +386,11 @@ def _text(data: Any) -> str:
 
 
 def _run(argv: list[str], *, timeout_s: float, env: Mapping[str, str],
-         cwd: Path, on_start: Callable[[Any], None] | None) -> subprocess.CompletedProcess:
+         cwd: Path, on_start: Callable[[Any], None] | None,
+         stdin: str | None = None) -> subprocess.CompletedProcess:
+    if stdin is not None:
+        return proc.run(argv, timeout_s=timeout_s, env=env, cwd=cwd, on_start=on_start,
+                        stdin_data=stdin.encode("utf-8"), no_window=True)
     return proc.run(argv, timeout_s=timeout_s, env=env, cwd=cwd,
                     leave_tree=True, on_start=on_start)
 
@@ -403,12 +447,20 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
 
     program = program_name(reader, env)
     try:
+        if reader.harness == CLAUDE:
+            conn = store.open_store(env)
+            try:
+                refusal = claude_limits.refusal(conn, usage_account_id, now=now, env=env)
+            finally:
+                conn.close()
+            if refusal is not None:
+                return failed(refusal)
         found = _resolve(reader, env)
         if found is None:
             return failed(NOT_INSTALLED)
         if reader.terminal is not None and proc.terminal_here() is not None:
             return failed(NO_TERMINAL)
-        child_env = _child_env(reader, env)
+        child_env = _child_env(reader, usage_account_id, env)
         cwd = commands_dir(env)
         if reader.signed_in is not None and not reader.signed_in(child_env, cwd):
             return failed(NOT_SIGNED_IN)
@@ -439,9 +491,12 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
                                 is_stopped=is_stopped, done=done, failed=failed,
                                 interrupted=interrupted, version=version)
         argv = [found, *reader.args, *reader.extra_flags]
+        decode_context = {}
+        if reader.harness == CLAUDE:
+            decode_context = {"started_at": time.time(), "child_env": child_env}
         try:
             run = _run(argv, timeout_s=COMMAND_TIMEOUT_S, env=child_env, cwd=cwd,
-                       on_start=guarded_on_start)
+                       on_start=guarded_on_start, stdin=reader.stdin)
         except subprocess.TimeoutExpired:
             return interrupted() if is_stopped() else failed(
                 TIMED_OUT, version=version, version_ok=True)
@@ -461,7 +516,7 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
         try:
             decoded = reader.decode(run.stdout, observed_at=now,
                                     usage_account_id=usage_account_id,
-                                    source_root=source_root)
+                                    source_root=source_root, **decode_context)
         except Exception:  # noqa: BLE001 - a decoder's failure is its outcome
             log.warning("usage command read failed: %s %s", reader.harness, UNSUPPORTED)
             return failed(UNSUPPORTED, version=version, version_ok=True,
@@ -477,9 +532,15 @@ def read_one(reader: Reader, *, usage_account_id: str, source_root: str,
                    for reading in decoded.readings]
         conn = store.open_store(env)
         try:
-            added = store.store(conn, stamped, now=now, days=days, env=env)
+            if reader.keep_answer is not None:
+                added = reader.keep_answer(conn, usage_account_id, stamped)
+            else:
+                added = store.store(conn, stamped, now=now, days=days, env=env)
         finally:
             conn.close()
+        if added is None:
+            return failed(claude_limits.WRONG_SIGNIN, version=version, version_ok=True,
+                          exit_code=run.returncode)
         notes = tuple(f"{program} usage left out {part}" for part in decoded.left_out)
         return done(CommandRead(harness=reader.harness, outcome=OK,
                                 exit_code=run.returncode, version=version,

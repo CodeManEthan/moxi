@@ -5,9 +5,13 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
+import textwrap
+import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -15,8 +19,11 @@ from conftest import write_config
 from moxi import doctor as moxi_doctor
 from moxi import modules
 from moxi import proc as moxi_proc
+from moxi.cli import main as moxi_main
+from moxi_dev.testing import PROC_WAIT_S, console_script, short_root, wait_for
 from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, held_copy,
-                        hooktimes, listeners, module, opencode, opencode_plugin, pi_setup)
+                        grok_user, hooktimes, listeners, module, opencode, opencode_plugin,
+                        pi_setup)
 from moxi_turns.acp import profiles
 
 
@@ -68,6 +75,259 @@ def registry(monkeypatch):
     return holder
 
 
+@pytest.fixture
+def doctor_commands(monkeypatch, no_harnesses):
+    from moxi_turns import claude_setup
+
+    commands = ("claude", "opencode")
+    monkeypatch.setattr(claude_setup, "_claude", lambda: commands[0])
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: commands[1])
+    monkeypatch.setattr(doctor, "_found_command",
+                        lambda word: word if word in commands else None)
+    monkeypatch.setattr(doctor.os, "cpu_count", lambda: 8)
+    return claude_setup
+
+
+def test_version_commands_start_side_by_side_once_per_doctor(
+    doctor_commands, monkeypatch, turns_env,
+):
+    write_config(turns_env, "[guards]\nremoval = true\n")
+    opencode_plugin.place()
+    target = opencode_plugin.plugin_dir() / opencode_plugin.PLUGIN_FILE
+    both = threading.Barrier(2)
+    calls = []
+
+    def answer(argv, **kwargs):
+        cmd = tuple(argv)
+        calls.append(cmd)
+        if cmd in (("claude", "--version"), ("opencode", "--version")):
+            both.wait(timeout=3)
+        output = {"claude": b"2.1.296 (Claude Code)", "opencode": b"1.19.5"}
+        if cmd == ("opencode", "debug", "config"):
+            stdout = json.dumps({"plugin_origins": [{"spec": target.as_uri()}]}).encode()
+        else:
+            stdout = b"[]" if "plugin" in argv else output[argv[0]]
+        return types.SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
+
+    monkeypatch.setattr(moxi_proc, "run", answer)
+    monkeypatch.setattr(doctor_commands, "_run", lambda argv: types.SimpleNamespace(
+        returncode=0, stdout=answer(argv).stdout.decode(), stderr=""))
+    rows = rows_by_name()
+    assert rows["claude code"].state == "ok"
+    assert rows["OpenCode binary (experimental host)"].state == "ok"
+    assert rows["ACP opencode"].state == "ok"
+    assert rows[opencode_plugin.ROW].state == "ok"
+    assert sorted(calls) == [
+        ("claude", "--version"), ("claude", "plugin", "list", "--json"),
+        ("opencode", "--version"), ("opencode", "debug", "config")]
+
+
+@pytest.fixture
+def expire_probes_after(monkeypatch):
+    """Advance the doctor's clock after the test sees the stalled probe start."""
+    def arrange(ready):
+        expired = threading.Event()
+        start = doctor._start_reads
+        began = time.monotonic()
+        deadline_s = 1.0
+        clock = types.SimpleNamespace(
+            monotonic=lambda: began + (deadline_s if expired.is_set() else 0),
+            time=time.time, perf_counter=time.perf_counter)
+        # Codex's hook row reads the doctor's deadline too, so both share one clock.
+        monkeypatch.setattr(doctor, "time", clock)
+        monkeypatch.setattr(codex_user, "time", clock)
+        monkeypatch.setattr(doctor, "PROBES_DEADLINE_S", deadline_s)
+
+        def start_and_expire(settings, reads):
+            ahead = start(settings, reads)
+            ready()
+            expired.set()
+            return ahead
+
+        monkeypatch.setattr(doctor, "_start_reads", start_and_expire)
+
+    return arrange
+
+
+@pytest.mark.parametrize(("probe", "late_names"), [
+    ("claude version", ("claude code",)),
+    ("opencode version", ("ACP opencode", "OpenCode binary (experimental host)",
+                          opencode_plugin.ROW)),
+    ("opencode plugin", (opencode_plugin.ROW,)),
+    ("grok", (grok_user.ROW, grok_user.RUN_ROW)),
+    ("codex run", (codex_user.RUN_ROW,)),
+])
+def test_the_core_doctor_keeps_turns_rows_with_an_unanswered_command(
+    doctor_commands, monkeypatch, capsys, probe, late_names, tmp_path, expire_probes_after,
+):
+    release = threading.Event()
+    blocked = ("ACP opencode",) if probe == "opencode version" else late_names
+    entered = {name: threading.Event() for name in blocked}
+    finished = {name: threading.Event() for name in blocked}
+    opencode_plugin.place()
+    plugin = opencode_plugin.plugin_dir() / opencode_plugin.PLUGIN_FILE
+
+    def stall(name):
+        if not release.is_set():
+            entered[name].set()
+            try:
+                release.wait(PROC_WAIT_S)
+            finally:
+                finished[name].set()
+
+    def open_version(argv, **kwargs):
+        if "--version" in argv:
+            if probe == "opencode version":
+                stall("ACP opencode")
+            stdout = b"1.19.5"
+        else:
+            if probe == "opencode plugin":
+                stall(opencode_plugin.ROW)
+            stdout = json.dumps({"plugin_origins": [{"spec": plugin.as_uri()}]}).encode()
+        return types.SimpleNamespace(returncode=0, stdout=stdout, stderr=b"")
+
+    def claude(argv):
+        if probe == "claude version" and "--version" in argv:
+            stall("claude code")
+        return types.SimpleNamespace(
+            returncode=0, stdout="[]" if "plugin" in argv else "2.1.296 (Claude Code)", stderr="")
+
+    def grok(name):
+        stall(name)
+        return moxi_doctor.Row("turns", name, "ok", "Grok answered")
+
+    def codex_run(env):
+        stall(codex_user.RUN_ROW)
+        return True, "Codex hook ran"
+
+    monkeypatch.setattr(moxi_proc, "run", open_version)
+    monkeypatch.setattr(doctor_commands, "_run", claude)
+    if probe == "grok":
+        monkeypatch.setattr(grok_user, "row", lambda: grok(grok_user.ROW))
+        monkeypatch.setattr(grok_user, "run_row", lambda: grok(grok_user.RUN_ROW))
+    if probe == "codex run":
+        monkeypatch.setenv(codex_user.CODEX_HOME_ENV, str(tmp_path / "codex"))
+        monkeypatch.setattr(codex_user, "find_program", lambda env=None: "stand-in")
+        monkeypatch.setattr(codex_user, "ask", lambda *args, **kwargs: {})
+        monkeypatch.setattr(codex_user, "run_check", codex_run)
+        codex_user.place()
+    release.set()
+    expected = [name for name in rows_by_name() if name not in late_names]
+    release.clear()
+
+    def ready():
+        for name, event in entered.items():
+            assert event.wait(PROC_WAIT_S), name
+
+    expire_probes_after(ready)
+    try:
+        capsys.readouterr()
+        moxi_main(["doctor", "turns", "--json"])
+        rows = json.loads(capsys.readouterr().out)
+        by_name = {row["name"]: row for row in rows if row["module"] == "turns"}
+        assert "DOCTOR" not in by_name, by_name.get("DOCTOR")
+        for name in late_names:
+            late = by_name.pop(name)
+            assert late["state"] == "warn", late
+            assert late.get("problem") and late.get("fix_words"), late
+            assert late["fix_command"] == "moxi doctor turns"
+        assert [name for name in by_name if name in expected] == expected
+    finally:
+        release.set()
+        for name, event in entered.items():
+            if event.is_set():
+                assert finished[name].wait(PROC_WAIT_S)
+
+
+@pytest.mark.parametrize("probe", [
+    "claude code",
+    codex_user.ROW,
+    pytest.param(codex_user.RUN_ROW, marks=pytest.mark.skipif(
+        os.name != "nt", reason="a prequoted command uses a Windows job")),
+])
+def test_a_probe_the_doctor_gives_up_on_ends_its_child(
+        doctor_commands, monkeypatch, tmp_path, probe, capsys, expire_probes_after):
+    from moxi_turns import codex_appserver
+
+    ready, release = (tmp_path / name for name in ("ready", "release"))
+    hold = textwrap.dedent(f"""\
+        import time
+        from pathlib import Path
+        release = Path({str(release)!r})
+        until = time.monotonic() + 50
+        while not release.exists() and time.monotonic() < until:
+            time.sleep(0.01)
+        """)
+    script = textwrap.dedent(f"""\
+        import os, subprocess, sys
+        from pathlib import Path
+        if sys.argv[1:2] == ["plugin"]:
+            print("[]")
+            raise SystemExit
+        child = subprocess.Popen([sys.executable, "-I", "-c", {hold!r}])
+        ready = Path({str(ready)!r})
+        staging = ready.with_suffix(".tmp")
+        staging.write_text(f"{{os.getpid()}} {{child.pid}}", encoding="utf-8")
+        staging.replace(ready)
+        """) + hold + "\nchild.wait()\n"
+    program = console_script(tmp_path, "stand-in", script)
+    let_read_finish = threading.Event()
+    monkeypatch.setattr(opencode, "resolve_binary", lambda path=None: None)
+    monkeypatch.setattr(doctor, "_found_command", lambda word: None)
+    if probe == "claude code":
+        monkeypatch.setattr(doctor_commands, "_claude", lambda: str(program))
+    else:
+        monkeypatch.setenv(codex_user.CODEX_HOME_ENV, str(tmp_path / "codex"))
+        monkeypatch.setattr(codex_user, "find_program", lambda env=None: str(program))
+        monkeypatch.setattr(codex_appserver, "program", lambda env=None: str(program))
+        codex_user.place()
+
+        def run_check(env):
+            if probe == codex_user.RUN_ROW:
+                doctor._probe_process(subprocess.list2cmdline([str(program)]),
+                                      timeout_s=60, env=dict(os.environ))
+            return True, "Codex hook ran"
+
+        monkeypatch.setattr(codex_user, "run_check", run_check)
+        if probe == codex_user.ROW:
+            # No socket is needed. Keep the app-server read pending until the test
+            # lets the reader proceed, even if the doctor has already ended it.
+            def no_socket(self, timeout):
+                let_read_finish.wait(PROC_WAIT_S * 2)
+                return False
+
+            monkeypatch.setattr(codex_appserver.AppServer, "wait_for_socket", no_socket)
+        else:
+            monkeypatch.setattr(codex_user, "ask", lambda *args, **kwargs: {})
+
+    processes = []
+
+    def started_children():
+        wait_for(ready.exists, timeout=PROC_WAIT_S)
+        for pid in ready.read_text(encoding="utf-8").split():
+            ident = moxi_proc.identity(int(pid))
+            assert ident is not None and moxi_proc.alive(ident)
+            processes.append(ident)
+
+    expire_probes_after(started_children)
+    try:
+        capsys.readouterr()
+        moxi_main(["doctor", "turns", "--json"])
+        rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)
+                if row["module"] == "turns"}
+        assert "DOCTOR" not in rows, rows.get("DOCTOR")
+        assert rows[probe]["state"] == "warn"
+        assert rows[probe]["fix_command"] == "moxi doctor turns"
+        assert len(processes) == 2
+        for ident in processes:
+            wait_for(lambda: not moxi_proc.alive(ident), timeout=PROC_WAIT_S)
+    finally:
+        release.touch()
+        let_read_finish.set()
+        for ident in processes:
+            wait_for(lambda: not moxi_proc.alive(ident), timeout=PROC_WAIT_S)
+
+
 def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
     from moxi_turns import claude_host
 
@@ -89,7 +349,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
     assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-                                         17})
+                                         17, 18})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -477,7 +737,7 @@ def test_the_codex_host_times_a_ping_from_its_stamp(monkeypatch, tmp_path):
         server = codex_hooks.IpcHookServer(
             Harness(), codex_hooks.hooks_name("codex-0123456789ab"), times=rec).start()
     else:
-        server = codex_hooks.HookServer(Harness(), tmp_path / "hooks.sock", times=rec).start()
+        server = codex_hooks.HookServer(Harness(), Path(short_root()) / "h.sock", times=rec).start()
     try:
         monkeypatch.setattr(codex_hooks, "_STARTED", time.time() - 0.25)
         for event, data in (("UserPromptSubmit", {"session_id": "thread-1"}),

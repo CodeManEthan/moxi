@@ -1,7 +1,6 @@
 """`--steered-by` and `--lead` on comms' wrappers for Claude Code, Codex, OpenCode and Pi:
 what a launch hands its adapter and its session's environment, who leads a launch that
-names nobody, what the launch prints, and that a launch with neither flag is what it is
-without them.
+names nobody, what the launch prints, and how a launch with neither flag defaults.
 
 `wrapped(harness, *flags)` runs a wrapper up to the point where it would start its
 adapter. What it would hand over then goes to a real adapter on the rig, with a turn
@@ -16,6 +15,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from test_api_operator_words import APP, held, stand
 from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are fixtures
     LEAD,
     OTHER,
@@ -24,7 +24,9 @@ from test_steered_adapters import (  # noqa: F401 -- `_warm` and `launched` are 
     WORKER,
     _warm,
     after_the_turn,
+    helper_reports,
     interrupt,
+    interrupt_as_app,
     is_waiting,
     launched,
     steered,
@@ -120,7 +122,7 @@ def test_the_sign_names_the_wrappers_that_take_the_flags():
     ("planner@global", "planner")])
 def test_both_values_reach_the_adapter_and_the_session_env(
         wrapped, harness, given, qualified):
-    at = wrapped(harness, "--steered-by", "director", "--lead", given)
+    at = wrapped(harness, f"--lead={given}")
     assert (at.steered_by, at.lead) == ("director", qualified)
     assert stamps(at.env) == ("director", qualified)
 
@@ -210,14 +212,14 @@ def test_a_wrapper_run_in_an_agents_shell_names_that_agent(
         rig, wrapped, monkeypatch, harness, scope, qualified):
     with rig.session_holding(SenderIdentity.for_agent("planner", scope)) as path:
         monkeypatch.setenv(claimhold.CLAIM_SOCKET_ENV, str(path))
-        at = wrapped(harness, "--steered-by", "director")
+        at = wrapped(harness)
     assert at.lead == qualified and stamps(at.env) == ("director", qualified)
     assert at.env.get(claimhold.CLAIM_SOCKET_ENV) != str(path)
 
 
 @pytest.mark.parametrize("harness", HARNESSES)
 def test_a_persons_own_terminal_names_nobody(wrapped, harness):
-    at = wrapped(harness, "--steered-by", "director")
+    at = wrapped(harness)
     assert at.lead is None and stamps(at.env) == ("director", None)
 
 
@@ -237,10 +239,9 @@ def test_an_env_that_only_claims_a_name_names_nobody(
 
 @pytest.mark.parametrize("harness", HARNESSES)
 @pytest.mark.parametrize("flags, lead", [
-    (("--steered-by", "director", "--lead", ""), None),
-    (("--steered-by", "director", "--lead", "herald"), "herald"),
-    (("--steered-by", "director", "--director", "main"), None),
-    ((), None)], ids=["an-empty-lead", "a-lead", "a-director", "no-flags"])
+    (("--lead=",), None),
+    (("--lead=herald",), "herald"),
+    (("--director", "main"), None)], ids=["an-empty-lead", "a-lead", "a-director"])
 def test_nobody_is_asked_who_runs_it(wrapped, asked, harness, flags, lead):
     assert wrapped(harness, *flags).lead == lead
     assert asked == []
@@ -248,7 +249,7 @@ def test_nobody_is_asked_who_runs_it(wrapped, asked, harness, flags, lead):
 
 @pytest.mark.parametrize("harness", HARNESSES)
 def test_a_launch_with_only_machine_wide_directors_asks(wrapped, asked, harness):
-    at = wrapped(harness, "--steered-by", "director")
+    at = wrapped(harness)
     assert at.of.directors == ["fleet-lead"] and at.lead == "planner"
     assert len(asked) == 1
 
@@ -256,10 +257,10 @@ def test_a_launch_with_only_machine_wide_directors_asks(wrapped, asked, harness)
 # --------------------------------------------------------------------------- to a running turn
 
 @pytest.mark.parametrize("harness", STEERED)
-def test_through_the_launch_the_lead_steers_and_another_agent_waits(
-        rig, wrapped, launched, harness):  # noqa: F811
-    at = launched(harness, of=wrapped(harness, "--steered-by", "director",
-                                      "--lead", LEAD).of)
+@pytest.mark.parametrize("flag", ["--lead", "--director"])
+def test_through_the_default_the_lead_or_director_steers_and_another_agent_waits(
+        rig, wrapped, launched, harness, flag):  # noqa: F811
+    at = launched(harness, of=wrapped(harness, f"{flag}={LEAD}").of)
     interrupt(rig, OTHER, "from another agent")
     assert is_waiting(at)
     interrupt(rig, LEAD, "from the lead")
@@ -279,10 +280,28 @@ def test_through_the_launch_the_operator_steers_whoever_leads(
     after_the_turn(at, "from the lead", before=1)
 
 
+@pytest.mark.parametrize("harness", STEERED)
+@pytest.mark.parametrize("sender", ["operator", "app", "helper"])
+def test_through_the_default_operator_words_and_the_agents_own_helper_can_steer(
+        rig, wrapped, launched, harness, sender):  # noqa: F811
+    if sender == "app":
+        stand(APP)
+        held(rig, APP)
+    at = launched(harness, of=wrapped(harness, f"--lead={LEAD}").of)
+    if sender == "operator":
+        interrupt_as_operator(rig, "from the operator")
+        steered(at, "from the operator")
+    elif sender == "app":
+        interrupt_as_app(rig)
+        steered(at, "The operator answered.")
+    else:
+        helper_reports("what the helper found")
+        steered(at, "what the helper found")
+
+
 def test_through_the_launch_opencode_takes_each_at_the_turns_end(
         rig, wrapped, launched):  # noqa: F811
-    at = launched("opencode", of=wrapped("opencode", "--steered-by", "director",
-                                         "--lead", LEAD).of)
+    at = launched("opencode", of=wrapped("opencode", f"--lead={LEAD}").of)
     interrupt(rig, LEAD, "from the lead")
     interrupt(rig, OTHER, "from another agent")
     after_the_turn(at, "from the lead", "from another agent")
@@ -291,7 +310,7 @@ def test_through_the_launch_opencode_takes_each_at_the_turns_end(
 # --------------------------------------------------------------------------- kept, and not kept
 
 def test_a_replaced_claude_adapter_keeps_both(rig, wrapped, launched):  # noqa: F811
-    env = wrapped("claude", "--steered-by", "director", "--lead", LEAD).env
+    env = wrapped("claude", f"--lead={LEAD}").env
     again = respawn.session_of(SESSION, env)
     assert (again.steered_by, again.lead) == ("director", LEAD)
     assert stamps(again.env({})) == ("director", LEAD)
@@ -342,8 +361,8 @@ def test_a_session_started_inside_the_agent_takes_neither_over(
     monkeypatch.setenv(api.LEAD_ENV, LEAD)
     own, passthrough = words
     at = wrapped(harness, *own, passthrough=passthrough)
-    assert (at.steered_by, at.lead) == (None, None)
-    assert stamps(at.env) == (None, None)
+    assert (at.steered_by, at.lead) == ("director", None)
+    assert stamps(at.env) == ("director", None)
 
 
 # --------------------------------------------------------------------------- the printout
@@ -370,8 +389,9 @@ ADDS = {"opencode": "; takes no message mid-turn"}
     "anyone", "nobody", "director-of-none", "the-lead", "the-machines-too",
     "a-lead-the-machine-names", "a-director"])
 def test_the_launch_says_who_may_steer(wrapped, harness, flags, says):
-    assert steering(wrapped(harness, *flags)) == [
-        f"  steered by {says}{ADDS.get(harness, '')}"]
+    at = wrapped(harness, *flags)
+    assert at.steered_by == at.env[api.STEERED_BY_ENV] == flags[1]
+    assert steering(at) == [f"  steered by {says}{ADDS.get(harness, '')}"]
 
 
 HEADLESS = ("--headless", "--brief", "go", "--exit", "idle=5m")
@@ -395,10 +415,9 @@ def test_a_turns_that_cant_say_what_a_harness_takes_adds_nothing(wrapped, monkey
 # --------------------------------------------------------------------------- neither flag
 
 @pytest.mark.parametrize("harness", HARNESSES)
-@pytest.mark.parametrize("flags", [(), ("--director", "main")],
-                         ids=["no-director", "a-director"])
-def test_a_launch_with_neither_flag_says_and_stamps_nothing(wrapped, harness, flags):
-    at = wrapped(harness, *flags)
-    assert (at.steered_by, at.lead) == (None, None)
-    assert not [var for var in at.env if var in STAMPS]
-    assert steering(at) == []
+def test_a_launch_with_neither_flag_stamps_and_prints_the_default(wrapped, harness):
+    at = wrapped(harness, "--no-policy-directors")
+    assert (at.steered_by, at.lead) == ("director", None)
+    assert stamps(at.env) == ("director", None)
+    assert steering(at) == [
+        f"  steered by director: nobody but the operator{ADDS.get(harness, '')}"]

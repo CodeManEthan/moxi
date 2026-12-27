@@ -456,6 +456,7 @@ def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
     # The percent is the percent USED, and the word says so: the harnesses' own apps
     # show what is left, and a bare number reads as that.
     # Of what else the reading said, only a spend limit's dollars are worth the line.
+    from .claude_limits import NO_WINDOW
     from .limits import NOT_REPORTED, dollars, format_reset
 
     shown = dollars(row.extra)
@@ -471,6 +472,8 @@ def _cell(row: Any, now: float, projection_minutes: float | None) -> str:
                 text += f" on a straight line over {_last_minutes(projection_minutes)}"
         return text + extra
     if row.state == "reset":
+        if row.reason == NO_WINDOW:
+            return f"{row.label} {row.reason}"
         if row.reason == NOT_REPORTED:
             return f"{row.label} not reported since {times.near(row.seen_at, now=now)}"
         return f"{row.label} reset since the last reading{extra}"

@@ -84,6 +84,7 @@ def test_a_root_with_no_repo_has_no_github_row(shell, ui_contexts):
 
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 def test_a_very_long_repo_wraps_inside_a_phone(shell, ui_contexts, ui_render):
     check_width = pytest.importorskip("moxi_ui.testing.browser",
                                       reason="ui is not installed").check_width

@@ -1744,8 +1744,8 @@ def adopt(from_owner: str, to_owner: str, placements: Iterable[Placed], *,
     `seeded=True` marks each new `handed` entry `"seeded": true`: the placement was made
     as `from_owner` only so that `to_owner` could take it, not by `from_owner`'s own
     install. A seeded entry skips and lapses as any other, but `moxi install` does not
-    count it as the module's own placement when it decides whether to ask its skills
-    question. An existing `handed` entry for the target is replaced, seeded or not as
+    count it as the module's own placement when it decides whether the module's skills
+    wait for `--skills`. An existing `handed` entry for the target is replaced, seeded or not as
     this call says. A seeded hand-over is never handed back: a target `to_owner` handed
     over seeded is refused with a line, "<name> was seeded; <its taker> removes it", and
     the rest go on: its taker removes it instead, so a placement made that way never

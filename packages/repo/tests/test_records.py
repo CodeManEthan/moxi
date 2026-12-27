@@ -11,6 +11,7 @@ from pathlib import Path
 
 import moxi.cli
 from moxi import doctor, paths
+from moxi.terminal import pasted_line
 
 from moxi_repo import _records, api, gitconf, run
 from moxi_repo.run import quote_arg
@@ -57,13 +58,43 @@ def test_one_record_per_key_the_newer_replacing_the_older(demo):
     commit(repo)
     assert left(repo, "demo/watch") == OPEN
     assert "watch recorded something" in doctor_records()[key(repo, "demo/watch")]["text"]
+    [row] = doctor_rows(f"record {key(repo, 'demo/watch')}")
+    assert row.problem == "A step in a Git hook reported a problem" and row.fix_command is None
     demo.act(watch="raise")
     change(repo, text="2\n")
     commit(repo)
     mine = [k for k in doctor_records() if k.endswith("::piece::demo/watch")]
     assert mine == [key(repo, "demo/watch")]
     assert "watch fell over" in doctor_records()[mine[0]]["text"]
+    [row] = doctor_rows(f"record {mine[0]}")
+    assert row.problem == "A step in a Git hook failed while it was running" and row.fix_command is None
     assert len(_records.ledger()) == 1
+
+
+def test_open_records_read_the_whole_fix_in_both_formats(demo):
+    repo = demo.repo("my notes")
+    common = gitconf.resolve(repo).common_dir
+    legacy = key(repo, "demo/lint")
+    parts = key(repo, "demo/watch")
+    old_fix = f"moxi repo git-hooks disable {quote_arg(repo)} demo/lint"
+    _records.open_record(legacy, cgd=common, kind="piece", subject={"piece": "demo/lint"},
+                         text="old record", fix=old_fix)
+    _records.open_record(parts, cgd=common, kind="piece", subject={"piece": "demo/watch"},
+                         text="new record")
+    path = paths.Layout("repo").state_dir() / doctor.RECORDS_FILE
+    held = doctor_records()
+    held[legacy].pop("problem")
+    path.write_text(json.dumps(held), encoding="utf-8")
+    command = ["moxi", "repo", "git-hooks", "disable", str(repo), "demo/watch"]
+    doctor.record("repo", "new record", key=parts, problem="A step in a Git hook failed",
+                  fix_words="Turn off the hook step", fix_command=command)
+
+    old, new = _records.open_of(common)
+    assert (old["key"], old["text"], old["fix"]) == (legacy, "old record", old_fix)
+    assert (new["key"], new["text"], new["fix"]) == (
+        parts, "new record", f"Turn off the hook step. Run: {pasted_line(command)}")
+    records = doctor_records()
+    assert old["at"] == records[legacy]["at"] and new["at"] == records[parts]["at"]
 
 
 def test_a_refuse_run_and_a_notice_run_each_clear_the_record(demo):
@@ -113,10 +144,11 @@ def test_a_hand_edit_of_enabled_is_cleared_by_the_sweep(demo):
     # judge reads only: the doctor's row stands until a verb sweeps.
     assert left(repo, "demo/lint") == OPEN
     [row] = problems("ledger ")
-    assert (row.state, row.name, row.fix) == (
+    assert (row.state, row.name, row.fix_command) == (
         "warn", f"ledger {key(repo, 'demo/lint')}",
         f"moxi repo git-hooks refresh {quote_arg(repo)}")
     assert row.detail == "its piece is disabled; the next sweep clears its record"
+    assert row.problem == "A disabled Git hook step still has an open doctor record"
     assert left(repo, "demo/lint") == OPEN
     api.add(repo)
     assert left(repo, "demo/lint") == set()
@@ -155,6 +187,8 @@ def test_a_flag_write_that_meets_a_held_config_lock(demo):
     assert (found.action, found.reason) == ("flag", "its piece has no recorded flag")
     [row] = problems("ledger ")
     assert row.state == "warn" and "no recorded flag" in row.detail
+    assert row.problem == "A Git hook step's configuration is missing the marker for its open record"
+    assert row.fix_command == pasted_line(["moxi", "repo", "git-hooks", "refresh", str(repo)])
     lock.unlink()
     # The repo's next committer pass sets the flag, from its record part's sweep.
     import moxi_repo
@@ -195,6 +229,8 @@ def test_a_cleared_record_then_a_good_run_leaves_nothing(demo):
     [row] = [r for r in doctor_rows() if r.name == f"record {key(repo, 'demo/lint')}"]
     assert row.state == "fail" and row.fix.endswith(
         f"then: moxi doctor --clear repo {shlex.quote(key(repo, 'demo/lint'))}")
+    assert row.problem == "A step in a Git hook failed while it was running"
+    assert row.fix_command is None
     assert moxi.cli.main(["doctor", "--clear", "repo", key(repo, "demo/lint")]) == 0
     assert left(repo, "demo/lint") == {"ledger", "flag"}
     demo.act(lint="ok")
@@ -259,11 +295,14 @@ def test_a_deleted_repo_shows_in_judge_then_the_sweep_clears_it(demo):
     assert gone in doctor_records()
     # The doctor's warn row, until the sweep or `remove` on the old path.
     [row] = problems("ledger ")
-    assert (row.name, row.state, row.fix) == (
+    assert (row.name, row.state, row.fix_command) == (
         f"ledger {gone}", "warn", f"moxi repo git-hooks remove {quote_arg(repo)}")
     assert row.detail == f"its repo {repo} is gone; the next sweep clears its record"
-    assert any(r.name == f"hooks {repo}" and "no longer a git work tree" in r.detail
-               for r in problems())
+    assert row.problem == "A missing repository still has an open doctor record"
+    [hooks] = problems(f"hooks {repo}")
+    assert "no longer a git work tree" in hooks.detail
+    assert hooks.problem == "Moxi cannot open a Git work tree for an indexed repository"
+    assert hooks.fix_command == row.fix_command
     swept = _records.sweep()
     assert [f.key for f in swept] == [gone]
     assert set(_records.ledger()) == {kept} and set(doctor_records()) == {kept}

@@ -132,8 +132,22 @@ def test_claude_code_reads_each_place_in_order_with_its_scope(place):
     ]
     assert answer.is_known and not answer.at_least and answer.gaps == ()
     assert answer.total_chars == sum(one.chars for one in answer.files)
-    assert answer.total_tokens == startcost.rounded_tokens(answer.total_chars)
-    assert all(one.tokens == startcost.rounded_tokens(one.chars) for one in answer.files)
+    assert answer.total_tokens == startcost.rounded_tokens(answer.total_chars, "claude")
+    assert all(one.tokens == startcost.rounded_tokens(one.chars, "claude")
+               for one in answer.files)
+
+
+@pytest.mark.parametrize(("harness", "filename", "tokens"), [
+    ("claude", "CLAUDE.md", (100, 200, 300)),
+    ("codex", "AGENTS.md", (75, 150, 230)),
+])
+def test_the_tools_rate_counts_own_files_and_their_total(place, harness, filename, tokens):
+    home_file = place.write(place.home / f".{harness}" / filename, "a" * 300)
+    project_file = place.write(place.project / filename, "b" * 600)
+    answer = place.ask(harness)
+    assert place.listed(answer) == [(home_file, EVERY, 300), (project_file, THIS, 600)]
+    assert answer.total_chars == 900
+    assert tuple(one.tokens for one in answer.files) + (answer.total_tokens,) == tokens
 
 
 def test_a_dir_under_the_home_lists_claude_codes_own_files_once(place):

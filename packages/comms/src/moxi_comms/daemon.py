@@ -2843,14 +2843,38 @@ class Daemon:
                       cache_reason=clock.reason, cache_ttl=clock.ttl_s,
                       cache_key=clock.key, cache_code=clock.code)
         if steer:
-            steers, steers_not = self._steers(frame.get("steer"), *told, at=now)
+            asked = frame.get("steer")
+            steering, takes_steer, _ = told
+            author = (self._steer_author(asked, at=now)
+                      if steering is not None and takes_steer is not False else None)
+            steers, steers_not = self._steers(*told, author=author,
+                                             has_operator_words=isinstance(asked, dict)
+                                             and asked.get("words") is True)
             answer["steers"] = steers
             if steers is False:
                 answer["steers_not"] = steers_not
         return answer
 
-    def _steers(self, asked, steering, takes_steer, endpoint, *, at: float) -> tuple:
-        """`(steers, steers_not)` for a sender's question `asked` about one binding, by
+    def _steering_query(self, frame: dict) -> dict:
+        """One sender's steering verdicts for live agent sessions. As with `session`,
+        this is a read, and the recipient's adapter decides when a message comes."""
+        sender = frame.get("sender")
+        author = self._steer_author({"sender": sender}, at=self.clock())
+        if author is None:
+            return {"steers": {}}
+        with self._lock:
+            bindings = [(b.qualified, b.steering, b.takes_steer, b.endpoint)
+                        for b in self.bindings.values()
+                        if b.session_id and not _pulls(b) and b.qualified != OPERATOR_NAME
+                        and b.steering and b.steering["steered_by"] is not None]
+        return {"steers": {name: self._steers(steering, takes_steer, endpoint,
+                                             author=author)[0]
+                           for name, steering, takes_steer, endpoint in bindings}}
+
+    @staticmethod
+    def _steers(steering, takes_steer, endpoint, *, author,
+                has_operator_words: bool = False) -> tuple:
+        """`(steers, steers_not)` for one sender about one binding, by
         what its adapter told (`steering`, `takes_steer`) and its `endpoint`, in this
         order:
 
@@ -2869,13 +2893,12 @@ class Daemon:
             return False, STEERS_NOT_HARNESS
         if steering is None:
             return None, None
-        author = self._steer_author(asked, at=at)
         if author is None:
             return None, None
         if not directors_mod.may_steer(
                 author, steering["steered_by"], directors=steering["directors"],
                 policy=steering["policy_directors"], lead=steering["lead"],
-                has_operator_words=asked.get("words") is True):
+                has_operator_words=has_operator_words):
             return False, steering["steered_by"]
         if takes_steer is None or endpoint is False:
             return None, None
@@ -5267,9 +5290,25 @@ class DaemonStopping(Exception):
 
 
 #: The read methods: any client may call them, and they take no connection.
-READS = ("resolve", "agents", "session", "owner", "asks", "owed", "readable", "explain",
-         "binding_window", "attributed_message", "rooms", "message", "history", "max_id",
-         "last_digest", "replies_to")
+READS = (
+    "agents",
+    "asks",
+    "attributed_message",
+    "binding_window",
+    "explain",
+    "history",
+    "last_digest",
+    "max_id",
+    "message",
+    "owed",
+    "owner",
+    "readable",
+    "replies_to",
+    "resolve",
+    "rooms",
+    "session",
+    "steering",
+)
 
 
 class Refusal(Exception):

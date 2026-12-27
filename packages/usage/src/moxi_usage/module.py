@@ -138,7 +138,8 @@ RESERVED_NAMES = ["usage"]
 TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
                      "switch": "notices.enabled",
                      "doc": "announce configured limit marks and resets"}}
-#: The install question: the worker ceiling's switch, asked as "usage: <text>? [y/N]".
+#: The install's one choice: the worker ceiling's switch, which an install leaves off and
+#: lists, asking nothing.
 QUESTIONS = {
     "ceiling.enabled": "the worker ceiling (warn a subagent, then refuse its tools except to "
                   "hand off, once its context grows past ceiling.warn_tokens and "

@@ -397,14 +397,15 @@ def _named_agent(args, cwd: str) -> codex_roster.CodexAgent:
         # The box's policy directors join the launch's own here, once (`effective`).
         directors, policy = directors_mod.effective(args.director, cfg, own=qualified,
                                                     use_policy=takes)
-        lead = lead_for(args.steered_by, args.lead, directors, policy)
+        steered_by = directors_mod.launch_steered_by(args.steered_by)
+        lead = lead_for(steered_by, args.lead, directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None
     return codex_roster.CodexAgent(
         qualified=qualified, name=args.name, scope=scope, cwd=cwd,
         thread_file=codex_threads_dir() / f"{qualified}.json", sandbox=None,
         directors=list(directors), policy_directors=list(policy),
-        takes_policy_directors=takes, steered_by=args.steered_by, lead=lead)
+        takes_policy_directors=takes, steered_by=steered_by, lead=lead)
 
 
 def headless_plan(args) -> tuple:
@@ -461,6 +462,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None) -> Launch:
             agent = roster.require(args.identity)
         except ConfigError as exc:
             raise Refused(str(exc)) from None
+        agent.steered_by = directors_mod.launch_steered_by(agent.steered_by)
         agent.lead = roster_rows.row_lead(agent)
         source, window, settings = roster.source, bool(args.window), row_flags(agent)
         cwd = str(agent.cwd)

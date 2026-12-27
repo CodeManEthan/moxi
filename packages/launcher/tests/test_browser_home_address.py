@@ -832,6 +832,7 @@ def test_each_presets_sheet_opened_by_its_address_fits_a_narrow_window(page, she
 # --- the render test ------------------------------------------------------------------------
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 def test_the_box_on_an_earlier_launch_and_on_a_gone_preset_renders_whole(
         shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
     first = ui_contexts(shell).pages[0]

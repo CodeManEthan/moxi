@@ -42,7 +42,6 @@ WALK_S = 16.0
 #: The harnesses memory indexes.
 HARNESSES = ("claude", "codex", "opencode", "pi", "grok", "muse", "antigravity", "copilot")
 
-NO_INDEX = ("memory's index isn't built yet; run moxi memory reindex at the machine.")
 UNREADABLE = "memory's index can't be read right now; moxi doctor memory says why."
 TOO_OLD = ("memory's index is from before this version; it is updated when memory next "
            "writes to it.")
@@ -251,11 +250,18 @@ class Searcher:
                            scratch=args.get("scratch") is True,
                            forks=args.get("forks") is True,
                            limit=int(args.get("limit", LIMIT_DEFAULT)))
+        from .. import search
+
+        scope = search.old_session_scope(env)
         try:
             walked = walk.walk(query, redact=redact, deadline=started + WALK_S,
-                               sessions=sessions, env=env, clock=self.clock)
+                               sessions=sessions, env=env, scope=scope, clock=self.clock)
         except index.IndexMissing:
-            return refuse("no-index", NO_INDEX)
+            reason, command = search.missing_index(scope, env)
+            shown = redact(command, between=walk.path_cut(sessions, env))
+            text = reason if shown == UNSCANNED else f"{reason} Run {shown}."
+            off = scope.exclusion_note(offer_enable=False)
+            return refuse("no-index", f"{text} {off}" if off else text)
         except walk.SchemaTooOld:
             return refuse("index-unreadable", TOO_OLD)
         except index.IndexUnreadable:
@@ -277,6 +283,10 @@ class Searcher:
                 notes.append(shown)
         if hits:
             notes.insert(0, "read_session opens a hit's session around its time.")
+        else:
+            off = scope.exclusion_note(offer_enable=True)
+            if off:
+                notes.append(off)
         unscanned = walked.unscanned + joined_unscanned + note_unscanned
         logged.update(hits=len(hits), hits_dropped=walked.dropped,
                       unscanned=unscanned, redactions=redact.redactions,

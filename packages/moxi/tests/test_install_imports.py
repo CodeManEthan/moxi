@@ -5,7 +5,8 @@ the parent first imports after it would then come from a package folder that has
 or gone. Each case runs a fresh interpreter through `moxi.cli.main`, as a person runs the
 command, with fakes only where the process meets the world: uv found on PATH, the uv
 call (`install.run`) and the `uv --version` it is checked with, the fresh processes that
-read the environment (`install.snapshot`, `install.left_count`), the settle child's start
+read the environment (`install.snapshot`) and the list of choices
+(`install.choice_list`), the settle child's start
 (`_settle._start`, so `run_settle` and `child_argv` really run), the editable mark this
 suite's own moxi carries, and the environment's prefix (the test's own) with, for the uv
 tool environment, its receipt. The fake uv call records which moxi modules are loaded,
@@ -87,7 +88,7 @@ DRIVER = textwrap.dedent("""\
     install.install_env = install_env
     install.run = run
     install.snapshot = snapshot
-    install.left_count = lambda python, modules: 0
+    install.choice_list = lambda python, request: {"lines": [], "text": "the list"}
     _settle._start = lambda argv, env, fd: Child()
 
     from moxi import cli

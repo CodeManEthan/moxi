@@ -948,7 +948,8 @@ def test_config_show_json_lists_switch_table_entries_in_the_file_and_named(w, ca
     assert rows["switch_table"] is True and "declarations" not in rows
     assert rows["entries"] == [
         {"name": "asked", "value": False, "source": "default", "named_by": ["question"],
-         "install": {"question": "Ask?", "answered": False, "suggested": False}},
+         "install": {"question": "Ask?", "answered": False, "suggested": False,
+                     "settled": False}},
         {"name": "backup", "value": False, "source": "default",
          "named_by": ["wrap:backup.timer"], "install": None},
         {"name": "late", "value": False, "source": "default", "named_by": ["timer:late"],
@@ -957,7 +958,8 @@ def test_config_show_json_lists_switch_table_entries_in_the_file_and_named(w, ca
          "install": None},
         {"name": "snap", "value": False, "source": "default",
          "named_by": ["timer:snap", "question"],
-         "install": {"question": "Snapshots?", "answered": False, "suggested": False}},
+         "install": {"question": "Snapshots?", "answered": False, "suggested": False,
+                     "settled": False}},
         {"name": "stray", "value": False, "source": "file", "named_by": [], "install": None},
     ]
 
