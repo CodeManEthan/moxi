@@ -72,7 +72,9 @@ def ui_page(shell, ui_times, ui_contexts):
 def open_panel(page, route=""):
     page.goto(f"/m/rounds/{route}")
     panel = page.locator("#moxi-panel > moxi-rounds-page")
-    expect(panel.get_by_text("Open rounds")).to_be_visible()
+    expand = panel.get_by_role("button", name="Expand all")
+    expect(expand).to_be_visible()
+    expand.evaluate("el => el.click()")
     return panel
 
 

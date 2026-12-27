@@ -263,6 +263,7 @@ test("a decision not put to the operator is neither walked nor counted", () => {
 test("addresses both ways, each segment encoded", () => {
   const cases = [
     [{ kind: "round", round: "kestrel/billing-export" }, "round/kestrel/billing-export"],
+    [{ kind: "card", round: "kestrel/billing-export" }, "card/kestrel/billing-export"],
     [{ kind: "switch", round: "kestrel/billing-export", switch: "N19" }, "switch/kestrel/billing-export/N19"],
     [{ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }, "step/kestrel/a/check/B1"],
     [{ kind: "step", round: "kestrel/a", column: "design", stage: null }, "step/kestrel/a/design"],
@@ -291,7 +292,9 @@ test("addresses both ways, each segment encoded", () => {
 test("an address's record query, and what the foot says when it is no longer open", () => {
   assert.equal(recordQuery({ kind: "step", round: "kestrel/a", column: "check", stage: "B1" }),
                "api/record?what=step&round=kestrel%2Fa&column=check&stage=B1");
-  assert.equal(recordQuery({ kind: "round", round: "kestrel/a" }), "api/record?what=card&round=kestrel%2Fa");
+  assert.equal(recordQuery({ kind: "round", round: "kestrel/a" }), null);
+  assert.equal(recordQuery({ kind: "card", round: "kestrel/a" }), "api/record?what=card&round=kestrel%2Fa");
+  assert.equal(recordQuery({ kind: "switch", round: "kestrel/a", switch: "N1" }), "api/record?what=card&round=kestrel%2Fa");
   assert.equal(recordQuery({ kind: "question", holder: "kestrel", id: "Q9" }), "api/record?what=question&round=kestrel&id=Q9");
   assert.equal(recordQuery({ kind: "key" }), null);
   assert.equal(rulingQuery("kestrel/billing-export", "C3"), "api/record?what=ruling&round=kestrel%2Fbilling-export&id=C3");
@@ -303,6 +306,7 @@ test("an address's record query, and what the foot says when it is no longer ope
                "check of B1 on kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "question", holder: "kestrel/a", id: "Q2" }), "Question Q2 of kestrel/a is no longer open");
   assert.equal(noLongerOpen({ kind: "round", round: "kestrel/a" }), "kestrel/a is no longer open");
+  assert.equal(noLongerOpen({ kind: "card", round: "kestrel/a" }), "The card of kestrel/a is no longer open");
   const value = waitingBoard();
   assert.equal(isOpenNow({ kind: "question", holder: "kestrel/a", id: "Q2" }, value), true);
   assert.equal(isOpenNow({ kind: "question", holder: "kestrel/a", id: "Q7" }, value), false);

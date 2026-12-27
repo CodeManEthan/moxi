@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The Rounds page draws each round that still has a build as a row of boxes. A row
+  opens in place and stays open through a later board. Expand all and Collapse all
+  open or close those rows. Rounds with nothing left share two lines. A `round/`
+  address opens the row. `card/` opens the card, and `switch/` still does. A row
+  opened from its button is not written into the address. The walk follows the asks
+  list and leaves switches out. A recent build's card says `Show its round`. The
+  filter chips and the group headings are gone. The strip of recent builds stays.
+  At 720 px and under the same rows are read-only, the desk line grid is not drawn
+  in the row, and the card opens as a sheet.
+
 - Finish reports a landing reminder write error and carries on. A retry completes
   a partially written reminder under the same item ID.
 
