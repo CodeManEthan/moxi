@@ -66,7 +66,10 @@ def spoiler(section: object) -> str:
         if not isinstance(rule, Mapping):
             return f"entry {position} of rules"
         action, tool = rule.get("action"), rule.get("tool", "any")
-        if action != "allow" and (action not in _ACTIONS or tool not in _RULE_TOOLS):
+        if action != "allow" and (
+            not isinstance(action, str) or action not in _ACTIONS
+            or not isinstance(tool, str) or tool not in _RULE_TOOLS
+        ):
             return f"entry {position} of rules"
     return ""
 

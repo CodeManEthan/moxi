@@ -227,6 +227,9 @@ def test_a_failed_edit_leaves_the_file_and_the_ledger(loadout, monkeypatch):
 @pytest.mark.parametrize("bad", [
     'deny = ["Skill(foo)"]', 'ask = ["Bash(ls"]', 'deny = "Bash(rm:*)"',
     'deny = ["NotebookEdit"]', "deny = [1]", 'rules = [{ action = "deny", tool = "foo" }]',
+    'rules = [{ action = "deny", tool = ["read"] }]',
+    'rules = [{ action = "ask", tool = { name = "read" } }]',
+    'rules = [{ action = "deny", tool = 1 }]',
 ])
 def test_an_entry_of_the_persons_that_switches_the_allows_off_is_named(loadout, bad):
     kit.manifest(loadout, USER + ITEMS.replace('ask = [{ shell = ["git", "push"] }]\n', "")
@@ -244,6 +247,16 @@ def test_a_deny_holds_beside_such_an_entry(loadout):
     _write('[permission]\nask = ["Skill(foo)"]\n')
     rows = _rows(install.install())["permissions", "git"]
     assert sorted(r.state for r in rows) == ["ok", "ok", "partly", "partly"]
+
+
+@pytest.mark.parametrize("action", ["allow", "ask", "deny"])
+@pytest.mark.parametrize("fields", [{}, {"tool": "read"}])
+def test_a_structured_rule_does_not_spoil_allows(action, fields):
+    assert grok_config.spoiler({"rules": [{"action": action, **fields}]}) == ""
+
+
+def test_rules_must_contain_tables():
+    assert grok_config.spoiler({"rules": ["deny"]}) == "entry 1 of rules"
 
 
 def test_an_items_own_rule_that_grok_doesnt_know_is_never_written(loadout):
