@@ -21,9 +21,10 @@ way, role by role: a table of `BRIEF_ROLES`, each a list of lines for the briefs
 `project_setting` reads one of `PROJECT_KEYS`, which only a project's own table holds:
 its checklist, its watched paths and its verifier's brief lines.
 `render_settings` reads the render table of a build's repo: each key of `defaults.render`
-from the project's `[projects.<key>.render]` first, key by key, and its `brief` and
-`command` (the argv that takes a build's screenshots), which only a project's render
-table holds. `moxi config rounds check` warns of each project whose judge is on and that
+from the project's `[projects.<key>.render]` first, key by key, and its `brief`,
+`command` (the argv that takes a build's screenshots), and `memory_mib` and `workers`
+(what one run of it declares to the check line, as a check's table does), which only a
+project's render table holds. `moxi config rounds check` warns of each project whose judge is on and that
 sets no command (`render_notes`). A render page is named `<module>` or
 `<module>:<route>` (`page_problem`).
 The `sweep`, `check_lock` and `watched_paths_guard` keys are this machine's and belong to
@@ -304,7 +305,7 @@ RENDER_KEY = "render"
 RENDER_KEYS = ("enabled", "paths", "widths", "dark_widths", "pages", "max_pages",
                "timeout_s")
 #: The keys only a project's render table holds, each with what it reads when left out.
-RENDER_PROJECT_KEYS = {"brief": (), "command": None}
+RENDER_PROJECT_KEYS = {"brief": (), "command": None, "memory_mib": None, "workers": None}
 #: How a render page is named, in words, for a refusal to say.
 PAGE_FORM = "<module> or <module>:<route>"
 #: The keys of a lane, `[lanes.<name>]`, and of a project's use of one.
@@ -368,8 +369,8 @@ BASE_FIELD = "{base}"
 #: The word of `ci.reach`'s command that becomes `--ignore PATH` for each bookkeeping path
 #: of the change the rank reaches, or nothing when there is none; only a whole word.
 IGNORE_FIELD = "{ignore}"
-#: What `{memory_mib}` in a check's `command` and `scoped`, and in `ci.local`'s `command`,
-#: is filled in with: that table's own `memory_mib`.
+#: What `{memory_mib}` in a check's `command` and `scoped`, and in the `command` of
+#: `ci.local`, `ci.retest` and a project's `render`, is filled in with: that table's own `memory_mib`.
 MEMORY_FIELD = "{memory_mib}"
 #: The least `memory_mib` a check may declare, in MiB.
 MEMORY_MIB_MIN = 64
@@ -560,8 +561,9 @@ def _setting(settings, project, key):
 
 
 def memory_mib(table) -> int | None:
-    """The `memory_mib` a check's table (the project's `check`, or `ci.local`) declares:
-    the most memory one run of its command holds, in MiB; None when it declares none."""
+    """The `memory_mib` a check's table (the project's `check`, `ci.local`, `ci.retest`,
+    or its `render`) declares: the most memory one run of its command holds, in MiB; None
+    when it declares none."""
     if not isinstance(table, Mapping):
         return None
     value = table.get("memory_mib")
@@ -578,9 +580,9 @@ def fill_memory(words, table) -> list[str]:
 
 
 def workers(table) -> int | None:
-    """The `workers` a check's table (the project's `check`, `ci.local`, `ci.retest`, or a
-    project's lane table) declares: how many test workers one run of its command uses; None when it
-    declares none. It is read whatever the `check_lock` settings say."""
+    """The `workers` a check's table (the project's `check`, `ci.local`, `ci.retest`, its
+    `render`, or a project's lane table) declares: how many test workers one run of its
+    command uses; None when it declares none. It is read whatever the `check_lock` settings say."""
     return _whole(table, "workers")
 
 
@@ -2876,7 +2878,9 @@ _RENDER_CHECKS = {
     "max_pages": lambda file, where, value: _check_whole(file, where, value, least=0),
     "timeout_s": lambda file, where, value: _check_whole(file, where, value, least=1),
     "brief": _check_strings,
-    "command": _check_render_command}
+    "command": _check_render_command,
+    "memory_mib": _check_memory_mib,
+    "workers": _check_workers}
 
 #: A render page's name: a module, and after a `:` the route of one view of it.
 _PAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*(:[^\s\x00-\x1f\x7f]+)?")

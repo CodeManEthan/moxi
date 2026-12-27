@@ -19,7 +19,8 @@
 // Harness column goes, under 780 px the Project column, under 620 px the Cache column;
 // at 720 px of window and under each row is a card that shows every cell again. A group's
 // `N more`, a day's program line with its rows, and `Earlier`'s line are rows of one cell
-// in the same table. A row's problem line is turns' trouble and comms' held mail.
+// in the same table. A prompt match is a cell across the session row. A row's problem
+// line is turns' trouble and comms' held mail.
 //
 // It places what the list's model (`list.ts`) returns and decides nothing about what is
 // shown: a piece the model gives as null is not drawn, and every word comes from there.
@@ -27,7 +28,7 @@
 // 30 seconds while the tab is visible; `/api/more` for a group's `Show`, a day's program
 // line, `Earlier`, and for each read the model asks for after a newer list; `/api/folders`
 // when the Folder or the Project menu opens. The find field sends its text 250 ms after
-// the last key.
+// the last key. A late prompt search gives the list one extra read after a second.
 //
 // A row that opens has the row's chevron, named `Open <name>`, as its one control: it or a
 // click on the row's line opens the row in place, and the list keeps which rows are open.
@@ -61,13 +62,13 @@
 // binding holds then says the mail waiting for that name, `1 held` (`switcher.ts`), on its
 // problem line. A read that fails draws nothing of it.
 //
-// With turns installed, at the desk, the list also reads turns' `/api/sessions` with each
-// read of the list and follows turns' topic `sessions`. Each running row then says what
+// With turns installed, at the desk, the list refreshes the page's Turns snapshot with
+// each read of the list. Each running row then says what
 // turns says of its session (`live.ts`): its state word and what is busy, its trouble,
 // and, opened, turns' `Now`, `Agents` and `Prompt box` lines; the summary counts the rows
 // working. In every state of the list the header also links turns' page, worded with its
-// title (`Live sessions`). The page's open-interactions snapshot lets a session with an
-// open request lead its group with the request.
+// title (`Live sessions`). The page's ask summaries let a waiting session lead its
+// group with the request.
 // The phone draws no live State details or link.
 //
 // With cache installed, at the desk, the list also reads cache's `/api/clocks` when it
@@ -92,17 +93,16 @@ import {
 } from "/m/ui/client.js";
 
 import { addressLine, LIST_PATH, memoryOf, readAddress, withMemory } from "./address.ts";
-import { waitingAsks } from "./asks.ts";
-import type { AskRows } from "./asks.ts";
+import type { WaitingAsk } from "./asks.ts";
 import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
-import { parseFolders, parseSession } from "./list-feed.ts";
+import { parseFolders, parseSession, readWithTyped } from "./list-feed.ts";
 import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
 import {
-  CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_PLACEHOLDER, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
+  CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
   listPath, listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, OPEN_COLUMN, projectMenu, projectsPath, RANGE_FROM,
-  RANGE_TO, REFRESH_MS, sessionPath, shownRow, statusLine, TITLE, toggleOpen, whenMenu, whenOf,
+  RANGE_TO, REFRESH_MS, sessionPath, shownRow, statusLine, TITLE, toggleOpen, whenMenu, whenOf, YOU_TYPED,
 } from "./list.ts";
 import type {
   EmptyView, FilterKey, FilterLine, Filters, GroupView, LineView, MenuItem, RowView, RunningGroupView, RunningRowView,
@@ -111,8 +111,8 @@ import type {
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
 import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
-import type { RunningRead } from "./running.ts";
-import { LABELS as LIVE_LABELS, LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
+import type { RunningEntry, RunningRead } from "./running.ts";
+import { LABELS as LIVE_LABELS } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
 import { CLOCKS_PATH, CLOCKS_TOPIC, clocksRead, clocksTopic, nextCold, serverNow } from "./clocks.ts";
 import type { Clocks } from "./clocks.ts";
@@ -123,6 +123,7 @@ import { ROSTER_PATH, ROSTER_TOPIC } from "./thread.ts";
 import type { SaidView } from "./opened.ts";
 
 const TAG = "moxi-sessions-list";
+const readListRoute = (path: string) => readWithTyped((asked) => api("sessions", asked), path);
 
 const STYLES = css`
   :host { display: block; min-width: 0; color: var(--moxi-text); font-family: var(--moxi-font-sans);
@@ -181,6 +182,8 @@ const STYLES = css`
   .s-table { --moxi-row-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 2.7fr) minmax(0, 1.3fr) minmax(0, 1.1fr)
              minmax(0, 1.2fr); }
   .s-table [slot="cell"] { overflow-wrap: anywhere; }
+  .s-table .typed-match { grid-column: 1 / -1; order: 1; padding-top: 0; font-size: var(--moxi-font-size-sm); }
+  .typed-match b { color: var(--moxi-text); }
   .c-time { font-variant-numeric: tabular-nums; }
   .c-state .moxi-state { display: inline; }
   .c-state moxi-ui-mark { margin-right: 6px; vertical-align: 1px; }
@@ -256,6 +259,11 @@ const STYLES = css`
     .det .r { grid-template-columns: 76px minmax(0, 1fr) auto; }
     .det .foot { padding-left: 76px; }
   }
+  @media (max-width: 480px) {
+    .find[data-prompts] { padding-inline: var(--moxi-space-2); }
+    .find[data-prompts] moxi-ui-icon { display: none; }
+    .find[data-prompts] input::placeholder { font-size: var(--moxi-font-size-xs); }
+  }
 `;
 
 const NOT_READ = { loading: false, gone: false, failure: null, refused: null, value: null };
@@ -271,10 +279,13 @@ export class SessionsList extends LitElement {
   static properties = {
     askRows: { attribute: false },
     line: { type: String },
+    turnsRead: { attribute: false },
   };
 
-  askRows: AskRows | null = null;
-  refreshAsks?: () => void;
+  askRows: ReadonlyMap<string, WaitingAsk> | null = null;
+  turnsRead: LiveRead | null = null;
+  refreshTurns?: () => void;
+  reportLaunches?: (launches: readonly RunningEntry[]) => void;
 
   /** A line shown above the list: why the address that led here shows the list. */
   line: string | null = null;
@@ -322,11 +333,6 @@ export class SessionsList extends LitElement {
   #runningOut = false;
   #runningAgain = false;
   #stopRunning: (() => void) | null = null;
-  /** turns' sessions as last read, one read at a time; and the topic's stop. */
-  #turnsRead: LiveRead | null = null;
-  #turnsOut = false;
-  #turnsAgain = false;
-  #stopTurns: (() => void) | null = null;
   /** cache's records as last read, one read at a time; the topic's stop; and the wait for
    * the next warm record's cold time. */
   #clocks: Clocks | null = null;
@@ -385,7 +391,7 @@ export class SessionsList extends LitElement {
     this.#remembered = memory.opened;
     this.#scroll = new SavedScroll(memory.y);
     this.#landing = false;
-    this.#reader = new ListReader({ read: (path) => api("sessions", path), onChange: (change) => this.#onChange(change), times });
+    this.#reader = new ListReader({ read: readListRoute, onChange: (change) => this.#onChange(change), times });
     document.addEventListener("visibilitychange", this.#shownAgain);
     document.addEventListener("click", this.#pressed);
     for (const type of ACTS) document.addEventListener(type, this.#onAct, { capture: true, passive: true });
@@ -395,9 +401,6 @@ export class SessionsList extends LitElement {
     if (installed("launcher")) {
       this.#runningFirst = new Promise((done) => { this.#runningCame = done; });
       if (!gateway()) this.#stopRunning = subscribe("launcher", RUNNING_TOPIC, (data) => this.#takeRunning(data));
-    }
-    if (this.#readsTurns()) {
-      this.#stopTurns = subscribe("turns", LIVE_TOPIC, (data) => this.#takeTurns(data));
     }
     if (this.#readsCache()) this.#stopClocks = subscribe("cache", CLOCKS_TOPIC, (data) => this.#takeClocks(data));
     if (this.#readsComms()) {
@@ -409,7 +412,7 @@ export class SessionsList extends LitElement {
     }
     this.#reader.place(address, memory.opened);
     void this.#readRunning();
-    void this.#readTurns();
+    this.refreshTurns?.();
     void this.#readClocks();
     void this.#readRoster();
   }
@@ -439,9 +442,6 @@ export class SessionsList extends LitElement {
     this.#timer = this.#scrollTimer = null;
     this.#stopRunning?.();
     this.#stopRunning = null;
-    this.#stopTurns?.();
-    this.#stopTurns = null;
-    this.#turnsRead = null;
     this.#stopClocks?.();
     this.#stopClocks = null;
     this.#clocks = null;
@@ -460,8 +460,7 @@ export class SessionsList extends LitElement {
   #readList(): void {
     this.#reader?.readList();
     void this.#readRunning();
-    void this.#readTurns();
-    this.refreshAsks?.();
+    this.refreshTurns?.();
     void this.#readRoster();
   }
 
@@ -503,43 +502,6 @@ export class SessionsList extends LitElement {
   /** Whether the list reads turns: with turns installed, at the desk. */
   #readsTurns(): boolean {
     return installed("turns") && !gateway();
-  }
-
-  /** Reads turns' sessions, where the list reads turns; one read at a time, and one more
-   * after it when another was asked for meanwhile. */
-  async #readTurns(): Promise<void> {
-    if (!this.#readsTurns()) {
-      this.#turnsRead = null;
-      return;
-    }
-    if (this.#turnsOut) {
-      this.#turnsAgain = true;
-      return;
-    }
-    this.#turnsOut = true;
-    try {
-      do {
-        this.#turnsAgain = false;
-        const answer = await api("turns", LIVE_PATH);
-        if (!this.isConnected) return;
-        this.#turnsRead = liveRead(answer);
-        this.requestUpdate();
-      } while (this.#turnsAgain);
-    } finally {
-      this.#turnsOut = false;
-    }
-  }
-
-  /** A value of turns' topic `sessions`; one that can't be read reads the route again. */
-  #takeTurns(data: unknown): void {
-    if (!this.isConnected) return;
-    const value = parseLive(data);
-    if (value === null) {
-      void this.#readTurns();
-      return;
-    }
-    this.#turnsRead = { value, failure: null };
-    this.requestUpdate();
   }
 
   /** Whether the list reads cache: with cache installed, at the desk. */
@@ -638,6 +600,7 @@ export class SessionsList extends LitElement {
   /** After a value of the running launches: when the sessions launcher runs are not those
    * it ran before, asks again whether it can resume each opened row's session. */
   #runningChanged(): void {
+    this.reportLaunches?.(this.#running?.value?.sessions ?? []);
     const key = runningKey(this.#running);
     if (key === this.#runningKey) return;
     this.#runningKey = key;
@@ -833,7 +796,7 @@ export class SessionsList extends LitElement {
     const reader = this.#reader;
     if ((key === "folder" || key === "project") && reader !== null) {
       const path = key === "folder" ? foldersPath : projectsPath;
-      this.#folders = new Feed<FoldersAnswer>(() => api("sessions", path(reader.query())), parseFolders,
+      this.#folders = new Feed<FoldersAnswer>(() => readListRoute(path(reader.query())), parseFolders,
                                               () => this.requestUpdate());
       void this.#folders.refresh();
     }
@@ -962,20 +925,20 @@ export class SessionsList extends LitElement {
     const now = clocks !== null ? serverNow(clocks, Date.now() / 1000) : null;
     this.#waitForCold(now);
     const roster = this.#roster;
-    const asks = this.askRows === null ? null
-      : waitingAsks(this.askRows.interactions, this.#turnsRead?.value ?? null, this.askRows.now);
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
-                                   readsTurns: this.#readsTurns(), turnsRead: this.#turnsRead,
-                                   asks,
+                                   readsTurns: this.#readsTurns(), turnsRead: this.turnsRead,
+                                   asks: this.askRows,
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
-    return drawn(view.summary, filters !== null ? this.#toolbar(filters) : nothing, html`${status !== null
+    return drawn(view.summary, filters !== null ? this.#toolbar(filters, view.findHint, state.findsTyped) : nothing,
+      html`${status !== null
         ? this.#status(status) : nothing}${reader?.moreStatus != null ? this.#status(reader.moreStatus) : nothing}
       ${view.empty !== null ? this.#empty(view.empty)
         : view.groups.length || view.running !== null ? html`<div data-part="groups">
             ${view.running !== null ? this.#runningGroup(view.running, desk) : nothing}
             ${repeat(view.groups, (group) => group.key, (group) => this.#group(group))}</div>` : nothing}
+      ${view.findScope !== null ? html`<p class="note" data-line="find-scope">${view.findScope}</p>` : nothing}
       ${view.notices.map((notice) => html`<p class="note" data-line="unread" data-harness=${notice.harness}>${notice.line}${
         notice.reason !== null && !gateway() ? html`: <span data-line="reason">${notice.reason}</span>` : nothing}</p>`)}
       ${view.unlisted !== null ? html`<p class="note" data-line="unlisted">${view.unlisted}</p>` : nothing}`);
@@ -998,11 +961,11 @@ export class SessionsList extends LitElement {
   }
 
   /** The toolbar: the find field, then the filters, each with its menu, and `Clear`. */
-  #toolbar(line: FilterLine) {
+  #toolbar(line: FilterLine, findHint: string, findsTyped: boolean) {
     return html`<div class="moxi-toolbar" data-part="toolbar">
-      <div class="find" data-part="find">
+      <div class="find" data-part="find" ?data-prompts=${findsTyped}>
         <moxi-ui-icon name="find"></moxi-ui-icon>
-        <input type="text" aria-label=${FIND_LABEL} placeholder=${FIND_PLACEHOLDER} autocomplete="off" spellcheck="false"
+        <input type="text" aria-label=${FIND_LABEL} placeholder=${findHint} autocomplete="off" spellcheck="false"
           .value=${live(this.#typed)} @input=${(event: Event) => this.#type((event.target as HTMLInputElement).value)}>
         ${this.#typed !== "" ? html`<button type="button" class="x" data-action="clear-find"
           @click=${() => this.#clearFind()}>${CLEAR}</button>` : nothing}
@@ -1214,6 +1177,8 @@ export class SessionsList extends LitElement {
         data-label="Cache">${row.fact !== null ? html`<span class=${row.factHeavy ? "moxi-need" : ""}>${row.fact}</span>`
         : nothing}</div><div slot="cell" role="cell" class="c-harness" data-label="Harness">${row.harnessName}${row.model
         !== null ? html`<span class="model"> · ${row.model}</span>` : nothing}${chip}</div>
+      ${row.typed !== null ? html`<div slot="cell" role="cell" class="typed-match">${YOU_TYPED} ${
+        row.typed.map((piece) => piece.match ? html`<b>${piece.text}</b>` : piece.text)}</div>` : nothing}
       ${row.open /* noqa: MX7 -- opened draws the opened row */ ? this.opened(row) : nothing}
     </moxi-ui-row>`;
   }

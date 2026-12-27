@@ -2,8 +2,8 @@
 with the desk's tools installed. Home counts the session that waits, names it
 and says what it asks in the list. turns' Home facts say it
 waits on you; the Live sessions row gives the request's own time and leads its news with
-it. When the request is answered, all of them let it go. Under the gateway the row reads
-nothing and reports nothing.
+it. When the request is answered, all of them let it go. Under the gateway the Home
+components read and report nothing, and Live sessions reads the list only.
 
 The shell, the stand-in endpoints and the helpers are `panel_kit`'s; the request is opened
 and closed on the stand-in endpoint as an ACP host opens and closes one.
@@ -19,11 +19,12 @@ import pytest
 from playwright.sync_api import expect
 
 from fake_harness import FakeHarness
-from panel_kit import MARKS, T, cell, full, harness, key_of, on, open_panel, row, small
+from moxi_turns import claude_leg as leg
+from panel_kit import MARKS, T, cell, claude_ask, claude_asker, full, harness, key_of, on, open_panel, row
 
 pytestmark = MARKS
 
-__all__ = ["full", "small"]
+__all__ = ["full"]
 
 SID = "aaaaaaaa-1111-4111-8111-111111111111"
 COMMAND = "git push origin main"
@@ -36,10 +37,12 @@ _KEEP_FACTS = """(() => {
   }, true);
 })()"""
 
-#: A document marked as the gateway's that loads turns' row alone.
+#: The three entry points under the gateway mark, served by the test desk shell.
 _UNDER_GATEWAY = """<!doctype html>
 <html lang="en" data-gateway="on" data-gateway-acts="off"><head><meta charset="utf-8">
-<script type="module" src="/m/turns/asks.js"></script></head><body></body></html>"""
+<script type="module" src="/m/turns/asks.js"></script>
+<script type="module" src="/m/turns/session-facts.js"></script>
+<script type="module" src="/m/turns/page.js"></script></head><body></body></html>"""
 
 _FETCHED = """window.fetched = [];
 const fetchAs = window.fetch;
@@ -49,20 +52,15 @@ window.fetch = function (input, init) {
 };"""
 
 _ATTACH_UNDER_GATEWAY = """async () => {
-  await customElements.whenDefined("moxi-turns-asks");
   const { gateway } = await import("/m/ui/client.js");
-  const reports = [];
-  document.addEventListener("moxi-home-row", (event) => reports.push(event.detail));
-  document.body.append(document.createElement("moxi-turns-asks"));
-  await new Promise((done) => setTimeout(done, 1500));
-  const reads = window.fetched.filter((path) => path.startsWith("/m/turns/api/"));
-  return { gateway: gateway(), reports, reads };
+  window.__rows = [];
+  document.addEventListener("moxi-home-row", (event) => window.__rows.push(event.detail));
+  for (const tag of ["moxi-turns-asks", "moxi-turns-session-facts", "moxi-turns-page"]) {
+    await customElements.whenDefined(tag);
+    document.body.append(document.createElement(tag));
+  }
+  return gateway();
 }"""
-
-
-@pytest.fixture
-def small_panel(small, turns_env, monkeypatch):
-    return on(small, monkeypatch)
 
 
 @pytest.fixture
@@ -147,11 +145,30 @@ def test_an_open_request_is_counted_named_and_shown_and_leaves_when_answered(
     live.close()
 
 
-def test_under_gateway_the_row_reads_nothing_and_reports_nothing(small_panel, ui_contexts):
-    context = ui_contexts(small_panel.shell)
-    context.add_init_script(_FETCHED)
-    page = context.pages[0]
-    page.route("**/m/ui/under-gateway", lambda route: route.fulfill(
-        status=200, content_type="text/html; charset=utf-8", body=_UNDER_GATEWAY))
-    page.goto("/m/ui/under-gateway")
-    assert page.evaluate(_ATTACH_UNDER_GATEWAY) == {"gateway": True, "reports": [], "reads": []}
+def test_under_gateway_home_and_live_sessions_make_no_asks_read(desk_panel, ui_contexts):
+    with claude_asker(SID) as (ep, runner):
+        runner.report(leg.R_ASKS, asks=[claude_ask("desk-ask", COMMAND, time.time() - 10)])
+        key = key_of(ep)
+        sessions = desk_panel.listed({key})
+        assert sessions["sessions"][0]["asks"] == ["claude:desk-ask"]
+        status, data = desk_panel.shell.session().get("/m/turns/api/asks")
+        assert status == 200
+        assert any(ask["session_key"] == key and ask["detail"]["title"] == COMMAND
+                   for ask in data["asks"])
+
+        page = ui_contexts(desk_panel.shell).pages[0]
+        page.add_init_script(_FETCHED)
+        page.add_init_script(_KEEP_FACTS)
+        page.route("**/m/ui/under-gateway", lambda route: route.fulfill(
+            status=200, content_type="text/html; charset=utf-8", body=_UNDER_GATEWAY))
+        page.route("**/m/turns/api/sessions", lambda route: route.fulfill(json=sessions))
+        page.goto("/m/ui/under-gateway")
+        assert page.evaluate(_ATTACH_UNDER_GATEWAY) is True
+
+        one = row(page.locator("moxi-turns-page"), key)
+        # The desk's list supplies an ask ID, so a missing Live sessions guard would read it.
+        expect(cell(one, "state")).to_have_text("waiting")
+        expect(cell(one, "news")).not_to_contain_text(COMMAND)
+        assert page.evaluate("() => [window.__rows, window.__facts]") == [[], []]
+        reads = page.evaluate("() => window.fetched.filter(path => path.startsWith('/m/turns/api/'))")
+        assert reads == ["/m/turns/api/sessions"]

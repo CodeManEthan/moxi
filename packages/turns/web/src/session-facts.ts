@@ -5,8 +5,11 @@
 // Home hands those facts to the row components that draw sessions.
 //
 // It reads `/api/sessions` and `/api/interactions` when it is connected, then follows
-// turns' topics `sessions` and `interactions` and reads both again every 30 seconds. A
-// request shows once it has been open a second, so it reports again then. It reads nothing of another module's. While the document
+// turns' topics `sessions` and `interactions` and reads both again every 30 seconds. While
+// some session's `asks` lists an id it reads `/api/asks` too: when a list names an id it
+// holds no record of, and every 30 seconds (`AskRecords` in `ask-words.ts`). A request
+// shows once it has counted a second, so it reports again then. It reads nothing of
+// another module's. While the document
 // is hidden its timer and topic stop; it reads once when the document shows again. A read
 // that fails, is refused or finds turns gone reports null; the next good read puts the
 // facts back. It reports only when what it would say changed, and always once after its
@@ -16,7 +19,7 @@
 
 import { api, gateway, subscribe } from "/m/ui/client.js";
 
-import { nextShowAt, Records } from "./ask-words.ts";
+import { AskRecords, nextShowAt, Records } from "./ask-words.ts";
 import { goodValue, HOME_FACTS_EVENT, homeFacts, READ_MS } from "./facts-model.ts";
 import { Feed, parseList } from "./feed.ts";
 import type { SessionList } from "./feed.ts";
@@ -28,6 +31,7 @@ export class TurnsSessionFacts extends HTMLElement {
   #timer: ReturnType<typeof setInterval> | null = null;
   #stop: (() => void) | null = null;
   #records: Records | null = null;
+  #asks: AskRecords | null = null;
   #stopRecords: (() => void) | null = null;
   /** The report again once the next request has been open long enough to show. */
   #due: ReturnType<typeof setTimeout> | undefined;
@@ -48,8 +52,14 @@ export class TurnsSessionFacts extends HTMLElement {
     }
     this.#last = undefined;
     if (gateway()) return;
-    this.#feed = new Feed<SessionList>(() => api("turns", "api/sessions"), parseList, () => this.#report());
+    const feed = new Feed<SessionList>(() => api("turns", "api/sessions"), parseList, () => {
+      const list = goodValue(feed);
+      if (list !== null) this.#asks?.sessions(list.sessions, feed.now());
+      this.#report();
+    });
+    this.#feed = feed;
     this.#records = new Records(() => api("turns", "api/interactions"), () => this.#report());
+    this.#asks = new AskRecords(() => api("turns", "api/asks"), () => this.#report());
     document.addEventListener("visibilitychange", this.#shown);
     if (document.visibilityState === "visible") this.#follow();
   }
@@ -61,6 +71,8 @@ export class TurnsSessionFacts extends HTMLElement {
     this.#feed = null;
     this.#records?.close();
     this.#records = null;
+    this.#asks?.close();
+    this.#asks = null;
   }
 
   /** Reads once, then follows the topic and the timer. */
@@ -73,6 +85,7 @@ export class TurnsSessionFacts extends HTMLElement {
         this.#stop = subscribe("turns", "sessions", (data) => feed.topic(data));
       }
     });
+    void this.#asks?.refresh();
     void records.refresh().then(() => {
       if (this.#records === records && this.#stopRecords === null && document.visibilityState === "visible") {
         this.#stopRecords = subscribe("turns", "interactions", (data) => records.topic(data));
@@ -82,6 +95,7 @@ export class TurnsSessionFacts extends HTMLElement {
       this.#timer = setInterval(() => {
         void this.#feed?.refresh();
         void this.#records?.refresh();
+        void this.#asks?.refresh();
       }, READ_MS);
     }
   }
@@ -99,11 +113,13 @@ export class TurnsSessionFacts extends HTMLElement {
   #report(): void {
     const feed = this.#feed;
     if (feed === null || feed.loading) return;
-    const records = this.#records?.records ?? null;
+    const reads = { interactions: this.#records?.records ?? null, asks: this.#asks?.records ?? null,
+                    countFrom: this.#asks?.countFrom };
     const now = feed.now() ?? Date.now() / 1000;
-    const detail = homeFacts(goodValue(feed), records, now);
+    const list = goodValue(feed);
+    const detail = homeFacts(list, reads, now);
     clearTimeout(this.#due);
-    const next = records === null ? null : nextShowAt(records, now);
+    const next = list === null ? null : nextShowAt(list.sessions, reads, now);
     if (next !== null) this.#due = setTimeout(() => this.#report(), (next - now) * 1000 + 50);
     const text = JSON.stringify(detail);
     if (text === this.#last) return;

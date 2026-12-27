@@ -884,6 +884,17 @@ def test_the_doctor_names_a_queue_file_that_ends_in_a_line_with_no_line_end(
     assert "no line end" in repr(row) and str(path) in row.fix
 
 
+def test_the_index_row_says_when_only_the_newest_logs_were_compared_whole(monkeypatch):
+    monkeypatch.setattr(doctor.index, "usable", lambda: True)
+    monkeypatch.setattr(doctor.os.path, "getsize", lambda _path: 1)
+    monkeypatch.setattr(doctor.index, "compared", lambda homes, *, newest:
+                        doctor.index.Compared([], 70, newest))
+    row = doctor._index([])
+    assert row.state == "ok"
+    assert row.detail == (f"{paths.index_file()} was made from the 70 logs as they are now, "
+                          f"and says what the {doctor.WHOLE_LOGS} written last say")
+
+
 @pytest.mark.parametrize("bad, why", [
     (b"not json", "not JSON"),
     (b'["a", "list"]', "JSON but no object"),

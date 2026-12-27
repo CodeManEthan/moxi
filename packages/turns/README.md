@@ -1908,9 +1908,13 @@ the panel.
   to Moxi has trouble · the host is loading the thread`, `Moxi can't read its live state ·
   the session did not answer in time`). News leads with what a waiting session asks:
   `asks: git push`, the first line of the agent's own title for its request, cut at 80
-  characters, or `has several requests`; the panel reads the requests (`/api/interactions`
-  and its topic) for it, and a read that fails leaves the word `waiting` alone. On the
-  desk each request in that list carries `session_key`, the owning endpoint's `key` in
+  characters, or `has several requests`. A session waits while its `asks` lists an id, or,
+  where `asks` is null, while its facts count an open request. The panel reads what a
+  session listed in `asks` asks from `/api/asks`, when a list names an id it holds no
+  record of, when its tab is shown again, and once a minute while visible. It reads the
+  rest from `/api/interactions` and its topic. Until every request a row lists is read,
+  or after a read that fails, the row says `waiting` alone. On the desk each request in
+  that list carries `session_key`, the owning endpoint's `key` in
   `/api/sessions`. The phone gets null for that key. Home and Live sessions match the
   key and the session id together. News then lists what is busy: `1 subagent busy`, `1
   teammate busy`, `<n> shells running`, `draft not sent` for a Claude Code session with
@@ -1991,7 +1995,9 @@ or a schema, across the live sessions; its topic and the phone hold the same. A 
 Code permission prompt or question is answered only in Claude Code's own window, so it is
 never there, and a Claude Code session's `facts.interactions` stays null.
 `/m/turns/api/asks` holds every open interaction, those too, each with its whole record. It
-is a desk-only read and is not exposed through the phone gateway.
+is a desk-only read and is not exposed through the phone gateway. The panel and Home's two
+components read it only while some session's `asks` lists an id, so a page on a turns
+from before the route never asks for it.
 
 ### The shell tails route
 
@@ -2043,8 +2049,8 @@ state began: while working the open turn's start, while idle the end of the sess
 last turn, the `ended_at` its row on the panel carries. A fact turns has no such time for
 (an open turn still waiting for its tie, or no turn end seen at this session id) has no
 `since`; turns names no time it did not see. A session that holds a request open a
-second or more keeps its `mark`, says `waiting on you` in `words`, gives the oldest such
-request's time as `since`, and adds `yours: true`.
+second or more keeps its `mark`, says `waiting on you` in `words`, adds `yours: true`, and
+gives the oldest such request's time as `since` once its requests are read.
 
 ```json
 {"facts": [{"key": "claude/<session id>", "mark": "working", "words": "working",
@@ -2053,24 +2059,34 @@ request's time as `since`, and adds `yours: true`.
 
 Home hands these facts to the row components that draw sessions, such as launcher's
 running sessions, which show the mark and count the working ones. turns sends no count
-and no name. The component reads only turns' own `/api/sessions` and `/api/interactions`:
-when it is placed, on the `sessions` and `interactions` topics and every 30 seconds, and
-nothing while the page is hidden. A read of the sessions that fails or is refused, or the
-list before its first scan, reports null, and the rows draw as they do without turns; a
-read of the requests that fails leaves `waiting on you` out. On the phone it reads nothing
-and reports nothing, since turns' route is not the gateway's.
+and no name. The component reads only turns' own `/api/sessions`, `/api/interactions` and
+`/api/asks`: when it is placed, on the `sessions` and `interactions` topics and every 30
+seconds, and nothing while the page is hidden; `/api/asks` only while some session's
+`asks` lists an id, and again when a list names an id it holds no record of. Whether a
+session waits comes from its `asks`, and where that is null (a session without the
+`interactions` capability, a turns from before the field) from `/api/interactions`. A
+read of the sessions that fails or is refused, or the list before its first scan, reports
+null, and the rows draw as they do without turns; a read of `/api/interactions` that fails
+leaves out the waiting it alone tells, and one of `/api/asks` that fails leaves out
+`since`. On the phone it reads nothing and reports nothing, since turns' route is not the
+gateway's.
 
 turns' `asks` row (`home_as: "row"`, `about: "session"`, `order` 90) counts the sessions
-that wait on you, from the same two reads. A session waits once a request of its own has
-been open a second, since a request opens before turns' guards judge it and one a guard
-answers would flash; however many it holds, it counts once. The row reports `needs` 20
-with one item per waiting session, the oldest request first: `key` its claim, `title` its
+that wait on you, from the same reads. A session waits once a request of its own has been
+open a second, since a request opens before turns' guards judge it and one a guard
+answers would flash. A request listed in `asks` counts from its opening time once known,
+or from when the page first saw its id. Home keeps counting a shown request after a
+failed asks read while its id is listed. However many it holds, the session counts once.
+The row reports `needs` 20 with one item per waiting session, the oldest request first: `key` its claim, `title` its
 name (the one typed in its harness, else the `name` Home's facts give under its claim,
 else its folder and start time, as on the panel), `words` what it asks (`asks: git
 push`, or `has several requests`), `detail` `since 14:02`, and `href` its page on
-Sessions, or its row on this panel where sessions is not installed. Its line is the name,
-heavy, then ` · asks: git push`, or for more than one `3 sessions wait on you`, heavy, then
-their names; its time is the oldest request's. With no session waiting it reports null. It
+Sessions, or its row on this panel where sessions is not installed. Until every request a
+session lists is read, its `words` are `waiting on you` and it has no `detail`, so an old
+request's words never stand under a new one. Its line is the name, heavy, then ` · asks:
+git push`, or for more than one `3 sessions wait on you`, heavy, then their names; its
+time is the oldest request's, left out while some item has no `detail`. With no session
+waiting it reports null. It
 has no `opens`, so its row links to this panel. A request's words are the desk's: on the
 phone the row reads nothing and reports nothing.
 

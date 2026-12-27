@@ -42,13 +42,18 @@ CHECKS_FILE = "checks.json"
 STALE_AFTER = 300.0
 _AT = "%Y-%m-%dT%H:%M:%SZ"
 _ROW_TEXT = ("module", "name", "state", "detail")
+#: A row's texts that may be missing: a row from an older core or a module that gave none
+#: reads with None.
+_ROW_WORDS = ("fix", "problem", "fix_words", "fix_command")
 _log = logging.getLogger("moxi.ui.checks")
 
 
 def _rows(listed: object) -> list[dict[str, Any]] | None:
     """`listed` as kept rows, or None when it is not a list of doctor rows. A row's
     `needs` is kept only in the core's form (`is_needs_value`), else None, so a row kept
-    from before it, or from a module that wrote another value, reads with None."""
+    from before it, or from a module that wrote another value, reads with None. Its `fix`,
+    `problem`, `fix_words` and `fix_command` are each kept when they are text, else None,
+    so a run kept before the core gave the last three reads with None for them."""
     if not isinstance(listed, list):
         return None
     rows = []
@@ -56,11 +61,15 @@ def _rows(listed: object) -> list[dict[str, Any]] | None:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str)
                                                  for key in _ROW_TEXT):
             return None
-        fix, needs = item.get("fix"), item.get("needs")
+        needs = item.get("needs")
         rows.append({**{key: item[key] for key in _ROW_TEXT},
-                     "fix": fix if isinstance(fix, str) else None,
+                     **{key: _text_or_none(item.get(key)) for key in _ROW_WORDS},
                      "needs": needs if is_needs_value(needs) else None})
     return rows
+
+
+def _text_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 def _seconds(at: object) -> float | None:

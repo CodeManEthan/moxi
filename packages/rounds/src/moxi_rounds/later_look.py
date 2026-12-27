@@ -25,9 +25,22 @@ while the item waits; `later.telling` (the items, the recipient, the key, the te
 before comms is asked to send; `later.told` with how it ended. A look that dies is taken
 up by the next, which sends the same key and text again.
 
+**Starting a build.** An item that names a stage is the leave to start it. Once its
+waits came the look asks whether the stage is all planned (`starting.planned`): waiting
+only for what it comes after and needs, the item goes on waiting without a word; all
+planned, missing something else, or parked, it is due. Only the queue's tick
+(`driving.drive_due`, which passes `tick`) starts it, through the self-start's own steps
+(`starting.start_named`), up to `drive.per_tick` starts a tick; every other look leaves
+the start to the next tick. What is missing is told once per thing; a parked stage
+starts nothing and tells nobody until its release. A stage started by hand ends the item
+as `started`, and one that will never start is told so. Only the item's own machine
+starts it.
+
 **Machines.** The machine that wrote an item acts for it. Another one, reading the logs
 alone, writes `later.taken` once the item has been due for a day and no message about it
-was delivered, then acts for it; the writer's machine then sends nothing more for it.
+was delivered, then sends the message for it. The writer's machine keeps the start and
+sends nothing more for the item. The message names the machine the build waits for, and
+`later wait --here` moves it. An item whose stage is parked is not taken over.
 
 **Never fails its caller.** An error leaves the item to the next look; each item it
 noticed is said in one line on stderr, so a command's output and its `--json` stay as
@@ -105,6 +118,9 @@ class _Look:
     memory: dict = field(default_factory=dict)
     sweep: bool = False
     dropped: dict = field(default_factory=dict)  # (project, id) -> [(told, words)]
+    tick: bool = False
+    starts_left: int = 0
+    stage_owed: dict = field(default_factory=dict)  # (project, id) -> [(told, words)]
     _loaded: tuple[Any | None, int] | None = None
 
     def api(self) -> tuple[Any | None, int]:
@@ -147,22 +163,29 @@ def _take_mark(env) -> bool:
 
 def look(*, settings=None, comms=telling.LOAD, env=None,
          say: Callable[[str], None] | None = None, now_s: float | None = None,
-         machine: str | None = None) -> None:
+         machine: str | None = None, tick: bool = False) -> None:
     """Run the look, or leave the mark to the look that runs now. `comms` is comms'
-    teller (`telling.LOAD` to load it, None for none). Raises only `UnfencedTest`."""
+    teller (`telling.LOAD` to load it, None for none). With `tick`, the queue's tick, it
+    may start the builds items name. Raises only `UnfencedTest`."""
     say = say or _say
     try:
         mark(env)
         attempted: set[tuple[str, str]] = set()
+        starts_left = None
         while True:
             try:
                 with files.lock(paths.locks_dir(env) / LOCK_FILE, timeout_s=0):
                     while _take_mark(env):
-                        _pass(_Look(
-                            settings=own.load() if settings is None else settings,
-                            comms=comms, env=env, say=say,
+                        loaded = own.load() if settings is None else settings
+                        if starts_left is None:
+                            starts_left = _per_tick(loaded) if tick else 0
+                        ctx = _Look(
+                            settings=loaded, comms=comms, env=env, say=say,
                             now_s=time.time() if now_s is None else now_s,
-                            machine=machine or places.host(), attempted=attempted))
+                            machine=machine or places.host(), attempted=attempted,
+                            tick=tick, starts_left=starts_left)
+                        _pass(ctx)
+                        starts_left = ctx.starts_left
             except files.LockTimeout:
                 return
             if not _mark_path(env).exists():
@@ -172,6 +195,13 @@ def look(*, settings=None, comms=telling.LOAD, env=None,
     except Exception as exc:  # noqa: BLE001 -- the look never fails its caller
         say(f"later: the look stopped ({type(exc).__name__}: {exc}); the next look "
             "takes it up")
+
+
+def _per_tick(settings) -> int:
+    try:
+        return max(int(settings["drive.per_tick"]), 1)
+    except (KeyError, TypeError, ValueError):
+        return 1
 
 
 def after_command(written, *, say: Callable[[str], None] | None = None) -> None:
@@ -268,6 +298,7 @@ def _project(ctx: _Look, project: str, *, refresh: bool) -> None:
         except Exception as exc:  # noqa: BLE001 -- the item is left to the next look
             ctx.say(f"later: {project} {item.id} can't be looked at now ({exc}); the "
                     "next look takes it up")
+    _stages(ctx, home)
     # A name that can't get mail passes the item on. Each name has one turn to hear
     # from this project in a look.
     for _name in range(len(later.FROM_WORDS)):
@@ -364,7 +395,8 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
     if item.state == later.DUE_STATE:
         ctx.memory["seen_due"].pop(mine, None)
         if not here and item.taken_by is None and not item.told \
-                and later.age_s(item.due_at or item.at, ctx.now_s) >= DAY_S:
+                and later.age_s(item.due_at or item.at, ctx.now_s) >= DAY_S \
+                and not _is_parked(ctx, item):
             _take(ctx, home, item, due=None)
         return
     reads = _reads(ctx, home, item)
@@ -376,7 +408,10 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
                                         f"its round {item.round} was dropped: is it still "
                                         "wanted?"))
     if not here:
-        due = _due(ctx, item, reads, logs_only=True)
+        due, _built = _stage_due(ctx, item, reads, _due(ctx, item, reads, logs_only=True),
+                                 logs_only=True)
+        if due is not None and _is_parked(ctx, item):
+            due = None
         if due is None:
             ctx.memory["seen_due"].pop(mine, None)
             return
@@ -395,7 +430,11 @@ def _item(ctx: _Look, home: folders.Home, item: later.Item) -> None:
               if one.answer == reaching.UNREAD and one.wait not in item.unread]
     unread += [(one.wait, one.reason, True) for one in reads
                if one.answer != reaching.UNREAD and one.wait in item.unread]
-    due = _due(ctx, item, reads, logs_only=False)
+    due, built = _stage_due(ctx, item, reads, _due(ctx, item, reads, logs_only=False),
+                            logs_only=False)
+    if built is not None:
+        _end_started(ctx, home, item, built)
+        return
     if not unread and due is None:
         return
 
@@ -437,6 +476,118 @@ def _due(ctx: _Look, item: later.Item, reads: list[reaching.Reach], *,
     return None
 
 
+def _starting():
+    # The self-start reads much of rounds: it is loaded once an item names a stage.
+    from . import starting
+
+    return starting
+
+
+def _plan(ctx: _Look, item: later.Item):
+    name, stage = needs.split(item.stage)
+    return _starting().planned(name, stage, settings=ctx.settings)
+
+
+def _is_parked(ctx: _Look, item: later.Item) -> bool:
+    """Whether the item names a stage that is parked: such an item waits on purpose, so
+    no other machine takes it over."""
+    return item.stage is not None and _plan(ctx, item).how == _starting().PLAN_PARKED
+
+
+def _stage_due(ctx: _Look, item: later.Item, reads: list[reaching.Reach],
+               due: tuple[str, str] | None, *, logs_only: bool
+               ) -> tuple[tuple[str, str] | None, str | None]:
+    """Why an item that names a stage is due, once its waits came, by how the stage
+    reads for a start; and the reason it ends as started, when the stage has a build
+    already. An item of words keeps `due`."""
+    if item.stage is None or (due is not None and due[0] != later.COME):
+        return due, None
+    if not all(one.answer == reaching.COME and not (logs_only and one.carried)
+               for one in reads):
+        return None, None
+    starting = _starting()
+    plan = _plan(ctx, item)
+    if plan.how == starting.PLAN_WAITING:
+        return None, None
+    if plan.how == starting.PLAN_UNREAD:
+        ctx.say(f"later: {item.id} waits to start {item.stage}, which can't be read now: "
+                f"{plan.reason}")
+        return None, None
+    if plan.how == starting.PLAN_NEVER:
+        return (later.NEVER, f"{plan.reason}, so it will never start"), None
+    if plan.how == starting.PLAN_BUILT:
+        return None, f"{plan.reason}: it was started"
+    return (later.COME, "; ".join([*(one.reason for one in reads), plan.reason])), None
+
+
+def _end_started(ctx: _Look, home: folders.Home, item: later.Item, reason: str) -> None:
+    """End the item as `started`: its stage has a build."""
+    def entries(listing: later.Listing) -> list:
+        if _same(item)(listing) is None:
+            return []
+        return [write.Entry(later.ENDED, {"id": item.id, "how": later.STARTED,
+                                          "record": item.stage, "reason": reason[:500]},
+                            log=write.PROJECT)]
+
+    _record(ctx, home, entries)
+    ctx.say(f"later: {home.project} {item.id} ended: {item.stage} is started")
+
+
+#: What a message tells of an item whose stage is missing something: `missing:<code>`.
+MISSING_PREFIX = "missing:"
+#: What it tells of one whose machine has not been seen: `machine:<machine>`.
+MACHINE_PREFIX = "machine:"
+
+
+def _stages(ctx: _Look, home: folders.Home) -> None:
+    """Start, at the queue's tick, the stages this machine's due items name that are all
+    planned; note what a message owes of each that misses something; end each item
+    whose stage has a build."""
+    project = home.project
+    for item in later.read(project, settings=ctx.settings)[1].open():
+        if item.stage is None or item.state != later.DUE_STATE \
+                or item.why != later.COME or item.machine != ctx.machine:
+            continue
+        try:
+            _stage(ctx, home, item)
+        except UnfencedTest:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the item is left to the next look
+            ctx.say(f"later: {project} {item.id} can't start {item.stage} now ({exc}); "
+                    "the next tick takes it up")
+
+
+def _stage(ctx: _Look, home: folders.Home, item: later.Item) -> None:
+    starting = _starting()
+    plan = _plan(ctx, item)
+    key = (home.project, item.id)
+    if plan.how == starting.PLAN_BUILT:
+        _end_started(ctx, home, item, f"{plan.reason}: it was started")
+        return
+    if plan.how == starting.PLAN_NEVER:
+        if item.taken_by is None:
+            ctx.stage_owed[key] = [("never", f"{plan.reason}, so it will never start")]
+        return
+    if plan.how == starting.PLAN_MISSING:
+        if item.taken_by is None:
+            ctx.stage_owed[key] = [(f"{MISSING_PREFIX}{one.code}",
+                                    f"{item.stage} can't start yet: {one.reason}; {one.fix}")
+                                   for one in plan.missing]
+        return
+    if plan.how not in (starting.ALL_PLANNED, starting.PLAN_RESUME):
+        return
+    if not ctx.tick or ctx.starts_left <= 0:
+        ctx.say(f"later: {home.project} {item.id}: {item.stage} is all planned; the "
+                "queue's next tick starts it")
+        return
+    ctx.starts_left -= 1
+    name, stage = needs.split(item.stage)
+    started = starting.start_named(name, stage, by=ACTOR, settings=ctx.settings,
+                                   comms=ctx.api()[0], env=ctx.env, say=ctx.say)
+    if started.outcome in (starting.QUEUED, starting.READY, starting.TAKEN):
+        _end_started(ctx, home, item, started.line)
+
+
 def _take(ctx: _Look, home: folders.Home, item: later.Item, *,
           due: tuple[str, str] | None, seen_s: float | None = None) -> None:
     """Take the item over from its machine, due for a day with no message delivered."""
@@ -463,6 +614,16 @@ def _take(ctx: _Look, home: folders.Home, item: later.Item, *,
 
 def _owed(ctx: _Look, project: str, item: later.Item) -> list[tuple[str, str]]:
     """What a message still owes of `item`: `(told, words)` pairs."""
+    if item.state == later.DUE_STATE and item.stage is not None \
+            and item.why == later.COME:
+        if item.taken_by is not None:
+            told = f"{MACHINE_PREFIX}{item.machine}"
+            return [] if item.was_told(told) else [(told, (
+                f"{item.stage} waits for {item.machine} to start it, which has not been "
+                f"seen for a day; to start it here: moxi rounds later wait {project} "
+                f"{item.id} --here"))]
+        return [one for one in ctx.stage_owed.get((project, item.id), ())
+                if not item.was_told(one[0])]
     if item.state == later.DUE_STATE:
         return [] if item.was_told(later.TOLD_DUE) else [
             (later.TOLD_DUE, item.reason or item.why or "it is due")]
@@ -481,7 +642,8 @@ def _current(ctx: _Look, project: str, listing: later.Listing,
     """Every member still owes this telling under the wait and machine that wrote it."""
     for item_id, told in one.items:
         item = listing.find(item_id)
-        state = later.DUE_STATE if told == later.TOLD_DUE else later.WAITING
+        state = (later.WAITING if told.startswith(later.DROPPED_PREFIX)
+                 else later.DUE_STATE)
         if item is None or item.acting_machine != one.machine or item.state != state \
                 or not _holds(item, one.key) or item.was_told(told):
             return False
@@ -719,6 +881,7 @@ def _gone(api, name: str) -> bool:
     return getattr(found, "state", None) in GONE
 
 
-__all__ = ["ACTOR", "DAY_S", "GONE", "HOUR_S", "KEY", "LOCK_FILE", "MARK_FILE",
-           "MEMORY_FILE", "MOST", "NO_MAIL", "REFUSED", "SWEEP_S", "VERSION",
+__all__ = ["ACTOR", "DAY_S", "GONE", "HOUR_S", "KEY", "LOCK_FILE", "MACHINE_PREFIX",
+           "MARK_FILE", "MEMORY_FILE", "MISSING_PREFIX", "MOST", "NO_MAIL", "REFUSED",
+           "SWEEP_S", "VERSION",
            "after_command", "look", "mark", "text_of"]

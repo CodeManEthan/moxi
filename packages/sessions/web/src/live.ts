@@ -1,5 +1,5 @@
 // What turns says of each running session's live state, joined to the running group's rows,
-// worked out with no DOM so the Node tests can drive it. With turns installed the list
+// worked out with no DOM so the Node tests can drive it. With turns installed the page
 // reads turns' `/api/sessions` and follows its topic `sessions`; a running row takes the
 // state of the one turns session that carries its session id.
 //
@@ -83,7 +83,7 @@ export interface Answer {
   data: unknown;
 }
 
-/** The route the list reads turns' sessions from, relative to turns' page. */
+/** The route reads turns' sessions, relative to turns' page. */
 export const LIVE_PATH = "api/sessions";
 /** The topic of turns' stream that carries the same list. */
 export const LIVE_TOPIC = "sessions";
