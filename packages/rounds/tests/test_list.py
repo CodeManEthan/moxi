@@ -489,33 +489,53 @@ def test_what_waits_as_data_holds_the_same_rows(rounds, capsys):
          "state": "parked", "by": "scout", "at": T2, "until": "B2"}]
 
 
-def test_orphaned_due_work_appears_in_the_list_summary_and_page_data(rounds, capsys, monkeypatch):
-    from moxi_rounds import pagehandlers
+@pytest.mark.parametrize("has_comms", [True, False], ids=["with-comms", "without-comms"])
+def test_orphaned_due_work_appears_in_the_list_summary_and_page_data(
+        rounds, capsys, monkeypatch, has_comms):
+    from unittest.mock import Mock
 
-    monkeypatch.setattr(later, "_queue_owner", lambda: None)
+    from moxi_rounds import pagehandlers, telling
+
+    load_comms = Mock(return_value=Mock(queue_owner=lambda: None) if has_comms else None)
+    monkeypatch.setattr(telling, "comms_api", load_comms)
     path = log.project_log(rounds)
     for item_id, text in (("D1", "tidy the cache"), ("D2", "still waiting"),
-                          ("D3", "tell its owner")):
+                          ("D3", "tell its owner"), ("D4", "work done"),
+                          ("D5", "work removed"), ("D6", "work started"),
+                          ("D7", "waiting again")):
         log.append(path, later.ADDED, {"id": item_id, "text": text, "machine": "machine-a",
                                      "until": ["3d"], "owner": "agent-a" if item_id == "D3" else None},
                    by="scout", at=T1)
-    for item_id in ("D1", "D3"):
+    assert data(capsys, "proj-a", "--waiting")["later"] == []
+    load_comms.assert_not_called()
+    for item_id in ("D1", "D3", "D4", "D5", "D6", "D7"):
         log.append(path, later.DUE, {"id": item_id, "why": later.COME}, by="scout", at=T2)
+    for item_id, how in (("D4", later.DONE), ("D5", later.REMOVED), ("D6", later.STARTED)):
+        log.append(path, later.ENDED, {"id": item_id, "how": how}, by="scout", at=T3)
+    log.append(path, later.WAITS, {"id": "D7", "until": ["7d"], "machine": "machine-a"},
+               by="scout", at=T3)
+
+    expected = [("D1", "tidy the cache")]
+    if not has_comms:
+        expected.append(("D3", "tell its owner"))
+    count = len(expected)
+    items = "put-off item" if count == 1 else "put-off items"
     out = printed(capsys, "proj-a", "--waiting")
-    assert "proj-a D1: tidy the cache" in out
-    assert "D2" not in out and "D3" not in out
+    assert [line for line in out.splitlines() if line.startswith("  proj-a D")] == [
+        f"  proj-a {item_id}: {text}" for item_id, text in expected]
     assert printed(capsys, "proj-a", "--waiting", "--summary") == (
-        "Waiting on you: 1 put-off item (proj-a 1).\n")
+        f"Waiting on you: {count} {items} (proj-a {count}).\n")
     rows = data(capsys, "proj-a", "--waiting")["later"]
-    assert rows == [{"holder": "proj-a", "id": "D1", "text": "tidy the cache", "actions": [
-        "moxi rounds later done proj-a D1 --record PTR",
-        "moxi rounds later wait proj-a D1 --until WAIT",
-        "moxi rounds later remove proj-a D1 --reason TEXT"]}]
-    assert all(action in out for action in rows[0]["actions"])
-    assert data(capsys, "proj-a", "--waiting", "--summary")["counts"]["later"] == 1
+    assert rows == [{"holder": "proj-a", "id": item_id, "text": text, "actions": [
+        f"moxi rounds later done proj-a {item_id} --record PTR",
+        f"moxi rounds later wait proj-a {item_id} --until WAIT",
+        f"moxi rounds later remove proj-a {item_id} --reason TEXT"]}
+        for item_id, text in expected]
+    assert all(action in out for row in rows for action in row["actions"])
+    assert data(capsys, "proj-a", "--waiting", "--summary")["counts"]["later"] == count
     waiting = listing.waiting("proj-a", read_git=False)
     assert pagehandlers._waiting(waiting)["later"] == rows
-    assert pagehandlers._counted(waiting)["later"] == 1
+    assert pagehandlers._counted(waiting)["later"] == count
 
 
 def test_every_question_that_waits_says_who_asked_it_and_when(rounds, capsys):

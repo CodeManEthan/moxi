@@ -966,6 +966,28 @@ def _project_lead(name):
     assert cli.main(["projects", "set", PROJ, "--lead", name]) == 0
 
 
+def test_due_work_leaves_the_waiting_list_after_comms_is_installed_and_tells_its_owner(
+        lists, looked, monkeypatch):
+    from moxi_rounds import listing, telling as tells
+
+    def listed():
+        waiting = listing.waiting(PROJ, read_git=False)
+        return [one.id for one in dict(waiting.found)["later"]]
+
+    put(owner="owner-a")
+    finish(lists)
+    monkeypatch.setattr(tells, "comms_at", lambda: (None, 0))
+    looked(tells.LOAD)
+    assert listed() == ["D1"]
+
+    comms = Comms()
+    monkeypatch.setattr(tells, "comms_at", lambda: (comms, tells.HEADS_UP_INTERFACE))
+    looked(tells.LOAD)
+    assert [call["to"] for call in comms.calls] == [["owner-a"]]
+    assert item_of().was_told(later.TOLD_DUE)
+    assert listed() == []
+
+
 @pytest.mark.parametrize("lead,reminded", [("lead-p", ["lead-p", "owner-a"]),
                                            ("owner-a", ["owner-a"]), (None, ["owner-a"])])
 def test_a_due_item_is_reminded_then_waits_on_the_operator(lists, looked, lead, reminded):

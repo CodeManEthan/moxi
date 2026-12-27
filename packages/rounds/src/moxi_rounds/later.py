@@ -580,11 +580,16 @@ def reminder_names(item: Item, first: Telling, lead: str | None) -> list[tuple[s
 
 
 def waits_on_operator(item: Item, home: folders.Home, *, settings, now_s: float) -> bool:
-    """Whether a due item ran out of recipients or has waited out its last message."""
+    """Whether a due item has no way to send its first message or has waited out its
+    last message."""
     if item.state != DUE_STATE or stage_is_waiting(item, settings=settings):
         return False
     first = item.delivered(reminder=False)
     if first is None:
+        from . import telling
+
+        if telling.comms_api() is None:
+            return True
         return not any(name not in item.passed for name, _ in names(
             item, home.project, settings=settings))
     days = own.round_setting(settings, home.project, "later_again_days")
