@@ -1,0 +1,22 @@
+{
+  "tip": "da9d06ab9f72a3dd3972c96afe409b3023adbd01",
+  "base": "2d71795e060f881eee30be609b0be9df4266873d",
+  "command": "uv run --locked moxi-dev check --base 2d71795e060f881eee30be609b0be9df4266873d",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches"
+  ],
+  "environment_failures": [],
+  "failure_text": {
+    "packages/launcher/tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches": "        expect(boxes).to_have_count(3)\n        assert boxes.evaluate_all(\"boxes => boxes.map((box) => box.dataset.tool)\") == [\"claude\", \"codex\", \"grok\"]\n        for harness in (\"claude\", \"codex\", \"grok\"):\n            box = _box(page, harness)\n            running = int(box.locator(\"[data-line='sub']\").inner_text().split()[0])\n            expect(_lines(page, harness)).to_have_count(running)\n        expect(page.get_by_role(\"region\", name=\"Claude Code\")).to_be_visible()\n        expect(page.get_by_role(\"region\", name=\"Sessions\")).to_be_visible()\n        # Claude Code's meters, their labels cut short; Grok Build's count is no meter.\n>       expect(_box(page, \"claude\").locator(\".meter\")).to_have_count(2)\nE       AssertionError: Locator expected to have count '2'\nE       Actual value: 0 \nE       Call log:\nE         - Expect \"to_have_count\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\".meter\") with timeout 20000ms"
+  },
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1621.4,
+  "notes": "launcher: 1 failed, 14572 passed, 9 skipped; the one failure (claude box .meter count 0, expected 2) passed when rerun alone, so flaky. git 2.43.0 (PPA blocked by proxy), older than 2.54; browser tests ran."
+}
