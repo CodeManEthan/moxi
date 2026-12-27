@@ -1,0 +1,30 @@
+{
+  "tip": "701447ec409aa1144935b2acac9948dfc3b89aa5",
+  "base": "31b5ec1b5e54e68530b30b11fc024ca0bcfd2ce2",
+  "command": "uv run --locked moxi-dev check --base 31b5ec1b5e54e68530b30b11fc024ca0bcfd2ce2",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/moxi/tests/test_code.py::test_an_import_and_a_look_never_wait_for_the_comparison",
+    "packages/moxi/tests/test_code.py::test_an_import_of_a_package_not_installed_owes_no_comparison",
+    "packages/moxi/tests/test_code.py::test_a_package_dir_an_uninstall_left_behind_owes_no_comparison",
+    "packages/moxi/tests/test_code.py::test_a_package_installed_after_it_was_asked_for_is_noted_when_loaded"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 253,
+    "comms": 75
+  },
+  "duration_s": 1959,
+  "failure_text": {
+    "packages/moxi/tests/test_code.py::test_an_import_and_a_look_never_wait_for_the_comparison": "        monkeypatch.setattr(code.Held, \"_rediscover\", blocked)\n        importer = threading.get_ident()\n        assert import_fake(\"moxi_demo.late\").VALUE == 2\n        assert entered.wait(2)\n        answer = code.look(held)\n        assert not release.is_set()\n>       assert answer == {\"state\": \"unknown\", \"packages\": [], \"since\": None,\n                          \"why\": \"a Moxi update is being compared\"}\nE       AssertionError: assert {'state': 'un...eing written'} == {'state': 'un...ing compared'}\nE         \nE         Omitting 3 identical items, use -vv to show\nE         Differing items:\nE         {'why': 'a Moxi update may still be being written'} != {'why': 'a Moxi update is being compared'}\nE         Use -v to get more diff\ntests/test_code.py:474: AssertionError",
+    "packages/moxi/tests/test_code.py::test_an_import_of_a_package_not_installed_owes_no_comparison": "reads = [('moxi-demo',), ('moxi-demo',)]\n    def test_an_import_of_a_package_not_installed_owes_no_comparison(\n            install, monkeypatch, reads):\n        install.put(\"moxi-demo\", {\"moxi_demo/__init__.py\": \"VALUE = 1\\n\"})\n        held = code.Held()\n        clock = Clock(monkeypatch)\n        for _ in range(3):\n            for name in (\"moxi_demo_a\", \"moxi_demo_b\", \"moxi_demo_c\"):\n                import_absent(name)\n>               assert code.look(held)[\"state\"] == \"current\"\nE               AssertionError: assert 'unknown' == 'current'\nE                 \nE                 - current\nE                 + unknown\ntests/test_code.py:547: AssertionError",
+    "packages/moxi/tests/test_code.py::test_a_package_dir_an_uninstall_left_behind_owes_no_comparison": "[gw1] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\ninstall = <test_code.Install object at 0x7fcc5c480fe0>\nreads = [('moxi-demo',), ('moxi-demo',)]\n    def test_a_package_dir_an_uninstall_left_behind_owes_no_comparison(install, reads):\n        install.put(\"moxi-demo\", {\"moxi_demo/__init__.py\": \"VALUE = 1\\n\"})\n        held = code.Held()\n        (install.root / \"moxi_demo_left\" / \"__pycache__\").mkdir(parents=True)\n        importlib.invalidate_caches()\n        assert import_fake(\"moxi_demo_left\").__file__ is None\n>       assert code.look(held)[\"state\"] == \"current\"\nE       AssertionError: assert 'unknown' == 'current'\nE         \nE         - current\nE         + unknown\ntests/test_code.py:558: AssertionError",
+    "packages/moxi/tests/test_code.py::test_a_package_installed_after_it_was_asked_for_is_noted_when_loaded": "[gw1] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\ninstall = <test_code.Install object at 0x7fcc5c4b62d0>\n    def test_a_package_installed_after_it_was_asked_for_is_noted_when_loaded(install):\n        install.put(\"moxi-demo\", {\"moxi_demo/__init__.py\": \"\"})\n        held = code.Held()\n        import_absent(\"moxi_demo_later\")\n>       assert code.look(held)[\"state\"] == \"current\"\nE       AssertionError: assert 'unknown' == 'current'\nE         \nE         - current\nE         + unknown\ntests/test_code.py:645: AssertionError"
+  },
+  "notes": "All static steps passed; moxi's 4 test_code.py failures (first run under 4 workers) each passed alone, so flaky. git version 2.43.0 (git-core PPA blocked by proxy); browser tests ran with preinstalled Chromium 1243 linked as 1248; no systemd user manager so memory not capped."
+}
