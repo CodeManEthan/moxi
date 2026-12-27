@@ -510,7 +510,11 @@ first while one fails, and its `Services` link opens this page filtered to the p
   spend usage. Each of those times and codes shows only where the supervisor says it: a
   timer whose enablement is unknown can read `can't tell · next 00:15` while it is active
   and on. A timer that is off, paused or failing shows no next run in the list, and a
-  next run that has passed drops out. Open a row to see its state, command, unit,
+  next run that has passed drops out. At the desk, a row whose runs launch sessions also
+  names the last session one of them started and, when each of this week's launches has a
+  known cost, what those sessions cost this week. Opened, each of its five runs names the
+  session it launched. The phone shows neither, and neither is read for it. Open a row
+  to see its state, command, unit,
   folder, schedule, health check, last runs and the supervisor's own words. At the desk,
   a Moxi row uses its module's title when it has one, and find matches the title and the
   id in `Details`. `For` shows the module's purpose or description. On a daemon,

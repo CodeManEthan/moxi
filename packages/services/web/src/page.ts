@@ -68,6 +68,15 @@
 // job ends the page reads the rows again. Otherwise it reads `/api/rows` when it opens and
 // when its tab is shown again, and follows the topic `rows`.
 //
+// At the desk, when a listed row's runs launch sessions, the page also reads launcher's
+// recent launches once for the whole list, when the list is first read and again when
+// such a row's newest run changes. It does not read them on a later rows event that
+// leaves those runs as they were, and it reads none when no such row is listed. With a
+// launch that names a session and usage installed, it then reads usage's sessions, a
+// page at a time, until each of those sessions is found or the pages end. Each read
+// waits briefly (`slots-model.ts`). A read that fails or is late leaves the row as the
+// list gave it. The phone reads neither.
+//
 // On the phone the panel, the projects list and Remove are left out: from the phone a
 // service is acted on, never added or removed.
 
@@ -102,12 +111,17 @@ import type { HeaderSummary, KindFilter, ListShape, PageState, RowView, TileView
 import { droppedLines, followLog, logLines, logPath, logStyles, parseLog } from "./log.ts";
 import type { LogLine, LogValue } from "./log.ts";
 import { approving, footLinks, openedLines, PUT_BACK_ASK, puttingBack, YOU_APPROVED } from "./opened-model.ts";
-import type { Approve, Line, One, Opened, PutBack, Restarted } from "./opened-model.ts";
+import type { Approve, Line, MoreLine, One, Opened, PutBack, Restarted } from "./opened-model.ts";
 import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
 import { keepPresses } from "./press.ts";
 import { NAMES_WAIT_MS, parseInSlots, parseTurns, RUNNING_PATH, SESSIONS_PATH, slotNames } from "./slots-model.ts";
+import {
+  closedLaunch, newestRunKey, nextUsageSkip, parseLaunches, parseUsagePage, RUN_SESSIONS_PATH,
+  sessionKey, showsLaunchFacts, usagePath, usageWindow, wantedSessions,
+} from "./runs-model.ts";
+import type { Launch, SessionSum } from "./runs-model.ts";
 import { addRefused } from "./panel-model.ts";
 import type { addBody, Way } from "./panel-model.ts";
 
@@ -224,6 +238,9 @@ const STYLES = css`
   .services-table .moxi-group moxi-ui-icon { color: var(--moxi-text-dim); flex: none; }
   .services-table .c-state { font-variant-numeric: tabular-nums; }
   .services-table .c-state .st-text { color: var(--moxi-text); }
+  .services-table .c-state .launch { display: block; color: var(--moxi-text-dim); font-weight: 400; }
+  .services-table .c-state .launch a { color: var(--moxi-accent); text-decoration: none; }
+  .services-table .c-state .launch a:hover { text-decoration: underline; }
   .services-table .c-act { display: flex; justify-content: flex-end; align-items: center; }
   .services-table [slot="cell"] .moxi-button { white-space: nowrap; }
   .services-table [slot="cell"] .moxi-button.w { color: var(--moxi-danger); border-color: var(--moxi-danger); }
@@ -237,10 +254,11 @@ const STYLES = css`
     .services-table .c-act { justify-content: flex-start; padding-top: 6px; }
   }
 
-  /* The opened row: a dim label at the left of each line, as today. */
+  /* The opened row: a dim label at the left of each line, as today. 96px holds the
+     longest label, "On schedule", on one line at 13px. */
   .det { padding: 4px 0 6px; border-top: 1px solid var(--moxi-border); margin-top: 2px; }
-  .det .r { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
-  .det .k { color: var(--moxi-text-dim); font-size: 13px; }
+  .det .r { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
+  .det .k { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .det .f { min-width: 0; }
   .det .d { color: var(--moxi-text-dim); }
   .det p.d { font-size: 13px; }
@@ -248,13 +266,13 @@ const STYLES = css`
   .det .code { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
   .det details.r { display: block; }
   .det details.r > summary { cursor: pointer; }
-  .det details.r > .f { padding-left: 84px; }
+  .det details.r > .f { padding-left: 104px; }
   .det button.copy { padding: 0; margin: 0; border: 0; background: none; color: var(--moxi-text); font: inherit;
                      font-size: 13px; cursor: pointer; }
   .det button.copy:hover:not(:disabled) { background: none; text-decoration: underline; }
   .det a { color: var(--moxi-accent); text-decoration: none; }
   .det a:hover { text-decoration: underline; }
-  .det .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 8px 0 0 84px; }
+  .det .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 8px 0 0 104px; }
   .det button.act { padding: 0; margin: 0; border: 0; background: none; font: inherit; font-size: 13px;
                     line-height: 18px; color: var(--moxi-text); cursor: pointer; }
   .det button.act.d { color: var(--moxi-text-dim); }
@@ -262,7 +280,7 @@ const STYLES = css`
   .det .foot .note { flex: 1 1 14em; text-align: right; font-size: 13px; }
   .det button.act.w { color: var(--moxi-danger); }
   /* An act's confirm, in place under the foot. */
-  .det .cf { margin: 10px 0 2px 84px; padding-top: 10px; border-top: 1px solid var(--moxi-border); }
+  .det .cf { margin: 10px 0 2px 104px; padding-top: 10px; border-top: 1px solid var(--moxi-border); }
   .det .cf .q { margin: 0; padding-bottom: 4px; font-weight: 600; }
   .det .cf.w .q { color: var(--moxi-danger); }
   .det .cf .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 0 2px; }
@@ -274,7 +292,7 @@ const STYLES = css`
   .det .cf button.lnk:hover:not(:disabled) { background: none; color: var(--moxi-text); }
   /* The block a press approves, whole, as the operator is asked it. */
   .det pre.blk { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 84px; font-size: 13px; }
+  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 104px; font-size: 13px; }
   @media (max-width: 720px) {
     .det .r { grid-template-columns: minmax(0, 1fr); }
     .det details.r > .f, .det .links, .det .foot { padding-left: 0; }
@@ -394,6 +412,13 @@ export class ServicesPage extends LitElement {
   #panelKey = 0;
   /** Whether the page came through the gateway, on the phone. */
   #phone = false;
+  /** Launcher's recent launches for the listed rows, and usage's costs when that read
+   * answered. Null until then, and when the read is not made or does not answer. */
+  #launches: { launches: Launch[]; costs: ReadonlyMap<string, SessionSum> | null } | null = null;
+  /** The marked rows' newest runs the launch read was made for. */
+  #launchKey = "";
+  /** Bumps when a newer read starts or the page closes, so a late answer is dropped. */
+  #launchGen = 0;
 
   // What is open: the filter's project key, the opened row's id and the add form's way.
   // The route given is opened once the rows are read; `#unknown` is the foot's line for
@@ -468,6 +493,7 @@ export class ServicesPage extends LitElement {
     this.#waited.stop();
     clearTimeout(this.#reloadTimer);
     document.removeEventListener("visibilitychange", this.#shown);
+    this.#launchGen += 1;
     this.#presses?.();
     this.#presses = null;
     this.#keys?.stop();
@@ -592,7 +618,78 @@ export class ServicesPage extends LitElement {
     }
     this.#setOpen(this.#open);
     this.#openPending();
+    this.#readLaunches();
     this.requestUpdate();
+  }
+
+  /** Reads launcher's recent launches once for the list, and usage's costs when a launch
+   * names a session. The phone reads neither. A list with no marked row reads neither,
+   * and a later rows event reads again only when a marked row's newest run changed. */
+  #readLaunches(): void {
+    if (this.#phone) return;
+    const value = this.#rows?.value ?? null;
+    if (value === null || value.state !== "up" || this.#rows?.failure !== null) return;
+    const key = newestRunKey(value.rows);
+    if (key === this.#launchKey) return;
+    this.#launchKey = key;
+    this.#launches = null;
+    this.#launchGen += 1;
+    if (key === "" || !installed("launcher")) return;
+    void this.#fetchLaunches(this.#launchGen, value.rows);
+  }
+
+  /** One launcher read, then usage's pages. Launcher gets `NAMES_WAIT_MS` and usage
+   * shares a second wait of that length across all its pages. A launcher read that
+   * fails or is late leaves the rows as they were. A usage read that fails or is late
+   * keeps the sessions' names and shows no cost. */
+  async #fetchLaunches(gen: number, rows: Row[]): Promise<void> {
+    const current = (): boolean => gen === this.#launchGen && this.isConnected;
+    const within = <V>(read: Promise<V | null>): Promise<V | null> => Promise.race([
+      read.catch(() => null),
+      new Promise<null>((done) => { setTimeout(() => done(null), NAMES_WAIT_MS); }),
+    ]);
+    const body = await within(api("launcher", RUN_SESSIONS_PATH)
+      .then((answer) => (answer.status === 200 ? answer.data : null)));
+    if (!current()) return;
+    const launches = body === null ? null : parseLaunches(body);
+    if (launches === null) return;
+    const marked = new Set(rows.filter(showsLaunchFacts).map((row) => row.id));
+    const wanted = wantedSessions(launches, marked);
+    let costs: ReadonlyMap<string, SessionSum> | null = null;
+    if (wanted.size > 0 && installed("usage")) {
+      const window = usageWindow(Date.now());
+      const deadline = performance.now() + NAMES_WAIT_MS;
+      costs = await within(this.#readUsage(window.since, window.until, wanted,
+                                           () => current() && performance.now() < deadline));
+      if (!current()) return;
+    }
+    this.#launches = { launches, costs };
+    this.requestUpdate();
+  }
+
+  /** usage's sessions, from the first page, until every wanted session is found or the
+   * pages end. Null when a page fails or the read can no longer ask for another page. */
+  async #readUsage(since: string, until: string, wanted: ReadonlySet<string>,
+                   mayRead: () => boolean): Promise<Map<string, SessionSum> | null> {
+    const found = new Map<string, SessionSum>();
+    const seen = new Set<string>();
+    let skip = 0;
+    for (;;) {
+      if (!mayRead()) return null;
+      const answer = await api("usage", usagePath(since, until, skip));
+      if (answer.status !== 200) return null;
+      const page = parseUsagePage(answer.data);
+      if (page === null) return null;
+      for (const row of page.rows) {
+        const key = sessionKey(row.harness, row.sessionId);
+        if (!wanted.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        found.set(key, row);
+      }
+      const next = nextUsageSkip(skip, page, wanted, seen);
+      if (next === null) return found;
+      skip = next;
+    }
   }
 
   /** Opens the route given, once the rows have been read. */
@@ -1231,6 +1328,9 @@ export class ServicesPage extends LitElement {
     const closed = acts && !open ? this.#actsOf(row).closed : null;
     const stateCls = doing !== null ? "" : item.weight === "heavy" || item.need ? "moxi-need"
       : item.weight === "text" ? "st-text" : "";
+    const held = this.#phone ? null : this.#launches;
+    const launch = held === null ? null
+      : closedLaunch(row, held.launches, held.costs, installed("sessions"));
     return html`<moxi-ui-row class="item" layout="table" name=${item.name} note=${item.line ?? nothing}
         ?toggles=${opens} ?open=${open} data-id=${row.id} data-cause=${row.verdict.cause ?? ""}
         data-verdict=${row.verdict.state} data-weight=${item.weight} data-kind=${row.kind}
@@ -1242,7 +1342,9 @@ export class ServicesPage extends LitElement {
       <div slot="cell" role="cell" class="c-what" data-label="What it does">${item.what ?? ""}</div>
       <div slot="cell" role="cell" class="c-kind" data-label="Kind">${item.kind}</div>
       <div slot="cell" role="cell" class="c-state" data-label="State"><span class=${stateCls}
-        data-line="fact">${wholeTimes(fact)}</span></div>
+        data-line="fact">${wholeTimes(fact)}</span>${launch === null ? nothing
+        : html`<span class="launch" data-line="launch">${launch.lead} ${launch.link !== null
+          ? this.#link(launch.link, "session-link") : launch.name}${launch.cost}</span>`}</div>
       <div slot="cell" role="cell" class="c-act">${closed !== null ? this.#button(row, closed, "closed") : nothing}</div>
       ${open ? html`${this.#openedPart(row)}${told !== null ? this.#saidPart(told) : nothing}` : nothing}
     </moxi-ui-row>${!open && told !== null ? html`<div class="wide" role="row" data-said=${row.id}><div role="cell">${
@@ -1255,9 +1357,12 @@ export class ServicesPage extends LitElement {
     const reads = this.#reads?.id === row.id ? this.#reads : null;
     const answered = reads !== null && !reads.one.loading && !(reads.ends?.loading ?? false);
     const log = reads?.log?.value?.lines ?? [];
+    const held = this.#phone ? null : this.#launches;
     const opened: Opened = {
       hasLog: log.length > 0,
       phone: this.#phone, usage: installed("usage"),
+      sessions: installed("sessions"),
+      launches: held?.launches ?? null,
       modulePage: components(row.module).some((item) => item.name === "page") ? row.module : null,
     };
     const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, this.#when(), opened);
@@ -1397,14 +1502,21 @@ export class ServicesPage extends LitElement {
           ? html`<span class="d" data-line="dim"> · ${line.dim}</span>` : nothing}${line.link
           ? html` <span class="d">·</span> ${this.#link(line.link, "line-link")}` : nothing}</p>`}
         ${first && mono !== null ? html`<p>${code}</p>` : nothing}
-        ${(line.more ?? []).map((more) => html`<p class=${runs ? "" : "d"} data-line="more">${more}</p>`)}
+        ${(line.more ?? []).map((more) => this.#moreLine(more, runs))}
       </div></div>`;
   }
 
   /** `Details`, folded: the supervisor's words, the verdict's, the row's ids. */
   #details(line: Line) {
     return html`<details class="r" data-line="Details"><summary class="k">${line.label}</summary><div class="f">${
-      (line.more ?? []).map((more) => html`<p class="d" data-line="more">${more}</p>`)}</div></details>`;
+      (line.more ?? []).map((more) => this.#moreLine(more, false))}</div></details>`;
+  }
+
+  /** One line under a label. A run's session is a link when the list read named its page. */
+  #moreLine(more: MoreLine, runs: boolean) {
+    if (typeof more === "string") return html`<p class=${runs ? "" : "d"} data-line="more">${more}</p>`;
+    const name = more.link !== null ? this.#link(more.link, "session-link") : more.name;
+    return html`<p data-line="more">${more.text} · ${name}${more.tail}</p>`;
   }
 
   /** A link to another page in the shell. */
