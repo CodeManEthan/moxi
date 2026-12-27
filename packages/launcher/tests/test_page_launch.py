@@ -685,6 +685,28 @@ def test_the_policy_opt_out_round_trips_through_the_form(work, monkeypatch):
     assert "--no-takes-policy-directors" in command
 
 
+def test_always_gets_comms_tools_round_trips_through_the_form(work, monkeypatch):
+    # A bool off by default: a seat's true fills the form, a ticked box is typed.
+    monkeypatch.setattr(slots, "links", _every_module_but_projects)
+    write_presets(f'[defaults]\ncwd = {toml_string(work)}\n[seat.s]\nidentity = "s"\n'
+                  'comms_tools = true\n[seat.t]\nidentity = "t"\n')
+    body = filled({"seat": "s"})
+    assert body["values"]["comms_tools"] == "true"
+    request, _ = pagehandlers.launch_request(body, "r1")
+    assert "comms_tools" not in request.typed
+    assert presets.resolve(request, available=slots.links).values["comms_tools"] is True
+    unticked, command = pagehandlers.launch_request(
+        edited(body, {"comms_tools": "false"}, []), "r2")
+    assert unticked.typed["comms_tools"] is False
+    assert "--no-comms-tools" in command
+    body = filled({"seat": "t"})
+    assert body["values"].get("comms_tools", "false") == "false"
+    ticked, command = pagehandlers.launch_request(
+        edited(body, {"comms_tools": "true"}, []), "r3")
+    assert ticked.typed["comms_tools"] is True
+    assert "--comms-tools" in command
+
+
 def test_who_may_steer_it_round_trips_through_the_form(work, monkeypatch):
     # An enum unset by default: a seat's value fills the form, a chosen one is typed.
     monkeypatch.setattr(slots, "links", _every_module_but_projects)

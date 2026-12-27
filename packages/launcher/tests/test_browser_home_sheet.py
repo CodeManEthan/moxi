@@ -880,3 +880,24 @@ def test_a_seats_sheet_draws_who_may_steer_it_beside_the_directors_and_saves_it(
     expect(sheet).to_have_count(0)
     saved = tomllib.loads(presets.path(env=toy.env).read_text())["seat"]["scout"]
     assert saved == {"harness": "toy", "steered_by": "nobody"}, saved
+
+
+def test_a_seats_sheet_draws_always_gets_comms_tools_after_who_may_steer_it_and_saves_it(
+        toy, ui_contexts):
+    write_presets(toy, '[seat.scout]\nharness = "toy"\n')
+    kit.fresh_place(toy)
+    page = ui_contexts(toy, viewport=DESK).pages[0]
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "scout")
+    open_group(sheet, "seat")
+    sheet.locator('button[data-sub="seat/Comms"]').click()
+    tools = sheet.locator('[data-body="seat"] [data-row="comms_tools"]')
+    expect(tools).to_be_visible()
+    drawn = sheet.locator('[data-body="seat"] [data-row]').evaluate_all(
+        "rows => rows.map(row => row.dataset.row)")
+    assert drawn.index("comms_tools") == drawn.index("steered_by") + 1, drawn
+    tools.get_by_label("Always gets comms' tools", exact=True).check()
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    saved = tomllib.loads(presets.path(env=toy.env).read_text())["seat"]["scout"]
+    assert saved == {"harness": "toy", "comms_tools": True}, saved

@@ -73,7 +73,8 @@ the tool's own command line above after its `--`:
         --instructions-file <runs>/<id>.opencode.md -- <command> ...
 
 `--steered-by` and `--lead` are who may steer the session and its lead, where comms'
-wrapper takes them (`common.director_words`).
+wrapper takes them (`common.wrapper_words`). The terminal wrapper takes no
+`--comms-tools`: such a session takes no comms tools and sends from its shell.
 
 The instructions file holds the seat text: the identity block, the standing instructions
 and the start posture line. The target watches the wrapper's bind, as for Codex. The
@@ -391,7 +392,7 @@ def _behind_wrapper(harness: str, values: Mapping[str, object], ctx: Context,
     scope = str(values.get("scope") or "")
     if scope:
         words += ["--scope", scope]
-    words += common.director_words(values, ctx, wrapper=TERMINAL_WRAPPER[1])
+    words += common.wrapper_words(values, ctx, wrapper=TERMINAL_WRAPPER[1])
     words += ["--cwd", cwd]
     block = common.identity_block(
         cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
