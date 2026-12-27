@@ -182,8 +182,8 @@ PAGE = "moxi_comms.page:PAGE"
 #: What comms offers the browser UI shell: its panel, the roster any home view or page
 #: may place, its row on Home, which says how much mail waits for names no session
 #: holds and, on the desk, which asks to the operator it counts, its facts for Home, which
-#: say which names wait on the operator's reply, and its send box, which any page may
-#: place for one address (desk only).
+#: say which names wait on the operator's reply, its feed of asks on Home's right side,
+#: and its send box, which any page may place for one address (desk only).
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Comms", "contract": 1, "place": "page",
              "group": "daily", "order": 40,
@@ -193,6 +193,9 @@ COMPONENTS = {
     "mail": {"script": "mail.js", "title": "Comms", "contract": 1, "place": "block",
              "home": True, "home_as": "row", "order": 200,
              "doc": "Mail waiting for names no session runs, and the asks to you it counts"},
+    "panel-feed": {"script": "panel-feed.js", "title": "Comms", "contract": 1,
+                   "place": "block", "panel": "right", "order": 200,
+                   "doc": "Asks to you, for the feed on Home's right side"},
     "send": {"script": "send.js", "title": "Message", "contract": 1, "place": "block",
              "doc": "A message to one address as the operator, checked before it is sent",
              "attributes": {

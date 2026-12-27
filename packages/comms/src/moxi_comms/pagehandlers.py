@@ -20,10 +20,10 @@ first call. It gathers at once and then every `PERIOD` seconds for the rest of t
 process's life, and its `Snapshot` publishes only when the value changed. The rows carry
 `bound_at`, not an elapsed time, and a cache's `until` in whole seconds, not its age, so
 the value changes only when a binding, a standing name, whom a session awaits, a cache's
-kind or lifetime, or the mail waiting does (or when two reads round either side of a
-second, which publishes once more). The poller is not a request, a stream or a busy hold, so it
-never delays the server's idle exit. It survives every exception: a failed gather is
-logged once per class and the next period gathers again.
+kind or lifetime, the mail waiting, or the record's last message id does (or when two
+reads round either side of a second, which publishes once more). The poller never delays
+the server's idle exit. A failed gather is logged once per exception class and the next
+period gathers again.
 
 Like `page`, this module reaches loopback only through `moxi.modules.load`.
 """
@@ -255,13 +255,29 @@ async def events(call: Any) -> Any:
     return call.stream(_feed().topics)
 
 
+def _topic_value() -> dict[str, Any]:
+    """The roster with a record mark for subscribers that read mail state."""
+    from .pagereads import opened
+
+    value = gather()
+    try:
+        with opened() as found:
+            last = found.record.max_message_id(found.room) if found is not None else None
+    except Exception as exc:
+        _log_once(exc, "reading comms' last message id failed")
+        return value
+    if last is not None:
+        value["last_message_id"] = last
+    return value
+
+
 class _Feed:
     """The topic, its Snapshot and the poller, on one event loop."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop):
         self.loop = loop
         self.topics = lb.Topics(TOPIC)
-        self.snapshot = lb.Snapshot(gather, self.topics, TOPIC)
+        self.snapshot = lb.Snapshot(_topic_value, self.topics, TOPIC)
         self.task = loop.create_task(self._poll(), name="comms roster poller")
 
     async def _poll(self) -> None:

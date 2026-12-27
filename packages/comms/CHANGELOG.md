@@ -47,6 +47,11 @@
   gets none, whatever it asks. turns' start count gives the tools part by the same
   test, from the rows of its request, and the session's own row carries its steering as
   a bind tells it.
+- A reply under any configured operator name clears the answered ask from the next
+  Comms feed read.
+
+- Open asks to you appear in Home's right feed and link to their Comms threads.
+  The Waiting on you tile names the agents and asks it counts.
 
 - The start count uses the running daemon's tool descriptions and honors Codex's
   network overrides. It leaves short socket directories alone and reports a busy
