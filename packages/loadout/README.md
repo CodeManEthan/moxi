@@ -106,6 +106,9 @@ and `moxi loadout status` says what has drifted.
    project's `.claude/CLAUDE.md`. Grok gets its own placement when the file it reads
    from Claude only has an `@` import for the shared text. Grok's row reports an
    unreadable Claude file and keeps any placement error for Grok's own file.
+   If you pasted an older copy of the shared text into your own `CLAUDE.md`,
+   remove it or turn off Grok's reading of Claude's instructions, because Loadout
+   can't recognize that copy and Grok reads it alongside the current text.
    Only Claude follows `@` imports in the global text, including imports in prose.
    Grok and Codex receive the import line as written. Use absolute paths for these
    imports, since a relative path resolves against the file Claude reads.
