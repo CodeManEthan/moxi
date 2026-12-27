@@ -1364,7 +1364,11 @@ line:
 `said` is 1 to 8 quotes, each exactly as you said it, and `asked`, optional, is the
 question as it was put to you. None holds a line break, and together they are at most
 1,800 characters. Only the message's last non-empty line counts, and a line that isn't
-exactly this shape is ordinary text. The reader sees the line as it is.
+exactly this shape is ordinary text. The Comms page shows the message text and labels
+separate quotes `Quotes you:` or `Your words:`, with `Asked:` for the question.
+When the quotes repeat the text and carry no question, the page shows the text once.
+The labels describe what the message carries. The sender determines whether the
+words count.
 
 Comms API interface 8 reads it: `moxi_comms.api.operator_words(message_id)` answers the
 quotes and the question when the message's sender may carry your words, and otherwise why

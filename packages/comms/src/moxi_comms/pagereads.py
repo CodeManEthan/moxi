@@ -53,7 +53,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from . import attribution, constants, directory, kept_asks, machine_line, replies, spans
+from . import attribution, constants, directory, kept_asks, machine_line, replies, spans, words
 from .owed import epoch_of
 from .paths import comms_db
 from .provision import NAMES
@@ -328,6 +328,24 @@ def _open_hands(conn: sqlite3.Connection, where: str, params: list) -> list:
         return []
 
 
+def _page_body(text: str) -> dict[str, Any]:
+    """The prose and any words it doesn't already say, for the page's message reads."""
+    carried = words.parse(text)
+    if carried is not None:
+        before, _, after = text.rpartition(words.last_line(text))
+        # Remove the words line's ending when it has one. At EOF, remove the
+        # separator that joined the line to the prose.
+        _, newline, rest = after.partition("\n")
+        if newline:
+            text = before + rest
+        else:
+            text = before.rpartition("\n")[0].removesuffix("\r")
+        if carried == words.quotes(text):
+            carried = None
+    return {"text": text, "said": list(carried.said) if carried else None,
+            "asked": carried.asked if carried else None}
+
+
 def shaped(store: Store, reads: list[Read]) -> list[dict[str, Any]]:
     """`reads` as `page.MESSAGE`s, in the order given: each attributed, and with its rows
     in the books."""
@@ -343,7 +361,7 @@ def shaped(store: Store, reads: list[Read]) -> list[dict[str, Any]]:
             "to": list(r.line.recipients),
             "posture": r.line.posture,
             "reply_to": r.line.reply_to,
-            "text": r.line.text,
+            **_page_body(r.line.text),
             "withdrawn": bool(r.msg.withdrawn_at),
             "rows": rows.get(str(r.msg.id), []),
         })
@@ -533,7 +551,7 @@ def _owed(items, now: float, conn: sqlite3.Connection,
         if replies.answered(ask.id, ask.author, operator_replies):
             continue
         out.append({"message_id": ask.id, "author": ask.author, "at": float(ask.at),
-                    "text": r.line.text})
+                    **_page_body(r.line.text)})
     marks = kept_asks.kept(conn, [one["message_id"] for one in out])
     for one in out:
         one["kept_by"] = marks.get(str(one["message_id"]))

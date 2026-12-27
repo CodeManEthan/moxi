@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Comms page shows separate operator quotes and their question in plain text.
+  Quotes that repeat the message appear once.
 - Comms gives you up to 30 seconds to answer a locked keyring's password prompt from
   your terminal on Linux Secret Service and macOS.
 - Comms reports a locked or unresponsive keyring promptly. The doctor gives one keyring
