@@ -37,7 +37,7 @@ import pytest
 from moxi import modules
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 from moxi_ui.testing import LANDING_PATH, WAIT_MS
-from moxi_ui.testing.browser import check_clipped, copied, ready_copying
+from moxi_ui.testing.browser import check_clipped, copied, ready_copying, settled
 from moxi_ui.testing.phone import ORIGIN, PhoneBridge, gateway_shell, pair_page
 from moxi_ui.testing.times import no_raw_times
 from playwright.sync_api import expect
@@ -45,6 +45,9 @@ from playwright.sync_api import expect
 import fixture_kit
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
+
+# A new server's first Settings page reads every module, which can take 25 to 28 s on Windows.
+_FIRST_PAGE_MS = 60_000
 
 LOCKED = "Locked for this run of the shell."
 TOKENS = Path(__file__).resolve().parents[1] / "web" / "tokens.json"
@@ -1688,6 +1691,7 @@ def test_settled_choices_use_save_and_only_the_open_choice_is_counted(
     watch = block.locator("[data-install='asks.watch']")
     expect(watch.get_by_role("button", name="Confirm")).to_be_visible()
     expect(block.get_by_role("button", name="Confirm")).to_have_count(1)
+    settled(page, wait_ms=_FIRST_PAGE_MS)
     ui_render(page, module="ui", route="settings/fixture")
 
     switch.click()
@@ -1719,6 +1723,7 @@ def test_the_removal_guard_settled_off_still_suggests_on(ui_shells, ui_contexts,
     expect(guard.get_by_text("suggested on", exact=True)).to_be_visible()
     expect(guard.get_by_role("button", name="Confirm")).to_have_count(0)
     expect(guard.get_by_text("Not answered yet", exact=False)).to_have_count(0)
+    settled(page, wait_ms=_FIRST_PAGE_MS)
     ui_render(page, module="ui", route="settings/turns")
 
 
