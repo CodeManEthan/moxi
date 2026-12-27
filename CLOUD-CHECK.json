@@ -1,0 +1,22 @@
+{
+  "tip": "d55f72c668858471a0838a2c618bbfac7b03a546",
+  "base": "6149eed019d956abf577d60056cf0b497c173163",
+  "command": "uv run --locked moxi-dev check --base 6149eed019d956abf577d60056cf0b497c173163",
+  "exit": 1,
+  "packages": {
+    "memory": "failed"
+  },
+  "failed_ids": [
+    "packages/memory/tests/test_snapshot_cut.py::test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_log"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "memory": 4
+  },
+  "duration_s": 340,
+  "notes": "memory: 1 failed (also failed when rerun alone), 2060 passed, 4 skipped; all static steps passed. The sandbox has git 2.43.0 (the git-core PPA was blocked); memory was not capped (no systemd user manager).",
+  "failure_text": {
+    "packages/memory/tests/test_snapshot_cut.py::test_the_state_template_keeps_the_kept_sessions_empties_the_queues_and_the_log": "        for table in tables - {\"sessions\", \"first_setup\"}:      # every table kept is named here\n>           assert template_conn.execute(f\"SELECT count(*) FROM {table}\").fetchone()[0] == 0\nE           assert 1 == 0\n\ntests/test_snapshot_cut.py:358: AssertionError"
+  }
+}
