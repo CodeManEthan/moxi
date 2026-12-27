@@ -494,7 +494,7 @@ def test_launchd_list_names_every_running_pid_and_the_view_reads_it_once(monkeyp
         return subprocess.CompletedProcess(argv, 0, stdout=text.encode(), stderr=b"")
 
     monkeypatch.setattr("moxi.proc.run", fake_run)
-    view = _view.MacView()
+    view = _view.MacView(uid=501)
     assert view._launchd_units() == {4121: "moxi.slots.server"}
     assert view.started_by_launchd(4121) is True
     assert view.started_by_launchd(77) is True
@@ -508,7 +508,7 @@ def test_a_launchd_list_the_view_cannot_read_is_unread(monkeypatch):
 
     monkeypatch.setattr("moxi.proc.run", fake_run)
     with pytest.raises(Unread) as caught:
-        _view.MacView().started_by_launchd(12)
+        _view.MacView(uid=501).started_by_launchd(12)
     assert caught.value.error == "launchctl list failed (exit 1)"
     assert _view._View().started_by_launchd(1) is True
 
