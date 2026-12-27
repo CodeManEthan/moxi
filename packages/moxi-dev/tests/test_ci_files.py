@@ -1,7 +1,8 @@
 """The program behind files.yml, `tools/ci/files.py`: a request's rules, the rows it gives
-the workflow, and a job's run over stand-in commands.
+the workflow, a job's run over stand-in commands, and the start, the removal and the
+result of a run over a bare repository and made-up answers of GitHub's.
 
-Every test works in a repository it makes in its own temp folder, and none reaches the
+Every test works in repositories it makes in its own temp folder, and none reaches the
 network. The program is the repository's, not the package's; an sdist has no `tools/`.
 """
 
@@ -10,6 +11,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -157,7 +159,7 @@ REFUSALS = [
     ("limit-low", put("jobs.0.limit_minutes", 4), "jobs[0].limit_minutes: 4"),
     ("limit-high", put("jobs.0.limit_minutes", 121), "jobs[0].limit_minutes: 121"),
     ("limit-text", put("jobs.0.limit_minutes", "10"), "jobs[0].limit_minutes: '10'"),
-    ("limit-bool", put("jobs.0.limit_minutes", True), "jobs[0].limit_minutes: True"),
+    ("limit-bool", put("jobs.0.limit_minutes", value=True), "jobs[0].limit_minutes: True"),
     ("no-step", put("jobs.0.steps", []), "jobs[0].steps: not a list"),
     ("step-key", put(f"{FIRST}.fiels", []), "jobs[0].steps[0].fiels: unknown key"),
     ("node-and-package", put(f"{FIRST}.node", []),
@@ -620,3 +622,466 @@ def test_a_node_step_s_own_report_is_read(tmp_path, source, counts, why):
     finally:
         log.close()
     assert FILES.judge(step, status, report) == (counts, why)
+
+
+# --- start and remove --------------------------------------------------------------------
+
+class GitHub:
+    """GitHub as `gh` answers: its runs, each run's jobs and artifacts, and each job's
+    log, for the repository `owner/moxi`. `asked` holds every call's arguments."""
+
+    def __init__(self) -> None:
+        self.runs: list[dict] = []
+        self.jobs: dict[int, list[dict]] = {}
+        self.artifacts: dict[int, dict[str, dict[str, str]]] = {}
+        self.expired: set[str] = set()
+        self.logs: dict[int, str] = {}
+        self.contents: str | None = None
+        self.down = False
+        self.failing: tuple[str, ...] = ()
+        self.asked: list[tuple[str, ...]] = []
+
+    def run(self, branch: str, status: str, *, commit: str = "", conclusion: str = "",
+            path: str = ".github/workflows/files.yml") -> int:
+        number = len(self.runs) + 1
+        self.runs.append({"id": number, "head_branch": branch, "status": status,
+                          "head_sha": commit, "conclusion": conclusion, "path": path,
+                          "html_url": f"https://example.com/runs/{number}"})
+        return number
+
+    def gh(self, root: Path, *args: str) -> subprocess.CompletedProcess:
+        self.asked.append(args)
+        if self.down or any(word in " ".join(args) for word in self.failing):
+            return subprocess.CompletedProcess(args, 1, b"", b"no route to the host")
+        if args[:2] == ("run", "download"):
+            number, name = int(args[2]), args[args.index("-n") + 1]
+            into = Path(args[args.index("-D") + 1])
+            for file, text in self.artifacts[number][name].items():
+                (into / file).write_text(text, encoding="utf-8")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        assert args[0] == "api", args
+        found = self.answer(args[-1])
+        if found is None:
+            return subprocess.CompletedProcess(args, 1, b"", b"HTTP 404")
+        text = found if isinstance(found, str) else json.dumps(found)
+        return subprocess.CompletedProcess(args, 0, text.encode(), b"")
+
+    def answer(self, asked: str) -> dict | str | None:
+        path, _, query = asked.partition("?")
+        wanted = dict(one.split("=", 1) for one in query.split("&")) if query else {}
+        if path == "repos/{owner}/{repo}":
+            return {"full_name": "owner/moxi", "html_url": "https://example.com/moxi"}
+        path = path.removeprefix("repos/owner/moxi/")
+
+        def paged(key: str, items: list[dict]) -> dict:
+            size, number = int(wanted["per_page"]), int(wanted["page"])
+            return {"total_count": len(items), key: items[(number - 1) * size:number * size]}
+
+        if path == "actions/runs":
+            keys = {"status": "status", "branch": "head_branch", "head_sha": "head_sha"}
+            return paged("workflow_runs", [
+                one for one in self.runs
+                if all(one[keys[key]] == value for key, value in wanted.items()
+                       if key in keys)])
+        if path == "contents/request.json":
+            return self.contents
+        if log := re.fullmatch(r"actions/jobs/(\d+)/logs", path):
+            return self.logs.get(int(log.group(1)))
+        number, key = re.fullmatch(r"actions/runs/(\d+)/(jobs|artifacts)", path).groups()
+        if key == "jobs":
+            return paged(key, self.jobs.get(int(number), []))
+        return paged(key, [{"name": name, "expired": name in self.expired}
+                           for name in self.artifacts.get(int(number), {})])
+
+
+@pytest.fixture
+def github(monkeypatch) -> GitHub:
+    found = GitHub()
+    monkeypatch.setattr(FILES, "gh", found.gh)
+    monkeypatch.setattr(FILES, "pause", lambda wait_s: None)
+    return found
+
+
+class Desk:
+    """The caller's repository, `root`, whose one remote is the bare repository
+    `remote_dir`."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path / "repo"
+        self.commit = make_repo(self.root)
+        self.remote_dir = tmp_path / "owner" / "moxi.git"
+        self.remote_dir.mkdir(parents=True)
+        run_git(self.remote_dir, "init", "-q", "--bare")
+        run_git(self.root, "remote", "add", "origin", self.remote_dir.as_posix())
+        # What the caller has at hand: a staged change, an unstaged one and a new file.
+        (self.root / "packages/one/tests/test_none.py").write_text("X = 2\n",
+                                                                   encoding="utf-8")
+        run_git(self.root, "add", ".")
+        (self.root / "packages/one/tests/test_red.py").write_text("X = 3\n",
+                                                                  encoding="utf-8")
+        (self.root / "new.txt").write_text("new\n", encoding="utf-8")
+        self.request = tmp_path / "request.json"
+        self.ask_for()
+
+    def ask_for(self, **changes) -> None:
+        self.request.write_text(json.dumps(request_for(self.commit, **changes)),
+                                encoding="utf-8")
+
+    def start(self) -> int:
+        return FILES.main(["start", "--request", str(self.request)])
+
+    def state(self) -> tuple[str, ...]:
+        """What a start must leave as it was: the branches and other refs, HEAD, the index
+        and the files."""
+        return (run_git(self.root, "for-each-ref"), run_git(self.root, "symbolic-ref", "HEAD"),
+                run_git(self.root, "ls-files", "-s"),
+                run_git(self.root, "status", "--porcelain"),
+                run_git(self.root, "diff"))
+
+    def branches(self) -> dict[str, str]:
+        """The remote's branches, each with its commit."""
+        lines = run_git(self.remote_dir, "for-each-ref",
+                        "--format=%(refname:short) %(objectname)").splitlines()
+        return dict(line.split(" ") for line in lines)
+
+    def refuse_pushes(self, words: str) -> None:
+        hook = self.root / ".git" / "hooks" / "pre-push"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\necho '{words}' >&2\nexit 1\n", encoding="utf-8",
+                        newline="\n")
+        hook.chmod(0o755)
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch, github) -> Desk:
+    # The two files a request commit takes from the program's own repository.
+    program_root = tmp_path / "program"
+    for path in (FILES.PROGRAM_PATH, FILES.WORKFLOW_PATH):
+        (program_root / path).parent.mkdir(parents=True)
+        (program_root / path).write_text(f"# {path}\n", encoding="utf-8", newline="\n")
+    monkeypatch.setattr(FILES, "program_root", lambda: program_root)
+    found = Desk(tmp_path)
+    monkeypatch.chdir(found.root)
+    return found
+
+
+def test_start_pushes_one_commit_of_four_files_on_the_tested_commit(desk, github, capfd,
+                                                                    monkeypatch):
+    # The run is listed only when GitHub is asked for it a second time.
+    monkeypatch.setattr(FILES, "pause", lambda wait_s: github.run(
+        "x", "queued", commit=next(iter(desk.branches().values()))))
+    before = desk.state()
+    assert desk.start() == 0
+    [(branch, commit)] = desk.branches().items()
+    assert branch == f"ci-full/files-words-{commit[:8]}"
+    assert capfd.readouterr().out.splitlines() == [
+        f"commit: {commit}", f"branch: {branch}", "run: https://example.com/runs/1"]
+    assert run_git(desk.remote_dir, "rev-parse", f"{commit}^@") == desk.commit
+    held = run_git(desk.remote_dir, "ls-tree", "-r", commit).splitlines()
+    assert [line.split("\t")[1] for line in held] == [
+        ".github/workflows/files.yml", ".public-paths", "request.json", "tools/ci/files.py"]
+    assert all(line.startswith("100644 blob ") for line in held)
+
+    def blob(path: str) -> str:
+        return run_git(desk.remote_dir, "show", f"{commit}:{path}")
+
+    assert blob("tools/ci/files.py") == "# tools/ci/files.py"
+    assert blob(".github/workflows/files.yml") == "# .github/workflows/files.yml"
+    assert json.loads(blob("request.json")) == request_for(desk.commit)
+    named = [line.split(" ", 1) for line in blob(".public-paths").splitlines()
+             if not line.startswith("#")]
+    assert sorted(path for _, path in named) == [line.split("\t")[1] for line in held]
+    assert {kind for kind, path in named if path != ".public-paths"} == {"public"}
+    # The checkout is as it was but for the remote's branch as git tracks it.
+    after = desk.state()
+    assert after[1:] == before[1:]
+    assert [line for line in after[0].splitlines() if "refs/remotes/" not in line] \
+        == before[0].splitlines()
+
+
+def test_a_run_github_does_not_list_in_time_leaves_the_branch_s_address(desk, capfd):
+    assert desk.start() == 0
+    [branch] = desk.branches()
+    assert capfd.readouterr().out.splitlines()[-1] == (
+        f"run: not listed yet; see https://example.com/moxi/actions?query=branch%3A{branch}")
+
+
+def test_a_hook_that_refuses_stops_the_start_with_its_words_shown(desk, capfd):
+    desk.refuse_pushes("the guard says no")
+    before = desk.state()
+    assert desk.start() == 1
+    said = capfd.readouterr()
+    assert "the guard says no" in said.err and "nothing started" in said.err
+    assert said.out == ""
+    assert desk.branches() == {} and desk.state() == before
+
+
+def objects(root: Path) -> str:
+    return run_git(root, "count-objects", "-v")
+
+
+def refused_before_anything(desk: Desk, status: int) -> None:
+    before, held = desk.state(), objects(desk.root)
+    assert desk.start() == status
+    assert desk.branches() == {} and desk.state() == before
+    assert objects(desk.root) == held
+
+
+@pytest.mark.parametrize("status", ["requested", "waiting", "pending", "queued",
+                                    "in_progress"])
+def test_a_start_waits_for_another_run_of_test_files(desk, github, capfd, status):
+    github.run("ci-full/files-other-01234567", status)
+    refused_before_anything(desk, 75)
+    assert "the run of ci-full/files-other-01234567 hasn't ended" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("jobs", [
+    pytest.param([], id="no-job-listed"),
+    # The job that waits is on the list's second page.
+    pytest.param([*[{"status": "in_progress"}] * 50, {"status": "queued"}], id="one-waits"),
+])
+def test_a_start_waits_for_a_merge_candidate_that_waits_for_a_machine(desk, github, capfd,
+                                                                      jobs):
+    number = github.run("ci/queue-0123456789ab-7", "in_progress",
+                        path=".github/workflows/queue.yml")
+    github.jobs[number] = jobs
+    refused_before_anything(desk, 75)
+    assert "ci/queue-0123456789ab-7 waits for a machine" in capfd.readouterr().err
+
+
+def test_runs_that_take_no_machine_from_it_let_a_start_through(desk, github):
+    going = github.run("ci/queue-0123456789ab-7", "in_progress",
+                       path=".github/workflows/queue.yml")
+    github.jobs[going] = [{"status": "in_progress"}, {"status": "completed"}]
+    github.run("main", "queued", path=".github/workflows/ci.yml")
+    github.run("ci-full/files-other-01234567", "completed")
+    assert desk.start() == 0
+
+
+def test_a_start_with_no_answer_from_github_starts_nothing(desk, github, capfd):
+    github.down = True
+    refused_before_anything(desk, 75)
+    assert "no route to the host" in capfd.readouterr().err
+    github.down, github.failing = False, ("status=in_progress",)
+    refused_before_anything(desk, 75)
+
+
+def test_a_start_without_gh_or_a_remote_of_that_repository_is_refused(desk, monkeypatch,
+                                                                      capfd):
+    run_git(desk.root, "remote", "set-url", "origin",
+            (desk.remote_dir.parent / "not-moxi.git").as_posix())
+    refused_before_anything(desk, 1)
+    assert "no git remote here pushes to owner/moxi" in capfd.readouterr().err
+    monkeypatch.undo()
+    monkeypatch.chdir(desk.root)
+    monkeypatch.setattr(FILES, "tool", lambda name: "no-such-program")
+    refused_before_anything(desk, 1)
+    assert "gh can't be run" in capfd.readouterr().err
+
+
+def test_a_start_of_a_broken_request_asks_github_nothing(desk, github, capfd):
+    desk.ask_for(system="linux")
+    refused_before_anything(desk, 1)
+    assert "files start: system: 'linux'" in capfd.readouterr().err
+    assert github.asked == []
+
+
+@pytest.mark.parametrize(("url", "ours"), [
+    ("git@github.com:owner/moxi.git", True), ("https://github.com/Owner/Moxi", True),
+    ("ssh://git@github.com/owner/moxi.git/", True), ("C:\\work\\owner/moxi", True),
+    ("git@github.com:other/moxi.git", False), ("git@github.com:owner/moxi-dev.git", False),
+    ("git@github.com:another-owner/moxi.git", False),
+])
+def test_the_remote_is_the_one_that_pushes_to_the_repository_gh_names(tmp_path, url, ours):
+    root = tmp_path / "repo"
+    make_repo(root)
+    repository = FILES.Repository(name="owner/moxi", url="https://example.com/moxi")
+    run_git(root, "remote", "add", "a-fork", url)
+    if ours:
+        assert FILES.remote_of(root, repository) == "a-fork"
+        run_git(root, "remote", "add", "origin", url)
+        assert FILES.remote_of(root, repository) == "origin"
+    else:
+        with pytest.raises(FILES.Refused, match="no git remote here"):
+            FILES.remote_of(root, repository)
+
+
+def started(desk: Desk, github: GitHub, status: str = "completed",
+            **more) -> tuple[str, str, int]:
+    """A started run in `status`: its branch, its commit and its number on GitHub."""
+    assert desk.start() == 0
+    [(branch, commit)] = desk.branches().items()
+    return branch, commit, github.run(branch, status, commit=commit, **more)
+
+
+def test_remove_deletes_the_branch_of_an_ended_run(desk, github, capfd):
+    branch, _commit, _number = started(desk, github)
+    assert FILES.main(["remove", branch]) == 0
+    assert desk.branches() == {}
+    assert capfd.readouterr().out.splitlines()[-1] == f"removed {branch}"
+
+
+@pytest.mark.parametrize("branch", ["main", "ci-full/mine", "ci-full/files-", "ci/files-a",
+                                    "ci-full/files-words-0123456", "--all",
+                                    "refs/heads/ci-full/files-words-01234567",
+                                    "ci-full/files-words-01234567:main"])
+def test_remove_refuses_any_other_branch(desk, github, capfd, branch):
+    assert FILES.main(["remove", "--", branch]) == 1
+    assert "isn't a ci-full/files-" in capfd.readouterr().err
+    assert github.asked == []
+
+
+def test_remove_leaves_a_branch_whose_run_has_not_ended_or_is_not_listed(desk, github,
+                                                                         capfd):
+    branch, _commit, _number = started(desk, github, "in_progress")
+    assert FILES.main(["remove", branch]) == 75
+    assert "its run hasn't ended" in capfd.readouterr().err
+    github.runs.clear()
+    assert FILES.main(["remove", branch]) == 75
+    assert "GitHub lists no run of it" in capfd.readouterr().err
+    github.down = True
+    assert FILES.main(["remove", branch]) == 75
+    assert list(desk.branches()) == [branch]
+
+
+def test_remove_says_what_a_hook_that_refuses_said_and_names_the_branch(desk, github,
+                                                                        capfd):
+    branch, _commit, _number = started(desk, github)
+    desk.refuse_pushes("not merged into main")
+    assert FILES.main(["remove", branch]) == 1
+    said = capfd.readouterr().err
+    assert "not merged into main" in said and f"{branch} stays" in said
+    assert list(desk.branches()) == [branch]
+
+
+# --- result ------------------------------------------------------------------------------
+
+GREEN_LOG = "step 1 (one): 2 passed, 0 failed, 0 skipped in 3 s\nended r=0\n"
+
+
+@pytest.fixture
+def ended(desk, github, tmp_path):
+    """Makes an ended run of the jobs `units` and `more`, each with its conclusion and
+    what it kept (None: nothing), and gives what `result` says of it."""
+    def end(units, more=("success", {"log.txt": GREEN_LOG}), conclusion="success"):
+        desk.ask_for(jobs=[dict(JOB), dict(JOB, name="more")])
+        _branch, commit, number = started(desk, github, conclusion=conclusion)
+        github.jobs[number] = [{"id": 1, "name": "rows", "conclusion": "success"}]
+        github.artifacts[number] = {}
+        for name, job in (("units", units), ("more", more)):
+            if job is None:
+                continue
+            listed = {"id": len(github.jobs[number]) + 1, "name": f"files ({name})",
+                      "conclusion": job[0]}
+            github.jobs[number].append(listed)
+            if job[1] is not None:
+                github.artifacts[number][f"files-{name}"] = job[1]
+        return commit
+    end.to = tmp_path / "found"
+    return end
+
+
+def look(commit: str, to: Path) -> int:
+    return FILES.main(["result", commit, "--to", str(to)])
+
+
+def test_a_green_run_s_logs_and_junit_files_are_fetched_and_shown(ended, capfd):
+    many = "".join(f"line {number}\n" for number in range(40)) + "ended r=0\n"
+    commit = ended(("success", {"log.txt": many, "step-1.xml": "<testsuites/>"}))
+    capfd.readouterr()
+    assert look(commit, ended.to) == 0
+    lines = capfd.readouterr().out.splitlines()
+    assert lines[0] == "run: success: https://example.com/runs/1"
+    assert lines[1] == "job units: green"
+    assert lines[2] == "    line 21" and lines[21] == "    ended r=0"
+    assert lines[22:] == ["job more: green", *[f"    {one}" for one in
+                                               GREEN_LOG.splitlines()], "green"]
+    assert sorted(one.relative_to(ended.to).as_posix() for one in ended.to.rglob("*")) == [
+        "files-more", "files-more/log.txt", "files-units", "files-units/log.txt",
+        "files-units/step-1.xml"]
+
+
+@pytest.mark.parametrize(("units", "conclusion", "why"), [
+    pytest.param(("failure", {"log.txt": "red: step 1 (one): 1 failed\nended r=1\n"}),
+                 "failure", "failure, and its log doesn't end with 'ended r=0'", id="red"),
+    pytest.param(("cancelled", {"log.txt": "half a li"}), "cancelled",
+                 "cancelled, and its log doesn't end with 'ended r=0'", id="cancelled"),
+    pytest.param(("cancelled", None), "cancelled", "cancelled, and it kept no log",
+                 id="cancelled-with-no-log"),
+    pytest.param(("success", None), "success", "success, and it kept no log",
+                 id="green-with-no-log"),
+    pytest.param(("success", {"step-1.xml": ""}), "success",
+                 "success, and it kept no log", id="kept-but-no-log"),
+    pytest.param(("success", {"log.txt": "ended r=0\nmore\n"}), "success",
+                 "success, and its log doesn't end with 'ended r=0'", id="more-after-it"),
+    pytest.param(("success", {"log.txt": ""}), "success",
+                 "success, and its log doesn't end with 'ended r=0'", id="an-empty-log"),
+    pytest.param(("failure", {"log.txt": GREEN_LOG}), "failure", "failure",
+                 id="failed-after-the-steps"),
+    pytest.param(None, "success", "the run has no such job", id="a-job-is-missing"),
+])
+def test_a_job_that_is_not_wholly_green_makes_the_result_red(ended, capfd, units,
+                                                             conclusion, why):
+    commit = ended(units, conclusion=conclusion)
+    assert look(commit, ended.to) == 1
+    lines = capfd.readouterr().out.splitlines()
+    assert f"job units: red: {why}" in lines and "job more: green" in lines
+    assert lines[-1] == "red"
+
+
+def test_a_run_that_is_not_a_success_is_red_with_every_job_green(ended, capfd):
+    commit = ended(("success", {"log.txt": GREEN_LOG}), conclusion="cancelled")
+    assert look(commit, ended.to) == 1
+    assert capfd.readouterr().out.splitlines()[-1] == "red"
+
+
+def test_a_job_that_kept_nothing_shows_its_log_on_github(ended, github, capfd):
+    commit = ended(("failure", None), conclusion="failure")
+    github.logs[2] = "the set-up broke\n"
+    assert look(commit, ended.to) == 1
+    assert "    the set-up broke" in capfd.readouterr().out.splitlines()
+    assert (ended.to / "files-units" / "github.log").is_file()
+
+
+def test_an_artifact_github_no_longer_has_is_no_log(ended, github, capfd):
+    commit = ended(("success", {"log.txt": GREEN_LOG}))
+    github.expired.add("files-units")
+    assert look(commit, ended.to) == 1
+    assert "job units: red: success, and it kept no log" in capfd.readouterr().out
+
+
+def test_a_run_still_going_or_not_listed_is_asked_for_later(ended, github, capfd):
+    commit = ended(("success", {"log.txt": GREEN_LOG}))
+    github.runs[-1]["status"] = "in_progress"
+    assert look(commit, ended.to) == 75
+    assert "hasn't ended" in capfd.readouterr().err
+    github.runs.clear()
+    assert look(commit, ended.to) == 75
+    assert not ended.to.exists()
+
+
+def test_a_fetch_that_fails_halfway_leaves_nothing_and_a_later_one_succeeds(ended, github):
+    commit = ended(("success", {"log.txt": GREEN_LOG}))
+    github.failing = ("download 1 -R owner/moxi -n files-more",)
+    assert look(commit, ended.to) == 75
+    assert list(ended.to.iterdir()) == []
+    github.failing = ()
+    assert look(commit, ended.to) == 0
+    # And a folder that holds an earlier answer isn't written over.
+    assert look(commit, ended.to) == 1
+
+
+def test_a_request_commit_that_is_not_here_is_read_from_github(ended, github, tmp_path,
+                                                               monkeypatch):
+    commit = ended(("success", {"log.txt": GREEN_LOG}))
+    elsewhere = tmp_path / "elsewhere"
+    make_repo(elsewhere)
+    monkeypatch.chdir(elsewhere)
+    github.contents = (tmp_path / "request.json").read_text(encoding="utf-8")
+    assert look(commit, ended.to) == 0
+    assert any(f"contents/request.json?ref={commit}" in args[-1] for args in github.asked)
+
+
+def test_result_takes_a_whole_commit_alone(desk, github, tmp_path):
+    assert look("0123abcd", tmp_path / "found") == 1
+    assert github.asked == []

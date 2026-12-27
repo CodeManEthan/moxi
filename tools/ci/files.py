@@ -14,8 +14,18 @@ A `node` step names files from the repository's root; a `package` step names fil
 the package's folder, with pytest's worker count (`workers`), the text of its `-k`
 (`only`) and, for browser tests, the `engine`.
 
-The verbs:
+The verbs, the first three for the machine a run is asked for on, the last two for the
+workflow's own jobs:
 
+- `start --request FILE` makes a commit that holds only the request, this program, the
+  workflow and a `.public-paths` that names them, its one parent the commit to test, and
+  pushes it to a new branch, `ci-full/files-<name>-<first 8 digits of it>`. The workflow
+  there is the only one the push starts. No branch, index or file of the checkout
+  changes. It prints the commit, the branch and the run's address.
+- `remove BRANCH` deletes such a branch once its run has ended, and refuses any other.
+- `result COMMIT --to DIR` looks once at the run of the request commit COMMIT, puts each
+  job's log, JUnit files and traces in a folder of its own under DIR, and prints each
+  log's last lines.
 - `rows` runs in the workflow's first job, at the root of the request commit's checkout.
   It refuses a request whose commit isn't that commit's one parent, and writes the jobs'
   matrix rows to the step's output file.
@@ -31,9 +41,16 @@ starts `red: `. The job's `limit_minutes` counts from the first command `run` st
 it the step's process tree is ended, the log says `cut: <step> after <n> minutes`, and
 the steps after it don't run.
 
-It uses only the standard library, runs from inside a checkout of the repository on
-Linux, macOS and Windows, and starts every process from a list, never through a shell.
-A refusal or a red run exits 1.
+`start` and `remove` push through the repository's own hooks, to the remote that is the
+repository `gh` names for the checkout; a hook that refuses stops them with its words
+shown. `start` begins nothing while a run of such a branch is queued or going, while a
+run of a merge queue's candidate has a job waiting for a machine, or when GitHub gives no
+answer.
+
+It uses only the standard library, `git` and `gh`, runs from inside a checkout of the
+repository on Linux, macOS and Windows, and starts every process from a list, never
+through a shell. A refusal or a red run exits 1, and what a later try may answer exits 75:
+a run still going or not listed yet, a busy queue, a GitHub that gives no answer.
 """
 
 from __future__ import annotations
@@ -48,6 +65,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -77,16 +95,25 @@ DEFAULT_WORKERS = 2
 ONLY_CHARS = 200
 #: The request's place in the request commit's tree.
 REQUEST_PATH = "request.json"
+#: This program's and the workflow's places in the repository, and in that tree.
+PROGRAM_PATH = "tools/ci/files.py"
+WORKFLOW_PATH = ".github/workflows/files.yml"
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
 #: The exit status of a refusal or a red run.
 RED = 1
+#: The exit status of what a later try may answer.
+LATER = 75
 
 
 class Refused(Exception):
     """What was asked can't be done; the words name the field or the reason."""
+
+
+class Later(Exception):
+    """There is no answer yet; the words say what stands in the way."""
 
 
 @dataclass(frozen=True)
@@ -307,6 +334,370 @@ def repository_root() -> Path:
     """The root of the checkout the program was started in."""
     out = git_out(Path.cwd(), "rev-parse", "--show-toplevel")
     return Path(out.decode("utf-8", "surrogateescape").rstrip("\r\n"))
+
+
+# --- GitHub, through gh ------------------------------------------------------------------
+
+#: How long one call of gh may take, in seconds.
+GH_S = 120
+#: Items asked for per page: GitHub can fail a request for 100 of a big run's jobs.
+PAGE_SIZE = 50
+#: The states of a run that hasn't ended, in the order a run passes through them, so one
+#: that moves on between two reads is seen in the second.
+GOING = ("requested", "waiting", "pending", "queued", "in_progress")
+
+BRANCH_PREFIX = "ci-full/files-"
+_BRANCH = re.compile(re.escape(BRANCH_PREFIX) + _NAME.pattern + "-[0-9a-f]{8}")
+CANDIDATE_PREFIX = "ci/queue-"
+
+
+def gh(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    """`gh <args>` in the checkout `root`, with its output as bytes."""
+    try:
+        return subprocess.run([tool("gh"), *args], cwd=root, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=GH_S, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise Later(f"GitHub gave no answer in {GH_S} s") from exc
+    except OSError as exc:
+        raise Refused(f"gh can't be run ({exc})") from exc
+
+
+def gh_out(root: Path, *args: str) -> bytes:
+    """What `gh <args>` prints; `Later` with gh's words when it fails."""
+    done = gh(root, *args)
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip()
+        raise Later(f"GitHub gave no answer: {said or f'gh exit {done.returncode}'}")
+    return done.stdout
+
+
+def ask(root: Path, path: str) -> dict[str, object]:
+    """The object GitHub's API gives at `path`."""
+    try:
+        found = json.loads(gh_out(root, "api", path))
+    except ValueError as exc:
+        raise Later(f"GitHub's answer isn't JSON ({exc})") from exc
+    if not isinstance(found, dict):
+        raise Later("GitHub's answer isn't an object")
+    return found
+
+
+def ask_all(root: Path, path: str, key: str) -> list[dict[str, object]]:
+    """Every item of the list `key` GitHub's API gives at `path`, page by page."""
+    found: list[dict[str, object]] = []
+    number = 1
+    while True:
+        body = ask(root, f"{path}{'&' if '?' in path else '?'}per_page={PAGE_SIZE}"
+                         f"&page={number}")
+        items = body.get(key)
+        if not isinstance(items, list):
+            raise Later(f"GitHub's answer holds no {key}")
+        found += items
+        if len(items) < PAGE_SIZE:
+            return found
+        number += 1
+
+
+@dataclass(frozen=True)
+class Repository:
+    """The repository gh names for the checkout: `<owner>/<name>` and its page."""
+
+    name: str
+    url: str
+
+
+def the_repository(root: Path) -> Repository:
+    found = ask(root, "repos/{owner}/{repo}")
+    name, url = found.get("full_name"), found.get("html_url")
+    if not isinstance(name, str) or not isinstance(url, str):
+        raise Later("GitHub's answer names no repository")
+    return Repository(name=name, url=url)
+
+
+def remote_of(root: Path, repository: Repository) -> str:
+    """The git remote pushes to `repository` go to, `origin` first."""
+    address = re.compile(rf"(?:.*[/:\\])?{re.escape(repository.name)}(?:\.git)?/?",
+                         re.IGNORECASE)
+    names = git_out(root, "remote").decode("utf-8", "surrogateescape").split()
+    for name in sorted(names, key=lambda one: one != "origin"):
+        url = git_out(root, "remote", "get-url", "--push", name)
+        if address.fullmatch(url.decode("utf-8", "surrogateescape").strip()):
+            return name
+    raise Refused(f"no git remote here pushes to {repository.name}")
+
+
+def files_runs(root: Path, repository: Repository, query: str) -> list[dict[str, object]]:
+    """The runs of this program's workflow that `query` finds, newest first."""
+    found = ask_all(root, f"repos/{repository.name}/actions/runs?{query}", "workflow_runs")
+    return sorted((one for one in found
+                   if str(one.get("path", "")).partition("@")[0] == WORKFLOW_PATH),
+                  key=lambda one: one["id"], reverse=True)
+
+
+def busy(root: Path, repository: Repository) -> str | None:
+    """Why no run may start now: another run of test files hasn't ended, or a job of a
+    merge queue's candidate waits for a machine. None when one may."""
+    going: dict[object, dict[str, object]] = {}
+    for status in GOING:
+        for one in ask_all(root, f"repos/{repository.name}/actions/runs?status={status}",
+                           "workflow_runs"):
+            going[one["id"]] = one
+    for one in going.values():
+        branch = str(one.get("head_branch"))
+        if branch.startswith(BRANCH_PREFIX):
+            return f"the run of {branch} hasn't ended: {one.get('html_url')}"
+        if branch.startswith(CANDIDATE_PREFIX):
+            jobs = ask_all(root, f"repos/{repository.name}/actions/runs/{one['id']}/jobs"
+                                 f"?filter=latest", "jobs")
+            # A run that lists no job yet waits for its first machine.
+            if not jobs or any(job.get("status") == "queued" for job in jobs):
+                return (f"the merge candidate {branch} waits for a machine: "
+                        f"{one.get('html_url')}")
+    return None
+
+
+def push(root: Path, remote: str, refspec: str) -> tuple[int, str]:
+    """`git push` of the one `refspec` through the repository's hooks, whose words go to
+    standard error. Returns git's exit status and its report."""
+    try:
+        done = subprocess.run(["git", "push", "--porcelain", "--no-follow-tags", remote,
+                               refspec], cwd=root, stdout=subprocess.PIPE, check=False)
+    except OSError as exc:
+        raise Refused(f"git can't be run ({exc})") from exc
+    report = done.stdout.decode("utf-8", "replace")
+    if done.returncode != 0:
+        print(report, file=sys.stderr, end="", flush=True)
+    return done.returncode, report
+
+
+# --- start and remove --------------------------------------------------------------------
+
+#: How often GitHub is asked for a started run's address, and the pause between, in
+#: seconds.
+ADDRESS_TRIES = 10
+ADDRESS_PAUSE_S = 3
+#: The pause between tries, `time.sleep`; a test replaces it.
+pause = time.sleep
+
+#: The request commit's own `.public-paths`: every path of its tree, one a line.
+PUBLIC_PATHS = f"""\
+# Which tracked paths are public: the whole tree of a request to run test files.
+public {WORKFLOW_PATH}
+public {REQUEST_PATH}
+public {PROGRAM_PATH}
+private .public-paths
+"""
+
+
+def program_root() -> Path:
+    """The root of the repository this program's own file is in."""
+    return Path(__file__).resolve().parents[2]
+
+
+def _blob(root: Path, data: bytes, *options: str) -> str:
+    return git_out(root, "hash-object", "-w", "--stdin", *options,
+                   stdin_data=data).decode("ascii").strip()
+
+
+def _make_tree(root: Path, files: dict[str, str]) -> str:
+    """The git tree of `files`, each a blob's id by its path."""
+    entries = []
+    folders: dict[str, dict[str, str]] = {}
+    for path, blob in files.items():
+        top, _, rest = path.partition("/")
+        if rest:
+            folders.setdefault(top, {})[rest] = blob
+        else:
+            entries.append(f"100644 blob {blob}\t{top}")
+    entries += [f"040000 tree {_make_tree(root, inside)}\t{top}"
+                for top, inside in folders.items()]
+    return git_out(root, "mktree", stdin_data="".join(
+        f"{one}\n" for one in entries).encode("utf-8")).decode("ascii").strip()
+
+
+def make_commit(root: Path, request: Request) -> str:
+    """The request commit of `request`, which no branch holds yet."""
+    files = {REQUEST_PATH: _blob(root, (json.dumps(request.data, indent=2) + "\n").encode()),
+             ".public-paths": _blob(root, PUBLIC_PATHS.encode())}
+    for path in (WORKFLOW_PATH, PROGRAM_PATH):
+        try:
+            data = (program_root() / path).read_bytes()
+        except OSError as exc:
+            raise Refused(f"{path} can't be read ({exc})") from exc
+        # With its path, git stores the text as a commit of that file would.
+        files[path] = _blob(root, data, f"--path={path}")
+    message = f"test files: {request.name} on {request.system}"
+    return git_out(root, "commit-tree", _make_tree(root, files), "-p", request.commit, "-m",
+                   message).decode("ascii").strip()
+
+
+def start(args: argparse.Namespace) -> int:
+    root = repository_root()
+    request = read_request_file(args.request, root)
+    repository = the_repository(root)
+    remote = remote_of(root, repository)
+    why = busy(root, repository)
+    if why is not None:
+        raise Later(f"nothing started: {why}")
+    commit = make_commit(root, request)
+    branch = f"{BRANCH_PREFIX}{request.name}-{commit[:8]}"
+    status, report = push(root, remote, f"{commit}:refs/heads/{branch}")
+    if status != 0:
+        raise Refused(f"the push of {branch} didn't go through, for the reason above; "
+                      f"nothing started")
+    if not any(line.startswith("*\t") for line in report.splitlines()):
+        raise Refused(f"{branch} was there already; nothing started")
+    print(f"commit: {commit}\nbranch: {branch}", flush=True)
+    print(f"run: {_address(root, repository, commit, branch)}", flush=True)
+    return 0
+
+
+def _address(root: Path, repository: Repository, commit: str, branch: str) -> str:
+    """The address of the run of `commit`, or of the branch's list of runs when GitHub
+    doesn't list the run in time."""
+    for left in reversed(range(ADDRESS_TRIES)):
+        try:
+            found = files_runs(root, repository, f"head_sha={commit}")
+        except Later:
+            found = []
+        if found:
+            return str(found[0].get("html_url"))
+        if left:
+            pause(ADDRESS_PAUSE_S)
+    return f"not listed yet; see {repository.url}/actions?query=branch%3A{branch}"
+
+
+def remove(args: argparse.Namespace) -> int:
+    branch = args.branch
+    if not _BRANCH.fullmatch(branch):
+        raise Refused(f"{branch} isn't a {BRANCH_PREFIX}<name>-<8 hex digits> branch")
+    root = repository_root()
+    repository = the_repository(root)
+    remote = remote_of(root, repository)
+    found = files_runs(root, repository, f"branch={branch}")
+    if not found:
+        raise Later(f"{branch} stays: GitHub lists no run of it")
+    for one in found:
+        if one.get("status") != "completed":
+            raise Later(f"{branch} stays: its run hasn't ended: {one.get('html_url')}")
+    status, _report = push(root, remote, f":refs/heads/{branch}")
+    if status != 0:
+        raise Refused(f"{branch} stays: its deletion didn't go through, for the reason "
+                      f"above")
+    print(f"removed {branch}", flush=True)
+    return 0
+
+
+# --- result ------------------------------------------------------------------------------
+
+#: How many of a log's last lines are printed.
+LAST_LINES = 20
+#: The file a job's log on GitHub goes to when the job kept no log of its own.
+GITHUB_LOG_NAME = "github.log"
+
+
+def kept_name(job: str) -> str:
+    """The name of what `job` keeps: its artifact, and its folder where that is put."""
+    return f"files-{job}"
+
+
+def shown_name(job: str) -> str:
+    """The name GitHub lists `job` under."""
+    return f"files ({job})"
+
+
+def _requested_jobs(root: Path, repository: Repository, commit: str) -> list[str]:
+    """The names of the jobs the request commit asks for, read here or from GitHub."""
+    here = git(root, "cat-file", "blob", f"{commit}:{REQUEST_PATH}")
+    text = here.stdout if here.returncode == 0 else gh_out(
+        root, "api", "-H", "Accept: application/vnd.github.raw+json",
+        f"repos/{repository.name}/contents/{REQUEST_PATH}?ref={commit}")
+    try:
+        return [_name(job["name"], "name") for job in json.loads(text)["jobs"]]
+    except (ValueError, KeyError, TypeError, Refused) as exc:
+        raise Refused(f"{commit} holds no request ({exc})") from exc
+
+
+def _fetch(root: Path, repository: Repository, run_id: object, job: str,
+           found: dict[str, object] | None, artifacts: Sequence[str],
+           into: Path) -> Path | None:
+    """Put what `job` kept into the new folder `into`, or its log on GitHub when it kept
+    nothing. Returns the log, or None when there is none at all."""
+    into.mkdir()
+    if kept_name(job) in artifacts:
+        gh_out(root, "run", "download", str(run_id), "-R", repository.name, "-n",
+               kept_name(job), "-D", str(into))
+        if (into / LOG_NAME).is_file():
+            return into / LOG_NAME
+    if found is None:
+        return None
+    log = gh(root, "api", f"repos/{repository.name}/actions/jobs/{found['id']}/logs")
+    if log.returncode != 0:
+        return None
+    (into / GITHUB_LOG_NAME).write_bytes(log.stdout)
+    return into / GITHUB_LOG_NAME
+
+
+def _why_red(found: dict[str, object] | None, log: Path | None,
+             lines: Sequence[str]) -> str | None:
+    """Why a job is red, or None when it is green."""
+    if found is None:
+        return "the run has no such job"
+    if log is None or log.name != LOG_NAME:
+        return f"{found.get('conclusion')}, and it kept no log"
+    if not lines or lines[-1] != ENDED_GREEN:
+        return f"{found.get('conclusion')}, and its log doesn't end with {ENDED_GREEN!r}"
+    if found.get("conclusion") != "success":
+        return str(found.get("conclusion"))
+    return None
+
+
+def result(args: argparse.Namespace) -> int:
+    commit = args.commit
+    if not _COMMIT.fullmatch(commit):
+        raise Refused(f"{commit} isn't a commit's 40 lower-case hex digits")
+    root = repository_root()
+    repository = the_repository(root)
+    runs = files_runs(root, repository, f"head_sha={commit}")
+    if not runs:
+        raise Later(f"GitHub lists no run of {commit} yet")
+    newest = runs[0]
+    if newest.get("status") != "completed":
+        raise Later(f"the run hasn't ended ({newest.get('status')}): "
+                    f"{newest.get('html_url')}")
+    names = _requested_jobs(root, repository, commit)
+    to = args.to.absolute()
+    for name in names:
+        if (to / kept_name(name)).exists():
+            raise Refused(f"--to {to}: {kept_name(name)} is there already")
+    at = f"repos/{repository.name}/actions/runs/{newest['id']}"
+    jobs = {one.get("name"): one for one in ask_all(root, f"{at}/jobs?filter=latest", "jobs")}
+    artifacts = [str(one.get("name")) for one in ask_all(root, f"{at}/artifacts", "artifacts")
+                 if not one.get("expired")]
+    green = newest.get("conclusion") == "success"
+    print(f"run: {newest.get('conclusion')}: {newest.get('html_url')}", flush=True)
+    to.mkdir(parents=True, exist_ok=True)
+    # Everything is fetched before anything is put in place, so a fetch that fails halfway
+    # leaves the folder as it was.
+    fetched_dir = Path(tempfile.mkdtemp(prefix=".files-", dir=to))
+    try:
+        said: list[str] = []
+        for name in names:
+            found = jobs.get(shown_name(name))
+            log = _fetch(root, repository, newest["id"], name, found, artifacts,
+                         fetched_dir / kept_name(name))
+            lines = [] if log is None else log.read_text(
+                encoding="utf-8", errors="replace").rstrip().splitlines()
+            why = _why_red(found, log, lines)
+            green = green and why is None
+            said.append(f"job {name}: {'green' if why is None else f'red: {why}'}")
+            said += [f"    {line}" for line in lines[-LAST_LINES:]]
+        for name in names:
+            os.replace(fetched_dir / kept_name(name), to / kept_name(name))
+    finally:
+        shutil.rmtree(fetched_dir, ignore_errors=True)
+    print("\n".join([*said, "green" if green else "red"]), flush=True)
+    return 0 if green else RED
 
 
 # --- rows --------------------------------------------------------------------------------
@@ -630,6 +1021,16 @@ def parser() -> argparse.ArgumentParser:
         added.set_defaults(does=does)
         return added
 
+    added = verb("start", start, "push a request, which starts its run")
+    added.add_argument("--request", type=Path, required=True, metavar="FILE",
+                       help="the request, a JSON file")
+    added = verb("remove", remove, "delete the branch of a run that has ended")
+    added.add_argument("branch", metavar="BRANCH",
+                       help=f"the branch: {BRANCH_PREFIX}<name>-<8 hex digits>")
+    added = verb("result", result, "look once at a run, and fetch what it kept")
+    added.add_argument("commit", metavar="COMMIT", help="the request commit start printed")
+    added.add_argument("--to", type=Path, required=True, metavar="DIR",
+                       help="the folder to put each job's log and files in")
     verb("rows", write_rows, "in the workflow's first job: write the jobs' matrix rows")
     added = verb("run", run, "in a job: run its steps and keep the log and JUnit files")
     added.add_argument("--job", required=True, metavar="NAME", help="the job's name")
@@ -652,6 +1053,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Refused as exc:
         print(f"files {args.verb}: {exc}", file=sys.stderr, flush=True)
         return RED
+    except Later as exc:
+        print(f"files {args.verb}: {exc}", file=sys.stderr, flush=True)
+        return LATER
 
 
 if __name__ == "__main__":
