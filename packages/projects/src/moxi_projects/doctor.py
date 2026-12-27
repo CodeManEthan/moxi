@@ -41,11 +41,11 @@ from moxi.doctor import Row
 
 from . import api, store
 from . import contributions as _contributions
-from .errors import Refused
+from .errors import Refused, UpgradeRefused
 from .rules import check_agent
 
 MODULE = "projects"
-_INSTALL = "moxi install projects"
+_INSTALL = ["moxi", "install", "projects"]
 
 
 def rows() -> Iterator[Row]:
@@ -60,11 +60,15 @@ def rows() -> Iterator[Row]:
         yield Row(MODULE, "store version", "warn",
                   f"the store is at schema version {state.version}, older than this "
                   f"code's {api._VERSION}; it is still read, and migrates on the next "
-                  "write", f"`{_INSTALL}` migrates it now")
+                  "write",
+                  problem="Projects can read the database but has yet to update its format",
+                  fix_words="Run the Projects install step to update the database now",
+                  fix_command=_INSTALL)
     try:
         data = api._rows(where)
     except api.ProjectsError as exc:
-        yield Row(MODULE, "store", "fail", exc.reason, exc.fix)
+        yield Row(MODULE, "store", "fail", exc.reason, exc.fix,
+                  problem=_read_problem(exc))
         return
     found = _contributions.load()
     yield _roots(data)
@@ -86,6 +90,14 @@ class _State:
         self.version = version
 
 
+def _read_problem(exc: api.ProjectsError) -> str:
+    if isinstance(exc, api.Busy):
+        return "Another process held the projects database locked past the wait"
+    if isinstance(exc, api.TooNew):
+        return "This version of Projects is too old to read the database"
+    return "Projects cannot read its database"
+
+
 def _store(where: str) -> _State:
     """The store row, and the schema version when the rows can be read."""
     try:
@@ -95,39 +107,49 @@ def _store(where: str) -> _State:
                           f"no store yet at {where}: the first add makes it"), None)
     except OSError as exc:
         return _State(Row(MODULE, "store", "fail", f"{where} can't be read: {exc}",
-                          "give your user read and write access to it"), None)
+                          problem="Projects cannot check its database file",
+                          fix_words="Give your account read and write access to the database"),
+                      None)
     if size == 0:
         return _State(Row(MODULE, "store", "ok", f"{where} is being created"), None)
     try:
         conn = moxi.store.connect(where, create=False)
     except (moxi.store.StoreError, sqlite3.Error, OSError) as exc:
         failed = api._unreadable(where, exc)
-        return _State(Row(MODULE, "store", "fail", failed.reason, failed.fix), None)
+        return _State(Row(MODULE, "store", "fail", failed.reason, failed.fix,
+                          problem=_read_problem(failed)), None)
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         checked = [line for (line,) in conn.execute("PRAGMA quick_check")]
     except sqlite3.Error as exc:
         failed = api._unreadable(where, exc)
-        return _State(Row(MODULE, "store", "fail", failed.reason, failed.fix), None)
+        return _State(Row(MODULE, "store", "fail", failed.reason, failed.fix,
+                          problem=_read_problem(failed)), None)
     finally:
         conn.close()
     if checked != ["ok"]:
         return _State(Row(MODULE, "store", "fail",
                           f"{where} fails SQLite's quick check: {'; '.join(checked[:3])}",
-                          "move the file aside and add the projects again, or restore it "
-                          "from a backup"), None)
+                          problem="SQLite found damage in the projects database",
+                          fix_words="Move the database aside and add the projects again, "
+                                    "or restore it from a backup"), None)
     if version == 0:
         return _State(Row(MODULE, "store", "ok", f"{where} is being set up"), None)
     if version > api._VERSION:
         return _State(Row(MODULE, "store", "fail",
                           f"{where} is at schema version {version}, newer than the "
                           f"{api._VERSION} this version of moxi-projects knows",
-                          f"upgrade it with `{_INSTALL}`"), None)
+                          problem="This version of Projects is too old to read the database",
+                          fix_words="Install a newer version of Projects the same way "
+                                    "this copy was installed"),
+                      None)
     if version not in api._READS:
         return _State(Row(MODULE, "store", "fail",
                           f"{where} is at schema version {version}, older than this "
                           "version of moxi-projects reads",
-                          f"`{_INSTALL}` migrates it"), None)
+                          problem="The projects database uses a format too old for this version to read",
+                          fix_words="Run the Projects install step to update the database",
+                          fix_command=_INSTALL), None)
     return _State(Row(MODULE, "store", "ok",
                       f"{where} passes its quick check at schema version {version}"),
                   version)
@@ -139,20 +161,35 @@ def _keys(keys: list[str]) -> str:
 
 def _roots(data: list[tuple]) -> Row:
     bad = []
+    relative = missing = not_dir = 0
     for row in data:
         key, root = row[0], row[1]
         if not os.path.isabs(root):
             bad.append(f"{key} ({root} is not absolute)")
+            relative += 1
         elif not os.path.isdir(root):
-            bad.append(f"{key} ({root} " + ("is not a directory)" if os.path.lexists(root)
-                                            else "doesn't exist)"))
+            if os.path.lexists(root):
+                bad.append(f"{key} ({root} is not a directory)")
+                not_dir += 1
+            else:
+                bad.append(f"{key} ({root} doesn't exist)")
+                missing += 1
     if not bad:
         return Row(MODULE, "roots", "ok", f"all {len(data)} roots are directories")
+    if relative == len(bad):
+        problem = "Some projects use relative paths for their root folders"
+    elif missing == len(bad):
+        problem = "Some project root folders are missing"
+    elif not_dir == len(bad):
+        problem = "Some project root paths point to things other than folders"
+    else:
+        problem = "Some project roots are missing, are relative paths, or do not point to folders"
     return Row(MODULE, "roots", "warn",
                f"{len(bad)} root{'s are' if len(bad) != 1 else ' is'} missing or not a "
                f"directory: {_keys(bad)}",
-               "clone or make them, or point them elsewhere with `moxi projects set KEY "
-               "--root DIR`")
+               problem=problem,
+               fix_words="Clone or create missing folders, or set a root to an existing folder "
+                         "with moxi projects set KEY --root DIR")
 
 
 def _stale(data: list[tuple]) -> list[tuple[str, str]]:
@@ -170,7 +207,10 @@ def _spelling(data: list[tuple], where: str, version: int) -> Row:
                    f"{len(stale)} root{'s resolve' if len(stale) != 1 else ' resolves'} "
                    f"elsewhere now ({_keys(keys)}); the store is not at this code's "
                    "version, so the doctor leaves them",
-                   f"`{_INSTALL}`, then `moxi doctor projects` refreshes them")
+                   problem="Some roots now resolve elsewhere and the database needs updating first",
+                   fix_words="Update the projects database, then run moxi doctor projects "
+                             "to refresh the saved paths",
+                   fix_command=_INSTALL)
 
     def refresh(conn) -> int:
         count = 0
@@ -185,10 +225,17 @@ def _spelling(data: list[tuple], where: str, version: int) -> Row:
     try:
         count = store.write(refresh, where)
     except api.ProjectsError as exc:
+        problem = "Some project roots now resolve elsewhere and Moxi could not refresh them"
+        if isinstance(exc, api.Busy):
+            problem = "The projects database was locked when Moxi tried to refresh changed root paths"
+        elif isinstance(exc, UpgradeRefused):
+            problem = "Moxi cannot refresh the changed root paths until the database upgrade can run"
+        elif isinstance(exc, api.TooNew):
+            problem = "A newer version changed the projects database before Moxi could refresh the paths"
         return Row(MODULE, "root spelling", "warn",
                    f"{len(stale)} root{'s resolve' if len(stale) != 1 else ' resolves'} "
                    f"elsewhere now ({_keys(keys)}), and the refresh failed: {exc.reason}",
-                   exc.fix)
+                   exc.fix, problem=problem)
     return Row(MODULE, "root spelling", "ok",
                f"refreshed {count} root{'s' if count != 1 else ''} that resolve elsewhere "
                f"now ({_keys(keys)})")
@@ -210,8 +257,9 @@ def _same_dir(data: list[tuple]) -> Row:
     groups = "; ".join(f"{' and '.join(keys)} (find picks {keys[0]})" for keys in shared)
     return Row(MODULE, "same directory", "warn",
                f"roots naming one directory: {groups}",
-               "point all but one elsewhere with `moxi projects set KEY --root DIR`, or "
-               "remove them")
+               problem="Multiple projects share a root folder, so path lookup picks only one",
+               fix_words="Give the other projects different roots with "
+                         "moxi projects set KEY --root DIR, or remove them")
 
 
 def _kinds(data: list[tuple], found: _contributions.Contributions) -> Row:
@@ -229,26 +277,38 @@ def _kinds(data: list[tuple], found: _contributions.Contributions) -> Row:
     return Row(MODULE, "kinds", "warn",
                f"no installed module declares {said}{maybe}; the rows stay readable, "
                "the kind a label",
-               "install the module that declares it, or change the kind with `moxi "
-               "projects set KEY --kind KIND`")
+               problem=("Some project kinds are unknown and a module that may provide them failed to load"
+                        if unloadable else "Some projects use kinds that no installed module provides"),
+               fix_words="Install the module that provides the kind, or change the kind with "
+                         "moxi projects set KEY --kind KIND")
 
 
 def _agents(data: list[tuple]) -> Row:
     bad = []
+    repeated_lead = invalid_name = False
     for row in data:
         key, lead, associated = row[0], row[3], row[4]
         if lead is not None and lead in associated:
             bad.append(f"{key}: the lead {lead} is also associated")
+            repeated_lead = True
         for name in ((lead,) if lead is not None else ()) + associated:
             try:
                 check_agent(name)
             except Refused:
                 bad.append(f"{key}: the name {name!r} breaks the name rule")
+                invalid_name = True
     if not bad:
         return Row(MODULE, "agents", "ok", "every agent name keeps the rules")
-    return Row(MODULE, "agents", "fail", "; ".join(bad[:10]),
-               "fix each with `moxi projects agents remove KEY NAME` or `moxi projects "
-               "set KEY --lead NAME | --no-lead`")
+    if repeated_lead and invalid_name:
+        problem = "Project agent assignments include invalid names and leads listed twice"
+    elif repeated_lead:
+        problem = "A project lead is also listed as an associated agent"
+    else:
+        problem = "An agent name in a project does not follow the naming rules"
+    return Row(MODULE, "agents", "fail", "; ".join(bad[:10]), problem=problem,
+               fix_words="Remove an associated agent with moxi projects agents remove KEY NAME. "
+                         "To replace or clear a lead, use moxi projects set KEY --lead NAME "
+                         "or moxi projects set KEY --no-lead")
 
 
 def _contribution_rows(found: _contributions.Contributions) -> Iterator[Row]:
@@ -262,12 +322,33 @@ def _contribution_rows(found: _contributions.Contributions) -> Iterator[Row]:
                   f"{module}: {reason}. It blocks remove, and add or set of a kind no "
                   "loaded module declares; any other add goes ahead without it, with a "
                   "warning",
-                  f"repair {module} or uninstall it (`moxi uninstall {module}`)")
+                  problem="A module's Projects contribution failed to load and blocks project removal",
+                  fix_words=f"Uninstall {module} to remove its contribution, or repair the module",
+                  fix_command=["moxi", "uninstall", module])
     for name, reason, modules in found.blocked():
-        fix = (f"repair {modules[0]} or uninstall it (`moxi uninstall {modules[0]}`)"
-               if len(modules) == 1 else f"uninstall all but one of {', '.join(modules)}")
+        if name in _contributions.BUILT_IN:
+            problem = "A built-in project kind is declared again, so that kind cannot be used"
+        elif len(modules) > 1:
+            problem = "The same project kind is declared more than once, so it cannot be used"
+        else:
+            problem = "A module declares a project kind incorrectly, so that kind cannot be used"
+        if len(modules) == 1:
+            fix_words = f"Uninstall {modules[0]} to remove its declaration, or repair the module"
+            fix_command = ["moxi", "uninstall", modules[0]]
+        elif name in _contributions.BUILT_IN:
+            fix_words = "Remove the extra declarations of the built-in kind"
+            fix_command = None
+        elif len(set(modules)) < len(modules):
+            fix_words = "Remove duplicate declarations until only one declaration of the kind remains"
+            fix_command = None
+        elif modules:
+            fix_words = f"Uninstall all but one of {', '.join(modules)}"
+            fix_command = None
+        else:
+            fix_words = fix_command = None
         yield Row(MODULE, "contributions", "fail",
-                  f"{reason}. It blocks add and set of kind {name!r} alone", fix)
+                  f"{reason}. It blocks add and set of kind {name!r} alone",
+                  problem=problem, fix_words=fix_words, fix_command=fix_command)
 
 
 def _notes(data: list[tuple]) -> Row | None:
