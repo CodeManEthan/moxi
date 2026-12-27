@@ -1,0 +1,30 @@
+{
+  "tip": "4bc244f2cb95af8064b4940e053abe864665e1fe",
+  "base": "a4bb5c769d2787b244d16d80a35606805b08763b",
+  "command": "uv run --locked moxi-dev check --base a4bb5c769d2787b244d16d80a35606805b08763b",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "usage": "passed",
+    "moxi-dev": "passed",
+    "launcher": "failed",
+    "ui": "passed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_browser_tools.py::test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 253,
+    "usage": 5,
+    "moxi-dev": 16,
+    "launcher": 9,
+    "ui": 24
+  },
+  "duration_s": 3335,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_tools.py::test_a_screen_reader_hears_the_regions_the_limit_and_the_jobs_button": "        made = _desk(seeded)\n        page = ui_contexts(ui_shell, viewport=WIDE).pages[0]\n        _open(page)\n        _facts(page, [{\"key\": f\"claude/{made['plan'][1]}\",\n                       \"figures\": [{\"label\": \"context\", \"value\": 130_000, \"max\": 200_000, \"tick\": 120_000}]}])\n        past = _box(page, \"claude\").locator(\".c.past\")\n        expect(past).to_have_attribute(\"title\", \"context past its limit\")\n        expect(past.locator(\".vh\")).to_have_text(\"context past its limit\")\n        expect(past).to_contain_text(\"65% full\")\n        snapshot = _tools(page).aria_snapshot()\n>       assert 'region \"Sessions\"' in snapshot\nE       assert 'region \"Sessions\"' in ''\n\ntests/test_browser_tools.py:498: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 and launched fine. launcher: 1 failed, 14623 passed; the failing test failed its alone rerun too (empty aria snapshot of the tools region)."
+}
