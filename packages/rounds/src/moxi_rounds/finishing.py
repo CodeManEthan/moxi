@@ -43,8 +43,8 @@ tip as read (its head, once the branch is gone), in this order:
    as one item due at once (`later.landed_entries`): what its newest hand-in says is
    still owed, and the open findings its checker left for later. A build that leaves
    neither writes none, and a finish run again writes no second one. The item never
-   refuses or holds the finish: where it can't be made, `finish.done` is appended
-   without it and `Finished.later` says why.
+   refuses or holds the finish: if a reminder entry fails, `finish.done` is still
+   appended and `Finished.later` says why.
    With the finish lock released, when a merge action is `ok` or `found`, the Landed
    line goes to every name the project's `landed_to` lists (`landed`), once per
    finish, saying what of the stage's switches is still off.
@@ -680,6 +680,13 @@ def _left_entries(view, name: str, stage: str, unmade: list[str]) -> list[write.
     can't be made."""
     from . import findings, hand_in
 
+    project = view.where.project
+
+    def on_error(entry: write.Entry, exc: Exception) -> None:
+        unmade.append(f"could not record {entry.type} for what {stage} leaves on the list "
+                      f"of {project} ({type(exc).__name__}: {exc}). "
+                      f"See moxi rounds later list {project}")
+
     try:
         build = builds.current(view.state, stage)
         handed = hand_in.of_build(view.state, build) if build is not None else []
@@ -689,13 +696,14 @@ def _left_entries(view, name: str, stage: str, unmade: list[str]) -> list[write.
         left = [one.key for one in (findings.of_build(view.state, build)
                                     if build is not None else ())
                 if one.open and one.goes == findings.LATER]
-        return put_off.landed_entries(put_off.fold(view.project_events), name, stage,
-                                      owed=owed, left=left, machine=places.host())
+        entries = put_off.landed_entries(put_off.fold(view.project_events), name, stage,
+                                         owed=owed, left=left, machine=places.host())
+        return [replace(entry, on_error=on_error) for entry in entries]
     except UnfencedTest:
         raise
     except Exception as exc:  # noqa: BLE001 -- the item never holds the finish
         unmade.append(f"what {stage} leaves could not be put on the list of "
-                      f"{folders.split(name)[0]} ({type(exc).__name__}: {exc}); add it: "
+                      f"{project} ({type(exc).__name__}: {exc}); add it: "
                       f"moxi rounds later add {name} TEXT --until WAIT")
         return []
 

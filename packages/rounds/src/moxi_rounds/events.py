@@ -191,14 +191,16 @@ TYPES = _types(
     # The put-off list, in a project's log (`later.py`): an item put on it, with its
     # `id`, what is put off (`text`), what it waits for (`until`), the `round` it came
     # from, its `owner` if one was named, the `machine` it was written on and the
-    # pointer to where the user asked for the work (`record`).
-    EventType("later.added", ("id", "text", "until", "round", "owner", "machine", "record"),
+    # pointer to where the user asked for the work (`record`). A landing reminder also
+    # holds its `landed_stage`, even before the item becomes due.
+    EventType("later.added", ("id", "text", "until", "round", "owner", "machine", "record",
+                             "landed_stage"),
               required=("id", "text", "until", "machine")),
     # A wait of an item can't be read (`read` false), or can again (`read` true), with
     # the `reason`.
     EventType("later.unread", ("id", "wait", "read", "reason"),
               required=("id", "wait", "read")),
-    # An item became due: `why` (`come`, `never` or `unread`) and the `reason` in words.
+    # An item became due: `why` (`come`, `never`, `unread` or `landed`) and the `reason`.
     EventType("later.due", ("id", "why", "reason"), required=("id", "why")),
     # A machine that did not write an item took it over to send its message, and when
     # it first saw the item due (`seen_at`).

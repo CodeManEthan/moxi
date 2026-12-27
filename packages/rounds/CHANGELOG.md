@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Finish reports a landing reminder write error and carries on. A retry completes
+  a partially written reminder under the same item ID.
+
 - A landed build that leaves something puts one item, due at once, on its project's
   put-off list: what its hand-in says is still owed and the findings its checker left
   for later. Its lead gets one message, which says that small faults go on the

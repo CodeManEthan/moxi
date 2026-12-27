@@ -10,9 +10,9 @@ can't be read) or *ended*: done, removed, or started.
 round's, so a round's close or drop takes no item with it and no item holds a close. It
 is these events and nothing else:
 
-    later.added    the item, as above
+    later.added    the item, as above, with `landed_stage` for a landing reminder
     later.unread   a wait can't be read (`read` false), or can again (`read` true)
-    later.due      the item is due: `why` (`come`, `never`, `unread`) and the `reason`
+    later.due      the item is due: `why` (`come`, `never`, `unread`, `landed`) and the `reason`
     later.taken    another machine took the item over to send its message
     later.telling  a message is about to go: the `items` in it, each with what it is
                    told (`told`), the recipient `to`, comms' `key` and the `text`
@@ -173,7 +173,8 @@ class Item:
     `taken_by` is the machine that took it over and `taken_at` when; `tellings` are
     its messages since `waits_at`, oldest first; `passed` the names it passed over
     since then, because they can't get mail; `told` what was delivered of it since then
-    (`TOLD_DUE`, a dropped build's line)."""
+    (`TOLD_DUE`, a dropped build's line). `landed_stage` identifies the stage whose
+    landing left this item, even if its wait changes."""
 
     id: str
     text: str
@@ -197,6 +198,7 @@ class Item:
     told: tuple[str, ...] = ()
     ended: Ended | None = None
     waits_n: int = 0
+    landed_stage: str | None = None
 
     @property
     def number(self) -> int:
@@ -292,7 +294,8 @@ def fold(events: Iterable[Mapping], *, seeds: Iterable[Item] = ()) -> Listing:
                     owner=_said(event.get("owner")), by=str(event.get("actor") or ""),
                     at=at, machine=str(event.get("machine") or ""),
                     record=_said(event.get("record")), waits_at=at,
-                    waits_n=int(event.get("n") or 0))
+                    waits_n=int(event.get("n") or 0),
+                    landed_stage=_said(event.get("landed_stage")))
             continue
         if kind == TELLING:
             _telling(found, tellings, event, at)
@@ -808,28 +811,34 @@ def landed_text(stage: str, owed: str, left: Sequence[str]) -> str:
 
 def is_landed(item: Item) -> bool:
     """Whether `item` is one a landed build left."""
-    return item.why == LANDED
+    return item.landed_stage is not None or item.why == LANDED
 
 
 def landed_entries(listing: Listing, name: str, stage: str, *, owed: str,
-                   left: Sequence[str], machine: str) -> list:
+                   left: Sequence[str], machine: str) -> list[write.Entry]:
     """The entries that put on a project's list, due at once, the item the landed build
-    of `stage` of the round `name` leaves: none where it leaves nothing (`owed` empty
-    and no finding `left`), and none where the list holds that build's item already,
-    so a finish run again writes no second one. `listing` is the project's list as the
-    finish's write reads it."""
-    if not owed and not left:
-        return []
-    until = [f"{name}:{stage}"]
-    if any(one.round == name and one.why == LANDED and list(one.until) == until
-           for one in listing.items):
-        return []
-    item_id = listing.next_id()
-    return [write.Entry(ADDED, {"id": item_id, "text": landed_text(stage, owed, left),
-                                "until": until, "round": name, "machine": machine},
-                        log=write.PROJECT),
-            write.Entry(DUE, {"id": item_id, "why": LANDED,
-                              "reason": f"{stage} landed"}, log=write.PROJECT)]
+    of `stage` of the round `name` leaves. A retry makes the existing item due if its
+    original wait still holds. A build that leaves nothing needs no new item."""
+    until = (f"{name}:{stage}",)
+    entries: list[write.Entry] = []
+    item = next((one for one in listing.items if one.round == name and
+                 (one.landed_stage == stage or (one.why == LANDED and one.until == until))),
+                None)
+    if item is not None:
+        if item.state != WAITING or item.until != until:
+            return []
+        item_id = item.id
+    else:
+        if not owed and not left:
+            return []
+        item_id = listing.next_id()
+        entries.append(write.Entry(ADDED, {"id": item_id, "text": landed_text(stage, owed, left),
+                                          "until": list(until), "round": name,
+                                          "machine": machine, "landed_stage": stage},
+                                   log=write.PROJECT))
+    entries.append(write.Entry(DUE, {"id": item_id, "why": LANDED, "reason": f"{stage} landed"},
+                               log=write.PROJECT))
+    return entries
 
 
 def _changed(home: folders.Home, item_id: str, written) -> Changed:

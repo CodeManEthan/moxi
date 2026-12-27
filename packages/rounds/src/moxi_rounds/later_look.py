@@ -527,6 +527,8 @@ def _due(ctx: _Look, item: later.Item, reads: list[reaching.Reach], *,
                                           f"for a day: {one.reason}")
     if reads and all(one.answer == reaching.COME and not (logs_only and one.carried)
                      for one in reads):
+        if item.landed_stage is not None and item.until == (f"{item.round}:{item.landed_stage}",):
+            return later.LANDED, f"{item.landed_stage} landed"
         return later.COME, "; ".join(one.reason for one in reads)
     return None
 

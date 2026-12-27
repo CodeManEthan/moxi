@@ -1069,19 +1069,127 @@ def test_a_landing_that_owes_nothing_leaves_no_item(ready, owed):
     assert put_off() == ()
 
 
-def test_a_finish_cut_off_after_its_item_was_written_writes_no_second_one(ready):
+@pytest.mark.parametrize("cutoff", ["later.added", "later.due", "finish.done"])
+def test_a_finish_cut_off_while_recording_its_item_can_be_retried(ready, repo, monkeypatch,
+                                                                  cutoff):
     from moxi_rounds import later
 
     path, _tree = ready
     handed_in(path, "a run on the Mac")
-    project_log = log.project_log(path.parent.parent)
-    for entry in later.landed_entries(later.Listing(), ROUND, "B1", owed="a run on the Mac",
-                                      left=(), machine=places.host()):
-        log.append(project_log, entry.type, dict(entry.fields), by="coder")
+    append = log.append
 
+    def interrupted(path, kind, fields, **keys):
+        if kind == cutoff:
+            raise KeyboardInterrupt
+        return append(path, kind, fields, **keys)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(log, "append", interrupted)
+        finishing.finish(ROUND, "B1", by="coder")
+
+    landing = repo.rev("main")
+    assert of_type(path, "finish.done") == []
     finishing.finish(ROUND, "B1", by="coder")
 
-    assert [one.id for one in put_off()] == ["D1"]
+    (item,) = put_off()
+    assert (item.id, item.state, item.why) == ("D1", later.DUE_STATE, later.LANDED)
+    assert build_of(path).ended == builds.FINISHED
+    assert repo.rev("main") == landing
+
+
+def test_a_second_finish_of_a_landing_that_left_an_item_writes_no_second_one(ready):
+    path, _tree = ready
+    handed_in(path, "a run on the Mac")
+    finishing.finish(ROUND, "B1", by="coder")
+    project_log = log.project_log(path.parent.parent)
+    before = log.read(project_log)
+
+    with pytest.raises(Refused):
+        finishing.finish(ROUND, "B1", by="coder")
+
+    assert log.read(project_log) == before
+    assert [item.id for item in put_off()] == ["D1"]
+
+
+@pytest.mark.parametrize("kind", ["later.added", "later.due"])
+@pytest.mark.parametrize("queued", [False, True], ids=["direct", "queued"])
+def test_a_reminder_append_error_is_reported_and_the_finish_continues(
+        next_stage, repo, monkeypatch, capsys, kind, *, queued):
+    from moxi import cli
+    from test_later import Comms
+
+    from moxi_rounds import later, later_look
+
+    path, tree = next_stage
+    tip = tree.rev()
+    handed_in(path, "a run on the Mac")
+    append = log.append
+
+    def broken(path, name, fields, **keys):
+        if name == kind:
+            raise OSError("the reminder is unwritable")
+        return append(path, name, fields, **keys)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(log, "append", broken)
+        if queued:
+            repo.git("merge", "--no-ff", "-m", "Merge branch 'work'", "work")
+            done = finishing.finish_member(ROUND, "B1", tip=tip, by="lander",
+                                           settings=own.load())
+            assert done.event is not None
+            warning = done.later
+        else:
+            assert main(["finish", ROUND, "B1", "--as", "coder"]) == 0
+            warning = capsys.readouterr().out
+
+    assert f"could not record {kind} for what B1 leaves" in warning
+    assert "the reminder is unwritable" in warning
+    assert build_of(path).ended == builds.FINISHED
+    assert (repo.root / "work.txt").is_file()
+    assert not tree.root.exists() and repo.git("branch", "--list", "work") == ""
+    assert any(one["stage"] == "B2" for one in of_type(path, "build.commissioned"))
+
+    if kind == "later.added":
+        assert put_off() == ()
+        assert not log.project_log(path.parent.parent).exists()
+        return
+
+    (item,) = put_off()
+    assert item.state == later.WAITING
+    if queued:
+        assert finishing.finish_member(ROUND, "B1", tip=tip, by="lander",
+                                       settings=own.load()) is None
+    else:
+        with pytest.raises(Refused):
+            finishing.finish(ROUND, "B1", by="coder")
+    assert put_off() == (item,)
+    assert cli.main(["projects", "set", "proj-a", "--lead", "lead-x"]) == 0
+    comms = Comms()
+    for _look in range(2):
+        later_look.look(comms=comms)
+    (due,) = put_off()
+    assert (due.id, due.state, due.why) == (item.id, later.DUE_STATE, later.LANDED)
+    (call,) = comms.calls
+    assert call["to"] == ["lead-x"]
+    assert "a run on the Mac" in call["text"] and "small-fix list" in call["text"]
+
+
+def test_a_finish_done_append_error_is_still_an_error(ready, monkeypatch):
+    path, _tree = ready
+    handed_in(path, "a run on the Mac")
+    append = log.append
+
+    def broken(path, kind, fields, **keys):
+        if kind == "finish.done":
+            raise OSError("the finish record is unwritable")
+        return append(path, kind, fields, **keys)
+
+    monkeypatch.setattr(log, "append", broken)
+    with pytest.raises(OSError, match="the finish record is unwritable"):
+        finishing.finish(ROUND, "B1", by="coder")
+
+    assert of_type(path, "finish.done") == []
+    assert [item.id for item in put_off()] == ["D1"]
 
 
 def test_an_item_that_cant_be_made_never_holds_the_finish_and_is_said(ready, monkeypatch,
