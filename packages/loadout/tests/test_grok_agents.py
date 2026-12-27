@@ -1,0 +1,229 @@
+"""An agent file for Grok: the names it may hold, and what of the source doesn't hold there."""
+
+from __future__ import annotations
+
+import loadout_kit as kit
+import pytest
+import yaml
+
+from moxi_loadout import convert, harness, install, stores, takes
+
+MCP = ["search_tool", "use_tool"]
+
+
+def grok(extra=None, **fields):
+    made = convert.grok("helper", {"name": "helper", "description": "Helps.", **fields},
+                        "Be kind.\n", extra)
+    head, _, body = made.text.removeprefix("---\n").partition("\n---\n")
+    assert body == "\nBe kind.\n"
+    return made, yaml.safe_load(head)
+
+
+def hook(event: str, matcher: str = "Bash", **more) -> dict:
+    return {event: [{"matcher": matcher,
+                     "hooks": [{"type": "command", "command": "guard", **more}]}]}
+
+
+def test_an_agent_without_limits_gets_none():
+    made, keys = grok(model="opus", color="red", tools="*")
+    assert keys == {"name": "helper", "description": "Helps."}
+    assert made.notes == ["dropped model", "dropped color"] and made.partly == ""
+
+
+@pytest.mark.parametrize("tools, written, left_out", [
+    ("Read, Grep, Glob", ["read_file", "grep", "list_dir"], []),
+    ("Read, Edit, Write, Bash", ["read_file", "search_replace", "write", "run_terminal_cmd"], []),
+    ("Read, Bash(git:*)", ["read_file"], ["left out Bash(git:*)"]),
+    ("Read, Bsh, Agent, Skill", ["read_file"],
+     ["left out Bsh", "left out Agent", "left out Skill"]),
+    ("Read, Monitor", ["read_file"], ["left out Monitor"]),
+    ("Read, Bash, Monitor", ["read_file", "run_terminal_cmd", "monitor"], []),
+])
+def test_a_list_of_allowed_tools_holds_only_names_grok_takes(tools, written, left_out):
+    made, keys = grok(tools=tools)
+    assert keys["tools"] == written and keys["disallowedTools"] == MCP
+    assert (made.notes, made.partly) == (left_out, "")
+
+
+@pytest.mark.parametrize("tools", ["Bash(git:*)", "", "Skill", ["NotATool"]])
+def test_a_list_with_nothing_left_is_never_written_empty(tools):
+    made, keys = grok(tools=tools)
+    assert keys["tools"] == ["read_file"]
+    assert made.partly == "nothing in grok takes Read away from it" and not made.mendable
+
+
+@pytest.mark.parametrize("denied, written, partly", [
+    ("Write", ["write"], ""),
+    ("Bash(git:*)", ["run_terminal_command", "monitor"], ""),
+    ("Monitor", ["monitor"], ""),
+    ("mcp__*", MCP, ""),
+    ("Bash, TaskOutput", ["run_terminal_command", "monitor"], ""),
+    ("TaskOutput", None, "nothing in grok takes TaskOutput away from it"),
+    ("NotebookEdit", None, "nothing in grok takes NotebookEdit away from it"),
+    ("Bsh", None, "nothing in grok takes Bsh away from it"),
+])
+def test_a_denied_tool_is_denied_whole_by_groks_name(denied, written, partly):
+    made, keys = grok(disallowedTools=denied)
+    assert keys.get("disallowedTools") == written and "tools" not in keys
+    assert made.partly == partly
+
+
+@pytest.mark.parametrize("fields, servers", [
+    ({"tools": "Read, mcp__docs__*, mcp__web"}, {"named": ["docs", "web"]}),
+    ({"tools": "Read, mcp__docs, mcp__web__get"}, {"named": ["docs"]}),
+    ({"tools": "Read, mcp__docs, mcp__web", "disallowedTools": "mcp__web__get"},
+     {"named": ["docs"]}),
+    ({"tools": "Read, mcp__*"}, None),
+    ({"tools": "Read, mcp__*", "disallowedTools": "mcp__web"}, {"except": ["web"]}),
+    ({"disallowedTools": "mcp__web__get"}, {"except": ["web"]}),
+])
+def test_whole_servers_are_named(fields, servers):
+    made, keys = grok(**fields)
+    assert keys.get("mcpInheritance") == servers
+    assert "disallowedTools" not in keys
+    assert set(MCP) <= set(keys.get("tools", MCP)) and made.partly == ""
+
+
+@pytest.mark.parametrize("fields", [
+    {"tools": "Read, mcp__docs__get"},
+    {"tools": "Read, mcp__docs", "disallowedTools": "mcp__docs__get"},
+    {"disallowedTools": "mcp__d*"},
+])
+def test_no_server_is_named_that_the_source_only_allows_in_part(fields):
+    made, keys = grok(**fields)
+    assert "mcpInheritance" not in keys and keys["disallowedTools"] == MCP
+    assert made.partly == ""
+
+
+@pytest.mark.parametrize("fields, tools, denied", [
+    ({"tools": "Edit, Bash"}, ["run_terminal_cmd"], MCP),
+    ({"tools": "Edit"}, ["read_file"], MCP),
+    ({"disallowedTools": "Read"}, None, ["read_file", "search_replace"]),
+])
+def test_an_agent_grok_wouldnt_start_is_never_written(fields, tools, denied):
+    made, keys = grok(**fields)
+    assert (keys.get("tools"), keys["disallowedTools"]) == (tools, denied)
+    assert "it can't edit files there" in made.partly and made.mendable
+
+
+def test_what_follows_a_command_is_never_denied_beside_the_shell():
+    denied = {"disallowedTools": ["kill_command_or_subagent", "grep"]}
+    assert grok(denied)[1]["disallowedTools"] == ["grep"]
+
+
+def test_a_worktree_holds_and_a_mode_doesnt():
+    made, keys = grok(isolation="worktree", permissionMode="plan")
+    assert keys["isolation"] == "worktree" and "permissionMode" not in keys
+    assert made.partly == "permissionMode: plan doesn't hold in grok"
+    assert "isolation: other doesn't hold" in grok(isolation="other")[0].partly
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "Stop", "SubagentStop"])
+def test_an_agents_own_hooks_stay_with_the_time_claude_gives_them(event):
+    made, keys = grok(hooks=hook(event))
+    assert keys["hooks"] == hook(event, timeout=600) and made.partly == ""
+    assert grok(hooks=hook(event, timeout=9))[1]["hooks"] == hook(event, timeout=9)
+
+
+@pytest.mark.parametrize("hooks, named", [
+    (hook("PostToolUseFailure"), "a hook on PostToolUseFailure"),
+    (hook("UserPromptSubmit"), "a hook on UserPromptSubmit"),
+    (hook("PreToolUse", **{"if": "Bash(rm:*)"}), "a hook with its own if"),
+    (hook("PreToolUse", type="prompt"), "a prompt hook"),
+    (hook("PreToolUse", "Monitor|Bash"), "a hook for Monitor calls"),
+    (hook("PreToolUse", "TaskCreate"), "a hook for TaskCreate calls"),
+    (hook("PreToolUse", "("), "a hook on ("),
+    ({"PreToolUse": "guard"}, "hooks"),
+    (["guard"], "hooks"),
+])
+def test_a_hook_that_doesnt_hold_is_named(hooks, named):
+    made, keys = grok(hooks=hooks)
+    assert made.partly == f"{named} doesn't hold in grok" and "hooks" in keys
+
+
+@pytest.mark.parametrize("matcher", ["", "*", ".*", "Bash", "Bash|PowerShell", "Edit|Write",
+                                     "mcp__docs__get", "Agent"])
+def test_a_matcher_that_finds_groks_tools_is_enough(matcher):
+    assert grok(hooks=hook("PreToolUse", matcher))[0].partly == ""
+
+
+def test_a_hook_for_a_tool_the_agent_lacks_misses_nothing():
+    assert grok(tools="Read", hooks=hook("PreToolUse", "Monitor"))[0].partly == ""
+
+
+def test_the_items_own_keys_come_last_and_what_they_name_is_the_persons_choice():
+    own = {"tools": ["read_file", "run_terminal_cmd"], "model": "grok-x", "name": "other"}
+    made, keys = grok(own, tools="Read", isolation="worktree")
+    assert keys["tools"] == own["tools"] and keys["model"] == "grok-x"
+    assert keys["name"] == "helper" and keys["isolation"] == "worktree"
+    assert keys["disallowedTools"] == MCP and made.partly == ""
+    assert "disallowedTools" not in grok({"mcpInheritance": "all"}, tools="Read")[1]
+    assert grok({"permissionMode": "default"}, permissionMode="plan")[0].partly == ""
+
+
+@pytest.mark.parametrize("own, named", [
+    ({"tools": ["read_file", "run_terminal_command"]}, "by the name run_terminal_command"),
+    ({"tools": "read_file, Bash(git:*)"}, "by the name Bash(git:*)"),
+    ({"capabilityMode": "read-only"}, "its capabilityMode gives it tools"),
+    ({"disallowedTools": []}, "nothing in grok takes MCP tools away from it"),
+])
+def test_an_own_key_that_undoes_the_limits_is_said(own, named):
+    assert named in grok(own, tools="Read")[0].partly
+
+
+@pytest.mark.parametrize("text", ["use when: broken: yes", "1e3", "a\u2028b", 'say "x" # y', "é"])
+def test_a_description_is_text_whatever_it_holds(text):
+    assert grok(description=text)[1]["description"] == text
+
+
+def test_every_name_a_file_may_hold_is_a_tool_of_its_own():
+    whole = [tool.allowed_by for tool in takes.GROK_TOOLS if tool.allowed_by and not tool.part]
+    assert len(whole) == len(set(whole))
+    assert all(tool.denied_by for tool in takes.GROK_TOOLS)
+
+
+# -- installed -----------------------------------------------------------------------------
+
+@pytest.fixture
+def loadout(loadout_dir):
+    kit.configure(loadout_dir)
+    kit.agent(loadout_dir / "agents" / "helper.md", "helper", "tools: Read, Bash(git:*)\n")
+    kit.use_grok()
+    kit.manifest(loadout_dir, '[user]\nagents = ["helper"]\n')
+    return loadout_dir
+
+
+def _row(outcome):
+    return next(r for r in outcome.rows if (r.kind, r.harness) == ("agent", "grok"))
+
+
+def _placed():
+    return harness.home("grok") / "agents" / "helper.md"
+
+
+def test_grok_gets_a_made_file_under_the_same_name(loadout):
+    outcome = install.install()
+    assert (outcome.code, _row(outcome).state) == (0, "ok"), outcome.text()
+    assert kit.placed(_placed(), stores.generated_dir() / "grok" / "helper.md")
+    assert 'tools: ["read_file"]' in _placed().read_text(encoding="utf-8")
+    assert _row(install.status()).state == "ok"
+
+
+def test_an_agent_without_a_description_is_blocked_and_what_stands_stays(loadout):
+    install.install()
+    before = _placed().read_bytes()
+    source = loadout / "agents" / "helper.md"
+    source.write_text("---\nname: helper\n---\nYou help.\n", encoding="utf-8")
+    row = _row(install.install())
+    assert row.state == "blocked" and "add one to its frontmatter" in row.reason
+    assert _placed().read_bytes() == before
+    kit.manifest(loadout, '[user]\nagents = ["helper"]\n'
+                          '[agent.helper.grok]\ndescription = "Helps."\n')
+    assert _row(install.install()).state == "ok"
+
+
+def test_an_agent_taken_out_goes(loadout):
+    install.install()
+    kit.manifest(loadout, "[user]\n")
+    install.install()
+    assert not _placed().exists()

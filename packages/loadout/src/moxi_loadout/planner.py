@@ -29,7 +29,7 @@ symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
 
 Targets: user scope takes the harness row's folder for the kind; project scope takes
 `<root>/<project_folders[harness][kind]>/<name>`. A Markdown agent file goes to Claude (and
-to a harness row the core's table adds) as it is and to Codex and OpenCode as a generated
+to a harness row the core's table adds) as it is and to Codex, OpenCode and Grok as a generated
 file (`moxi_loadout.convert`) under `STATE/loadout/generated/<harness>/` (a project's under
 a folder named for its root). A Codex `.toml` agent goes to Codex as it is, and to no
 other harness: for each other one its want reads `off`, saying that harness doesn't read
@@ -536,6 +536,9 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
             source = _generated(plan, want, root, name, source, text)
     elif kind == "agent" and convert.converter(harness) is not None:
         source, filename = _generate(plan, want, root, name, source, fields, body)
+        if want.state == "blocked":
+            return _carry(plan, want, want.state, want.reason, want.code,
+                          filename=_filename(kind, name, harness), root=root, machine=machine)
         if want.state is not None:
             return want
         held = False
@@ -706,13 +709,17 @@ def _why(exc) -> str:
 def _generate(plan: Plan, want: Want, root, name, source, fields, body):
     """The generated file of Markdown agent `name` for `want.harness` (`_generated`).
     Returns its path and the placed file name. Where nothing is left for the agent to do
-    there, `want` reads `off` and has no file."""
+    there, `want` reads `off` and has no file, and where its source lacks what the harness
+    requires, `blocked`."""
     harness = want.harness
     extra = plan.manifest.item("agent", name).get(harness)
     there = () if harness != "opencode" else (_added(plan, root),)
     made = convert.converter(harness)(name, fields, body, extra, *there)
     if made.off:
         want.state, want.reason = "off", made.off
+        return source, ""
+    if made.blocked:
+        want.state, want.reason, want.code = "blocked", made.blocked, REFUSED
         return source, ""
     path = _generated(plan, want, root, name, source, made.text)
     want.partly, want.mendable = made.partly, made.mendable

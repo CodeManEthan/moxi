@@ -48,7 +48,10 @@ class Tool:
     tools that lacks it isn't.
 
     `denied_by` is the key that takes it away in an agent file of the harness's; empty when
-    nothing in the file does. `hook_names` are the names a hook's matcher finds a call by,
+    nothing in the file does. `allowed_by` is the name that gives it in such a file's list
+    of allowed tools, for a harness that has one; empty when none does there, since no list
+    gives it or the harness doesn't know its name in one. `main_only` marks a tool that a
+    subagent never gets, whatever its file says. `hook_names` are the names a hook's matcher finds a call by,
     first the one the hook then reads, none when no call was seen to reach a hook;
     `hook_gap` says what such a hook doesn't get as in Claude, empty when the call arrives
     whole, under Claude's name and with Claude's fields. `shown` is False for a tool the harness's own
@@ -61,6 +64,8 @@ class Tool:
     hook_gap: str = ""
     shown: bool = True
     part: bool = False
+    allowed_by: str = ""
+    main_only: bool = False
 
 
 #: The MCP servers' tools, whatever the server: in `Tool.claude`, and Claude's own pattern.
@@ -89,16 +94,10 @@ CLAUDE_VALUES: Mapping[str, tuple[str, ...]] = {
 #: (code.claude.com/docs/en/tools-reference) as read on 2026-12-26, and older ones.
 CLAUDE_ONLY = frozenset({
     "Artifact",
-    "BashOutput",
     "CodeHost",
-    "CronCreate",
-    "CronDelete",
-    "CronList",
     "EndConversation",
-    "EnterPlanMode",
     "EnterWorktree",
     "ExitWorktree",
-    "KillShell",
     "McpEvents",
     "PushNotification",
     "ReadNotifications",
@@ -106,14 +105,12 @@ CLAUDE_ONLY = frozenset({
     "ReportFindings",
     "ScheduleWakeup",
     "SearchSkills",
-    "SendFeedback",
     "SendUserFile",
     "ShareOnboardingGuide",
     "SubagentHandback",
     "SuggestSkills",
     "ToolSearch",
     "WaitForMcpServers",
-    "Workflow",
     "propose_skills",
 })
 
@@ -190,6 +187,56 @@ CODEX_TOOLS = (
     Tool(("list_mcp_resources", "list_mcp_resource_templates"), ("ListMcpResourcesTool",),
          hook_names=("list_mcp_resources",), part=True),
     Tool(("read_mcp_resource",), ("ReadMcpResourceTool",), part=True),
+)
+
+#: Grok's tools, as runs of 1.0.116 gave them to a subagent and to a main session. Its files
+#: spell the shell one way in `tools` and another in `disallowedTools`, and one name in
+#: `tools` that it doesn't know gives the agent every tool, so `allowed_by` holds only names
+#: a run has shown it to take. The tools that follow a command come and go with the shell.
+#: `search_tool` and `use_tool` find and call every MCP tool, and reach an agent whatever its
+#: `tools` says. A subagent isn't told of the skills.
+GROK_TOOLS = (
+    Tool(("read_file",), ("Read",), "read_file", ("read_file", "Read"),
+         allowed_by="read_file"),
+    Tool(("read_file",), ("NotebookRead",), "read_file", ("read_file", "Read"), part=True,
+         allowed_by="read_file"),
+    Tool(("grep",), ("Grep",), "grep", ("grep", "Grep"), allowed_by="grep"),
+    Tool(("list_dir",), ("Glob",), "list_dir", ("list_dir", "Glob"), allowed_by="list_dir"),
+    Tool(("search_replace",), ("Edit",), "search_replace",
+         ("search_replace", "Edit", "MultiEdit", "NotebookEdit", "Write"),
+         allowed_by="search_replace"),
+    Tool(("search_replace",), ("NotebookEdit",), "search_replace",
+         ("search_replace", "NotebookEdit"), part=True, allowed_by="search_replace"),
+    Tool(("write",), ("Write",), "write", ("write", "Write"), allowed_by="write"),
+    Tool(("run_terminal_command",), ("Bash",), "run_terminal_command",
+         ("run_terminal_command", "Bash"), allowed_by="run_terminal_cmd"),
+    Tool(("get_command_or_subagent_output", "wait_commands_or_subagents"),
+         ("BashOutput", "TaskOutput"), "run_terminal_command", part=True),
+    Tool(("kill_command_or_subagent",), ("KillShell", "TaskStop"), "run_terminal_command",
+         part=True),
+    Tool(("monitor",), ("Bash", "Monitor"), "monitor", ("monitor",), allowed_by="monitor"),
+    Tool(("todo_write",), ("TodoWrite",), "todo_write", ("todo_write", "TodoWrite"),
+         allowed_by="todo_write"),
+    Tool(("web_search",), ("WebSearch",), "web_search", ("web_search", "WebSearch"),
+         allowed_by="web_search"),
+    Tool(("web_fetch",), ("WebFetch",), "web_fetch", ("web_fetch", "WebFetch"),
+         allowed_by="web_fetch"),
+    Tool(("lsp",), ("LSP",), "lsp", ("lsp", "LSP"), allowed_by="lsp"),
+    Tool(("scheduler_create",), ("CronCreate",), "scheduler_create", ("scheduler_create",)),
+    Tool(("scheduler_delete",), ("CronDelete",), "scheduler_delete", ("scheduler_delete",)),
+    Tool(("scheduler_list",), ("CronList",), "scheduler_list", ("scheduler_list",)),
+    Tool(("image_gen",), denied_by="image_gen"),
+    Tool(("image_edit",), denied_by="image_edit"),
+    Tool(("image_to_video",), denied_by="image_to_video"),
+    Tool(("reference_to_video",), denied_by="reference_to_video"),
+    Tool(("spawn_subagent",), ("Agent",), "spawn_subagent", main_only=True),
+    Tool(("ask_user_question",), ("AskUserQuestion",), "ask_user_question", main_only=True),
+    Tool(("enter_plan_mode",), ("EnterPlanMode",), "enter_plan_mode", main_only=True),
+    Tool(("exit_plan_mode",), ("ExitPlanMode",), "exit_plan_mode", main_only=True),
+    Tool(("workflow",), ("Workflow",), "workflow", main_only=True),
+    Tool(("send_feedback",), ("SendFeedback",), "send_feedback", main_only=True),
+    Tool(("search_tool",), (MCP,), "search_tool", allowed_by="search_tool"),
+    Tool(("use_tool",), (MCP,), "use_tool", (MCP,), allowed_by="use_tool"),
 )
 
 
@@ -301,12 +348,13 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           place_dirs={"skill": "skills"},
           presence_dirs=(".",)),
     Takes("grok", "config.toml", "AGENTS.md",
-          agent=Kind(None, "loadout doesn't place agent files for Grok yet"),
+          agent=Kind("grok-markdown", own_keys=()),
           hook=Kind(None, "loadout doesn't place hooks for Grok yet"),
           permissions=Kind(None, "loadout doesn't write permission rules for Grok yet"),
           mcp=Kind(None, "loadout doesn't write MCP servers for Grok yet"),
           place_dirs={"skill": "skills", "agent": "agents"},
           presence_dirs=(".",),
+          tools=GROK_TOOLS,
           borrows={"hook": Borrows("claude", "~/.claude", "hooks",
                                    "GROK_CLAUDE_HOOKS_ENABLED")}),
 )}
