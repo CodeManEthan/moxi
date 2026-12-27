@@ -479,9 +479,14 @@ def mail_state(call: Any) -> dict[str, Any]:
             ).fetchall()
             rows += [(name, mid, "handed") for mid, name in _open_hands(store.conn, "1", [])]
             him = directory.operator_names(store.conn)
+            held = {(name, str(mid)) for name, mid, _ in rows}
             out["queued"] = _queued(store, rows, {e.id: who for _, who, e in items}, him)
             out["owed"] = _owed(items, now, store.conn)
-            out["asks"] = _asks(items, now, {(name, str(mid)) for name, mid, _ in rows})
+            out["asks"] = _asks(items, now, held) + [
+                {"asker": one["author"], "awaited": OPERATOR_NAME, "message_id": one["message_id"],
+                 "at": one["at"], "read": False if (OPERATOR_NAME, one["message_id"]) in held else None}
+                for one in out["owed"]
+            ]
             out["last"] = _last(items)
             out["operator_names"] = sorted(him)
         return out

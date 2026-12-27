@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open asks to you appear in Home's right feed and link to their Comms threads.
+  The Waiting on you tile names the agents and asks it counts.
+
 - The start count uses the running daemon's tool descriptions and honors Codex's
   network overrides. It leaves short socket directories alone and reports a busy
   daemon as unknown after one connection attempt.

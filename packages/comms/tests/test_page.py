@@ -24,7 +24,7 @@ import pytest
 from conftest import wait_until
 
 from moxi import modules
-from moxi_comms import api, kinds, page, pagehandlers
+from moxi_comms import api, kinds, machine_line, page, pagehandlers
 from moxi_dev.testing import PROC_WAIT_S
 
 from test_reply_enforcement import PLANNER, REVIEWER, P, R
@@ -199,7 +199,7 @@ def test_the_page_declares_its_reads_and_acts():
     assert not any(r["confirmed"] for r in routes.values())
     assert not routes["/api/mail"]["query"] and not routes["/api/mail"]["stream"]
     assert routes["/api/events"]["stream"] and list(routes["/api/events"]["topics"]) == ["roster"]
-    assert exported["assets"] == ["build-stamp.txt", "mail.js", "page.js", "project-facts.js",
+    assert exported["assets"] == ["build-stamp.txt", "mail.js", "page.js", "panel-feed.js", "project-facts.js",
                                   "roster.js", "send.js", "session-facts.js"]
     assert exported["budget"] == {"rss": "120M", "fds": 64}
     assert page.PAGE.idle_s == 300 and page.PAGE.health is None
@@ -657,6 +657,27 @@ def test_two_gathers_with_no_change_publish_once(monkeypatch):
     assert len(calls) >= 3
 
 
+@pytest.mark.parametrize("backend", ["local"], indirect=True)
+def test_new_mail_publishes_even_when_roster_rows_stay_the_same(rig, monkeypatch):
+    monkeypatch.setattr(pagehandlers, "PERIOD", 0.1)
+    stub_rows(monkeypatch)
+
+    async def go():
+        stream = Stream(served())
+        try:
+            assert await stream.next(PROC_WAIT_S) == ("roster", up(()))
+            posted = rig.record.post_as_identity(
+                "planner@proj-a", rig.names_channel,
+                machine_line.compose(["operator"], "Which release?", posture="once"),
+            )
+            assert await stream.next(PROC_WAIT_S) == (
+                "roster", {**up(()), "last_message_id": str(posted.id)})
+        finally:
+            await stream.close()
+
+    run(go())
+
+
 def test_two_gathers_a_second_apart_publish_a_warm_cache_once(monkeypatch):
     """The daemon's cache age grows with the clock; the row's `until` is whole seconds,
     so the topic does not publish again for it."""
@@ -845,7 +866,7 @@ def test_the_announcement_names_the_page_and_its_components():
     assert module.PAGE == "moxi_comms.page:PAGE"
     assert module.OPTIONAL["ui"] == ("The comms panel, its roster of agents and its row "
                                      "on Home, in the browser UI shell.")
-    assert set(module.COMPONENTS) == {"page", "roster", "mail", "project-facts", "send",
+    assert set(module.COMPONENTS) == {"page", "roster", "mail", "panel-feed", "project-facts", "send",
                                       "session-facts"}
     assert module.COMPONENTS["roster"] == {
         "script": "roster.js", "title": "Agents", "contract": 1, "place": "block",
@@ -854,7 +875,7 @@ def test_the_announcement_names_the_page_and_its_components():
     modules.reset()
     found = modules.load("comms", interface=2)
     assert found.ok and found.page == module.PAGE
-    assert set(found.components) == {"page", "roster", "mail", "project-facts", "send",
+    assert set(found.components) == {"page", "roster", "mail", "panel-feed", "project-facts", "send",
                                      "session-facts"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["place"] == "inline" and set(facts["attributes"]) == {"projects", "open"}

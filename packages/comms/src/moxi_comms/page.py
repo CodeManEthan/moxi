@@ -2,14 +2,13 @@
 
     GET /api/roster   who can be messaged, one row per address, and the mail waiting per
                       name, with the server's `now` and local date
-    GET /api/events   the stream; its one topic, `roster`, is the same without `now` and
-                      the date
+    GET /api/events   the `roster` stream, with the latest message id when there is one
     GET /api/mail     Home's Comms row: the names with mail waiting that no session holds
     GET /api/messages one day's messages, newest first, each with its rows in the books,
                       and how many messages came before that day
     GET /api/mail-state  what the agent rows need beyond the roster: each address's
                       rows in the books, the asks that wait for the operator's reply,
-                      the open asks between agents, and each address's newest message
+                      open asks by recipient, and each address's newest message
     GET /api/queue    one address's messages in the books' queue, oldest first, each
                       with that address's row first
     GET /api/thread   the messages between two addresses, or by or to one, oldest
@@ -30,10 +29,11 @@ The roster and its stream answer from `api.roster_rows()`, which `moxi comms age
 `api.roster()`. The message reads ask the daemon nothing: they read comms' record and
 books in the page server's process on connections that can't write (`pagereads`), so
 they answer with the daemon down. `/api/roster`'s `today` is the page server's local date, `YYYY-MM-DD`,
-which the page words a day against; the topic leaves it out, so it publishes only when a
-row or the mail waiting changes. The acts run the send verb's own path as the operator's
-lane, in the page server's process (`pageacts`), and answer its outcome and refusal code,
-never its text. No act is the gateway's. `/api/mail` is the one route the gateway
+which the page words a day against. The topic leaves that date out and includes the
+record's latest message id when there is one, so it can signal a change to the feed even
+when the roster rows and waiting mail stay the same. The acts run the send verb's own
+path as the operator's lane in the page server's process (`pageacts`). They answer with
+the outcome and refusal code. No act is the gateway's. `/api/mail` is the one route the gateway
 reaches: it holds names, counts and times, and no message text or path, so it
 carries no mark. Every message's `text` is marked `redact`.
 
@@ -189,8 +189,8 @@ MESSAGES = {
 #: or a name the directory gives the operator). `owed`: the verified `[reply-once]` asks
 #: to the operator that no later message from the operator answers, oldest first, each
 #: with `kept_by`, the module that keeps its questions (`kept_asks`), or null while comms
-#: alone counts it. `asks`: each open ask
-#: between two agents, the newest per pair; `read` is false while the books hold the
+#: alone counts it. `asks`: open asks between agents, the newest per pair, followed by
+#: the open asks to the operator, oldest first. `read` is false while the books hold the
 #: awaited name's row for it, else null. `last`: each address's newest message, by it or
 #: to it. `operator_names`: the names that are the operator, `operator` and each name the
 #: directory gives the operator, in name order; the page makes no agent row of them. `state` and
@@ -381,7 +381,9 @@ PAGE = lb.Page(
         lb.Route("/api/mail", "read", "moxi_comms.pagehandlers:mail", returns=MAIL,
                  gateway=True),
         lb.Route("/api/events", "read", "moxi_comms.pagehandlers:events", stream=True,
-                 topics={"roster": lb.Out("table", items=ROSTER)}),
+                 topics={"roster": lb.Out("table", items={
+                     **ROSTER, "last_message_id": lb.Out("string"),
+                 })}),
         lb.Route("/api/messages", "read", "moxi_comms.pagereads:messages",
                  query={"day": lb.Field("string", required=False, max=10),
                         "before": lb.Field("string", required=False, max=19),
