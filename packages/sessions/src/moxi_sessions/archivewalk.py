@@ -11,9 +11,12 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from functools import cache
+from itertools import batched
 from pathlib import Path, PurePosixPath
 
 from moxi import files, proc, store
@@ -26,6 +29,7 @@ from .shape import CLAUDE, CODEX, UNKNOWN
 from .source import ARCHIVE
 
 _BATCH_SIZE = 128
+_WINDOWS_READERS = 4
 _PROGRESS_S = 5
 _LOCK_WAIT_S = 2
 _EMPTY = "the folder is empty and still has sessions in the index"
@@ -153,13 +157,9 @@ def _walk(conn: sqlite3.Connection, key: ArchiveKey, walk_id: str) -> None:
                      for item in listing if item.kind == "subagent")
     unseen = set(old)
     work_dirs: dict[str, bool] = {}
-    pull_dirs: dict[str, bool] = {}
-    for item in listing:
-        if item.kind == "subagent":
-            continue
+    for item, record in _file_records(listing, old, imports):
         path = item.rel_path
         unseen.discard(path)
-        record = _file_record(item, old.get(path), imports, pull_dirs)
         if not record.complete and not record.not_downloaded:
             unreadable.add(path)
         agent_dir = PurePosixPath(path).with_suffix("")
@@ -198,8 +198,26 @@ def _under(path: str, unreadable: set[str]) -> bool:
     return path in unreadable or any(parent.as_posix() in unreadable for parent in parts.parents)
 
 
+def _file_records(listing: Iterable[Listed], old: dict[str, FileRecord],
+                  imports: codex.Imports | None) -> Iterator[tuple[Listed, FileRecord]]:
+    is_pull_cwd = cache(cloud.is_pull_cwd)
+
+    def read(item: Listed) -> tuple[Listed, FileRecord]:
+        return item, _file_record(item, old.get(item.rel_path), imports, is_pull_cwd)
+
+    items = (item for item in listing if item.kind != "subagent")
+    if sys.platform != "win32":
+        yield from map(read, items)
+        return
+    # Windows can take several milliseconds on the first open of each transcript.
+    # Overlap those waits within this child. The walk thread alone writes the index.
+    with ThreadPoolExecutor(max_workers=_WINDOWS_READERS) as readers:
+        for group in batched(items, _BATCH_SIZE):
+            yield from readers.map(read, group)
+
+
 def _file_record(item: Listed, kept: FileRecord | None, imports: codex.Imports | None,
-                 pull_dirs: dict[str, bool]) -> FileRecord:
+                 is_pull_cwd: Callable[[str], bool]) -> FileRecord:
     record = FileRecord(item.rel_path, item.source.session_id, item.size, item.mtime_ns)
     if item.compressed:
         return replace(record, kind=archived.COMPRESSED, complete=True)
@@ -213,7 +231,9 @@ def _file_record(item: Listed, kept: FileRecord | None, imports: codex.Imports |
         return replace(kept or record, size=item.size, mtime_ns=item.mtime_ns,
                        complete=False, not_downloaded=False)
 
-    if item.source.harness == CLAUDE and _is_pull_copy(record.path, head.work_dir, pull_dirs):
+    if (item.source.harness == CLAUDE and head.work_dir is not None
+            and cloud.may_hold_pull_copies(PurePosixPath(record.path).parts[0])
+            and is_pull_cwd(head.work_dir)):
         return replace(record, kind=archived.PULLED, complete=True)
     if head.spawn is not None and head.spawn is not UNKNOWN:
         parent = head.spawn.parent_thread_id
@@ -224,14 +244,6 @@ def _file_record(item: Listed, kept: FileRecord | None, imports: codex.Imports |
                    by_program=head.by_program, name=(tail.name if tail else None) or head.name,
                    model=tail.model if tail else None, last_at=tail.last_at if tail else None,
                    complete=tail is not None and tail.complete and head.spawn is not UNKNOWN)
-
-
-def _is_pull_copy(path: str, work_dir: str | None, pull_dirs: dict[str, bool]) -> bool:
-    if work_dir is None or not cloud.may_hold_pull_copies(PurePosixPath(path).parts[0]):
-        return False
-    if work_dir not in pull_dirs:
-        pull_dirs[work_dir] = cloud.is_pull_cwd(work_dir)
-    return pull_dirs[work_dir]
 
 
 def main() -> None:

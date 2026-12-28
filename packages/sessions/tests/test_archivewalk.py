@@ -165,7 +165,7 @@ def test_complete_file_stays_closed_in_a_pull_project_but_failed_reads_retry(
     transcript(old_dir, 3, title="A longer name")
     reads.clear()
     run(key)
-    assert reads == [retry, moved]
+    assert sorted(reads) == sorted((retry, moved))
 
 
 @pytest.mark.parametrize(("reader", "attrs"), [

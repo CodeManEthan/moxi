@@ -1,6 +1,7 @@
 """sessions' doctor checks, `rows()`, which the announcement's `DOCTOR` names: one row per
 harness root, then `cowork`, Claude Desktop's local Cowork roots, then `archives`,
-whether each archive folder answers, then `retention`, each harness's transcript
+whether each archive folder answers, then the older sessions index and walk,
+then `retention`, each harness's transcript
 retention as set, `shell tails`, the bounded kept output, `uploads`, the upload store,
 then `guard`, then `cut list`, then `cloud`, whether a timed pull of a cloud session would
 work.
@@ -37,6 +38,12 @@ The `archives` row names each archive folder sessions' config gives (`claude.arc
 * `off`: none is configured.
 * `ok`: each answers.
 * `warn`: one or more doesn't, each named with why; or the config file cannot be read.
+
+The `older sessions index` and `older sessions walk` rows read the local index.
+They are off before the first walk or when there are no archive folders to walk.
+The index row warns if the index cannot be read or needs rebuilding. The walk row
+gives each folder's progress, last completed walk and file count when available.
+It warns if a walk fails, stops making progress or leaves unreadable parts.
 
 The `retention` row (`retention.retention()`) is `ok` with each harness's setting in its
 detail, one for each config folder of a harness with several accounts, each naming its
@@ -110,13 +117,17 @@ from __future__ import annotations
 import itertools
 import os
 import re
+import sqlite3
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
+from moxi import store, times
 from moxi.config import ConfigError
 from moxi.doctor import Row
 from moxi.paths import Layout
 
+from . import archived
 from .shape import ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE, PI
 
 from .source import ROOT_KEYS, root_origin
@@ -318,6 +329,56 @@ def archives_row() -> Row:
         return Row(MODULE, "archives", "warn", "; ".join(bad), ARCHIVES_FIX)
     return Row(MODULE, "archives", "ok", "each archive folder answers: " + ", ".join(
         f"{harness} {archive_dir}" for harness, archive_dir in named))
+
+
+def _older_sessions_rows() -> tuple[Row, Row]:
+    index_name = "older sessions index"
+    walk_name = "older sessions walk"
+    try:
+        keys = archived.configured_archives()
+    except ConfigError as exc:
+        return (Row(MODULE, index_name, "warn", str(exc)),
+                Row(MODULE, walk_name, "warn", "cannot tell which archive folders to walk"))
+    if not keys:
+        detail = "no archive folders to walk"
+        return Row(MODULE, index_name, "off", detail), Row(MODULE, walk_name, "off", detail)
+
+    db_path = archived.path()
+    try:
+        db_path.stat()
+        walks = archived.read_archives(keys, require_current=True)
+    except FileNotFoundError:
+        walks = tuple(archived.ArchiveState(key) for key in keys)
+        index = Row(MODULE, index_name, "off", "the first walk creates the index")
+    except (OSError, sqlite3.Error, store.StoreError) as exc:
+        return (Row(MODULE, index_name, "warn", f"{db_path}: {exc}"),
+                Row(MODULE, walk_name, "warn", "walk status is unavailable"))
+    else:
+        index = Row(MODULE, index_name, "ok", f"{db_path} is readable")
+    return index, _older_sessions_walk_row(walks, time.time())
+
+
+def _older_sessions_walk_row(walks: tuple[archived.ArchiveState, ...], now: float) -> Row:
+    details = []
+    warned = False
+    walked = False
+    for walk in walks:
+        state, reason = walk.status(now)
+        if walk.walk_id is None and walk.finished_at is None and state == "reading":
+            details.append(f"{walk.key.harness} {walk.key.root} is waiting for its first walk")
+            continue
+        walked = True
+        detail = f"{walk.key.harness} {walk.key.root} is {state} ({walk.read_count} files seen)"
+        if reason:
+            detail += f". {reason}"
+        if walk.finished_at is not None:
+            detail += f". Last completed walk {times.moment(walk.finished_at)}"
+        if walk.unreadable_count:
+            detail += f". Unreadable files or folders: {walk.unreadable_count}"
+        warned |= state == "offline" or walk.unreadable_count > 0
+        details.append(detail)
+    state = "warn" if warned else "ok" if walked else "off"
+    return Row(MODULE, "older sessions walk", state, " | ".join(details))
 
 
 def retention_row() -> Row:
@@ -691,12 +752,13 @@ def cloud_row(env=None, *, saved=None) -> Row:
 
 def rows() -> Iterator[Row]:
     """One row per harness root, in the order Claude Code, Codex, OpenCode, then
-    `cowork`, `archives`, `retention`, `shell tails`, `uploads`, `guard`,
-    `cut list` and `cloud`."""
+    `cowork`, `archives`, the older sessions index and walk, `retention`, `shell tails`,
+    `uploads`, `guard`, `cut list` and `cloud`."""
     for harness in HARNESSES:
         yield check(harness)
     yield cowork_row()
     yield archives_row()
+    yield from _older_sessions_rows()
     yield retention_row()
     yield shell_tails_row()
     yield uploads_row()

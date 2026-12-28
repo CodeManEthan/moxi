@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Sessions has a local index for older sessions and a read-only walk per archive folder.
+  Walks reuse completed reads and keep entries when a folder goes offline. `moxi doctor
+  sessions` reports the index and each folder's walk status.
 - Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
   When two endpoints share a Sessions route, their cards show the requests without
   links or launcher locations, and the shared row carries no ask summary.

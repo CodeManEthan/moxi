@@ -235,15 +235,20 @@ def _rebuild(conn: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def _reading() -> Iterator[sqlite3.Connection | None]:
+def _reading(*, require_current: bool = False) -> Iterator[sqlite3.Connection | None]:
     try:
         conn = store.connect_read_only(path(), timeout_s=_WAIT_S)
     except store.StoreError:
+        if require_current:
+            raise
         yield None
         return
     with closing(conn):
         conn.execute("BEGIN")
-        yield conn if _version(conn) == SCHEMA else None
+        version = _version(conn)
+        if require_current and version != SCHEMA:
+            raise store.StoreError("the next walk rebuilds the index for this version of Moxi")
+        yield conn if version == SCHEMA else None
 
 
 def archive_state(conn: sqlite3.Connection, key: ArchiveKey) -> ArchiveState:
@@ -252,11 +257,15 @@ def archive_state(conn: sqlite3.Connection, key: ArchiveKey) -> ArchiveState:
     return ArchiveState(key, *row) if row is not None else ArchiveState(key)
 
 
-def read_archives(keys: Sequence[ArchiveKey]) -> tuple[ArchiveState, ...]:
-    """Read folder progress without opening any transcripts or making a store."""
+def read_archives(keys: Sequence[ArchiveKey], *,
+                  require_current: bool = False) -> tuple[ArchiveState, ...]:
+    """Read folder progress without opening transcripts or making a store.
+
+    With `require_current`, report a missing or out-of-date store as a `StoreError`.
+    """
     if not keys:
         return ()
-    with _reading() as conn:
+    with _reading(require_current=require_current) as conn:
         return tuple(archive_state(conn, key) if conn is not None else ArchiveState(key) for key in keys)
 
 
