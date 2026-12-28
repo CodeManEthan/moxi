@@ -1230,10 +1230,9 @@ def test_a_project_preset_and_an_address_show_the_part(page, shell, preset_file)
 @pytest.mark.timeout(240, method="thread")
 def test_the_part_stays_inside_the_panel_at_each_width(page, shell, preset_file, ui_clip_check):
     """At a desk, a narrow window and a phone, in light and dark, the part stays inside
-    the sheet and does not scroll on its own. The window is set before the sheet opens:
-    crossing to a phone's width moves the page, and a sheet already open closes with that
-    move. At 720 and under the sheet fills the page, so the clipped-text check leaves the
-    band as it is."""
+    the sheet and does not scroll on its own. The window is set before the sheet opens.
+    At 720 and under the sheet fills the page, so the clipped-text check leaves the band
+    as it is."""
     _cost_routes(page)
     sizes = ((1440, 900, True), (720, 900, False), (390, 844, False))
     for scheme in ("light", "dark"):
@@ -1264,10 +1263,17 @@ def test_a_saved_seat_sheet_with_its_start_renders_whole(page, shell, preset_fil
 
     show(page)
     open_page = browser._open_page
+    flip_band = browser._flip_band
 
     def open_sheet_page(shown, module, route):
         open_page(shown, module, "")
         show(shown)
 
+    def flip_band_beside_sheet(shown, *, show):
+        # At 720 and under the sheet fills the page and covers the band's button.
+        if shown.viewport_size["width"] > 720:
+            flip_band(shown, show=show)
+
     monkeypatch.setattr(browser, "_open_page", open_sheet_page)
+    monkeypatch.setattr(browser, "_flip_band", flip_band_beside_sheet)
     ui_render(page, module="ui", route="box/edit-seat/planner")
