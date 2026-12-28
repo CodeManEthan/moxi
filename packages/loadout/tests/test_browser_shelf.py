@@ -176,6 +176,20 @@ def test_pop_out_route_is_the_reading_pane_without_acts(world):
     expect(pane.locator('[data-action="turn-off"], [data-action="remove"]')).to_have_count(0)
 
 
+def test_pop_out_shows_why_grok_still_reads_a_disabled_agent(world):
+    with_disabled_grok_agent(world)
+    world.page.goto("/w/loadout/item/user/agent/agent-denier")
+    pane = world.page.locator('moxi-loadout-page [slot="pane"]')
+    lane = pane.locator('[data-lane="grok"]')
+    borrowed_path = str(world.home / ".claude" / "agents" / "agent-denier.md")
+    borrowing = f"Grok still reads the raw Claude agent at {borrowed_path}"
+    expect(lane).to_contain_text(borrowing)
+    expect(lane).to_contain_text('"agent-denier" = false under [subagents.toggle]')
+    expect(pane.locator('[data-part="opened"]')).to_have_count(0)
+    expect(pane.get_by_text(borrowing)).to_have_count(1)
+    expect(pane).not_to_contain_text("disabled. ")
+
+
 def test_add_opens_in_the_pane_and_lists_unlisted_files_first(world):
     panel = kit.open_page(world.page)
     press(panel.get_by_role("button", name="Add…"))
@@ -702,6 +716,18 @@ def test_the_long_reasons_of_a_limited_agent_are_shown_whole(world, ui_clip_chec
     expect(pane).to_contain_text("nothing in codex takes")
 
 
+def with_disabled_grok_agent(world):
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'agents = ["code-reviewer"', 'agents = ["code-reviewer", "agent-denier"').replace(
+        '"skill:write-changelog@codex"]', '"skill:write-changelog@codex", "agent:agent-denier@grok"]')
+    loadout_kit.agent(world.dir / "agents" / "agent-denier.md", "agent-denier",
+                      "disallowedTools: Bash, Write\n")
+    manifest.write_text(text + '\n[agent.agent-denier]\nharnesses = ["claude", "grok"]\n',
+                        encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
+
+
 # The shelf and reading pane with long names, off reasons and issues that need action.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
@@ -709,15 +735,8 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     loadout_kit.agent(world.home / ".grok" / "agents" / "loose-agent.md", "loose-agent")
     with_a_limited_agent(world)
     with_long_names(world)
+    with_disabled_grok_agent(world)
     manifest = world.dir / "loadout.toml"
-    text = manifest.read_text(encoding="utf-8").replace(
-        'agents = ["code-reviewer",', 'agents = ["code-reviewer", "agent-denier",').replace(
-        '"skill:write-changelog@codex"]', '"skill:write-changelog@codex", "agent:agent-denier@grok"]')
-    loadout_kit.agent(world.dir / "agents" / "agent-denier.md", "agent-denier",
-                      "disallowedTools: Bash, Write\n")
-    manifest.write_text(text + '\n[agent.agent-denier]\nharnesses = ["claude", "grok"]\n',
-                        encoding="utf-8")
-    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
     text = manifest.read_text(encoding="utf-8").replace(
         'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
     manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
@@ -748,6 +767,9 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     expect(grok).to_contain_text("Grok can give this agent every tool")
     expect(grok).to_contain_text(switch)
     expect(grok.get_by_role("button", name="Turn on")).to_be_visible()
+    expect(pane.get_by_text(f"Grok still reads the raw Claude agent at {borrowed_path}")).to_have_count(1)
+    expect(pane).not_to_contain_text("disabled. ")
+    expect(pane.locator('[data-lane="grok"]').get_by_text("disabled", exact=True)).to_be_visible()
 
     stray = kit.shelf_row(panel.locator('[data-shelf-section="strays"]'), "loose-agent")
     press(kit.chevron(stray))

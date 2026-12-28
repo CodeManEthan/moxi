@@ -173,7 +173,7 @@ export const restsOff = (rows: readonly ViewRow[]): boolean =>
 export const isOff = (cell: CellView): boolean => cell.word === "off" || restsOff(cell.rows);
 
 /** The borrowing detail after the status reader's plain disabled reason. */
-export function disabledDetail(row: ViewRow): string | null {
+export function disabledDetail(row: Pick<ViewRow, "state" | "reason">): string | null {
   const prefix = "disabled. ";
   return row.state === "off" && row.reason.startsWith(prefix) ? row.reason.slice(prefix.length) : null;
 }
