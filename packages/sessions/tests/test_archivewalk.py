@@ -13,6 +13,7 @@ import sys
 import time
 import uuid
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -198,6 +199,32 @@ def test_placeholders_stay_closed_even_in_a_pull_project(old_dir, monkeypatch, r
 
     monkeypatch.setattr(archivewalk, "_not_downloaded", lambda st: False)
     assert run(key).rows == ()
+
+
+@pytest.mark.parametrize(("reader", "attrs"), [
+    (archivewalk._windows_offline, {"st_file_attributes": 0x00400000}),
+    (archivewalk._windows_offline, {"st_file_attributes": stat.FILE_ATTRIBUTE_OFFLINE}),
+    (archivewalk._mac_offline, {"st_flags": 0x40000000}),
+])
+def test_evicted_transcript_keeps_its_record(old_dir, monkeypatch, reader, attrs):
+    key = ArchiveKey("claude", str(old_dir))
+    transcript(old_dir, 1)
+    (before,) = run(key).rows
+    assert before.file.complete and not before.file.not_downloaded
+
+    def forbid_read(*args, **kwargs):
+        pytest.fail("the unchanged transcript was read again")
+
+    monkeypatch.setattr(catalog, "read_head", forbid_read)
+    monkeypatch.setattr(catalog, "read_tail", forbid_read)
+    monkeypatch.setattr(archivewalk, "_not_downloaded",
+                        lambda st: reader(SimpleNamespace(**attrs)))
+    (evicted,) = run(key).rows
+    assert evicted.file == replace(before.file, not_downloaded=True)
+    assert evicted.file.at == before.file.at
+
+    monkeypatch.setattr(archivewalk, "_not_downloaded", lambda st: False)
+    assert run(key).rows == (before,)
 
 
 @pytest.mark.parametrize("when", ["first", "last", "empty"])

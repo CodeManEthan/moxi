@@ -221,11 +221,13 @@ def _file_record(item: Listed, kept: FileRecord | None, imports: codex.Imports |
     record = FileRecord(item.rel_path, item.source.session_id, item.size, item.mtime_ns)
     if item.compressed:
         return replace(record, kind=archived.COMPRESSED, complete=True)
-    if item.not_downloaded:
-        return replace(record, not_downloaded=True)
     if (kept is not None and kept.complete
             and (kept.size, kept.mtime_ns) == (item.size, item.mtime_ns)):
-        return kept
+        if kept.not_downloaded == item.not_downloaded:
+            return kept
+        return replace(kept, not_downloaded=item.not_downloaded)
+    if item.not_downloaded:
+        return replace(record, not_downloaded=True)
     head = catalog.read_head(item, imports)
     if head is None or head.size != item.size or (item.ino and head.ino != item.ino):
         return replace(kept or record, size=item.size, mtime_ns=item.mtime_ns,
