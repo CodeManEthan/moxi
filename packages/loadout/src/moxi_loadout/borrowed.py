@@ -6,7 +6,8 @@ import json
 import os
 import re
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import paths
@@ -126,15 +127,15 @@ def switch(rule: takes.Borrows) -> str:
 def file_reasons(harness: str, kind: str, name: str, *, root: Path | None) -> list[str]:
     """Files in the vendor's discovery locations for an off skill or agent row."""
     config = read_config(harness) if harness in ("grok", "codex") else {}
-    rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
     if config is None:
         return []
     if harness == "grok" and kind == "agent":
-        return _grok_agent_reasons(name, config, rules, root=root)
+        return _grok_agent_reasons(name, config, root=root)
     if harness == "grok" and kind == "skill":
-        return _grok_skill_reasons(name, config, rules, root=root)
+        return _grok_skill_reasons(name, config, root=root)
     if kind != "skill":
         return []
+    rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
     home = paths.home()
     reasons = []
     for rule in rules:
@@ -151,21 +152,13 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None) -> li
     return reasons
 
 
-def _grok_skill_reasons(name: str, config: Mapping, rules: tuple[takes.Borrows, ...], *,
-                        root: Path | None) -> list[str]:
-    home = paths.home()
-    own = root / ".grok" if root is not None else hz.home("grok")
-    locations = [own / takes.ROWS["grok"].place_dirs["skill"]]
-    locations.extend((root or home) / rule.path.removeprefix("~/") for rule in rules)
-    when = " in a trusted project" if root is not None else ""
-    for skills_dir in locations:
-        for file in sorted(skills_dir.glob("*/SKILL.md")):
-            fields = _frontmatter(file)
-            if (fields.get("description") and fields.get("name", file.parent.name) == name
-                    and _skill_enabled("grok", config, name, file, root=root)):
-                return [f"Grok still reads a skill of this name at {file}{when}. To hide this skill, "
-                        f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml."]
-    return []
+def _grok_skill_reasons(name: str, config: Mapping, *, root: Path | None) -> list[str]:
+    copy = _find_grok_copy("skill", name, config, root=root)
+    if copy is None:
+        return []
+    when = " in a trusted project" if copy.root is not None else ""
+    return [f"Grok still reads a skill of this name at {copy.file}{when}. To hide this skill, "
+            f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml."]
 
 
 def _frontmatter(file: Path) -> dict:
@@ -176,38 +169,63 @@ def _frontmatter(file: Path) -> dict:
     return fields
 
 
-def _grok_agent_reasons(name: str, config: Mapping, rules: tuple[takes.Borrows, ...], *,
-                        root: Path | None) -> list[str]:
+def _grok_agent_reasons(name: str, config: Mapping, *, root: Path | None) -> list[str]:
     subagents = _table(config, "subagents")
     word = os.environ.get(_GROK_SUBAGENTS_ENV, "").strip().lower()
     if word in _OFF or (word not in _ON and subagents.get("enabled") is False):
         return []
     if _table(subagents, "toggle").get(name) is False:
         return []
+    copy = _find_grok_copy("agent", name, config, root=root)
+    if copy is None:
+        return []
     advice = (f"To hide this agent, set {json.dumps(name)} = false under [subagents.toggle] "
               "in Grok's config.toml.")
-    home = paths.home()
-    # Grok still reads its default agent directory when GROK_HOME points elsewhere.
-    own = [hz.home("grok"), home / ".grok"]
-    if root is not None:
-        own.insert(0, root / ".grok")
-    agent_dir = takes.ROWS["grok"].place_dirs["agent"]
-    if found := _find_agent(name, (base / agent_dir for base in dict.fromkeys(own))):
-        file, _ = found
-        return [f"Grok still reads an agent of this name at {file}. {advice}"]
-    if found := _find_agent(name, ((root or home) / rule.path.removeprefix("~/") for rule in rules)):
-        file, fields = found
-        return [f"Grok still reads the raw Claude agent at {file}.{_grok_agent_warning(fields)} "
+    if copy.is_raw_agent:
+        return [f"Grok still reads the raw Claude agent at {copy.file}."
+                f"{_grok_agent_warning(copy.fields)} "
                 f"Grok has no switch for all Claude agent files. {advice}"]
-    return []
+    return [f"Grok still reads an agent of this name at {copy.file}. {advice}"]
 
 
-def _find_agent(name: str, locations: Iterable[Path]) -> tuple[Path, dict] | None:
-    for agents_dir in locations:
-        for file in sorted(agents_dir.glob(f"*{convert.SOURCE_SUFFIX}")):
+@dataclass(frozen=True)
+class _GrokCopy:
+    file: Path
+    fields: dict
+    root: Path | None
+    is_raw_agent: bool
+
+
+def _grok_locations(kind: str, config: Mapping, *,
+                    root: Path | None) -> Iterator[tuple[Path, Path | None, bool]]:
+    """Each directory in discovery order, with its project root and raw-agent flag."""
+    home = paths.home()
+    subdir = takes.ROWS["grok"].place_dirs[kind]
+    for scope_root in (root, None) if root is not None else (None,):
+        own = [scope_root / ".grok" if scope_root is not None else hz.home("grok")]
+        if scope_root is None and kind == "agent":
+            # Grok also reads its default agent directory if GROK_HOME is elsewhere.
+            own.append(home / ".grok")
+        for base in dict.fromkeys(own):
+            yield base / subdir, scope_root, False
+        # The live runs did not establish Cursor's place. Keep it after the tested
+        # directories in each scope, in the order of the table.
+        for rule in _sources("grok", kind, project=scope_root is not None,
+                             env=os.environ, config=config):
+            yield (scope_root or home) / rule.path.removeprefix("~/"), scope_root, kind == "agent"
+
+
+def _find_grok_copy(kind: str, name: str, config: Mapping, *, root: Path | None) -> _GrokCopy | None:
+    pattern = "*/SKILL.md" if kind == "skill" else f"*{convert.SOURCE_SUFFIX}"
+    for item_dir, scope_root, is_raw_agent in _grok_locations(kind, config, root=root):
+        for file in sorted(item_dir.glob(pattern)):
             fields = _frontmatter(file)
-            if fields.get("name") == name and fields.get("description"):
-                return file, fields
+            default_name = file.parent.name if kind == "skill" else None
+            if fields.get("name", default_name) != name or not fields.get("description"):
+                continue
+            if kind == "skill" and not _skill_enabled("grok", config, name, file, root=scope_root):
+                continue
+            return _GrokCopy(file, fields, scope_root, is_raw_agent=is_raw_agent)
     return None
 
 

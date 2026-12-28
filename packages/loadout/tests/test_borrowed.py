@@ -71,13 +71,17 @@ def test_grok_reads_the_project_claude_agent_until_the_agent_is_toggled(loadout,
         kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash, Write\n")
     else:
         target = kit.agent(target.with_name("local.md"), "denier", "disallowedTools: Bash, Write\n")
+    user = kit.agent(harness.home("grok") / "agents" / "denier.md", "denier",
+                     "tools: [read_file]\n")
     kit.manifest(loadout, f'[project.{toml_string(root)}]\nagents = ["denier"]\n'
                           'disabled = ["agent:denier@grok"]\n'
                           '[agent.denier]\nharnesses = ["claude", "grok"]\n')
     out = install.install() if placed else install.status()
     reason = _row(out, "agent", "denier").reason
     assert target.is_file()
+    assert user.is_file()
     assert f"Grok still reads the raw Claude agent at {target}." in reason
+    assert str(user) not in reason
     assert "every tool" in reason
     assert "trusted" not in reason
     assert '"denier" = false under [subagents.toggle]' in reason
@@ -105,6 +109,88 @@ def test_grok_names_its_own_agent_when_it_takes_precedence(loadout, tmp_path, pr
     config = harness.home("grok") / "config.toml"
     config.write_text("[subagents.toggle]\ndenier = false\n", encoding="utf-8")
     assert _row(install.status(), "agent", "denier").reason == "disabled"
+
+
+def test_grok_prefers_project_agents_to_user_agents(loadout, tmp_path, monkeypatch):
+    root = tmp_path / "app"
+    home = paths.home()
+    grok_dir = tmp_path / "grok-home"
+    monkeypatch.setenv("GROK_HOME", str(grok_dir))
+    kit.use_grok()
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nagents = ["denier"]\n'
+                          'disabled = ["agent:denier@grok"]\n'
+                          '[agent.denier]\nharnesses = ["grok"]\n')
+    for base in (root, home):
+        kit.agent(base / ".agents" / "agents" / "shared.md", "denier")
+    places = (
+        (root / ".grok", "project-native", "tools: [read_file]\n", False),
+        (root / ".claude", "project-raw", "disallowedTools: Bash\n", True),
+        (grok_dir, "grok-home", "tools: [glob]\n", False),
+        (home / ".grok", "user-native", "tools: [search]\n", False),
+        (home / ".claude", "user-raw", "disallowedTools: Write\n", True),
+    )
+    files = [kit.agent(base / "agents" / f"{label}.md", "denier", fields)
+             for base, label, fields, _ in places]
+    for file, (*_, raw) in zip(files, places, strict=True):
+        reason = _row(install.status(), "agent", "denier").reason
+        copy = "the raw Claude agent" if raw else "an agent of this name"
+        assert reason.startswith(f"disabled. Grok still reads {copy} at {file}.")
+        assert ("every tool" in reason) is raw
+        assert file.is_file()
+        file.unlink()
+    assert _row(install.status(), "agent", "denier").reason == "disabled"
+
+
+def test_grok_prefers_project_skills_to_user_skills(loadout, tmp_path):
+    root = tmp_path / "app"
+    home = paths.home()
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                          'disabled = ["skill:review@grok"]\n'
+                          '[skill.review]\nharnesses = ["grok"]\n')
+    places = (root / ".grok", root / ".agents", root / ".claude",
+              harness.home("grok"), home / ".agents", home / ".claude")
+    files = [kit.skill(base / "skills", "review", body=f"Read from {base}.\n") / "SKILL.md"
+             for base in places]
+    for i, file in enumerate(files):
+        reason = _row(install.status(), "skill", "review").reason
+        when = " in a trusted project" if i < 3 else ""
+        assert reason.startswith(f"disabled. Grok still reads a skill of this name at {file}{when}.")
+        assert file.is_file()
+        file.unlink()
+    assert _row(install.status(), "skill", "review").reason == "disabled"
+
+
+@pytest.mark.parametrize(("kind", "base"), [
+    ("agent", ".grok"),
+    ("agent", ".claude"),
+    ("skill", ".grok"),
+    ("skill", ".agents"),
+    ("skill", ".claude"),
+])
+def test_grok_project_row_finds_a_user_copy_and_its_switch(loadout, tmp_path, kind, base):
+    root = tmp_path / "app"
+    root.mkdir()
+    user_dir = harness.home("grok") if base == ".grok" else paths.home() / base
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\n{kind}s = ["review"]\n'
+                          f'disabled = ["{kind}:review@grok"]\n'
+                          f'[{kind}.review]\nharnesses = ["grok"]\n')
+    if kind == "agent":
+        file = kit.agent(user_dir / "agents" / "review.md", "review", "disallowedTools: Bash\n")
+        advice = '"review" = false under [subagents.toggle]'
+        setting = '[subagents.toggle]\n"review" = false\n'
+    else:
+        file = kit.skill(user_dir / "skills", "review") / "SKILL.md"
+        advice = 'add "review" to disabled under [skills]'
+        setting = '[skills]\ndisabled = ["review"]\n'
+    assert file.is_file()
+    reason = _row(install.status(), kind, "review").reason
+    assert str(file) in reason
+    assert "trusted" not in reason
+    assert advice in reason
+    config = harness.home("grok") / "config.toml"
+    config.write_text(setting, encoding="utf-8")
+    assert _row(install.status(), kind, "review").reason == "disabled"
+    assert file.is_file()
 
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["env-off", "env-on"])
