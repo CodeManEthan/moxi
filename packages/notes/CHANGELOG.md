@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The push gate reads whole files, commit messages and new names through repo's shared
+  scanner.
 - Both gates keep the reason alone when a history line repeats a refused value or its
   fragment using a different Unicode spelling, such as separate accents or full-width letters.
 - Both gates record the reason alone when the history line shares part of a refused

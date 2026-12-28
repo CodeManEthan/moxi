@@ -101,6 +101,60 @@ def refused(out, n: int, *lines: str) -> None:
                          "pushed", *lines, FIX)
 
 
+def test_push_prints_configured_findings_before_public_remote_findings(pushing, monkeypatch):
+    root, remote = pushing
+    configure(sets=["credentials"], max_mib=1)
+    private_names("quillon")
+    monkeypatch.setattr("moxi_repo.api.reads_anonymously", lambda url: True)
+    add_commit(root, "plan.md", "Quillon\n" + secret())
+    add_commit(root, "plan.md", "Quillon again\n" + secret(2))
+    add_commit(root, "big.md", "z" * (judge.MIB + 1))
+
+    out = gate_push(root, remote, "main")
+
+    assert out.kind == "refuse"
+    assert out.reason == "unreadable"
+    cap = "  big.md notes/too-large (1 MiB, over max_mib 1; raise max_mib to judge it)"
+    credentials = "  plan.md:2 credentials/github-pat"
+    names = "  plan.md:1 private-names/private-name"
+    assert out.lines[1:7] == (cap, cap, credentials, credentials, names, names)
+
+
+def test_push_says_when_blob_sizes_could_not_be_read(pushing, monkeypatch):
+    root, remote = pushing
+    add_commit(root, "plan.md", "fine\n")
+    git = HookContext.git
+
+    def fail_batch_sizes(self, *args, **kwargs):
+        if "--batch-check=%(objectname) %(objecttype) %(objectsize)" in args:
+            return subprocess.CompletedProcess(["git", *args], 128, b"",
+                                               "fatal: could not read")
+        return git(self, *args, **kwargs)
+
+    monkeypatch.setattr(HookContext, "git", fail_batch_sizes)
+    out = gate_push(root, remote, "main")
+
+    assert out.kind == "refuse"
+    assert out.reason == "unreadable"
+    assert out.lines == ("the files could not be judged: git cat-file exited 128: "
+                         "fatal: could not read",)
+
+
+def test_push_refuses_when_repo_lacks_the_shared_push_scan(pushing, monkeypatch):
+    from moxi_repo import api
+
+    root, remote = pushing
+    add_commit(root, "plan.md", "fine\n")
+    monkeypatch.delitem(api.REEXPORTS, "scan_push")
+
+    out = gate_push(root, remote, "main")
+
+    assert out.kind == "refuse"
+    assert out.reason == "repo-too-old"
+    assert out.lines[0].startswith("notes' push gate needs a newer moxi-repo")
+    assert out.lines[1].startswith("fix: ")
+
+
 def test_push_a_changed_file_whose_unchanged_line_holds_a_secret_is_refused(pushing):
     root, remote = pushing
     add_commit(root, "plan.md", secret())
