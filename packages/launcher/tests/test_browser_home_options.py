@@ -113,6 +113,46 @@ def row(panel, name: str):
     return panel.locator(f'[data-row="{name}"] [data-control="{name}"]')
 
 
+@pytest.mark.render
+def test_a_claude_slot_box_renders_the_relaunch_default_in_options(
+        fake, ui_shell, ui_page, ui_render, own_dir, monkeypatch):
+    file = presets.path(env=ui_shell.env)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n'
+                    '[seat.relaunch-demo]\nharness = "claude"\nmodel = "opus"\n'
+                    f'notes_dir = "{own_dir.as_posix()}"\n')
+    open_page = _copying._open_page
+    flip_band = _copying._flip_band
+
+    def open_with_options(page, module, route):
+        # Each shot starts in a fresh context and opens the route again.
+        open_page(page, module, route)
+        piece = kit.home_prompt(page)
+        go = piece.get_by_role("button", name="Launch in slot 2", exact=True)
+        expect(go).to_be_enabled()
+        piece.get_by_role("button", name=re.compile(r"^Options\b")).click(timeout=5_000)
+        panel = piece.get_by_role("complementary", name="Options")
+        panel.get_by_label("Find an option").fill("Recycle at limit")
+        control = row(panel, "recycle_at_limit")
+        expect(control).to_be_visible()
+        expect(control).to_have_value("relaunch")
+        expect(panel.get_by_text("as a default it is left out of any other.", exact=False)).to_be_visible()
+
+    def flip_with_options(page, *, show):
+        if page.viewport_size["width"] > PANEL:
+            flip_band(page, show=show)
+            return
+        # The drawer covers the shell button on a phone. Set the band behind it for the shot.
+        page.evaluate(_copying._NEXT_FRAME)
+        if _copying._band_open(page) != show:
+            page.locator(_copying._BAND_BUTTON).dispatch_event("click")
+        page.locator(_copying._BAND).wait_for(state="visible" if show else "hidden")
+
+    monkeypatch.setattr(_copying, "_open_page", open_with_options)
+    monkeypatch.setattr(_copying, "_flip_band", flip_with_options)
+    ui_render(ui_page, module="ui", route="box/seat/relaunch-demo")
+
+
 def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake, ui_page):
     piece = home_at(ui_page, 1400)
     centred = (1400 - COLUMN) // 2

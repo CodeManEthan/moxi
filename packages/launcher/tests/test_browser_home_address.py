@@ -832,6 +832,34 @@ def test_each_presets_sheet_opened_by_its_address_fits_a_narrow_window(page, she
 # --- the render test ------------------------------------------------------------------------
 
 @pytest.mark.render
+def test_run_again_renders_a_launch_whose_request_left_out_a_row(page, shell, work_dir, ui_render):
+    presets.path(env=shell.env).write_text(
+        '[defaults]\npermission_mode = "plan"\nrecycle_at_limit = "relaunch"\n'
+        '[seat.plain]\nharness = "claude"\nmodel = "opus"\neffort = ""\n'
+        f'notes_dir = "{work_dir.as_posix()}"\n')
+    request_id = "left-out-by-request"
+    kit.seed(shell, request_id, target="terminal", cwd=str(work_dir), by=kit.actor(shell),
+             preset_kind="seat", preset_name="plain",
+             values={"permission_mode": "default", "recycle_at_limit": "off", "effort": "",
+                     "sources": {"cwd": "typed", "model": "preset", "effort": "preset",
+                                 "permission_mode": "left-out", "recycle_at_limit": "left-out"},
+                     "requested_left_out": ["permission_mode"]})
+
+    route = f"box/again/{request_id}"
+    with page.expect_response(lambda response: f"/api/recent?request={request_id}&" in response.url) as recent:
+        piece = opened(page, f"/m/ui/{route}")
+    request = recent.value.json()["request"]
+    assert request["leave_out"] == ["permission_mode"]
+    runs = piece.locator("[data-again]")
+    expect(runs.locator('[data-posture="off"]')).to_have_text("Off your defaults Permission mode")
+    expect(runs.locator("[data-runs]")).to_have_text("claude · opus")
+    expect(runs.locator("[data-preset]")).to_have_text("preset plain")
+    expect(runs.locator("[data-ran]")).to_have_text("Ran in your terminal")
+    expect(piece.get_by_role("button", name="Run again in slot 3")).to_be_enabled()
+    ui_render(page, module="ui", route=route)
+
+
+@pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_the_box_on_an_earlier_launch_and_on_a_gone_preset_renders_whole(
         shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
