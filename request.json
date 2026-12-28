@@ -1,0 +1,34 @@
+{
+  "name": "wgh-try1-1",
+  "commit": "c6e49871b4df74589c584f0b5965b05f3cc333b9",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "part-a",
+      "limit_minutes": 21,
+      "steps": [
+        {
+          "package": "statusline",
+          "files": [
+            "tests/test_offers.py",
+            "tests/test_setup.py"
+          ],
+          "workers": 4
+        }
+      ]
+    },
+    {
+      "name": "part-b",
+      "limit_minutes": 21,
+      "steps": [
+        {
+          "package": "turns",
+          "files": [
+            "tests/test_install_choices.py"
+          ],
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}
