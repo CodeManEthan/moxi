@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from time import monotonic
 
 from .. import constants, wire
 from ..claimhold import is_given_refusal
@@ -35,6 +36,36 @@ log = logging.getLogger("comms.binding")
 #: Why `register_and_install` declined a bind the daemon answered.
 STOPPED = "stopped"         # the owner's `stop()` came while the register was in flight
 DROPPED = "dropped"         # the connection closed after the answer, before the install
+
+
+OWN_CLAIM_STILL_HELD = ("comms offline for the rest of this session: the name is still "
+                        "held under its own claim key by an adapter of this session. "
+                        "No longer retrying.")
+OWN_CLAIM_RETRY_S = 120.0
+RETRY_OWN_CLAIM = "retry"
+OWN_CLAIM_EXPIRED = "expired"
+
+
+class OwnClaimRetry:
+    """Track a supervisor's run of refusals from its own claim's binding."""
+
+    def __init__(self):
+        self.deadline: float | None = None
+
+    def reset(self) -> None:
+        self.deadline = None
+
+    def on_refused(self, exc: DaemonError, *, ever_held: bool) -> str | None:
+        if not is_given_refusal(exc):
+            return None
+        holder = exc.data.get("holder") or {}
+        if not (ever_held and exc.code == wire.NAME_HELD and holder.get("same_claim") is True):
+            self.reset()
+            return None
+        now = monotonic()
+        if self.deadline is None:
+            self.deadline = now + OWN_CLAIM_RETRY_S
+        return RETRY_OWN_CLAIM if now < self.deadline else OWN_CLAIM_EXPIRED
 
 
 class ToolToken:
