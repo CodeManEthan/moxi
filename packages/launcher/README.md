@@ -3233,6 +3233,27 @@ on any system, and Codex's shell tool, which runs PowerShell on Windows, is read
 PowerShell. Each call let through this way is logged at info level, and nothing else
 says so.
 
+## Memory limits and how a launch ended
+
+`moxi doctor launcher` suggests memory and swap limits for sessions on this computer
+and gives the commands to set them. If the computer cannot limit a session, the
+doctor gives the reason. When `memory_gate.reserve_mib` is positive, the doctor
+explains how a capped session's unused limit can make queue jobs wait.
+
+When a Linux launch has its own scope, `moxi launcher show` reads the system journal
+for up to three recent processes killed at the scope's memory limit, even while the
+launch is running. It gives the process names and times. A record for the launch's
+own process, or for a unit ended by systemd-oomd, can explain why the launch ended.
+If the limit ended the launch, the end names the figure and the setting to change
+(`memory.session_max_mib` for a launch, `memory.job_max_mib` for a queue job).
+
+For a headless launch, the waiter records an end it saw. It can say that another
+process was killed shortly before the end. If the launch ended with signal 9 and
+the journal was unavailable or the computer restarted, the end says the cause
+could not be determined. A queue job also shows this information in `queue show`
+and its end notice. On Windows the job's exit status identifies an end by its own
+memory limit.
+
 ## The scope-leave guard
 
 Where Moxi runs an agent under a memory cap, the agent can still take work out of that

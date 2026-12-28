@@ -120,6 +120,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("relaunch.fallback", "ok"),
+                                                       ("memory cap", "off"),
                                                        ("scratch", "ok"),
                                                        ("usage.store", "off")]
 
