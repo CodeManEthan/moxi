@@ -439,13 +439,18 @@ div.moxi-tile { cursor: default; }
 /* The harness mark is part of the title's line. The words shorten before that line wraps. */
 .moxi-feed-title:has(moxi-ui-harness) {
   display: inline-flex;
-  flex: none;
   align-items: baseline;
   gap: 6px;
+  min-width: 0;
   overflow-wrap: normal;
   white-space: nowrap;
 }
-.moxi-feed-name { white-space: nowrap; }
+.moxi-feed-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .moxi-feed-item > a:has(moxi-ui-harness),
 .moxi-feed-item:not(:has(> a)):has(moxi-ui-harness) {
   flex-wrap: nowrap;

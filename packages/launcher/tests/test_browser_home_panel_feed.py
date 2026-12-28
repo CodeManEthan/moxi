@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -277,3 +278,44 @@ def test_home_keeps_launch_badge_beside_title(ui_shells, ui_contexts):
             _near(plain["title"]["y"], plain["time"]["y"], f"plain title line at {width}")
     finally:
         kit.end(shell, "checkout")
+
+
+@pytest.mark.parametrize(("width_px", "panel_width_px"), [(1280, 340), (1280, 280), (1024, 280)])
+def test_home_ellipsizes_long_launch_name(ui_shells, ui_contexts, width_px, panel_width_px):
+    pytest.importorskip("moxi_sessions")
+    shell = _shell(ui_shells, "sessions")
+    name = "CheckoutReplayXX" * 8
+    kit.seed(shell, "checkout", target="headless", values={"name": name})
+    _end(shell, "checkout", at=datetime.now(timezone.utc))
+    browser = ui_contexts(shell, viewport={"width": width_px, "height": 900})
+    panel_state = json.dumps({"right": {"open": True, "width": panel_width_px}})
+    browser.add_init_script(f'localStorage.setItem("moxi-ui-panels", {json.dumps(panel_state)})')
+    page = browser.pages[0]
+    page.goto("/m/ui/")
+    side = page.locator("#moxi-side-right")
+    side.get_by_role("tab", name="All", exact=True).click()
+    launch = side.get_by_role("link", name=re.compile(rf"{re.escape(name)}.*headless"))
+    badge = launch.locator("moxi-ui-harness")
+    expect(badge).to_be_visible()
+
+    layout = launch.evaluate("""row => {
+      const panel = row.closest("#moxi-side-right").getBoundingClientRect();
+      const name = row.querySelector(".moxi-feed-name");
+      return {
+        panelWidth: panel.width,
+        panelRight: panel.right,
+        rowRight: row.getBoundingClientRect().right,
+        nameBox: name.getBoundingClientRect().toJSON(),
+        badgeBox: row.querySelector("moxi-ui-harness").getBoundingClientRect().toJSON(),
+        nameClipped: name.clientWidth > 0 && name.scrollWidth > name.clientWidth,
+      };
+    }""")
+    assert layout["panelWidth"] == pytest.approx(panel_width_px, abs=1)
+    assert layout["rowRight"] <= layout["panelRight"], layout
+    name_box, badge_box = layout["nameBox"], layout["badgeBox"]
+    assert name_box["right"] <= badge_box["left"] < badge_box["right"] <= layout["rowRight"], layout
+    assert name_box["top"] < badge_box["bottom"] and badge_box["top"] < name_box["bottom"], layout
+    assert layout["nameClipped"], layout
+    title = launch.get_by_text(name, exact=True)
+    expect(title).to_have_css("overflow-x", "hidden")
+    expect(title).to_have_css("text-overflow", "ellipsis")
