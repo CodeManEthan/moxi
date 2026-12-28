@@ -19,11 +19,12 @@ machine with no job-scope backend (macOS, Linux without a user manager, WSL2) re
 launch whose figures are on, and every launch under `required`. Under `required` a job
 scope with no MemoryMax is no cap, and is refused too.
 
-The launch row's values keep the cap (`CAP`: backend, unit, kind, group, figures and,
-on Linux, the scope's cgroup). The run queue's tick reads each live job scope's use (U,
+The launch row's values keep the cap (`CAP`: backend, unit, kind, group, figures,
+start time, pid and, on Linux, the scope's cgroup). The run queue's tick reads each live
+job scope's use (U,
 `anon + shmem + kernel - slab_reclaimable`, plus swap; page cache never counts) at each
 pass and keeps the highest on the row (`PEAK`). An `ended` event names an end by the
-cap (`cause = MEMORY`): the harness killed while its scope's `oom_kill` count rose. A
+cap (`cause = MEMORY`) when the kernel's journal names the harness and its own limit. A
 run whose bound scope ended with its waiter reads `cause = WAITER_GONE`. On Windows,
 where a job has no kill count, the job's memory limit ends every process in the job with
 `JOB_MEMORY_EXIT`, and a harness that ended so reads `cause = MEMORY` too.
@@ -53,6 +54,7 @@ from __future__ import annotations
 import hashlib
 import os
 import select
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -76,6 +78,10 @@ WAITER_GONE = "waiter-gone"
 #: The exit status a Windows job cap ends every process of its job with once the job
 #: reaches its memory limit (STATUS_NO_MEMORY).
 JOB_MEMORY_EXIT = 0xC0000017
+#: The whole journal read's budget, and the wait for a just-observed SIGKILL's record.
+JOURNAL_WAIT_S = 2.0
+KILL_WAIT_S = 0.4
+RECENT_KILL_S = 60
 #: The settings, per kind: the max figure and the swap figure.
 KEYS = {kind: (f"memory.{kind}_max_mib", f"memory.{kind}_swap_mib") for kind in GROUPS}
 
@@ -278,6 +284,141 @@ def described(made) -> dict[str, object]:
     cap = made.cap
     return {"backend": made.backend, "unit": made.unit or None, "kind": cap.name,
             "group": cap.group, "max_mib": cap.max_mib, "swap_mib": cap.swap_max_mib}
+
+
+def planned_cgroup(made, env: Mapping[str, str]) -> str | None:
+    """The scope's path when it cannot be read from the live process. The user manager
+    names its root, under which systemd puts the cap's slice and scope."""
+    try:
+        answer = subprocess.run(
+            ["systemctl", "--user", "show", "--property=ControlGroup", "--value"],
+            capture_output=True, text=True, errors="replace", env=env, timeout=2,
+            stdin=subprocess.DEVNULL, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    root = answer.stdout.strip()
+    if not root.startswith("/"):
+        return None
+    parts = made.slice_name.removesuffix(".slice").split("-")
+    slices = "/".join("-".join(parts[:n]) + ".slice" for n in range(1, len(parts) + 1))
+    return f"{root.rstrip('/')}/{slices}/{made.unit}"
+
+
+def memory_records(row, until: float, *, wait_s: float = 0,
+                   log: proc.KillLog | None = None) -> proc.MemoryKills | None:
+    """The dated kernel records in this launch's scope and the unit's oomd line, from
+    launch start through `until`. None for a launch without a scope or start record."""
+    from . import store
+
+    cap = cap_of(row)
+    if not cap or cap.get("backend") != "scope" or not row.pid:
+        return None
+    started_at = cap.get("started_at")
+    try:
+        since = store.parse_time(started_at).timestamp() if started_at else row.pid_started
+    except (TypeError, ValueError):
+        return None
+    if since is None or since > until or cap.get("pid", row.pid) != row.pid:
+        return None
+    cgroup, unit = cap.get("cgroup") or "", cap.get("unit") or ""
+    if not (cgroup or unit):
+        return None
+    log = log or proc.KillLog(journal=_journal_before(time.monotonic() + JOURNAL_WAIT_S))
+
+    def journal(*args: str) -> tuple[int, str]:
+        if "--user" in args:
+            args += (f"--since=@{since:.6f}",)
+        if "short-unix" in args:
+            args += (f"--until=@{until:.6f}",)
+        return log.journal(*args)
+
+    found = proc.memory_kills(cgroup, since, unit=unit, pid=row.pid, wait_s=wait_s,
+                              log=replace(log, journal=journal))
+    return replace(found, kills=tuple(k for k in found.kills if k.at is not None
+                                     and since <= k.at <= until))
+
+
+def _journal_before(deadline: float) -> Callable[..., tuple[int, str]]:
+    """Read the journal within one shared budget across the core's calls."""
+    def journal(*args: str) -> tuple[int, str]:
+        left_s = deadline - time.monotonic()
+        if left_s <= 0:
+            return 124, ""
+        try:
+            answer = subprocess.run(["journalctl", "--no-pager", "--quiet", *args],
+                                    capture_output=True, text=True, errors="replace",
+                                    timeout=left_s, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            return 124, ""
+        except OSError:
+            return 127, ""
+        return answer.returncode, answer.stdout
+
+    return journal
+
+
+def memory_end(row, found: proc.MemoryKills | None, until: float, *, signal: object = None,
+               infer: bool = False) -> dict[str, object]:
+    """The memory evidence for an observed end, or for a terminal with no waiter
+    (`infer`). A recent kill of another process can explain only that process's end."""
+    cap = cap_of(row)
+    if found is None or cap is None:
+        return {}
+    if signal == 9 or infer:
+        own = next((k for k in reversed(found.kills)
+                    if k.pid == row.pid and k.task_memcg == cap.get("cgroup")), None)
+        if own is not None:
+            return {"memory_end": own.cap}
+        if found.by_oomd:
+            return {"memory_end": "oomd"}
+    if signal == 9 and (found.log == "unread" or
+                        (found.log == "read" and not found.is_whole)):
+        return {"memory_end": "unread"}
+    if infer:
+        return {}
+    recent = next((k for k in reversed(found.kills) if k.pid is not None and k.pid != row.pid
+                   and k.task and until - k.at <= RECENT_KILL_S), None)
+    if recent is None:
+        return {}
+    return {"memory_peer": {"task": recent.task, "cap": recent.cap,
+                            "before_s": round(until - recent.at)}}
+
+
+def end_words(row, detail: Mapping[str, Any]) -> str | None:
+    """The launch or queue job's words when its end carries memory evidence."""
+    cause = detail.get("memory_end")
+    cap = cap_of(row)
+    if cap and (cause == "own" or (detail.get("cause") == MEMORY and
+                                   job_limit_ended(row, detail.get("status")))):
+        max_key, _ = KEYS.get(cap.get("kind"), KEYS[SESSION])
+        swap = f" and {cap['swap_mib']} MiB of swap" if cap.get("backend") == "scope" else ""
+        resume = (f" Go on with it: moxi launcher run --resume {sid}."
+                  if row.harness != "command" and
+                  (sid := row.newest_session_id or row.session_id) else "")
+        figure = f" ({cap['max_mib']} MiB{swap})" if cap.get("max_mib") else ""
+        return (f"ended: it reached its memory limit{figure}."
+                f"{resume} Change the limit: moxi config set launcher {max_key} N")
+    if cause in ("group", "machine"):
+        return "ended: the computer ran out of memory. Its own limit wasn't the cause."
+    if cause == "oomd":
+        return "ended by the system because memory was short."
+    if cause == "unread":
+        return ("ended, signal 9. The system's log can't be read here, "
+                "so Moxi can't say whether memory was the cause.")
+    if peer := detail.get("memory_peer"):
+        if detail.get("signal") is not None:
+            ended = f"ended, signal {detail['signal']}"
+        elif detail.get("status") is not None:
+            ended = f"ended, exit {detail['status']}"
+        else:
+            ended = "ended"
+        before_s = peer["before_s"]
+        seconds = "second" if before_s == 1 else "seconds"
+        where = {"own": "at its memory limit", "group": "at a group's memory limit",
+                 "machine": "because the computer ran out of memory"}[peer["cap"]]
+        return (f"{ended}. {before_s} {seconds} earlier the system ended "
+                f"{peer['task']} in it, {where}.")
+    return None
 
 
 def job_limit_ended(row, status: object) -> bool:
