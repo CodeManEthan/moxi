@@ -550,12 +550,13 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
     assert panel.evaluate(ELLIPSES) == []
 
 
-#: A round of four open builds, one in each state its words tell: being built, handed
-#: over, with no start on record, and being built again.
+#: A round with builds in each timing state and five visible timing lines on phones.
 USUAL_ROUND = "kestrel/usual-times"
 USUAL_WORDS = ["branch-b1 started 20m ago, usual time not known yet",
                re.compile(r"^branch-b3 commissioned .* ago, no start recorded$"),
-               "branch-b4 started 5m ago, usual time not known yet"]
+               "branch-b4 started 5m ago, usual time not known yet",
+               "branch-b5 started 12m ago, usual time not known yet",
+               "branch-b6 started 15m ago, usual time not known yet"]
 
 
 def seed_usual(own) -> None:
@@ -568,8 +569,8 @@ def seed_usual(own) -> None:
                            by="planner", flow="full")
         rounds_dir = home / "kestrel-notes" / "rounds" / "usual-times"
         page_kit.design(rounds_dir, USUAL_ROUND, "".join(
-            page_kit.stage(stage) for stage in ("B1", "B2", "B3", "B4", "B5")))
-        for stage in ("B1", "B2", "B3", "B4"):
+            page_kit.stage(stage) for stage in ("B1", "B2", "B3", "B4", "B5", "B6", "B7")))
+        for stage in ("B1", "B2", "B3", "B4", "B5", "B6"):
             page_kit.append(rounds_dir, "build.commissioned", stage=stage, repo="kestrel",
                             branch=f"branch-{stage.lower()}", base=page_kit.BASE,
                             target="main", builder="builder-1", build="0123456789abcdef",
@@ -585,6 +586,8 @@ def seed_usual(own) -> None:
         claim("B2", "builder", 60)
         claim("B2", "checker", 30)
         claim("B4", "builder", 5)
+        claim("B5", "builder", 12)
+        claim("B6", "builder", 15)
 
 
 def test_builders_words_follow_the_path_and_fit_at_desk_and_phone(ui_shells, ui_shell_options, times_page):
@@ -924,6 +927,14 @@ def test_an_address_opens_its_popover_and_one_gone_says_so(shell, ui_page):
     panel = open_panel(ui_page, "question/kestrel/billing-export/Q9")
     expect(popover(panel)).to_have_count(0)
     expect(panel.locator(".foot")).to_contain_text("Question Q9 of kestrel/billing-export is no longer open")
+
+
+def test_an_old_key_address_says_the_key_is_no_longer_open(ui_page):
+    ui_page.goto("/m/rounds/key/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator(".foot")).to_contain_text("The key is no longer open")
+    expect(popover(panel)).to_have_count(0)
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/?$"))
 
 
 def test_a_new_question_appears_without_a_reload(ui_shells, ui_shell_options, times_page):
@@ -1762,7 +1773,9 @@ def test_each_step_shows_how_long_it_took_and_how_long_ago(ui_shells, install_op
     expect(times).to_contain_text("Took 1h")
     page.keyboard.press("Escape")
     panel.locator(f'[data-shared="{FRESH_TIMED}"]').click()
-    round_row(panel, FRESH_TIMED).get_by_role("button", name="Design", exact=True).click()
+    fresh = round_row(panel, FRESH_TIMED)
+    fresh.get_by_role("button", name="Design", exact=True).click()
+    expect(fresh.locator(".path-usual")).to_have_count(0)
     expect(times).to_contain_text("Due from")
     expect(times).not_to_contain_text("Done at")
     # On the phone, a build's record is a read-only sheet with the same tabs.

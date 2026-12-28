@@ -58,7 +58,7 @@ import {
   walkStep, liveMotion, sessionRoute, sessionWords, switchesOf, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
   preparedView, RECOMMENDED,
 } from "./model.ts";
-import type { Address as BoardAddress, Context, DropFacts, Held, Item, ItemView, Lengths, LiveSession, Piece,
+import type { Address, Context, DropFacts, Held, Item, ItemView, Lengths, LiveSession, Piece,
   RosterSession, Section, ViewKind } from "./model.ts";
 import {
   chipOf, correctionFound, draftOf, EACH, eachLeadWords, goesOnSend, isAnswerable, kindWords, messageWords,
@@ -77,8 +77,6 @@ import { PATH_STYLES, roundPath } from "./path.ts";
 import { roundSteps } from "./path-model.ts";
 import { sendDrafts } from "./answers-model.ts";
 import type { TrayHost } from "./tray-view.ts";
-
-type Address = Exclude<BoardAddress, { kind: "key" }>;
 
 const TAG = "moxi-rounds-page";
 const MODULE = "rounds";
@@ -387,8 +385,7 @@ export class RoundsPage extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     this.#capturePin();
     if (changed.has("route")) {
-      const address = parseAddress(this.route);
-      this.#address = address?.kind === "key" ? null : address;
+      this.#address = parseAddress(this.route);
       this.#anchor = { kind: "board" };
       this.#roundShown = null;
       if (this.#feed?.value) this.#openFromAddress(this.#feed.value);
@@ -606,10 +603,7 @@ export class RoundsPage extends LitElement {
 
   /** The open round an address is on, if any. */
   #roundOf(address: Address, value: Board): Round | null {
-    const name = address.kind === "round" || address.kind === "card" || address.kind === "step" || address.kind === "switch"
-      ? address.round
-      : address.kind === "walk" ? address.item?.holder ?? null
-      : address.holder;
+    const name = address.kind === "round" ? address.round : this.#hungRound(address);
     return value.rounds.find((one) => one.name === name) ?? null;
   }
 
@@ -733,7 +727,7 @@ export class RoundsPage extends LitElement {
 
   /** The round a card, a step or an item belongs to. A round address names none. */
   #hungRound(address: Address): string | null {
-    if (address.kind === "round") return null;
+    if (address.kind === "round" || address.kind === "key") return null;
     if (address.kind === "walk") return address.item?.holder ?? null;
     if (address.kind === "card" || address.kind === "switch" || address.kind === "step") return address.round;
     return address.holder;
@@ -867,7 +861,7 @@ export class RoundsPage extends LitElement {
       return (address.column === "design" ? openRow?.querySelector("[data-path-design]") : null)
         ?? door(address.round);
     }
-    const item = address.kind === "walk" ? address.item : address;
+    const item = this.#itemOf(address);
     if (!item) return root.querySelector(".nowasks");
     const card = root.querySelector(`[data-now="${esc(`ask:${item.kind}:${item.holder}:${item.id}`)}"]`);
     return card?.querySelector("button.btn") ?? card ?? door(item.holder) ?? root.querySelector(".nowasks");
