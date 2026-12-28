@@ -64,9 +64,14 @@ def test_a_send_waiting_on_comms_says_why_and_how_to_fix_it(clock, monkeypatch):
     assert "1 send(s) waiting since" in found.detail
     for reason in ("(offline)", "(cache-unread)", "(name-reserved)"):
         assert reason in found.detail
-    assert "restart comms' daemon" in found.fix
-    assert "see moxi doctor's cache rows" in found.fix
-    assert "usage tries again from outside one" in found.fix
+    assert found.problem == ("Messages told through Comms are waiting or ended "
+                             "without being sent")
+    assert found.fix_words == (
+        "Comms can't read the recipient's cache: see moxi doctor's cache rows; "
+        "usage tries again from outside a session, since it sent from inside one; "
+        "Restart comms' daemon")
+    assert found.fix == found.fix_words
+    assert found.fix_command is None
 
 
 def test_a_tell_stopped_before_its_first_try_waits_for_its_next_call(clock):
@@ -78,7 +83,11 @@ def test_a_tell_stopped_before_its_first_try_waits_for_its_next_call(clock):
     clock.advance(teller.SENDING_S + 1)
     found = row()
     assert found.state == "warn" and "(no-try)" in found.detail
-    assert "its next call resumes it" in found.fix
+    assert found.problem == ("Messages told through Comms are waiting or ended "
+                             "without being sent")
+    assert found.fix_words == ("usage stopped before its first try, and its next "
+                               "call resumes it")
+    assert found.fix_command is None
 
 
 def test_a_send_past_its_bound_no_call_ended_is_lapsed(clock, monkeypatch):
@@ -87,7 +96,10 @@ def test_a_send_past_its_bound_no_call_ended_is_lapsed(clock, monkeypatch):
     found = row()
     assert found.state == "warn"
     assert "usage has not tried again since" in found.detail
-    assert found.fix == "check that usage's timer or service runs"
+    assert found.problem == ("Messages told through Comms are waiting or ended "
+                             "without being sent")
+    assert found.fix == "Check that usage's timer or service runs" == found.fix_words
+    assert found.fix_command is None
 
 
 def test_sends_ended_without_a_post_are_counted_with_their_fix(clock, monkeypatch):
@@ -98,16 +110,32 @@ def test_sends_ended_without_a_post_are_counted_with_their_fix(clock, monkeypatc
     assert found.state == "warn"
     assert "3 ended without a post in 24 h: 2 refused, 1 unsent" in found.detail
     assert "codes: 1 credential, 1 not-reserved, 1 offline" in found.detail
-    assert "moxi comms reserved renew usage" in found.fix
-    assert "reinstall the module that names it" in found.fix
+    assert found.problem == ("Messages told through Comms are waiting or ended "
+                             "without being sent")
+    assert found.fix_words == "Renew the sender's token; Reinstall the module that names it"
+    assert found.fix == found.fix_words
+    assert found.fix_command is None
     clock.advance(25 * 3600)
     assert row().state == "ok"
+
+
+def test_a_credential_end_alone_gives_its_renew_command(clock, monkeypatch):
+    tell(monkeypatch, "refused:credential", ("a",))
+    found = row()
+    assert found.state == "warn"
+    assert found.fix_words == "Renew the sender's token"
+    assert found.fix_command == "moxi comms reserved renew usage"
+    assert found.fix == "Renew the sender's token. Run: moxi comms reserved renew usage"
 
 
 def test_a_record_that_cannot_be_read_fails(clock):
     teller.record_path("broken").mkdir(parents=True)
     found = row("broken")
     assert found.state == "fail" and str(teller.record_path("broken")) in found.detail
+    assert found.problem == "Comms could not read a module's record of told messages"
+    assert found.fix_words == (f"Check that {teller.record_path('broken')} is "
+                               "readable by this account")
+    assert found.fix_command is None
 
 
 def test_comms_doctor_carries_the_told_rows(clock, monkeypatch):

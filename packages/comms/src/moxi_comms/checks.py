@@ -26,13 +26,15 @@ RESTART = "moxi services restart comms/daemon"
 #: supervisor): the unit by what it is, since unit names are the core's to build.
 SUPERVISOR_RESTART = ("restart the unit `moxi install comms` wrote for comms/daemon with "
                       "its supervisor (systemctl --user restart on systemd)")
-#: The fix of a live session that has lost its tool token.
-RELAUNCH = "relaunch that session to give it comms' tools"
-#: The fix of a session whose adapter is gone.
-STOPPED_FIX = ("give that session a prompt, which starts a new adapter for it; if its "
+#: The words of a live session that has lost its tool token.
+RELAUNCH = "Relaunch that session to give it comms' tools"
+#: The words of a session whose adapter is gone.
+STOPPED_FIX = ("Give that session a prompt, which starts a new adapter for it; if its "
                "line says none could bind, relaunch the session")
-#: The fix when comms' socket unit holds the port and this daemon runs outside it.
-SUPERVISED = "stop this daemon and start it through its service"
+#: The words of a row that a restart of comms' delivery daemon cures.
+RESTART_WORDS = "Restart Comms' delivery daemon"
+#: The words when comms' socket unit holds the port and this daemon runs outside it.
+SUPERVISED = "Stop this daemon and start it through its service"
 
 #: `ask()` gives the daemon's `mcp_endpoint` answer, or None when no daemon answers.
 Ask = Callable[[], Mapping | None]
@@ -51,7 +53,7 @@ def doctor_rows(env=None) -> list:
 
     return (queue_owner_rows(env) + ring_account_rows(env) + upgrade_0_2.doctor_rows(env)
             + reserved.doctor_rows(env) + mcp_rows(env=env) + adapter_rows(env=env)
-            + seat_mark_rows(env=env) + teller.doctor_rows(env, restart=restart) + unseen.doctor_rows(env))
+            + seat_mark_rows(env=env) + teller.doctor_rows(env) + unseen.doctor_rows(env))
 
 
 def ring_account_rows(env=None) -> list:
@@ -71,8 +73,11 @@ def ring_account_rows(env=None) -> list:
     _child, why = ring.ring_env(account, env)
     if why is not None:
         return [Row(MODULE, "ring account", "fail", f"{why}, so no ring runs",
-                    "moxi config set comms connector.account ID with a Claude account's "
-                    "id from moxi config moxi, or empty for the default")]
+                    problem="The Claude account named for rings is not one the core "
+                            "lists, so no ring runs",
+                    fix_words="Use moxi config set comms connector.account with a "
+                              "Claude account's id from moxi config moxi, or set it "
+                              "empty for the default")]
     return [Row(MODULE, "ring account", "ok", f"{account}, a listed Claude account")]
 
 
@@ -86,7 +91,8 @@ def queue_owner_rows(env=None) -> list:
         owner = config.load(env).policy.queue_owner
     except config.ConfigError as exc:
         return [Row(MODULE, "queue owner", "fail", f"the setting is invalid: {exc}",
-                    "correct policy.queue_owner in comms' config")]
+                    problem="Comms' queue owner setting is invalid",
+                    fix_words="Correct policy.queue_owner in comms' config")]
     if not owner:
         return [Row(MODULE, "queue owner", "off",
                     "policy.queue_owner is empty, so queue notices have no owner copy",
@@ -95,11 +101,17 @@ def queue_owner_rows(env=None) -> list:
     if held is None:
         return [Row(MODULE, "queue owner", "warn",
                     f"{owner}; comms.db cannot be read, so its standing is unknown",
-                    "moxi doctor comms")]
+                    problem="Comms could not read its store, so the queue owner's "
+                            "standing is unknown",
+                    fix_words="Run the comms doctor checks again",
+                    fix_command=["moxi", "doctor", "comms"])]
     if owner not in held:
         return [Row(MODULE, "queue owner", "warn",
                     f"{owner} is not a standing identity, so anyone could take the name",
-                    f"moxi-comms-provision --standing {owner}")]
+                    problem="The queue owner is not a standing identity, so anyone "
+                            "could take the name",
+                    fix_words=f"Make {owner} a standing identity",
+                    fix_command=["moxi-comms-provision", "--standing", owner])]
     return [Row(MODULE, "queue owner", "ok", f"{owner}, a standing identity")]
 
 
@@ -120,7 +132,10 @@ def adapter_rows(*, env=None, proc=None) -> list:
         rows.append(Row(MODULE, f"adapter: {who}", "fail",
                         f"mail has stopped: the comms adapter of session {session} is "
                         "gone while the session runs, so no message reaches it and its "
-                        "sends are refused until a new adapter binds it", STOPPED_FIX))
+                        "sends are refused until a new adapter binds it",
+                        problem="A running session's Comms adapter is gone, so its "
+                                "mail has stopped",
+                        fix_words=STOPPED_FIX))
     return rows
 
 
@@ -140,7 +155,10 @@ def seat_mark_rows(*, env=None, ask: Ask | None = None) -> list:
             continue
         rows.append(Row(MODULE, f"seat name: {b['qualified']}", "warn",
                         f"bound, {mark.text}",
-                        f"once that session has ended: moxi launcher run --seat {mark.seat}"))
+                        problem="A seat's name is bound with no launch of that seat "
+                                "behind it",
+                        fix_words=f"Once that session has ended, run moxi launcher "
+                                  f"run --seat {mark.seat}"))
     return rows
 
 
@@ -151,6 +169,29 @@ def restart() -> str:
 
     present = modules.load("services").state == modules.PRESENT
     return RESTART if present else supervisor_restart()
+
+
+def restart_parts() -> tuple[str, list[str] | None]:
+    """A daemon restart as a doctor row's fix in parts: services' verb or the
+    supervisor's own command as `fix_command`, and words alone when the remedy is
+    prose or two commands that only help together (a scheduled task's end and run)."""
+    from moxi import modules, units
+
+    if modules.load("services").state == modules.PRESENT:
+        return RESTART_WORDS, ["moxi", "services", "restart", "comms/daemon"]
+    found = units.ids(MODULE, DAEMON)
+    backend = units.backend()
+    if not found:
+        return SUPERVISOR_RESTART[0].upper() + SUPERVISOR_RESTART[1:], None
+    if backend == "systemd":
+        return RESTART_WORDS, ["systemctl", "--user", "restart", found[-1]]
+    if backend == "launchd":
+        return RESTART_WORDS, ["launchctl", "kickstart", "-k",
+                               f"gui/{os.getuid()}/{found[0]}"]
+    if backend == "schtasks":
+        return (f"{RESTART_WORDS} with schtasks /End /TN \"{found[0]}\", then "
+                f"schtasks /Run /TN \"{found[0]}\"", None)
+    return SUPERVISOR_RESTART[0].upper() + SUPERVISOR_RESTART[1:], None
 
 
 def supervisor_restart() -> str:
@@ -181,8 +222,11 @@ def health():
     where = daemon_socket()
     answer = ask_endpoint()
     if answer is None:
+        words, command = restart_parts()
         return Row(MODULE, "daemon", "fail",
-                   f"the daemon doesn't answer on {where} within {ASK_WAIT:g} s", restart())
+                   f"the daemon doesn't answer on {where} within {ASK_WAIT:g} s",
+                   problem="Comms' delivery daemon does not answer on its socket",
+                   fix_words=words, fix_command=command)
     tools = (f"comms' tools served at {answer.get('url')}" if answer.get("served")
              else f"comms' tools not served ({answer.get('why')})")
     return Row(MODULE, "daemon", "ok", f"answers on {where}; {tools}")
@@ -225,7 +269,10 @@ def revoked_rows(answer: Mapping) -> list:
         out.append(Row(MODULE, f"mcp tokens: {entry['identity']}", "warn",
                        f"a live session whose tool token was revoked "
                        f"({entry.get('why') or 'no reason recorded'}): it has no comms' "
-                       "tools", RELAUNCH))
+                       "tools",
+                       problem="A live session's tool token was revoked, so it runs "
+                               "without Comms' tools",
+                       fix_words=RELAUNCH))
     return out
 
 
@@ -248,7 +295,9 @@ def endpoint_row(answer: Mapping, configured=None):
         return Row(MODULE, name, "warn",
                    f"served at {url} on a port the daemon bound itself, not one the "
                    "supervisor holds: another local user could take the port while the "
-                   "daemon is down")
+                   "daemon is down",
+                   problem="Comms' tools serve on a port no supervisor holds, so "
+                           "another local user could take it")
     why = answer.get("why")
     if why == "disabled":
         if configured is not None and not getattr(configured, "enabled", True):
@@ -258,33 +307,44 @@ def endpoint_row(answer: Mapping, configured=None):
         return Row(MODULE, name, "fail",
                    f"{detail or 'another process listens on the port'}; every live tool "
                    "token was revoked, so sessions lose comms' tools until relaunched",
-                   port_taken_fix(answer.get("unit")))
+                   problem="Another process listens on the port for Comms' tools, "
+                           "so sessions lost their tools",
+                   fix_words=port_taken_fix(answer.get("unit")))
     if why == "supervised":
         return Row(MODULE, name, "fail",
                    (detail or "comms' socket unit holds the port")
                    + "; no token was revoked",
-                   SUPERVISED)
+                   problem="Comms' socket unit holds the port while this daemon "
+                           "runs outside it",
+                   fix_words=SUPERVISED)
     if why == "bind-failed":
+        words, command = restart_parts()
         return Row(MODULE, name, "fail",
                    f"{detail or 'the port could not be bound'}; no token was revoked",
-                   restart())
+                   problem="The port for Comms' tools could not be bound",
+                   fix_words=words, fix_command=command)
     first = detail.splitlines()[0] if detail else "the endpoint didn't start"
-    return Row(MODULE, name, "fail", first, restart())
+    words, command = restart_parts()
+    return Row(MODULE, name, "fail", first,
+               problem="Comms' tools endpoint did not start",
+               fix_words=words, fix_command=command)
 
 
 def port_taken_fix(unit: str | None) -> str:
-    """The `port-taken` row's fix, by the state comms' socket unit read after the failed
-    bind. `moxi config set` leaves an installed socket unit on its old port, so a new
-    port needs `moxi install comms` beside it; with no unit written, it needs none."""
+    """The `port-taken` row's words, by the state comms' socket unit read after the
+    failed bind. `moxi config set` leaves an installed socket unit on its old port, so
+    a new port needs `moxi install comms` beside it; with no unit written, it needs
+    none. The steps go in the words whole: the port is the person's to choose, and a
+    restart or a relaunch alone repairs nothing."""
     if unit in ("inactive", "failed"):
-        move = ("free the port, or moxi config set comms mcp.port N and moxi install "
+        move = ("Free the port, or moxi config set comms mcp.port N and moxi install "
                 "comms, which moves the socket unit to that port")
     elif unit in ("missing", "off"):
-        move = "free the port or moxi config set comms mcp.port N"
+        move = "Free the port or moxi config set comms mcp.port N"
     else:
-        move = ("free the port, or moxi config set comms mcp.port N (and moxi install "
+        move = ("Free the port, or moxi config set comms mcp.port N (and moxi install "
                 "comms, if comms' socket unit is installed)")
-    return f"{move}; then: {restart()}, then relaunch the sessions"
+    return f"{move}; then restart Comms' delivery daemon ({restart()}), then relaunch the sessions"
 
 
 def port_row(answer: Mapping, configured):
@@ -302,10 +362,17 @@ def port_row(answer: Mapping, configured):
         return Row(MODULE, "mcp port", "warn",
                    f"the socket unit holds port {served}, [mcp] port is {want}: the daemon "
                    f"serves on {served}, and launches get that address",
-                   "moxi install comms")
+                   problem="Comms serves on the port its socket unit holds, not "
+                           "the configured port",
+                   fix_words="Install Comms again to move the socket unit to the "
+                             "configured port",
+                   fix_command=["moxi", "install", "comms"])
+    words, command = restart_parts()
     return Row(MODULE, "mcp port", "warn",
                f"the daemon serves on port {served}, [mcp] port is now {want}: it reads "
-               "the port at its start", restart())
+               "the port at its start",
+               problem="Comms' daemon serves on its old port, not the configured one",
+               fix_words=words, fix_command=command)
 
 
 def tokens_row(*, env=None, now: Callable[[], float] = time.time):
@@ -385,7 +452,8 @@ def _port_of(url) -> int | None:
         return None
 
 
-__all__ = ["ASK_WAIT", "MODULE", "RELAUNCH", "REVOKED_WINDOW", "STOPPED_FIX", "SUPERVISED",
+__all__ = ["ASK_WAIT", "MODULE", "RELAUNCH", "RESTART_WORDS", "REVOKED_WINDOW",
+           "STOPPED_FIX", "SUPERVISED",
            "adapter_rows", "doctor_rows", "endpoint_row", "health", "mcp_rows", "port_row",
-           "port_taken_fix", "queue_owner_rows", "revoked_rows", "ring_account_rows",
-           "tokens_row"]
+           "port_taken_fix", "queue_owner_rows", "restart_parts", "revoked_rows",
+           "ring_account_rows", "tokens_row"]

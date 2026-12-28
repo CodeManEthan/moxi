@@ -559,7 +559,12 @@ def test_doctor_warns_once_for_each_marked_binding(rig, monkeypatch):
                                                   (f"seat name: {SEAT}", "warn")]
     assert rows[1].detail == (f"bound, not launched as seat {SEAT}: "
                               f"{name_holders.NOT_LOGGED}")
-    assert rows[1].fix == f"once that session has ended: moxi launcher run --seat {SEAT}"
+    assert rows[1].problem == ("A seat's name is bound with no launch of that seat "
+                               "behind it")
+    assert rows[1].fix_words == (f"Once that session has ended, run moxi launcher "
+                                 f"run --seat {SEAT}")
+    assert rows[1].fix == rows[1].fix_words
+    assert rows[1].fix_command is None
     assert checks.seat_mark_rows(ask=lambda: None) == []
     assert checks.seat_mark_rows(ask=lambda: {"bindings": [
         {"qualified": SEAT, "seat_mark": None}, {"qualified": "x"}]}) == []

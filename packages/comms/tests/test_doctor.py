@@ -335,10 +335,17 @@ def test_queue_owner_doctor_rows_cover_empty_invalid_and_not_standing(tmp_path):
     write_config(None, '[policy]\nqueue_owner = "bad name"\n')
     invalid = checks.queue_owner_rows()[0]
     assert invalid.state == "fail" and "setting is invalid" in invalid.detail
+    assert invalid.problem == "Comms' queue owner setting is invalid"
+    assert invalid.fix_words == "Correct policy.queue_owner in comms' config"
+    assert invalid.fix_command is None
 
     write_config(None, '[policy]\nqueue_owner = "queue-lead"\n')
     missing = checks.queue_owner_rows()[0]
     assert missing.state == "warn" and "not a standing identity" in missing.detail
+    assert missing.problem == ("The queue owner is not a standing identity, so "
+                               "anyone could take the name")
+    assert missing.fix_words == "Make queue-lead a standing identity"
+    assert missing.fix_command == "moxi-comms-provision --standing queue-lead"
 
 
 def test_the_ring_account_row_names_an_account_the_core_does_not_list(tmp_path):
@@ -352,6 +359,12 @@ def test_the_ring_account_row_names_an_account_the_core_does_not_list(tmp_path):
     write_config(None, '[connector]\naccount = "gone"\n')
     (row,) = checks.ring_account_rows()
     assert row.state == "fail" and "names no listed Claude account" in row.detail
+    assert row.problem == ("The Claude account named for rings is not one the core "
+                           "lists, so no ring runs")
+    assert row.fix_words == ("Use moxi config set comms connector.account with a "
+                             "Claude account's id from moxi config moxi, or set it "
+                             "empty for the default")
+    assert row.fix_command is None
     write_config(None, '[connector]\naccount = "main"\n')
     (row,) = checks.ring_account_rows()
     assert (row.state, row.detail) == ("ok", "main, a listed Claude account")
@@ -370,6 +383,25 @@ def test_queue_owner_doctor_accepts_a_standing_identity(tmp_path):
 
     _code, out = doctor(socket_path=tmp_path / "none.sock")
     assert rows(out)["queue owner"] == "queue-lead, a standing identity"
+
+
+def test_the_announcement_gives_the_short_line_and_the_daemons_words():
+    from moxi import modules, units
+
+    from moxi_comms import module as announcement
+
+    assert announcement.SHORT_SUMMARY == "messages between agent sessions"
+    assert announcement.ANNOUNCES == 6
+    daemon = announcement.DAEMONS["daemon"]
+    assert daemon["title"] == "Comms delivery daemon"
+    assert daemon["purpose"] == ("Delivers messages between agent sessions and "
+                                 "serves Comms' tools to live sessions.")
+    assert daemon["needed_by"] == ("Messages between sessions wait and sessions "
+                                   "lose Comms' tools until it runs again.")
+    assert modules.words_schema_problem("DAEMONS['daemon']", "daemon", daemon, 6) is None
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in daemon.items() if k not in ("title", "purpose", "needed_by")}
+    assert units.digest(daemon) == units.digest(bare)
 
 
 def test_on_windows_the_codex_row_says_its_sandbox_reaching_the_pipe_is_unproved(tmp_path):

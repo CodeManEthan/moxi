@@ -1794,12 +1794,13 @@ def _told_lines(told: Told) -> tuple[str, ...]:
 
 #: The window the doctor's `told` rows count over, in seconds.
 DOCTOR_WINDOW_S = 24 * 3600.0
-#: Each fix of a `told` row's waiting sends, by the newest outcome; `{module}` is the
-#: record's module.
+#: The words for a `told` row's waiting sends, by the newest outcome; `{module}` is
+#: the record's module.
 WAITING_FIXES = {
-    "cache-unread": "comms can't read the recipient's cache: see moxi doctor's cache rows",
-    NAME_RESERVED: "sent from inside a session: {module} tries again from outside one",
-    "no-try": "{module} stopped before its first try; its next call resumes it",
+    "cache-unread": "Comms can't read the recipient's cache: see moxi doctor's cache rows",
+    NAME_RESERVED: "{module} tries again from outside a session, since it sent from "
+                   "inside one",
+    "no-try": "{module} stopped before its first try, and its next call resumes it",
 }
 
 
@@ -1807,8 +1808,9 @@ def doctor_rows(env=None, *, restart=None) -> list:
     """One `told: <module>` row per module with a record file, read from the record
     alone: `ok` (what was told in `DOCTOR_WINDOW_S`, all posted), `warn` (sends waiting,
     sends past their bound that no call ended, sends ended without a post in the window)
-    or `fail` (the file can't be read). `restart()` gives the fix of an `offline` wait
-    (`checks.restart`)."""
+    or `fail` (the file can't be read). An `offline` wait's remedy is the daemon
+    restart in parts (`checks.restart_parts`); a given `restart()`'s text stands in
+    for it as words."""
     told_dir = paths.told_dir(env)
     try:
         found = sorted(told_dir.glob("*.jsonl"))
@@ -1835,7 +1837,8 @@ def _module_row(module: str, path: Path, env, restart):
         records = files.read_records(path)
     except OSError as exc:
         return Row(COMMS, name, "fail", f"{path} can't be read: {_words(exc)}",
-                   f"check that {path} is readable by this account")
+                   problem="Comms could not read a module's record of told messages",
+                   fix_words=f"Check that {path} is readable by this account")
     now = _clock()
     waiting: dict = {}          # reason -> [count, since]
     lapsed: list = []           # times since which nothing was tried
@@ -1868,14 +1871,17 @@ def _module_row(module: str, path: Path, env, restart):
     details, fixes = [], []
     for reason, (count, since) in sorted(waiting.items()):
         details.append(f"{count} send(s) waiting since {_at_words(since)} ({reason})")
-        fix = (restart or _restart)() if reason == "offline" else WAITING_FIXES.get(
-            reason, "").format(module=module)
+        if reason == "offline":
+            fix = _restart_parts(restart)
+        else:
+            words = WAITING_FIXES.get(reason, "").format(module=module)
+            fix = (words, None) if words else None
         if fix and fix not in fixes:
             fixes.append(fix)
     if lapsed:
         details.append(f"{module} has not tried again since {_at_words(max(lapsed))}; "
                        f"{len(lapsed)} send(s) unsent")
-        fixes.append(f"check that {module}'s timer or service runs")
+        fixes.append((f"Check that {module}'s timer or service runs", None))
     if ended:
         ended.sort()
         by_state = _counts(each[1] for each in ended)
@@ -1886,12 +1892,20 @@ def _module_row(module: str, path: Path, env, restart):
             said += f"; codes: {by_code}"
         details.append(f"{said}; newest: {newest[3] or newest[1]}")
         for _at, _state, code, _why, sender in ended:
-            fix = (f"moxi comms reserved renew {sender}" if code == "credential" else
-                   "reinstall the module that names it" if code == "not-reserved" else None)
+            fix = (("Renew the sender's token",
+                    ["moxi", "comms", "reserved", "renew", sender])
+                   if code == "credential" else
+                   ("Reinstall the module that names it", None)
+                   if code == "not-reserved" else None)
             if fix and fix not in fixes:
                 fixes.append(fix)
     if details:
-        return Row(COMMS, name, "warn", "; ".join(details), "; ".join(fixes) or None)
+        words = "; ".join(each[0] for each in fixes) or None
+        command = fixes[0][1] if len(fixes) == 1 else None
+        return Row(COMMS, name, "warn", "; ".join(details),
+                   problem="Messages told through Comms are waiting or ended "
+                           "without being sent",
+                   fix_words=words, fix_command=command)
     if posted:
         return Row(COMMS, name, "ok", f"{posted} told in 24 h, all posted")
     return Row(COMMS, name, "ok", "nothing told in 24 h")
@@ -1952,3 +1966,15 @@ def _restart() -> str:
     from . import checks
 
     return checks.restart()
+
+
+def _restart_parts(restart) -> tuple[str, list[str] | None]:
+    """An `offline` wait's remedy in parts: `checks.restart_parts` by default, and a
+    given `restart()`'s text as words, since a caller that hands the text on can't say
+    which single command it names."""
+    if restart is None:
+        from . import checks
+
+        return checks.restart_parts()
+    text = restart()
+    return text[0].upper() + text[1:], None

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor now explains every Comms problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Comms' short line, and the delivery daemon's entry names what it is for and
+  what waits while it is down.
 - The doctor explains what went wrong with the Comms store, reserved names and scoped
   senders, and gives a command you can copy when it can be run on its own.
 - On Windows, Claude Code sessions send and receive mail at turn boundaries, including

@@ -754,6 +754,11 @@ def test_with_nobody_to_tell_moxi_doctor_has_a_row(rig, terminal, told, author, 
     assert told == []
     rows = unseen.doctor_rows()
     assert [r.state for r in rows] == ["warn"] and mid in rows[0].detail
+    assert rows[0].problem == ("A message sent into a terminal has not shown there, "
+                               "and nobody was told of it")
+    assert rows[0].fix_words == (f"Run moxi comms unseen --send-again {mid} "
+                                 f"{RECIPIENT} --as NAME, or use --let-go")
+    assert rows[0].fix_command is None
 
 
 def test_has_ended_is_said_only_when_the_claim_is_proved_ended(rig, terminal, told,
@@ -848,6 +853,16 @@ def test_a_notice_refused_or_not_taken_in_its_hour_is_a_doctor_row(
         check(rig)
     tries = len(posts.made)
     assert mid in told_nobody(kind)
+    if kind == unseen.KEY_UNSENT:
+        path = moxi_doctor._path(unseen.MODULE)
+        entry = json.loads(path.read_text(encoding="utf-8"))[unseen.NOBODY_RECORD]
+        assert entry["problem"] == ("Messages wait unsent for a session that asks, "
+                                    "and nobody was told of them")
+        assert entry["fix_words"] == ("Run moxi comms explain NAME MESSAGE-ID to "
+                                      "see why each waits; comms' "
+                                      "connector.identity and policy.queue_owner "
+                                      "name who is told")
+        assert "fix_command" not in entry
     if kind == unseen.KEY_UNSEEN:
         code, out = rig.cli(["unseen"])
         assert code == moxi_exit.OK and "; told" not in out and "known to have" in out, out
