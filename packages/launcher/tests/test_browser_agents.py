@@ -303,6 +303,41 @@ def _start_cost_routes(page, *, defaults=()):
     page.route(COUNT, answer)
 
 
+@pytest.mark.parametrize("use_switch", [True, False], ids=["switch", "name"])
+def test_new_agent_keeps_its_focus_when_the_box_arrives(desk, ui_contexts, use_switch):
+    page = ui_contexts(desk).pages[0]
+    script = "**/m/launcher/prompt.js*"
+    held = []
+    page.route(script, lambda route: held.append(route), times=1)
+    _start_cost_routes(page)
+
+    with page.expect_request(script):
+        page.goto("/m/ui/")
+    _, form = _new_form(page)
+    box = kit.home_prompt(page).locator("textarea")
+    expect(box).to_have_count(0)
+
+    name = form.get_by_label("Name")
+    memory = form.get_by_role("switch", name="Memory")
+    control = memory if use_switch else name
+    if use_switch:
+        expect(memory).to_be_checked()
+    else:
+        name.fill("new")
+    control.focus()
+    expect(control).to_be_focused(timeout=5000)
+
+    held.pop().fallback()
+    expect(box).to_be_visible()
+    expect(control).to_be_focused(timeout=5000)
+    if use_switch:
+        page.keyboard.press("Space")
+        expect(memory).not_to_be_checked()
+    else:
+        page.keyboard.type("-agent")
+        expect(name).to_have_value("new-agent")
+
+
 @pytest.mark.parametrize("place", ["own", "project", "none"])
 def test_new_agent_saves_the_switches_in_each_place(desk, ui_contexts, set_agents_dir, place):
     if place != "none":

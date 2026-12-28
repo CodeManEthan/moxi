@@ -128,9 +128,12 @@ count in a row. A read whose command said a server error (`ci.ReadFailed.is_serv
 is waited out: it does not count, and CI is read again only after `SERVER_WAIT_S`,
 doubled at each further one up to `SERVER_WAIT_MAX_S`, until the project's
 `ci_server_error_minutes` have passed since the first of them; the next one then pauses
-the queue, saying the CI host kept answering with a server error. A read that goes, at
-any word but `red`, ends a run of failed reads. A finish lock another holds is tried
-again at the next pass. A batch that owes its local check has its CI read and recorded,
+the queue, saying the CI host kept answering with a server error. A GitHub CLI command
+that needs a locked keyring waits for a later pass without counting toward the limit.
+The queue records the wait so it can show the unlock hint while comms owes the notice.
+A read that goes, at any word but `red`, ends a run of failed reads. A finish lock
+another holds is tried again at the next pass. A batch that owes its local check has
+its CI read and recorded,
 and a red read its one rerun asked, then waits: nothing else of its red path runs until
 its check's result is in, since that path judges both together.
 
@@ -500,7 +503,7 @@ from pathlib import Path
 from moxi import times
 
 from . import (bookkeeping, builds, check_line, check_wait, checking, ci, claiming,
-               critical_hold, drift, finish_gates, finish_lock, finishing, folders,
+               critical_hold, drift, finish_gates, finish_lock, finishing, folders, gh_auth,
                index_lock, kind_guards, landed, leads, levels, log, places, queue_ci, queue_file, queue_log, quiet, rebuilding,
                removal, retesting, small_fixes,
                queue_view, step_workers, telling, workers, write)
@@ -1335,6 +1338,7 @@ class _Pass:
         #: check.
         self.building = False
         self.waited: set[str] = set()
+        self.keyring_waited = False
         #: The batches whose carry a process of a check an ended lander left holds.
         self.carry_held: set[str] = set()
         found = ci.declared(settings, repo)
@@ -1388,22 +1392,60 @@ class _Pass:
         self.say(f"lander of {self.repo}: {words}")
         return False
 
+    @gh_auth.group()
     def run(self) -> None:
         """The pass's steps, then the judgement of the rounds it couldn't read, also
         when a busy round lock ended its steps early."""
         try:
             self.steps()
+        except ci.KeyringLocked:
+            self.wait_for_keyring()
         except _MemberWait:
             self.judge_reads()
             raise
         self.judge_reads()
+        if not self.keyring_waited:
+            self.clear_keyring_wait()
+
+    def wait_for_keyring(self) -> None:
+        """Record the wait once and submit its notice under a stable key."""
+        if self.keyring_waited:
+            return
+        self.keyring_waited = True
+        queue = queue_file.read(self.repo, self.env)
+        waited = queue.keyring_wait
+        if waited is None:
+            reason = f"GitHub CI waits because {gh_auth.LOCKED}. {gh_auth.UNLOCK}"
+            waited = queue_file.append(self.repo, {
+                "event": queue_file.KEYRING_WAIT, "state": queue_file.WAITING, "reason": reason,
+                "notice": f"keyring-wait:{len(queue.events) + 1}"}, self.env)
+            self.say(f"lander of {self.repo}: {reason}")
+        self.tell_keyring_wait(queue, waited)
+
+    def tell_keyring_wait(self, queue: queue_file.Queue, waited: dict) -> None:
+        if not telling.sends_of(queue, waited["notice"]):
+            self.tell_director(queue_file.KEYRING_WAIT, waited["notice"],
+                               f"{self.repo}'s queue: {waited['reason']}")
+
+    def clear_keyring_wait(self) -> None:
+        queue = queue_file.read(self.repo, self.env)
+        if queue.keyring_wait is not None:
+            self.tell_keyring_wait(queue, queue.keyring_wait)
+            queue_file.append(self.repo, {"event": queue_file.KEYRING_WAIT,
+                                          "state": queue_file.RESUMED}, self.env)
+            self.say(f"lander of {self.repo}: resuming GitHub CI after the keyring wait")
 
     def steps(self) -> None:
         # A file that takes no event is refused here, before the pass pushes or lands
         # what it then couldn't record.
         with queue_file.appending(self.repo, self.env):
             pass
-        if self.ci is not None and not self.recover_move_route():
+        try:
+            if self.ci is not None and not self.recover_move_route():
+                return
+        except ci.KeyringLocked:
+            self.wait_for_keyring()
+            self.retry_notices()
             return
         self.retry_owed_finishes()
         self.retry_owed_round_writes()
@@ -1411,20 +1453,7 @@ class _Pass:
             self.retry_owed_cancels()
         self.resolve_local_check()
         self.resolve_carry()
-        retried = self.teller.retry(reread=self.reread_owner)
-        self.retry_timer_notices()
-        handled: set[str] = set()
-        for ended in retried:
-            if ended.get("delivery") != telling.UNSENT:
-                continue
-            source = _member_source_key(ended)
-            if source is None or source in handled:
-                continue
-            self.tell_unsent(ended)
-            handled.add(source)
-        queue = queue_file.read(self.repo, self.env)
-        if self._escalate_unsent(queue, handled=handled):
-            queue = queue_file.read(self.repo, self.env)
+        queue = self.retry_notices()
         if self.ci is None:
             if queue.queued() and queue.paused is None:
                 self.pause(f"{self.repo} has no ci setting, so a candidate has no CI to "
@@ -1438,6 +1467,23 @@ class _Pass:
         finally:
             self.lift_after_landing()
             self.main_afterwards()
+
+    def retry_notices(self) -> queue_file.Queue:
+        retried = self.teller.retry(reread=self.reread_owner)
+        self.retry_timer_notices()
+        handled: set[str] = set()
+        for ended in retried:
+            if ended.get("delivery") != telling.UNSENT:
+                continue
+            source = _member_source_key(ended)
+            if source is None or source in handled:
+                continue
+            self.tell_unsent(ended)
+            handled.add(source)
+        queue = queue_file.read(self.repo, self.env)
+        if self._escalate_unsent(queue, handled=handled):
+            return queue_file.read(self.repo, self.env)
+        return queue
 
     def retry_timer_notices(self) -> None:
         """With `notices.timer` off, try again the notices only its pass would: the
@@ -1545,6 +1591,8 @@ class _Pass:
                 for one in completed.get("jobs") or ())
             try:
                 latest = self.ci.latest_jobs(self.place, commit, runs)
+            except ci.KeyringLocked:
+                raise
             except ci.ReadFailed as exc:
                 self.record_move_wait(
                     "restoration read refused", jobs,
@@ -1597,6 +1645,8 @@ class _Pass:
             return self.advance_move_cancel(read, commit, cancels, batch=batch, head=head)
         try:
             checked = self.ci.move_check(self.place, commit, read, self.clock())
+        except ci.KeyringLocked:
+            raise
         except ci.ReadFailed as exc:
             self.record_move_wait("read refused", (), 0, str(exc), batch=batch, head=head)
             return False
@@ -1699,16 +1749,19 @@ class _Pass:
             MOVE_ROUTE, **fields, code=route.code, said=route.said, at_s=started_s,
             runs=list(runs), jobs=[dataclasses.asdict(one) for one in jobs],
             label_count=label_count)
-        rerun = self.ci.rerun(self.place, runs, failed=True,
-                              timeout_s=self.remote_bound())
-        self.append_move_run(MOVE_RERUN, **fields, runs=list(runs),
-                             code=rerun.code, said=rerun.said)
-        state = "route refused" if route.code != 0 else "rerun refused"
         latest: list[dict] = []
         try:
+            rerun = self.ci.rerun(self.place, runs, failed=True,
+                                  timeout_s=self.remote_bound())
+            self.append_move_run(MOVE_RERUN, **fields, runs=list(runs),
+                                 code=rerun.code, said=rerun.said)
+            state = "route refused" if route.code != 0 else "rerun refused"
             if route.code == 0 and rerun.code == 0:
                 try:
                     moved, latest = self.ci.wait_moved(self.place, commit, runs, jobs)
+                except ci.KeyringLocked:
+                    self.wait_for_keyring()
+                    state = "waiting for the keyring"
                 except ci.ReadFailed as exc:
                     state = "read refused"
                     latest = [{"said": str(exc)}]
@@ -1939,6 +1992,8 @@ class _Pass:
                     self.advance(now, found)
                 except _MemberWait:
                     continue
+                except ci.KeyringLocked:
+                    self.wait_for_keyring()
         if self.short:
             self.build_during_carry()
             return
@@ -2113,6 +2168,8 @@ class _Pass:
         before = queue.main_at(head)
         try:
             read = self.ci.read_full(self.place, head)
+        except ci.KeyringLocked:
+            raise
         except ci.ReadFailed:
             return None
         if before is not None and list(before.get("run") or ()) == list(read.runs):
@@ -2388,6 +2445,8 @@ class _Pass:
             latest = self.ci.latest_jobs(
                 self.place, str(batch.candidate),
                 tuple(str(one) for one in rerun.get("runs") or ()))
+        except ci.KeyringLocked:
+            raise
         except ci.ReadFailed:
             return False
         before_ids = {(str(one.get("run")), str(one.get("job"))) for one in before}
@@ -2543,6 +2602,8 @@ class _Pass:
                 and any(one.get("kind") == PUSHED for one in batch.runs)):
             try:
                 self.record_read(batch, self.ci.read(self.place, batch.candidate))
+            except ci.KeyringLocked:
+                raise
             except ci.ReadFailed as exc:
                 self.read_failed(batch, exc)
         check = _LOCAL_CHECKS.get(str(self.local_place))
@@ -2953,6 +3014,9 @@ class _Pass:
                 "candidate": batch.candidate}, self.env)
         try:
             read = self.ci.read(self.place, str(batch.candidate))
+        except ci.KeyringLocked:
+            self.wait_for_keyring()
+            return
         except ci.ReadFailed as exc:
             self.say(f"lander of {self.repo}: batch {batch.id}: its ended candidate's "
                      f"runs could not be read for cancellation: {exc}")
@@ -2963,19 +3027,31 @@ class _Pass:
                 "candidate": batch.candidate,
                 "runs": list((latest or {}).get("runs") or ())}, self.env)
             return
-        cancelled = self.ci.cancel(self.place, read.going,
-                                   timeout_s=self.remote_bound())
+        now = self.clock()
+        bound_s = self.remote_bound() or queue_ci.PUSH_TIMEOUT_S
+        asked = set()
+        if latest is not None and latest.get("code") == 0:
+            if now < float(latest.get("asked_s") or 0) + float(latest.get("bound_s") or bound_s):
+                asked.update(latest.get("runs") or ())
+        due = [run for run in read.going if run not in asked]
+        if not due:
+            return
+        try:
+            cancelled = self.ci.cancel(self.place, due, timeout_s=self.remote_bound())
+        except ci.KeyringLocked:
+            self.wait_for_keyring()
+            return
         if cancelled.code != 0:
             self.say(f"lander of {self.repo}: batch {batch.id}: cancellation of run "
-                     f"{', '.join(read.going)} failed: {cancelled.said}")
+                     f"{', '.join(due)} failed: {cancelled.said}")
             return
         queue_file.append(self.repo, {
             "event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
-            "candidate": batch.candidate, "runs": list(read.going),
-            "asked_s": self.clock(), "code": cancelled.code, "said": cancelled.said},
+            "candidate": batch.candidate, "runs": sorted(asked | set(due)),
+            "asked_s": now, "bound_s": bound_s, "code": cancelled.code, "said": cancelled.said},
             self.env)
         self.say(f"lander of {self.repo}: batch {batch.id}: cancelling unfinished run "
-                 f"{', '.join(read.going)}")
+                 f"{', '.join(due)}")
 
     # -- build ---------------------------------------------------------------------------
 
@@ -3576,6 +3652,11 @@ class _Pass:
         what = f"batch {held.batch}: the local check at {held.commit[:12]}"
         try:
             ran = held.handle.result()
+        except ci.KeyringLocked:
+            if batch is not None:
+                self.run_event(batch, LOCAL_ENDED, commit=held.commit, tag=tag,
+                               why=gh_auth.LOCKED, **head)
+            self.wait_for_keyring()
         except check_line.NotFree as exc:
             if batch is not None:
                 self.run_event(batch, LOCAL_WAIT, commit=held.commit, reason=exc.words)
@@ -3954,10 +4035,12 @@ class _Pass:
                      f"{', '.join(read.cancelling)} to finish")
 
     def read_failed(self, batch: queue_file.Batch, exc: ci.ReadFailed) -> None:
-        """Record a failed read of the batch's CI. One whose command said a server
-        error is waited out (`wait_out`) while the project's `ci_server_error_minutes`
-        is above 0. Any other counts, and the queue pauses once `READ_FAILS_MAX` count
-        in a row."""
+        """Keep a locked keyring wait off the failed-read count. Wait out a server
+        error (`wait_out`) while the project's `ci_server_error_minutes` is above 0.
+        Count other failures, and pause the queue once `READ_FAILS_MAX` count in a row."""
+        if isinstance(exc, ci.KeyringLocked):
+            self.wait_for_keyring()
+            return
         failed = _failed_reads(batch.runs)
         if exc.is_server_error and self.server_error_s > 0:
             self.wait_out(batch, exc, [one for one in failed if one.get(IS_SERVER_ERROR)])
@@ -4059,6 +4142,8 @@ class _Pass:
                 try:
                     before_jobs = self.ci.latest_jobs(
                         self.place, str(batch.candidate), read.runs)
+                except ci.KeyringLocked:
+                    raise
                 except ci.ReadFailed as exc:
                     self.say(f"lander of {self.repo}: batch {batch.id}: its jobs could "
                              f"not be read before the rerun: {exc}")
@@ -4706,6 +4791,8 @@ class _Pass:
         rerun_runs = tuple(str(one) for one in rerun.get("runs") or ())
         try:
             latest = self.ci.latest_jobs(self.place, commit, rerun_runs)
+        except ci.KeyringLocked:
+            raise
         except ci.ReadFailed as exc:
             what = (f"batch {batch.id}" if batch is not None
                     else f"the target at {str(head)[:12]}")
@@ -4837,6 +4924,8 @@ class _Pass:
         try:
             latest = self.ci.latest_jobs(
                 self.place, commit, tuple(str(one) for one in rerun.get("runs") or ()))
+        except ci.KeyringLocked:
+            raise
         except ci.ReadFailed as exc:
             self.say(f"lander of {self.repo}: {what}: its jobs could not be read for an "
                      f"untried job's rerun: {exc}")
@@ -5000,6 +5089,8 @@ class _Pass:
             if rerun is None:
                 try:
                     before_jobs = self.ci.latest_jobs(self.place, head, read.runs)
+                except ci.KeyringLocked:
+                    raise
                 except ci.ReadFailed as exc:
                     self.say(f"lander of {self.repo}: the target at {head[:12]}: its "
                              f"jobs could not be read before the rerun: {exc}")
@@ -5217,6 +5308,8 @@ class _Pass:
         said, and tried again at the next pass."""
         try:
             self.read_head(head, push=push)
+        except ci.KeyringLocked:
+            self.wait_for_keyring()
         except ci.ReadFailed as exc:
             self.say(f"lander of {self.repo}: {target}'s run at {head[:12]} can't be "
                      f"read: {exc}")
@@ -5727,6 +5820,10 @@ class _Pass:
             _IN_LINE.pop(held.handle.tag, None)
             try:
                 ran = held.handle.result()
+            except ci.KeyringLocked:
+                self.record_carry_end(held, gh_auth.LOCKED)
+                self.wait_for_keyring()
+                return None
             except check_line.NotFree as exc:
                 ran = exc
             except queue_ci.Ended:

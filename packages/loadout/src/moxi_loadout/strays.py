@@ -1,9 +1,9 @@
 """What stands in a harness folder loadout places into that no placement holds, and the
 two ways to clear one.
 
-**The folders.** Each harness's skills and agents folders: the core's harness table for
-the user section, and for each project section that resolved, its root joined with that
-harness's `project_folders` entry. A folder that isn't there has nothing in it.
+**The folders.** The core harness table's and Grok's skills and agents folders. Each
+resolved project uses its root and the harness's `project_folders` entry. A folder that
+isn't there has nothing in it.
 
 **A stray** is an entry of such a folder that no placement holds: no want of the plan
 names it as a target, loadout's ledger has no record of it, and no owner's placement in
@@ -40,7 +40,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from moxi_loadout import convert, takes
+from moxi_loadout import convert, harness, takes
 from moxi_loadout.manifest import USER, ManifestError
 
 #: The folder each kind's sources live in, under the loadout folder, and the folder name a
@@ -71,20 +71,21 @@ class Refused(Exception):
 
 
 def place_dirs(plan) -> list[tuple[str, str, str, Path]]:
-    """Each folder loadout places into, as `(section, harness, kind, place_dir)`: the user
-    section's from the core's harness table, then each resolved project section's. A
-    folder only loadout's own row names (`takes.Takes.place_dirs`) is not among them."""
-    from moxi import place
-
-    table, _ = place.harnesses()
+    """The user and project folders to check for strays, in that order."""
+    table = plan.table
+    adapters = [row.name for row in takes.ROWS.values() if row.scan_strays]
+    names = dict.fromkeys((*table, *adapters))
     out: list[tuple[str, str, str, Path]] = []
-    for name, row in table.items():
+    for name in names:
+        row = table.get(name)
         for kind in KIND_DIRS:
-            kind_dir = row.harness_dir(kind)
+            kind_dir = row.harness_dir(kind) if row is not None else None
+            if kind_dir is None and name in adapters:
+                kind_dir = harness.place_dir(name, kind, table)
             if kind_dir is not None:
                 out.append((USER, name, kind, Path(kind_dir)))
     for section, root in plan.roots.items():
-        for name in table:
+        for name in names:
             for kind, dir_key in KIND_DIRS.items():
                 rel = plan.project_dirs.get(name, {}).get(dir_key)
                 if rel:

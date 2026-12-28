@@ -18,6 +18,7 @@ row adds none. `in_set(name)` matches it by name, so recording needs no module d
   `WIN_PD_OVERRIDE_APPDATA` and `WIN_PD_OVERRIDE_LOCAL_APPDATA`;
 - `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `OPENCODE_CONFIG_DIR`,
   `GROK_HOME` and `PI_CODING_AGENT_DIR`;
+- `GROK_CLAUDE_AGENTS_ENABLED` and `GROK_CLAUDE_HOOKS_ENABLED`;
 - `PATH` and `PATHEXT`.
 
 What the core reads for other purposes (the stray check's `UV_TOOL_DIR` and `APPDATA`)
@@ -55,9 +56,11 @@ _WINDOWS = sys.platform == "win32"
 #: The record's format this core writes and reads.
 FORMAT = 1
 
-#: The names of the set that no prefix makes: the resolvers' and each shipped harness
-#: row's home variable.
+#: The names of the set that no prefix makes: the resolvers' variables and each shipped
+#: harness row's home variable.
 FIXED = frozenset({
+    "GROK_CLAUDE_AGENTS_ENABLED",
+    "GROK_CLAUDE_HOOKS_ENABLED",
     "MOXI_HOME", "MOXI_DEVICE",
     "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",

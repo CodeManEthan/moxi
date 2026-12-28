@@ -690,9 +690,9 @@ def test_without_turns_the_row_is_off_and_says_what_needs_it(monkeypatch):
     assert not modules.available("turns")
     found = row("turns")
     assert found.state == "off" and found.needs == "turns"
-    assert found.detail == ("turns is not installed: Claude limits, Codex limits from the "
-                            "app-server, the warn-at mark, the worker ceiling and the stop "
-                            "need turns")
+    assert found.detail == ("turns is not installed: Claude session limit reports, "
+                            "Codex limits from the app-server, the warn-at mark, the worker "
+                            "ceiling and the stop need turns")
 
 
 def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
@@ -703,7 +703,7 @@ def test_with_turns_the_row_is_ok_and_names_what_usage_registers(monkeypatch):
         "turns is installed; usage registers after-tool (the warn-at mark, with its "
         "floor), prompt (the lines still waiting for the session), turn (a turn's end, "
         "for the crossing's reminder), gone (forgetting a "
-        "session's fired marks), usage (Claude limits), "
+        "session's fired marks), usage (Claude session limit reports), "
         "codex_limits (Codex limits from the app-server), and the guards usage.ceiling "
         "(the worker ceiling, off until turned on) and usage.stop (the stop, on in a "
         "session whose launch set a stop mark)")

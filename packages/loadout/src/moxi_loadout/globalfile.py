@@ -137,6 +137,12 @@ def is_generated(path: str | os.PathLike) -> bool:
     return os.path.dirname(os.path.realpath(path)) == root
 
 
+def generated_with(text: str, part: Path) -> bool:
+    """Whether the generated file's header names this part alongside the shared file."""
+    match = _GENERATED_RE.fullmatch(text.partition("\n")[0])
+    return match is not None and match[1].endswith(" and " + str(part))
+
+
 # -- a file that looks like a mistyped part ------------------------------------------------
 
 def mistyped(shared: str | os.PathLike, table: Iterable[str]) -> list[Path]:

@@ -13,6 +13,8 @@ from moxi import modules
 from moxi_sessions import api as sessions
 from moxi_usage import cli, readings
 
+from conftest import write_config
+
 ClaudeTranscript = sessions.testing.ClaudeTranscript
 CodexRollout = sessions.testing.CodexRollout
 rate_limits = sessions.testing.rate_limits
@@ -56,6 +58,7 @@ def corpus(now):
 
 
 def test_index_then_a_report_limits_and_the_check(without_turns_or_projects, capsys):
+    write_config("[limits]\npull_claude = false\n")
     now = time.time()
     corpus(now)
 

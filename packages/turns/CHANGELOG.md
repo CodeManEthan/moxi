@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new install turns on the removal guard without asking. Updates keep your guard
+  settings. The install list names the harnesses with turns' hooks in place.
 - Interface 18 takes the launch's harness as a required argument to
   `rounded_tokens(chars, harness)` and uses it throughout the start estimate.
 - The doctor runs harness probes side by side and shares version and plugin-list

@@ -133,8 +133,7 @@ SESSION_ENV = {
                          "stamped per launch",
 }
 SETTINGS = "settings.toml"
-#: The install questions: one per shipped guard, keyed by its switch, each a noun phrase
-#: the installer asks as "turns: <text>? [y/N]", or "[Y/n]" for a key in QUESTIONS_YES.
+#: The guard switches the installer settles and lists without asking.
 QUESTIONS = {
     "guards.removal": "the removal guard (refuse a shell command with a cd, an rm and a "
                       "*, in Claude Code, Codex and OpenCode sessions alike; while it is "
@@ -147,8 +146,7 @@ QUESTIONS = {
     "guards.question_mode": "question mode (let agents ask you questions only in a turn "
                             "where you typed something about a question)",
 }
-#: The install questions that suggest yes: the removal guard alone. The no-nested-agents
-#: guard and question mode are asked suggesting no.
+#: The guard a new install turns on when no choice is already set.
 QUESTIONS_YES = ("guards.removal",)
 #: Places Claude Code's plugins, turns' guards hook in the user's Codex config, and turns'
 #: guards plugin in the user's OpenCode plugin folder, each only where that harness is
@@ -157,6 +155,8 @@ SETUP = "moxi_turns.harness_setup:setup"
 #: Takes the Codex guards hook and the OpenCode guards plugin out, installed or not, then
 #: removes the Claude Code marketplace SETUP added from turns' placed copy, and the copy.
 TEARDOWN = "moxi_turns.harness_setup:teardown"
+#: The harnesses with turns' hooks in place.
+CHOICES = "moxi_turns.install_choices:lines"
 SEGMENT = None
 #: turns' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_turns.page:PAGE"

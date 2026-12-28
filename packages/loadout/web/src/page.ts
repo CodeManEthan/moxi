@@ -410,6 +410,7 @@ const STYLES = css`
   .lane .harness { font-weight: 600; }
   .lane .lane-main { min-width: 0; }
   .loss { display: block; color: var(--moxi-text-dim); }
+  .form-picker { display: none; }
   .reader { margin-top: 14px; }
   .side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 14px; }
   .side .form { min-width: 0; }
@@ -425,6 +426,8 @@ const STYLES = css`
     .cf.in { margin-left: 0; }
     .shelf .c-loads { justify-content: flex-start; }
     .pane-head { margin-top: 4px; }
+    .form-tabs { display: none; }
+    .form-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; }
   }
 `;
 
@@ -1332,10 +1335,14 @@ export class LoadoutPage extends LitElement {
       ${canAct && at.piece === "stray" ? this.#moveInPart(at, detail.kind) : nothing}
       ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
         class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
-      ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
+      ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs class="form-tabs" label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
         if (event.detail.key !== null) this.#readAs(event.detail.key);
       }}>${documents.map((one) => html`<moxi-ui-tab key=${one.key} ?selected=${one.key === document.key}>${
-        one.label}</moxi-ui-tab>`)}</moxi-ui-tabs>` : nothing}
+        one.label}</moxi-ui-tab>`)}</moxi-ui-tabs>
+        <label class="form-picker">Read it as <select class="pick" @change=${(event: Event) => {
+          this.#readAs((event.target as HTMLSelectElement).value);
+        }}>${documents.map((one) => html`<option value=${one.key} ?selected=${one.key === document.key}>${
+          one.label}</option>`)}</select></label>` : nothing}
       ${detail.files.length > 0 ? html`<h3>Files</h3><ul class="files">${detail.files.map((file) => html`<li>${
         file.path} · ${this.#bytes(file.size_bytes)}</li>`)}${detail.more_files > 0 ? html`<li>and ${detail.more_files} more</li>` : nothing}</ul>` : nothing}
       ${detail.commits.length > 0 ? html`<h3>Changes</h3><ul class="changes">${detail.commits.map((commit) => html`<li>${

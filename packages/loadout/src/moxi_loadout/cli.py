@@ -140,8 +140,8 @@ def _parser(prog: str) -> argparse.ArgumentParser:
         scopes(p, many=False)
         if name == "add":
             p.add_argument("--harness", action="append", default=[], metavar="H",
-                           help="list it for harness H only, a row of the core's harness "
-                                "table; may repeat (default: every harness)")
+                           help="list it for harness H only, a harness loadout places for; "
+                                "may repeat (default: every harness)")
     for name, verb_help in (("enable", "switch an item back on, then install it"),
                        ("disable", "switch an item off for a harness, then install")):
         p = verb(name, verb_help)
@@ -314,12 +314,12 @@ def _listed_for(kind: str, name: str, project: str | None) -> str:
     on for, as a line says it: `every harness`, the names, or `no harness`."""
     from moxi import place
 
-    from moxi_loadout import manifest
+    from moxi_loadout import manifest, takes
 
     found = manifest.load()
     section = found.section(project)
     own = found.harnesses(kind, name)
-    rows = list(place.harnesses()[0]) if own is None else list(own)
+    rows = takes.names(place.harnesses()[0]) if own is None else list(own)
     on = [h for h in rows if section is None or not section.is_disabled(kind, name, h)]
     if own is None and on == rows:
         return "every harness"

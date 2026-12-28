@@ -101,8 +101,9 @@ Limits (`moxi_usage.limits`):
   the rise over the last day and since the window opened, each run forward from the
   newest reading, since no reading says where the window stands after it), and the
   percent an hour that would use what is left by the reset. None when the store holds
-  no reading of the window, for Claude without turns, and when the window's row is not
-  `fresh`. Raises ValueError for a harness with no limits.
+  no reading of the window, its row is not `fresh`, or the row comes from a direct Claude
+  answer. For Claude the result is also None when turns is absent and
+  `limits.pull_claude` is off. Raises ValueError for a harness with no limits.
 
 Spend against a window (`moxi_usage.spend`):
 
