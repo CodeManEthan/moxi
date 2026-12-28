@@ -142,7 +142,8 @@ def _populated(ui_shells, ui_contexts, *, width: int):
     shell = _shell(ui_shells, "rounds", "comms", "sessions")
     kit.seed(shell, "checkout", target="headless", values={"name": "Checkout replay"},
              cwd="/work/orchard")
-    _end(shell, "checkout", at=datetime.now(timezone.utc))
+    # Equal timestamps put the ended entry just after its launch with the same clock label.
+    _end(shell, "checkout", at=store.parse_time(kit.launched(shell, "checkout").created_at))
     with kit.launch_log(shell) as conn:
         queue_store.add(conn, job_id="render-queue", by="planner", work="Verify receipts",
                         harness="command", chain="receipts", notify="planner", cwd="/work/orchard",
@@ -231,35 +232,41 @@ LAUNCH_BOXES = """(withPlain) => {
   const panel = document.querySelector("#moxi-side-right");
   const line = panel?.querySelector('[data-item="launcher:launch/checkout"]');
   const row = line?.querySelector("a");
+  const title = row?.querySelector(".moxi-feed-title");
   const name = row?.querySelector(".moxi-feed-name");
   const badge = row?.querySelector("moxi-ui-harness");
   const time = row?.querySelector(".moxi-feed-time");
   const words = row?.querySelector(".moxi-feed-words");
-  if (!panel || !line || !row || !name || !badge || !time || !words) return null;
+  if (!panel || !line || !row || !title || !name || !badge || !time || !words) return null;
   const mark = badge.shadowRoot?.querySelector('[role="img"]');
   if (!mark || !badge.getClientRects().length) return null;
 
   let plain = null;
   if (withPlain) {
-    const ended = panel.querySelector('[data-kind="ended"]');
-    const title = ended?.querySelector(".moxi-feed-title");
+    const ended = line.nextElementSibling;
+    const endedTitle = ended?.querySelector(".moxi-feed-title");
     const endedTime = ended?.querySelector(".moxi-feed-time");
-    if (!ended || !title || !endedTime) return null;
+    const endedWords = ended?.querySelector(".moxi-feed-words");
+    if (ended?.dataset.kind !== "ended" || !endedTitle || !endedTime || !endedWords) return null;
+    const titleBox = endedTitle.getBoundingClientRect();
     plain = {
       h: ended.getBoundingClientRect().height,
-      titleY: title.getBoundingClientRect().top,
+      titleX: titleBox.left,
+      titleY: titleBox.top,
       timeY: endedTime.getBoundingClientRect().top,
+      fontSize: getComputedStyle(endedWords).fontSize,
     };
   }
   const box = (el) => el.getBoundingClientRect().toJSON();
+  const wordsStyle = getComputedStyle(words);
   return {
     panel: box(panel), line: box(line), row: box(row), time: box(time),
-    name: box(name), badge: box(badge), mark: box(mark), words: box(words), plain,
+    title: box(title), name: box(name), badge: box(badge), mark: box(mark), words: box(words), plain,
     nameScroll: name.scrollWidth, nameClient: name.clientWidth,
     wordsScroll: words.scrollWidth, wordsClient: words.clientWidth,
-    wordsEllipsis: getComputedStyle(words).textOverflow === "ellipsis"
-      && getComputedStyle(words).overflowX === "hidden",
-    fontFamily: getComputedStyle(words).fontFamily,
+    wordsEllipsis: wordsStyle.textOverflow === "ellipsis" && wordsStyle.overflowX === "hidden",
+    fontFamily: wordsStyle.fontFamily,
+    fontSize: wordsStyle.fontSize,
   };
 }"""
 
@@ -323,11 +330,13 @@ def test_home_keeps_launch_badge_beside_title(ui_shells, ui_contexts):
             assert boxes["nameScroll"] <= boxes["nameClient"], (width, boxes)
             assert boxes["wordsEllipsis"], (width, boxes)
             assert boxes["fontFamily"] == font_family, (width, boxes)
-            if draws_first_font:
-                assert boxes["wordsScroll"] <= boxes["wordsClient"], (width, boxes)
             plain = boxes["plain"]
             assert plain["h"] <= 36, (width, plain)
             _near(plain["titleY"], plain["timeY"], f"plain title line at {width}")
+            assert boxes["title"]["left"] == pytest.approx(plain["titleX"], abs=1), (width, boxes)
+            assert boxes["fontSize"] == plain["fontSize"], (width, boxes)
+            if draws_first_font:
+                assert boxes["wordsScroll"] <= boxes["wordsClient"], (width, boxes)
     finally:
         kit.end(shell, "checkout")
 

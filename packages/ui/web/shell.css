@@ -441,13 +441,12 @@ div.moxi-tile { cursor: default; }
 .moxi-feed-item:has(moxi-ui-harness):not(:has(> a)),
 .moxi-feed-item > a:has(moxi-ui-harness) {
   flex-wrap: nowrap;
-  column-gap: 2px;
 }
 .moxi-feed-title:has(moxi-ui-harness) {
   display: flex;
   flex: 0 1 auto;
   align-items: baseline;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
   white-space: nowrap;
 }
@@ -462,7 +461,6 @@ div.moxi-tile { cursor: default; }
   flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
-  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
