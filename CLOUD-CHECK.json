@@ -1,0 +1,17 @@
+{
+  "tip": "5a3736e7e562f078387104c4fcc6262634fcaaa6",
+  "base": "2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "command": "uv run --locked moxi-dev check --base 2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 2035,
+  "notes": "Ran on git 2.43.0 (git-core PPA blocked by proxy), Python 3.12; Chromium 1243 symlinked as 1248. launcher: 14826 passed, 9 skipped; memory not capped (no systemd user manager)."
+}
