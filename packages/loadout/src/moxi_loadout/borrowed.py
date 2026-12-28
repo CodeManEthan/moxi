@@ -244,6 +244,8 @@ def _grok_agent_warning(fields: Mapping) -> str:
         raw = limits.read(fields)
     except TypeError:
         return every_tool
+    if raw.allowed == ():
+        return every_tool
     allowed = set(raw.allowed or ())
     if any(not _grok_keeps_tool_limit(entry) for entry in allowed - {"NotebookEdit"}):
         return every_tool

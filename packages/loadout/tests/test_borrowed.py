@@ -251,6 +251,9 @@ def test_grok_subagents_env_overrides_config(loadout, monkeypatch, enabled):
 
 @pytest.mark.parametrize(("extra", "warning"), [
     ("", ""),
+    ("tools: []\n", "every tool"),
+    ('tools: ""\n', "every tool"),
+    ("tools:\n", "every tool"),
     ("tools: Read, Grep, Glob, Edit, Write, Bash\n", ""),
     ("tools: Read, WebFetch, WebSearch, TodoWrite, Skill, ToolSearch, PowerShell\n", ""),
     ("tools: Read, mcp__own-stdio__x\n", ""),
