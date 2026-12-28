@@ -29,6 +29,21 @@ QUESTION = (
 ASKED = "Turn Claude Code's auto memory off?"
 FIRST_READ = "memory: Memory started a background read of your past sessions"
 TEXT = '{"theme": "dark",   "cleanupPeriodDays": 90}\n'
+#: memory's rows of the list a new install ends with.
+READING = ("On\n"
+           "  memory    Reading your past sessions\n"
+           "            off: moxi memory old-sessions disable\n")
+AUTO_ON = ("  memory    Claude Code's auto memory is on\n"
+           "            turn it off: moxi memory auto-memory disable\n")
+AUTO_OFF = ("  memory    Claude Code's auto memory is off\n"
+            "            turn it back on: moxi memory auto-memory enable\n")
+TIMER = "  memory    ingest.timer.enabled      Hourly catch-up read\n"
+EXTRAS = ("Not installed. Add one: moxi install NAME\n"
+          "  connector  Searching your past sessions in the Claude apps\n"
+          "  launcher   Chat recall\n"
+          "  notes      Your notes beside past sessions in a recall\n"
+          "  projects   A project's own sessions in the Claude apps\n"
+          "  repo       Committing and pushing a project's memory export\n")
 
 
 @pytest.fixture(scope="module")
@@ -61,6 +76,8 @@ def test_enter_leaves_claude_codes_settings_and_an_update_asks_nothing(typed):
     assert done.code == 0 and done.typed == 1, done.shown
     assert QUESTION in done.shown and FIRST_READ in done.shown
     assert typed.settings.read_text(encoding="utf-8") == TEXT
+    assert "Yours, left as it was\n" + AUTO_ON in done.shown, done.shown
+    assert READING in done.shown and TIMER in done.shown and EXTRAS in done.shown
     # Finished once, memory's setup never asks again, with the same person there.
     again = typed.install(answers=("y",))
     assert again.code == 0 and again.typed == 0, again.shown
@@ -75,6 +92,7 @@ def test_a_yes_sets_the_one_key(typed):
     assert json.loads(typed.settings.read_text(encoding="utf-8")) == {
         "theme": "dark", "cleanupPeriodDays": 90, "autoMemoryEnabled": False}
     assert "memory: auto memory is off: autoMemoryEnabled is false in " in done.shown
+    assert "Yours, changed as you said\n" + AUTO_OFF in done.shown, done.shown
 
 
 @pytest.mark.parametrize("there", [{"terminal": False}, {"CLAUDECODE": "1"}],
@@ -85,8 +103,13 @@ def test_with_nobody_there_nothing_is_asked_and_the_file_stays(desk, there):
     assert done.code == 0, done.shown
     assert ASKED not in done.shown and FIRST_READ in done.shown
     assert desk.settings.read_bytes() == before
+    assert ("Yours. Nobody was there to ask, so it was left as it was\n" + AUTO_ON
+            in done.shown), done.shown
+    assert READING in done.shown and TIMER in done.shown and EXTRAS in done.shown
     again = desk.install(**there)
     assert again.code == 0 and ASKED not in again.shown, again.shown
+    # An update lists only what is new, and nothing of memory's is.
+    assert "auto memory" not in again.shown.lower() and "Nothing changed." in again.shown
     assert desk.settings.read_bytes() == before
 
 

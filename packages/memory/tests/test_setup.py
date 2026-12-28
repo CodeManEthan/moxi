@@ -322,6 +322,137 @@ def test_a_yes_that_cant_be_written_says_why_and_fails_the_setup(spawned, settin
     assert "Memory started a background read" in said      # the rest of setup still ran
 
 
+# -- the list of choices ----------------------------------------------------------------------
+
+READING = ("memory", "on", "Reading your past sessions", "moxi memory old-sessions disable",
+           "ingest.old_sessions", None)
+AUTO_ON = ("memory", "yours", "Claude Code's auto memory is on",
+           "moxi memory auto-memory disable", None, "turn it off")
+AUTO_OFF = ("memory", "yours", "Claude Code's auto memory is off",
+            "moxi memory auto-memory enable", None, "turn it back on")
+
+
+def own(env=None):
+    import dataclasses
+
+    return [dataclasses.astuple(line)
+            for line in setup.own_lines(os.environ if env is None else env)]
+
+
+def test_the_list_names_the_read_of_past_sessions_and_auto_memory(settings_file):
+    write_settings(settings_file, {"theme": "dark"})
+    assert own() == [READING, AUTO_ON]
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    assert own() == [READING, AUTO_OFF]
+    config.set_value("memory", old_sessions.KEY, value=False, by="test")
+    assert own() == [("memory", "off", "Reading sessions from before memory was installed",
+                      "moxi memory old-sessions enable", "ingest.old_sessions", None),
+                     AUTO_OFF]
+
+
+def test_the_list_names_auto_memory_where_claude_codes_dir_has_no_settings(settings_file):
+    os.makedirs(os.path.dirname(settings_file))
+    assert own() == [READING, AUTO_ON]
+
+
+def test_the_list_has_no_line_for_auto_memory_without_claude_code(settings_file):
+    assert own() == [READING]
+    assert own(dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")) == [READING]
+    write_settings(settings_file, {"theme": "dark"})
+    config.set_value("memory", "harnesses", ["codex"], by="test")
+    assert own() == [READING]
+
+
+@pytest.mark.parametrize("data", [{"autoMemoryEnabled": False}, {"theme": "dark"},
+                                  '{"theme": "dark",'])
+def test_the_list_gives_no_command_while_the_variable_keeps_auto_memory_off(settings_file,
+                                                                            data):
+    write_settings(settings_file, data)
+    lines = own(dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"))
+    # Neither verb would turn it on, so no command is printed.
+    assert lines == [READING, (
+        "memory", "yours",
+        "Claude Code's auto memory is off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set",
+        "", None, None)]
+
+
+def test_the_list_names_a_settings_file_it_cant_parse_and_gives_no_command(settings_file):
+    write_settings(settings_file, '{"theme": "dark",')
+    reading, auto = own()
+    assert reading == READING and auto[:2] == ("memory", "yours") and auto[3:] == ("", None, None)
+    assert auto[2].startswith(f"Claude Code's auto memory can't be told: {settings_file} "
+                              "can't be parsed: ")
+
+
+def test_a_config_that_cant_be_read_is_a_reason_and_no_line(settings_file):
+    write_settings(settings_file, {"theme": "dark"})
+    write_config("nothing = 1\n")
+    with pytest.raises(config.ConfigError):
+        setup.own_lines(os.environ)
+    from moxi import choices
+
+    lines, problems = choices.read(["memory"])
+    assert not [line for line in lines if "auto memory" in line.words]
+    assert len(problems) == 1
+    assert problems[0].startswith("memory: its own entries can't be read: ")
+
+
+def test_reading_the_list_starts_nothing_and_opens_neither_index_nor_transcript(
+        spawned, settings_file, monkeypatch, tmp_path):
+    write_settings(settings_file, {"theme": "dark"})
+    chat = T.ClaudeTranscript(api.root("claude"))
+    chat.user("hello")
+    chat.write()
+
+    def opened(*args, **kw):
+        pytest.fail("the list opened what it only names")
+
+    for name in ("open_read", "writer", "current"):
+        monkeypatch.setattr(index, name, opened)
+    for name in ("corpus", "records", "sessions_list", "find"):
+        monkeypatch.setattr(api, name, opened)
+    monkeypatch.setattr(state, "connect", opened)
+    before = sorted(str(path) for path in tmp_path.rglob("*"))
+    assert own() == [READING, AUTO_ON]
+    assert spawned == [] and sorted(str(path) for path in tmp_path.rglob("*")) == before
+
+
+def test_the_core_lists_memorys_lines_through_the_announcement(settings_file):
+    from moxi import choices
+
+    from moxi_memory import module
+
+    assert module.CHOICES == "moxi_memory.setup:own_lines"
+    write_settings(settings_file, {"theme": "dark"})
+    lines = [line for line in choices.listed(["memory"])
+             if line.key == old_sessions.KEY or "auto memory" in line.words]
+    assert [(line.state, line.words, line.change, line.label) for line in lines] == [
+        ("on", "Reading your past sessions", "moxi memory old-sessions disable", None),
+        ("yours", "Claude Code's auto memory is on", "moxi memory auto-memory disable",
+         "turn it off")]
+
+
+def test_the_timers_switch_is_named_for_a_person():
+    spec = settings.schema().keys["ingest.timer.enabled"]
+    assert spec.label == "Hourly catch-up read" and spec.line
+
+
+def test_each_extra_opens_with_what_a_person_gets():
+    from moxi import choices
+
+    from moxi_memory import module
+
+    assert {name: choices.opening(text) for name, text in module.OPTIONAL.items()} == {
+        "comms": "Each agent's own recent sessions at its start",
+        "connector": "Searching your past sessions in the Claude apps",
+        "launcher": "Chat recall",
+        "notes": "Your notes beside past sessions in a recall",
+        "projects": "A project's own sessions in the Claude apps",
+        "repo": "Committing and pushing a project's memory export",
+        "secrets": "Redacting personal data by name",
+    }
+
+
 def test_teardown_leaves_the_settings_file(spawned, settings_file):
     write_settings(settings_file, {"autoMemoryEnabled": False, "theme": "dark"})
     before = open(settings_file, "rb").read()

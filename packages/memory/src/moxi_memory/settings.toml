@@ -89,6 +89,8 @@ read = "use"
 [ingest.timer.enabled]
 type = "bool"
 default = false
+label = "Hourly catch-up read"
+line = "Reads the transcripts that changed since the last read every hour, outside agent sessions too."
 doc = "Run a catch-up ingest on a timer, outside agent sessions, as well."
 read = "use"
 
