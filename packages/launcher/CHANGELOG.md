@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Installing the launcher with slots records the three startup screen choices at their
+  current values. Change them in Settings or with `moxi config set`.
 - The launcher sends queue and allow-list notices after releasing the queue lock,
   with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
 - Home's launch box keeps focus on the control you're using when the box appears.

@@ -670,12 +670,13 @@ uv tool install moxi
 moxi install services
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds services beside it and offers its optional extras: `comms` (the alert pass's
-messages), `projects` (project keys on rows), `slots` (what stopping slots' server ends)
-and `ui` (the page). The repository's README, at
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
-lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds services. The list at the end names the extras you can add, including `comms`
+for alert messages, `projects` for project keys on rows, `slots` for warnings about
+what stopping the slots server ends and `ui` for the page. Pass `--with ui` for the
+page or `--all` for every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Dependencies
 

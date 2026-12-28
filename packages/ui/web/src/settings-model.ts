@@ -21,7 +21,7 @@
 // keys alone, which stay editable (`readKeys`, `readonlyKey`).
 //
 // A key that is one of the module's install questions carries `install`: the question,
-// whether it is answered, and whether it is suggested on. The pane opens with them, in
+// whether it is answered, settled or suggested on. The pane opens with them, in
 // schema order (`installChoices`), and leaves them out of its other rows; Find and the
 // changed view reach them as any key.
 
@@ -68,12 +68,14 @@ export interface Hurts {
   stays: boolean;
 }
 
-/** An install question's mark, from `moxi config <module> show --json`. */
+/** An install choice's mark, from `moxi config <module> show --json`. */
 export interface Install {
-  /** The question as `moxi install` asks it, with no question mark. */
+  /** The choice's text, with no question mark. */
   question: string;
-  /** An install recorded it, or the config file sets it. */
+  /** A person chose the value. */
   answered: boolean;
+  /** The installer recorded the value and no one has answered since. */
+  settled?: boolean;
   /** The answer the page selects until a person confirms one. */
   suggested: boolean;
 }
@@ -179,10 +181,9 @@ export function installChoices(module: string, keys: readonly Setting[]): Settin
 
 /** The sub-head over a module's install choices, and the line under it. */
 export const INSTALL_HEAD = "Install choices";
-export const INSTALL_LINE = "Asked once when the module is installed. One not answered yet shows the suggested answer "
-  + "until you confirm it or pick the other.";
+export const INSTALL_LINE = "Set when the module was installed. Change any of them here.";
 
-/** The question as the page asks it: as `moxi install` asks it, first letter raised. */
+/** The question as the page asks it, with its first letter raised. */
 export function questionWords(install: Install): string {
   const text = install.question.trim();
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}?`; // noqa: MX7 -- charAt reads a character position

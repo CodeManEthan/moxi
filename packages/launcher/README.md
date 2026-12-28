@@ -2249,8 +2249,8 @@ first, at most 5, then how many more). A session with no key gets only those lin
 Showing a handoff picks nothing, so the pointer comes back at every start of the seat
 until the handoff is taken, given to a launch, or a newer handoff of the key is. A handoff
 given to a launch that ended `failed` still waits. A handoff an older launcher marked as
-shown stays picked. The launcher ships a `moxi-handoff` skill, which `moxi install
-launcher` offers to place for Claude Code and Codex.
+shown stays picked. To place the launcher's `moxi-handoff` skill for Claude Code and
+Codex, run `moxi install launcher --skills`.
 
 **The line about the session.** A handoff can hold one line that says what its session was
 about, best right under the title:
@@ -5893,9 +5893,9 @@ line or in its own run files, which the sweep removes. These are the exceptions:
 
 | Change | Who writes it | When | Where you see it | Undo |
 |---|---|---|---|---|
-| `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set): `projects["<git root>"].hasTrustDialogAccepted = true` | the launcher | a Claude slot launch with `startup.trust_dialog` on, in a git root (or folder outside any) not yet trusted; never the home folder | the install question; the launch's `trust-seed` event in `moxi launcher log` | leaving it is harmless. To take it out, set that folder's key to false while no Claude session is open (a running session can write its own copy back); the next launch there seeds it again unless the setting is off |
+| `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set): `projects["<git root>"].hasTrustDialogAccepted = true` | the launcher | a Claude slot launch with `startup.trust_dialog` on, in a git root (or folder outside any) not yet trusted; never the home folder | the install choice in Settings and the launch's `trust-seed` event in `moxi launcher log` | leaving it is harmless. To take it out, set that folder's key to false while no Claude session is open (a running session can write its own copy back); the next launch there seeds it again unless the setting is off |
 | the same key | Claude Code, after the launcher presses "Yes, I trust this folder" | the seed missed or was refused and the screen showed, with `startup.trust_dialog` on | the launch's `startup-screen` event | as above |
-| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set): `skipDangerousModePermissionPrompt: true`, the file written out again | Claude Code, after the launcher presses "Yes, I accept" | a `bypassPermissions` slot launch with `startup.bypass_warning` on, when the per-launch key did not keep the warning away | the install question; the launch's `startup-screen` event, which names the file | remove the key; the next bypass session started without the per-launch key shows the warning again. While the setting is on, a later held launch writes it back |
+| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set): `skipDangerousModePermissionPrompt: true`, the file written out again | Claude Code, after the launcher presses "Yes, I accept" | a `bypassPermissions` slot launch with `startup.bypass_warning` on, when the per-launch key did not keep the warning away | the install choice in Settings and the launch's `startup-screen` event, which names the file | remove the key; the next bypass session started without the per-launch key shows the warning again. While the setting is on, a later held launch writes it back |
 
 Nothing goes into Codex's config. Before this release a Codex launch under turns' host, or
 headless, could leave `[projects."<path>"] trust_level = "trusted"` tables in
@@ -6005,14 +6005,11 @@ agent's process `moxi config` refuses a change to them, and the agent asks with
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
 
-The three `startup.*` screen settings are the launcher's install questions. With slots
-installed, `moxi install launcher` asks each once, suggesting no; an answer you gave
-before, a key already set in the config file, is kept and not asked again. With no one at
-the keyboard (a script, or a run inside an agent's session) install leaves them off and
-records nothing, and the Settings page lists them under the launcher's install choices,
-counted by the shell's "install choices to review" line, until you answer them there or
-set them with `moxi config set`. Without slots install doesn't ask them; a later
-`moxi install launcher` with slots installed does.
+The three `startup.*` screen settings are the launcher's install choices. With slots
+installed, `moxi install launcher` records their current values, off by default, and
+keeps any values you've set. If slots is absent, the choices wait until you run
+`moxi install launcher` with slots installed. Change them under the launcher's
+Install choices in Settings or with `moxi config set`.
 
 ## Install
 
@@ -6029,12 +6026,12 @@ uv tool install moxi
 moxi install launcher
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds the launcher beside it, offers each module under Optional links as an extra
-(`--with turns,comms`, say, answers ahead) and, with slots installed, asks the install
-questions under Settings. The repository's
-README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi`
-command and lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds the launcher. The list at the end names the optional links you can add. To add
+specific extras, pass `--with` with a comma-separated list, such as
+`moxi install launcher --with turns,comms`. Pass `--all` to add every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Upgrading
 

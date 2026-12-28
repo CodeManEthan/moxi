@@ -20,9 +20,9 @@ moxi ui open
 
 The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
 second adds the shell beside it. A module shows a page only when it has one: the modules
-with a `ui` extra, such as services, projects, loadout and the launcher. Install the shell
-with one of them, `moxi install services --with ui`, or answer yes when `moxi install`
-offers the extra. The repository's README, at
+with a `ui` extra, such as services, projects, loadout and the launcher. To install the
+shell with a module, pass `--with ui`, as in `moxi install services --with ui`.
+The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), lists the modules.
 
 | `moxi ui` | what it does |
@@ -88,13 +88,11 @@ many settings differ from their defaults; under it is the find field.
   `More`, under its title and one line, and the foot names its file. A row may carry
   the module's words for what its value meets, and a row the module can only remove shows
   its value with `Reset` alone. A file that can't be read locks only its own rows.
-- **Install choices.** A module's pane opens with the questions `moxi install` asks once
-  per machine, each with its question and its value. One not answered yet shows the
-  suggested answer selected, On or Off, and `Confirm` answers it with `moxi config answer`,
-  after the confirm Save shows when the answer can hurt; an answered one is a toggle like
-  any setting. While any is unanswered, a line before the page says
-  `N install choices to review` and links to the first; it follows the pages band when the
-  band is shown. A page opened is drawn once that count is in, so the line never moves it.
+- **Install choices.** Change a settled or answered choice with its switch, then press
+  Save. While the removal guard is settled off, it shows `suggested on`. A choice still
+  open shows the suggested On or Off answer. Press `Confirm` to record your answer.
+  When a choice is still open, the shell shows `N install choices to review` before the
+  page and links to the first module with a choice to review.
 - **Save.** Nothing is written until Save, except an install choice's `Confirm`, which
   answers it at once. Save writes the shown module's changes, each as its own
   `moxi config set` or `unset`, and says what was saved and when each change applies. A
