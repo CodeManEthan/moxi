@@ -702,7 +702,7 @@ def test_the_long_reasons_of_a_limited_agent_are_shown_whole(world, ui_clip_chec
     expect(pane).to_contain_text("nothing in codex takes")
 
 
-# The shelf and reading pane with long names and the reasons people need to act on.
+# The shelf and reading pane with long names, off reasons and issues that need action.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
@@ -710,6 +710,14 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     with_a_limited_agent(world)
     with_long_names(world)
     manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'agents = ["code-reviewer",', 'agents = ["code-reviewer", "agent-denier",').replace(
+        '"skill:write-changelog@codex"]', '"skill:write-changelog@codex", "agent:agent-denier@grok"]')
+    loadout_kit.agent(world.dir / "agents" / "agent-denier.md", "agent-denier",
+                      "disallowedTools: Bash, Write\n")
+    manifest.write_text(text + '\n[agent.agent-denier]\nharnesses = ["claude", "grok"]\n',
+                        encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
     text = manifest.read_text(encoding="utf-8").replace(
         'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
     manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
@@ -720,10 +728,29 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     assert "mcp__a[-_]b__.*" in hook["reason"]
 
     panel = kit.open_page(world.page)
-    expect(panel.locator('[data-group="placed"]')).to_contain_text("guard-server")
+    needs = panel.locator('[data-group="placed"]')
+    expect(needs).to_contain_text("guard-server")
+    expect(needs).not_to_contain_text("agent-denier")
+    denier = kit.shelf_row(panel, "agent-denier")
+    borrowed_path = str(world.home / ".claude" / "agents" / "agent-denier.md")
+    switch = '"agent-denier" = false under [subagents.toggle]'
+    expect(denier).to_contain_text("Off for Grok Build")
+    expect(denier).to_contain_text(borrowed_path)
+    expect(denier).to_contain_text("Grok can give this agent every tool")
+    expect(denier).to_contain_text(switch)
+
+    press(kit.chevron(denier))
+    pane = panel.locator('[slot="pane"]')
+    grok = pane.locator('[data-part="opened"] .r[data-harness="grok"]')
+    expect(grok.locator('[data-line="word"]')).to_have_text("off")
+    expect(grok.locator('[data-line="why"]')).to_contain_text("you switched it off for Grok Build")
+    expect(grok).to_contain_text(borrowed_path)
+    expect(grok).to_contain_text("Grok can give this agent every tool")
+    expect(grok).to_contain_text(switch)
+    expect(grok.get_by_role("button", name="Turn on")).to_be_visible()
+
     stray = kit.shelf_row(panel.locator('[data-shelf-section="strays"]'), "loose-agent")
     press(kit.chevron(stray))
-    pane = panel.locator('[slot="pane"]')
     expect(pane.get_by_text("It can't move into your loadout:", exact=False)).to_contain_text(
         "its limits would be lost")
     expect(pane.get_by_role("button", name="Move into your loadout…")).to_have_count(0)
@@ -742,3 +769,4 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     ui_render(world.page, module="loadout", route="stray/grok/loose-agent")
     ui_render(world.page, module="loadout", route="item/user/agent/site-reader")
     ui_render(world.page, module="loadout", route="item/user/hook/guard-server")
+    ui_render(world.page, module="loadout", route="item/user/agent/agent-denier")

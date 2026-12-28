@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When a harness still reads another harness's copy of an item you switched off,
+  Loadout's shelf, item pane, status and doctor show where it reads the copy and which
+  setting can stop it. Grok's raw Claude agent warning also calls out tool limits that
+  can be lost.
 - On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
   show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.

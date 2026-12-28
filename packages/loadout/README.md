@@ -571,10 +571,16 @@ the row then stands open, and its chevron closes the pane.
   the list keeps the item and its loads, its kind and note under its name. On a phone a
   row is a card. Find reads names, descriptions and projects. The Show lens dims what a
   harness does not get, `Unused` and `Claude only` filter, and items sort by name or
-  recent change. The note says only where a harness doesn't get an item (`Claude Code
+  recent change. The note says where a harness doesn't get an item (`Claude Code
   only`, `Off for Codex`, `Not read by Codex` for an agent while Codex's agents switch
   is off, or `Not for Pi` where loadout has no place for it), where one holds only partly
   (`Holds only partly for OpenCode`) and when the folder's change to it isn't committed yet.
+  When you switch an item off and the harness still reads a copy from another harness's
+  files, the shelf and the opened item show where it reads the copy and how to stop it
+  if the harness has a switch. Status and the doctor give the same reason. The item stays
+  `off` and the note stays out of What needs you. Grok can give a borrowed Claude agent
+  every tool if the raw file uses a tool pattern or `disallowedTools`. In Grok's
+  `config.toml`, set the agent's name to `false` under `[subagents.toggle]` to hide it.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last

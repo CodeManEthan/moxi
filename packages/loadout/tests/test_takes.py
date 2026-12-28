@@ -127,6 +127,9 @@ def test_a_tools_names_in_claude_are_the_ones_the_table_uses():
 #: Where a harness's name stands in a tuple, list, set or dict outside the table, by file
 #: and name, and why: each is one harness's own mechanism, not what a harness takes.
 NAMED_OUTSIDE = {
+    ("borrowed.py", "codex"): "Codex's own skill switches in config.toml",
+    ("borrowed.py", "grok"): "Grok's own config.toml switches and folder trust",
+    ("borrowed.py", "pi"): "Pi's folder trust",
     ("install.py", "opencode"): "the row that says OpenCode's rules are out of order",
     ("view.py", "codex"): "the note of Codex's own switch for agents, in its config.toml",
 }
