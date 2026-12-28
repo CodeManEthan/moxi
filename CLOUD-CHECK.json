@@ -1,0 +1,21 @@
+{
+  "tip": "ebdd064967bcab1e5b8f3722bc17395652bb83c4",
+  "base": "df0d2546cc17dc1247caeb5815446dfb6edcbbc7",
+  "command": "uv run --locked moxi-dev check --base df0d2546cc17dc1247caeb5815446dfb6edcbbc7",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "launcher": "passed",
+    "fleet": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 254,
+    "launcher": 10,
+    "fleet": 0
+  },
+  "duration_s": 2130,
+  "notes": "All static steps and suites passed (moxi 8021, launcher 14874, fleet 132). git 2.43.0 (git-core PPA blocked by proxy); Chromium from /opt/pw-browsers symlinked to rev 1248; memory not capped (no systemd user manager)."
+}
