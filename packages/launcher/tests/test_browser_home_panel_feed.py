@@ -89,7 +89,7 @@ def test_ending_a_launch_updates_the_open_feed_and_tile(ui_shells, ui_contexts):
         tile = side.get_by_role("link", name="Ended today 0 sessions")
         expect(tile).to_be_visible()
         side.get_by_role("tab", name="All", exact=True).click()
-        launch = side.get_by_role("link", name=re.compile(r"Invoice totals headless · page"))
+        launch = side.get_by_role("link", name=re.compile(r"Invoice totals claude headless · page"))
         expect(launch).to_have_attribute("href", f"/m/sessions/claude/{sid}")
         page.evaluate("window.feedWasOpen = true")
 
@@ -252,7 +252,7 @@ def test_home_keeps_launch_badge_beside_title(ui_shells, ui_contexts):
     shell, page = _populated(ui_shells, ui_contexts, width=1280)
     side = page.locator("#moxi-side-right")
     try:
-        launch = side.get_by_role("link", name=re.compile(r"Checkout replay.*headless"))
+        launch = side.get_by_role("link", name=re.compile(r"Checkout replay claude headless"))
         expect(launch).to_be_visible()
         for width in (1280, 1440, 1920):
             page.set_viewport_size({"width": width, "height": 900})
@@ -294,7 +294,7 @@ def test_home_ellipsizes_long_launch_name(ui_shells, ui_contexts, width_px, pane
     page.goto("/m/ui/")
     side = page.locator("#moxi-side-right")
     side.get_by_role("tab", name="All", exact=True).click()
-    launch = side.get_by_role("link", name=re.compile(rf"{re.escape(name)}.*headless"))
+    launch = side.get_by_role("link", name=re.compile(rf"{re.escape(name)} claude headless"))
     badge = launch.locator("moxi-ui-harness")
     expect(badge).to_be_visible()
 
