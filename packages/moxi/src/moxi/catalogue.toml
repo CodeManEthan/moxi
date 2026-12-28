@@ -149,6 +149,13 @@ unreleased = true
 requires = []
 
 [[module]]
+name = "tracker"
+distribution = "moxi-tracker"
+summary = "A private store on your computer for phone reports about your place, driving and sleep"
+unreleased = true
+requires = []
+
+[[module]]
 name = "tunnel"
 distribution = "moxi-tunnel"
 summary = "An address off the machine for a loopback service, through Tailscale or a Cloudflare tunnel"
