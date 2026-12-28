@@ -1,0 +1,22 @@
+{
+  "tip": "0b81e004327b3c930832f9a908ab3d84f1d9266a",
+  "base": "2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "command": "uv run --locked moxi-dev check --base 2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "exit": 1,
+  "packages": {
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_loopback_wire.py::test_a_chunked_body_over_the_cap_is_a_413_and_the_handler_never_runs"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24
+  },
+  "duration_s": 1112.9,
+  "failure_text": {
+    "tests/test_loopback_wire.py::test_a_chunked_body_over_the_cap_is_a_413_and_the_handler_never_runs": "[gw3] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\nthe test fence refused, and the test went on:\n  open /home/user/moxi/.moxi-dev/env-3.12/lib/python3.12/site-packages/uvicorn/__pycache__/config.cpython-312.pyc.139896588521584: outside the test's tmp"
+  },
+  "notes": "ui: 1 failed, 2787 passed, 24 skipped; the one failure (test fence refused a uvicorn .pyc write) passed alone, so flaky. git 2.43.0 (git-core PPA blocked by proxy); browser tests ran with preinstalled Chromium 1243 linked as 1248."
+}
