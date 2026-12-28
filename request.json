@@ -1,0 +1,20 @@
+{
+  "name": "wgh-try2-1",
+  "commit": "75d67a74a01aa73e78164a94fd0b90d232584428",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "part-a",
+      "limit_minutes": 21,
+      "steps": [
+        {
+          "package": "statusline",
+          "files": [
+            "tests/test_offers.py"
+          ],
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}
