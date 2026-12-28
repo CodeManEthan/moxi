@@ -80,6 +80,9 @@ DEFAULTS = {
     "memory.job_swap_mib": 0,
     "memory.session_max_mib": 0,
     "memory.session_swap_mib": 0,
+    "memory_warning.enabled": False,
+    "memory_warning.low_percent": 10,
+    "memory_warning.to": [],
     "scratch.enabled": True,
     "scratch.keep_days": 3,
     "scratch.done_keep_days": 0,
@@ -189,6 +192,11 @@ GROUPS = {
               "watch.cold_notice_minutes", "watch.queue_stop_to"],
     "Memory caps": ["memory.job_max_mib", "memory.job_swap_mib", "memory.session_max_mib",
                     "memory.session_swap_mib"],
+    "Memory warning": [
+        "memory_warning.enabled",
+        "memory_warning.low_percent",
+        "memory_warning.to",
+    ],
     "Scratch": ["scratch.enabled", "scratch.keep_days", "scratch.done_keep_days",
                 "scratch.quiet_hours"],
     "Muse": ["muse.use_api_key"],
@@ -264,6 +272,8 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "nudges", name
         elif name.endswith("_mib"):
             assert key["unit"] == "MiB", name
+        elif name.endswith("_percent"):
+            assert key["unit"] == "percent", name
         else:
             assert key["unit"] is None, name
 

@@ -4927,6 +4927,35 @@ reader for, a transcript gone) is one line of the pass's output, and nothing is 
 Without usage at interface 21 nothing is read; without comms nothing is told or kept. A
 dry run says each tell comms doesn't already hold.
 
+## Early memory warning
+
+The launcher has a one-minute memory timer on Linux, macOS and Windows. It ships off.
+Set `memory_warning.to` to the comms names to try in order, then enable the timer.
+Choose a receiver whose running turn can be interrupted.
+
+```sh
+moxi config set launcher memory_warning.to '["receiver"]'
+moxi config set launcher memory_warning.enabled true
+```
+
+An empty list uses comms' queue owner if set. A held or waiting delivery gives the next
+receiver a turn. When no receiver can be reached, comms leaves you a copy without a ring.
+If an agent's session drove the growth, the warning also goes to that agent when it has a
+comms name. Without comms, the timer still saves the reading and `moxi doctor launcher`
+warns that nobody will hear it.
+
+The timer checks available memory, fast drops and sessions that keep growing. It also
+takes account of critical memory pressure on macOS and low commit headroom on Windows.
+It starts warning when available memory falls below 10% by default. Another message can
+follow if the shortage gets worse, and an update follows when it is over. The warning
+reports what it can account for and suggests what to do. It only sends messages.
+
+`moxi launcher memory` shows the saved reading and last shortage update. The timer needs
+enough memory to start. If the process list stalls, it can send the memory figures alone.
+In a day of readings from one Linux machine with 32 GB of RAM, replaying the available
+memory readings produced one warning. On that machine, a calm pass took 0.28 seconds of
+CPU time and used about 33 MiB at its peak.
+
 ## In the UI shell
 
 With the UI shell installed (`moxi install launcher --with ui`), the launcher works on the
@@ -5822,6 +5851,7 @@ line saying it couldn't be read.
 | `moxi launcher keep-warm --session ID [--dry-run] [--json]`, `keep-warm --dry-run [--json]` | the keep-warm ask of one session now; with `--dry-run` alone, of every live launch keep-warm is on for |
 | `moxi launcher keep-warm hold NAME`, `release NAME`, `holds [--json]` | this session's named holds |
 | `moxi launcher watch [--dry-run] [--json]` | one pass of the watch now: tell a queue stop, its end, a lead gone cold with work out, a keep-warm cache that can't be read, or a launch on a model usage can't price (see "The watch") |
+| `moxi launcher memory` | show the memory timer's last saved reading and shortage update |
 | `moxi launcher show [SESSION_ID\|REQUEST_ID] [--json]` | a launched session's state, and whether it needs a look |
 | `moxi launcher queue add --brief-file FILE [settings] [--json]` | queue a launch: the brief copied in, its settings checked and kept beside it (see "The run queue") |
 | `moxi launcher queue tick [--json]` | one tick now: settle ended runs, tell what they owe, and with the switch on launch what has room |
@@ -5944,6 +5974,11 @@ if you want them gone.
 
 Set with `moxi config set launcher <key> <value>`:
 
+- `memory_warning.enabled` (false) starts the one-minute memory timer when set to true.
+- `memory_warning.low_percent` (10) sets the percentage of physical memory below which
+  available memory counts as low.
+- `memory_warning.to` (empty list) names the comms recipients in order. An empty list
+  uses comms' queue owner if set.
 - `page.launch_wait_s` (600): how long a launch made from Home's box may take, and how long
   a preview stays good for launching.
 - `ready.wait_s` (60): how long a slot launch, and the first-turn sender, wait for the session to be ready.

@@ -669,6 +669,26 @@ label = "Early memory warning"
 line = "Watch this machine's memory and send a warning when it runs short."
 group = "Memory warning"
 
+[memory_warning.low_percent]
+type = "int"
+default = 10
+doc = "The percent of the machine's physical memory below which available memory counts as low."
+read = "use"
+label = "Low memory threshold"
+group = "Memory warning"
+unit = "percent"
+
+[memory_warning.to]  # noqa: MX4 -- fallback delivery takes an ordered list. browsers.notify.to holds one name
+type = "list"
+items = "str"
+default = []
+doc = "Comms names to try in order for a memory warning. An empty list uses comms' queue owner when set. If nobody can be reached, comms leaves the operator a copy without a ring."
+read = "use"
+needs = "comms"
+label = "Memory warning receivers"
+line = "Comms names in delivery order. Leave empty to use the queue owner."
+group = "Memory warning"
+
 [scratch.enabled]
 type = "bool"
 default = true

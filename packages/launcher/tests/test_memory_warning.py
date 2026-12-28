@@ -6,8 +6,9 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from moxi import files
+from moxi import files, units
 
+from moxi_launcher import cli, doctor, settings, watch
 from moxi_launcher import memory_warning as warning
 from moxi_launcher.memory_read import Holder, Holders, MachineMemory, ProcessMemory
 from moxi_launcher.watch import Comms
@@ -75,8 +76,45 @@ def run(clock, memory, holders, teller=None, names=("receiver",)):
 
 
 def test_switched_off_does_not_touch_the_record_or_read_anything(monkeypatch):
+    current = settings.unchecked()
+    assert units.switched_timers("launcher", "memory_warning.enabled") == ["memory"]
+    assert current["memory_warning.enabled"] is False
+    assert current["memory_warning.low_percent"] == 10
+    assert current["memory_warning.to"] == []
     monkeypatch.setattr(warning, "record_path", never)
-    warning.run(current={}, read_memory=never, read_holders=never, read_comms=never)
+    warning.run(read_memory=never, read_holders=never, read_comms=never)
+
+
+def test_memory_command_reads_the_saved_warning(record_path, capsys):
+    assert cli.main(["memory"]) == 0
+    assert "No memory reading has been saved." in capsys.readouterr().out
+    assert not record_path.exists()
+
+    run(Clock(), lambda: machine(2), lambda memory: None)
+    before = record_path.read_bytes()
+    assert cli.main(["memory"]) == 0
+    output = capsys.readouterr().out
+    assert "2.0 GB of 31.0 GB available" in output
+    assert "Last shortage update:" in output
+    assert "This computer is running out of memory" in output
+    assert record_path.read_bytes() == before
+
+
+def test_memory_command_reports_an_unreadable_record(record_path, capsys):
+    record_path.write_text("{", encoding="utf-8")
+    assert cli.main(["memory"]) == 1
+    assert "could not read the saved memory record" in capsys.readouterr().err
+
+
+def test_doctor_warns_that_an_enabled_warning_without_comms_stays_local(monkeypatch):
+    assert doctor.memory_warning_row() is None
+    monkeypatch.setattr(settings, "unchecked", lambda: {"memory_warning.enabled": True})
+    monkeypatch.setattr(watch, "comms_of", lambda: None)
+    row = doctor.memory_warning_row()
+    assert (row.name, row.state) == ("memory.warning", "warn")
+    assert "Nobody will hear memory warnings" in row.problem
+    assert "moxi launcher memory" in row.detail
+    assert row.fix_command == "moxi install comms"
 
 
 def test_pass_with_lock_held_does_not_read_anything(record_path, monkeypatch):
