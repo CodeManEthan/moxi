@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  boardForProject, boxesOf, designSettled, doneLine, keepOrder, roundDone, sentenceOf, stallWords,
+  boardForProject, boxesOf, doneLine, keepOrder, sentenceOf, stallWords,
   walkClosedWords, walkItems,
 } from "../src/boxes-model.ts";
+import { designSettled, roundDone } from "../src/path-model.ts";
 
 const COLUMNS = [
   { id: "design", label: "design", part: "round" }, { id: "verify-design", label: "verify", part: "round" },
@@ -69,6 +70,22 @@ test("a round with a build left is a row, done boxes first, in path order", () =
   assert.equal(row(view, "moxi/home").left, 2);
   assert.equal(row(view, "moxi/home").label, "home, 2 of 4 builds done, 2 left");
   assert.equal(view.sentence, "2 of 4 builds are done. 2 are left.");
+});
+
+test("the compact boxes follow the same crossing sort inside the done and left groups", () => {
+  const name = "moxi/home";
+  const made = round(name, [
+    line("B1", { ...designDone, ...landed }, { kind: "round" }),
+    line("B2", openBuild),
+    line("B3", openBuild, { after: ["B2"] }),
+    line("B4", openBuild, { after: ["B1"] }),
+  ]);
+  assert.deepEqual(row(boxesOf(board([made]), new Set()), name).boxes.map((box) => box.stage),
+    ["B1", "B2", "B4", "B3"]);
+  made.lines[2].cells = cells(landed);
+  made.lines[3].cells = cells(landed);
+  assert.deepEqual(row(boxesOf(board([made]), new Set()), name).boxes.map((box) => box.stage),
+    ["B1", "B4", "B3", "B2"]);
 });
 
 test("a loop's closing line adds no column, and a dropped build still planned is empty", () => {

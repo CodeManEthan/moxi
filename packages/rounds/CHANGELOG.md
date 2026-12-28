@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open a round to see its builds in dependency columns, connected to the builds
+  they wait for. On the phone, the columns are a list. A build's caret opens its
+  record, and the round card links to the round's own step records.
 - Remind the owner and project lead when due put-off work goes unanswered. Show it
   in `list --waiting` after another interval, or when nobody can receive it.
   `fold` and `verdict` point out prose that may need a put-off item or small fix.
