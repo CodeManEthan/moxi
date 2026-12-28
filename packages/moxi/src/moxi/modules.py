@@ -20,6 +20,9 @@ is checked. A failed check makes the module `broken`, with the reason.
     SHORT_SUMMARY   one line of a few words that reads on from the module's name, such as
                     "git hooks and one shared committer"; the docs ask at most 48
                     characters and no full stop, and nothing here holds its length
+    START_LINE      one line of up to 300 characters that tells an agent when to reach for
+                    the package, without the package's name in front. Use `row` when the
+                    package's `start` row in turns supplies the line.
     OPTIONAL        {extra: one sentence saying what installing it enables}
     GATED           {console script: the extra it needs}
     INTERNAL_ENV    {variable: why the module reads it}; a name ending in `_` is a prefix
@@ -67,8 +70,8 @@ is checked. A failed check makes the module `broken`, with the reason.
     CHOICES         target, `fn(env) -> list[moxi.choices.Choice]`: the module's own lines
                     in the list an install ends with and `moxi modules --choices` shows
 
-Neither `SHORT_SUMMARY` nor `SHOWN_ON` needs a raised `ANNOUNCES`: an older core ignores
-a name it does not know, so a module of any schema may give them.
+An older core ignores `SHORT_SUMMARY`, `START_LINE` and `SHOWN_ON` if it does not know
+them, so a module of any schema may give them.
 
 A "target" is "package.module:function". An inner key of a `DAEMONS`, `TIMERS` or
 `STORES` entry that this moxi does not know makes the module broken: a new inner key comes
@@ -155,6 +158,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "CLI": None,
     "SUMMARY": "",
     "SHORT_SUMMARY": "",
+    "START_LINE": "",
     "OPTIONAL": _EMPTY,
     "GATED": _EMPTY,
     "INTERNAL_ENV": _EMPTY,
@@ -393,7 +397,7 @@ class Found(_Frozen):
         "timers", "units_from", "health", "doctor", "stores", "budgets", "skills", "page",
         "shown_on", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "config_fence", "questions", "questions_yes", "choices")
+        "config_fence", "questions", "questions_yes", "choices", "start_line")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -452,6 +456,7 @@ class Found(_Frozen):
     questions_yes: tuple[str, ...]
     #: The `CHOICES` target; imported only by `moxi.choices`.
     choices: str | None
+    start_line: str
 
     @property
     def ok(self) -> bool:
@@ -1200,6 +1205,12 @@ def _summary(value, name):
     return value
 
 
+def _start_line(value, name):
+    if not isinstance(value, str) or not value.strip() or value.splitlines() != [value]:
+        raise _shape(name, value, "one non-empty line")
+    return value
+
+
 def _shown_on(value, name):
     if not isinstance(value, Mapping) or not all(
             isinstance(k, str) and names.is_module_name(k) and _one_line(v)
@@ -1644,6 +1655,7 @@ _CHECKS = {
     "CLI": _target,
     "SUMMARY": _summary,
     "SHORT_SUMMARY": _summary,
+    "START_LINE": _start_line,
     "OPTIONAL": _strings,
     "GATED": _strings,
     "INTERNAL_ENV": _strings,
