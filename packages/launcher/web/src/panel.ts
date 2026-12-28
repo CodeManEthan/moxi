@@ -1080,6 +1080,8 @@ export interface Past {
   /** Who made the launch. */
   actor: string;
   identity: string | null;
+  /** The launch's recorded Comms scope. */
+  scope?: string | null;
   state: string;
   session_id: string | null;
   live: boolean | null;
@@ -1090,6 +1092,14 @@ export interface Past {
   held_by: string | null;
   resume_of: string | null;
   relaunch_of: string | null;
+  /** What the launch is called wherever it is listed; absent from an older page server. */
+  name?: string;
+  /** The title the user gave its session; null for none. */
+  title?: string | null;
+  /** The name typed in the harness, when the last turn records one. */
+  typed_name?: string | null;
+  /** When its session's transcript last had a message; null when that can't be read. */
+  last_at?: string | null;
 }
 
 export interface Pasts {
