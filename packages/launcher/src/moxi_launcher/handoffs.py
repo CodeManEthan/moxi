@@ -304,13 +304,13 @@ def _newest_launch(conn, key: str) -> LaunchRow | None:
     return None
 
 
-def notes_home(cwd: str | Path) -> Path | None:
+def notes_home(cwd: str | Path, *, notes_dir: str | None = None) -> Path | None:
     """The notes directory notes gives a session in `cwd`, or None: notes not installed,
     not readable, or giving that folder none. Makes nothing."""
     if not modules.available("notes"):
         return None
     try:
-        return _notes_handoff_dir(cwd, None, create=False).parent
+        return _notes_handoff_dir(cwd, notes_dir, create=False).parent
     except NoNotesDir:
         return None
 

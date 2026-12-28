@@ -68,6 +68,9 @@ OFF = "off"
 #: A skill's own file.
 SKILL_FILE = "SKILL.md"
 WRITING_ROW = "writing_skill"
+WRITING_SKILL_ENV = "MOXI_LAUNCHER_WRITING_SKILL"
+WRITING_GIVEN = "writing_main_given"
+WRITING_MAIN_CHARS = 6_000
 #: The folder, in the launcher's state, that holds the hash-named settings files.
 SETTINGS_DIR = "skills"
 #: Claude's row and flag for another folder a session reaches, whose skills it lists.
@@ -302,6 +305,23 @@ def writing_pages(skill_dir: Path) -> tuple[tuple[WritingPage, ...], tuple[Path,
     return tuple(pages), tuple(invalid)
 
 
+def writing_start(main: Path, text: str | None, pages: Sequence[WritingPage],
+                  drafts_dir: Path | None) -> str:
+    """The main writing rules (or their path) and the facts that go with them."""
+    if text:
+        lines = [text, "", "You may write in the person's name. Their main rules are above."]
+    else:
+        lines = [f"You may write in the person's name. Read their main rules in {main} "
+                 "before you write."]
+    if pages and drafts_dir is not None:
+        names = ", ".join(sorted({page.name for page in pages}))
+        lines.append(f"Save drafts in {drafts_dir / '<page>'}{os.sep}. The pages: {names}.")
+    place_line = "Each place has a page. Read it before you write there. " if pages else ""
+    lines.append(place_line + "On a website nothing stops you, so see to that yourself. "
+                 "Write these texts yourself. Helpers only look things up.")
+    return "\n".join(lines)
+
+
 def _plugin_roots(plugins: Path) -> list[Path]:
     """The folders of the plugins Claude Code has installed or synced: each install path
     `installed_plugins.json` names, and each plugin folder under `synced`."""
@@ -420,7 +440,10 @@ __all__ = [
     "ROW",
     "SETTINGS_DIR",
     "SKILL_FILE",
+    "WRITING_GIVEN",
+    "WRITING_MAIN_CHARS",
     "WRITING_ROW",
+    "WRITING_SKILL_ENV",
     "Skill",
     "WritingPage",
     "added_dirs",
@@ -437,4 +460,5 @@ __all__ = [
     "text_of",
     "writing_main",
     "writing_pages",
+    "writing_start",
 ]

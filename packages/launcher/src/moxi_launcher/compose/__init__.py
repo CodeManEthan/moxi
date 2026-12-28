@@ -103,6 +103,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
         composition = dataclasses.replace(
             composition, warnings=(*composition.warnings, warning))
+    if ctx.writing_main is not None:
+        carries_file = (composition.prompt_file is not None
+                        or composition.instructions_file is not None)
+        given = carries_file and ctx.writing_body is not None
+        composition = dataclasses.replace(
+            composition, expects_writing_main=given,
+            values={**composition.values, skills.WRITING_GIVEN: given})
     return composition
 
 
@@ -204,6 +211,9 @@ def context(values: Mapping[str, object], *, request_id: str,
         "instructions_file", values.get("instructions_file"))
     writing_main = None
     writing_text = None
+    writing_pages = ()
+    writing_invalid_places = ()
+    writing_drafts_dir = None
     if name := values.get(skills.WRITING_ROW):
         if catalog.plain(harness) or harness == "copilot":
             target = values.get("target") or "terminal"
@@ -218,6 +228,17 @@ def context(values: Mapping[str, object], *, request_id: str,
             raise Unreadable(skills.WRITING_ROW, f"writing skill {name!r} can't be found",
                              "give the name of an installed skill or the path of its folder")
         writing_text = _read(skills.WRITING_ROW, writing_main)
+        writing_pages, writing_invalid_places = skills.writing_pages(writing_main.parent)
+        if seat is not None:
+            notes = moxi_modules.load("notes", interface=memory_seat.NOTES_INTERFACE)
+            name = getattr(notes.api, "NOTES_DIR_ENV", None)
+            notes_path = seat.stamps.get(name) if name else None
+            notes_dir = Path(notes_path) if notes_path else None
+        else:
+            notes_dir = handoffs.notes_home(str(values.get("cwd") or ""),
+                                            notes_dir=values.get("notes_dir") or None)
+        if notes_dir is not None:
+            writing_drafts_dir = notes_dir / "drafts"
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
     # Read only for a launch set to relaunch, the one launch it changes.
@@ -343,6 +364,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
                    writing_main=writing_main, writing_text=writing_text,
+                   writing_pages=writing_pages, writing_invalid_places=writing_invalid_places,
+                   writing_drafts_dir=writing_drafts_dir,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
@@ -532,10 +555,32 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         composition = _resuming(values, ctx, session_id)
     else:
         composition = _on_seat(values, ctx)
+    if ctx.writing_main is not None and composition.harness == "codex" \
+            and composition.mode == "host":
+        composition = _codex_writing_start(composition, ctx, env)
     told = start_text.warnings(composition.values, env=env)
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _codex_writing_start(composition: Composition, ctx: Context,
+                         env: Mapping[str, str] | None) -> Composition:
+    """Plan the Codex start before launch. The listener decides again at each start."""
+    from .. import listen_codex, start_preview
+
+    values = composition.values
+    row = SimpleNamespace(target=composition.target, cwd=values["cwd"],
+                          project_key=ctx.project_key, identity=values.get("identity"),
+                          scope=values.get("scope"), posture=ctx.posture_of(values),
+                          values=values)
+    seat = listen_codex.held_text(
+        row, session_id=ctx.session_id or start_preview.NO_SESSION_ID,
+        handoff_dir_of=lambda _: ctx.handoff_dir, warn=False)
+    answer = listen_codex.writing_answer(seat, ctx.writing_main, ctx.writing_text,
+                                         ctx.writing_pages, ctx.writing_drafts_dir, values, env)
+    return dataclasses.replace(composition, start_plan=answer.plan, writing_start=answer.text,
+                               keeps_writing_start=answer.kept, expects_writing_main=answer.given)
 
 
 def _resuming(values: dict[str, object], ctx: Context,

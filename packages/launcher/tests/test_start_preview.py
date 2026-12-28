@@ -22,8 +22,8 @@ from moxi import store as core_store
 from moxi_dev.testing import toml_string
 
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, compose, first, handoffs, listen_children, listen_codex,
-                           listen_handoff, listeners, named_terminal, presets, start_count,
+from moxi_launcher import (api, children, compose, first, handoffs, listen_children, listen_codex,
+                           listen_handoff, listeners, named_terminal, presets, skills, start_count,
                            start_preview, store)
 from moxi_launcher.start_preview import LaunchStart
 
@@ -170,6 +170,109 @@ def test_a_codex_seat_with_a_file_of_instructions_reads_it_as_the_start_does(rig
         conn.close()
     assert part.text.endswith("From the file.") and part.text == listen_codex.answer(
         start_event(row))
+
+
+@pytest.mark.parametrize(("harness", "target", "named"), [
+    ("antigravity", "acp", False),
+    ("claude", "terminal", False),
+    ("codex", "acp", False),
+    ("copilot", "acp", False),
+    ("grok", "acp", False),
+    ("grok", "terminal", True),
+    ("muse", "acp", False),
+    ("muse", "terminal", True),
+    ("opencode", "acp", False),
+    ("opencode", "terminal", False),
+    ("pi", "terminal", False),
+])
+def test_the_writing_skill_follows_the_seats_instructions_in_its_run_file(
+        rig, monkeypatch, harness, target, *, named):
+    notes_dir = rig.tmp / "notes"
+    monkeypatch.setattr(handoffs, "notes_home", lambda cwd, **kw: notes_dir)
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    asked = {"identity": "writer"} if named else {}
+    request = launch_request(rig, harness, target=target, writing_skill=str(main.parent),
+                             instructions="Follow the brief.", **asked)
+    got = api.preview(request)
+    file = got.prompt_file or got.instructions_file
+    assert "Follow the brief.\n\nUse short sentences." in file.text
+    assert "You may write in the person's name. Their main rules are above." in file.text
+    assert str(notes_dir / "drafts" / "<page>") in file.text
+    assert "The pages: applications." in file.text
+    assert "On a website nothing stops you, so see to that yourself." in file.text
+    assert "Helpers only look things up." in file.text
+    assert json.loads(got.env[skills.WRITING_SKILL_ENV]) == {
+        "skill_dir": str(main.parent), "drafts_dir": str(notes_dir / "drafts")}
+    assert got.values[skills.WRITING_GIVEN] is True
+
+
+def writing_skill(root, text):
+    skill_dir = root / "write-as-anna"
+    skill_dir.mkdir()
+    main = skill_dir / skills.SKILL_FILE
+    main.write_text(text, encoding="utf-8")
+    (skill_dir / "applications.md").write_text("---\nplace: drafts\n---\n", encoding="utf-8")
+    return main
+
+
+@pytest.mark.parametrize("size", [6_000, 6_001])
+def test_the_writing_skill_page_has_a_whole_page_limit(rig, size):
+    body = "é" * size
+    main = writing_skill(rig.tmp, body)
+    got = api.preview(launch_request(rig, "claude", writing_skill=str(main.parent)))
+    out = got.prompt_file.text
+    assert got.values[skills.WRITING_GIVEN] is (size == 6_000)
+    assert ("é" in out) is (size == 6_000)
+    assert (str(main) in out) is (size == 6_001)
+    if size == 6_000:
+        assert body in out
+    assert "Save drafts" not in out
+    assert json.loads(got.env[skills.WRITING_SKILL_ENV])["drafts_dir"] is None
+
+
+def test_codex_previews_the_kept_answer_and_records_what_it_gives_at_each_start(rig, held):
+    main = writing_skill(rig.tmp, "Whole writing page.")
+    request = launch_request(rig, "codex", writing_skill=str(main.parent),
+                             instructions="Follow the brief.")
+    composition = api.preview(request)
+    part = parts_of(request, composition)["its name and instructions"]
+    assert part.kept
+    assert "Follow the brief.\n\nWhole writing page." in part.text
+    with closing(store.connect()) as conn:
+        row = row_of(composition, conn)
+        assert row.values[skills.WRITING_GIVEN] is False
+        assert listen_codex.answer(start_event(row)) == [turns.KeptText(part.text)]
+        assert store.get(conn, row.request_id).values[skills.WRITING_GIVEN] is True
+        main.write_text("x" * 6_001, encoding="utf-8")
+        [answer] = listen_codex.answer(start_event(row))
+        assert "Follow the brief." in answer.text and str(main) in answer.text
+        assert "xx" not in answer.text
+        assert store.get(conn, row.request_id).values[skills.WRITING_GIVEN] is False
+
+
+def test_codex_preserves_the_childs_kept_text_and_the_seats_share(rig, monkeypatch):
+    config_dir = rig.tmp / "turns-conf"
+    (config_dir / "turns").mkdir(parents=True)
+    other = rig.tmp / "other.md"
+    other.write_text("Another start entry.", encoding="utf-8")
+    (config_dir / "turns" / "config.toml").write_text(
+        f'[start]\norder = [{toml_string(other)}, "launcher"]\nlimit_chars = 3300\n',
+        encoding="utf-8")
+    monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(config_dir))
+    main = writing_skill(rig.tmp, "w" * 1_800)
+    request = launch_request(rig, "codex", writing_skill=str(main.parent),
+                             instructions="s" * 240)
+    got = api.preview(request)
+    assert "w" * 1_800 in got.writing_start
+    child_text = "c" * 700
+    child = children.Child("helper", {"name": "helper", "parent_instructions": child_text},
+                           children.USER)
+    monkeypatch.setattr(presets, "_children_on", lambda *args, **kw: (child,))
+    got = api.preview(request)
+    assert "s" * 240 in got.writing_start and str(main) in got.writing_start
+    assert "w" * 1_800 not in got.writing_start
+    entry = next(entry for entry in got.start_plan.entries if entry.name == "launcher")
+    assert entry.kept_chars == len(got.writing_start) + 2 + len(child_text)
 
 
 @pytest.mark.parametrize("harness", ["codex", "copilot"])

@@ -405,7 +405,7 @@ def _behind_wrapper(harness: str, values: Mapping[str, object], ctx: Context,
         cwd=cwd, project_key=ctx.project_key, handoff_dir=ctx.handoff_dir,
         agent_role=common.agent_role(str(values.get("agent") or ""),
                                      found=ctx.role_found))
-    seat = common.seat_text(block, ctx.instructions)
+    seat = common.seat_text(block, ctx.instructions, writing=ctx.writing_rules)
     posture = ctx.posture_of(values)
     if posture:
         seat = f"{seat}\n\nstart posture: {posture}"
