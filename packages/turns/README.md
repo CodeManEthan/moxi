@@ -930,6 +930,14 @@ its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
 call names it, not joined with its working directory, and any other call gives none.
 
+A judge that needs to know what a shell command does can call
+`read_only_command(name, args)`. It says whether the command only reads the paths it
+names. Check shell redirects separately. This reader leaves the session tool list's
+short list of allowed commands in place.
+
+`connected_tool(call)` gives the MCP server and tool name as a pair. It returns
+`None` when the call carries no identifiable server and tool.
+
 A judge that reads a shell command reads it with `read_shell(text, dialect="sh")`
 (`"powershell"` and `"cmd"` too), which gives its commands, words, redirects and
 substitutions as the shell would read them and runs nothing (a word's `fields` are the
