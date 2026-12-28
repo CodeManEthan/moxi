@@ -226,6 +226,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
 def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
     """Explain which skills, agents, rules and servers are still read on off rows."""
     records = [r for r in plan.ledger.get("entries", []) if isinstance(r, dict)]
+    fields_by_file: dict[Path, dict] = {}
     out = []
     for r in rows:
         takes_row = takes.ROWS.get(r.harness)
@@ -238,7 +239,8 @@ def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
             root = plan.roots.get(r.scope)
             if root is not None or r.scope == USER:
                 reasons = borrowed.file_reasons(r.harness, r.kind, r.name,
-                                                root=Path(root) if root is not None else None)
+                                                root=Path(root) if root is not None else None,
+                                                fields_by_file=fields_by_file)
         elif r.scope == USER:
             reasons = entries.borrowed_reasons(r, records)
         if reasons:

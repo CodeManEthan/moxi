@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 import loadout_kit as kit
@@ -12,7 +13,7 @@ from moxi_dev.testing import toml_string
 
 from moxi import paths
 
-from moxi_loadout import doctor, harness, install, ledger
+from moxi_loadout import convert, doctor, harness, install, ledger
 
 
 @pytest.fixture
@@ -389,6 +390,51 @@ def test_grok_skill_advice_keeps_the_names_already_disabled(loadout):
     out = install.status()
     assert _row(out, "skill", "other").reason == "disabled"
     assert _row(out, "skill", "review").reason == "disabled"
+
+
+def test_grok_status_reads_the_good_skill_beside_deeply_nested_yaml(loadout):
+    kit.manifest(loadout, '[user]\nskills = ["review"]\ndisabled = ["skill:review@grok"]\n'
+                          '[skill.review]\nharnesses = ["grok"]\n')
+    skills_dir = paths.home() / ".claude" / "skills"
+    bad = kit.skill(skills_dir, "nested") / "SKILL.md"
+    bad.write_text(f"---\nname: nested\ndescription: {'[' * 5000}x{']' * 5000}\n---\n",
+                   encoding="utf-8")
+    good = kit.skill(skills_dir, "review") / "SKILL.md"
+    assert str(good) in _row(install.status(), "skill", "review").reason
+
+
+@pytest.mark.parametrize("kind", ["agent", "skill"])
+def test_grok_status_reads_each_file_once_and_sees_the_next_edit(loadout, monkeypatch, kind):
+    names = ("alpha", "beta", "gamma")
+    kit.manifest(loadout, f'[user]\n{kind}s = {json.dumps(names)}\n'
+                          f'disabled = {json.dumps([f"{kind}:{name}@grok" for name in names])}\n')
+    base = paths.home() / ".claude"
+    if kind == "agent":
+        files = [kit.agent(base / "agents" / f"{name}.md", name) for name in names]
+    else:
+        files = [kit.skill(base / "skills", name) / "SKILL.md" for name in names]
+    reads = Counter()
+    read = convert.read
+
+    def count(file):
+        if file in files:
+            reads[file] += 1
+        return read(file)
+
+    monkeypatch.setattr(convert, "read", count)
+    out = install.status()
+    for name, file in zip(names, files, strict=True):
+        assert str(file) in _row(out, kind, name).reason
+    assert reads == dict.fromkeys(files, 1)
+
+    changed = files[0]
+    changed.write_text(changed.read_text(encoding="utf-8").replace("name: alpha", "name: other"),
+                       encoding="utf-8")
+    reads.clear()
+    out = install.status()
+    assert _row(out, kind, "alpha").reason == "disabled"
+    assert str(files[1]) in _row(out, kind, "beta").reason
+    assert reads == dict.fromkeys(files, 1)
 
 
 @pytest.mark.parametrize(("harness_name", "places"), [

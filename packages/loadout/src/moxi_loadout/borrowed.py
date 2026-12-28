@@ -124,15 +124,15 @@ def switch(rule: takes.Borrows) -> str:
     return rule.hint
 
 
-def file_reasons(harness: str, kind: str, name: str, *, root: Path | None) -> list[str]:
+def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
+                 fields_by_file: dict[Path, dict] | None = None) -> list[str]:
     """Files in the vendor's discovery locations for an off skill or agent row."""
     config = read_config(harness) if harness in ("grok", "codex") else {}
     if config is None:
         return []
-    if harness == "grok" and kind == "agent":
-        return _grok_agent_reasons(name, config, root=root)
-    if harness == "grok" and kind == "skill":
-        return _grok_skill_reasons(name, config, root=root)
+    fields_by_file = {} if fields_by_file is None else fields_by_file
+    if harness == "grok" and kind in ("agent", "skill"):
+        return _grok_file_reasons(kind, name, config, fields_by_file, root=root)
     if kind != "skill":
         return []
     rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
@@ -140,7 +140,7 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None) -> li
     reasons = []
     for rule in rules:
         file = (root or home) / rule.path.removeprefix("~/") / name / "SKILL.md"
-        fields = _frontmatter(file)
+        fields = _frontmatter(file, fields_by_file)
         if (fields.get("description") and fields.get("name", name) == name
                 and _skill_enabled(harness, config, name, file, root=root)):
             when = " in a trusted project" if root is not None and harness == "pi" else ""
@@ -152,36 +152,41 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None) -> li
     return reasons
 
 
-def _grok_skill_reasons(name: str, config: Mapping, *, root: Path | None) -> list[str]:
-    copy = _find_grok_copy("skill", name, config, root=root)
-    if copy is None:
-        return []
-    when = " in a trusted project" if copy.root is not None else ""
-    also = _grok_user_copy_warning("skill", name, config, copy, root=root)
-    return [f"Grok still reads a skill of this name at {copy.file}{when}. To hide this skill, "
-            f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml.{also}"]
+def _frontmatter(file: Path, fields_by_file: dict[Path, dict]) -> dict:
+    if file not in fields_by_file:
+        try:
+            fields, _ = convert.read(file)
+        except (OSError, RecursionError, ValueError):
+            fields = {}
+        fields_by_file[file] = fields
+    return fields_by_file[file]
 
 
-def _frontmatter(file: Path) -> dict:
-    try:
-        fields, _ = convert.read(file)
-    except (OSError, ValueError):
-        return {}
-    return fields
-
-
-def _grok_agent_reasons(name: str, config: Mapping, *, root: Path | None) -> list[str]:
+def _grok_agent_enabled(name: str, config: Mapping) -> bool:
     subagents = _table(config, "subagents")
     word = os.environ.get(_GROK_SUBAGENTS_ENV, "").strip().lower()
     if word in _OFF or (word not in _ON and subagents.get("enabled") is False):
+        return False
+    return _table(subagents, "toggle").get(name) is not False
+
+
+def _grok_file_reasons(kind: str, name: str, config: Mapping, fields_by_file: dict[Path, dict], *,
+                       root: Path | None) -> list[str]:
+    if kind == "agent" and not _grok_agent_enabled(name, config):
         return []
-    if _table(subagents, "toggle").get(name) is False:
-        return []
-    copy = _find_grok_copy("agent", name, config, root=root)
+    copy = _find_grok_copy(kind, name, config, fields_by_file, root=root)
     if copy is None:
         return []
+    also = ""
+    if root is not None and (copy.root is None or
+                             _find_grok_copy(kind, name, config, fields_by_file, root=None)):
+        also = f" That also hides your own {kind} of this name in every project."
+    if kind == "skill":
+        when = " in a trusted project" if copy.root is not None else ""
+        return [f"Grok still reads a skill of this name at {copy.file}{when}. To hide this skill, "
+                f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml.{also}"]
     advice = (f"To hide this agent, set {json.dumps(name)} = false under [subagents.toggle] "
-              f"in Grok's config.toml.{_grok_user_copy_warning('agent', name, config, copy, root=root)}")
+              f"in Grok's config.toml.{also}")
     if copy.is_raw_agent:
         return [f"Grok still reads the raw Claude agent at {copy.file}."
                 f"{_grok_agent_warning(copy.fields)} "
@@ -195,13 +200,6 @@ class _GrokCopy:
     fields: dict
     root: Path | None
     is_raw_agent: bool
-
-
-def _grok_user_copy_warning(kind: str, name: str, config: Mapping, copy: _GrokCopy, *,
-                            root: Path | None) -> str:
-    if root is not None and (copy.root is None or _find_grok_copy(kind, name, config, root=None)):
-        return f" That also hides your own {kind} of this name in every project."
-    return ""
 
 
 def _grok_locations(kind: str, config: Mapping, *,
@@ -223,11 +221,12 @@ def _grok_locations(kind: str, config: Mapping, *,
             yield (scope_root or home) / rule.path.removeprefix("~/"), scope_root, kind == "agent"
 
 
-def _find_grok_copy(kind: str, name: str, config: Mapping, *, root: Path | None) -> _GrokCopy | None:
+def _find_grok_copy(kind: str, name: str, config: Mapping, fields_by_file: dict[Path, dict], *,
+                    root: Path | None) -> _GrokCopy | None:
     pattern = "*/SKILL.md" if kind == "skill" else f"*{convert.SOURCE_SUFFIX}"
     for item_dir, scope_root, is_raw_agent in _grok_locations(kind, config, root=root):
         for file in sorted(item_dir.glob(pattern)):
-            fields = _frontmatter(file)
+            fields = _frontmatter(file, fields_by_file)
             default_name = file.parent.name if kind == "skill" else None
             if fields.get("name", default_name) != name or not fields.get("description"):
                 continue
