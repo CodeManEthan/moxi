@@ -7,7 +7,7 @@ from `moxi.paths.Layout("loadout")` under the one Moxi home:
   `source` is empty. It is the user's own data and often a git work tree, so loadout
   never creates it private and never leaves a lock file in it.
 - `ledger`, `STATE/loadout/ledger.json`: what loadout placed and wrote.
-- `generated`, `STATE/loadout/generated/`: the Codex and OpenCode forms of agent files.
+- `generated`, `STATE/loadout/generated/`: the Codex, OpenCode and Grok forms of agent files.
 - `backups`, `DATA/loadout/backups/`: each harness file before loadout rewrites it.
 - `push`, `STATE/loadout/push.json`: the last `moxi loadout push`'s result.
 

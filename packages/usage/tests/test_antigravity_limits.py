@@ -177,7 +177,7 @@ def fake_agy(monkeypatch, tmp_path):
                                            f"{SECRET_EMAIL} {SECRET_TOKEN}".encode())
 
     monkeypatch.setattr(limit_commands.proc, "run", run)
-    monkeypatch.setattr(limits_mod, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits_mod, "_turns_available", lambda _settings: True)
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.delenv("AGY_CLI_DISABLE_AUTO_UPDATE", raising=False)
     env = dict(os.environ)

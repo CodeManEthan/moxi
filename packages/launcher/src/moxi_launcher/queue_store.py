@@ -32,6 +32,8 @@ names who it is to (a list of names) and its text; it is kept once by its `once_
 Its `told` holds, as JSON, how it was told: the teller's key and its state as last read
 (`trying`, `sent`, `incomplete`, `nobody`), or `not-sent` with why. A notice not yet told
 has none. A send the teller ended without a post is its own `notice-refused` event.
+An `allow-notice` event has no job. Its detail holds either a keyed reply or the
+message whose reply mark is to be removed. The tick handles these before job notices.
 
 `queue_bases` is the fork-base registry: one row per base build, keyed by rotation entry,
 work, the repository's canonical Git common directory, the table's model (empty when the
@@ -693,6 +695,15 @@ def untold(conn: sqlite3.Connection, seq: int | None = None) -> list[QueueEvent]
     return [_event(v) for v in conn.execute(
         _EVENT_SELECT + " WHERE kind = 'notice' AND told IS NULL AND " + _NOT_HELD
         + " AND job_seq = ? ORDER BY at, id", (seq,))]
+
+
+ALLOW_NOTICE = "allow-notice"
+
+
+def untold_allow(conn: sqlite3.Connection) -> list[QueueEvent]:
+    """Allow-list replies and reply-mark removals still owed, in write order."""
+    return [_event(v) for v in conn.execute(
+        _EVENT_SELECT + " WHERE kind = ? AND told IS NULL ORDER BY id", (ALLOW_NOTICE,))]
 
 
 def trying(conn: sqlite3.Connection) -> list[QueueEvent]:
@@ -1468,10 +1479,12 @@ def levels_unread(conn: sqlite3.Connection, cause: str, detail: Mapping[str, Any
 
 
 def set_told(conn: sqlite3.Connection, event_id: int, told: Mapping[str, Any]) -> None:
-    """Record how notice `event_id` was told."""
+    """Record how notice `event_id` was told. A sender's stale `trying` result can
+    only fill an empty row or update one still trying."""
     with store._writing(conn):
-        conn.execute("UPDATE queue_events SET told = ? WHERE id = ?",
-                     (_encode(dict(told)), event_id))
+        conn.execute("UPDATE queue_events SET told = ? WHERE id = ? AND "
+                     "(? != 'trying' OR told IS NULL OR json_extract(told, '$.state') "
+                     "= 'trying')", (_encode(dict(told)), event_id, told.get("state") or ""))
 
 
 def sweep(conn: sqlite3.Connection, keep_days: float, *, at: str | None = None,

@@ -229,6 +229,32 @@ def open_new(piece, kind: str):
     return sheet
 
 
+def test_project_and_place_menus_fit_the_box_beside_options(page):
+    piece = kit.open_home(page)
+    expect(page.locator("#moxi-side-left")).to_have_attribute("data-pose", "docked")
+    piece.get_by_role("button", name="Options", exact=True).click()
+    panel = piece.get_by_role("complementary", name="Options")
+    expect(panel).to_be_visible()
+
+    project = open_palette(piece, "project")
+    row = project.locator('[data-preset="project:proj-a"]')
+    row.hover()
+    expect(row.locator(".nm")).to_have_text("proj-a")
+    project_box = project.bounding_box()
+    assert project_box["width"] == piece.locator(".box").bounding_box()["width"] == 536
+    assert project_box["x"] + project_box["width"] < panel.bounding_box()["x"]
+    row.get_by_role("button", name="Edit proj-a").click(trial=True)
+    project.get_by_role("combobox").press("Escape")
+    expect(project).to_have_count(0)
+
+    piece.locator(".where .face").click()
+    place = piece.locator('[data-menu="where"].tabbed')
+    expect(place).to_be_visible()
+    place_box = place.bounding_box()
+    assert place_box["width"] == 536
+    assert place_box["x"] + place_box["width"] < panel.bounding_box()["x"]
+
+
 def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_file):
     piece = kit.open_home(page)
     piece.get_by_role("button", name="Options", exact=True).click()

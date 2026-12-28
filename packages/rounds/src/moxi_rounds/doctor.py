@@ -154,14 +154,14 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cached_property, partial
 from pathlib import Path
 
 from moxi import config, proc, store, times
 from moxi import git as core_git
 from moxi.doctor import Row
 
-from . import folders, index, log, paths, sending, trial, write
+from . import folders, gh_auth, index, log, paths, sending, trial, write
 from .errors import RoundsError, UnfencedTest
 
 MODULE = "rounds"
@@ -400,7 +400,12 @@ def _ci(auth: _CiAuth) -> Iterator[Row]:
             continue
         uses_default_gh = ((found.status, found.ids) == (ci.STATUS, ci.IDS)
                            or (found.reads_jobs and found.jobs is None))
-        if uses_default_gh and not auth.logged_in():
+        if uses_default_gh and auth.logged_in is None:
+            yield Row(MODULE, name, "warn",
+                      f"GitHub CI is waiting because {gh_auth.LOCKED}.{about}",
+                      gh_auth.UNLOCK)
+            continue
+        if uses_default_gh and not auth.logged_in:
             yield Row(MODULE, name, "warn",
                       "gh auth status does not exit 0: gh is not logged in to the repo's "
                       f"host, so CI can't be read.{about}", f"gh auth login, or {way}")
@@ -416,7 +421,8 @@ class _CiAuth:
         self._closed = False
         self._process: proc.ProcId | None = None
 
-    def logged_in(self) -> bool:
+    @cached_property
+    def logged_in(self) -> bool | None:
         from .gitreads import git_env
 
         def remember(process: proc.ProcId) -> None:
@@ -429,9 +435,13 @@ class _CiAuth:
         with self._lock:
             if self._closed:
                 return False
+        argv = ["gh", "auth", "status"]
+        env = git_env()
+        if gh_auth.locked(argv, env=env):
+            return None
         try:
-            done = proc.run(["gh", "auth", "status"], timeout_s=AUTH_TIMEOUT_S,
-                            stdin_data="", env=git_env(), on_start=remember,
+            done = proc.run(argv, timeout_s=AUTH_TIMEOUT_S,
+                            stdin_data="", env=env, on_start=remember,
                             end_leftovers=True, grace_s=0)
         except (OSError, subprocess.TimeoutExpired):
             return False

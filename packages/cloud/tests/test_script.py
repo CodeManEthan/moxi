@@ -21,7 +21,7 @@ import pytest
 from moxi import config, modules
 from moxi.paths import HOME_ENV, Layout, home
 
-from moxi_cloud import block, cli, script, settings
+from moxi_cloud import block, cli, notestree, script, settings
 
 FROM = "git+https://github.com/acme/moxi@main"
 
@@ -122,6 +122,7 @@ def test_the_notes_script_uses_moxi_home_and_keeps_the_live_lock(loadout_clone,
     cleanup = next(line for line in text.splitlines() if line.startswith("rm -f "))
     assert "watch.pid" in cleanup and "watch.json" in cleanup
     assert "watch-hook.json" in cleanup and "watch.lock" not in cleanup
+    assert f'rm -rf "$cloud_state/{notestree.TREES_DIR}"' in text.splitlines()
 
 
 @pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
@@ -927,8 +928,9 @@ moxi cloud watch || say 'starting the notes watcher failed'
 # A shell starter for shells that read the system-wide start files.
 printf '%s\n' 'moxi cloud watch >/dev/null 2>&1 &' > /etc/profile.d/moxi-notes-watch.sh 2>/dev/null || true
 grep -qxF 'moxi cloud watch >/dev/null 2>&1 &' /etc/bash.bashrc 2>/dev/null || printf '%s\n' 'moxi cloud watch >/dev/null 2>&1 &' >> /etc/bash.bashrc 2>/dev/null || true
-# No watcher pid, state or hook file in the cached snapshot.
+# No watcher pid, state, hook file or work tree in the cached snapshot.
 rm -f "$cloud_state/watch.pid" "$cloud_state/watch.json" "$cloud_state/watch-hook.json"
+rm -rf "$cloud_state/notes-trees"
 
 exit 0
 '''
@@ -982,8 +984,9 @@ moxi cloud watch || say 'starting the notes watcher failed'
 # A shell starter for shells that read the system-wide start files.
 printf '%s\n' 'moxi cloud watch >/dev/null 2>&1 &' > /etc/profile.d/moxi-notes-watch.sh 2>/dev/null || true
 grep -qxF 'moxi cloud watch >/dev/null 2>&1 &' /etc/bash.bashrc 2>/dev/null || printf '%s\n' 'moxi cloud watch >/dev/null 2>&1 &' >> /etc/bash.bashrc 2>/dev/null || true
-# No watcher pid, state or hook file in the cached snapshot.
+# No watcher pid, state, hook file or work tree in the cached snapshot.
 rm -f "$cloud_state/watch.pid" "$cloud_state/watch.json" "$cloud_state/watch-hook.json"
+rm -rf "$cloud_state/notes-trees"
 
 exit 0
 '''

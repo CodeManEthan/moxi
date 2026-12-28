@@ -301,6 +301,26 @@ def test_bind_of_a_held_name_is_name_held_naming_the_holder(rig, lines):
     assert "already bound" in held["data"]["reason"]
 
 
+@pytest.mark.parametrize("holder_claim, claim, same", [
+    ("holder-claim", "holder-claim", True),
+    ("holder-claim", "other-claim", False),
+    ("holder-claim", None, False),
+    (None, "other-claim", False),
+])
+def test_name_held_marks_only_a_matching_claim_without_echoing_the_key(
+        rig, lines, holder_claim, claim, same):
+    bound(lines(), claim=holder_claim)
+    held = error(lines().call("bind", bind_params(claim=claim)))
+    assert held["code"] == wire.NAME_HELD
+    expected = {"qualified": PLANNER, "adapter": "claude-shim"}
+    if same:
+        expected["same_claim"] = True
+    assert held["data"]["holder"] == expected
+    for key in (holder_claim, claim):
+        if key is not None:
+            assert key not in json.dumps(held)
+
+
 @pytest.mark.parametrize("params, code, named", [
     ({"name": "agent-7"}, wire.NAME_RESERVED, "agent-7"),
     ({"name": "gone"}, wire.NAME_RETIRED, "gone@proj-a"),

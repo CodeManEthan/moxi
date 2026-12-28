@@ -701,6 +701,7 @@ export type ItemAddress = { kind: ItemKind; holder: string; id: string };
 /** What the page has open, as its address names it. */
 export type Address =
   | { kind: "round"; round: string }
+  | { kind: "card"; round: string }
   | { kind: "switch"; round: string; switch: string }
   | { kind: "step"; round: string; column: string; stage: string | null }
   | ItemAddress
@@ -725,6 +726,7 @@ export function addressRoute(address: Address | null): string {
   if (address === null) return "";
   switch (address.kind) {
     case "round": return `round/${holderSegments(address.round)}`;
+    case "card": return `card/${holderSegments(address.round)}`;
     case "switch": return `switch/${holderSegments(address.round)}/${enc(address.switch)}`;
     case "step": return `step/${holderSegments(address.round)}/${enc(address.column)}`
       + (address.stage ? `/${enc(address.stage)}` : "");
@@ -753,7 +755,9 @@ export function parseAddress(route: string): Address | null {
                                                   : null;
   }
   if (!project || !slug) return null;
-  if (kind === "round" && rest.length === 0 && slug !== "-") return { kind: "round", round: `${project}/${slug}` };
+  if ((kind === "round" || kind === "card") && rest.length === 0 && slug !== "-") {
+    return { kind, round: `${project}/${slug}` };
+  }
   if (kind === "switch" && slug !== "-" && rest.length === 1 && rest[0]) {
     return { kind: "switch", round: `${project}/${slug}`, switch: rest[0] };
   }
@@ -767,12 +771,13 @@ export function parseAddress(route: string): Address | null {
   return null;
 }
 
-/** The record route's query for what an address names; null for the walk and the key. */
+/** The record route's query for what an address names; null for a round's row, the walk and the key. */
 export function recordQuery(address: Address): string | null {
   const query = (pairs: Record<string, string | null>) => Object.entries(pairs)
     .filter(([, value]) => value).map(([key, value]) => `${key}=${enc(value!)}`).join("&");
   switch (address.kind) {
-    case "round": case "switch": return `api/record?${query({ what: "card", round: address.round })}`;
+    case "round": return null;
+    case "card": case "switch": return `api/record?${query({ what: "card", round: address.round })}`;
     case "step": return `api/record?${query({ what: "step", round: address.round, column: address.column,
                                                stage: address.stage })}`;
     case "walk": case "key": return null;
@@ -795,6 +800,7 @@ const ITEM_NOUNS: Record<ViewKind, string> = {
 export function noLongerOpen(address: Address): string {
   switch (address.kind) {
     case "round": return `${address.round} is no longer open`;
+    case "card": return `The card of ${address.round} is no longer open`;
     case "switch": return `Switch ${address.switch} of ${address.round} no longer waits on you`;
     case "step": return `${stepName(address.column, address.stage)} on ${address.round} is no longer open`;
     case "walk": return "Nothing waits on you; the walk is no longer open";
@@ -812,6 +818,9 @@ export function isOpenNow(address: Address, board: Board): boolean {
     items.some((one) => one.kind === kind && one.holder === holder && one.id === id);
   switch (address.kind) {
     case "round": return board.rounds.some((one) => one.name === address.round)
+      || board.closed.some((one) => one.name === address.round)
+      || board.unreadable.some((one) => one.name === address.round);
+    case "card": return board.rounds.some((one) => one.name === address.round)
       || board.closed.some((one) => one.name === address.round);
     case "switch": return (board.waiting.switches ?? []).some((one) => one.round === address.round
                                                                   && one.id === address.switch);
@@ -1530,7 +1539,7 @@ export const KEY_CODES_FOOT = "Roles: L the lead, B the builder, C the checker; 
 export const STRIP_HEAD = "Last acted on";
 export const STRIP_CAPTION = "the ten builds with the newest recorded step, all projects; not live activity";
 export const STRIP_EMPTY = "No build is on record yet.";
-export const SHOW_LINE = "Show its line on the board";
+export const SHOW_LINE = "Show its round";
 
 /** The step a strip card opens: its stage's first step not settled, else its last. */
 export function stripStep(entry: Recent): string | null {

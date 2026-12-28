@@ -240,6 +240,35 @@ def test_the_job_and_watch_cannot_both_tell_one_outside_run():
     assert comms.api.operators == []
 
 
+def test_the_watch_picks_up_an_outside_notice_interrupted_between_copies(monkeypatch):
+    launch()
+    comms = teller(watch.OPERATOR_INTERFACE).api
+    tell_operator = comms.tell_operator
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(comms, "tell_operator", interrupted)
+    options = {"cache": None, "comms": comms, "sessions": None, "now": NOW,
+               "slots_api": SimpleNamespace(job=lambda name: None),
+               "current": {"relaunch.stuck": "restart", "relaunch.fallback": "lead"}}
+    conn = store.connect()
+    try:
+        run = store.insert_run(
+            conn, kind="relaunch", mode="outside", request_id="r1", session_id=SID,
+            by=store.LAUNCHER, slot="3", job="slots:outside", at=at(20))
+        with pytest.raises(KeyboardInterrupt):
+            outside.watch_runs(conn, **options)
+        assert store.get_run(conn, run.run_id).outcome == "error"
+        monkeypatch.setattr(comms, "tell_operator", tell_operator)
+        assert outside.watch_runs(conn, **options) == ()
+        assert outside.watch_runs(conn, **options) == ()
+    finally:
+        conn.close()
+    assert [item.key for item in comms.tells] == [("error", run.run_id, "agents")]
+    assert [item.key for item in comms.operators] == [("error", run.run_id)]
+
+
 def test_the_restart_check_evaluates_a_held_outside_run(monkeypatch):
     launch()
     conn = store.connect()

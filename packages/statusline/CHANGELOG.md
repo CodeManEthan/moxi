@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A first install sets Moxi's status line when Claude Code has none. It asks before
+  previewing or replacing a line of your own. The install list shows whose line
+  Claude Code uses and gives the command to change it. Switching keeps a place for
+  any detected usage limits so installing usage makes them visible.
+
 - The Status line page is drawn in ui's kit: a header with the title, a summary line of
   the items on the line and off and the page's sentence, Save and Discard at the header's
   right while the draft has changes, then Preview, The line, Options and Claude Code's

@@ -6,8 +6,8 @@ chooses:
 1. **Switch** to Moxi's line, set up to show the same: `show` is the pieces found, in their
    order and rows (the 5h/7d limits are usage's item), then the installed modules' segments
    the old line lacked, at the end of the first row. Base fields the old line didn't show
-   stay off: the user left them out. Limits found while usage isn't installed are left
-   off, and `moxi install usage` is said. A detection that found nothing switches to the
+   stay off: the user left them out. Limits found while usage isn't installed keep
+   their place, and `moxi install usage` is said. A detection that found nothing switches to the
    default `show`. The old line is kept for `moxi statusline restore`.
 2. **Keep** the line. Nothing is written; the commands for Moxi's pieces are printed
    (`moxi_statusline.pieces`), cache's timer first, each with its measured cost.
@@ -29,15 +29,19 @@ ITEMS = {"limits": "usage"}
 LIMITS_MODULE = "usage"
 INSTALL_USAGE = ("Your line's 5h/7d limits show in Moxi's line once usage is installed: "
                  "moxi install usage")
+SWITCH_MATCHED = "Switch to Moxi's line, set up to show the same, plus what yours lacks."
+SWITCH_DEFAULT = "Switch to Moxi's line with its default items."
+RESTORE = "Your current setting is kept. Use moxi statusline restore to put it back."
+KEEP = "Keep your line. Moxi prints commands for the pieces your installed modules add."
 CHOICES = (
-    "  1. Switch to Moxi's line, set up to show the same, plus what yours lacks.",
-    "     Your current setting is kept; moxi statusline restore puts it back.",
-    "  2. Keep your line. Moxi prints the commands to add its pieces to it.",
+    f"  1. {SWITCH_MATCHED}",
+    f"     {RESTORE}",
+    f"  2. {KEEP}",
 )
 CHOICES_DEFAULT = (
-    "  1. Switch to Moxi's line with its default items.",
-    "     Your current setting is kept; moxi statusline restore puts it back.",
-    "  2. Keep your line. Moxi prints the commands to add its pieces to it.",
+    f"  1. {SWITCH_DEFAULT}",
+    f"     {RESTORE}",
+    f"  2. {KEEP}",
 )
 CHOICE = "Which? [1/2] "
 
@@ -58,12 +62,7 @@ def preset(found: Detection, segments: Sequence[str], default: Sequence[str]
     and whether limits were found with usage not installed. `show` is None when nothing
     found becomes an item: the switch then takes the default `show`."""
     needs_usage = "limits" in found.pieces() and LIMITS_MODULE not in segments
-    rows = []
-    for row in found.rows():
-        items = [ITEMS.get(piece, piece) for piece in row
-                 if not (piece == "limits" and needs_usage)]
-        if items:
-            rows.append(items)
+    rows = [[ITEMS.get(piece, piece) for piece in row] for row in found.rows()]
     if not rows:
         return None, [], needs_usage
     first = rows[0]
@@ -102,6 +101,14 @@ def choices(found: Detection, segments: Sequence[str], default: Sequence[str]
             ) -> tuple[str, ...]:
     show, _, _ = preset(found, segments, default)
     return CHOICES_DEFAULT if show is None else CHOICES
+
+
+def switch_question(found: Detection, segments: Sequence[str], default: Sequence[str]) -> str:
+    """Explain what a yes and a no do before asking whether to switch."""
+    show, _, _ = preset(found, segments, default)
+    use = SWITCH_DEFAULT if show is None else SWITCH_MATCHED
+    keep = KEEP if segments else f"Keep your line. {pieces_.NONE}"
+    return f"Yes: {use} {RESTORE}\nNo: {keep}\nSwitch to Moxi's status line?"
 
 
 def unattended(command: str | None, found: Sequence[pieces_.Piece] | None) -> list[str]:

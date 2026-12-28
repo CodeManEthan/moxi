@@ -202,6 +202,8 @@ def check(settings):
                          settings["defaults.stall_notice_minutes"])
     _check_ready_days(settings.file, "defaults.ready_notice_days",
                       settings["defaults.ready_notice_days"])
+    _check_small_fixes_count(settings.file, "defaults.later_again_days",
+                             settings["defaults.later_again_days"], 0)
     _check_need(settings.file, "check_lock.need_mib", settings["check_lock.need_mib"])
     _check_peaks(settings)
     _check_workers_max(settings.file, "check_lock.workers_max",
@@ -257,6 +259,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "do
               "drive",
               "drive_fix_passes",
               "land_command",
+              "later_again_days",
               "small_fixes",
               "small_fixes_days",
               "small_fixes_files",
@@ -831,6 +834,8 @@ def _check_project(file, name, table) -> None:
     for count, least in SMALL_FIXES_COUNTS.items():
         if count in table:
             _check_small_fixes_count(file, f"{key}.{count}", table[count], least)
+    if "later_again_days" in table:
+        _check_small_fixes_count(file, f"{key}.later_again_days", table["later_again_days"], 0)
     if "drive_fix_passes" in table:
         _check_small_fixes_count(file, f"{key}.drive_fix_passes", table["drive_fix_passes"],
                                  0)

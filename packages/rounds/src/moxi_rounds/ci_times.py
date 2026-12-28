@@ -38,13 +38,14 @@ import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from moxi import files, proc
 
-from . import ci, gitreads, paths
+from . import ci, gh_auth, gitreads, paths
 
 #: The folder of the cache in rounds' cache directory, one file per repo in it.
 CACHE_DIR = "ci-times"
@@ -149,8 +150,10 @@ parse_pages = ci.parse_job_pages
 def fetch_jobs(run: str, *, cwd, slug: str | None) -> list[dict]:
     """Every job of every attempt of `run`, from GitHub. Raises `ci.ReadFailed`."""
     argv = jobs_argv(run, slug)
+    env = gitreads.git_env()
+    ci.require_auth(argv, env=env, cwd=cwd)
     try:
-        done = proc.run(argv, timeout_s=TIMEOUT_S, env=gitreads.git_env(), cwd=cwd)
+        done = proc.run(argv, timeout_s=TIMEOUT_S, env=env, cwd=cwd)
     except subprocess.TimeoutExpired:
         raise ci.ReadFailed(argv, f"ran past its limit of {TIMEOUT_S:g} s") from None
     except OSError as exc:
@@ -237,6 +240,7 @@ def write(repo: str, lines: Sequence[dict], *, now: datetime, env=None) -> None:
         files.atomic_write(path, "".join(json.dumps(line) + "\n" for line in kept))
 
 
+@gh_auth.group()
 def read(repo: str, runs: Iterable[str], *, cwd, slug: str | None = None,
          events: Sequence[Mapping] = (), most: int | None = None, env=None,
          fetch: Callable[..., list[dict]] | None = None,
@@ -248,6 +252,7 @@ def read(repo: str, runs: Iterable[str], *, cwd, slug: str | None = None,
     being the caller's order; the rest are counted unread for now. `fetch(run, cwd=,
     slug=)` stands in for `fetch_jobs`, and `on_reading(n)` is called before `n` reads
     start."""
+    uses_gh = fetch is None
     fetch = fetch_jobs if fetch is None else fetch
     lines = cached(repo, env)
     stale = stale_runs(events, lines)
@@ -264,6 +269,12 @@ def read(repo: str, runs: Iterable[str], *, cwd, slug: str | None = None,
         wanted = wanted[:most]
     if not wanted:
         return found
+    if uses_gh:
+        try:
+            ci.require_auth(jobs_argv(wanted[0], slug), env=gitreads.git_env(), cwd=cwd)
+        except ci.KeyringLocked as exc:
+            found.unread.update(dict.fromkeys(wanted, exc.why))
+            return found
     if on_reading is not None:
         on_reading(len(wanted))
 
@@ -276,7 +287,8 @@ def read(repo: str, runs: Iterable[str], *, cwd, slug: str | None = None,
             return run, None, str(exc)
 
     with ThreadPoolExecutor(AT_ONCE) as pool:
-        done = list(pool.map(one, wanted))
+        contexts = (copy_context() for _ in wanted)
+        done = list(pool.map(lambda ctx, run: ctx.run(one, run), contexts, wanted))
     read_at = datetime.fromtimestamp(clock(), timezone.utc)
     whole = []
     for run, jobs, why in done:

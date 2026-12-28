@@ -9,7 +9,7 @@ import pytest
 
 from moxi import harnesses
 
-from moxi_loadout import convert, entries, harness, takes
+from moxi_loadout import convert, entries, harness, settings, takes
 
 
 def test_every_row_is_a_harness_the_core_knows():
@@ -18,8 +18,16 @@ def test_every_row_is_a_harness_the_core_knows():
 
 
 def test_a_run_goes_through_the_cores_table_then_loadouts_own_rows():
-    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi"]
-    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample"]
+    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok"]
+    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok"]
+
+
+def test_every_harness_has_a_place_in_a_project_for_what_it_takes():
+    """One left out of the setting's default would read `blocked` in every project."""
+    dirs = settings.read().project_dirs
+    for row in takes.ROWS.values():
+        assert "skills" in dirs[row.name], row.name
+        assert "agents" in dirs[row.name] or row.agent.form is None, row.name
 
 
 @pytest.mark.parametrize("name", list(takes.ROWS))

@@ -87,13 +87,19 @@ def test_rounds_alone_runs_its_six_legs():
 
 def test_a_split_package_s_parts_are_named_and_numbered_from_1_to_n_per_engine():
     assert PICK.picked_for(["launcher"])["browser (*)"] == [
-        "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
-        "browser (launcher, firefox, 1 of 3)", "browser (launcher, firefox, 2 of 3)",
-        "browser (launcher, firefox, 3 of 3)", "browser (every part)"]
+        "browser (launcher, chromium, 1 of 3)",
+        "browser (launcher, chromium, 2 of 3)",
+        "browser (launcher, chromium, 3 of 3)",
+        "browser (launcher, firefox, 1 of 3)",
+        "browser (launcher, firefox, 2 of 3)",
+        "browser (launcher, firefox, 3 of 3)",
+        "browser (every part)",
+    ]
     assert [(row["engine"], row["part"], row["traces"])
             for row in PICK.rows(["launcher"])["browser"]] == [
-        ("chromium", "1/2", "ui-traces-launcher-chromium-1-of-2"),
-        ("chromium", "2/2", "ui-traces-launcher-chromium-2-of-2"),
+        ("chromium", "1/3", "ui-traces-launcher-chromium-1-of-3"),
+        ("chromium", "2/3", "ui-traces-launcher-chromium-2-of-3"),
+        ("chromium", "3/3", "ui-traces-launcher-chromium-3-of-3"),
         ("firefox", "1/3", "ui-traces-launcher-firefox-1-of-3"),
         ("firefox", "2/3", "ui-traces-launcher-firefox-2-of-3"),
         ("firefox", "3/3", "ui-traces-launcher-firefox-3-of-3")]
@@ -113,9 +119,11 @@ def test_the_parts_table_names_browser_packages_and_engines_with_two_parts_or_mo
     for (package, engine), parts in PICK.BROWSER_PARTS.items():
         assert package in PICK.BROWSER and engine in (None, *PICK.BROWSER_ENGINES)
         assert isinstance(parts, int) and parts >= 2, (package, engine)
-    # An entry for one engine wins over the package's entry for both.
+    # Launcher shares a count across both engines. UI splits Firefox only.
+    assert PICK.browser_parts("launcher", "chromium") == 3
     assert PICK.browser_parts("launcher", "firefox") == 3
-    assert PICK.browser_parts("cache", "firefox") == 1
+    assert PICK.browser_parts("ui", "chromium") == 1
+    assert PICK.browser_parts("ui", "firefox") == 2
 
 
 def test_nothing_picked_runs_no_job_and_names_every_pattern():

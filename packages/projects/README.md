@@ -650,11 +650,12 @@ uv tool install moxi
 moxi install projects
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds projects beside it and offers its optional extras: `notes` (`moxi projects
-promote`), `ui` (the page) and `connector` (the chat apps' file tools). The repository's README, at
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
-lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds projects. The list at the end names the extras you can add, including `notes` for
+`moxi projects promote`, `ui` for the page and `connector` for the chat apps' file tools.
+Pass `--with ui` for the page or `--all` for every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## License
 

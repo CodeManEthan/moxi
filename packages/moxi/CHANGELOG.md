@@ -2,8 +2,23 @@
 
 ## Unreleased
 
+- Doctor explains memory cap, memory gate and registered Python environment problems
+  in plain language, with commands shown separately where they can run on their own.
+  New records of failed service or socket restarts carry their own explanation.
+- The terminal record includes Grok's two switches for reading Claude's files.
+- The install list describes the result of the last question about a module's own
+  items. An unanswered question or a failed setup no longer leaves an earlier yes
+  saying that your settings changed.
+
 - `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
   collection's lock state with a deadline and without starting an unlock prompt.
+- On macOS a run in launchd's own session whose starter has ended is cut off. The first
+  process of that session is launchd, so the process right under it decides: a pid
+  `launchctl list` names was started by launchd and still records, and one it does not
+  name was adopted and does not. A list that can't be read ends the walk unread, as a
+  failed `launchctl list` already did. Linux, Windows and a container whose own first
+  process leads the session are unchanged. A process view answers `started_by_launchd(pid)`
+  for that question.
 - `moxi install` no longer asks about a module's switches, its timers, its skills or its
   optional extras, and it comes out the same whoever runs it, you or an agent. A new
   install takes what Enter gave at each question: turns' removal guard goes on, every

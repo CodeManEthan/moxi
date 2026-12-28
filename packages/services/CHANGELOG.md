@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- At the desk, a service whose runs launch sessions names the last session started
+  and, when each of this week's launches has a known cost, what those sessions cost
+  this week. An opened run names the session it launched. Both show only with the
+  module that supplies them installed, and the phone shows neither. An opened row's
+  labels, including `On schedule`, stay on one line.
 - Services shows an adopted timer's schedule in the adopt panel and the opened row.
   At the desk, module rows show their declared titles, purposes and what needs them
   when those words are available.

@@ -4,5 +4,7 @@
               "launches.js": "src/launches.ts",
               "project-facts.js": "src/project-facts.ts", "queue.js": "src/queue.ts",
               "queue-row.js": "src/queue-row.ts",
+              "recent-sessions.js": "src/recent-sessions.ts",
+              "session-pin.js": "src/session-pin.ts",
               "tools.js": "src/tools.ts"}
 }

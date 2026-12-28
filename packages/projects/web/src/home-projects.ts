@@ -9,9 +9,9 @@
 //
 // The pins are ui's, of the kind `project` with the key as key and label, heard through
 // `pins` while the row is connected; a pin of a project that isn't there is passed over.
-// The row draws once both its read and the pins are in, or `PINS_WAIT_MS` after its read;
-// after that a change of the pins moves the tiles at once, and the focus stays where it
-// was.
+// The row first draws once both its read and the pins are in, or `PINS_WAIT_MS` after its
+// read. A change of the pins moves the tiles at once, and the focus stays where it was.
+// On reconnect it keeps its last answer, pins and launcher activity while it reads again.
 //
 // When launcher is installed it makes at most two optional reads for all projects
 // (`/api/running` and one page of `/api/launches?limit=200` on desktop), falling back to
@@ -180,8 +180,17 @@ export class HomeProjects extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.#feed = new Feed<Listing>(() => api("projects", "api/projects"), parseListing, () => this.#onFeed());
-    void this.#feed.refresh();
+    const previous = this.#feed;
+    const feed = new Feed<Listing>(() => api("projects", "api/projects"), parseListing, () => this.#onFeed());
+    if (previous !== null) {
+      feed.value = previous.value;
+      feed.failure = previous.failure;
+      feed.gone = previous.gone;
+      feed.loading = previous.loading;
+      if (feed.value !== null) this.drawn = true;
+    }
+    this.#feed = feed;
+    void feed.refresh();
     void this.#readLauncher();
     this.#stopPins = pins((list) => {
       this.pinned = list.filter((one) => one.kind === PIN_KIND);
@@ -205,7 +214,8 @@ export class HomeProjects extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.#feed?.close();
-    this.#feed = null;
+    this.#launcherOut = false;
+    this.#launcherAgain = false;
     this.#stopPins?.();
     this.#stopPins = null;
     clearTimeout(this.#drawLater);
@@ -220,7 +230,8 @@ export class HomeProjects extends LitElement {
    * two reads for all projects). One pass at a time; a read that fails or is absent leaves
    * projects' own time in place with no error on Home. */
   async #readLauncher(): Promise<void> {
-    if (!installed("launcher")) return;
+    const feed = this.#feed;
+    if (feed === null || !installed("launcher")) return;
     if (this.#launcherOut) {
       this.#launcherAgain = true;
       return;
@@ -234,14 +245,14 @@ export class HomeProjects extends LitElement {
           safeApi(RUNNING_PATH),
           gateway() ? Promise.resolve(null) : safeApi(LAUNCHES_PATH),
         ]);
-        if (!this.isConnected) return;
+        if (!this.isConnected || this.#feed !== feed) return;
         this.#running = runningRes.status === 200 ? parseLauncherRunning(runningRes.data) : null;
         this.#launches = launchesRes !== null && launchesRes.status === 200
           ? parseLauncherLaunches(launchesRes.data) : null;
         this.requestUpdate();
       } while (this.#launcherAgain);
     } finally {
-      this.#launcherOut = false;
+      if (this.#feed === feed) this.#launcherOut = false;
     }
   }
 

@@ -20,7 +20,9 @@ import queue
 import subprocess
 import sys
 import textwrap
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,16 +35,17 @@ from fake_turns import FakeSession, Gone, fake_find
 
 from moxi import exit as moxi_exit
 from moxi import modules
-from moxi_comms import cli, machine_line, sending, teller
-from moxi_comms.adapters import acp_wrapper, binding, terminal_session
+from moxi_comms import cli, machine_line, sending, teller, wire
+from moxi_comms.adapters import acp_wrapper, binding, terminal_session, word
 from moxi_comms.adapters.acp import AcpAgent
 from moxi_comms.adapters.claude_shim import SENT_AGAIN_MARK
 from moxi_comms.adapters.terminal_session import (OLDER_DAEMON, REFUSED, REFUSED_WAIT_S,
                                                   STEP_S, TerminalAdapter)
-from moxi_comms.client import DaemonClient, DaemonError
+from moxi_comms.client import DaemonClient, DaemonError, DaemonTimeout
 from moxi_comms.mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
-from moxi_comms.daemon import Daemon
+from moxi_comms.daemon import Daemon, Refusal
 from moxi_comms.store import books, open_read
+from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import TurnsError
 
 RECIPIENT = "helper"
@@ -240,6 +243,7 @@ def launch(rig, tmp_path):
 
     def start(*, host: Played | None = None, ticks: Ticks | None = None,
               name: str = RECIPIENT, autoreconnect: bool = True, go: bool = True,
+              backoff=None,
               **kwargs) -> TerminalAdapter:
         agent = AcpAgent(qualified=name, name=name, scope="global", cwd=str(tmp_path),
                          harness="grok", directors=[])
@@ -247,7 +251,7 @@ def launch(rig, tmp_path):
         ticks = ticks or Ticks()
         adapter = TerminalAdapter(
             agent, find=fake_find(host), harness_pid=os.getpid(),
-            autoreconnect=autoreconnect, backoff=itertools.repeat(0.05),
+            autoreconnect=autoreconnect, backoff=backoff or itertools.repeat(0.05),
             clock=rig.clock, ask_clock=ticks, find_step_s=0.05, **kwargs)
         adapter.host, adapter.ticks = host, ticks
         made.append(adapter)
@@ -962,30 +966,179 @@ def test_with_nothing_waiting_the_loop_asks_once_after_the_install_and_then_noth
     assert a.host.questions() == 1 and a.host.put == []
 
 
-def test_an_older_daemon_after_a_restart_leaves_the_session_unbound_and_it_retries(
-        rig, launch, monkeypatch):
-    """A running session meets a daemon that binds without answering `asks`: nothing
-    goes in, it stays unbound and tries again; a daemon that answers binds it."""
-    a = launch()
+@contextmanager
+def _hold_first_reconnect(rig, monkeypatch, *, decline=False, legacy=False):
+    """Lose or decline the first answer. Hold its connection in deregistration."""
+    prior = rig.daemon
+    closing = threading.Event()
+    release = threading.Event()
+    refusals: list[dict] = []
     real = DaemonClient.bind
+    deregister = Daemon._deregister
+    register = Daemon._register
+    first = True
 
-    def older(self, *args, **kwargs):
-        answer = real(self, *args, **kwargs)
-        answer.pop("asks", None)
+    def bind(client, **params):
+        nonlocal first
+        try:
+            answer = real(client, **params)
+        except DaemonError as exc:
+            if exc.code == wire.NAME_HELD:
+                refusals.append(exc.data["holder"])
+            raise
+        if first:
+            first = False
+            if decline:
+                answer.pop("asks", None)
+            else:
+                raise DaemonTimeout("timeout waiting for bind")
         return answer
 
-    monkeypatch.setattr(DaemonClient, "bind", older)
-    mid = post(rig, "one")
-    reboot(rig)
-    assert wait_until(lambda: a.offline)
-    time.sleep(0.3)
-    a.ticks.advance(STEP_S)
-    a._wake.set()
-    time.sleep(0.3)
-    # Each try binds and lets the name go again at once: the adapter stays offline.
-    assert a.offline and a.host.put == [] and place(mid) == "queue"
-    monkeypatch.setattr(DaemonClient, "bind", real)
-    hand_of(a)
+    def hold(daemon, conn):
+        held = daemon.bindings.get(RECIPIENT)
+        if daemon is not prior and held is not None and held.conn is conn:
+            closing.set()
+            release.wait(PROC_WAIT_S)
+        return deregister(daemon, conn)
+
+    def register_legacy(daemon, conn, frame):
+        try:
+            return register(daemon, conn, frame)
+        except Refusal as exc:
+            if exc.code == wire.NAME_HELD:
+                exc.extra["holder"].pop("same_claim", None)
+            raise
+
+    prior.stop()
+    with monkeypatch.context() as patch:
+        patch.setattr(Daemon, "_deregister", hold)
+        patch.setattr(DaemonClient, "bind", bind)
+        if legacy:
+            patch.setattr(Daemon, "_register", register_legacy)
+        try:
+            rig.daemon = Daemon(rig.record, clock=rig.clock, start_trim_thread=False)
+            yield closing, release, refusals
+        finally:
+            release.set()
+
+
+@pytest.mark.parametrize("which", ["claude", "terminal"])
+@pytest.mark.parametrize("outcome", ["retry", "expired", "legacy"])
+def test_a_reconnect_to_its_own_claim(rig, launch, monkeypatch, caplog, which, outcome):
+    _check_own_claim_reconnect(rig, launch, monkeypatch, caplog, which, outcome)
+
+
+def _check_own_claim_reconnect(
+        rig, launch, monkeypatch, caplog, which, outcome, *, decline=False):
+    retrying = threading.Event()
+    next_try = threading.Event()
+    ticks = Ticks()
+    monkeypatch.setattr(binding, "monotonic", ticks, raising=False)
+
+    def backoff():
+        while True:
+            if refusals:
+                retrying.set()
+                next_try.wait(PROC_WAIT_S)
+            yield 0.02
+
+    refusals: list[dict] = []
+    if which == "claude":
+        adapter = rig.shim(name=RECIPIENT, autoreconnect=True, backoff=backoff())
+    else:
+        adapter = launch(backoff=backoff())
+    assert adapter.claims.state == "bound"
+
+    try:
+        with _hold_first_reconnect(rig, monkeypatch, decline=decline,
+                                   legacy=outcome == "legacy") as held:
+            closing, release, refusals = held
+            mid = post(rig, "mail during the restart")
+            rig.daemon.start()
+            assert closing.wait(PROC_WAIT_S)
+            if outcome == "legacy":
+                assert wait_until(lambda: adapter.claims.state == "standby")
+                assert refusals == [{"qualified": RECIPIENT,
+                                     "adapter": rig.daemon.bindings[RECIPIENT].adapter}]
+                return
+
+            assert wait_until(lambda: retrying.is_set()
+                              or adapter.claims.state == "standby")
+            assert adapter.offline and adapter.claims.state == "offline"
+            assert adapter.claims.lost is None
+            assert refusals == [{"qualified": RECIPIENT, "same_claim": True,
+                                 "adapter": rig.daemon.bindings[RECIPIENT].adapter}]
+            assert "another session" not in caplog.text
+            if outcome == "expired":
+                ticks.advance(120)
+                next_try.set()
+                assert wait_until(lambda: adapter.claims.state == "standby"
+                                  and "still held under its own claim key" in caplog.text)
+                assert adapter.claims.lost == RECIPIENT
+                assert len(refusals) == 2
+                assert "another session" not in caplog.text
+                return
+
+            release.set()
+            assert wait_until(lambda: RECIPIENT not in rig.daemon.bindings)
+            next_try.set()
+            assert wait_until(lambda: adapter.claims.state == "bound")
+            if which == "claude":
+                assert wait_until(lambda: any(p["message_id"] == mid for p in adapter.queue))
+            else:
+                hand_of(adapter)
+                assert mid in adapter.host.put[0].text
+    finally:
+        next_try.set()
+
+
+def test_an_older_daemon_after_a_restart_leaves_the_session_unbound_and_it_retries(
+        rig, launch, monkeypatch, caplog):
+    _check_own_claim_reconnect(
+        rig, launch, monkeypatch, caplog, "terminal", "retry", decline=True)
+
+
+def test_a_different_refusal_starts_a_new_own_claim_retry_window(monkeypatch):
+    ticks = Ticks()
+    monkeypatch.setattr(binding, "monotonic", ticks)
+    retry = binding.OwnClaimRetry()
+    own = DaemonError("held", wire.NAME_HELD, {"holder": {"same_claim": True}})
+    other = DaemonError("reserved", wire.NAME_RESERVED)
+    assert retry.on_refused(own, ever_held=True) == binding.RETRY_OWN_CLAIM
+    ticks.advance(119)
+    assert retry.on_refused(other, ever_held=True) is None
+    ticks.advance(1)
+    assert retry.on_refused(own, ever_held=True) == binding.RETRY_OWN_CLAIM
+    ticks.advance(120)
+    assert retry.on_refused(own, ever_held=True) == binding.OWN_CLAIM_EXPIRED
+
+
+@pytest.mark.parametrize("which", ["claude", "terminal"])
+@pytest.mark.parametrize("same", [False, True], ids=["other-claim", "same-claim"])
+def test_a_launch_refuses_a_held_name_in_one_attempt(rig, launch, monkeypatch, which, same):
+    holder = rig.shim(name=RECIPIENT)
+    if which == "claude":
+        adapter = rig.shim(name=RECIPIENT, autoreconnect=True, start=False)
+        monkeypatch.setattr(adapter, "WAIT_WHEN_HELD", False)
+        monkeypatch.setattr(adapter, "listen_claims", False)
+    else:
+        adapter = launch(go=False)
+    attempts = []
+    bind = DaemonClient.bind
+
+    def count(client, **params):
+        attempts.append(params)
+        if same:
+            params["claim"] = holder.claims.key
+        return bind(client, **params)
+
+    monkeypatch.setattr(DaemonClient, "bind", count)
+    with pytest.raises(DaemonError) as refused:
+        adapter.start()
+    assert len(attempts) == 1
+    assert refused.value.data["holder"].get("same_claim") is (True if same else None)
+    assert str(refused.value) == f"{RECIPIENT} is already bound (adapter claude-shim)"
+    assert word.exit_of(word.word_for(refused.value)) == 3
 
 
 # --------------------------------------------------------------------------- answers

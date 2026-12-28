@@ -78,6 +78,7 @@ def launches(ui_shell):
     """The six running launches, each `(request id, harness, session id)`, and the ended
     one, in the shell's launch log, and the queued jobs; each launch ends when the test
     does."""
+    kit.wait_for_day()
     me = proc.identity(os.getpid())
     ids: list[str] = []
     claims: list[tuple[str, str, str]] = []

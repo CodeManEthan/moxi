@@ -19,7 +19,7 @@ import pytest
 
 import moxi_turns as turns
 from conftest import write_config
-from moxi import paths
+from moxi import paths, place
 from moxi_dev.testing import PROC_WAIT_S, toml_string
 from moxi_turns import claude_setup
 
@@ -668,13 +668,18 @@ def test_rows_name_the_plugins_endpoint_json_and_the_version(turns_env, placed,
     # No user-scope install reads it, so a missing file only warns.
     assert row.state == "warn" and "missing" in row.detail
     assert "MOXI_TURNS_ENDPOINT" in row.detail and "user-scope" in row.detail
-    assert row.fix == "moxi install turns"
+    assert row.problem == "Turns' endpoint file for Claude Code is missing"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     assert rows["claude code"].state == "ok"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
     moved = os.path.abspath("/opt/moved/moxi-turns-endpoint")
     write_config(turns_env, f'[claude]\nendpoint = {toml_string(moved)}\n')
-    assert _rows()["claude endpoint.json"].state == "warn"      # names a command no longer given
+    row = _rows()["claude endpoint.json"]
+    assert row.state == "warn"
+    assert row.problem == "Turns' endpoint file for Claude Code names the wrong command"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
     os.environ["FAKE_CLAUDE_VERSION"] = "9.9.9"
     row = _rows()["claude code"]
     assert row.state == "warn" and "9.9.9" in row.detail
@@ -691,12 +696,40 @@ def test_a_missing_or_stale_endpoint_json_fails_with_a_user_scope_install(
     _install_runner_at(fake_claude, "user")
     row = _rows()["claude endpoint.json"]
     assert row.state == "fail" and "missing" in row.detail and "user scope" in row.detail
-    assert row.fix == "moxi install turns"
+    assert row.problem == "Turns' endpoint file for Claude Code is missing"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
-    write_config(turns_env, '[claude]\nendpoint = "/opt/moved/moxi-turns-endpoint"\n')
+    moved = os.path.abspath("/opt/moved/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(moved)}\n')
     row = _rows()["claude endpoint.json"]
-    assert row.state == "fail" and "/opt/moved/moxi-turns-endpoint" in row.detail
+    assert row.state == "fail" and repr(moved) in row.detail
+    assert row.problem == "Turns' endpoint file for Claude Code names the wrong command"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
+
+
+@pytest.mark.parametrize(("contents", "sentence"), [
+    ("{", "Turns could not read its endpoint file for Claude Code"),
+    ("[]", "Turns could not read its endpoint file for Claude Code"),
+    ("{}", "Turns' endpoint file for Claude Code names no command"),
+])
+def test_an_invalid_endpoint_file_has_its_own_sentence(placed, fake_claude, contents, sentence):
+    (placed / "moxi-turns" / "endpoint.json").write_text(contents, encoding="utf-8")
+    row = _rows()["claude endpoint.json"]
+    assert row.state == "warn" and row.problem == sentence
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
+
+
+def test_a_missing_endpoint_command_has_its_own_sentence(placed, fake_claude, monkeypatch):
+    def unavailable():
+        raise claude_setup.SetupError("no executable found")
+
+    monkeypatch.setattr(claude_setup, "endpoint_command", unavailable)
+    row = _rows()["claude endpoint.json"]
+    assert row.state == "fail"
+    assert row.detail == "no endpoint command: no executable found"
+    assert row.problem == "Turns found no command that starts its Claude Code endpoint"
+    assert row.fix_words is None and row.fix_command is None
 
 
 def test_a_project_scope_install_only_warns(turns_env, claude_root, fake_claude):
@@ -709,6 +742,8 @@ def test_a_missing_endpoint_json_warns_when_the_plugin_list_fails(turns_env, cla
     (fake_claude / "plugins.json").write_text("not json")
     row = _rows()["claude endpoint.json"]
     assert row.state == "warn" and "could not say" in row.detail
+    assert row.problem == "Turns' endpoint file for Claude Code is missing"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
 
 
 CLAUDE_ROWS = ("claude plugin moxi-turns", "claude plugin moxi-turns-gate",
@@ -753,6 +788,7 @@ def test_with_no_placed_copy_no_row_fails(turns_env, claude_root, fake_claude):
     row = rows["claude placed copy"]
     assert (row.state, row.detail, row.fix) == (
         "off", "no placed copy; launches use the package's folders", None)
+    assert row.problem is None and row.fix_command is None
     assert rows["claude endpoint.json"].state == "warn"
     assert rows["claude code"].state == "ok"
 
@@ -760,14 +796,49 @@ def test_with_no_placed_copy_no_row_fails(turns_env, claude_root, fake_claude):
 def test_the_placed_copy_row_compares_versions(placed, fake_claude):
     claude_setup.write_endpoint_file()
     rows = _rows()
-    assert rows["claude placed copy"].state == "ok"
+    row = rows["claude placed copy"]
+    assert row.state == "ok" and row.problem is None and row.fix_command is None
     assert str((placed / "moxi-turns").resolve()) in rows["claude plugin moxi-turns"].detail
     endpoint = placed / "moxi-turns" / "endpoint.json"
     endpoint.write_text(json.dumps({**json.loads(endpoint.read_text()), "version": "0.0.1"}))
     rows = _rows()
     row = rows["claude placed copy"]
-    assert row.state == "warn" and "0.0.1" in row.detail and row.fix == "moxi install turns"
+    assert row.state == "warn" and "0.0.1" in row.detail
+    assert row.problem == "The placed copy of turns' plugins does not match this version of turns"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     assert str(placed) not in rows["claude plugin moxi-turns"].detail
+
+
+@pytest.mark.parametrize("known_owner", [True, False], ids=["foreign", "unknown owner"])
+def test_a_placed_copy_that_is_not_ours_warns_without_a_fix(
+        placed, fake_claude, tmp_path, known_owner):
+    endpoint = claude_setup.write_endpoint_file()
+    written = json.loads(endpoint.read_text())
+    if known_owner:
+        written["environment"] = str(tmp_path / "other-install")
+    else:
+        written.pop("environment")
+        (placed / place.MARK).unlink()
+    endpoint.write_text(json.dumps(written), encoding="utf-8")
+    row = _rows()["claude placed copy"]
+    assert row.state == "warn" and "belongs to" in row.detail
+    assert row.problem == ("The placed copy of turns' plugins is not marked as "
+                           "belonging to this Moxi installation")
+    assert row.fix_words is None and row.fix_command is None
+
+
+def test_a_placed_copy_that_cannot_be_read_warns_with_a_fix(
+        placed, fake_claude, monkeypatch):
+    def unreadable():
+        raise OSError("the place ledger cannot be read")
+
+    monkeypatch.setattr(claude_setup, "placed_copy", unreadable)
+    row = _rows()["claude placed copy"]
+    assert row.state == "warn"
+    assert row.detail == "the placed copy could not be read: the place ledger cannot be read"
+    assert row.problem == "Moxi could not read the placed copy of turns' plugins"
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
 
 
 def _cached_runner(tmp_path, fake_claude, leg_line):
@@ -790,15 +861,24 @@ def test_the_installed_runner_row_compares_the_cached_leg_with_the_endpoints(
     assert row.state == "ok" and str(cache) in row.detail and f"leg {LEG}" in row.detail
     cache = _cached_runner(tmp_path, fake_claude, f"const LEG = {LEG - 1}")
     row = _rows()["claude installed runner"]
-    assert row.state == "fail" and row.fix == "moxi install turns"
+    assert row.state == "fail"
+    assert row.problem == ("Turns' runner plugin in Claude Code does not match, so its "
+                           "sessions run without turns")
+    assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
+    assert row.fix == "Reinstall turns. Run: moxi install turns"
     assert f"speaks leg {LEG - 1}, the endpoint leg {LEG}" in row.detail
     _cached_runner(tmp_path, fake_claude, "// no leg here")
     row = _rows()["claude installed runner"]
     assert row.state == "warn" and "names no leg" in row.detail
+    assert row.problem == ("The protocol version of turns' runner plugin in Claude Code "
+                           "could not be read")
+    assert row.fix_words is None and row.fix_command is None
     (fake_claude / "plugins.json").write_text(json.dumps(
         [{"id": "moxi-turns@moxi-turns", "scope": "user"}]))
     row = _rows()["claude installed runner"]
     assert row.state == "warn" and "names no folder" in row.detail
+    assert row.problem == "Claude Code names no folder for turns' runner plugin"
+    assert row.fix_words is None and row.fix_command is None
 
 
 @pytest.mark.parametrize("listed", ["[]", "not json", "project"])
@@ -868,6 +948,8 @@ def test_a_trial_listen_that_fails_gives_the_reason_and_leaves_nothing(
     rows = claude_setup._windows_rows(Row, "turns")
     assert [(r.name, r.state) for r in rows] == [(claude_setup.SOCKET_ROW, "fail")]
     assert want in rows[0].detail
+    assert rows[0].problem == "Turns cannot open the socket its Claude Code sessions need"
+    assert rows[0].fix_words is None and rows[0].fix_command is None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Winsock is asked on Windows alone")

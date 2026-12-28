@@ -172,6 +172,8 @@ def _forms(done, section: str, kind: str, name: str,
     for harness in done.plan.harnesses:
         its = sorted(by_harness.get(harness, ()), key=lambda r: _LEAD.index(r["state"]))
         row = its[0] if its else None
+        if row is None and harness == "grok" and harness in done.plan.absent:
+            continue
         reasons = dict.fromkeys(r["reason"] for r in its if r["reason"])
         want = wants.get((section, kind, name, harness))
         form_text = None

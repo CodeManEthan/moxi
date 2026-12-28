@@ -21,7 +21,7 @@ Rules every writer keeps:
 **`add` for named harnesses** narrows the item in the section it is added to and nowhere
 else, through that section's `disabled`, the switches `enable` and `disable` already
 change: the section gains `<kind>:<name>@<harness>` for each harness the item is placed
-for (its own `harnesses`, else every row of the harness table) that isn't named. A harness
+for (its own `harnesses`, else every harness loadout places for) that isn't named. A harness
 named that the item's own list leaves out is refused. A plain `add` is for every harness.
 Either way the new listing's switches in its section are just what the add asked for: any
 the section still held for that item go. `remove` takes the item's switches in its section
@@ -109,8 +109,8 @@ def add(kind: str, name: str, *, project: str | None = None,
     missing). False when it is listed there already.
 
     `harnesses`, when given, are the harnesses it is listed for there (the rule above),
-    each a row of the core's harness table: `table`, its names, read from the core's
-    settings when None. A name that isn't a row is refused."""
+    each a harness loadout places for: `table`, its names, resolved from the core's
+    settings and loadout's adapters when None. A name that isn't in that list is refused."""
     _check_item(kind, name)
     named, rows = (None, []) if not harnesses else _named(harnesses, table)
     if project is not None and kind in USER_ONLY:
@@ -143,18 +143,18 @@ def add(kind: str, name: str, *, project: str | None = None,
 
 
 def _named(harnesses: Sequence[str], table: Sequence[str] | None) -> tuple[list[str], list[str]]:
-    """`harnesses` once each, in the order given, each checked against the harness
-    table's names; and those names."""
+    """`harnesses` once each, in the order given, and the full list they were checked against."""
     if table is None:
         from moxi import place
 
-        table = list(place.harnesses()[0])
+        from moxi_loadout import takes
+
+        table = takes.names(place.harnesses()[0])
     named = list(dict.fromkeys(harnesses))
     unknown = [h for h in named if h not in table]
     if unknown:
         rows = ", ".join(table) or "none"
-        raise ManifestError(None, [f"the core's harness table has no row {h}; its rows: "
-                                   f"{rows}" for h in unknown])
+        raise ManifestError(None, [f"loadout has no row {h}; its rows: {rows}" for h in unknown])
     return named, list(table)
 
 
