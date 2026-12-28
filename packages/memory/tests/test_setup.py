@@ -4,6 +4,7 @@ first full ingest, and a fresh environment with no harness roots. Every Claude C
 settings file here is in the test's own home, and the person is a stand-in:
 `test_install_question.py` puts the question through a real install."""
 
+import codecs
 import contextlib
 import io
 import json
@@ -394,6 +395,40 @@ def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_fil
     if sys.platform != "win32":  # Windows keeps no POSIX mode bits
         assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
     assert "memory: auto memory is off: autoMemoryEnabled is false in " in said
+
+
+def test_settings_with_a_utf8_bom_can_be_listed_and_changed_on_a_yes(
+        spawned, settings_file, person):
+    os.makedirs(os.path.dirname(settings_file), exist_ok=True)
+    with open(settings_file, "wb") as fh:
+        fh.write(codecs.BOM_UTF8 + b'{"theme":"dark"}')
+
+    assert own() == [READING, AUTO_ON]
+    shown = person("y")
+    assert run()[0] == 0 and shown == [QUESTION]
+    written = bytes_of(settings_file)
+    assert written.startswith(codecs.BOM_UTF8)
+    assert json.loads(written.decode("utf-8-sig")) == {
+        "theme": "dark", "autoMemoryEnabled": False,
+    }
+    assert own() == [READING, AUTO_OFF]
+
+
+def test_broken_json_after_a_utf8_bom_is_still_refused(spawned, settings_file, person, capsys):
+    os.makedirs(os.path.dirname(settings_file), exist_ok=True)
+    broken = codecs.BOM_UTF8 + b'{"theme":"dark",'
+    with open(settings_file, "wb") as fh:
+        fh.write(broken)
+
+    shown = person("y")
+    assert run()[0] == 0 and shown == []
+    reading, row = own()
+    reason = "can't be parsed: Expecting property name enclosed in double quotes"
+    assert reading == READING and reason in row[2] and row[3:] == ("", None, None)
+    for verb in ("disable", "enable"):
+        code, _, err = follow(capsys, f"moxi memory auto-memory {verb}")
+        assert code == 1 and reason in err
+    assert bytes_of(settings_file) == broken
 
 
 @pytest.mark.usefixtures("needs_symlinks")

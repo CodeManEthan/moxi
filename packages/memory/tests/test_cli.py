@@ -1,6 +1,7 @@
 """`moxi memory`: the search lines and the read line under them, exit codes and the
 incomplete-answer lines, `ingest` and `reindex` returning at once, and `status`."""
 
+import codecs
 import contextlib
 import io
 import json
@@ -663,6 +664,23 @@ def test_auto_memory_disable_and_enable_set_the_one_key(capsys, claude_settings)
     assert json.load(open(claude_settings)) == data
     if sys.platform != "win32":  # Windows keeps no POSIX mode bits
         assert stat.S_IMODE(os.stat(claude_settings).st_mode) == 0o640
+
+
+def test_auto_memory_verbs_keep_a_utf8_bom(capsys, claude_settings):
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    with open(claude_settings, "wb") as fh:
+        fh.write(codecs.BOM_UTF8 + b'{"theme":"dark"}')
+
+    for verb, on in (("disable", False), ("enable", True)):
+        code, out, err = memory(capsys, "auto-memory", verb)
+        assert code == 0 and not err
+        assert f"autoMemoryEnabled is {str(on).lower()} in " in out
+        with open(claude_settings, "rb") as fh:
+            written = fh.read()
+        assert written.startswith(codecs.BOM_UTF8)
+        assert json.loads(written.decode("utf-8-sig")) == {
+            "theme": "dark", "autoMemoryEnabled": on,
+        }
 
 
 @pytest.mark.usefixtures("needs_symlinks")

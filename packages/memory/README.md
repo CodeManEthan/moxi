@@ -1496,10 +1496,11 @@ order, setup:
    up here: an update asks nothing, and neither does an install that an agent, a timer or
    a script with nobody at its terminal runs. Enter is a no. On a yes it sets
    `autoMemoryEnabled` to false in Claude Code's user `settings.json` and changes nothing
-   else there: it keeps the file's mode, a symbolic link (it writes the target), and
-   every other key's value; the file is written back from its parsed form, so key order
-   and indentation may change. Without a yes the file stays byte for byte as it was, and
-   setup says nothing. The list names auto memory under what is yours. Setup asks
+   else there. It keeps the file's mode, writes through symbolic links, and preserves
+   any UTF-8 byte-order mark and every other key's value. It writes the settings from
+   their parsed form, so key order and indentation may change. Without a yes the file
+   stays byte for byte as it was and setup says nothing. The list names auto memory
+   under what is yours. Setup asks
    nothing when auto memory is already off (the key is false, or
    `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set), when the file can't be parsed or written,
    when `harnesses` leaves out `claude`, or when neither Claude Code's settings file nor

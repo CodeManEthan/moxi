@@ -22,8 +22,9 @@
    `moxi.choices.ask_own`, which asks only a person who typed the install, and only until
    memory's setup has finished here once: an update asks nothing. It changes the file
    only on a yes, and only that one key: it keeps the file's mode, keeps a symbolic link
-   a link by writing its target, and keeps every other key's value. If the path leads
-   to a different file after the answer, setup writes neither file.
+   a link by writing its target, and keeps any UTF-8 byte-order mark and every other
+   key's value. If the path leads to a different file after the answer, setup writes
+   neither file.
    The file is written back from its parsed form, so key order and indentation may
    change. After a no, no answer, or with nobody there it writes nothing and prints
    nothing: the list the install ends with names auto memory and the command that changes
@@ -55,6 +56,7 @@ are and says that auto memory is not turned back on, naming the key to set in th
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import sys
@@ -249,22 +251,25 @@ def _settings_file(env: Mapping[str, str]) -> str:
     return str(claude_dir / "settings.json")
 
 
-def _load(path: str) -> dict | None:
-    """The parsed settings, or None when the file doesn't exist. Raises `Unreadable`."""
+def _load(path: str) -> tuple[dict | None, bool]:
+    """The parsed settings and whether the file has a UTF-8 byte-order mark.
+
+    A missing file gives None and no mark. Raises `Unreadable` on a read or parse error.
+    """
     try:
         with open(path, "rb") as fh:
             data = fh.read()
     except FileNotFoundError:
-        return None
+        return None, False
     except OSError as exc:
         raise Unreadable(f"{path} can't be read: {exc.strerror or exc}") from None
     try:
-        parsed = json.loads(data.decode("utf-8"))
+        parsed = json.loads(data.decode("utf-8-sig"))
     except (ValueError, UnicodeDecodeError) as exc:
         raise Unreadable(f"{path} can't be parsed: {exc}") from None
     if not isinstance(parsed, dict):
         raise Unreadable(f"{path} doesn't hold a JSON object")
-    return parsed
+    return parsed, data.startswith(codecs.BOM_UTF8)
 
 
 def off_by_variable(env: Mapping[str, str]) -> bool:
@@ -282,9 +287,9 @@ def auto_memory_on(env: Mapping[str, str], data: dict | None) -> bool:
 
 def write_auto_memory(path: str, *, on: bool) -> str:
     """Set `autoMemoryEnabled` to `on` in the settings file at `path`, keeping its mode,
-    its link and every other key's value; a file that doesn't exist is made. Returns the
-    file written (a link's target). Raises `Unreadable` when the file can't be parsed, and
-    OSError when it can't be written."""
+    its link, any UTF-8 byte-order mark and every other key's value. A file that doesn't
+    exist is made. Returns the file written (a link's target). Raises `Unreadable` when
+    the file can't be parsed, and OSError when it can't be written."""
     target = os.path.realpath(path)
     _write_auto_memory(target, on=on)
     return target
@@ -294,15 +299,16 @@ def _write_auto_memory(target: str, *, on: bool) -> None:
     """Read the current settings and write the one key at the resolved target."""
     from moxi import files
 
-    data = _load(target)
+    data, has_bom = _load(target)
     try:
         mode = os.stat(target).st_mode & 0o7777
     except FileNotFoundError:
         mode = 0o600
     data = {} if data is None else data
     data[AUTO_MEMORY_KEY] = on
-    files.atomic_write(target, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
-                       mode=mode)
+    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    encoding = "utf-8-sig" if has_bom else "utf-8"
+    files.atomic_write(target, text.encode(encoding), mode=mode)
 
 
 def _no_claude_code(path: str) -> bool:
@@ -339,7 +345,7 @@ def set_auto_memory(env: Mapping[str, str], *, on: bool) -> tuple[str, bool]:
     if _no_claude_code(path):
         raise NoClaudeCode(f"neither {path} nor its folder exists")
     target = os.path.realpath(path)
-    data = _load(target)
+    data, _ = _load(target)
     if (data is not None and data.get(AUTO_MEMORY_KEY) is False) is not on:
         return target, False
     _write_auto_memory(target, on=on)
@@ -359,7 +365,7 @@ def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
         return True
     target = os.path.realpath(path)
     try:
-        data = _load(target)
+        data, _ = _load(target)
     except Unreadable:
         return True
     if not auto_memory_on(env, data):
@@ -437,7 +443,7 @@ def auto_memory_line(env: Mapping[str, str]):
         return Choice(MODULE, YOURS, off_words, "")
     target = os.path.realpath(path)
     try:
-        data = _load(target)
+        data, _ = _load(target)
     except Unreadable as exc:
         return Choice(MODULE, YOURS, f"Claude Code's auto memory can't be told: {exc}", "")
     on = auto_memory_on(env, data)

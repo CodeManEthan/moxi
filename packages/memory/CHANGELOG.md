@@ -14,7 +14,8 @@
   the reason, including the file or folder to make writable if it lacks write access.
 - `moxi memory auto-memory disable` and `moxi memory auto-memory enable`, new, turn Claude
   Code's auto memory off and back on at any time, without a question. Each sets
-  `autoMemoryEnabled` in Claude Code's user settings file and keeps everything else in it.
+  `autoMemoryEnabled` in Claude Code's user settings file and keeps the other keys and
+  any UTF-8 byte-order mark.
   A file that says so already is left alone. `enable` tells you when
   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` keeps auto memory off all the same. On a machine
   without Claude Code, and where the file can't be parsed or written, they change nothing,
