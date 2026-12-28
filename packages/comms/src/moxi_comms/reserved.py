@@ -1175,7 +1175,8 @@ def _scoped_conflict_row(word, module, why):
         fix_words = "Leave the word in only one module's declaration"
     elif module is None:
         problem = "A scoped sender declaration does not belong to an installed Moxi module"
-        fix_words = "Use a scoped sender declaration from an installed Moxi module"
+        fix_words = ("Remove the Python package that provides this declaration or install "
+                     "it as a Moxi module")
     elif why.startswith("its declaration does not load:"):
         problem = "Comms could not load a module's scoped sender declaration"
         fix_words = "Fix the error in the module's declaration"

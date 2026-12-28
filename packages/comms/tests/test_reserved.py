@@ -492,6 +492,26 @@ def test_a_module_declaring_a_programs_name_is_a_doctor_warning(chain):
     assert rows_[0].fix_command == "moxi doctor"
 
 
+def test_the_doctor_reports_a_malformed_reserved_name(chain):
+    (warning,) = reserved.doctor_rows(declared={"pager": ["two words"]}, words={},
+                                      chain=chain)
+
+    assert warning.problem == "A module declared a name that cannot be used as a reserved name"
+    assert (warning.name, warning.state) == ("reserved", "warn")
+    assert warning.detail == "pager: two words isn't reserved: it isn't a comms name"
+    assert warning.fix_command == "moxi doctor"
+
+
+def test_the_doctor_reports_a_reserved_name_declared_by_two_modules(chain):
+    declared = {"ledger": ["console"], "pager": ["console"]}
+    (warning,) = reserved.doctor_rows(declared=declared, words={}, chain=chain)
+
+    assert warning.problem == "More than one module asked to reserve the same name"
+    assert (warning.name, warning.state) == ("reserved", "warn")
+    assert warning.detail == "a module: console isn't reserved: ledger and pager each declare it"
+    assert warning.fix_command == "moxi doctor"
+
+
 def test_reserved_names_cannot_be_checked_when_the_store_refuses(monkeypatch):
     from moxi_comms.store import StoreRefused
 

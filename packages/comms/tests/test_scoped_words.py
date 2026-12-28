@@ -228,6 +228,34 @@ def test_the_doctor_rows_say_the_word_conflict(chain, monkeypatch):
     assert duplicate.fix_command == "moxi doctor"
 
 
+def test_the_doctor_reports_a_scoped_sender_from_a_package_without_a_module(chain, monkeypatch):
+    declarations = scoped.load(entries=[entry("digest", "x", dist="some-tool")],
+                               found=[found("pager")])
+    monkeypatch.setattr(scoped, "load", lambda gone=None: declarations)
+    (warning,) = reserved.doctor_rows(declared={}, chain=chain)
+
+    assert warning.problem == "A scoped sender declaration does not belong to an installed Moxi module"
+    assert (warning.name, warning.state) == ("scoped", "warn")
+    assert warning.detail == ("a module: the scoped sender word digest isn't declared: "
+                              "its distribution some-tool is no installed Moxi module")
+    assert warning.fix_words == ("Remove the Python package that provides this declaration or "
+                                 "install it as a Moxi module, then run the doctor again")
+    assert warning.fix_command == "moxi doctor"
+
+
+def test_the_doctor_reports_a_scoped_sender_declaration_load_error(chain, monkeypatch):
+    declarations = scoped.load(entries=[entry("digest", ImportError("gone"))],
+                               found=[found("pager")])
+    monkeypatch.setattr(scoped, "load", lambda gone=None: declarations)
+    (warning,) = reserved.doctor_rows(declared={}, chain=chain)
+
+    assert warning.problem == "Comms could not load a module's scoped sender declaration"
+    assert (warning.name, warning.state) == ("scoped", "warn")
+    assert warning.detail == ("pager: the scoped sender word digest isn't declared: "
+                              "its declaration does not load: ImportError: gone")
+    assert warning.fix_command == "moxi doctor"
+
+
 @pytest.mark.parametrize("stale,problem", [
     (False, "Comms could not read a scoped sender token"),
     (True, "Comms read a stale token for a scoped sender"),
