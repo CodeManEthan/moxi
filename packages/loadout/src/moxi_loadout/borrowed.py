@@ -164,7 +164,7 @@ def _grok_skill_reasons(name: str, config: Mapping, rules: tuple[takes.Borrows, 
             if (fields.get("description") and fields.get("name", file.parent.name) == name
                     and _skill_enabled("grok", config, name, file, root=root)):
                 return [f"Grok still reads a skill of this name at {file}{when}. To hide this skill, "
-                        f"set disabled = [{json.dumps(name)}] under [skills] in Grok's config.toml."]
+                        f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml."]
     return []
 
 

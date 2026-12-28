@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tomllib
 from pathlib import Path
 
 import loadout_kit as kit
@@ -162,7 +163,7 @@ def test_grok_warns_when_the_raw_agent_can_lose_its_limits(loadout, extra, warni
 
 @pytest.mark.parametrize(("harness_name", "hint"), [
     ("codex", "[[skills.config]]"),
-    ("grok", 'disabled = ["review"] under [skills]'),
+    ("grok", 'add "review" to disabled under [skills]'),
     ("opencode", "OPENCODE_DISABLE_EXTERNAL_SKILLS=1"),
     ("pi", "--no-skills"),
 ])
@@ -198,7 +199,7 @@ def test_a_user_skill_is_reported_whether_loadout_or_you_placed_it(loadout, tmp_
     out = install.install()
     assert out.code == 0
     reason = _row(out, "skill", "review").reason
-    assert 'disabled = ["review"] under [skills]' in reason
+    assert 'add "review" to disabled under [skills]' in reason
     monkeypatch.setenv("GROK_CLAUDE_SKILLS_ENABLED", "false")
     assert _row(install.status(), "skill", "review").reason == "disabled"
     monkeypatch.delenv("GROK_CLAUDE_SKILLS_ENABLED")
@@ -236,13 +237,32 @@ def test_grok_reads_only_the_first_skill_copy_and_disables_every_copy(loadout, t
         when = " in a trusted project" if project else ""
         assert reason == (
             f"disabled. Grok still reads a skill of this name at {file}{when}. "
-            'To hide this skill, set disabled = ["review"] under [skills] in Grok\'s config.toml.'
+            'To hide this skill, add "review" to disabled under [skills] in Grok\'s config.toml.'
         )
         config.write_text('[skills]\ndisabled = ["review"]\n', encoding="utf-8")
         assert _row(install.status(), "skill", "review").reason == "disabled"
         config.unlink()
         file.unlink()
     assert _row(install.status(), "skill", "review").reason == "disabled"
+
+
+def test_grok_skill_advice_keeps_the_names_already_disabled(loadout):
+    kit.manifest(loadout, '[user]\nskills = ["review", "other"]\n'
+                          'disabled = ["skill:review@grok", "skill:other@grok"]\n')
+    for name in ("review", "other"):
+        kit.skill(paths.home() / ".claude" / "skills", name)
+    config = harness.home("grok") / "config.toml"
+    config.write_text('[skills]\ndisabled = ["other"]\n', encoding="utf-8")
+    out = install.status()
+    assert _row(out, "skill", "other").reason == "disabled"
+    assert 'add "review" to disabled under [skills]' in _row(out, "skill", "review").reason
+    config.write_text('[skills]\ndisabled = ["other", "review"]\n', encoding="utf-8")
+    assert tomllib.loads(config.read_text(encoding="utf-8"))["skills"]["disabled"] == [
+        "other", "review",
+    ]
+    out = install.status()
+    assert _row(out, "skill", "other").reason == "disabled"
+    assert _row(out, "skill", "review").reason == "disabled"
 
 
 @pytest.mark.parametrize(("harness_name", "places"), [
