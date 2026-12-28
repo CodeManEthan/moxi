@@ -26,7 +26,7 @@ from moxi_dev.testing import toml_string, wait_for
 import launcher_fake_turns as fake_turns
 import launcher_starts as starts
 from launcher_fake_harness import Harness, run_child
-from moxi_launcher import (api, catalog, children, cli, first, presets, scratch, skills,
+from moxi_launcher import (api, catalog, children, cli, first, pagehandlers, presets, scratch, skills,
                            slots, store, targets)
 from moxi_launcher import accounts as launch_accounts
 from moxi_launcher.api import LaunchRequest, ReplayRequest
@@ -460,11 +460,13 @@ def test_a_launch_records_the_asking_runs_unit(
     assert env["MOXI_RUN_UNIT"] == f"{unit} 42 100.0"
 
 
-def test_a_queue_reuse_fork_records_the_asking_runs_unit(work, harness, monkeypatch):
+def test_a_queue_reuse_fork_records_the_asking_runs_unit(
+        work, harness, monkeypatch, recyclable_slot):
     monkeypatch.setattr(targets.Headless, "start",
                         lambda self, launch: targets.Started("started", 0))
+    write_presets('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n')
     parent = replace(request(work, target="headless", brief="Build the base."),
-                     stable_prefix=True)
+                     stable_prefix=True, queued=True)
     api.launch(parent)
     fork = replace(parent, request_id="r2", session_id=None, actor="queue",
                    queued=True, reuse=api.Reuse(SID, "fork"))
@@ -472,11 +474,15 @@ def test_a_queue_reuse_fork_records_the_asking_runs_unit(work, harness, monkeypa
     env["MOXI_RUN_UNIT"] = "launcher/queue 42 100.0"
     monkeypatch.setattr(proc, "alive", lambda ident: ident == proc.ProcId(42, 100.0))
 
-    api.launch(fork, env=env)
+    result = api.launch(fork, env=env)
 
     launched = row("r2")
     assert launched.fork_of == SID
     assert launched.values.get("run_unit") == "launcher/queue"
+    assert launched.values["warn_at"] == "30%"
+    assert launched.values["recycle_at_limit"] == "off"
+    assert launched.values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
+    assert not any(line.startswith("recycle_at_limit") for line in result.warnings)
 
 
 @pytest.mark.parametrize("parent", ["parent-request", ""])
@@ -1089,6 +1095,92 @@ def test_a_fork_made_by_hand_keeps_the_children_its_source_launch_recorded(
     api.launch(ReplayRequest(original, fork_of=SID, target="terminal", request_id="r2",
                              actor="ann"))
     assert row("r2").values["children"] == original.values["children"]
+
+
+@pytest.fixture
+def recyclable_slot(monkeypatch):
+    links = slots.links
+    monkeypatch.setattr(slots, "links", lambda name: name in {"slots", "turns", "usage"}
+                        or links(name))
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+    available = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: name != "notes" and available(name))
+
+
+@pytest.mark.parametrize(("target", "defaults", "override", "mark", "relaunch"), [
+    ("slot", True, None, "30%", "relaunch"),
+    ("slot", False, None, "", "off"),
+    ("terminal", True, None, "30%", "off"),
+    ("terminal", False, None, "", "off"),
+    ("headless", True, None, "30%", "off"),
+    ("headless", True, "1.5x", "1.5x", "off"),
+])
+def test_a_hand_fork_uses_the_two_launch_defaults(
+        work, harness, no_exec, recyclable_slot, target, defaults, override, mark, relaunch):
+    api.launch(request(work, warn_at="1x"))
+    if defaults:
+        write_presets('[defaults]\nwarn_at = "30%"\nrecycle_at_limit = "relaunch"\n')
+    asked = ReplayRequest(row(), fork_of=SID, request_id="r2", target=target,
+                          warn_at=override, brief=BRIEF if target == "headless" else None,
+                          handoff_to=str(work / "handoff.md") if target == "headless" else None)
+
+    got = api.preview(asked)
+
+    assert (got.values["warn_at"], got.values["recycle_at_limit"]) == (mark, relaunch)
+    assert got.env.get("MOXI_USAGE_WARN_AT", "") == mark
+    if relaunch == "relaunch":
+        assert got.env["MOXI_USAGE_CROSSING_AT"] == mark
+    lines = [line for line in got.warnings if line.startswith("recycle_at_limit")]
+    assert len(lines) == int(defaults and target != "slot")
+    if lines:
+        assert lines[0] == presets.RELAUNCH_LEFT_OUT.format(
+            problem=f"runs in its {target}, and only a slot launch is relaunched")
+    if target == "terminal":
+        api.launch(asked)
+        assert row("r2").values["recycle_at_limit"] == "off"
+        assert "sources" not in row("r2").values
+        assert api.REQUESTED_LEFT_OUT not in row("r2").values
+
+
+def test_a_helper_fork_only_uses_its_own_marks(work, harness, no_exec, recyclable_slot):
+    api.launch(request(work, warn_at="1x"))
+    write_presets('[defaults]\nwarn_at = "30%"\nrecycle_at_limit = "relaunch"\n')
+    child = api.ChildMark(of=SID, name="helper", lifetime="until-report",
+                          rows={"warn_at": "1.5x"})
+    asked = ReplayRequest(row(), fork_of=SID, request_id="r2", target="slot", child=child)
+
+    got = api.preview(asked)
+
+    assert (got.values["warn_at"], got.values["recycle_at_limit"]) == ("1.5x", "off")
+    assert not any(line.startswith("recycle_at_limit") for line in got.warnings)
+
+
+@pytest.mark.parametrize("left_out", [(), ("recycle_at_limit",)])
+def test_run_again_in_a_slot_reconsiders_defaults_the_launcher_left_out(
+        work, harness, no_exec, recyclable_slot, monkeypatch, left_out):
+    write_presets('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "2x"\n'
+                  'stop_at = "3x"\n')
+    api.launch(replace(request(work, target="terminal"), left_out=left_out))
+    recorded = row()
+    assert recorded.values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
+    assert recorded.values["sources"]["stop_at"] == presets.LEFT_OUT
+    assert recorded.values[api.REQUESTED_LEFT_OUT] == list(left_out)
+
+    handed = pagehandlers.request_of(recorded, slots.links)
+    assert handed["leave_out"] == list(left_out)
+    older = replace(recorded, values_json=json.dumps({
+        k: v for k, v in recorded.values.items() if k != api.REQUESTED_LEFT_OUT}))
+    assert pagehandlers.request_of(older, slots.links)["leave_out"] == [
+        "recycle_at_limit", "stop_at"]
+
+    # The page resolves the slot it was asked to use. Stub the live slot check only.
+    monkeypatch.setattr(targets.Slot, "check", lambda *args, **kwargs: [])
+    again = pagehandlers._again_on(handed, "slot", None, slots.links)
+    assert not isinstance(again, dict), again
+    _, _, resolved, composition, _, _ = again
+    assert resolved.values["recycle_at_limit"] == ("off" if left_out else "relaunch")
+    assert resolved.values["stop_at"] == ("" if left_out else "3x")
+    assert composition.env.get("MOXI_USAGE_CROSSING_AT") == (None if left_out else "2x")
 
 
 @pytest.mark.parametrize("reason, code", [

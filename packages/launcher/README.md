@@ -2622,13 +2622,18 @@ of the shipped catalogs carries one, and a row without one fails the catalog che
   the harness's default when none can be read;
 - `drop`: the rows about who the session is, what its first turn says and how it lives
   and ends (its name, comms identity, directors, who may steer it, posture,
-  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset; of the
-  comms rows, `comms_tools` alone is copied, as the tool lists are;
+  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset. Of the
+  comms rows, the fork copies `comms_tools` alone, along with the tool lists;
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 
-So a fork has no start posture, no brief and no preset. A fork made by hand of a session
-with a comms name takes a comms name of its own, the session's name with `-fork-` and the
+So a fork has no start posture, no inherited brief and no preset. A fork made by hand
+takes `warn_at` and `recycle_at_limit` when set in `[defaults]`. Its own `--warn-at`
+wins. A fork that can't relaunch itself leaves a default relaunch out and says why.
+A helper's fork takes its lifecycle settings from its own child preset.
+
+A fork made by hand of a session with a comms name takes a comms name of its own, the
+session's name with `-fork-` and the
 first eight letters and digits of the fork's request id (`builder@acme` forks as
 `builder-fork-3f2a1b9c@acme`), checked with comms as any launch's name is, so the children
 it keeps (a subconscious that reports to its parent through comms among them) start as in
@@ -2797,8 +2802,8 @@ launcher never clears or compacts a session at a context limit.
   refused; one already in the file is left out of each launch with a warning, since
   `[defaults]` serves every launch, and `presets check` and the table's own line show it
   as a warning. A relaunch or resume of a launch recorded with one comes back with
-  `warn_at` unset and one warning, so the session still comes back; a fork drops its
-  parent's mark as it always does.
+  `warn_at` unset and one warning. A fork drops its parent's mark. A fork made by hand
+  uses the mark in `[defaults]` or one given with `--warn-at`.
 
   **The safety limit on context.** Besides its own mark, every launch is stamped with
   this machine's safety limit, usage's `marks.safety_limit_percent` (0, no limit, as
@@ -5151,6 +5156,9 @@ a new launch and when the tab is shown, and at the press when it is old; an answ
 changed is drawn and the box waits for another press. The launcher checks the resolution
 again before starting, for Run again and for a preset opened by address. A launch that
 can't run again says why (`Can't run again: ...`) with the button off.
+
+Run again keeps the rows you left out. It checks the defaults afresh for the place you
+pick, so running an earlier terminal launch in a slot can pick up a default relaunch.
 
 `/m/ui/box/edit-seat/<seat preset>`, `/m/ui/box/edit-preset/<project preset>` and
 `/m/ui/box/edit-helper/<helper>` open Home with that preset's or helper's side sheet, as

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Forks made by hand take the context warning and self-relaunch settings from
+  `[defaults]`. Home's Run again carries forward the options you left out and
+  reconsiders defaults the earlier launch couldn't use.
 - A `recycle_at_limit = relaunch` in `[defaults]` is left out of a launch whose session
   can't relaunch itself, with one line, and the launch goes on. A queue run and a child
   session leave it out and say nothing, in a slot too. A relaunch typed or set by a

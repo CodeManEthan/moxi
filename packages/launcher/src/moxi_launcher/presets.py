@@ -3292,6 +3292,25 @@ def _settle_recycle(harness: str, values: dict, sources: dict, *, cwd: str | Non
     return []
 
 
+def apply_fork_defaults(harness: str, values: dict, *, cwd: str | None, target: str,
+                        warn_at: str | None, env: Mapping[str, str] | None) -> list[str]:
+    """Apply the two lifecycle defaults a fork made by hand takes, and say what it
+    leaves out. A warning mark given to the fork wins."""
+    offered = catalog.offered(harness, slots.links, target)
+    names = (WARN_AT, RECYCLE_AT_LIMIT) if warn_at is None else (RECYCLE_AT_LIMIT,)
+    defaults = {name: value for name, value in read(env=env).defaults.items()
+                if name in names and name in offered}
+    taken, problems = _check_defaults(defaults, slots.links, launching=True)
+    for problem in problems:
+        if problem.level == ERROR:
+            raise BadPreset(problem)
+    warnings = [defaults_left_out_words(problem) for problem in problems]
+    values.update(taken)
+    sources = dict.fromkeys(taken, DEFAULTS)
+    warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=slots.links)
+    return warnings
+
+
 #: The row holding the mark past which a session may only wrap up.
 STOP_AT = "stop_at"
 #: The warning of a `stop_at` from `[defaults]` on a launch that can't relaunch itself.
