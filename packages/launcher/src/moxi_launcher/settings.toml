@@ -566,7 +566,7 @@ hurts = { when = "off", says = "turns this guard off", confirm = "From each queu
 [watch.enabled]
 type = "bool"
 default = false
-doc = "The launcher's watch's cold-lead check: while on, its timer, every 5 minutes and behind no switch of the core's, tells a round's lead when its launched session has gone cold with work out. Off, it makes no such check. Whether a queue stop is told is watch.queue_stop's alone. On or off, it tells a launch's directors and the operator, once per spell, when keep-warm can't read its session's cache; tells a launch's directors, else the operator, once per model, when its session runs on a model usage can't price; tells whoever leads a launch (a queued run's notify name, else its directors, else the operator), once per rise, when its session is 10 points past this machine's safety limit on context; and tends outside relaunch jobs while relaunch.stuck is restart."
+doc = "The launcher's watch's cold-lead check: while on, its timer, every 5 minutes and behind no switch of the core's, tells a round's lead when its launched session has gone cold with work out. Off, it makes no such check. Whether a queue stop is told is watch.queue_stop's alone. On or off, it tells a launch's directors and the operator, once per spell, when keep-warm can't read its session's cache on two passes running; tells a launch's directors, else the operator, once per model, when its session runs on a model usage can't price; tells whoever leads a launch (a queued run's notify name, else its directors, else the operator), once per rise, when its session is 10 points past this machine's safety limit on context; and tends outside relaunch jobs while relaunch.stuck is restart."
 read = "use"
 needs = "comms"
 label = "Watch the leads"

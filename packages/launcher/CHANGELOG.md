@@ -16,6 +16,10 @@
   with a warning. A `stop_at` from `[defaults]` is left out in the same launches, and a
   queue run or a child session says nothing about that either.
 - A relaunched session gets its waiting handoff pointer again after a clear or resume.
+- A watch pass reads each keep-warm session at the time of that read, so a request made
+  while the pass runs is not a future stamp. An unread cache is recorded on the first
+  pass and told to the launch's directors and the operator on the next pass that still
+  can't read it, once per spell.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits

@@ -3013,11 +3013,14 @@ watcher's log, only when there is something to read:
   `unknown`, or a list not read whole (`unreadable`).
 
 When keep-warm cannot read a session's cache (`unknown`, whatever cache's code, or
-`cache-unloadable`), it also tells the launch's directors and the operator once for that
-unread spell, with cache's code and reason. A successful read closes the spell, so a
-later unread spell is told again. It does not nudge without a clock. The watch reads each
-live keep-warm launch too, so the spell is found even when cache's timer cannot schedule
-an ask.
+`cache-unloadable`), it records an unread spell and tells nobody. The next pass that
+still cannot read that session tells the launch's directors and the operator once for
+that spell, with cache's code and reason. A successful read closes the spell, so a
+later unread spell starts again and is told on its second pass. It does not nudge
+without a clock, so the pass that only records the spell sends no nudge. The watch
+reads each live keep-warm launch at the time of that read, so a request made while the
+pass runs is not a future stamp, and the spell is found even when cache's timer cannot
+schedule an ask.
 
 An ask with nothing to do (no launch holds the session, the act is off, the cache outside
 the window, the session busy or idle) writes nothing and exits 0; an act other than
@@ -4833,7 +4836,8 @@ when its launched session goes cold with work out. The queue's check acts while
 `watch.queue_stop` is on, as shipped (`moxi config set launcher watch.queue_stop false`
 turns it off), and the cold-lead check only while `watch.enabled` is on (`moxi config set
 launcher watch.enabled true`, off as shipped). Every pass also
-reads each live launch keep-warm is on for and tells an unread-cache spell as described
+reads each live launch keep-warm is on for at the time of that read, records an unread
+cache, and tells that spell on the next pass that still can't read it, as described
 under "What a timer ask writes," even while `watch.enabled` is off, and tells a launch's
 directors when its session runs on a model usage can't price (below), on or off too. With
 `relaunch.stuck = "restart"`, every pass also ends and tells stale or overdue outside
