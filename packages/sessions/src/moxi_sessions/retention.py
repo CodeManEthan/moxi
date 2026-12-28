@@ -148,7 +148,7 @@ def _read(path: Path, parse) -> tuple[Any, str | None]:
 
 def _claude(env: Mapping[str, str]) -> Retention:
     path = claude_settings(env)
-    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8")))
+    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8-sig")))
     if reason is None and data is not None and not isinstance(data, dict):
         reason = "does not hold a JSON object"
     file = str(path)
@@ -309,7 +309,7 @@ def _muse(env: Mapping[str, str], *, system: str | None = None) -> Retention:
                          brief="Muse Code: no retention on Windows")
     path = muse_settings(env)
     file = str(path)
-    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8")))
+    data, reason = _read(path, lambda b: json.loads(b.decode("utf-8-sig")))
     if reason is None and data is not None and not isinstance(data, dict):
         reason = "does not hold a JSON object"
     if reason is not None:
