@@ -120,7 +120,7 @@ commands:
   gives its source.
   In `moxi modules --json` the top-level `short_summary` is the core's own line,
   `the core every module builds on`, and each module's object carries its
-  `short_summary` and `shown_on` as declared, empty when not. A catalogue row's
+  `short_summary`, `start_line` and `shown_on` as declared, empty when omitted. A catalogue row's
   `requires` lists the modules it needs outright besides the core (`[]` for none; a row
   without it leaves them unknown). In `moxi modules --available --json` each row's
   `brings` is what installing it here would add beside it, sorted: `requires` followed
