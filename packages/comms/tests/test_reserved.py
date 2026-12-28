@@ -244,6 +244,9 @@ def test_a_name_the_daemon_keeps_is_never_reserved_and_gets_no_row(chain, store,
     assert result.reserved == []
     assert row(name) is None
     assert token_of(store, "pager", name) is None
+    (warning,) = reserved.doctor_rows(declared={"pager": [name]}, words={}, chain=chain)
+    assert warning.problem == "A module asked to reserve a name that Comms keeps"
+    assert warning.fix_command == "moxi doctor"
 
 
 def test_an_unowned_row_is_adopted_by_the_first_module_that_declares_it(chain, store):
@@ -257,14 +260,24 @@ def test_an_unowned_row_is_adopted_by_the_first_module_that_declares_it(chain, s
     assert r["token_hash"] == reserved.token_hash(token_of(store, "launcher", "console"))
 
 
-def test_a_token_the_chain_cant_read_is_reported_and_never_minted_again(chain, store):
+@pytest.mark.parametrize("stale,problem", [
+    (False, "Comms could not read a reserved sender token"),
+    (True, "Comms read a stale token for a reserved sender"),
+])
+def test_a_token_the_chain_cant_read_is_reported_and_never_minted_again(
+        chain, store, *, stale, problem):
     reserved.reconcile(declared=LAUNCHER, chain=chain)
     digest = row("console")["token_hash"]
-    store.delete_secret(reserved.owner("launcher"), reserved.secret_id("console"))
-    rows = reserved.doctor_rows(declared=LAUNCHER, chain=chain)
-    assert [(r.state, r.detail, r.fix) for r in rows] == [(
-        "warn", "comms can't read the token for console from this process's environment",
-        "moxi comms reserved renew console")]
+    owner, sid = reserved.owner("launcher"), reserved.secret_id("console")
+    if stale:
+        store.write_secret(owner, sid, "an-old-token")
+    else:
+        store.delete_secret(owner, sid)
+    (warning,) = reserved.doctor_rows(declared=LAUNCHER, chain=chain)
+    assert warning.state == "warn"
+    assert warning.detail == "comms can't read the token for console from this process's environment"
+    assert warning.problem == problem
+    assert warning.fix_command == "moxi comms reserved renew console"
     assert row("console")["token_hash"] == digest
     reserved.renew("console", chain=chain)
     token = token_of(store, "launcher", "console")
@@ -475,6 +488,39 @@ def test_a_module_declaring_a_programs_name_is_a_doctor_warning(chain):
     rows_ = reserved.doctor_rows(declared={"launcher": ["ticker"]}, chain=chain)
     assert [(r.state, r.detail) for r in rows_] == [
         ("warn", "launcher: ticker isn't reserved: a program registered it")]
+    assert rows_[0].problem == "A module asked to reserve a name that is already in use"
+    assert rows_[0].fix_command == "moxi doctor"
+
+
+def test_reserved_names_cannot_be_checked_when_the_store_refuses(monkeypatch):
+    from moxi_comms.store import StoreRefused
+
+    def refused(**kwargs):
+        raise StoreRefused(comms_db(), "the store could not be opened")
+
+    monkeypatch.setattr(reserved, "reconcile", refused)
+    (row,) = reserved.doctor_rows(declared={}, words={})
+    assert row.state == "warn"
+    assert row.detail == "reserved names weren't checked: the store could not be opened"
+    assert row.problem == "Comms could not open its store to check reserved names"
+    assert row.fix_command is None
+
+
+def test_reserving_names_and_words_reports_tokens_it_could_not_write(chain, monkeypatch):
+    def refuse_write(*args, **kwargs):
+        raise secrets.SecretError("credential storage refused the write")
+
+    monkeypatch.setattr(chain, "put", refuse_write)
+    name, word = reserved.doctor_rows(declared=LAUNCHER, words={"pager": {"digest": "x"}},
+                                       chain=chain)
+    assert (name.state, word.state) == ("fail", "fail")
+    assert (
+        name.problem == "Comms could not save the token needed to reserve a sender name"
+    )
+    assert (
+        word.problem == "Comms could not save the token needed to set up a scoped sender"
+    )
+    assert name.fix_command == word.fix_command == "moxi doctor"
 
 
 def test_comms_own_uninstall_frees_a_programs_name_and_every_send_only_token(

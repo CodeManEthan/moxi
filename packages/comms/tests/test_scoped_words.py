@@ -216,20 +216,34 @@ def test_a_reconcile_names_a_word_in_conflict_and_a_bad_declaration(chain):
 
 
 def test_the_doctor_rows_say_the_word_conflict(chain, monkeypatch):
-    both = {**DIGEST, "ledger": {"digest": "x"}}
+    both = {**DIGEST, "ledger": {"digest": "x"}, "notes": {"Bad": "x"}}
     monkeypatch.setattr(scoped, "load", lambda gone=None: scoped.from_mapping(both))
     rows = reserved.doctor_rows(declared={}, chain=chain)
-    texts = [r.detail for r in rows if r.name == "scoped"]
-    assert "a module: the scoped sender word digest isn't declared: ledger and pager " \
-           "each declare it" in texts
+    broken, duplicate = [r for r in rows if r.name == "scoped"]
+    assert broken.problem == "A module's scoped sender declaration is invalid"
+    assert broken.fix_command == "moxi doctor"
+    assert duplicate.detail == ("a module: the scoped sender word digest isn't declared: "
+                                "ledger and pager each declare it")
+    assert duplicate.problem == "More than one module declared the same scoped sender word"
+    assert duplicate.fix_command == "moxi doctor"
 
 
-def test_the_doctor_says_a_word_token_this_process_cant_read(chain, store, monkeypatch):
+@pytest.mark.parametrize("stale,problem", [
+    (False, "Comms could not read a scoped sender token"),
+    (True, "Comms read a stale token for a scoped sender"),
+])
+def test_the_doctor_says_a_word_token_this_process_cant_read(
+        chain, store, monkeypatch, *, stale, problem):
     monkeypatch.setattr(scoped, "load", lambda gone=None: scoped.from_mapping(DIGEST))
     reserved.reconcile(declared={}, chain=chain)
-    store.delete_secret(reserved.owner("pager"), scoped.secret_id("digest"))
+    owner, sid = reserved.owner("pager"), scoped.secret_id("digest")
+    if stale:
+        store.write_secret(owner, sid, "an-old-token")
+    else:
+        store.delete_secret(owner, sid)
     rows = [r for r in reserved.doctor_rows(declared={}, chain=chain)
             if r.name == "scoped"]
     (row,) = rows
     assert "can't read pager's token for the scoped sender word digest" in row.detail
-    assert row.fix == "moxi comms reserved renew --word digest"
+    assert row.problem == problem
+    assert row.fix_command == "moxi comms reserved renew --word digest"

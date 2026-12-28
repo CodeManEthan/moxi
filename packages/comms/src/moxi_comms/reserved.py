@@ -1031,23 +1031,31 @@ def trace_send(module: str | None, name: str, *, credential: bool, sent: bool,
     import sys
 
     from moxi import doctor
+    from moxi.terminal import pasted_line
 
     try:
         if credential:
             prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "python"
             where = f"the environment of {prog} (pid {os.getpid()})"
             if holder == PROGRAM_HOLDER:
+                command = pasted_line(["moxi", "comms", "send-only", "renew", name])
                 doctor.record(MODULE, f"comms can't read the token for {name} from "
                               f"{where}, where a program sends under it; renew it from "
                               "that environment, not from a shell that reads the chain "
                               "differently", key=record_key(name),
-                              fix=f"moxi comms send-only renew {name}, run where {name} "
-                                  "sends from")
+                              problem="A program could not send because it has no usable "
+                                      "send-only token",
+                              fix_words=f"From the environment that sends under {name}, "
+                                        f"run {command}")
                 return
+            command = pasted_line(["moxi", "comms", "reserved", "renew", name])
             doctor.record(MODULE, f"comms can't read the token for {name} from {where}, "
                           f"where {module} sends under it; renew it from that "
                           "environment if the shell you run this in reads it fine",
-                          key=record_key(name), fix=f"moxi comms reserved renew {name}")
+                          key=record_key(name),
+                          problem="A process could not send because it has no usable "
+                                  "reserved sender token",
+                          fix_words=f"From the environment that sends under {name}, run {command}")
         elif sent:
             doctor.clear(MODULE, record_key(name))
     except Exception as exc:                                       # noqa: BLE001
@@ -1108,20 +1116,25 @@ def doctor_rows(env=None, *, declared=None, words=None, chain=None, proc=None,
                            proc=proc, launches=launches)
     except StoreRefused as exc:
         return [Row(MODULE, "reserved", "warn", f"reserved names weren't checked: "
-                    f"{exc.reason}")]
-    out = [Row(MODULE, "reserved", "warn", f"{module or 'a module'}: {name} isn't "
-               f"reserved: {why}", "moxi doctor runs again after the cause is gone")
+                    f"{exc.reason}",
+                    problem="Comms could not open its store to check reserved names",
+                    fix_words="Resolve the store problem shown in the detail, then run "
+                              "the doctor again")]
+    out = [_reserved_conflict_row(name, module, why)
            for name, module, why in result.conflicts]
     out += [Row(MODULE, "reserved", "fail", f"{module}: {name} isn't reserved: {why}",
-                "check the credential chain, then run moxi doctor")
+                problem="Comms could not save the token needed to reserve a sender name",
+                fix_words="Check where Comms saves tokens, then run the doctor again",
+                fix_command=["moxi", "doctor"])
             for name, module, why in result.failed
             if ("reserved", name) not in result.keyring_failures]
-    out += [Row(MODULE, "scoped", "warn", f"{module or 'a module'}: the scoped sender word "
-                f"{word} isn't declared: {why}",
-                "moxi doctor runs again after the cause is gone")
+    out += [_scoped_conflict_row(word, module, why)
             for word, module, why in result.word_conflicts]
     out += [Row(MODULE, "scoped", "fail", f"{module}: the scoped sender word {word} isn't "
-                f"declared: {why}", "check the credential chain, then run moxi doctor")
+                f"declared: {why}",
+                problem="Comms could not save the token needed to set up a scoped sender",
+                fix_words="Check where Comms saves tokens, then run the doctor again",
+                fix_command=["moxi", "doctor"])
             for word, module, why in result.word_failed
             if ("scoped", word) not in result.keyring_failures]
     tokens = (token_rows(env=env, chain=chain) + _scoped_rows(env, _chain(chain, env))
@@ -1131,6 +1144,48 @@ def doctor_rows(env=None, *, declared=None, words=None, chain=None, proc=None,
                 f"{name} was revoked ({why}), so the name is free")
             for _grant_id, name, why in result.grants_revoked]
     return out
+
+
+def _reserved_conflict_row(name, module, why):
+    from moxi.doctor import Row
+
+    if name in _KEPT or is_auto_name(name):
+        problem = "A module asked to reserve a name that Comms keeps"
+        fix_words = "Choose a different name in the module's declaration"
+    elif _bad_name(name):
+        problem = "A module declared a name that cannot be used as a reserved name"
+        fix_words = "Correct the name in the module's declaration"
+    elif module is None:
+        problem = "More than one module asked to reserve the same name"
+        fix_words = "Leave the name in only one module's declaration"
+    else:
+        problem = "A module asked to reserve a name that is already in use"
+        fix_words = "Choose an unused name or wait until the current holder releases it"
+    return Row(MODULE, "reserved", "warn", f"{module or 'a module'}: {name} isn't "
+               f"reserved: {why}", problem=problem,
+               fix_words=f"{fix_words}, then run the doctor again",
+               fix_command=["moxi", "doctor"])
+
+
+def _scoped_conflict_row(word, module, why):
+    from moxi.doctor import Row
+
+    if module is None and why.endswith(" each declare it"):
+        problem = "More than one module declared the same scoped sender word"
+        fix_words = "Leave the word in only one module's declaration"
+    elif module is None:
+        problem = "A scoped sender declaration does not belong to an installed Moxi module"
+        fix_words = "Use a scoped sender declaration from an installed Moxi module"
+    elif why.startswith("its declaration does not load:"):
+        problem = "Comms could not load a module's scoped sender declaration"
+        fix_words = "Fix the error in the module's declaration"
+    else:
+        problem = "A module's scoped sender declaration is invalid"
+        fix_words = "Correct the module's declaration"
+    return Row(MODULE, "scoped", "warn", f"{module or 'a module'}: the scoped sender word "
+               f"{word} isn't declared: {why}", problem=problem,
+               fix_words=f"{fix_words}, then run the doctor again",
+               fix_command=["moxi", "doctor"])
 
 
 def _scoped_rows(env, chain) -> list:
@@ -1150,8 +1205,8 @@ def _scoped_rows(env, chain) -> list:
         out = [Row(MODULE, "scoped", "warn",
                    f"{qualified} is held ({why}), so {module}'s scoped sender for {parent} "
                    "is in conflict: a send under it is refused",
-                   f"{qualified} stays its holder's; once nothing holds it, {module}'s "
-                   f"scoped sender for {parent} sends again")
+                   problem="A scoped sender cannot send because its name is already in use",
+                   fix_words="Wait until the current holder releases the name, then send again")
                for qualified, parent, _word, module, why in scoped.holders(conn)]
         out += scoped.token_rows(conn, chain, "this process's")
     except sqlite3.Error:
@@ -1198,9 +1253,13 @@ def token_rows(*, env=None, chain=None, context: str = "this process's") -> list
         except SecretError:
             got = None
         if got is None or token_hash(got) != digest:
+            problem = ("Comms could not read a reserved sender token" if got is None
+                       else "Comms read a stale token for a reserved sender")
             out.append(Row(MODULE, "reserved", "warn",
                            f"comms can't read the token for {name} from {context} "
-                           "environment", f"moxi comms reserved renew {name}"))
+                           "environment", problem=problem,
+                           fix_words="Renew the reserved sender's token",
+                           fix_command=["moxi", "comms", "reserved", "renew", name]))
     return list(dict.fromkeys(out))
 
 
@@ -1208,6 +1267,7 @@ def _program_token_rows(chain, name: str, digest, context: str) -> list:
     """The doctor's row for `name`, a program's send-only name, when this process can't
     read its token, or reads a stale copy."""
     from moxi.doctor import Row
+    from moxi.terminal import pasted_line
 
     from .secrets import SecretError
 
@@ -1217,19 +1277,25 @@ def _program_token_rows(chain, name: str, digest, context: str) -> list:
         return [exc.doctor_row()]
     except SecretError as exc:
         return [Row(MODULE, "reserved", "warn", f"comms can't read the token for {name}: "
-                    f"{exc}", "check the credential chain, then run moxi doctor")]
+                    f"{exc}", problem="Comms could not read the token for a program's send-only name",
+                    fix_words="Check where the program's token is stored, then run the doctor again",
+                    fix_command=["moxi", "doctor"])]
     if step is None:
+        command = pasted_line(["moxi", "comms", "send-only", "renew", name])
         return [Row(MODULE, "reserved", "warn",
                     f"comms can't read the token for {name} from {context} environment; "
                     "a program registered it, and sends under it from its own",
-                    f"moxi comms send-only renew {name}, run where {name} sends from, "
-                    "if that environment can't read it either")]
+                    problem="This process cannot find the token for a program's send-only name",
+                    fix_words=f"If the program cannot read its token either, run {command} "
+                              "from the program's environment")]
     if digest is not None and token_hash(value) == digest:
         return []
     return [Row(MODULE, "reserved", "warn",
                 f"{_shadow(step, name)} holds a stale token for {name}, which {context} "
                 "environment reads first",
-                f"remove that stale copy; renew {name} only where it sends from")]
+                problem="This process reads a stale token for a program's send-only name first",
+                fix_words=f"Remove the stale copy from the location shown, and renew {name} "
+                          "only where it sends from")]
 
 
 __all__ = ["ACTIVE", "CONFLICT", "UNOWNED", "UNKNOWN", "MODULE_HOLDER", "PROGRAM_HOLDER",

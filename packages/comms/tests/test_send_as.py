@@ -58,7 +58,13 @@ def test_a_token_this_process_cant_read_leaves_a_record_for_the_doctor(console):
     assert "comms can't read the token for console from the environment of" in \
         record["text"]
     assert f"pid {os.getpid()}" in record["text"]
-    assert record["fix"] == "moxi comms reserved renew console"
+    assert record["problem"] == (
+        "A process could not send because it has no usable reserved sender token"
+    )
+    assert record["fix"] == (
+        "From the environment that sends under console, run moxi comms reserved renew console"
+    )
+    assert "fix_command" not in record
     reserved.renew("console", chain=secrets.from_config())
     assert key not in doctor_records()
     api.send_as("pager", "console", ["main@proj-a"], "x")

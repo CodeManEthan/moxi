@@ -170,6 +170,9 @@ def test_the_doctor_reports_a_parent_in_conflict(rig, client):
     assert row.detail == ("lead-digest is held (a live session holds it), so pager's "
                           "scoped sender for lead is in conflict: a send under it is "
                           "refused")
+    assert row.problem == "A scoped sender cannot send because its name is already in use"
+    assert row.fix_words == "Wait until the current holder releases the name, then send again"
+    assert row.fix_command is None
 
 
 def test_mail_queued_before_the_word_for_a_name_nothing_holds_is_dropped(rig):

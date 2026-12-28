@@ -233,6 +233,8 @@ def test_locked_keyring_is_one_doctor_warning_across_reserved_and_scoped(profile
     assert "unlock the desktop keyring" in row.fix and "renew" not in row.fix
     conflict, = [each for each in rows if each.name != "keyring"]
     assert "operator isn't reserved" in conflict.detail
+    assert conflict.problem == "A module asked to reserve a name that Comms keeps"
+    assert conflict.fix_command == "moxi doctor"
 
 
 def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_sends(
@@ -246,7 +248,12 @@ def test_a_programs_name_whose_token_this_process_cant_read_says_renew_where_it_
     (row,) = reserved.token_rows(chain=secrets.build(["env"], env={}))
     assert row.state == "warn"
     assert "a program registered it, and sends under it from its own" in row.detail
-    assert row.fix.startswith("moxi comms send-only renew ticker, run where ticker sends")
+    assert row.problem == "This process cannot find the token for a program's send-only name"
+    assert row.fix_words == (
+        "If the program cannot read its token either, run moxi comms send-only renew ticker "
+        "from the program's environment"
+    )
+    assert row.fix_command is None
 
 
 def test_a_stale_copy_of_a_programs_token_is_named_by_the_step_that_holds_it(profile):
@@ -266,7 +273,31 @@ def test_a_stale_copy_of_a_programs_token_is_named_by_the_step_that_holds_it(pro
     assert row.detail.startswith("the keychain (service moxi-comms, user "
                                  "send-only:comms/send-only/ticker) holds a stale token "
                                  "for ticker")
-    assert row.fix == "remove that stale copy; renew ticker only where it sends from"
+    assert row.problem == "This process reads a stale token for a program's send-only name first"
+    assert row.fix_words == (
+        "Remove the stale copy from the location shown, and renew ticker only where it sends from"
+    )
+    assert row.fix_command is None
+
+
+def test_the_daemon_records_why_it_could_not_open_the_store(monkeypatch):
+    from test_send_as import doctor_records
+
+    from moxi_comms import daemon, record, store
+
+    def refuse(*args, **kwargs):
+        raise store.StoreRefused(store.path(), "the files cannot be moved")
+
+    monkeypatch.setattr(record, "open_record", refuse)
+    with pytest.raises(SystemExit, match="the files cannot be moved"):
+        daemon.main([])
+    entry = doctor_records()[daemon.STORE_RECORD]
+    assert entry["text"].startswith("the daemon didn't start: ")
+    assert entry["problem"] == "The Comms delivery daemon did not start because it could not open its store"
+    assert entry["fix_command"] == ["moxi", "comms", "migrate", "--dry-run"]
+    assert entry["fix"] == (
+        "Check what the store upgrade would do. Run: moxi comms migrate --dry-run"
+    )
 
 
 def test_the_policy_directors_and_a_warning_for_each_not_provisioned(tmp_path):

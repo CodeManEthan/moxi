@@ -614,10 +614,13 @@ def token_rows(conn, chain, context: str) -> list:
         except SecretError:
             got = None
         if got is None or token_hash(got) != row["token_hash"]:
+            problem = ("Comms could not read a scoped sender token" if got is None
+                       else "Comms read a stale token for a scoped sender")
             out.append(Row(MODULE, "scoped", "warn",
                            f"comms can't read {row['module']}'s token for the scoped "
-                           f"sender word {word} from {context} environment",
-                           f"moxi comms reserved renew --word {word}"))
+                           f"sender word {word} from {context} environment", problem=problem,
+                           fix_words="Renew the scoped sender's token",
+                           fix_command=["moxi", "comms", "reserved", "renew", "--word", word]))
     return list(dict.fromkeys(out))
 
 
@@ -651,6 +654,7 @@ def trace_send(module: str, word: str, *, credential: bool, sent: bool) -> None:
     import sys
 
     from moxi import doctor
+    from moxi.terminal import pasted_line
 
     from .release import MODULE
 
@@ -658,11 +662,14 @@ def trace_send(module: str, word: str, *, credential: bool, sent: bool) -> None:
         if credential:
             prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else "python"
             where = f"the environment of {prog} (pid {os.getpid()})"
+            command = pasted_line(["moxi", "comms", "reserved", "renew", "--word", word])
             doctor.record(MODULE, f"comms can't read {module}'s token for the scoped "
                           f"sender word {word} from {where}, where {module} sends under "
                           "it; renew it from that environment if the shell you run this "
                           "in reads it fine", key=record_key(word),
-                          fix=f"moxi comms reserved renew --word {word}")
+                          problem="A process could not send because it has no usable "
+                                  "scoped sender token",
+                          fix_words=f"From the environment that sends under {word}, run {command}")
         elif sent:
             doctor.clear(MODULE, record_key(word))
     except Exception as exc:                                       # noqa: BLE001
