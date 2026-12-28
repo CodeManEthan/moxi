@@ -16,7 +16,7 @@ import sys
 import time
 
 import pytest
-from conftest import WINDOWS_ACL, wait_until, widen_to_everyone, write_config
+from conftest import WINDOWS_ACL, FakeClock, wait_until, widen_to_everyone, write_config
 from moxi_dev.testing import toml_string
 
 from moxi import exit as moxi_exit
@@ -295,7 +295,7 @@ def test_the_counter_outlives_a_trim_to_empty(gw):
     last = post(gw, channel, "two")
     assert gw.trim(retain_days=0) == 0, "0 disables trimming"
     gw.clock = lambda: time.time() + 100 * 86400        # a hundred days pass
-    assert gw.trim() == 2
+    assert gw.trim(retain_days=90) == 2
     assert gw.history(channel) == []
     after = post(gw, channel, "three")
     assert int(after.id) > int(last.id) > int(first.id)
@@ -485,9 +485,32 @@ def test_retention_drops_what_is_past_the_window_and_keeps_the_rest(gw):
 
     assert gw.trim(retain_days=0) == 0
     assert len(gw.history(channel)) == 2
-    assert gw.trim() == 1                       # the default is 90 days
+    assert gw.trim(retain_days=90) == 1
     assert [m.id for m in gw.history(channel)] == [recent.id]
     assert gw.get_message(ancient.id) is None
+
+
+@pytest.mark.parametrize("retain_days", [None, 90])
+def test_the_daemon_trims_old_messages_at_boot_only_with_a_day_limit(retain_days):
+    if retain_days is not None:
+        write_config(None, f"[local]\nretain_days = {retain_days}\n")
+    clock = FakeClock()
+    record = record_mod.open_record(role="daemon")
+    daemon = daemon_mod.Daemon(record, clock=clock, start_trim_thread=False)
+    try:
+        record.clock = clock
+        channel = record.create_channel("#names")
+        old = post(record, channel, "old mail")
+        clock.advance(365 * 86400)
+        recent = post(record, channel, "recent mail")
+
+        daemon.start()
+
+        assert (record.get_message(old.id) is None) is (retain_days is not None)
+        assert record.get_message(recent.id) is not None
+    finally:
+        daemon.stop()
+        record.close()
 
 
 def test_the_daemon_trims_at_boot_and_only_where_there_is_a_record(rig):
@@ -714,7 +737,7 @@ def test_local_is_one_of_two_backends_and_open_record_returns_it(monkeypatch, tm
         assert isinstance(opened, LocalRecord)
         assert opened.path == tmp_path / "elsewhere.db"
         assert not hasattr(opened, "role")        # selection accepts it; record does not use it
-        assert opened.retain_days == 90
+        assert opened.retain_days == 0
     finally:
         opened.close()
 
@@ -748,7 +771,7 @@ def test_the_retention_has_one_owner():
     from moxi_comms import local_record
 
     assert local_record.RETAIN_DAYS == config.LOCAL_RETAIN_DAYS == \
-        config.schema().keys["local.retain_days"].default == 90
+        config.schema().keys["local.retain_days"].default == 0
 
 
 def test_the_cli_opens_the_local_record_in_process(monkeypatch, tmp_path):

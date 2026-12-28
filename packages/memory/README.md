@@ -51,6 +51,8 @@ reading them later, run `moxi memory old-sessions disable`.
 | `moxi memory old-sessions enable` | read sessions from before memory was set up too, starting in the background now (below) |
 | `moxi memory old-sessions disable [--remove]` | leave sessions from before memory was set up out from now on; what was read stays, unless `--remove` takes it out too (below) |
 | `moxi memory old-sessions remove [--yes]` | once they are off, take what was read of them out of memory (below) |
+| `moxi memory auto-memory disable` | turn Claude Code's own auto memory off, by setting `autoMemoryEnabled` to false in its settings file (Setup, below) |
+| `moxi memory auto-memory enable` | turn Claude Code's auto memory back on (Setup, below) |
 | `moxi memory status [--json]` | print the index's state (below) |
 | `moxi memory export [--root DIR] [--to DIR] [--no-push]` | write one project's past sessions, redacted again, to its export folder, and commit and push it (below) |
 | `moxi memory import DIR` | build the index from a project's export instead of from transcripts (below) |
@@ -1351,7 +1353,10 @@ longer open it.
 - **Pi**: sessions gives no retention entry for it, so setup and the doctor print no line
   for Pi.
 
-Setup prints these lines for each harness, and the doctor's `retention` row repeats them.
+sessions' setup prints these lines for each harness, and the doctor's `retention` row
+repeats them (`moxi doctor sessions`, or `moxi doctor memory` for the harnesses memory
+reads). memory's own setup says only that nothing outlives a harness's cleanup, and names
+`moxi doctor sessions`.
 
 ## Recall
 
@@ -1470,26 +1475,37 @@ day old.
 
 ## Setup
 
-`moxi install memory` brings turns, sessions and secrets, which memory requires, runs
-memory's setup and asks about its timer, then offers the comms and launcher extras.
-Memory setup asks about Claude Code's auto memory when it applies. In order, setup:
+`moxi install memory` brings turns, sessions and secrets, which memory requires, and runs
+memory's setup. It can ask one question, about Claude Code's auto memory, because a yes
+changes a file that was yours before Moxi. Everything else takes its default without a
+question, and the install ends with a list of what is on, what is yours and what is off,
+with the command that changes each (`moxi modules --choices memory` shows it again). In
+order, setup:
 
 1. **Counts the sessions in each harness root and archive folder** sessions finds, main
    sessions only, or says why a root has none and which archive folders don't answer. When it finds Codex sessions that weren't started through
    turns, it says a catch-up walk reads such a session, and that no walk can read one
    Codex compresses first. While the timer is off, it says how to enable hourly walks.
-2. **Says how long each harness keeps transcripts** (above). It changes no retention
-   setting.
-3. **Offers to turn Claude Code's auto memory off.** When `autoMemoryEnabled` isn't false
-   in Claude Code's user `settings.json` and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` isn't set,
-   it says Moxi isn't meant to run beside a second memory tool, and asks. On a yes it sets
-   that one key to false and keeps the file's mode, a symbolic link (it writes the
-   target), and every other key's value; the file is written back from its parsed form, so
-   key order and indentation may change, which it says before it asks. It won't write a
-   file it can't parse, and says why. With no yes it prints the key to set. When auto
-   memory is already off it says nothing. Skipped when `harnesses` leaves out `claude`,
-   and on a machine with no Claude Code, where neither its settings file nor its folder
-   exists.
+2. **Says that nothing outlives a harness's own cleanup** unless a copy is in an archive
+   folder, and what an archive folder does. `moxi doctor sessions` says how long each
+   harness keeps its files (above), and sessions' own setup prints it. Setup changes no
+   retention setting.
+3. **Asks whether to turn Claude Code's auto memory off.** Claude Code keeps its own
+   memory as well, and Moxi isn't meant to run beside a second one. Setup asks only you,
+   when you typed the install at your own terminal, and only the first time memory is set
+   up here: an update asks nothing, and neither does an install that an agent, a timer or
+   a script with nobody at its terminal runs. Enter is a no. On a yes it sets
+   `autoMemoryEnabled` to false in Claude Code's user `settings.json` and changes nothing
+   else there. It keeps the file's mode, writes through symbolic links, and preserves
+   any UTF-8 byte-order mark and every other key's value. It writes the settings from
+   their parsed form, so key order and indentation may change. Without a yes the file
+   stays byte for byte as it was and setup says nothing. The list names auto memory
+   under what is yours. Setup asks
+   nothing when auto memory is already off (the key is false, or
+   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set), when the file can't be parsed or written,
+   when `harnesses` leaves out `claude`, or when neither Claude Code's settings file nor
+   its folder exists. A yes that can't be written says why, and the install says that
+   memory's setup failed.
 4. **Records when memory was set up here**, the first time only. Where that can't be
    recorded it says why, reads nothing and exits 1. On an update this can turn old sessions
    off (Old sessions, above), which setup then says.
@@ -1499,13 +1515,41 @@ Memory setup asks about Claude Code's auto memory when it applies. In order, set
    from an export, or an update that just turned old sessions off. This step asks nothing,
    whether or not someone is at the keyboard.
 
-Right after setup, `moxi install` asks whether to turn the `ingest` timer on, default no
-(sessions that run no turns hooks, such as Claude Desktop's Cowork sessions, are searched
-only after a catch-up walk); `moxi config set memory ingest.timer.enabled true` turns it
-on later.
+You can turn Claude Code's auto memory off or back on at any time:
+
+```sh
+moxi memory auto-memory disable
+moxi memory auto-memory enable
+```
+
+The typed command is the yes, so neither asks. Each sets that one key, to false or to
+true, and keeps the rest of the file as setup's yes does; `disable` makes the file where
+Claude Code has a folder and no `settings.json` yet. Where the file says so already, the
+command says that and leaves it alone. `enable` adds that auto memory stays off while
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set. Both exit 1, with the reason and nothing
+changed, on a machine with no Claude Code and where the file can't be parsed or written.
+They work whatever `harnesses` names.
+
+In the list, memory's lines are:
+
+- **Reading your past sessions**, on unless `ingest.old_sessions` is off, when it reads
+  "Reading sessions from before memory was installed" under what is off.
+  `moxi memory old-sessions disable` and `enable` change it (Old sessions, above).
+- **Claude Code's auto memory**, under what is yours, on or off, with the command that
+  turns it off or back on. While `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, or the settings
+  file can't be parsed, the line gives the reason without a command. If the file can't
+  be written, the list names the file or folder to make writable. The line is omitted
+  on a machine with no Claude Code or when `harnesses` leaves out `claude`.
+- **Hourly catch-up read**, the `ingest` timer, which an install leaves off (sessions that
+  run no turns hooks, such as Claude Desktop's Cowork sessions, are searched only after a
+  catch-up walk); `moxi config set memory ingest.timer.enabled true` turns it on.
+
+An install adds no extra either: the list names comms, the launcher and the others that
+aren't installed, and `moxi install memory --with <extra>` adds one.
 
 `moxi uninstall memory` leaves Claude Code's settings as they are and says so: auto memory
-stays off if setup turned it off. With `--purge` it removes the index (the `index`
+stays off if you turned it off, and the uninstall names the key to set to turn it back on,
+since `moxi memory auto-memory` goes with memory. With `--purge` it removes the index (the `index`
 folder in memory's cache folder), which a reindex can make again, and offers to remove the
 session table, which can't be made again.
 

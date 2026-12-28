@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 from moxi_dev.testing import toml_string
 from conftest import write_config
 
-from moxi_sessions import doctor
+from moxi_sessions import archived, doctor
 from moxi_sessions.testing import CodexRollout, OpenCodeDb, write_imports
 
 THREAD = "0190c000-0000-7000-8000-0000000c0de1"
@@ -30,14 +32,8 @@ def home(tmp_path, monkeypatch):
 
 
 def by_name() -> dict[str, doctor.Row]:
-    """The root rows by name, without the `cowork` row, the `archives` row (see
-    `test_archives.py`), the `retention` row (see `test_retention.py`), the shell tails,
-    the `uploads` row (see `test_upload_formats.py`), the `guard` row (see
-    `test_guard.py`), the `cut list` row and the `cloud` row (see
-    `test_cloud_doctor.py`)."""
-    return {row.name: row for row in doctor.rows()
-            if row.name not in ("cowork", "archives", "retention", "shell tails", "uploads",
-                                "guard", "cut list", "cloud")}
+    """The harness root rows by name."""
+    return {row.name: row for row in doctor.rows() if row.name in doctor.HARNESSES}
 
 
 def test_the_rows_are_the_cores_doctor_rows():
@@ -55,12 +51,70 @@ def test_one_row_per_harness_off_when_no_root_is_there(home):
         ("sessions", "grok", "off"), ("sessions", "antigravity", "off"),
         ("sessions", "pi", "off"), ("sessions", "copilot", "off"),
         ("sessions", "cowork", "off"), ("sessions", "archives", "off"),
+        ("sessions", "older sessions index", "off"),
+        ("sessions", "older sessions walk", "off"),
         ("sessions", "retention", "ok"),
         ("sessions", "shell tails", "off"),
         ("sessions", "uploads", "off"),
         ("sessions", "guard", "off"), ("sessions", "cut list", "off"),
         ("sessions", "cloud", "off")]
     assert str(home / ".claude" / "projects") in rows[0].detail
+
+
+@pytest.fixture
+def archive_key(home, own_config):
+    root = home / "backup"
+    write_config(own_config, f"[claude]\narchives = [{toml_string(str(root))}]\n")
+    return archived.ArchiveKey("claude", str(root))
+
+
+def test_older_sessions_doctor_does_not_start_a_walk(archive_key):
+    index, walk = doctor._older_sessions_rows()
+    assert index.state == walk.state == "off"
+    assert f"{archive_key.root} is waiting for its first walk" in walk.detail
+    assert not archived.path().exists()
+
+
+def test_older_sessions_doctor_reads_index_and_progress(archive_key, monkeypatch):
+    assert archived.sync_archives((archive_key,))
+    now = 1793613600.0
+    monkeypatch.setattr(doctor, "time", SimpleNamespace(time=lambda: now))
+    with closing(archived.connect()) as conn:
+        assert archived.reserve_walk(conn, archive_key, "first", now)
+        assert archived.write_batch(conn, archive_key, "first", (), 3, now)
+        index, walk = doctor._older_sessions_rows()
+        assert index.state == walk.state == "ok"
+        assert "is reading (3 files seen)" in walk.detail
+
+        now += archived.HUNG_S
+        _, walk = doctor._older_sessions_rows()
+        assert walk.state == "warn"
+        assert "stopped making progress" in walk.detail
+
+        archived.finish_walk(conn, archive_key, "first", unreadable_count=1)
+        _, walk = doctor._older_sessions_rows()
+        assert walk.state == "warn"
+        assert "is ready (3 files seen)" in walk.detail
+        assert "Last completed walk" in walk.detail
+        assert "Unreadable files or folders: 1" in walk.detail
+
+        assert archived.reserve_walk(conn, archive_key, "retry", now)
+        archived.finish_walk(conn, archive_key, "retry", reason="the folder did not answer")
+        _, walk = doctor._older_sessions_rows()
+        assert walk.state == "warn"
+        assert "the folder did not answer" in walk.detail
+        assert "Last completed walk" in walk.detail
+
+
+@pytest.mark.parametrize("contents", [b"", b"not a database"])
+def test_older_sessions_doctor_leaves_an_unreadable_index_in_place(archive_key, contents):
+    assert archived.configured_archives() == (archive_key,)
+    archived.path().parent.mkdir(parents=True, exist_ok=True)
+    archived.path().write_bytes(contents)
+    index, walk = doctor._older_sessions_rows()
+    assert index.state == walk.state == "warn"
+    assert str(archived.path()) in index.detail
+    assert archived.path().read_bytes() == contents
 
 
 def test_readable_roots_are_ok(home):

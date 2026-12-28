@@ -1862,23 +1862,32 @@ def _guard_problems(event: str, text: str, python: str, runner: str,
 
 
 #: Each name this module hands out for another module -> the module it comes from. This
-#: includes the package exports, the added-data reader, the reader of what a push sends,
+#: includes the package exports, the added-data reader, the push reader and scanner,
 #: supporting names from repo's committer, git hooks, project resolver and commit-proof
 #: reader, and one from the core's git call.
 REEXPORTS = {
     **_PACKAGE_EXPORTS,
     "Added": "moxi_repo.added",
+    "BlobReadError": "moxi_repo.push_scan",
     "CommitProof": "moxi_repo.proof_read",
     "FileChange": "moxi_repo.added",
     "NotARepo": "moxi_repo.gitconf",
     "Outgoing": "moxi_repo.outgoing",
+    "OversizedBlob": "moxi_repo.push_scan",
     "PATHSPEC_VARS": "moxi.git",
     "ProjectUnavailable": "moxi_repo.projects",
     "Proof": "moxi_repo.proof_read",
+    "PushFinding": "moxi_repo.push_scan",
+    "PushScan": "moxi_repo.push_scan",
     "ReadError": "moxi_repo.added",
+    "Scan": "moxi_repo.push_scan",
     "ScanError": "moxi_repo.added",
+    "ScanMatch": "moxi_repo.push_scan",
+    "ScanPlace": "moxi_repo.push_scan",
     "SpecError": "moxi_repo.committer",
     "Unanswered": "moxi_repo.outgoing",
+    "blob_contents": "moxi_repo.push_scan",
+    "blob_sizes": "moxi_repo.push_scan",
     "comment_prefix": "moxi_repo.commit_rules",
     "identity": "moxi_repo.added",
     "in_parts": "moxi_repo.outgoing",
@@ -1888,11 +1897,13 @@ REEXPORTS = {
     "parse_patch": "moxi_repo.added",
     "quote_arg": "moxi_repo.run",
     "read_added": "moxi_repo.added",
+    "read_blobs": "moxi_repo.push_scan",
     "reads_anonymously": "moxi_repo.anonymous",
     "redacted": "moxi_repo.outgoing",
     "resolve_project": "moxi_repo.projects",
     "resolve_repo": "moxi_repo.gitconf",
     "saved_spec": "moxi_repo.committer",
+    "scan_push": "moxi_repo.push_scan",
     "shown_url": "moxi_repo.outgoing",
 }
 

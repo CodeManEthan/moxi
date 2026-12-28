@@ -7,10 +7,18 @@ the shared reader of what a push or index adds. Interface 4 adds a `Spec`'s `doc
 `timer` and the group `moxi.repo.specs`, in which a module answers for its spec's words,
 and the reader of what a push sends, ``outgoing``. Interface 5 adds a declaration's
 `reasons` and `Outcome.refuse`'s `reason`, `file` and `history_line`, which the git hooks'
-history keeps.
+history keeps. Interface 6 adds batch blob reads and `scan_push`, which hands a push's
+whole changed blobs, commit messages and new names to a caller's scan.
 """
 
-INTERFACES = frozenset({1, 2, 3, 4, 5})
+INTERFACES = frozenset({
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+})
 API = "moxi_repo.api"
 CLI = "moxi_repo.cli:main"
 SUMMARY = "Git hooks run as declared pieces, and the one shared committer."

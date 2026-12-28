@@ -1,6 +1,7 @@
 """`moxi memory`: the search lines and the read line under them, exit codes and the
 incomplete-answer lines, `ingest` and `reindex` returning at once, and `status`."""
 
+import codecs
 import contextlib
 import io
 import json
@@ -628,3 +629,176 @@ def test_status_preserves_the_completed_newer_read_as_old_sessions_reopen(capsys
     doc = json.loads(out)
     assert doc["first_read"] is True and doc["filling"] is None
     assert doc["old_sessions"] == {"state": "reading", "before": None, "kept": 0}
+
+
+# -- auto-memory --------------------------------------------------------------------------
+
+@pytest.fixture
+def claude_settings():
+    """Claude Code's user settings file in the test's own home; nothing is there yet."""
+    return os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "settings.json")
+
+
+def write_claude_settings(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(data if isinstance(data, str) else json.dumps(data))
+    os.chmod(path, mode)
+
+
+def test_auto_memory_disable_and_enable_set_the_one_key(capsys, claude_settings):
+    import stat
+
+    data = {"theme": "dark", "nested": {"a": [1, 2.5, None]}, "autoMemoryEnabled": True,
+            "zeta": "z"}
+    write_claude_settings(claude_settings, data, mode=0o640)
+    code, out, err = memory(capsys, "auto-memory", "disable")
+    assert code == 0 and not err
+    assert out == ("Claude Code's auto memory is off: autoMemoryEnabled is false in "
+                   f"{os.path.realpath(claude_settings)}.\n")
+    assert json.load(open(claude_settings)) == dict(data, autoMemoryEnabled=False)
+    code, out, err = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and not err
+    assert out == ("Claude Code's auto memory is on: autoMemoryEnabled is true in "
+                   f"{os.path.realpath(claude_settings)}.\n")
+    assert json.load(open(claude_settings)) == data
+    if sys.platform != "win32":  # Windows keeps no POSIX mode bits
+        assert stat.S_IMODE(os.stat(claude_settings).st_mode) == 0o640
+
+
+def test_auto_memory_verbs_keep_a_utf8_bom(capsys, claude_settings):
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    with open(claude_settings, "wb") as fh:
+        fh.write(codecs.BOM_UTF8 + b'{"theme":"dark"}')
+
+    for verb, on in (("disable", False), ("enable", True)):
+        code, out, err = memory(capsys, "auto-memory", verb)
+        assert code == 0 and not err
+        assert f"autoMemoryEnabled is {str(on).lower()} in " in out
+        with open(claude_settings, "rb") as fh:
+            written = fh.read()
+        assert written.startswith(codecs.BOM_UTF8)
+        assert json.loads(written.decode("utf-8-sig")) == {
+            "theme": "dark", "autoMemoryEnabled": on,
+        }
+
+
+@pytest.mark.usefixtures("needs_symlinks")
+def test_auto_memory_writes_the_target_of_a_link(capsys, claude_settings, tmp_path):
+    target = tmp_path / "dotfiles" / "claude-settings.json"
+    write_claude_settings(str(target), {"theme": "dark"})
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    os.symlink(target, claude_settings)
+    for verb, value in (("disable", False), ("enable", True)):
+        assert memory(capsys, "auto-memory", verb)[0] == 0
+        assert os.path.islink(claude_settings)
+        assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": value}
+
+
+@pytest.mark.usefixtures("needs_symlinks")
+def test_auto_memory_writes_the_target_it_read(capsys, claude_settings, tmp_path, monkeypatch):
+    from moxi_memory import setup
+
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    write_claude_settings(str(first), {"theme": "dark"})
+    write_claude_settings(str(second), {"theme": "light"})
+    before = second.read_bytes()
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    os.symlink(first, claude_settings)
+    load = setup._load
+
+    def retarget(path):
+        data = load(path)
+        if os.path.samefile(claude_settings, first):
+            os.unlink(claude_settings)
+            os.symlink(second, claude_settings)
+        return data
+
+    monkeypatch.setattr(setup, "_load", retarget)
+    assert memory(capsys, "auto-memory", "disable")[0] == 0
+    assert json.loads(first.read_bytes()) == {"theme": "dark", "autoMemoryEnabled": False}
+    assert second.read_bytes() == before
+
+
+@pytest.mark.parametrize("verb, text", [
+    ("disable", '{"autoMemoryEnabled":false,   "theme": "dark"}'),
+    ("enable", '{"autoMemoryEnabled":true,   "theme": "dark"}'),
+    ("enable", '{  "theme": "dark"}')])
+def test_auto_memory_leaves_a_file_that_says_so_already(capsys, claude_settings, verb, text):
+    write_claude_settings(claude_settings, text)
+    before = (open(claude_settings, "rb").read(), os.stat(claude_settings).st_mtime_ns)
+    code, out, err = memory(capsys, "auto-memory", verb)
+    assert code == 0 and not err
+    assert f"is {'off' if verb == 'disable' else 'on'} already" in out
+    assert "Nothing was changed" in out
+    assert (open(claude_settings, "rb").read(),
+            os.stat(claude_settings).st_mtime_ns) == before
+
+
+def test_auto_memory_where_claude_codes_dir_exists_without_settings(
+        capsys, claude_settings):
+    os.makedirs(os.path.dirname(claude_settings))
+    code, out, _ = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and "on already" in out and not os.path.lexists(claude_settings)
+    code, out, _ = memory(capsys, "auto-memory", "disable")
+    assert code == 0 and "auto memory is off" in out
+    assert json.load(open(claude_settings)) == {"autoMemoryEnabled": False}
+
+
+@pytest.mark.parametrize("verb", ["disable", "enable"])
+def test_auto_memory_without_claude_code_makes_no_dir(capsys, claude_settings, verb):
+    code, out, err = memory(capsys, "auto-memory", verb)
+    assert code == 1 and not out
+    assert f"moxi memory auto-memory {verb}: nothing was changed" in err
+    assert "Claude Code isn't here" in err and claude_settings in err
+    assert not os.path.lexists(os.path.dirname(claude_settings))
+
+
+@pytest.mark.parametrize("verb", ["disable", "enable"])
+def test_auto_memory_refuses_a_file_it_cant_parse(capsys, claude_settings, verb):
+    write_claude_settings(claude_settings, '{"autoMemoryEnabled": false,')
+    before = open(claude_settings, "rb").read()
+    code, out, err = memory(capsys, "auto-memory", verb)
+    assert code == 1 and not out
+    assert "nothing was changed" in err and "can't be parsed" in err
+    assert open(claude_settings, "rb").read() == before
+
+
+def test_auto_memory_says_why_a_file_was_not_written(capsys, claude_settings, monkeypatch):
+    write_claude_settings(claude_settings, {"theme": "dark"})
+    before = open(claude_settings, "rb").read()
+
+    def refused(*args, **kw):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(files, "atomic_write", refused)
+    code, out, err = memory(capsys, "auto-memory", "disable")
+    assert code == 1 and not out
+    assert "nothing was changed" in err and "Permission denied" in err
+    assert open(claude_settings, "rb").read() == before
+
+
+def test_auto_memory_enable_says_that_the_variable_keeps_it_off(capsys, claude_settings,
+                                                                monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    write_claude_settings(claude_settings, {"autoMemoryEnabled": False})
+    code, out, _ = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and json.load(open(claude_settings)) == {"autoMemoryEnabled": True}
+    assert "stays off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set" in out
+    assert "autoMemoryEnabled is true in" in out and "auto memory is on" not in out
+    code, out, _ = memory(capsys, "auto-memory", "enable")
+    assert code == 0 and "stays off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set" in out
+    assert "nothing was changed" in out
+    # disable still writes its key: the variable may go tomorrow.
+    code, out, _ = memory(capsys, "auto-memory", "disable")
+    assert code == 0 and json.load(open(claude_settings)) == {"autoMemoryEnabled": False}
+
+
+def test_auto_memory_asks_nobody_and_works_where_claude_is_no_harness_of_memorys(
+        capsys, claude_settings, monkeypatch):
+    core_config.set_value("memory", "harnesses", ["codex"], by="test")
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("it asked"))
+    write_claude_settings(claude_settings, {"theme": "dark"})
+    assert memory(capsys, "auto-memory", "disable")[0] == 0
+    assert json.load(open(claude_settings)) == {"theme": "dark", "autoMemoryEnabled": False}

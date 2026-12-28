@@ -46,8 +46,15 @@
   picks which), bound to this process so it ends when this process ends. `capped_argv`
   is that command line for a caller that execs into it, `capped_here` says what cap can
   end this process, `cap_policy` reads the core's `memory_cap.*` settings, and `reap`
-  ends every Moxi scope whose waiter is gone. These come from `moxi._cap` and
-  `moxi._reap`, loaded at first use.
+  ends every Moxi scope whose waiter is gone. `suggested_cap` gives the memory limit to
+  suggest for one agent session on this machine (`SuggestedCap`), or says that none can
+  be made here. These come from `moxi._cap` and `moxi._reap`, loaded at first use.
+- `memory_kills` lists the processes the kernel ended for memory in one scope since a
+  time, each (`MemoryKill`) with its pid, name, time and whether the scope's own limit,
+  another group's or the whole machine did it; its answer (`MemoryKills`) also says
+  whether systemd-oomd ended the unit, and whether the system's log could be read: on
+  macOS and Windows it says there is no such log. `KillLog` holds the calls it makes.
+  These come from `moxi._kills`, loaded at first use.
 
 psutil is imported only inside the functions that use it, so importing this module is
 cheap.
@@ -2556,11 +2563,13 @@ def _pairs(entries) -> dict[str, str]:
     return env
 
 
-# The cap's names, from `moxi._cap` and `moxi._reap`, loaded at their first use so that
-# importing this module stays cheap.
+# The cap's names, from `moxi._cap`, `moxi._kills` and `moxi._reap`, loaded at their
+# first use so that importing this module stays cheap.
 _CAP_NAMES = {"Cap": "_cap", "CapError": "_cap", "CapPlan": "_cap", "HeldCap": "_cap",
-              "Policy": "_cap", "cap_plan": "_cap", "cap_policy": "_cap",
-              "capped_argv": "_cap", "capped_here": "_cap", "Reaped": "_reap",
+              "KillLog": "_kills", "MemoryKill": "_kills", "MemoryKills": "_kills",
+              "Policy": "_cap", "SuggestedCap": "_cap", "cap_plan": "_cap",
+              "cap_policy": "_cap", "capped_argv": "_cap", "capped_here": "_cap",
+              "memory_kills": "_kills", "suggested_cap": "_cap", "Reaped": "_reap",
               "reap": "_reap"}
 
 
@@ -2581,5 +2590,7 @@ __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EX
            "alive", "children", "end_tree", "process_env", "cmdline", "lower_priority",
            "status", "parent",
            "Cap",
-           "CapError", "CapPlan", "HeldCap", "Policy", "Reaped", "cap_plan",
-           "cap_policy", "capped_argv", "capped_here", "reap"]
+           "CapError", "CapPlan", "HeldCap", "KillLog", "MemoryKill", "MemoryKills",
+           "Policy", "Reaped", "SuggestedCap", "cap_plan",
+           "cap_policy", "capped_argv", "capped_here", "memory_kills", "reap",
+           "suggested_cap"]

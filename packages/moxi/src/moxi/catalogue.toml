@@ -54,7 +54,7 @@ requires = ["turns"]
 [[module]]
 name = "fleet"
 distribution = "moxi-fleet"
-summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start"
+summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, with its launch instructions or at start"
 requires = ["turns"]
 
 [[module]]

@@ -58,11 +58,12 @@ def launched(monkeypatch):
     conn = store.connect()
 
     def launch(*, values=None, target="slot", harness="claude", session_id=SID,
-               request_id="r1"):
+               request_id="r1", child_of=None, child=None, fork_of=None):
         store.insert(conn, request_id=request_id, by="ann", harness=harness, target=target,
                      cwd="/work", values={"model": "opus", **(values or {})},
                      argv=["claude"], env={}, posture="operator", session_id=session_id,
-                     slot="3", identity="planner")
+                     slot="3", identity="planner", child_of=child_of, child=child,
+                     fork_of=fork_of)
 
     yield launch
     conn.close()
@@ -129,6 +130,33 @@ def test_no_row_where_the_setting_alone_would_not_ask_it(launched, monkeypatch, 
         monkeypatch.setattr(handoffs, "handoff_dir", homeless)
     launched(values=values, target=target, harness=harness)
     assert rows(Turns(endpoint(code, session_id))) == []
+
+
+def test_a_child_or_a_queue_run_is_told_to_set_relaunch_in_its_preset(launched):
+    from moxi_launcher import queue_store
+
+    launched(child_of="parent-sid", child="sub")
+    [row] = rows(Turns(endpoint()))
+    assert ('recycle_at_limit = "relaunch" in its preset, which a fresh launch takes'
+            in row.detail)
+    assert "[defaults]" not in row.detail
+
+    launched(request_id="r-fork", session_id="7b1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4e",
+             fork_of="old-sid", child="sub")
+    [row] = rows(Turns(endpoint(
+        session_id="7b1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4e")))
+    assert "[defaults]" not in row.detail
+
+    launched(request_id="r-queue", session_id="8c1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4f")
+    conn = store.connect()
+    job = queue_store.add(conn, job_id="job-1", by="ann", work="build", harness="claude",
+                          chain="build", notify=None, cwd="/work", brief="go",
+                          settings={})
+    queue_store.update(conn, job.seq, request_id="r-queue")
+    conn.close()
+    [row] = rows(Turns(endpoint(session_id="8c1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4f")))
+    assert 'recycle_at_limit = "relaunch" in its preset,' in row.detail
+    assert "[defaults]" not in row.detail
 
 
 def test_no_row_without_turns(launched, monkeypatch):

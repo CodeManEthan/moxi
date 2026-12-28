@@ -88,14 +88,20 @@ package name stops it there, before any step runs. Then, in order:
    static steps' allow files `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`,
    and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's generated
    `build-stamp.txt` picks nothing. Any other root path, the web toolchain's other files
-   and a root file added later among them, picks every package. No dependent is added.
+   and a root file added later among them, picks every package.
+
+   The default scoped check also picks test files of dependents whose suites are outside
+   the pick above. It looks for imports, distribution names and matching `touches`
+   marks (`moxi_dev.readers`). From a test helper it follows the imported names
+   and the code that runs on import. The finder skips `conftest.py`. The merge queue's
+   wider check covers the core's dependents, the tests of the core and moxi-dev,
+   other packages' browser tests, and reads the source does not show.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
-   `packages/moxi-dev/` picks every package, but `CHECK_TABLE`, a file no step reads,
-   picks only `moxi-dev`; a path under `packages/`
-   outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
-   name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
-   every package. A page's generated `build-stamp.txt` picks its package. Then every
+   `packages/moxi-dev/` picks every package. A path under `packages/` outside every
+   member, and every root path but those `READ_BY` and `PICKS_NOTHING` name, the lock,
+   root `pyproject.toml` and `tools/web/client.d.ts` among them, picks every package.
+   A page's generated `build-stamp.txt` picks its package. Then every
    package that depends on a picked one, by its declared dependencies or optional
    dependencies, is picked too, and so on until nothing is added: a plain path filter
    would skip a dependent's tests and its contract check. Last, each package whose
@@ -238,14 +244,20 @@ package name stops it there, before any step runs. Then, in order:
    check sweeps what earlier runs left in memory or in the short roots
    (`moxi_dev.temp.sweep`) at its start, after each suite's pytest returns and at its
    end, and prints a line for each sweep that removed something.
+
+   After the touched suites, each dependent package's added files run in one session
+   with the same workers and bound. The check prints each file and why it ran. The
+   sessions run even when the touched suites stand on earlier passes.
 8. Read each suite's durations (the kit writes them), keep the commit's record and find
-   the newest record on `main` to compare with (`moxi_dev.durations`).
+   the newest record on `main` to compare with (`moxi_dev.durations`). Sessions of added
+   files earn no package pass and contribute no commit durations.
 9. Print one summary line, the last line of the output: the commit, the packages (with a
    list, then `skipped <package>@<commit>` for each package that stood, or `skipped
    none`), the lock, tag, reference, name, Ruff, release, pronoun, machine-text,
    shown-time, read, stamp, web, sync, starts and lint results, each package's tests and
    seconds (and `without its browser tests` where
-   Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
+   Chromium couldn't start), the added sessions' results and seconds under `readers:`
+   when any ran, `timed held <n>` with the number of timed tests the suites
    held back (`timed none` when they held none, `timed not run` when the suites never
    ran), the tests' own seconds with the slowest 5 %'s share of them and the delta
    against main, where the tests kept their temp (`temp disk`, with the reason when the
@@ -303,12 +315,14 @@ with one line naming the packages, the sync, the lint and the exit code: 1 when 
 or a package's lint failed, 2 when the workspace can't be read or a PATH is in no
 package. It runs no lock check, static step, stamp or test.
 
-`--pick` reads the workspace and the changed paths as step 3 does, with the same
-`--with-dependents` the check takes, so it names exactly the packages that check runs. It
-prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders
-under `packages/` in the workspace's order, and runs no step: a workflow reads it to run
-only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and nothing
-on stdout when the workspace or the base can't be read.
+`--pick` reads the workspace and the changed paths as step 3 does. It prints one JSON
+line and runs no check steps. `packages` gives the picked packages' folders under
+`packages/` in workspace order, the list the workflows use for their jobs.
+`readers` gives the added files, each with its `package`, package-relative `file`, and
+`reads` listing the touched `package` and the kind of read (`via`). With
+`--with-dependents`, `readers` is empty and `packages` holds the wider pick. It exits 0,
+or 2 with the reason on stderr and nothing on stdout when the workspace or the base
+can't be read.
 
 `--ignore PATH`, which may be given more than once, goes with `--pick` alone (with any
 other mode it is a usage error). Each changed path equal to a PATH, as git names it from
@@ -340,7 +354,7 @@ import sys
 import threading
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
@@ -348,7 +362,7 @@ from moxi import config, git, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, reads, refs,
+from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, readers, reads, refs,
                ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
@@ -553,10 +567,8 @@ def load_workspace(root: Path) -> list[Package]:
 
 # The check's own distribution. Every package lists it in its dev group, so picking
 # ignores edges to it. A change to it touches it alone; with the dependents, it picks
-# every package, but for `CHECK_TABLE`, which picks only it. No step reads that file:
-# it stays while open branches add rows to it, and goes once none does.
+# every package.
 CHECK_DIST = "moxi-dev"
-CHECK_TABLE = "packages/moxi-dev/renames.tsv"
 
 # Root paths that hold no package's code, tests or declarations: a change to one picks
 # no package (the whole-tree steps still read it), unless `READ_BY` names it. Any other
@@ -629,8 +641,12 @@ def test_file_args(package: Package, names: Sequence[str],
     if unknown:
         raise CheckError(f"{option} names no test file of {package.dir}: "
                          f"{', '.join(unknown)}")
-    paths = [os.path.join("tests", name) for name in given]
+    paths = _test_paths(given)
     return paths if names else [f"--ignore={path}" for path in paths]
+
+
+def _test_paths(names: Sequence[str]) -> list[str]:
+    return [str(Path("tests", name)) for name in names]
 
 
 
@@ -647,7 +663,7 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
 
     A path under a member's folder touches that member, except a page's generated
     `build-stamp.txt`, which touches nothing in the touched pick and its member with the
-    dependents. One in `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under
+    dependents. One in `CHECK_DIST` picks every package. A path under
     `packages/` outside every member touches nothing, and with the dependents picks every
     package. A root path touches the package `READ_BY` names, nothing when its first part
     is in `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick (the
@@ -660,7 +676,7 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
             member = frozenset({parts[1]})
             if path == stamp.stamp_path(parts[1]):
                 return Touch(frozenset(), member)
-            if by_dir[parts[1]].dist == CHECK_DIST and path != CHECK_TABLE:
+            if by_dir[parts[1]].dist == CHECK_DIST:
                 return Touch(member, None)
             return Touch(member, member)
         return Touch(frozenset(), None)
@@ -691,17 +707,22 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
         picked_dirs |= reach
     picked = {package.dist for package in packages if package.dir in picked_dirs}
     if with_dependents:
-        grew = True
-        while grew:
-            grew = False
-            for package in packages:
-                if (package.dist not in picked
-                        and (package.requires - {CHECK_DIST}) & picked):
-                    picked.add(package.dist)
-                    grew = True
-        picked |= {package.dist for package in packages
-                   if (package.dev_requires - {CHECK_DIST}) & picked}
+        picked = dependent_dists(packages, picked)
     return [package for package in packages if package.dist in picked]
+
+
+def dependent_dists(packages: Sequence[Package], picked: set[str]) -> set[str]:
+    """Follow runtime dependencies to their closure, then include dev readers once."""
+    picked = set(picked)
+    grew = True
+    while grew:
+        grew = False
+        for package in packages:
+            if package.dist not in picked and (package.requires - {CHECK_DIST}) & picked:
+                picked.add(package.dist)
+                grew = True
+    return picked | {package.dist for package in packages
+                     if (package.dev_requires - {CHECK_DIST}) & picked}
 
 
 class GitError(CheckError):
@@ -953,6 +974,9 @@ def suite_tiers(changed: Sequence[str] | None) -> str:
 #: a plain run deselects (moxi_dev.testing's tiers), less the browser tier.
 WITH_BROWSER = "not slow and not build and not live"
 
+# Reader files can lift their marked install tests but never run browser tests.
+_READER_MARKS = f"not browser and {WITH_BROWSER}"
+
 #: Run in the check's environment: exits 0 when Playwright's Chromium starts, else
 #: prints why on its last line of stderr.
 CHROMIUM_PROBE = """\
@@ -1012,6 +1036,8 @@ class Result:
     #: (package, passed, seconds); passed is None under --finding when no test there
     #: carries the finding.
     suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
+    #: Results of sessions that ran only dependent test files.
+    reader_suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
     #: The packages whose browser tests were left out, Chromium not starting.
     no_browser: list[str] = field(default_factory=list)
     #: The packages whose test run the check ended at its bound.
@@ -1091,6 +1117,11 @@ class Result:
             timed = f"held {self.timed}" if self.timed else "none"
         skipped = ("" if self.skipped is None else
                    f"skipped {', '.join(self.skipped) or 'none'} | ")
+        reader_results = ", ".join(
+            f"{name} {word[ok]} {secs:.1f}s"
+            + (" ended at its bound" if name in self.cut else "")
+            for name, ok, secs in self.reader_suites)
+        reader_text = f"readers: {reader_results} | " if reader_results else ""
         return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | "
@@ -1098,7 +1129,8 @@ class Result:
                 f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | starts {self.starts} | "
-                f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
+                f"lint {self.lint_text()} | {suites} | {reader_text}"
+                f"timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
                 f"total {self.seconds:.1f}s | exit {self.code}")
 
@@ -1186,8 +1218,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
           sweep: Sweep | None = None) -> Result:
     """Run the check's steps on the workspace at `root`; the result holds the exit code.
-    Without `full` it runs the packages the change touches, with `with_dependents` those
-    and every package that depends on one (`pick`). With `static`, run only the
+    The default scoped check runs the touched suites and the dependent files that read
+    them. With `with_dependents` it runs the touched suites and their dependents' suites
+    (`pick`). With `static`, run only the
     whole-tree static steps (`_Steps.static`), which start no test, so it chooses no temp
     and sweeps nothing. `target` names the tip the change lands on, where that isn't
     `base`'s. `named` checks exactly those packages (`--package`), `left_out`
@@ -1253,6 +1286,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                            changed=changed, findings=findings, base=base or "main",
                            target=target,
                            file_args=file_args,
+                           add_readers=(changed is not None
+                                        and not (with_dependents or named or left_out
+                                                 or packages or findings or file_args)),
                            with_dependents=with_dependents, is_named=given is not None,
                            probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep), standing=standing, listing=listed)
@@ -1341,6 +1377,7 @@ class _Steps:
     base: str = "main"
     target: str | None = None                 # --target; None: the tip of `base`
     file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
+    add_readers: bool = False
     with_dependents: bool = False
     #: Whether `--package` named the packages: the web step then reads no changed paths.
     is_named: bool = False
@@ -1404,8 +1441,13 @@ class _Steps:
             return False
         running = [package for package in chosen
                    if package.dir not in self.standing or package.dir in self.listing]
-        passed = self.suites(running, venv, suite_env)
-        failed = {name for name, suite_ok, _ in result.suites if suite_ok is False}
+        added: dict[str, list[readers.File]] = {}
+        if self.add_readers and self.changed:
+            for one in readers.pick(root, self.packages, chosen, self.changed):
+                added.setdefault(one.package, []).append(one)
+        passed = self.suites(running, venv, suite_env, added=added)
+        failed = {name for name, suite_ok, _ in (*result.suites, *result.reader_suites)
+                  if suite_ok is False}
         # Under --full a failed static step or lint lets the suites run with ok False.
         self.is_bound_only = (ok and not passed and bool(result.cut)
                               and failed <= set(result.cut))
@@ -1461,8 +1503,9 @@ class _Steps:
         return env
 
     def suites(self, chosen: Sequence[Package], venv: Path,
-               suite_env: Mapping[str, str]) -> bool:
-        """Each picked package's tests, every timed test held back, then the durations;
+               suite_env: Mapping[str, str], *,
+               added: Mapping[str, Sequence[readers.File]]) -> bool:
+        """The picked suites, then the dependent files, with every timed test held back;
         True when every suite passed (and, under --finding, some package had a test that
         carries it, or held one)."""
         run, result = self.run, self.result
@@ -1479,7 +1522,8 @@ class _Steps:
         runs: dict[str, tuple[bool | None, dict | None]] = {}
         result.timed = 0
         browsers = self.browsers(chosen, venv, suite_env)
-        for package in chosen:
+        for package in (*chosen, *(p for p in self.packages if p.dir in added)):
+            reader_files = added.get(package.dir, ())
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
             journal = durations_journal(where)
@@ -1490,8 +1534,11 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
+            if reader_files:
+                args, extra = ("-m", _READER_MARKS), {LEAVE_OUT_ENV: "browser"}
             command = suite_command(
-                package, venv, self.suite_workers(package), suite_env,
+                package, venv, self.workers if reader_files else self.suite_workers(package),
+                suite_env,
                 browser_args=args,
                 browser_env=extra,
                 durations_file=where,
@@ -1501,6 +1548,12 @@ class _Steps:
             files = self.listing.get(package.dir) if package.dir in self.standing else None
             if files:
                 result.listing_only.append(package.dir)
+            if reader_files:
+                for one in reader_files:
+                    why = ", ".join(f"{reason.package} via {reason.via}" for reason in one.reads)
+                    print(f"moxi-dev check: reader {package.dir}/{one.file} reads {why}",
+                          flush=True)
+                files = _test_paths([one.file.removeprefix("tests/") for one in reader_files])
             code: int | None
             try:
                 code = run([*command.argv, *self.file_args, *(files or ())], command.cwd,
@@ -1526,7 +1579,8 @@ class _Steps:
                 passed = False
             elif code == NO_TESTS and (self.findings or held or files):
                 passed = None
-            result.suites.append((package.dir, passed, time.monotonic() - began))
+            suite_results = result.reader_suites if reader_files else result.suites
+            suite_results.append((package.dir, passed, time.monotonic() - began))
             ok = ok and passed is not False
             ran = ran or passed is True
             if not files:
@@ -1983,9 +2037,11 @@ def print_pick(root: Path, base: str, *, with_dependents: bool = False,
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         return 2
     left_out = set(ignore)
-    chosen = pick(members, [path for path in changed if path not in left_out],
-                  with_dependents=with_dependents)
-    shown: dict[str, list[str]] = {"packages": [package.dir for package in chosen]}
+    paths = [path for path in changed if path not in left_out]
+    chosen = pick(members, paths, with_dependents=with_dependents)
+    added = () if with_dependents else readers.pick(root, members, chosen, paths)
+    shown = {"packages": [package.dir for package in chosen],
+             "readers": [asdict(file) for file in added]}
     if ignore:
         shown["ignored"] = [path for path in changed if path in left_out]
     print(json.dumps(shown), flush=True)

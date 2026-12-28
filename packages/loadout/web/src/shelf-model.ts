@@ -3,7 +3,7 @@
 // of a row and the page header's summary. No DOM.
 
 import type { ItemSummary, ItemsRead, KeptCopy, StraySummary, View, ViewItem } from "./feed.ts";
-import { cellsOf, harnessCounts, indexRows, isUnsupported, itemsView, shortOf } from "./items-model.ts";
+import { cellsOf, disabledDetail, harnessCounts, indexRows, isUnsupported, itemsView, shortOf } from "./items-model.ts";
 import type { CellView, RowIndex } from "./items-model.ts";
 import { keptLines, parseId } from "./job-model.ts";
 import { itemUseKey, strayUseKey } from "./use-model.ts";
@@ -121,14 +121,17 @@ function rowOf(item: ViewItem, summary: ItemSummary | undefined, view: View,
   const cells = listedCells(item, view, index);
   const given = gets(item, view, cells);
   const project = item.scope === "user" ? null : item.scope;
-  const notes = [limitNote(item, given, view), partlyNote(cells, view)].filter((note) => note !== null);
+  const details = cells.filter((cell) => view.shown.includes(cell.harness))
+    .flatMap((cell) => cell.rows.map(disabledDetail));
+  const notes = new Set([limitNote(item, given, view), ...details, partlyNote(cells, view)]
+    .filter((note) => note !== null));
   return {
     key: keyOf(item.scope, item.kind, item.name), scope: item.scope, kind: item.kind,
     name: item.name, kind_word: item.kind === "skill" ? null : kindWord(item.kind),
     description: summary?.description ?? null,
     description_chars: summary?.description_chars ?? 0,
     changed_at: summary?.changed_at ?? null, uncommitted: summary?.uncommitted ?? false,
-    gets: given, note: notes.length === 0 ? null : notes.join(" · "),
+    gets: given, note: notes.size === 0 ? null : [...notes].join(" · "),
     dimmed: show !== null && !given.includes(show), project, stray: null, use: null,
   };
 }

@@ -7,7 +7,7 @@ import type { ToggleChange } from "/m/ui/client.js";
 
 import { bounded } from "./agents-model.ts";
 import {
-  countAnswer, CountRequests, countedRows, firstRows, HOME_WORDS, ownWords, pressOff,
+  countAnswer, countOff, CountRequests, countedRows, firstRows, HOME_WORDS, ownWords, pressOff,
   problemWords, roomWords, rowWords, textsAnswer, totalWords, unlistedWords,
 } from "./start-cost-model.ts";
 import type { Count, CountAnswer, OffList, StartLaunch, StartName, StartRow, TextsAnswer } from "./start-cost-model.ts";
@@ -144,12 +144,13 @@ export class LauncherStartCost extends LitElement {
     this.#keepFocus(previous);
   }
 
+  /** Asked with the list the switches show. A null own is the defaults' list. */
   #ask(reason: "launch" | "now"): void {
-    if (this.#readingTexts || this.launch === null) return;
+    if (this.#readingTexts || this.launch === null || this.texts?.state !== "up") return;
     this.#launchMark = JSON.stringify(this.launch);
     this.#offMark = JSON.stringify(this.own);
     this.pending = true;
-    this.#requests.ask(this.launch, this.own, reason);
+    this.#requests.ask(this.launch, countOff(this.own, this.texts.off), reason);
   }
 
   #answered(answer: CountAnswer): void {

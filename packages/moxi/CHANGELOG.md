@@ -3,6 +3,15 @@
 ## Unreleased
 
 - The module catalogue lists Tracker as unreleased.
+- `moxi.proc.memory_kills(scope_path, since)` lists the processes the kernel ended for
+  memory in one scope since a time, read from the system's log on Linux: each with its
+  pid, name, time and whether the scope's own limit, another group's or the whole
+  machine did it. With `unit=` it says whether systemd-oomd ended the unit. Its answer
+  says when the log could not be read or starts later than the time asked for, and on
+  macOS and Windows that there is no such log. `moxi.proc.suggested_cap()` gives the
+  memory limit to suggest for one agent session on this machine (a sixth of its memory,
+  at least 4096 MiB, in steps of 512 MiB, and half of that for swap), or says that none
+  can be made here. Nothing calls either yet but `moxi-dev`, and no setting changes.
 - Doctor explains memory cap, memory gate and registered Python environment problems
   in plain language, with commands shown separately where they can run on their own.
   New records of failed service or socket restarts carry their own explanation.

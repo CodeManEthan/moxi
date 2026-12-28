@@ -384,14 +384,31 @@ the environment the launch gives Grok (its `GROK_HOME` counts). The launch and i
 warn, and still start, when no guard runs there ("No Moxi guards run in this Grok launch:
 <reason>. Run moxi install turns."), when turns isn't installed or is too old to say, and
 when a guard that is on isn't named by the hook ("The <name> guard doesn't run in this
-Grok launch: ..."). A launch over ACP isn't asked and never warns: turns' ACP host judges
-its calls. With turns' hook in place Grok asks once in each new folder whether you trust
-it, and a slot has nobody to answer, so a slot launch sets `GROK_FOLDER_TRUST=0` (the
-catalog's `trust_env`), over a value of your own too: Grok trusts that folder for this
-launch alone and writes nothing. The launch record's `trust` and the preview's
-`folder trust:` line say so, and that any Grok started from the session's shell inherits
-it, trusting its folder's project hooks and MCP servers too. A terminal, headless or ACP
-launch never sets it. Where an administrator locks folder trust on, Grok still asks.
+Grok launch: ..."). Turns' ACP host judges calls over ACP.
+
+Moxi trusts a new folder for one terminal, slot or headless Grok launch by setting
+`GROK_FOLDER_TRUST=0`. The launch record and the preview's `folder trust:` line show
+the choice. Moxi reads Grok's `trusted_folders.toml` and leaves the choice to Grok if
+you took back trust for that folder or Moxi can't read the record. The launch prints
+the reason. Moxi leaves the record untouched. If you only answered no to Grok's
+question, Grok saved no choice and Moxi still treats the folder as new.
+
+Trust a folder from the Sessions page for an ACP launch. Moxi replaces your exported
+`GROK_FOLDER_TRUST` when it trusts a folder and removes it when it leaves the choice
+to Grok, including over ACP. Grok can therefore ask in a Moxi launch even if your
+export would suppress the question when you type `grok` yourself.
+
+The session's shell inherits the trust variable when Moxi sets it. If you start
+another Grok from that shell in a different folder, it inherits the variable too and
+can load that folder's project hooks and MCP servers. To see the trust question in a
+new folder, type `grok` from your own shell. Where an administrator locks folder
+trust on, Grok still asks.
+
+Grok windows Moxi starts without a comms name run outside Grok's shared leader so
+turns' hooks can run. Background runs end with the window, and it keeps its sessions
+separate from your other Grok windows. Give the launch a comms name for a leader of
+its own. Grok's `features.shared_daemon` and administrator settings alongside
+`--no-leader` are untested.
 
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
@@ -1201,9 +1218,10 @@ unset launcher defaults.<row>` change one key, as the page does. The block holds
 a launch on this machine takes (a row or value whose module is missing or whose condition
 fails here is left out), each under its catalog group, or `start` for a row with none
 (`cwd`, `project`, `brief`, `brief_file`, `target`, `slot`). A change is checked by the row's own check alone: its type, the values
-offered here, a refused, unknown or retired name or value. A value that fails only on
-some launches, such as `recycle_at_limit = "relaunch"` without `target = "slot"`, is
-written, and its row shows what a launch with no preset will meet. Keys launches refuse
+offered here, a refused, unknown or retired name or value. `recycle_at_limit = "relaunch"`
+is written wherever slots run. The row's own description says which launches leave a
+default out. Where slots don't run, `moxi config set` takes the value with a warning,
+and no launch is refused for it. Keys launches refuse
 or leave out (an owned row, `takes_policy_directors`, a typo, a retired row) sit first,
 under `needs a fix`, and can only be cleared. A key set for a row this machine doesn't
 offer is kept as it is and not shown; a hand edit clears it. The write changes one key
@@ -1307,6 +1325,27 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Writes in my name
+
+Set `writing_skill` in an approved agent's preset, or pass `--writing-skill` when you
+launch it. In the preset sheet, open **Instructions** and fill in **Writes in my name**.
+Use the skill's name or its folder path. For example, a seat could set
+`writing_skill = "write-as-anna"` and keep its main rules in `write-as-anna/SKILL.md`.
+Leave the field empty to start without writing rules. The setting applies on this
+computer only. Cloud sessions do not get the skill.
+
+The launcher adds the main page after the seat's standing instructions. It gives the
+whole page up to 6,000 characters, subject to the available start space on hosted
+Codex. If the page exceeds that space, the launcher names the file so the agent can
+read it. A relaunch or fork keeps the setting and reads the current page.
+
+A Markdown page can name where its rules apply with a `place:` line in its front matter.
+For example, `applications.md` with `place: drafts` names the project's
+`drafts/applications/` folder. When the project has a notes folder, the agent gets
+the drafts path and the page names at startup. The launch and `moxi launcher preview`
+point out invalid `place:` lines, existing drafts folders without pages, and limits
+on startup delivery. This setting gives the agent instructions to follow.
+
 ### Tool limits
 
 Two rows limit what a session may do, a child preset's included. `tool_limit` is `none`
@@ -1373,10 +1412,11 @@ own environment.
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
-launch that doesn't set it starts as it always does. In New agent, switch a text off in
-**At its start** to leave it out. The form saves the whole list when it differs from your
-defaults, including an empty list when you switch everything back on. In a preset it is
-a list, and on the command line one name each time:
+launch that doesn't set it starts as it always does. In New agent, and on a saved agent's
+side sheet, switch a text off in **At its start** to leave it out. The presets file still
+holds a list, and the command line still takes one name. The form saves the whole list
+when it differs from your defaults, including an empty list when you switch everything
+back on.
 
 ```toml
 [seat.reviewer]
@@ -1402,8 +1442,8 @@ program on the start list still runs; only its text stays out. The others share 
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
   takes that session's list.
 - An agent without comms' text isn't told that other agents' messages are information, not
-  orders. Leave `machines` on unless `remote` is on the start list, since remote's text
-  then tells the agent how to use a test machine.
+  orders. Leave `machines` on for an agent that should know your machines and how to run
+  a check on one.
 
 The row needs no module and is stamped on every harness, under turns'
 `START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
@@ -2244,9 +2284,8 @@ handoff:
 
     Handoff waiting: <path> (<date>). Read it before other work, then run: moxi launcher handoff take <path>
 
-then shown one line for each other seat's waiting handoff in the same folder (newest
-first, at most 5, then how many more). A session with no key gets only those lines.
-Showing a handoff picks nothing, so the pointer comes back at every start of the seat
+A session with no waiting handoff of its own gets no pointer. Showing a handoff picks
+nothing, so the pointer comes back at every start of the seat
 until the handoff is taken, given to a launch, or a newer handoff of the key is. A handoff
 given to a launch that ended `failed` still waits. A handoff an older launcher marked as
 shown stays picked. To place the launcher's `moxi-handoff` skill for Claude Code and
@@ -2424,6 +2463,8 @@ the job's last look and the new session's start can still leave the session down
 
 `moxi doctor`'s row `old-code.<session id>` warns about a session the launcher started that
 runs old code and isn't asked to restart only because its launch isn't set to relaunch.
+A queue run or a child session is told to set relaunch in its preset, since a default is
+left out there. Any other session is told to set it in its preset or in `[defaults]`.
 Its fix is to exit the session and run `moxi launcher resume SESSION_ID`, which keeps the
 conversation.
 
@@ -2619,13 +2660,18 @@ of the shipped catalogs carries one, and a row without one fails the catalog che
   the harness's default when none can be read;
 - `drop`: the rows about who the session is, what its first turn says and how it lives
   and ends (its name, comms identity, directors, who may steer it, posture,
-  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset; of the
-  comms rows, `comms_tools` alone is copied, as the tool lists are;
+  instructions, brief, handoff, keep-warm, recycle and usage marks) are unset. Of the
+  comms rows, the fork copies `comms_tools` alone, along with the tool lists;
 - `own`: the rows the launcher composes for each launch (the session id, the resume, the
   target and slot) are composed again.
 
-So a fork has no start posture, no brief and no preset. A fork made by hand of a session
-with a comms name takes a comms name of its own, the session's name with `-fork-` and the
+So a fork has no start posture, no inherited brief and no preset. A fork made by hand
+takes `warn_at` and `recycle_at_limit` when set in `[defaults]`. Its own `--warn-at`
+wins. A fork that can't relaunch itself leaves a default relaunch out and says why.
+A helper's fork takes its lifecycle settings from its own child preset.
+
+A fork made by hand of a session with a comms name takes a comms name of its own, the
+session's name with `-fork-` and the
 first eight letters and digits of the fork's request id (`builder@acme` forks as
 `builder-fork-3f2a1b9c@acme`), checked with comms as any launch's name is, so the children
 it keeps (a subconscious that reports to its parent through comms among them) start as in
@@ -2767,13 +2813,17 @@ launcher never clears or compacts a session at a context limit.
   warning: it is never told, and its agent may still relaunch itself; `moxi launcher
   show` and Home say `at limit relaunch (armed, no warning)`. `off` from any layer, the
   shipped `off` included, leaves it out.
-  - A `relaunch` typed or set by the preset needs slots and a slot launch. A scratch
-    launch has no notes directory to keep a handoff in, so it can't take `relaunch`
-    (`scratch-recycle`, exit 3): the launch and its preview, on the command line and the
-    page, refuse the pair, and `presets check` flags a preset that sets `relaunch` and
-    launches in a scratch. A `relaunch` from `[defaults]` holds `off`, with a warning, on
-    a scratch launch. Where else a `relaunch` set for the launch can't act (a Codex
-    launch, no handoff folder), it is kept and the launch warns, naming what it fails.
+  - A `relaunch` typed or set by the preset needs slots and a slot launch, and is refused
+    or warned where the session can't recycle itself. A scratch launch typed or set to
+    `relaunch` is refused (`scratch-recycle`, exit 3): the launch and its preview, on the
+    command line and the page, refuse the pair, and `presets check` flags a preset that
+    sets `relaunch` and launches in a scratch. A `relaunch` from `[defaults]` is left out
+    of a launch whose session can't recycle itself: the launch holds `off`, recorded
+    `left-out`, says so in one line, and is not refused. A queue run and a child session
+    leave that default out and say nothing, in a slot too; one whose preset or own
+    settings set `relaunch` keeps it. `presets check` gives no error for a preset that
+    leaves the row alone. Where slots don't run, `moxi config set` takes the value with
+    a warning.
 
   **The warn-at mark.** `warn_at` takes `1x`, `1.5x` or `2x`, a whole percent of the
   context window from `1%` to `90%` such as `30%`, or `off`; left unset, a one-off,
@@ -2790,8 +2840,8 @@ launcher never clears or compacts a session at a context limit.
   refused; one already in the file is left out of each launch with a warning, since
   `[defaults]` serves every launch, and `presets check` and the table's own line show it
   as a warning. A relaunch or resume of a launch recorded with one comes back with
-  `warn_at` unset and one warning, so the session still comes back; a fork drops its
-  parent's mark as it always does.
+  `warn_at` unset and one warning. A fork drops its parent's mark. A fork made by hand
+  uses the mark in `[defaults]` or one given with `--warn-at`.
 
   **The safety limit on context.** Besides its own mark, every launch is stamped with
   this machine's safety limit, usage's `marks.safety_limit_percent` (0, no limit, as
@@ -2828,7 +2878,11 @@ that mark), and when the launch can't relaunch itself (naming what it fails). A 
 `warn_at` takes no stop: which of the two a session reaches first isn't known before it
 runs, so the pair is refused (`stop-mark`) whichever layer each comes from. One from
 `[defaults]` is left out, with a warning, of a launch that can't relaunch itself, and
-refused otherwise by the same rules. `presets check` flags a preset's `stop_at` by the
+refused otherwise by the same rules. It is left out wherever a `[defaults]` relaunch is
+left out. A queue run and a child session say nothing about that leave-out. A `stop_at`
+typed or set by a preset is still refused where the session can't relaunch itself, a
+child whose relaunch was only the default included. The queue's own stop is unchanged.
+`presets check` flags a preset's `stop_at` by the
 same rules, as an error for the form and `warn_at` and as a warning where a launch of
 the preset can't relaunch itself (`recycle_at_limit` not `relaunch`, a Codex preset, a
 scratch folder); only the handoff folder, which needs the launch's folder, waits for the
@@ -5022,9 +5076,15 @@ field. `+ New project preset` and `+ New seat preset`, at the foot, open the she
 preset that does not exist yet. The sheet is the same form as Options, opened for the
 preset. A Preset group comes first: the name, the project, a seat's home and its comms
 identity, and, for a new preset, `Start from`, which copies your defaults or another
-preset of the same kind into the new one. Then every row of the preset's harness,
-including the place, the brief and the handoff. A row your defaults or the preset set
-says so under the row, and a row the preset sets offers `Clear`. Where projects is
+preset of the same kind into the new one. Under that group, once the form is in, **At its
+start** shows what each package adds at the agent's start, a switch where one is
+possible, and a total that follows the switches and the tool the sheet is set to. Your
+own instruction files are a line of their own, outside that total. The part takes the
+place of the Start texts left out row. Options, and a child preset's sheet, keep that
+list as a row. The line under the part says where the list came from, and `Clear` drops
+it. Then every row of the preset's harness, including the place, the brief and the
+handoff. A row your defaults or the preset set says so under the row, and a row the
+preset sets offers `Clear`. Where projects is
 installed, a project preset shows its agent names on a line with no field to edit: the
 names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
 would take (see "Project preset agent names"). The line lists the project's lead and
@@ -5148,6 +5208,9 @@ a new launch and when the tab is shown, and at the press when it is old; an answ
 changed is drawn and the box waits for another press. The launcher checks the resolution
 again before starting, for Run again and for a preset opened by address. A launch that
 can't run again says why (`Can't run again: ...`) with the button off.
+
+Run again keeps the rows you left out. It checks the defaults afresh for the place you
+pick, so running an earlier terminal launch in a slot can pick up a default relaunch.
 
 `/m/ui/box/edit-seat/<seat preset>`, `/m/ui/box/edit-preset/<project preset>` and
 `/m/ui/box/edit-helper/<helper>` open Home with that preset's or helper's side sheet, as
@@ -5857,7 +5920,16 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
-| fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
+| fleet | `--lead-fleet` gives the seat the fleet lead's role, task paths and tool list. The row also needs turns. Relaunches and resumes keep it, and forks drop it. | the row is not offered |
+
+On Claude Code, Pi, hosted OpenCode, and ACP, the launcher puts fleet's full text
+before the seat's own instructions. It reads the installed modules at launch,
+relaunch and resume. The text stays with the seat across clears and compactions.
+
+Codex under turns' host and installs with an older fleet use fleet's start row.
+If neither channel is available, the launcher warns. `moxi fleet show` prints the
+current text. `start_text_off = ["fleet"]` turns off fleet's start row. To turn off
+delivery with the seat's own instructions, turn off `lead_fleet`.
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
 and the project's.

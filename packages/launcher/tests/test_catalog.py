@@ -50,7 +50,7 @@ LAUNCHER_ROWS = {"harness", "cwd", "project", "scratch", "inbox", "account", "pr
                  "stop_at", "headless_exit", "subconscious", "subconscious_route",
                  "lead_fleet", "tool_limit", "tool_limit_list", "usage_cli",
                  "run_limit_s", "run_limit_calls", "skills", "hand_in_root",
-                 "start_text_off", "stop_at_commit"}
+                 "start_text_off", "stop_at_commit", "writing_skill"}
 
 
 def test_each_shipped_catalog_holds_exactly_its_rows():
@@ -58,6 +58,11 @@ def test_each_shipped_catalog_holds_exactly_its_rows():
     assert set(catalog.load("codex").rows) == CODEX_ROWS
     assert set(catalog.load("pi").rows) == PI_ROWS
     assert set(catalog.launcher().rows) == LAUNCHER_ROWS
+
+
+def test_writing_skill_flag_takes_a_name_or_path():
+    got = catalog.parse(["--writing-skill", "write-as-anna"], "claude", available=everything)
+    assert got.values["writing_skill"] == "write-as-anna"
 
 
 def test_grok_lists_add_dir_in_help_but_does_not_offer_the_row():

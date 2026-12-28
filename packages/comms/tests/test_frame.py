@@ -723,7 +723,7 @@ def test_layer_one_leads_with_the_context_block_from_the_one_constant(rig):
     assert online
     assert envelope.startswith(CONTEXT_BLOCK + "\n\n")
     assert shim_roster.BLOCK is CONTEXT_BLOCK, "imported, never a hand copy"
-    assert envelope.index(CONTEXT_BLOCK) < envelope.index(shim_roster.LABEL), \
+    assert envelope.index(CONTEXT_BLOCK) < envelope.index(shim_roster.NAMES_PREFIX), \
         "the block first: the roster under it is what the verbs address"
     assert "planner@proj-a" in envelope
 
@@ -734,7 +734,7 @@ def test_layer_one_is_the_block_the_comms_line_and_the_roster_and_nothing_else(r
     block, line, roster = envelope.split("\n\n", 2)
     assert block == CONTEXT_BLOCK
     assert line == MOXI_COMMS_PATH_LINE.format(comms=shim_roster.comms_command({}))
-    assert roster.startswith(shim_roster.LABEL + "\n")
+    assert roster == "You can write to: planner@proj-a"
     assert "Comms primer" not in envelope
     for retired in ("`(standing)` is a durable", "is verified: the daemon tied",
                     "replayed history"):
@@ -770,7 +770,7 @@ def test_the_block_reaches_the_session_in_the_listeners_answer(rig):
     rig.shim(name="planner", scope="proj-a")
     injected = _start(_launched_env())
     assert injected.startswith(CONTEXT_BLOCK)
-    assert shim_roster.LABEL in injected
+    assert shim_roster.NAMES_PREFIX in injected
     assert "comms reply <message-id>" in injected, "the half no seat was ever told"
 
 

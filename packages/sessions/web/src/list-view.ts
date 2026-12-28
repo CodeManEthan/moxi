@@ -30,8 +30,9 @@
 // when the Folder or the Project menu opens. The find field sends its text 250 ms after
 // the last key. A late prompt search gives the list one extra read after a second.
 //
-// A row that opens has the row's chevron, named `Open <name>`, as its one control: it or a
-// click on the row's line opens the row in place, and the list keeps which rows are open.
+// A row that opens has the row's chevron, named `Open <name>`: it or a click on the row's
+// line opens the row in place, and the list keeps which rows are open. A launched row's
+// pin sits in the Session cell and does not open the row.
 // An opened row shows, in the row's default slot, what the opened row's model
 // (`opened.ts`) makes of the row's own message and `/api/session`: the route is read when
 // the row is opened and not before, and again after a newer list only when that list
@@ -56,6 +57,18 @@
 // (`running.ts`, `list.ts`) is drawn first. A running row with a session opens in place as
 // the list's rows do, and shows launcher's state of its session in its Harness cell
 // (launcher's own `state` component, placed there where launcher offers it).
+//
+// A row a launch holds also carries ui's pin control in its Session cell (`pin.ts`): the
+// launcher's kind `session`, keyed `<harness>/<session id>`, labelled with the name the
+// row shows. It shows on hover and on focus. A running launch's row has it from
+// `/api/running`. A row that is not running has it when `/api/sessions?limit=200&with_session=true`
+// lists the session, paged with `before` only while a shown row is still unmatched and
+// the last page was full. That read runs when the list first arrives, again when a later
+// page of rows is shown and the log was not finished, and a second after launcher's
+// topics `launches` and `sessions` change. The 30-second refresh does not read it again.
+// A session started by hand has no control. Without the launcher, and through the gateway,
+// the list places none and makes no read of the past sessions. `P` on a focused row is
+// the shell's, for a `<moxi-ui-row>`; the list handles no key of its own.
 //
 // With comms installed, at the desk, the list also reads comms' `/api/roster` with each
 // read of the list and follows comms' topic `roster`. A row whose session comms' live
@@ -98,7 +111,7 @@ import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
 import { parseFolders, parseSession, readWithTyped } from "./list-feed.ts";
-import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
+import type { FoldersAnswer, ListRow, SessionAnswer } from "./list-feed.ts";
 import {
   CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
   listPath, listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, OPEN_COLUMN, projectMenu, projectsPath, RANGE_FROM,
@@ -111,6 +124,10 @@ import type {
 import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
 import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
+import {
+  launchedPath, parseLaunched, PIN_KIND, PIN_PAGE_CAP, readAnother, runningPins, takePage,
+} from "./pin.ts";
+import type { PinWalk } from "./pin.ts";
 import type { RunningEntry, RunningRead } from "./running.ts";
 import { LABELS as LIVE_LABELS } from "./live.ts";
 import type { LiveOpened, LiveRead } from "./live.ts";
@@ -185,6 +202,11 @@ const STYLES = css`
   .s-table .typed-match { grid-column: 1 / -1; order: 1; padding-top: 0; font-size: var(--moxi-font-size-sm); }
   .typed-match b { color: var(--moxi-text); }
   .c-time { font-variant-numeric: tabular-nums; }
+  /* The pin sits over the name's end. It is out of the flow, so the row does not grow
+     and no column moves when it shows. */
+  moxi-ui-row:hover, moxi-ui-row:focus-within { --moxi-pin-shown: 1; }
+  .c-session:has(moxi-ui-pin) { position: relative; }
+  .c-session moxi-ui-pin { position: absolute; z-index: 1; right: 12px; top: 50%; transform: translateY(-50%); }
   .c-state .moxi-state { display: inline; }
   .c-state moxi-ui-mark { margin-right: 6px; vertical-align: 1px; }
   .c-state .more, .c-harness .model { color: var(--moxi-text-faint); }
@@ -272,6 +294,8 @@ const NOT_READ = { loading: false, gone: false, failure: null, refused: null, va
 const ACTS = ["wheel", "touchstart", "touchmove", "pointerdown", "keydown"] as const;
 /** The scroll is written this long after scrolling stops. */
 const SCROLL_WAIT_MS = 300;
+/** How long a change of launcher's launches or sessions waits before the pin read runs again. */
+const PIN_AGAIN_MS = 1000;
 
 export class SessionsList extends LitElement {
   static styles = [kitStyles, STYLES];
@@ -333,6 +357,17 @@ export class SessionsList extends LitElement {
   #runningOut = false;
   #runningAgain = false;
   #stopRunning: (() => void) | null = null;
+  /** Pin keys a past launch holds, the cursor of the next older page, and whether the log
+   * is finished. Null until a walk has committed. One walk at a time; a change meanwhile
+   * queues a fresh walk when it asks for one. */
+  #pinWalk: PinWalk | null = null;
+  #pinOut = false;
+  #pinAgain: boolean | null = null;
+  #pinTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Sessions seen running on this page. A launch that ends keeps its pin until the next
+   * past-sessions read names it. */
+  #seenRunning = new Set<string>();
+  #stopPins: Array<() => void> = [];
   /** cache's records as last read, one read at a time; the topic's stop; and the wait for
    * the next warm record's cold time. */
   #clocks: Clocks | null = null;
@@ -402,6 +437,22 @@ export class SessionsList extends LitElement {
       this.#runningFirst = new Promise((done) => { this.#runningCame = done; });
       if (!gateway()) this.#stopRunning = subscribe("launcher", RUNNING_TOPIC, (data) => this.#takeRunning(data));
     }
+    if (this.#readsPins()) {
+      // Each topic's first value is the snapshot the list's own walk already reads.
+      // A later value is a change, and one burst of them shares one read.
+      const primed = new Set<string>();
+      const soon = (topic: string): void => {
+        if (!primed.has(topic)) {
+          primed.add(topic);
+          return;
+        }
+        this.#soonPins();
+      };
+      this.#stopPins = [
+        subscribe("launcher", "launches", () => soon("launches")),
+        subscribe("launcher", "sessions", () => soon("sessions")),
+      ];
+    }
     if (this.#readsCache()) this.#stopClocks = subscribe("cache", CLOCKS_TOPIC, (data) => this.#takeClocks(data));
     if (this.#readsComms()) {
       this.#stopRoster = subscribe("comms", ROSTER_TOPIC, (data) => {
@@ -442,6 +493,10 @@ export class SessionsList extends LitElement {
     this.#timer = this.#scrollTimer = null;
     this.#stopRunning?.();
     this.#stopRunning = null;
+    for (const stop of this.#stopPins) stop();
+    this.#stopPins = [];
+    if (this.#pinTimer !== null) clearTimeout(this.#pinTimer);
+    this.#pinTimer = null;
     this.#stopClocks?.();
     this.#stopClocks = null;
     this.#clocks = null;
@@ -578,6 +633,7 @@ export class SessionsList extends LitElement {
         const answer = await api("launcher", RUNNING_PATH);
         if (!this.isConnected) return;
         this.#running = runningRead(answer);
+        this.#noteRunning();
         this.#ranOnce();
         this.#runningChanged();
         this.requestUpdate();
@@ -592,9 +648,108 @@ export class SessionsList extends LitElement {
     const value = parseRunning(data);
     if (value === null || !this.isConnected) return;
     this.#running = runningRead({ status: 200, data });
+    this.#noteRunning();
     this.#ranOnce();
     this.#runningChanged();
     this.requestUpdate();
+  }
+
+  /** Whether the list reads which past launches hold a session: with launcher installed,
+   * at the desk. The gateway reaches neither the past sessions nor the list. */
+  #readsPins(): boolean {
+    return installed("launcher") && !gateway();
+  }
+
+  /** Sessions this page has seen running, kept so a launch that ends does not lose its pin
+   * before the next past-sessions read. */
+  #noteRunning(): void {
+    for (const key of runningPins(this.#running?.value?.sessions ?? [])) this.#seenRunning.add(key);
+  }
+
+  /** The pin keys the rows are matched against: the past-sessions walk, plus every session
+   * seen running here. */
+  #pinSet(): ReadonlySet<string> | null {
+    if (!installed("launcher") || (this.#pinWalk === null && this.#seenRunning.size === 0)) return null;
+    const keys = new Set(this.#pinWalk?.held ?? []);
+    for (const key of this.#seenRunning) keys.add(key);
+    return keys;
+  }
+
+  /** Reads the past sessions again a second after a change of those topics. A burst within
+   * that second shares the one read. */
+  #soonPins(): void {
+    if (!this.isConnected || this.#pinTimer !== null) return;
+    this.#pinTimer = setTimeout(() => {
+      this.#pinTimer = null;
+      void this.#walkPins(true);
+    }, PIN_AGAIN_MS);
+  }
+
+  /** The shown stored rows. A day's program rows count while that line is open. */
+  #storedRows(): ListRow[] {
+    const state = this.#reader?.state ?? null;
+    if (state === null) return [];
+    const rows: ListRow[] = [];
+    for (const group of state.groups) {
+      rows.push(...group.rows);
+      const program = group.program;
+      if (program?.open) rows.push(...program.rows);
+    }
+    return rows;
+  }
+
+  /** Walks the past sessions. `fresh` starts at the newest page; otherwise the walk goes
+   * on from the cursor. A failed page leaves what was committed. One walk at a time. */
+  async #walkPins(fresh: boolean): Promise<void> {
+    if (!this.#readsPins()) return;
+    if (this.#pinOut) {
+      this.#pinAgain = fresh || this.#pinAgain === true;
+      return;
+    }
+    this.#pinOut = true;
+    try {
+      let mode: boolean | null = fresh;
+      while (mode !== null && this.isConnected && this.#readsPins()) {
+        const fromStart = mode;
+        mode = null;
+        const finished = await this.#readPins(fromStart);
+        if (!finished || !this.isConnected) return;
+        if (this.#pinAgain !== null) {
+          mode = this.#pinAgain;
+          this.#pinAgain = null;
+        }
+      }
+    } finally {
+      this.#pinOut = false;
+    }
+  }
+
+  /** One walk. False when the element is gone and the caller should stop. */
+  async #readPins(fresh: boolean): Promise<boolean> {
+    const kept = fresh ? null : this.#pinWalk;
+    const walk: PinWalk = kept ?? { held: new Set(), before: null, done: false };
+    if (!readAnother(this.#storedRows(), this.#seenRunning, walk)) {
+      // When the log changes with no stored rows to check, forget its old coverage.
+      if (fresh) this.#pinWalk = null;
+      return true;
+    }
+    const next = kept === null ? walk : { ...walk, held: new Set(walk.held) };
+    let pages = 0;
+    while (this.isConnected && pages < PIN_PAGE_CAP) {
+      const answer = await api("launcher", launchedPath(next.before));
+      if (!this.isConnected) return false;
+      const page = parseLaunched(answer);
+      if (page === null) return true;
+      takePage(next, page);
+      pages += 1;
+      if (!readAnother(this.#storedRows(), this.#seenRunning, next)) break;
+    }
+    if (pages === PIN_PAGE_CAP) next.done = true;
+    if (this.isConnected && (this.#reader?.state ?? null) !== null) {
+      this.#pinWalk = next;
+      this.requestUpdate();
+    }
+    return true;
   }
 
   /** After a value of the running launches: when the sessions launcher runs are not those
@@ -637,6 +792,7 @@ export class SessionsList extends LitElement {
         this.#readSession(row.harness, row.session, row.held_in ?? "live");
       }
     }
+    if (reader.state !== null && (change === "list" || change === "more")) void this.#walkPins(false);
     this.#write();
     this.#land();
     this.requestUpdate();
@@ -927,7 +1083,7 @@ export class SessionsList extends LitElement {
     const roster = this.#roster;
     const view = listView(state, { times, launcher: installed("launcher"), running: this.#running,
                                    readsTurns: this.#readsTurns(), turnsRead: this.turnsRead,
-                                   asks: this.askRows,
+                                   asks: this.askRows, launched: this.#pinSet(),
                                    cache: clocks !== null && now !== null ? { clocks, now } : null,
                                    held: roster !== null ? (session) => heldOf(roster, session) : null });
     const filters = filterLine(state, this.#filters(), { times, projects: this.#projects() });
@@ -1155,6 +1311,13 @@ export class SessionsList extends LitElement {
     </section>`;
   }
 
+  /** The Session cell: the row's name, and on a row a launch holds, ui's pin over the
+   * name's end. The gateway draws the name alone. */
+  #sessionName(row: RowView) {
+    if (row.pin === undefined || gateway()) return row.name;
+    return html`${row.name}<moxi-ui-pin kind=${PIN_KIND} key=${row.pin} label=${row.name}></moxi-ui-pin>`;
+  }
+
   /** One session's row of the table: its six cells, then what it shows opened. Each cell's
    * template holds no space of its own, so a cell with nothing in it is empty. */
   #row(row: RowView, running: RunningRowView | null = null) {
@@ -1168,7 +1331,7 @@ export class SessionsList extends LitElement {
         ?lead-heavy=${row.leadHeavy} lead-more=${ifDefined(running?.leadMore ?? undefined)}
         time=${ifDefined(row.time ?? undefined)} said-by=${ifDefined(row.saidBy ?? undefined)}
         rest=${ifDefined(row.rest ?? undefined)} note=${ifDefined(row.note ?? undefined)} ?open=${row.open}
-        @moxi-row-toggle=${toggle}><div slot="cell" role="cell" class="c-session name">${row.name}</div><div slot="cell"
+        @moxi-row-toggle=${toggle}><div slot="cell" role="cell" class="c-session name">${this.#sessionName(row)}</div><div slot="cell"
         role="cell" class="c-project where">${row.where ?? nothing}</div><div slot="cell" role="cell" class="c-state"
         data-label="State"><span class="moxi-state"><moxi-ui-mark plain state=${state.mark}></moxi-ui-mark><span
         class=${state.heavy ? "words moxi-need" : "words"}>${state.words}</span></span>${state.more !== null

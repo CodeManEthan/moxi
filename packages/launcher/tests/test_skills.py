@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 import launcher_fake_turns as fake_turns
-from moxi_launcher import catalog, compose, skills
+from moxi import place
+from moxi_launcher import catalog, compose, presets, skills
 from moxi_launcher.compose import claude, codex, plain
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -296,3 +297,78 @@ def test_a_plain_harness_refuses_the_row(harness):
     with pytest.raises(plain.NotCarried) as caught:
         plain.refuse_not_carried(harness, {"skills": ["alpha"]})
     assert caught.value.row == "skills"
+
+
+def test_writing_skill_uses_the_tools_listing_then_its_account_first(homes, monkeypatch):
+    project = skill(homes["project"] / ".agents" / "skills", "rules", "write-as-anna")
+    own_dir = homes["home"] / "other"
+    own = skill(own_dir, "own", "write-as-anna")
+    other_dir = homes["home"] / "another"
+    skill(other_dir, "other", "write-as-anna")
+    monkeypatch.setattr(place, "harnesses", lambda **_: ({
+        "claude": place.Harness("claude", other_dir, None),
+        "codex": place.Harness("codex", own_dir, None),
+    }, []))
+    cwd = str(homes["project"])
+    env = env_of(homes)
+    assert skills.writing_main("write-as-anna", "codex", cwd, env) == project
+    assert skills.writing_main("write-as-anna", "pi", cwd, env) == other_dir / "other" / "SKILL.md"
+    assert skills.writing_main("write-as-anna", "codex", str(homes["work"]), env) == own
+    assert skills.writing_main("./.agents/skills/rules", "pi", cwd, env) == project
+
+
+def test_writing_pages_report_bad_places_and_skip_files_without_one(tmp_path):
+    for leaf, text in (
+        ("SKILL.md", "---\nplace: drafts\n---\nMain page"),
+        ("applications.md", "---\nplace: drafts, code pull-request\n---\nDraft rules"),
+        ("notes.md", "place: drafts"),
+        ("bad.md", "---\nplace: drafts, typo\n---\n"),
+        ("empty.md", "---\nplace:\n---\n"),
+        ("other/reviews.md", "---\nplace: \"tool CodeHost, site *, app example\"\n---\n"),
+        ("other/deep/extra.md", "---\nplace: drafts\n---\n"),
+    ):
+        path = tmp_path / leaf
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    pages, invalid = skills.writing_pages(tmp_path)
+    assert [(page.name, page.places) for page in pages] == [
+        ("applications", ("drafts", "code pull-request")),
+        ("reviews", ("tool CodeHost", "site *", "app example")),
+    ]
+    assert invalid == (tmp_path / "bad.md", tmp_path / "empty.md")
+
+
+def test_writing_skill_is_a_choice_for_one_agent():
+    assert "writing_skill" in presets.PER_SEAT
+    assert catalog.launcher()["writing_skill"].default == ""
+
+
+def test_launch_refuses_a_missing_or_unreadable_writing_skill(homes):
+    def context(name):
+        return compose.context(claude_values(homes, writing_skill=name), request_id="r1",
+                               modules=frozenset(), env=env_of(homes))
+
+    with pytest.raises(compose.Unreadable, match="can't be found"):
+        context("write-as-anna")
+    main = skill(homes["claude"] / "skills", "write-as-anna")
+    assert context("write-as-anna").writing_main == main
+    main.write_bytes(b"\xff")
+    with pytest.raises(compose.Unreadable, match="can't be read"):
+        context(str(main.parent))
+
+
+@pytest.mark.parametrize(("harness", "target", "identity"), [
+    ("antigravity", "terminal", ""),
+    ("copilot", "terminal", ""),
+    ("grok", "terminal", ""),
+    ("muse", "headless", "writer"),
+])
+def test_launch_refuses_writing_skill_where_neither_part_can_reach(homes, harness, target,
+                                                                  identity):
+    values = {"harness": harness, "target": target, "identity": identity,
+              "writing_skill": "write-as-anna"}
+    with pytest.raises(plain.NotCarried) as caught:
+        compose.context(values, request_id="r1", modules=frozenset(), env=env_of(homes))
+    assert caught.value.row == "writing_skill"
+    assert "neither writing rules nor a stop" in caught.value.problem
+    assert "--target acp" in caught.value.hint
