@@ -1,0 +1,26 @@
+{
+  "tip": "97b7038efd47ee7bb99449f58f0ec9c5bf659bc7",
+  "base": "e04ed8b1ef6833388bdb3f28f05a776c92195097",
+  "command": "uv run --locked moxi-dev check --base e04ed8b1ef6833388bdb3f28f05a776c92195097",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_waiter.py::test_the_waiter_records_the_harness_and_itself_and_writes_the_end",
+    "packages/slots/tests/test_live_runs.py::test_a_late_hook_of_the_run_before_writes_nothing"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9,
+    "slots": 0
+  },
+  "duration_s": 2388,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy). Both failures passed alone on rerun (flaky); check exit 1 comes only from them. Playwright wanted chromium-1248, symlinked to preinstalled 1243; browser launch OK. Memory not capped (no systemd user manager).",
+  "failure_text": {
+    "packages/launcher/tests/test_waiter.py::test_the_waiter_records_the_harness_and_itself_and_writes_the_end": "E           AssertionError: pid=16192 pid_started=1798469168.31 seconds=0.004 harness_alive=True ran_written=False kept_at_start=[0] codes_held=62\nE           assert (0, None) == (3, None)\nE             \nE             At index 0 diff: 0 != 3\nE             Use -v to get more diff\n\ntests/test_waiter.py:103: AssertionError\n=============================== warnings summary ===============================",
+    "packages/slots/tests/test_live_runs.py::test_a_late_hook_of_the_run_before_writes_nothing": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ntests/test_live_runs.py:46: in ended_of\n    return wait_for(lambda: registry.read().rows[number].last.ended, timeout=timeout,\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function ended_of.<locals>.<lambda> at 0x7effa6291f80>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record"
+  }
+}
