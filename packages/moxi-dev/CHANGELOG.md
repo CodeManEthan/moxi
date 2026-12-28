@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The reading of the kernel's memory kill records, and the sorting of one into the
+  run's own cap, a group's or the machine, moved into the core
+  (`moxi.proc.memory_kills`). `moxi-dev check`, `test`, `timed` and `cap` name the cap
+  that ended a run from it, in the same words and from the same reads as before.
 - `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
   which runs named test files at one commit on GitHub's Windows or macOS and which
   moxi-dev's tests hold.
