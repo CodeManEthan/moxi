@@ -116,7 +116,7 @@ NOT_INSTALLED = "Grok is not installed here"
 SKIPPED = ("no Grok guards hook placed: Grok is not installed (no grok on PATH or in the bin "
            "folder under Grok's own). Run moxi install turns again once it is.")
 #: What setup says Grok does once the hook is there.
-TRUST_LINE = "Grok now asks once in each new folder whether you trust it"
+TRUST_LINE = "When you run grok by hand, it asks once in each new folder whether you trust it"
 #: What the doctor's row can't see.
 UNSEEN = "a hook switched off in Grok's /hooks isn't seen here"
 

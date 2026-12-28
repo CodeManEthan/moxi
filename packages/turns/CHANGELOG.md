@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Grok hook setup message explains that Grok asks about new folders when you run
+  it by hand. Moxi's terminal, slot and headless launches trust new folders for one run.
 - A new install turns on the removal guard without asking. Updates keep your guard
   settings. The install list names the harnesses with turns' hooks in place.
 - Interface 18 takes the launch's harness as a required argument to
