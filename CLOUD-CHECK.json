@@ -1,0 +1,22 @@
+{
+  "tip": "8f3e2b54ef1f97c590af035bf0f988c75e9367c2",
+  "base": "8e53e5363eeb73471c6f3c32066d3d5f8ab7d919",
+  "command": "uv run --locked moxi-dev check --base 8e53e5363eeb73471c6f3c32066d3d5f8ab7d919",
+  "exit": 1,
+  "packages": {
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/ui/tests/test_testing_first_load.py::test_a_context_s_first_page_refused_is_opened_once_more"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24
+  },
+  "duration_s": 2308.5,
+  "failure_text": {
+    "packages/ui/tests/test_testing_first_load.py::test_a_context_s_first_page_refused_is_opened_once_more": "src/moxi_ui/testing/__init__.py:894: in _first_load\n    raise exc from first_exc\nsrc/moxi_ui/testing/__init__.py:892: in _first_load\n    again()\nsrc/moxi_ui/testing/__init__.py:919: in opening\n    page.locator(\"#moxi-panel > moxi-ui-page\").wait_for(state=\"attached\")\nE           playwright._impl._errors.TimeoutError: Locator.wait_for: Timeout 3000ms exceeded.\nE           Call log:\nE             - waiting for locator(\"#moxi-panel > moxi-ui-page\")"
+  },
+  "notes": "ui: 1 failed, 2779 passed, 24 skipped; the one failure (first-load Locator.wait_for timeout under 4 workers) passed its rerun alone. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 for Playwright; no systemd user manager (memory not capped)."
+}
