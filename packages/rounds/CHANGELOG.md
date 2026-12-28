@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
+  `first-red/<batch>.json` in the repo's queue folder names each failed job with its
+  link, the tests its log names as failed and their error lines, and the batch's `rerun`
+  record names the file as `first_red`.
 - A project's check table takes `memory_high_mib` and `memory_max_mib`, the memory
   figures of the scope its tests run in, and fills `{memory_high_mib}` and
   `{memory_max_mib}` in its command lines with them, as `{workers}` is filled. Written as
