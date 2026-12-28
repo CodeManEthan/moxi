@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The background-shell reminder now says it is not carried into a Claude Code cloud
+  session, so a cloud setup script no longer installs services for it alone. Under a
+  turns without that option the other three guards load and the reminder is absent.
 - A refused Claude Code background shell leaves the registration reminder for the next
   background shell that runs.
 - When Claude Code starts a shell call in the background, Moxi reminds the agent to

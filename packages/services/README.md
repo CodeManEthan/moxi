@@ -353,7 +353,8 @@ switch while it is off.
 
 ## Background shell reminder
 
-With turns installed, `services.background-shell` is on by default. After the first
+With turns installed, `services.background-shell` is on by default. It is not carried
+into a Claude Code cloud session. After the first
 Claude Code `Bash` or `PowerShell` call marked to run in the background, it tells the
 agent to use `moxi services add` for a program that should outlive the session. It uses
 the project of the call's working directory when one is known. Subagents share the

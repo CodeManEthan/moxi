@@ -119,6 +119,32 @@ def test_a_plain_after_tool_event_does_not_load_background_shell(background_call
     assert row.function()(completion(codex)) is None
 
 
+def test_the_row_is_not_carried_and_an_older_turns_loads_the_other_three(monkeypatch):
+    import importlib
+
+    from moxi_services import guards as services_guards
+
+    rows = {g.name: g for g in services_guards.GUARDS}
+    assert rows["background-shell"].cloud_carried is False
+    assert all(g.cloud_carried for name, g in rows.items() if name != "background-shell")
+
+    load = modules.load
+
+    def older_turns(name, *, interface=None):
+        if name == "turns" and interface == 19:
+            return SimpleNamespace(ok=False, api=None)
+        return load(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", older_turns)
+    try:
+        reloaded = importlib.reload(services_guards)
+        assert [g.name for g in reloaded.GUARDS] == [
+            "schedule", "schedule-scripts", "prompt-approval"]
+    finally:
+        monkeypatch.undo()
+        importlib.reload(services_guards)
+
+
 def test_codex_has_no_guard_entry(background_call):
     runner = guard_runner.GuardRunner("codex", warms=False)
     try:

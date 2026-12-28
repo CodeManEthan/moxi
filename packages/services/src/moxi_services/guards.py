@@ -38,7 +38,11 @@ operator typed to that session gives. It never refuses; a break refuses the call
 `guards.run` names it.
 
 `services.background-shell` adds advice after a Claude Code shell call marked to run
-in the background. It runs by default and lets every call through.
+in the background. It runs by default and lets every call through. It says
+`cloud_carried = False`, so it is not carried into a Claude Code cloud session. The
+row is added only where turns has interface 19, which has that option; under an older
+turns the other three guards load as today and this one is absent, since the older
+`Guard` would refuse the unknown option and take the whole table with it.
 
 The schedule and prompt-approval guards filter their call rows by the harnesses turns
 knows at import. Turns' loader refuses a guard that names an unknown harness.
@@ -105,12 +109,15 @@ GUARDS = (
         doc="Record the operator's approval of a waiting timer or daemon when a prompt "
             "typed to this Claude session says approve and the request's code, so the "
             "agent's moxi services enable goes through. It refuses nothing."),
-    _turns.api.Guard(
+) + (
+    # Only where turns has interface 19: an older `Guard` refuses `cloud_carried`.
+    (_turns.api.Guard(
         name=BACKGROUND_SHELL_NAME, calls={"claude": ("Bash", "PowerShell")}, who="any",
         judge="moxi_services.background_shell:judge", on_error="allow",
-        sessions="moxi_services.guards:background_shell_on",
+        sessions="moxi_services.guards:background_shell_on", cloud_carried=False,
         doc="Tell an agent to register a background program with moxi services if "
-            "it should keep running after the session ends."),
+            "it should keep running after the session ends."),)
+    if modules.load("turns", interface=19).ok else ()
 )
 
 #: Each guard's settings of services' that can move its verdict, by its name.
