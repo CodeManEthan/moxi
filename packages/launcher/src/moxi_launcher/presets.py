@@ -795,17 +795,18 @@ def _value_rules(preset: Preset, values: Mapping[str, object],
     """The rules between rows (`catalog.refuse_values`) over what a launch of the preset
     resolves to with nothing typed: the shipped defaults, `[defaults]`, then the preset,
     whose place, when it names one, replaces the one `[defaults]` names. As `resolve`
-    holds them: on a scratch launch a `[defaults]` relaunch holds `off`, a retired value
-    or row from `[defaults]`, and a `warn_at` there that names no mark, is left out
-    (`defaults` as checked holds none; `left_out` names the retired rows), so a
-    `[defaults]` `recycle_at_limit = compact` the preset doesn't override holds `off`,
-    source `left-out`, and a seat or Codex launch that sets no
-    `warn_at` holds none, so a `stop_at` it sets is refused here as at its launch. A
-    `[defaults]` `stop_at` the preset doesn't override is left out where a launch of it
-    can't relaunch itself (`_no_way_out`), as `_settle_stop` leaves it out, before the
-    rules see it. A `stop_at` the preset sets on a launch that can't relaunch itself is
-    warned of (`_stop_way_out`). The rows are those offered on that launch's target: the
-    preset's, else the one `[defaults]` names, else the shipped one."""
+    holds them: a `[defaults]` relaunch holds `off` where a launch of the preset can't
+    recycle itself (`_no_way_out`), a retired value or row from `[defaults]`, and a
+    `warn_at` there that names no mark, is left out (`defaults` as checked holds none;
+    `left_out` names the retired rows), so a `[defaults]` `recycle_at_limit = compact`
+    the preset doesn't override holds `off`, source `left-out`, and a seat or Codex
+    launch that sets no `warn_at` holds none, so a `stop_at` it sets is refused here as
+    at its launch. A `[defaults]` `stop_at` the preset doesn't override is left out where
+    a launch of it can't relaunch itself (`_no_way_out`), as `_settle_stop` leaves it
+    out, before the rules see it. A `stop_at` the preset sets on a launch that can't
+    relaunch itself is warned of (`_stop_way_out`). The rows are those offered on that
+    launch's target: the preset's, else the one `[defaults]` names, else the shipped
+    one. A preset that sets `recycle_at_limit` itself is not left out."""
     harness = preset.harness if preset.harness in catalog.HARNESSES else base_harness
     rows = catalog.offered(harness, avail, _bare_target(values, defaults))
     effective = {name: row.default for name, row in rows.items()}
@@ -815,8 +816,8 @@ def _value_rules(preset: Preset, values: Mapping[str, object],
     effective.update({k: v for k, v in values.items() if k in rows})
     recycle_source = (LEFT_OUT if RECYCLE_AT_LIMIT in left_out
                       and RECYCLE_AT_LIMIT not in values else None)
-    if (effective.get("scratch") and RECYCLE_AT_LIMIT not in values
-            and effective.get(RECYCLE_AT_LIMIT) == "relaunch"):
+    if (RECYCLE_AT_LIMIT not in values and effective.get(RECYCLE_AT_LIMIT) == "relaunch"
+            and _no_way_out(harness, effective, DEFAULTS, avail) is not None):
         effective[RECYCLE_AT_LIMIT], recycle_source = "off", LEFT_OUT
     if (WARN_AT in effective and WARN_AT not in values and WARN_AT not in defaults
             and _no_default_mark(harness, preset, scratch=bool(effective.get("scratch")),
@@ -901,17 +902,15 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
     typed meets from `defaults` (checked values): a Muse-only config fence that leaves
     the default out, a `REFUSED_UNCARRIED` row a plain harness can't carry, which every
     launch of it is refused for, the rules between rows as `_value_rules` lays them, each keyed by
-    the row its rule names; and, for a relaunch those rules let through, the first item
-    of the self-relaunch test that needs no launch folder (`selfrecycle.missing`), keyed
-    `recycle_at_limit`. The handoff folder's item needs the launch's folder, so the launch
-    tells it. A harness that is not offered the key (its catalog's `links` leave the row
+    the row its rule names. A `[defaults]` relaunch is one warning, and only where no
+    launch on this machine can relaunch itself because slots does not run here
+    (`RELAUNCH_NOWHERE`); where slots run, the row's own description says which launches
+    leave it out. A harness that is not offered the key (its catalog's `links` leave the row
     out) meets nothing. One met on every harness offered the key says "a launch with no
     preset"; one met on some names the harness. A `REFUSED_UNCARRIED` row's line names
     every launch of the harness whose seat or project preset doesn't set the row, since
     those are refused too (each such preset is also warned of at its own table). The
     rows offered are those on the target `defaults` set, else the shipped one."""
-    from . import selfrecycle
-
     bare_target = _bare_target({}, defaults)
     met: dict[tuple, list[str]] = {}
     account_problems: dict[tuple[str, str], Problem] = {}
@@ -943,17 +942,6 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
             met.setdefault((found.key, "refused", found.problem, found.hint, found.code),
                            []).append(harness)
             continue
-        if (defaults.get(RECYCLE_AT_LIMIT) != "relaunch" or defaults.get("scratch")
-                or RECYCLE_AT_LIMIT not in catalog.offered(harness, avail, bare_target)):
-            continue
-        target = str(defaults.get("target") or catalog.launcher()["target"].default)
-        missing = selfrecycle.missing(
-            harness=harness, target=target, in_slot=target == "slot", cwd=None,
-            values=defaults, source=DEFAULTS, unplaced=True,
-            slots_here=lambda: avail(slots.MODULE) and catalog.slots_here())
-        if missing is not None:
-            met.setdefault((RECYCLE_AT_LIMIT, "relaunch", missing.problem, missing.hint,
-                            "relaunch-" + missing.item), []).append(harness)
     out = []
     for (key, outcome, problem, hint, code), harnesses in met.items():
         takers = [h for h in catalog.HARNESSES
@@ -975,6 +963,12 @@ def _bare_launch(defaults: Mapping[str, object], avail, *,
         else:
             words = f"recycle_at_limit relaunch does nothing on {who}: it {problem}"
         out.append(Problem("defaults", key, words, hint, code, WARNING))
+    if (defaults.get(RECYCLE_AT_LIMIT) == "relaunch"
+            and not (avail(slots.MODULE) and catalog.slots_here())
+            and any(RECYCLE_AT_LIMIT in catalog.offered(harness, avail, bare_target)
+                    for harness in catalog.HARNESSES)):
+        out.append(Problem("defaults", RECYCLE_AT_LIMIT, RELAUNCH_NOWHERE,
+                           RELAUNCH_NOWHERE_HINT, "relaunch-slots", WARNING))
     return [*account_problems.values(), *out]
 
 
@@ -2657,6 +2651,11 @@ class Request:
     left_out: Sequence[str] = ()
     #: The child presets `--child` turns on, by name.
     children: Sequence[str] = ()
+    #: Whether the queue made this launch. A `[defaults]` relaunch is left out of it.
+    queued: bool = False
+    #: The child mark when this launch is a child session; None otherwise. A
+    #: `[defaults]` relaunch is left out of it.
+    child: object | None = None
 
 
 @dataclass(frozen=True)
@@ -2986,10 +2985,12 @@ def resolve(request, *, presets: Presets | None = None,
     """Resolve one launch's values: shipped defaults, then `[defaults]`, then the one
     preset named, then the flags typed (`layered`), each row the request leaves out
     holding its shipped default, except that a seat or Codex launch that sets no
-    `warn_at` holds none (`_no_default_mark`). A scratch launch holds
-    `recycle_at_limit = off`, with the `SCRATCH_RECYCLE_OFF` warning, when `relaunch` came
-    from `[defaults]`; typed or set by the preset, the pair is refused
-    (`catalog.ScratchRecycle`). A queued request's `sequence_identity` is the name it
+    `warn_at` holds none (`_no_default_mark`). A `recycle_at_limit = relaunch` from
+    `[defaults]` is left out (`off`, source `left-out`) when the session can't recycle
+    itself (`selfrecycle.missing`), with one line (`RELAUNCH_LEFT_OUT`); typed or set by
+    the preset, it is kept and warned of, and a scratch pair is refused
+    (`catalog.ScratchRecycle`). A queue run or a child session leaves that default out
+    and says nothing, in a slot too. A queued request's `sequence_identity` is the name it
     already drew from its project preset's sequence; resolution uses that name without
     drawing another. With `draw_name` False, resolution draws none: a probe that reads a
     launch's rows (its place, its account or its compared rows) leaves the one draw to
@@ -2998,10 +2999,10 @@ def resolve(request, *, presets: Presets | None = None,
     that turns on a comms name (the mode, the posture brief, the headless rows, the
     children's parent name, the links) sees one (`_STAND_IN`). With `read_only_log`,
     the sequence's name lookup reads the launch log without migrating it.
-    Then `_settle_recycle`: a relaunch set for a launch that
-    can't act on it is warned of; and `_settle_stop`: a `stop_at` on a launch that can't
-    relaunch itself is refused, or left out when it came from `[defaults]`, unless it is
-    a queued run's own stop (the request's `queue_stop`). Once the mode is known,
+    Then `_settle_recycle`, and `_settle_stop`: a `stop_at` on a launch that can't
+    relaunch itself is refused, or left out when it came from `[defaults]` (a queue run
+    or a child session says nothing about that), unless it is a queued run's own stop
+    (the request's `queue_stop`). Once the mode is known,
     `_settle_cache_rows`: a `keep_warm` or `recycle_on_expiry` from `[defaults]` that the
     composer would refuse here is left out with a warning. Over ACP, a saved
     `[defaults]` mode where nothing asks, for a harness whose mode row takes fewer values
@@ -3032,14 +3033,13 @@ def resolve(request, *, presets: Presets | None = None,
     values["project"] = project.key if project is not None else ""
     if scratch and values.get("notes_dir"):
         _scratch_notes_dir(values, sources)
-    if (scratch and values.get(RECYCLE_AT_LIMIT) == "relaunch"
-            and sources.get(RECYCLE_AT_LIMIT) == DEFAULTS):
-        values[RECYCLE_AT_LIMIT], sources[RECYCLE_AT_LIMIT] = "off", LEFT_OUT
-        warnings.append(SCRATCH_RECYCLE_OFF)
     if _no_default_mark(harness, preset, scratch=scratch, source=sources.get(WARN_AT)):
         values[WARN_AT] = ""
-    warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail)
+    quiet = _quiet_default(request)
+    warnings += _settle_recycle(harness, values, sources, cwd=cwd, available=avail,
+                                quiet=quiet)
     warnings += _settle_stop(harness, values, sources, cwd=cwd, available=avail,
+                             quiet=quiet,
                              queue_stop=bool(getattr(request, "queue_stop", None)))
     persons = _persons_acp(request, harness, values, laid.defaults, env)
     warnings += _settle_acp_mode(harness, values, sources, off_posture=off_posture,
@@ -3236,26 +3236,42 @@ def _settings_left_out() -> list[str]:
 
 #: The row that recycles a launch at its context limit.
 RECYCLE_AT_LIMIT = "recycle_at_limit"
-#: The warning of a scratch launch whose `recycle_at_limit = relaunch` came from
-#: `[defaults]`: a scratch launch can't recycle itself, so that launch holds `off`.
-SCRATCH_RECYCLE_OFF = ("recycle_at_limit relaunch is left out: a scratch launch can't "
-                       "recycle itself, so the default relaunch holds off here")
+#: The line of a `[defaults]` relaunch left out of a launch that can't recycle itself.
+#: `{problem}` is the item `selfrecycle.missing` names.
+RELAUNCH_LEFT_OUT = ("recycle_at_limit relaunch, your default, is left out: this launch "
+                     "{problem}")
+#: The one warning at `[defaults]` where no launch on this machine can relaunch itself.
+RELAUNCH_NOWHERE = ("recycle_at_limit relaunch is left out of every launch: slots does "
+                    "not run here")
+RELAUNCH_NOWHERE_HINT = "relaunch runs where slots run"
 
-#: The warning of a launch set to relaunch itself by a flag, its preset or `[defaults]`
+#: The warning of a launch set to relaunch itself by a flag, the page or its preset
 #: whose session can't (`selfrecycle.missing`): what it fails, and what would let it.
 RELAUNCH_NOT_APPLIED = ("recycle_at_limit relaunch does nothing on this launch: it "
                         "{problem}; {hint}")
 
 
+def _quiet_default(request) -> bool:
+    """Whether a `[defaults]` relaunch is left out of this launch with nothing said: the
+    queue made it, or it is a child session. Something else ends a queue run or carries
+    a child on, so the default is no part of either even where the session could use it."""
+    return (bool(getattr(request, "queued", False))
+            or getattr(request, "child", None) is not None)
+
+
 def _settle_recycle(harness: str, values: dict, sources: dict, *, cwd: str | None,
-                    available: Callable[[str], bool]) -> list[str]:
+                    available: Callable[[str], bool], quiet: bool = False) -> list[str]:
     """Settle `recycle_at_limit = relaunch` before the values are checked, and return
     the warnings. `recycle_at_limit` ships `off`, so a relaunch here was set by a flag,
-    the page, the preset or `[defaults]`. A relaunch whose session can't recycle itself
-    (`selfrecycle.missing`) is kept, and warned of with the item it fails
-    (`RELAUNCH_NOT_APPLIED`), so a value set for the launch is never silently without
-    effect; `catalog.refuse_values` then refuses the pairs it refuses. A relaunch with no
-    warn-at mark is armed and never told, and says nothing: that is what was set."""
+    the page, the preset or `[defaults]`. One from `[defaults]` whose session can't
+    recycle itself (`selfrecycle.missing`) is left out: the launch holds `off`, source
+    `left-out`, and says so in one line (`RELAUNCH_LEFT_OUT`). A queue run or a child
+    session (`quiet`) leaves that default out even where the session could recycle
+    itself, and says nothing. A relaunch typed, set on the page or by the preset is
+    kept, and warned of with the item it fails (`RELAUNCH_NOT_APPLIED`), so a value set
+    for the launch is never silently without effect; `catalog.refuse_values` then
+    refuses the pairs it refuses. A relaunch with no warn-at mark is armed and never
+    told, and says nothing: that is what was set."""
     from . import selfrecycle
 
     if values.get(RECYCLE_AT_LIMIT) != "relaunch":
@@ -3266,10 +3282,14 @@ def _settle_recycle(harness: str, values: dict, sources: dict, *, cwd: str | Non
         harness=harness, target=str(target or ""), in_slot=target == "slot", cwd=cwd,
         values=values, source=source,
         slots_here=lambda: available(slots.MODULE) and catalog.slots_here())
-    warnings = []
+    if source == DEFAULTS and (quiet or found is not None):
+        values[RECYCLE_AT_LIMIT], sources[RECYCLE_AT_LIMIT] = "off", LEFT_OUT
+        if quiet or found is None:
+            return []
+        return [RELAUNCH_LEFT_OUT.format(problem=found.problem)]
     if found is not None:
-        warnings.append(RELAUNCH_NOT_APPLIED.format(problem=found.problem, hint=found.hint))
-    return warnings
+        return [RELAUNCH_NOT_APPLIED.format(problem=found.problem, hint=found.hint)]
+    return []
 
 
 #: The row holding the mark past which a session may only wrap up.
@@ -3283,14 +3303,16 @@ STOP_NO_WAY_OUT = ("stop_at needs a launch that can relaunch itself, its one way
 
 
 def _settle_stop(harness: str, values: dict, sources: dict, *, cwd: str | None,
-                 available: Callable[[str], bool], queue_stop: bool = False) -> list[str]:
+                 available: Callable[[str], bool], quiet: bool = False,
+                 queue_stop: bool = False) -> list[str]:
     """Settle `stop_at` before the values are checked, and return the warnings. A stop
     leaves a session only wrap-up, the self relaunch last, so it is taken only where the
     session can relaunch itself (`selfrecycle.missing`, armed). Chosen for the launch (a
     flag, the page or its preset), a `stop_at` is checked by `catalog.refuse_stop_mark`
     first, then refused (`catalog.StopMark`) where the launch can't relaunch itself. One
     from `[defaults]`, which serves every launch, is left out of such a launch, with a
-    warning; `catalog.refuse_values` checks the rest. A queued run's stop (`queue_stop`,
+    warning; a queue run or a child session (`quiet`) says nothing about that leave-out.
+    `catalog.refuse_values` checks the rest. A queued run's stop (`queue_stop`,
     the request's `queue_stop` set) leaves by the queue's next run, so only
     `catalog.refuse_stop_mark` checks it."""
     from . import selfrecycle
@@ -3311,6 +3333,8 @@ def _settle_stop(harness: str, values: dict, sources: dict, *, cwd: str | None,
         return []
     if from_defaults:
         values[STOP_AT], sources[STOP_AT] = "", LEFT_OUT
+        if quiet:
+            return []
         return [STOP_AT_LEFT_OUT.format(problem=found.problem)]
     raise catalog.StopMark(STOP_AT, STOP_NO_WAY_OUT.format(problem=found.problem),
                            found.hint)

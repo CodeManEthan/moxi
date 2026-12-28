@@ -1201,9 +1201,10 @@ unset launcher defaults.<row>` change one key, as the page does. The block holds
 a launch on this machine takes (a row or value whose module is missing or whose condition
 fails here is left out), each under its catalog group, or `start` for a row with none
 (`cwd`, `project`, `brief`, `brief_file`, `target`, `slot`). A change is checked by the row's own check alone: its type, the values
-offered here, a refused, unknown or retired name or value. A value that fails only on
-some launches, such as `recycle_at_limit = "relaunch"` without `target = "slot"`, is
-written, and its row shows what a launch with no preset will meet. Keys launches refuse
+offered here, a refused, unknown or retired name or value. `recycle_at_limit = "relaunch"`
+is written wherever slots run. The row's own description says which launches leave a
+default out. Where slots don't run, `moxi config set` takes the value with a warning,
+and no launch is refused for it. Keys launches refuse
 or leave out (an owned row, `takes_policy_directors`, a typo, a retired row) sit first,
 under `needs a fix`, and can only be cleared. A key set for a row this machine doesn't
 offer is kept as it is and not shown; a hand edit clears it. The write changes one key
@@ -2424,6 +2425,8 @@ the job's last look and the new session's start can still leave the session down
 
 `moxi doctor`'s row `old-code.<session id>` warns about a session the launcher started that
 runs old code and isn't asked to restart only because its launch isn't set to relaunch.
+A queue run or a child session is told to set relaunch in its preset, since a default is
+left out there. Any other session is told to set it in its preset or in `[defaults]`.
 Its fix is to exit the session and run `moxi launcher resume SESSION_ID`, which keeps the
 conversation.
 
@@ -2767,13 +2770,17 @@ launcher never clears or compacts a session at a context limit.
   warning: it is never told, and its agent may still relaunch itself; `moxi launcher
   show` and Home say `at limit relaunch (armed, no warning)`. `off` from any layer, the
   shipped `off` included, leaves it out.
-  - A `relaunch` typed or set by the preset needs slots and a slot launch. A scratch
-    launch has no notes directory to keep a handoff in, so it can't take `relaunch`
-    (`scratch-recycle`, exit 3): the launch and its preview, on the command line and the
-    page, refuse the pair, and `presets check` flags a preset that sets `relaunch` and
-    launches in a scratch. A `relaunch` from `[defaults]` holds `off`, with a warning, on
-    a scratch launch. Where else a `relaunch` set for the launch can't act (a Codex
-    launch, no handoff folder), it is kept and the launch warns, naming what it fails.
+  - A `relaunch` typed or set by the preset needs slots and a slot launch, and is refused
+    or warned where the session can't recycle itself. A scratch launch typed or set to
+    `relaunch` is refused (`scratch-recycle`, exit 3): the launch and its preview, on the
+    command line and the page, refuse the pair, and `presets check` flags a preset that
+    sets `relaunch` and launches in a scratch. A `relaunch` from `[defaults]` is left out
+    of a launch whose session can't recycle itself: the launch holds `off`, recorded
+    `left-out`, says so in one line, and is not refused. A queue run and a child session
+    leave that default out and say nothing, in a slot too; one whose preset or own
+    settings set `relaunch` keeps it. `presets check` gives no error for a preset that
+    leaves the row alone. Where slots don't run, `moxi config set` takes the value with
+    a warning.
 
   **The warn-at mark.** `warn_at` takes `1x`, `1.5x` or `2x`, a whole percent of the
   context window from `1%` to `90%` such as `30%`, or `off`; left unset, a one-off,
@@ -2828,7 +2835,11 @@ that mark), and when the launch can't relaunch itself (naming what it fails). A 
 `warn_at` takes no stop: which of the two a session reaches first isn't known before it
 runs, so the pair is refused (`stop-mark`) whichever layer each comes from. One from
 `[defaults]` is left out, with a warning, of a launch that can't relaunch itself, and
-refused otherwise by the same rules. `presets check` flags a preset's `stop_at` by the
+refused otherwise by the same rules. It is left out wherever a `[defaults]` relaunch is
+left out. A queue run and a child session say nothing about that leave-out. A `stop_at`
+typed or set by a preset is still refused where the session can't relaunch itself, a
+child whose relaunch was only the default included. The queue's own stop is unchanged.
+`presets check` flags a preset's `stop_at` by the
 same rules, as an error for the form and `warn_at` and as a warning where a launch of
 the preset can't relaunch itself (`recycle_at_limit` not `relaunch`, a Codex preset, a
 scratch folder); only the handoff folder, which needs the launch's folder, waits for the

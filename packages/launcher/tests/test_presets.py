@@ -2267,16 +2267,29 @@ def test_a_defaults_relaunch_holds_off_on_a_scratch_with_a_warning(text, asked):
     got = resolve(text, RECYCLES, **asked)
     assert got.scratch and got.values["recycle_at_limit"] == "off"
     assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
-    assert presets.SCRATCH_RECYCLE_OFF in got.warnings
+    # Not a slot, so the first item that fails is the target, ahead of the scratch folder.
+    assert presets.RELAUNCH_LEFT_OUT.format(
+        problem="runs in its terminal, and only a slot launch is relaunched"
+    ) in got.warnings
     assert "recycle_at_limit" not in got.chosen
 
 
-def test_a_defaults_relaunch_stays_outside_a_scratch(monkeypatch):
-    monkeypatch.setattr(catalog, "slots_here", lambda: True)
+def test_a_defaults_relaunch_on_a_scratch_slot_names_the_scratch(recyclable):
+    got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n', SLOTTED,
+                  typed={"scratch": True, **IN_SLOT})
+    assert got.scratch and got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+    assert presets.RELAUNCH_LEFT_OUT.format(
+        problem=f"works in a scratch folder, and {catalog.SCRATCH_RECYCLE[0]}"
+    ) in got.warnings
+
+
+def test_a_defaults_relaunch_stays_outside_a_scratch(recyclable):
     got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n',
                   only("turns", "usage", "slots"), typed={"target": "slot"})
     assert got.values["recycle_at_limit"] == "relaunch"
-    assert presets.SCRATCH_RECYCLE_OFF not in got.warnings
+    assert not any(line.startswith("recycle_at_limit relaunch, your default")
+                   for line in got.warnings)
 
 
 # -- relaunch, a setting off by default, and its marks ---------------------------------------
@@ -2463,8 +2476,6 @@ def test_the_presets_check_passes_a_relaunch_with_no_warn_at(recyclable):
     ("", {"typed": {"recycle_at_limit": "relaunch", "harness": "codex", **IN_SLOT}}),
     ('[seat.s]\nharness = "codex"\ntarget = "slot"\nrecycle_at_limit = "relaunch"\n',
      {"seat": "s"}),
-    ('[defaults]\nrecycle_at_limit = "relaunch"\n',
-     {"typed": {"harness": "codex", **IN_SLOT}}),
 ])
 def test_a_relaunch_set_for_a_launch_that_cannot_act_on_it_is_kept_with_a_warning(
         recyclable, text, asked):
@@ -2491,6 +2502,133 @@ def test_a_typed_relaunch_with_no_handoff_dir_is_warned_of(recyclable, monkeypat
 
 def test_a_relaunch_that_can_act_says_nothing(recyclable):
     got = resolve("", SLOTTED, typed={"recycle_at_limit": "relaunch", **IN_SLOT})
+    assert got.warnings == ()
+
+
+def _left_out(problem: str) -> str:
+    return presets.RELAUNCH_LEFT_OUT.format(problem=problem)
+
+
+@pytest.mark.parametrize("target", ["terminal", "headless", "acp"])
+def test_a_defaults_relaunch_is_left_out_off_a_slot_with_one_line(recyclable, monkeypatch,
+                                                                 target):
+    # The 30% warning stays: only the relaunch, which this launch can't use, is left out.
+    if target == "acp":
+        monkeypatch.setattr(presets, "acp_profile", lambda _harness: object())
+        monkeypatch.setattr(presets, "acp_host", lambda: "moxi-turns-acp-host")
+    got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n', SLOTTED,
+                  typed={"target": target})
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+    assert got.values["warn_at"] == "30%" and got.sources["warn_at"] == presets.DEFAULTS
+    assert _left_out(f"runs in its {target}, and only a slot launch is relaunched") in \
+        got.warnings
+
+
+def test_a_defaults_relaunch_is_left_out_of_a_codex_launch(recyclable):
+    got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n', SLOTTED,
+                  typed={"harness": "codex", **IN_SLOT})
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+    assert _left_out("is a codex launch, and only a Claude session can be exited and "
+                     "relaunched") in got.warnings
+
+
+def test_a_seat_that_sets_relaunch_off_keeps_off(recyclable):
+    got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n'
+                  '[seat.s]\nrecycle_at_limit = "off"\ntarget = "slot"\n',
+                  SLOTTED, seat="s")
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.PRESET
+    assert got.warnings == ()
+
+
+def test_a_harness_that_is_not_offered_the_row_says_nothing_of_a_defaults_relaunch(
+        recyclable):
+    # Grok's links leave turns and usage out, so the row is not on the launch.
+    got = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n', SLOTTED,
+                  typed={"harness": "grok"})
+    assert got.values.get("recycle_at_limit", "off") != "relaunch"
+    assert not any("your default, is left out" in line for line in got.warnings)
+
+
+def test_a_queue_run_and_a_child_leave_a_defaults_relaunch_out_and_say_nothing(
+        recyclable):
+    # In a slot, where the session could relaunch itself. The warning mark stays unless
+    # the preset sets its own. A queue run's fork base resolves this same request.
+    text = '[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n'
+    for asked in ({"queued": True}, {"child": object()}):
+        got = resolve(text, SLOTTED, typed=IN_SLOT, **asked)
+        assert got.values["recycle_at_limit"] == "off"
+        assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
+        assert got.values["warn_at"] == "30%"
+        assert got.warnings == ()
+    marked = resolve('[defaults]\nrecycle_at_limit = "relaunch"\n'
+                     '[seat.s]\nwarn_at = "1x"\ntarget = "slot"\n',
+                     SLOTTED, seat="s", queued=True)
+    assert marked.values["warn_at"] == "1x"
+    assert marked.sources["warn_at"] == presets.PRESET
+    assert marked.values["recycle_at_limit"] == "off"
+    assert marked.warnings == ()
+
+
+def test_a_child_that_sets_relaunch_itself_keeps_it(recyclable):
+    got = resolve("", SLOTTED, typed={**TYPED_RELAUNCH}, child=object())
+    assert got.values["recycle_at_limit"] == "relaunch"
+    assert got.sources["recycle_at_limit"] == presets.TYPED
+    assert got.warnings == ()
+
+
+def test_a_defaults_stop_is_left_out_with_the_relaunch_and_a_queue_says_nothing(
+        recyclable):
+    text = ('[defaults]\nrecycle_at_limit = "relaunch"\nstop_at = "2.5x"\n'
+            'warn_at = "2x"\n')
+    said = resolve(text, SLOTTED, typed={"target": "terminal"})
+    assert said.values["recycle_at_limit"] == "off"
+    assert said.values["stop_at"] == ""
+    assert said.sources["stop_at"] == presets.LEFT_OUT
+    assert _left_out("runs in its terminal, and only a slot launch is relaunched") in \
+        said.warnings
+    assert ("stop_at is left out: a stop needs a launch that can relaunch itself, and "
+            "this launch runs in its terminal, and only a slot launch is relaunched"
+            ) in said.warnings
+    for asked in ({"queued": True}, {"child": object()}):
+        quiet = resolve(text, SLOTTED, typed=IN_SLOT, **asked)
+        assert quiet.values["recycle_at_limit"] == "off"
+        assert quiet.values["stop_at"] == ""
+        assert quiet.sources["stop_at"] == presets.LEFT_OUT
+        assert quiet.warnings == ()
+
+
+def test_a_stop_typed_for_a_child_whose_relaunch_was_only_the_default_is_refused(
+        recyclable):
+    with pytest.raises(catalog.StopMark) as caught:
+        resolve('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "2x"\n', SLOTTED,
+                typed={**IN_SLOT, "stop_at": "2.5x"}, child=object())
+    assert "recycle_at_limit" in caught.value.problem
+    assert caught.value.hint == ("a launch with recycle_at_limit relaunch can recycle "
+                                 "itself")
+
+
+def test_presets_check_is_clean_when_the_preset_leaves_relaunch_alone(recyclable):
+    assert not errors('[defaults]\nrecycle_at_limit = "relaunch"\n'
+                      '[seat.s]\nmodel = "opus"\n', SLOTTED)
+    assert not errors('[defaults]\nrecycle_at_limit = "relaunch"\n'
+                      '[project.q]\nharness = "codex"\n', SLOTTED)
+
+
+def test_a_queued_runs_own_stop_stays_when_the_default_relaunch_is_left_out(recyclable):
+    found = presets.read(write(
+        '[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\nstop_at = "3x"\n'
+        '[seat.s]\ntarget = "slot"\n'))
+    got = presets.resolve(Queued(seat="s", typed={"warn_at": "1x", "stop_at": "1.5x",
+                                                  "target": "slot"},
+                                 cwd=WORK, queue_stop="/queue/j/1.md", queued=True),
+                          presets=found, available=SLOTTED)
+    assert (got.values["warn_at"], got.values["stop_at"]) == ("1x", "1.5x")
+    assert got.sources["stop_at"] == presets.TYPED
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.sources["recycle_at_limit"] == presets.LEFT_OUT
     assert got.warnings == ()
 
 
@@ -2744,32 +2882,32 @@ def _bare(text: str, available) -> list[tuple]:
             if p.where == "defaults"]
 
 
-def test_check_warns_of_a_defaults_value_a_bare_launch_refuses(monkeypatch):
+def test_check_says_nothing_of_a_defaults_relaunch_where_slots_run(monkeypatch):
     monkeypatch.setattr(catalog, "slots_here", lambda: True)
     found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\n',
                   only("turns", "usage", "slots"))
-    assert found == [("defaults", "recycle_at_limit", presets.WARNING,
-                      "a launch with no preset is refused: relaunch at limit needs slots "
-                      "and a slot launch",
-                      "launch it in a slot (--target slot) where slots run, or "
-                      "set recycle_at_limit off")]
-    # A seat that launches in a slot meets no refusal, so only the warning is said.
+    assert found == []
+    # A seat that launches in a slot meets no refusal either.
     assert not errors('[defaults]\nrecycle_at_limit = "relaunch"\n'
                       '[seat.s]\ntarget = "slot"\n', only("turns", "usage", "slots"))
-
-
-def test_check_warns_of_an_unplaced_item_a_bare_launch_fails(monkeypatch):
-    monkeypatch.setattr(catalog, "slots_here", lambda: True)
     found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\ntarget = "slot"\n',
                   only("turns", "usage", "slots"))
+    assert found == []
+
+
+def test_check_warns_once_where_no_launch_can_relaunch(monkeypatch):
+    monkeypatch.setattr(catalog, "slots_here", lambda: False)
+    found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\n',
+                  only("turns", "usage", "slots"))
     assert found == [("defaults", "recycle_at_limit", presets.WARNING,
-                      f"recycle_at_limit relaunch does nothing on {who} launch with no "
-                      f"preset: it is a {harness} launch, and only a Claude session can be "
-                      "exited and relaunched", "launch the seat on Claude")
-                     for who, harness in (("a Codex", "codex"),
-                                          ("a Copilot CLI", "copilot"),
-                                          ("an OpenCode", "opencode"),
-                                          ("a Pi", "pi"))]
+                      presets.RELAUNCH_NOWHERE, presets.RELAUNCH_NOWHERE_HINT)]
+    # The slots module absent is the same warning, and slots_here is not asked.
+    monkeypatch.setattr(catalog, "slots_here",
+                        lambda: (_ for _ in ()).throw(AssertionError("slots_here")))
+    found = _bare('[defaults]\nrecycle_at_limit = "relaunch"\n',
+                  only("turns", "usage"))
+    assert found == [("defaults", "recycle_at_limit", presets.WARNING,
+                      presets.RELAUNCH_NOWHERE, presets.RELAUNCH_NOWHERE_HINT)]
 
 
 def test_check_says_nothing_of_defaults_a_bare_launch_takes(monkeypatch):
@@ -2921,17 +3059,16 @@ def test_layered_lays_the_rows_some_target_takes_for_a_reader_that_launches_noth
 def test_a_bare_launch_of_defaults_is_checked_on_the_target_they_set(monkeypatch):
     _toy_acp(monkeypatch, links='["slots", "projects", "comms", "turns", "usage"]')
     monkeypatch.setattr(catalog, "HARNESSES", ("toy",))
+    monkeypatch.setattr(catalog, "slots_here", lambda: True)
     avail = only("comms", "projects", "slots", "turns", "usage")
 
     def relaunch_lines(table):
         return [p for p in presets.defaults_problems(table, available=avail)
                 if p.key == "recycle_at_limit"]
 
-    # On acp toy takes recycle_at_limit, and its relaunch needs a slot launch.
+    # On acp toy takes recycle_at_limit. A default relaunch there is left out, not refused.
     on_acp = relaunch_lines({"target": "acp", "recycle_at_limit": "relaunch"})
-    assert [p.problem for p in on_acp] == [
-        "a launch with no preset is refused: relaunch at limit needs slots and a slot "
-        "launch"]
+    assert [p.problem for p in on_acp] == []
     # On a terminal, and on a slot, a toy launch doesn't take it.
     assert relaunch_lines({"recycle_at_limit": "relaunch"}) == []
     assert relaunch_lines({"target": "slot", "recycle_at_limit": "relaunch"}) == []

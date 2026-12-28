@@ -1784,7 +1784,9 @@ def test_a_scratch_launch_holds_a_defaults_relaunch_off(harness, tmp_path, monke
     req = scratch_request(tmp_path)
     assert api.check(req) == []
     result = api.launch(req)
-    assert presets.SCRATCH_RECYCLE_OFF in result.warnings
+    assert presets.RELAUNCH_LEFT_OUT.format(
+        problem="is a codex launch, and only a Claude session can be exited and "
+                "relaunched") in result.warnings
     assert row("r9").values["recycle_at_limit"] == "off"
     assert row("r9").values["sources"]["recycle_at_limit"] == presets.LEFT_OUT
 

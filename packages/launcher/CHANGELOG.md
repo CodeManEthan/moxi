@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A `recycle_at_limit = relaunch` in `[defaults]` is left out of a launch whose session
+  can't relaunch itself, with one line, and the launch goes on. A queue run and a child
+  session leave it out and say nothing, in a slot too. A relaunch typed or set by a
+  preset is refused or warned as before. `presets check` gives no error for a preset
+  that leaves the row alone. Where slots don't run, `moxi config set` takes the value
+  with a warning. A `stop_at` from `[defaults]` is left out in the same launches, and a
+  queue run or a child session says nothing about that either.
 - The launcher sends queue and allow-list notices after releasing the queue lock,
   with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
 - Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
