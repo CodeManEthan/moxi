@@ -1,0 +1,20 @@
+{
+  "name": "sgb-b1-probe-path-1",
+  "commit": "ac3622c839c72c9d50196c9186a6794ecaf294da",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "part-a",
+      "limit_minutes": 21,
+      "steps": [
+        {
+          "package": "statusline",
+          "files": [
+            "tests/test_windows_shell_probe.py"
+          ],
+          "workers": 0
+        }
+      ]
+    }
+  ]
+}
