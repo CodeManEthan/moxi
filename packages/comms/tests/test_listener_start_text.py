@@ -21,7 +21,7 @@ SID = "5e55a1d0-0000-4000-8000-0000000000e1"
 #: What a launch stamps, by whether it names comms.
 OFF = '["memory", "comms"]'
 OTHER = '["memory"]'
-JOINED = ("(comms roster update: peer [chosen] is now reachable — `moxi comms agents` is "
+JOINED = ("(comms roster update: peer is now reachable — `moxi comms agents` is "
           "always current.)")
 
 
