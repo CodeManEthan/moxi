@@ -89,11 +89,13 @@ won't import), the pass says so, keeps the spells it had, and the queue's half s
 pass still writes its record, then exits non-zero, so its own run line reads as failed.
 
 **An unread keep-warm cache.** Every pass also reads the newest session of each live
-launch keep-warm is on for. An unknown read, or cache's API not loading, opens and tells
-the unread spell that `keepwarm.unread` keeps in the launch log. A successful read closes
-the spell. A Codex session is read with a read-only drift store, as the keep-warm ask
-reads it, so a model on a measured row reads warm or cold here too. A plain harness and a
-launch keep-warm is off for are not read. A dry run says the tells the fault would make
+launch keep-warm is on for, at the time of that read. A request stamped after the pass
+began, and not after the read, is not a future stamp; a clock that stepped back still
+is. An unknown read, or cache's API not loading, opens and tells the unread spell that
+`keepwarm.unread` keeps in the launch log. A successful read closes the spell. A Codex
+session is read with a read-only drift store, as the keep-warm ask reads it, so a model
+on a measured row reads warm or cold here too. A plain harness and a launch keep-warm is
+off for are not read. A dry run says the tells the fault would make
 (`keepwarm.unread_tells`).
 
 **An unknown model.** Every pass also asks usage (interface 18, `session_estimates`)
@@ -1172,8 +1174,8 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
         _run_outside(current, now=now, env=env, comms=found_comms, cache=cache, say=say)
     notice_comms = found_comms.api if isinstance(found_comms, Comms) else found_comms
     told: list[Told] = []
-    _keep_warm(current, now=now, env=env, comms=notice_comms, cache=cache,
-               dry_run=dry_run, told=told, say=say)
+    _keep_warm(current, env=env, comms=notice_comms, cache=cache, dry_run=dry_run,
+               told=told, say=say)
     reads = _Reads(usage, env)
     if found_comms is not None and not dry_run:
         for prefix, recheck in ((UNKNOWN_KEY, _numbers_came_in), (SAFETY_KEY, _back_under)):
@@ -1228,11 +1230,12 @@ def _pass(*, dry_run: bool, now: float | None, env: Mapping[str, str] | None, co
                    leads_checked=current.enabled)
 
 
-def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
-               comms: Any, cache: Any, dry_run: bool, told: list[Told],
+def _keep_warm(current: Settings, *, env: Mapping[str, str] | None, comms: Any,
+               cache: Any, dry_run: bool, told: list[Told],
                say: Callable[[str], None]) -> None:
-    """Read and keep the unread-cache spell of every live keep-warm launch. A dry run
-    says each tell it would make and adds it to `told`."""
+    """Read and keep the unread-cache spell of every live keep-warm launch. Each session
+    is read at the time of its own read, so a request made while the pass runs is not a
+    future stamp. A dry run says each tell it would make and adds it to `told`."""
     from . import catalog, keepwarm, live, recycle, store
 
     settings = {"relaunch.fallback": current.relaunch_fallback,
@@ -1252,8 +1255,8 @@ def _keep_warm(current: Settings, *, now: float, env: Mapping[str, str] | None,
             word = code = reason = None
             try:
                 clock = recycle.cache_read(recycle.LOOK if cache is LOOK else cache, row,
-                                           session_id, read_env, now=now, strict=True,
-                                           store=recycle.LOOK)
+                                           session_id, read_env, now=time.time(),
+                                           strict=True, store=recycle.LOOK)
             except recycle.CacheUnloadable as exc:
                 word = code = "cache-unloadable"
                 reason = str(exc)
