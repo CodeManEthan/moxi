@@ -961,6 +961,7 @@ def test_the_trim_keeps_every_queued_message_past_retention(rig, reads, peers,
     `keep`), and the daemon's `keep` (a row whose record write has not landed yet)."""
     if rig.backend != "local":
         pytest.skip("only the local record trims; the mock keeps every message")
+    rig.record.retain_days = 90
     offline = post(rig, [REVIEWER_Q], "for a name away 200 days")
     flagged = post(rig, [SENTINEL_Q], "later", held=True)
     plain = post(rig, [], raw="prose nobody waits for")
