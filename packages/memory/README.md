@@ -1476,7 +1476,7 @@ day old.
 ## Setup
 
 `moxi install memory` brings turns, sessions and secrets, which memory requires, and runs
-memory's setup. It asks one question, about Claude Code's auto memory, because a yes
+memory's setup. It can ask one question, about Claude Code's auto memory, because a yes
 changes a file that was yours before Moxi. Everything else takes its default without a
 question, and the install ends with a list of what is on, what is yours and what is off,
 with the command that changes each (`moxi modules --choices memory` shows it again). In
@@ -1499,12 +1499,12 @@ order, setup:
    else there: it keeps the file's mode, a symbolic link (it writes the target), and
    every other key's value; the file is written back from its parsed form, so key order
    and indentation may change. Without a yes the file stays byte for byte as it was, and
-   setup says nothing: the list names auto memory under what is yours, with the command
-   that turns it off. Setup looks before it asks, and asks nothing when auto memory is
-   off already (the key is false, or `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set), when the
-   file can't be parsed, when `harnesses` leaves out `claude`, and on a machine with no
-   Claude Code, where neither its settings file nor its folder exists. A yes that can't
-   be written says why, and the install says that memory's setup failed.
+   setup says nothing. The list names auto memory under what is yours. Setup asks
+   nothing when auto memory is already off (the key is false, or
+   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set), when the file can't be parsed or written,
+   when `harnesses` leaves out `claude`, or when neither Claude Code's settings file nor
+   its folder exists. A yes that can't be written says why, and the install says that
+   memory's setup failed.
 4. **Records when memory was set up here**, the first time only. Where that can't be
    recorded it says why, reads nothing and exits 1. On an update this can turn old sessions
    off (Old sessions, above), which setup then says.
@@ -1536,9 +1536,9 @@ In the list, memory's lines are:
   `moxi memory old-sessions disable` and `enable` change it (Old sessions, above).
 - **Claude Code's auto memory**, under what is yours, on or off, with the command that
   turns it off or back on. While `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, or the settings
-  file can't be parsed, the line says so and names no command, since neither command
-  would turn auto memory on then. There is no such line on a machine with no Claude Code,
-  or when `harnesses` leaves out `claude`.
+  file can't be parsed, the line gives the reason without a command. If the file can't
+  be written, the list names the file or folder to make writable. The line is omitted
+  on a machine with no Claude Code or when `harnesses` leaves out `claude`.
 - **Hourly catch-up read**, the `ingest` timer, which an install leaves off (sessions that
   run no turns hooks, such as Claude Desktop's Cowork sessions, are searched only after a
   catch-up walk); `moxi config set memory ingest.timer.enabled true` turns it on.

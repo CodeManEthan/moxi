@@ -413,15 +413,20 @@ def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
 
 
 def test_a_yes_that_cant_be_written_says_why_and_fails_the_setup(spawned, settings_file,
-                                                                  person, monkeypatch):
+                                                                  monkeypatch):
     write_settings(settings_file, {"theme": "dark"})
     before = bytes_of(settings_file)
 
     def refused(*args, **kw):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(files, "atomic_write", refused)
-    person("y")
+    def ask(prompt=""):
+        assert prompt == QUESTION
+        monkeypatch.setattr(files, "atomic_write", refused)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
     code, said = run()
     assert code == 1 and bytes_of(settings_file) == before
     assert f"memory: {settings_file} was not written (Permission denied)" in said
@@ -574,6 +579,71 @@ def test_the_list_names_a_settings_file_it_cant_parse_and_gives_no_command(setti
     assert reading == READING and auto[:2] == ("memory", "yours") and auto[3:] == ("", None, None)
     assert auto[2].startswith(f"Claude Code's auto memory can't be told: {settings_file} "
                               "can't be parsed: ")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="folder modes are POSIX")
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_readable_settings_without_write_access_to_the_settings_dir(
+        spawned, settings_file, person, on):
+    if os.geteuid() == 0:
+        pytest.skip("root can write in the folder")
+    write_settings(settings_file, {"autoMemoryEnabled": on, "theme": "dark"})
+    before = bytes_of(settings_file)
+    settings_dir = os.path.dirname(settings_file)
+    os.chmod(settings_dir, 0o500)
+    try:
+        mtime = os.stat(settings_dir).st_mtime_ns
+        shown = person("y")
+        assert run()[0] == 0
+        assert shown == []
+        reading, row = own()
+        assert reading == READING
+        assert row[:3] == (
+            "memory", "yours",
+            f"Claude Code's auto memory is {'on' if on else 'off'}. "
+            f"The folder {os.path.realpath(settings_dir)} can't be written. "
+            "Restore write access to the folder to change auto memory.",
+        )
+        assert row[3:] == ("", None, None)
+        assert bytes_of(settings_file) == before
+        assert os.stat(settings_dir).st_mtime_ns == mtime
+        assert stat.S_IMODE(os.stat(settings_dir).st_mode) == 0o500
+    finally:
+        os.chmod(settings_dir, 0o700)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows rejects replacing a read-only file")
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_read_only_settings_on_windows(spawned, settings_file, person, on):
+    write_settings(settings_file, {"autoMemoryEnabled": on, "theme": "dark"}, mode=0o444)
+    before = bytes_of(settings_file)
+    try:
+        shown = person("y")
+        assert run()[0] == 0
+        assert shown == []
+        reading, row = own()
+        assert reading == READING
+        assert row[:3] == (
+            "memory", "yours",
+            f"Claude Code's auto memory is {'on' if on else 'off'}. "
+            f"The file {os.path.realpath(settings_file)} is read-only. "
+            "Clear its read-only attribute to change auto memory.",
+        )
+        assert row[3:] == ("", None, None)
+        assert bytes_of(settings_file) == before
+    finally:
+        os.chmod(settings_file, 0o644)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows rejects replacing a read-only file")
+def test_a_read_only_file_in_a_writable_settings_dir_can_be_replaced(spawned, settings_file, person):
+    write_settings(settings_file, {"theme": "dark"}, mode=0o444)
+    assert own() == [READING, AUTO_ON]
+    shown = person("y")
+    assert run()[0] == 0
+    assert shown == [QUESTION]
+    assert own() == [READING, AUTO_OFF]
+    assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o444
 
 
 def test_a_config_that_cant_be_read_is_a_reason_and_no_line(settings_file):

@@ -2,14 +2,16 @@
 
 ## Unreleased
 
-- `moxi install memory` asks one question, and only you: whether to turn Claude Code's
+- `moxi install memory` can ask one question, and only you: whether to turn Claude Code's
   own auto memory off, which changes a file that was yours before Moxi. You are asked
   when you type the install at your own terminal, the first time memory is set up here,
-  and Enter leaves auto memory on. An update asks nothing. An install that an agent, a
-  timer or a script with nobody at its terminal runs asks nothing either, and leaves
-  Claude Code's settings file byte for byte as it was. Setup no longer prints the key to
+  if its settings can be written. Enter leaves auto memory on. An update asks nothing.
+  An install that an agent, a timer or a script with nobody at its terminal runs asks
+  nothing either and leaves Claude Code's settings file byte for byte as it was.
+  Setup no longer prints the key to
   set by hand: the list the install ends with names auto memory under what is yours, with
-  the command that changes it.
+  the command that changes it when the settings can be written. Otherwise the list gives
+  the reason, including the file or folder to make writable if it lacks write access.
 - `moxi memory auto-memory disable` and `moxi memory auto-memory enable`, new, turn Claude
   Code's auto memory off and back on at any time, without a question. Each sets
   `autoMemoryEnabled` in Claude Code's user settings file and keeps everything else in it.

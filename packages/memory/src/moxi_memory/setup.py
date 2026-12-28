@@ -16,7 +16,7 @@
 3. **Claude Code's auto memory.** The one question setup asks, since a yes changes a file
    that was the person's before Moxi. Setup looks first: it asks nothing where Claude
    Code's user settings set `autoMemoryEnabled` to false, where
-   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, where the file can't be parsed, on a machine
+   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, where the file can't be parsed or written, on a machine
    with no Claude Code (neither its settings file nor the folder that holds it exists),
    or where config `harnesses` leaves out claude. Else it asks `QUESTION` through
    `moxi.choices.ask_own`, which asks only a person who typed the install, and only until
@@ -26,9 +26,9 @@
    to a different file after the answer, setup writes neither file.
    The file is written back from its parsed form, so key order and indentation may
    change. After a no, no answer, or with nobody there it writes nothing and prints
-   nothing: the list the install ends with names auto memory and the command that turns
-   it off, `moxi memory auto-memory disable`. A yes that can't be written says why, and
-   setup returns 1.
+   nothing: the list the install ends with names auto memory and the command that changes
+   it when the settings can be written. If they can't, the list says what to fix.
+   A yes that can't be written says why, and setup returns 1.
 4. **When memory was set up here.** Setup settles it (`moxi_memory.old_sessions.settle`),
    which says which sessions are old, and which turns old sessions off on an update where no
    read of them had begun; step 5 then says that the update did. Where it can't be settled, because the config can't
@@ -59,6 +59,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import TextIO
 
 MODULE = "memory"
@@ -308,6 +309,23 @@ def _no_claude_code(path: str) -> bool:
     return not os.path.lexists(path) and not os.path.isdir(os.path.dirname(path))
 
 
+def _write_obstacle(target: str, *, exists: bool) -> str | None:
+    """Explain a known obstacle to replacing the resolved settings file."""
+    # Atomic writes create a sibling and rename it over the file. POSIX checks the
+    # directory permissions. Windows also refuses to replace a read-only file, which
+    # os.access can see. Windows ACLs and sharing violations can still refuse the write.
+    if sys.platform == "win32" and exists and not os.access(target, os.W_OK):
+        return (f"The file {target} is read-only. Clear its read-only attribute "
+                "to change auto memory.")
+    settings_dir = Path(target).parent
+    while not settings_dir.exists() and settings_dir != settings_dir.parent:
+        settings_dir = settings_dir.parent
+    if not os.access(settings_dir, os.W_OK | os.X_OK):
+        return (f"The folder {settings_dir} can't be written. Restore write access "
+                "to the folder to change auto memory.")
+    return None
+
+
 def set_auto_memory(env: Mapping[str, str], *, on: bool) -> tuple[str, bool]:
     """Turn Claude Code's auto memory on or off in its user settings file, which is what
     `moxi memory auto-memory` does. Returns the file and whether it was written: a file
@@ -339,6 +357,8 @@ def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
     except Unreadable:
         return True
     if not auto_memory_on(env, data):
+        return True
+    if _write_obstacle(target, exists=data is not None):
         return True
     if not choices.ask_own(MODULE, QUESTION, suggest=False):
         return True
@@ -393,9 +413,9 @@ def own_lines(env: Mapping[str, str]) -> list:
 def auto_memory_line(env: Mapping[str, str]):
     """The line of the list for Claude Code's auto memory, which is the person's own: on
     with the command that turns it off, or off with the one that turns it back on. Where
-    `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, or the settings file can't be parsed, the
-    words say so and the line names no command, since neither command would then turn
-    auto memory on. None on a machine with no Claude Code."""
+    `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set or the settings file can't be parsed or
+    written, the line gives the reason without a command. None on a machine with no
+    Claude Code."""
     from moxi.choices import YOURS, Choice
 
     if off_by_variable(env):
@@ -410,14 +430,18 @@ def auto_memory_line(env: Mapping[str, str]):
         path = _settings_file(env)
         if _no_claude_code(path):
             return None
-        data = _load(os.path.realpath(path))
+        target = os.path.realpath(path)
+        data = _load(target)
     except Unreadable as exc:
         return Choice(MODULE, YOURS, f"Claude Code's auto memory can't be told: {exc}", "")
-    if auto_memory_on(env, data):
-        return Choice(MODULE, YOURS, "Claude Code's auto memory is on",
+    on = auto_memory_on(env, data)
+    words = f"Claude Code's auto memory is {'on' if on else 'off'}"
+    if obstacle := _write_obstacle(target, exists=data is not None):
+        return Choice(MODULE, YOURS, f"{words}. {obstacle}", "")
+    if on:
+        return Choice(MODULE, YOURS, words,
                       AUTO_MEMORY_DISABLE_LINE, label="turn it off")
-    return Choice(MODULE, YOURS, "Claude Code's auto memory is off",
-                  AUTO_MEMORY_ENABLE_LINE, label="turn it back on")
+    return Choice(MODULE, YOURS, words, AUTO_MEMORY_ENABLE_LINE, label="turn it back on")
 
 
 # -- 4. when memory was set up ----------------------------------------------------------
