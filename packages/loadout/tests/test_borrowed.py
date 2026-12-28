@@ -193,6 +193,43 @@ def test_grok_project_row_finds_a_user_copy_and_its_switch(loadout, tmp_path, ki
     assert file.is_file()
 
 
+@pytest.mark.parametrize("kind", ["agent", "skill"])
+def test_grok_project_advice_mentions_the_user_copy_it_also_hides(loadout, tmp_path, kind):
+    root = tmp_path / "app"
+    home = paths.home()
+    kit.manifest(loadout, f'[user]\n{kind}s = ["review"]\ndisabled = ["{kind}:review@grok"]\n'
+                          f'[project.{toml_string(root)}]\n{kind}s = ["review"]\n'
+                          f'disabled = ["{kind}:review@grok"]\n'
+                          f'[{kind}.review]\nharnesses = ["grok"]\n')
+    if kind == "agent":
+        user = kit.agent(home / ".claude" / "agents" / "user.md", "review")
+        project = kit.agent(root / ".grok" / "agents" / "project.md", "review")
+    else:
+        user = kit.skill(home / ".agents" / "skills", "review") / "SKILL.md"
+        project = kit.skill(root / ".claude" / "skills", "review") / "SKILL.md"
+    project_scope = install.Scope(projects=(str(root),))
+    user_scope = install.Scope(user=True)
+    warning = f"That also hides your own {kind} of this name in every project."
+    reason = _row(install.status(project_scope), kind, "review").reason
+    assert str(project) in reason
+    assert reason.endswith(f"in Grok's config.toml. {warning}")
+    reason = _row(install.status(user_scope), kind, "review").reason
+    assert str(user) in reason
+    assert warning not in reason
+
+    text = project.read_text(encoding="utf-8")
+    project.unlink()
+    reason = _row(install.status(project_scope), kind, "review").reason
+    assert str(user) in reason
+    assert reason.endswith(f"in Grok's config.toml. {warning}")
+
+    user.unlink()
+    project.write_text(text, encoding="utf-8")
+    reason = _row(install.status(project_scope), kind, "review").reason
+    assert str(project) in reason
+    assert warning not in reason
+
+
 @pytest.mark.parametrize("enabled", [False, True], ids=["env-off", "env-on"])
 def test_grok_subagents_env_overrides_config(loadout, monkeypatch, enabled):
     kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash\n")

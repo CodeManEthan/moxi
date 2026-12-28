@@ -582,8 +582,9 @@ the row then stands open, and its chevron closes the pane.
   put in Grok's own folder. The row warns if Grok can give a Claude agent more tools
   than its file allows.
   In Grok's `config.toml`, put the skill's name in `disabled` under `[skills]`, or set
-  the agent's name to `false` under `[subagents.toggle]`. That line hides Loadout's
-  copy too. Remove it when you switch the item back on for Grok.
+  the agent's name to `false` under `[subagents.toggle]`. These settings hide the
+  named item in every project, including copies in your home and copies Loadout
+  placed. Remove the item's entry when you switch it back on for Grok.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last

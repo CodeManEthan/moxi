@@ -157,8 +157,9 @@ def _grok_skill_reasons(name: str, config: Mapping, *, root: Path | None) -> lis
     if copy is None:
         return []
     when = " in a trusted project" if copy.root is not None else ""
+    also = _grok_user_copy_warning("skill", name, config, copy, root=root)
     return [f"Grok still reads a skill of this name at {copy.file}{when}. To hide this skill, "
-            f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml."]
+            f"add {json.dumps(name)} to disabled under [skills] in Grok's config.toml.{also}"]
 
 
 def _frontmatter(file: Path) -> dict:
@@ -180,7 +181,7 @@ def _grok_agent_reasons(name: str, config: Mapping, *, root: Path | None) -> lis
     if copy is None:
         return []
     advice = (f"To hide this agent, set {json.dumps(name)} = false under [subagents.toggle] "
-              "in Grok's config.toml.")
+              f"in Grok's config.toml.{_grok_user_copy_warning('agent', name, config, copy, root=root)}")
     if copy.is_raw_agent:
         return [f"Grok still reads the raw Claude agent at {copy.file}."
                 f"{_grok_agent_warning(copy.fields)} "
@@ -194,6 +195,13 @@ class _GrokCopy:
     fields: dict
     root: Path | None
     is_raw_agent: bool
+
+
+def _grok_user_copy_warning(kind: str, name: str, config: Mapping, copy: _GrokCopy, *,
+                            root: Path | None) -> str:
+    if root is not None and (copy.root is None or _find_grok_copy(kind, name, config, root=None)):
+        return f" That also hides your own {kind} of this name in every project."
+    return ""
 
 
 def _grok_locations(kind: str, config: Mapping, *,
