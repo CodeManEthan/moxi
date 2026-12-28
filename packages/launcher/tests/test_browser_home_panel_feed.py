@@ -134,14 +134,14 @@ def _near(got: float, want: float, what: str) -> None:
     assert abs(got - want) <= 1.5, f"{what}: {got} is not {want}"
 
 
-def _populated(ui_shells, ui_contexts, *, width: int):
+def _populated(ui_shells, ui_contexts, *, width: int, cwd: str = "/work/orchard"):
     """Home with rounds, comms and one ended launch, the right side open at `width`."""
     pytest.importorskip("moxi_comms")
     pytest.importorskip("moxi_rounds")
     pytest.importorskip("moxi_sessions")
     shell = _shell(ui_shells, "rounds", "comms", "sessions")
     kit.seed(shell, "checkout", target="headless", values={"name": "Checkout replay"},
-             cwd="/work/orchard")
+             cwd=cwd)
     # Equal timestamps put the ended entry just after its launch with the same clock label.
     _end(shell, "checkout", at=store.parse_time(kit.launched(shell, "checkout").created_at))
     with kit.launch_log(shell) as conn:
@@ -228,7 +228,7 @@ def test_home_aligns_three_count_tiles(ui_shells, ui_contexts):
         kit.end(shell, "checkout")
 
 
-LAUNCH_BOXES = """(withPlain) => {
+LAUNCH_BOXES = r"""(withPlain) => {
   const panel = document.querySelector("#moxi-side-right");
   const line = panel?.querySelector('[data-item="launcher:launch/checkout"]');
   const row = line?.querySelector("a");
@@ -259,11 +259,16 @@ LAUNCH_BOXES = """(withPlain) => {
   }
   const box = (el) => el.getBoundingClientRect().toJSON();
   const wordsStyle = getComputedStyle(words);
+  const wordsRange = document.createRange();
+  wordsRange.selectNodeContents(words);
+  const wordsLines = new Set(Array.from(wordsRange.getClientRects(), rect => rect.top)).size;
+  wordsRange.setEnd(words.firstChild, words.textContent.split(/\s/u, 1)[0].length);
   return {
     panel: box(panel), line: box(line), row: box(row), time: box(time),
     title: box(title), name: box(name), badge: box(badge), mark: box(mark), words: box(words), plain,
     nameScroll: name.scrollWidth, nameClient: name.clientWidth,
     wordsScroll: words.scrollWidth, wordsClient: words.clientWidth,
+    wordsLines, firstWordWidth: wordsRange.getBoundingClientRect().width,
     wordsEllipsis: wordsStyle.textOverflow === "ellipsis" && wordsStyle.overflowX === "hidden",
     fontFamily: wordsStyle.fontFamily,
     fontSize: wordsStyle.fontSize,
@@ -274,23 +279,6 @@ LAUNCH_BOXES = """(withPlain) => {
 def _launch_boxes(page, *, with_plain=False):
     """Read the live launch and its parts together, retrying if a redraw removes any."""
     return page.wait_for_function(LAUNCH_BOXES, arg=with_plain).json_value()
-
-
-def _draws_first_font(page, family_list):
-    # local() resolves a face by its installed name. A CSS family or a fontconfig
-    # alias can resolve to a different face, and document.fonts.check accepts fallback.
-    first = family_list.split(",", 1)[0].strip().strip("\"'")
-    return page.evaluate("""async (first) => {
-      await document.fonts.ready;
-      const face = new FontFace("Layout probe", `local(${JSON.stringify(first)})`);
-      try {
-        await face.load();
-        return true;
-      } catch (error) {
-        if (error.name !== "NetworkError") throw error;
-        return false;
-      }
-    }""", first)
 
 
 def _assert_launch_line(boxes):
@@ -320,23 +308,40 @@ def test_home_keeps_launch_badge_beside_title(ui_shells, ui_contexts):
         launch = side.get_by_role("link", name=re.compile(r"Checkout replay claude headless · orchard"))
         title = launch.get_by_text("Checkout replay", exact=True)
         expect(launch).to_be_visible()
+        page.evaluate("() => document.fonts.ready.then(() => {})")
         font_family = _launch_boxes(page, with_plain=True)["fontFamily"]
-        draws_first_font = _draws_first_font(page, font_family)
         for width in (1280, 1440, 1920):
             page.set_viewport_size({"width": width, "height": 900})
             expect(title).to_be_visible()
             boxes = _launch_boxes(page, with_plain=True)
             _assert_launch_line(boxes)
-            assert boxes["nameScroll"] <= boxes["nameClient"], (width, boxes)
+            assert boxes["nameScroll"] == boxes["nameClient"], (width, boxes)
+            assert boxes["wordsLines"] == 1, (width, boxes)
+            assert boxes["words"]["right"] <= boxes["row"]["right"], (width, boxes)
             assert boxes["wordsEllipsis"], (width, boxes)
+            if boxes["wordsScroll"] > boxes["wordsClient"]:
+                assert 0 < boxes["firstWordWidth"] <= boxes["wordsClient"], (width, boxes)
             assert boxes["fontFamily"] == font_family, (width, boxes)
             plain = boxes["plain"]
             assert plain["h"] <= 36, (width, plain)
             _near(plain["titleY"], plain["timeY"], f"plain title line at {width}")
             assert boxes["title"]["left"] == pytest.approx(plain["titleX"], abs=1), (width, boxes)
             assert boxes["fontSize"] == plain["fontSize"], (width, boxes)
-            if draws_first_font:
-                assert boxes["wordsScroll"] <= boxes["wordsClient"], (width, boxes)
+    finally:
+        kit.end(shell, "checkout")
+
+
+def test_home_keeps_short_launch_words_whole(ui_shells, ui_contexts):
+    shell, page = _populated(ui_shells, ui_contexts, width=1280, cwd="/")
+    side = page.locator("#moxi-side-right")
+    try:
+        launch = side.get_by_role("link", name=re.compile(r"Checkout replay claude headless$"))
+        expect(launch.get_by_text("headless", exact=True)).to_be_visible()
+        page.evaluate("() => document.fonts.ready.then(() => {})")
+        boxes = _launch_boxes(page)
+        _assert_launch_line(boxes)
+        assert boxes["wordsLines"] == 1, boxes
+        assert 0 < boxes["wordsScroll"] <= boxes["wordsClient"], boxes
     finally:
         kit.end(shell, "checkout")
 
