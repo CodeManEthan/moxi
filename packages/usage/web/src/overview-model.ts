@@ -21,7 +21,7 @@ import { leftOf, recentWords, windowWord } from "./frame-model.ts";
 import type { SessionKey } from "./address-model.ts";
 import { resumeOf } from "./cache-model.ts";
 import type { CacheState } from "./cache-model.ts";
-import { earlyWords, harnessName, percentWords } from "./limits-model.ts";
+import { earlyWords, harnessName, percentWords, resetWords } from "./limits-model.ts";
 import { priceable } from "./price-form-model.ts";
 import { LAST_MARK, markName, pastLast } from "./marks-model.ts";
 import { fmtCost, fmtTokens } from "./views.ts";
@@ -459,7 +459,7 @@ export function otherLines(rows: Window[], readings: Map<string, Readings | null
     const of = `of the ${windowWord(row)}`;
     const resets = seconds(row.resets_at);
     if (row.state !== "fresh" || row.used_percent === null) {
-      return { key, name, left: null, of, when: resets === null ? "reset" : `reset ${whenWord(resets, today, clock)}`,
+      return { key, name, left: null, of, when: resetWords(row, today, clock),
                flat: null, meter: null, opens: null };
     }
     const full = seconds(row.full_at);
@@ -467,7 +467,7 @@ export function otherLines(rows: Window[], readings: Map<string, Readings | null
     const when = [resets === null ? null : `resets ${whenWord(resets, today, clock)}`,
                   early ? `fills ${atWords(full, today, clock)}` : null,
                   earlyWords(row, today, clock)].filter((part) => part !== null).join(", ");
-    const read = readings.get(key) ?? null;
+    const read = row.source === "claude-usage" ? null : readings.get(key) ?? null;
     const level = seconds(read?.level_since ?? null);
     const at = seconds(read?.at ?? null);
     const flat = read === null || level === null || at === null || at - level < read.recent_minutes * 60 ? null

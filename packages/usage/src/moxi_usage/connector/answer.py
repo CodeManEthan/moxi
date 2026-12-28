@@ -93,6 +93,7 @@ from moxi import times
 from moxi.config import ConfigError
 from moxi.store import StoreTooNew
 
+from .. import claude_limits
 from .. import harnesses as harnesses_mod
 from .. import index as index_mod
 from .. import limits as limits_mod
@@ -128,8 +129,16 @@ WHY_NOT_REPORTED = "not-reported"
 WHY_NO_READING = "no-reading"
 WHY_NO_TURNS = "no-turns"
 WHY_NO_PERCENT = "no-percent"
-WHYS = (WHY_RESET, WHY_RESET_NO_TIME, WHY_NOT_REPORTED, WHY_NO_READING, WHY_NO_TURNS,
-        WHY_NO_PERCENT)
+WHY_NO_WINDOW = "no-window"
+WHYS = (
+    WHY_NO_PERCENT,
+    WHY_NO_READING,
+    WHY_NO_TURNS,
+    WHY_NO_WINDOW,
+    WHY_NOT_REPORTED,
+    WHY_RESET,
+    WHY_RESET_NO_TIME,
+)
 
 #: Why a part could not be read.
 TOO_NEW = "too-new"
@@ -395,13 +404,16 @@ def limits_part(env: Mapping[str, str] | None, now: float, *,
 def why(row: limits_mod.Row, *, state: str | None = None) -> str | None:
     """Why a row is not fresh, from its data: `reset` with a reset time, `reset-no-time`
     without one, `not-reported` when newer readings omit the window, `no-turns` for
-    Claude with turns absent, `no-reading` with no reading, else `no-percent`. `state`
-    is the row's state as it goes out, its own when None."""
+    Claude when both sources are off, `no-window` when Claude explicitly reported none,
+    `no-reading` with no reading, else `no-percent`. `state` is the row's state as it
+    goes out, its own when None."""
     state = row.state if state is None else state
     if state == FRESH:
         return None
     if row.reason == limits_mod.NOT_REPORTED:
         return WHY_NOT_REPORTED
+    if row.reason == claude_limits.NO_WINDOW:
+        return WHY_NO_WINDOW
     if state == RESET:
         return WHY_RESET if utc(row.resets_at) is not None else WHY_RESET_NO_TIME
     if row.reason == limits_mod.NO_TURNS:
@@ -852,6 +864,8 @@ def row_text(row: Mapping[str, Any], *, history_days: int) -> str:
         return said + "."
     if why_code == WHY_NOT_REPORTED:
         return f"{name} not reported since {row['read_at_shown']}."
+    if why_code == WHY_NO_WINDOW:
+        return f"Claude reports no {name} window for this account now."
     if why_code == WHY_RESET:
         return f"{name} has reset since, at {row['resets_at_shown']}, and hasn't been read since."
     if why_code == WHY_RESET_NO_TIME:
@@ -880,8 +894,8 @@ def harness_text(harness: str, rows: list[Mapping[str, Any]], *,
     if not rows:
         return None
     if all(row["why"] == WHY_NO_TURNS for row in rows):
-        return (f"{name}'s limits are read through Moxi's turns module, which isn't "
-                "installed here.")
+        return (f"{name}'s limits are unavailable. The limits.pull_claude setting is off "
+                "and Moxi's turns module isn't installed.")
     ages = [row["read_age_s"] for row in rows if row["read_age_s"] is not None]
     newest = min(ages) if ages else None
     if newest is None:

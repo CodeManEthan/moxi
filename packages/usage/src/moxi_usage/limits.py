@@ -2021,6 +2021,9 @@ def _floor_why(harness: str, floored: list[Any], point: tuple[bool, str, Any] | 
     text = (f"{window} has {shown(item.usage_points_left.value)} usage points left; the "
             f"job's predicted share is {shown(item.predicted.value)}{rate}, leaving "
             f"{shown(item.after.value)}, {verb} the floor of {_num(item.floor)}.")
+    for other in floored:
+        if other.reason == claude_limits.NO_WINDOW:
+            text += f" Claude reports no {other.window} window now, so it counts as 0% used."
     skipped = [other.window for other in floored if other.state == points.NO_RATE]
     if skipped:
         text += (f" The floor doesn't apply to {', '.join(skipped)}: no rate was ever "

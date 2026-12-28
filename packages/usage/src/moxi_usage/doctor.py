@@ -45,11 +45,10 @@ at what usage's answers rest on:
 * `notices`: off; or warns when delivery is unavailable or unsafe, a send was refused,
   a firing has no outcome, a configured window is not among its reader's windows, or
   a notice asks to steer a live recipient that will read it at the turn's end.
-* `windows`: each main window a reader gives, and whether the readings store has read
-  it within `limits.history_days`. `ok` whichever have been read, and with no store
-  yet: a harness the user does not run, or a window an account never reports, is no
-  fault. `warn` only when the config or the store cannot be read. It does not create
-  the store.
+* `windows`: each main window a reader gives, and whether the store has a report or
+  a direct Claude answer for it within `limits.history_days`. `ok` whichever have been
+  read, even before the first store exists. `warn` when the config or store cannot be
+  read. It does not create the store.
 
 Every other check only reads: the index is opened as it is, and no pass runs.
 """
@@ -737,11 +736,10 @@ def turns_row() -> Row:
 def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
     """Each main window a reader gives, and whether the store has read it.
 
-    A window counts as read when the store holds a reading of that harness's main
-    limit and that duration inside `limits.history_days`. The row is `ok` whichever
-    windows have been read: the detail names each unread one, per harness. A missing
-    store is named and not created. A store newer than this usage is not guessed at. An older store
-    is read as it is when it still has the columns a reading needs.
+    A window counts as read when the store holds a reading or a direct Claude answer
+    for the harness's main limit and that duration inside `limits.history_days`. The
+    detail names each unread window by harness. Missing and newer stores get a status
+    message. An older store can be read when it has the columns a reading needs.
     """
     from . import readings
 
@@ -763,12 +761,13 @@ def windows_row(*, now: float, env: Mapping[str, str] | None = None) -> Row:
 
 def _windows_found(path: Any, *, now: float,
                    days: float) -> tuple[set[tuple[str, str, int]], Row | None]:
-    """Readings of main windows inside the history cap, or a warn row."""
+    """Readings and direct answers for main windows inside the history cap, or a warn row."""
     import sqlite3
 
     import moxi.store
 
     from . import readings
+    from .windows import CLAUDE, MAIN_LIMIT
 
     try:
         conn = moxi.store.connect(path, create=False)
@@ -790,10 +789,14 @@ def _windows_found(path: Any, *, now: float,
                 MODULE, "windows", "warn",
                 f"the readings store {path} is missing the columns a window reading "
                 "needs, so which windows have been read cannot be said")
+        oldest = readings.cutoff(now, days)
         rows = conn.execute(
-            "SELECT harness, limit_id, window_minutes FROM readings "
-            "WHERE observed_at >= ?",
-            (readings.cutoff(now, float(days)),)).fetchall()
+            "SELECT DISTINCT harness, limit_id, window_minutes FROM readings "
+            "WHERE observed_at >= ?", (oldest,)).fetchall()
+        if conn.execute("PRAGMA table_info(claude_answers)").fetchone() is not None:
+            rows.extend(conn.execute(
+                "SELECT DISTINCT ?, ?, window_minutes FROM claude_answers "
+                "WHERE fetched_at >= ?", (CLAUDE, MAIN_LIMIT[CLAUDE], oldest)))
     except sqlite3.Error as exc:
         return set(), Row(MODULE, "windows", "warn",
                           f"the readings store {path} cannot be read: {exc}")
