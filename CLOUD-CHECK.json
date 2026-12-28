@@ -1,0 +1,17 @@
+{
+  "tip": "17256b72623257e1676c67418e71140bdd4928f7",
+  "base": "446bd9b6ea245c6dde28e0b878c69ad67700c4da",
+  "command": "uv run --locked moxi-dev check --base 446bd9b6ea245c6dde28e0b878c69ad67700c4da",
+  "exit": 0,
+  "packages": {
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "memory": 4
+  },
+  "duration_s": 416,
+  "notes": "All steps passed; memory plus readers (sessions, turns, comms, launcher, connector, cloud) passed. git 2.43.0 (PPA blocked by proxy); memory not capped (no systemd user manager)."
+}
