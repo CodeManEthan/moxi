@@ -77,6 +77,7 @@ from . import accounts
 from . import catalog
 from . import children
 from . import named_terminal
+from . import skills
 from . import slots
 from .catalog import BadValue
 from .catalog import NeedsModule
@@ -117,7 +118,9 @@ COMMS_INTERFACE = 2
 #: undo the policy for every seat.
 PER_SEAT = MappingProxyType({
     catalog.TAKES_POLICY: "one line in [defaults] would opt every seat out of comms' "
-                          "policy directors"})
+                          "policy directors",
+    skills.WRITING_ROW: "writing in your name is approved one agent at a time",
+})
 #: The start postures every install takes; `with:<identity>` needs comms.
 POSTURES = ("operator", "go")
 WITH = "with:"
@@ -2501,7 +2504,7 @@ def roles(harness: str, *, cwd: str | os.PathLike | None = None,
             continue
         for file in files:
             found.add(file.stem)
-            name = _front_matter_name(file)
+            name = skills.front_matter_value(file, "name")
             if name:
                 found.add(name)
     return frozenset(found)
@@ -2513,23 +2516,6 @@ def _agents_dir(harness: str, env: Mapping[str, str]) -> Path | None:
     except (ConfigError, OSError, KeyError, LookupError):
         return None
     return None if row is None else row.agents
-
-
-def _front_matter_name(file: Path) -> str | None:
-    try:
-        with open(file, encoding="utf-8") as fh:
-            if fh.readline().strip() != "---":
-                return None
-            for _ in range(40):
-                line = fh.readline()
-                if not line or line.strip() == "---":
-                    return None
-                head, sep, rest = line.partition(":")
-                if sep and head.strip() == "name":
-                    return rest.strip().strip("'\"") or None
-    except (OSError, UnicodeDecodeError):
-        return None
-    return None
 
 
 # -- projects -------------------------------------------------------------------------

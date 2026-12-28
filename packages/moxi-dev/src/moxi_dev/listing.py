@@ -16,7 +16,7 @@ read with `ast`; nothing is imported and nothing runs.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -259,8 +259,7 @@ def _resolve(package: Path, path: Path, level: int, name: str, names: tuple[str,
             start = start.parent
         roots = [start]
     else:
-        roots = [path.parent, *(parent for parent in path.parent.parents
-                                if _under(parent, package))]
+        roots = path.parents[:len(path.parts) - len(package.parts)]
     dotted = [part for part in name.split(".") if part]
     found: list[Path] = []
     for root in roots:
@@ -278,17 +277,28 @@ def _closure(package: Path, files: Sequence[Path]) -> set[Path]:
     they import or name in `pytest_plugins`. Only a file whose text holds the name of a
     module found listing can import it, so only such files are read for their imports."""
     lists = {path for path in files if _read(path, None, imports=False).lists}
+    return set(_reading_files(package, files, lists))
+
+
+def _module_names(files: Iterable[Path]) -> set[str]:
+    return {path.parent.name if path.name == "__init__.py" else path.stem for path in files}
+
+
+def _reading_files(package: Path, files: Sequence[Path], sources: set[Path], *,
+                   texts: dict[Path, bytes] | None = None,
+                   read_imports: Callable[[Path], Iterable[tuple[int, str, tuple[str, ...]]]]
+                   | None = None) -> dict[Path, set[Path]]:
+    """The files that reach the given sources, and which sources each reaches."""
     known = set(files)
-    texts: dict[Path, bytes] = {}
+    found = {path: {path} for path in sources}
+    texts = {} if texts is None else texts
+    modules = _module_names(files)
     edges: dict[Path, set[Path]] = {}
-    grew = bool(lists)
+    grew = bool(found)
     while grew:
         grew = False
-        names = {(path.parent.name if path.name == "__init__.py" else path.stem).encode()
-                 for path in lists}
+        names = {name.encode() for name in _module_names(found)}
         for path in files:
-            if path in lists:
-                continue
             if path not in edges:
                 if path not in texts:
                     try:
@@ -297,14 +307,18 @@ def _closure(package: Path, files: Sequence[Path]) -> set[Path]:
                         texts[path] = b""
                 if not any(name in texts[path] for name in names):
                     continue
-                edges[path] = {target for level, name, imported in
-                               _read(path, None, imports=True).imports
+                named = (_read(path, None, imports=True).imports if read_imports is None
+                         else read_imports(path))
+                edges[path] = {target for level, name, imported in named
+                               if name.rpartition(".")[2] in modules or modules.intersection(imported)
                                for target in _resolve(package, path, level, name, imported,
                                                       known)}
-            if edges[path] & lists:
-                lists.add(path)
+            reached = {source for one in edges[path] for source in found.get(one, ())}
+            old = found.get(path, set())
+            if reached - old:
+                found[path] = old | reached
                 grew = True
-    return lists
+    return found
 
 
 def _conftests(package: Path, path: Path) -> list[Path]:

@@ -124,7 +124,48 @@ def test_the_doctor_fails_the_manifest_row(lo):
     [row] = [r for r in doctor.rows() if r.name == "manifest"]
     assert row.state == "fail"
     assert f"{lo} isn't there" in row.detail
+    assert row.problem == ("Loadout still holds what it placed, but the manifest is "
+                           "gone")
+    assert row.fix_command is None
     assert "moxi config set loadout source DIR" in row.fix
+
+
+def test_the_manifest_rows_words_name_the_source_setting_as_a_step(lo):
+    moved(lo)
+    [row] = [r for r in doctor.rows() if r.name == "manifest"]
+    assert row.name == "manifest" and row.state == "fail"
+    assert row.detail.startswith(f"the loadout folder {lo} isn't there")
+    assert row.problem == ("Loadout still holds what it placed, but the manifest is "
+                           "gone")
+    assert row.fix_words.startswith(
+        "See where the source setting points with moxi config loadout")
+    assert "names it" not in row.fix_words
+    assert "moxi config set loadout source DIR" in row.fix_words
+    assert "if its disk isn't mounted: mount it, then install again" in row.fix_words
+    assert row.fix_command is None
+    assert row.fix == row.fix_words
+
+
+def test_the_manifest_rows_words_name_an_empty_source_setting_as_a_step(loadout_dir):
+    from moxi import config
+
+    config.set_value("loadout", "source", "", by="test")
+    default = stores.default_source()
+    kit.skill(default / "skills", "review")
+    kit.manifest(default, '[user]\nskills = ["review"]\n')
+    assert install.install().code == 0
+    os.unlink(default / "loadout.toml")
+    [row] = [r for r in doctor.rows() if r.name == "manifest"]
+    assert row.name == "manifest" and row.state == "fail"
+    assert row.detail.startswith(f"{default} has no loadout.toml")
+    assert row.problem == ("Loadout still holds what it placed, but the manifest is "
+                           "gone")
+    assert row.fix_words.startswith(
+        "See the source setting with moxi config loadout; the setting is empty, so "
+        "the folder is loadout's default")
+    assert "so it is" not in row.fix_words
+    assert "moxi config set loadout source DIR" in row.fix_words
+    assert row.fix_command is None
 
 
 def test_a_manifest_write_refuses_and_makes_nothing(lo):

@@ -1062,14 +1062,14 @@ def exit_code(landings) -> int:
 
 # -- on the snapshot cycle --------------------------------------------------------------
 
-def after_snapshot(*, now: float | None = None) -> list[Landing]:
+def after_snapshot(*, places=None, now: float | None = None) -> list[Landing]:
     """With `export.auto_land` on, land each row whose export has pushed, a row at most
     once every `EVERY_S` seconds. Never raises: notes' config or the table that can't be
     read lands nothing."""
     from moxi.config import ConfigError
 
     try:
-        places = _settings.read()
+        places = places or _settings.read()
         if not places.settings["export.auto_land"]:
             return []
         rows = exports.rows(places=places)

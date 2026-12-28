@@ -857,16 +857,8 @@ class ClaudeShim:
     # ------------------------------------------------------------------ lifecycle
     @property
     def ever_bound(self) -> bool:
-        """Has this shim EVER held its name? The has-held/never-held split turns on it.
-
-        Derived, not stored: `identity` is assigned on EVERY successful register
-        (`connect()` overwrites it, and a `next-free` shim can come back as a different
-        agent) but is never returned to None -- not by `_on_close`, not by `stop()`, and
-        not by the stop-path return, which lands before the assignment. Non-None is
-        therefore the record of having held A name, which is the only thing this
-        property is asked about, and needs no second field to say it.
-        """
-        return self.identity is not None
+        """Has this session's claim ever held its name, including before a respawn?"""
+        return self.claims.ever_held
 
     def start(self, *, tolerate_offline: bool = False) -> "ClaudeShim":
         """Bind, then supervise. `tolerate_offline` is an explicit opt-in.
@@ -1057,8 +1049,8 @@ class ClaudeShim:
 
         This loop also owns the FIRST bind of a session launched while the daemon was
         down. What it does with a refusal turns on what the refusal names. A NAME
-        refusal for a name this shim has held stops it when a successor now holds it.
-        A binding of its own claim is tried again for up to two minutes. A shim that
+        refusal for a claim that has held its name stops it when a successor holds it.
+        A binding of its own claim is tried again for up to two minutes. A claim that
         has never held the name waits. Other refusals use the backoff and are said once.
 
         It ends only on `stop()` or the has-held stop, and records which.

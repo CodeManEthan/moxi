@@ -4,6 +4,10 @@
 
 - The push gate reads whole files, commit messages and new names through repo's shared
   scanner.
+- Notes asks before taking over an occupied notes folder on the first interactive
+  install. If you decline or install unattended, the folder is left alone until you
+  run `moxi notes setup` and agree. Updates honor disabled secret gates. The home-paths
+  guard starts on for new installs, and the install list shows how to change it.
 - Both gates keep the reason alone when a history line repeats a refused value or its
   fragment using a different Unicode spelling, such as separate accents or full-width letters.
 - Both gates record the reason alone when the history line shares part of a refused

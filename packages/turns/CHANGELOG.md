@@ -8,6 +8,8 @@
   manages the policy. A Codex config file on record that cannot be read is named in the
   words, with the install command left out, because the file has to be readable first.
   An unreadable turns setting keeps that error's own fix beside the sentence.
+- The Grok hook setup message explains that Grok asks about new folders when you run
+  it by hand. Moxi's terminal, slot and headless launches trust new folders for one run.
 - A new install turns on the removal guard without asking. Updates keep your guard
   settings. The install list names the harnesses with turns' hooks in place.
 - The doctor describes turns' warnings and failures in plain language and shows repair

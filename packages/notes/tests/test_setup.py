@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,7 @@ from moxi_notes import judge, setup, spec
 
 from gate_kit import (notes_repo, private_names, sh, signed_commit, snapshot, token,
                       tree, write)
-from notes_kit import configure, git_env, home, repo
+from notes_kit import configure, git_env, home, moxi_cmd, repo
 
 posix = pytest.mark.skipif(sys.platform == "win32",
                            reason="git hooks through POSIX sh; the Windows run is owed")
@@ -76,15 +78,67 @@ def attributes(root: Path) -> str:
 # -- the questions ------------------------------------------------------------------------
 
 @posix
-def test_without_a_terminal_it_takes_the_defaults_and_prints_how_to_change_each(
-        no_terminal):
-    code, out = run()
+def test_the_list_reads_agreement_and_commands_change_what_it_shows(tmp_path, monkeypatch):
+    from moxi import terminal
+
+    root = tmp_path / "my notes"
+    root.mkdir()
+    draft = root / "draft.md"
+    draft.write_bytes(b"Draft\n")
+    configure(root=str(root))
+
+    def listed():
+        code, out, err = moxi_cmd("modules", "--choices", "notes", "--json")
+        assert code == 0, err
+        return [row for row in json.loads(out)["choices"]
+                if row["key"] in (None, "snapshot.session_end")]
+
+    [leave] = listed()
+    assert (leave["state"], leave["words"], leave["change"]) == (
+        "yours", f"notes leaves {root} alone", "moxi notes setup")
+    assert list(root.iterdir()) == [draft]
+    assert draft.read_bytes() == b"Draft\n"
+
+    def change(*argv):
+        code, out, err = moxi_cmd(*argv)
+        assert code == 0, out + err
+
+    monkeypatch.setattr(terminal, "person", lambda: True)
+    monkeypatch.setattr("builtins.input", Keyboard("", "", "", "", "", ""))
+    change(*leave["change"].split()[1:])
+    snapshots, gates = listed()
+    assert snapshots["state"] == gates["state"] == "on"
+    assert "commit and push" in gates["words"]
+    change(*snapshots["change"].split()[1:])
+    assert listed()[0]["state"] == "off"
+    change(*listed()[0]["change"].split()[1:])
+    assert listed()[0]["state"] == "on"
+
+    disable = [["moxi", "repo", "git-hooks", "disable", str(root), gate]
+               for gate in spec.PIECES]
+    assert gates["change"] == ", then ".join(terminal.pasted_line(cmd) for cmd in disable)
+    change(*disable[0][1:])
+    _, push, commit = listed()
+    assert ("push" in push["words"] and push["state"] == "on"
+            and "commit" in commit["words"] and commit["state"] == "off")
+    change(*disable[1][1:])
+    _, gates = listed()
+    assert gates["state"] == "off" and "commit and push" in gates["words"]
+    change(*gates["change"].split()[1:])
+    assert listed()[1]["state"] == "on"
+
+
+@posix
+@pytest.mark.parametrize("exists", [False, True])
+def test_install_sets_up_a_missing_or_empty_root_without_asking(exists, monkeypatch):
     root = home() / "notes"
+    if exists:
+        root.mkdir()
+    monkeypatch.setattr("moxi._install_person.person", lambda: pytest.fail("asked"))
+    code, out = run()
     assert code == 0, out
     assert (root / ".git").is_dir()
-    assert "making it one (the default)" in out
-    assert "moxi config set notes root PATH" in out
-    assert "moxi config set notes action redact" in out
+    assert "made ~/notes a git repo" in out
     assert setting("action") == "leave-out"
     assert pieces(root) == {"notes/secret-gate": True, "notes/push-gate": True}
     assert driver(root) is None
@@ -125,10 +179,11 @@ def test_a_no_to_git_init_leaves_the_dir_alone_and_writes_nothing_in_it():
 
 
 @posix
-def test_git_init_runs_only_on_a_root_in_no_work_tree(no_terminal):
+def test_git_init_runs_only_on_a_root_in_no_work_tree(no_terminal, monkeypatch):
+    monkeypatch.setattr("moxi._install_person.person", lambda: pytest.fail("asked"))
     outer = repo(home() / "code", commit=True)
     inside = outer / "notes"
-    inside.mkdir()
+    write(inside, "plan.md", "my notes\n")
     configure(root=str(inside))
     code, out = run()
     assert code == 0, out
@@ -139,7 +194,7 @@ def test_git_init_runs_only_on_a_root_in_no_work_tree(no_terminal):
     root = notes_repo()
     configure(root=str(root))
     head = sh(root, "rev-parse", "HEAD").stdout
-    code, out = run()
+    code, out = run(Keyboard())
     assert code == 0 and "made" not in out
     assert sh(root, "rev-parse", "HEAD").stdout == head
 
@@ -164,20 +219,18 @@ def test_the_push_question_is_asked_only_with_remotes_and_no_push_set(tmp_path):
 
 
 @posix
-def test_without_a_terminal_the_push_stays_off_with_the_line_that_sets_it(tmp_path,
-                                                                         no_terminal):
-    root = notes_repo()
+def test_install_leaves_the_push_remote_unset(tmp_path, no_terminal):
+    root = notes_repo("notes/secret-gate")
     sh(root, "remote", "add", "origin", str(tmp_path / "remote.git"))
     code, out = run()
     assert code == 0
-    assert "moxi config set notes snapshot.push origin" in out
     assert setting("snapshot.push") == ""
 
 
 @posix
 def test_switching_actions_both_ways_writes_and_removes_the_filter():
     root = notes_repo()
-    assert run(Keyboard("", "2"))[0] == 0
+    assert run(Keyboard("", "", "2"))[0] == 0
     assert driver(root) is not None
     assert sh(root, "config", "filter.moxi-notes.required").stdout.strip() == "false"
     assert attributes(root) == "* filter=moxi-notes\n"
@@ -191,17 +244,122 @@ def test_switching_actions_both_ways_writes_and_removes_the_filter():
 
 
 @posix
-def test_setup_runs_again_without_change_and_enables_a_disabled_gate(no_terminal):
+def test_install_keeps_a_disabled_gate_and_typed_setup_can_repair_it(monkeypatch):
+    from moxi import terminal
     from moxi_repo import api
 
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     assert run()[0] == 0
-    config = sorted(sh(root, "config", "--list", "--local").stdout.splitlines())
+    before = sh(root, "config", "--list", "--local").stdout.splitlines()
     api.disable(root, "notes/push-gate")
     code, out = run()
     assert code == 0, out
+    assert pieces(root) == {"notes/secret-gate": True, "notes/push-gate": False}
+    monkeypatch.setattr(terminal, "person", lambda: True)
+    monkeypatch.setattr("builtins.input", Keyboard())
+    code, out, err = moxi_cmd("notes", "setup")
+    assert code == 0, out + err
     assert pieces(root) == {"notes/secret-gate": True, "notes/push-gate": True}
-    assert sorted(sh(root, "config", "--list", "--local").stdout.splitlines()) == config
+    assert sorted(sh(root, "config", "--list", "--local").stdout.splitlines()) == sorted(before)
+
+
+def _tree_bytes(root: Path) -> dict[Path, bytes | None]:
+    return {path.relative_to(root): None if path.is_dir() else path.read_bytes()
+            for path in root.rglob("*")}
+
+
+@pytest.mark.parametrize("kind", ["plain", "git", "empty-git"])
+@pytest.mark.parametrize("answer", ["n", "eof", None])
+def test_unagreed_root_stays_untouched_through_later_commands(kind, answer, monkeypatch):
+    from moxi import modules, terminal
+    from moxi_notes import doctor, listener, snapshot
+
+    root = home() / "notes"
+    if kind == "plain":
+        root.mkdir()
+    else:
+        repo(root, commit=kind == "git")
+    if kind != "empty-git":
+        write(root, "draft.md", "my notes\n")
+    before = _tree_bytes(root)
+    questions = []
+
+    def reply(question):
+        questions.append(question)
+        if answer == "eof":
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("moxi._install_person.person", lambda: answer is not None)
+    monkeypatch.setattr(terminal, "person", lambda: False)
+    monkeypatch.setattr("builtins.input", reply)
+    code, out = run()
+    assert code == 0 and "leaves ~/notes alone" in out
+    if answer is None:
+        assert questions == []
+    else:
+        [question] = questions
+        assert question.startswith("notes: ~/notes holds files already.")
+        assert question.endswith("Look after it? [Y/n] ")
+        assert ("It isn't a git repo yet" in question) == (kind == "plain")
+    assert _tree_bytes(root) == before
+
+    monkeypatch.setattr(listener, "_spawn", lambda root: pytest.fail("spawned"))
+    listener.fire(SimpleNamespace(event="turn"))
+    listener.fire(SimpleNamespace(event="gone"))
+    assert snapshot.main([]) == 0
+    assert snapshot.main(["--settle"]) == 0
+    code, out, err = moxi_cmd("notes", "snapshot")
+    assert code == 3 and "moxi notes setup" in out + err
+    [row] = doctor.rows()
+    assert row.state == "off" and row.fix == "moxi notes setup"
+    assert not (moxi.paths.Layout("notes").runtime_dir() / listener.FIRED).exists()
+
+    monkeypatch.setattr(modules, "setup_ran", lambda module: module == "notes")
+    monkeypatch.setattr("moxi._install_person.person", lambda: pytest.fail("asked again"))
+    assert run()[0] == 0
+    assert moxi_cmd("notes", "setup")[0] == 0
+    assert _tree_bytes(root) == before
+
+
+@posix
+@pytest.mark.parametrize("existing_git", [False, True])
+def test_install_enter_agrees_and_asks_only_one_question(existing_git, monkeypatch):
+    root = home() / "notes"
+    if existing_git:
+        repo(root, commit=True)
+    else:
+        root.mkdir()
+    write(root, "draft.md", "my notes\n")
+    keys = Keyboard("")
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
+    monkeypatch.setattr("builtins.input", keys)
+    code, out = run()
+    assert code == 0, out
+    [question] = keys.asked
+    assert question.endswith("Look after it? [Y/n] ")
+    assert ("It isn't a git repo yet" in question) is not existing_git
+    assert spec.agreed(root)
+    assert (root / "draft.md").read_bytes() == b"my notes\n"
+    assert pieces(root) == {"notes/secret-gate": True, "notes/push-gate": True}
+
+
+def test_setup_leaves_a_root_it_cannot_list(monkeypatch):
+    root = home() / "notes"
+    root.mkdir()
+    write(root, "plan.md", "my notes\n")
+    scandir = os.scandir
+
+    def denied(path):
+        if path == root or path == str(root):
+            raise PermissionError("denied")
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", denied)
+    code, out = run()
+    assert code == 1 and "can't list ~/notes: denied" in out
+    assert (root / "plan.md").read_text(encoding="utf-8") == "my notes\n"
+    assert not (root / ".git").exists()
 
 
 def test_a_config_that_cannot_be_read_fails_setup_with_the_reason(no_terminal):
@@ -218,7 +376,7 @@ def test_a_config_that_cannot_be_read_fails_setup_with_the_reason(no_terminal):
 @posix
 def test_the_preview_counts_files_and_authors_and_prints_the_allowance_lines(
         no_terminal, monkeypatch):
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     private_names("quillon")
     write(root, "plan.md", "intro\nkey = " + token() + "\n")
     write(root, "paths.md", "see /home/quillon/code/alpha\n")
@@ -261,7 +419,7 @@ def test_the_preview_judges_the_identity_alone_not_a_signature_check(no_terminal
 @posix
 def test_an_allowance_written_where_the_preview_says_keeps_its_hit_at_the_next_snapshot(
         no_terminal):
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     private_names("quillon")
     write(root, "paths.md", "see /home/quillon/code/alpha\n")
     code, out = run()
@@ -281,7 +439,7 @@ def test_an_allowance_written_where_the_preview_says_keeps_its_hit_at_the_next_s
 
 @posix
 def test_the_preview_under_redact_says_the_pushed_copy_is_blanked(no_terminal):
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     configure(action="redact")
     write(root, "plan.md", "intro\nkey = " + token() + "\n")
     code, out = run()
@@ -291,7 +449,7 @@ def test_the_preview_under_redact_says_the_pushed_copy_is_blanked(no_terminal):
 
 @posix
 def test_the_preview_names_ten_paths_and_counts_the_rest(no_terminal):
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     for n in range(12):
         write(root, f"n{n:02}.md", "key = " + token(n) + "\n")
     code, out = run()
@@ -308,7 +466,7 @@ def test_a_separate_git_dir_has_no_private_allowlist_and_the_preview_says_so(
        str(root))
     private_names("quillon")
     write(root, "paths.md", "see /home/quillon/code/alpha\n")
-    code, out = run()
+    code, out = run(Keyboard())
     assert code == 0, out
     assert "is not a folder named .git" in out
     assert "\ttext:" not in out
@@ -321,7 +479,7 @@ def test_a_separate_git_dir_has_no_private_allowlist_and_the_preview_says_so(
 def test_teardown_removes_the_filter_and_leaves_the_notes(no_terminal):
     root = notes_repo()
     write(root, "plan.md", "a note\n")
-    assert run(Keyboard("", "2"))[0] == 0
+    assert run(Keyboard("", "", "2"))[0] == 0
     assert driver(root) is not None
     out = io.StringIO()
     assert setup.teardown(out=out) == 0
@@ -333,7 +491,7 @@ def test_teardown_removes_the_filter_and_leaves_the_notes(no_terminal):
 def test_teardown_with_no_notes_repo_does_nothing(no_terminal):
     out = io.StringIO()
     assert setup.teardown(out=out) == 0
-    assert "nothing of notes' is there" in out.getvalue()
+    assert "leaves ~/notes alone" in out.getvalue()
     assert not (home() / "notes").exists()
 
 
@@ -347,33 +505,50 @@ def test_the_announcement_names_setup_teardown_and_the_doctor():
 
 @posix
 def test_moxi_notes_setup_runs_setup(no_terminal):
-    from notes_kit import moxi_cmd
-
     code, out, err = moxi_cmd("notes", "setup")
     assert code == 0, out + err
     assert (home() / "notes" / ".git").is_dir()
     assert os.path.isdir(home() / "notes")
 
 
-class _Terminal(io.StringIO):
-    def isatty(self) -> bool:
-        return True
-
-
 @posix
-def test_a_terminal_on_stdin_is_asked_through_input(monkeypatch, capsys):
-    monkeypatch.setattr(sys, "stdin", _Terminal("\n\n2\n"))
-    code = setup.setup(out=io.StringIO(), today=TODAY)
-    assert code == 0
-    shown = capsys.readouterr().out
-    assert "Where are your notes? [~/notes] " in shown and "Choose [1]: " in shown
+def test_typed_setup_asks_about_an_occupied_root_before_its_other_questions(monkeypatch):
+    from moxi import terminal
+
+    root = home() / "notes"
+    root.mkdir()
+    write(root, "plan.md", "my notes\n")
+    keys = Keyboard("", "", "", "2")
+    monkeypatch.setattr(terminal, "person", lambda: True)
+    monkeypatch.setattr("builtins.input", keys)
+    code, out, err = moxi_cmd("notes", "setup")
+    assert code == 0, out + err
+    assert keys.asked[0].endswith("Look after it? [Y/n] ")
+    assert keys.asked[1] == "Where are your notes? [~/notes] "
+    assert keys.asked[3] == setup.ACTION_QUESTION.format(default=1)
     assert setting("action") == "redact"
-    assert (home() / "notes" / ".git").is_dir()
+    assert spec.agreed(root)
+
+
+def test_typed_setup_checks_the_new_root_when_you_change_it():
+    root = home() / "notes"
+    elsewhere = home() / "writing"
+    elsewhere.mkdir()
+    write(elsewhere, "draft.md", "my notes\n")
+    before = _tree_bytes(elsewhere)
+    keys = Keyboard(str(elsewhere), "n")
+    code, out = run(keys)
+    assert code == 0 and "leaves ~/writing alone" in out
+    assert len(keys.asked) == 2
+    assert keys.asked[1].startswith("notes: ~/writing holds files already.")
+    assert str(setting("root")) == str(root)
+    assert not root.exists()
+    assert _tree_bytes(elsewhere) == before
 
 
 @posix
 def test_the_preview_names_home_paths_above_the_allowance_lines():
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     private_names(home().name)
     (root / "paths.md").write_text(f"see {home()}/x\n", encoding="utf-8")
     (root / "plain.md").write_text("nothing here\n", encoding="utf-8")
@@ -388,7 +563,7 @@ def test_the_preview_names_home_paths_above_the_allowance_lines():
 
 @posix
 def test_no_hint_when_no_file_with_a_hit_spells_home():
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     private_names("quillon")
     (root / "named.md").write_text("ask quillon\n", encoding="utf-8")
     code, out = run()

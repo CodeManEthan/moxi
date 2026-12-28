@@ -24,11 +24,15 @@ from __future__ import annotations
 
 import dataclasses
 import os
+import re
+from pathlib import Path
 
 from . import settings as _settings
 
 #: The spec's name in the notes repo's git config.
 NAME = "notes/snapshot"
+#: The git hook pieces notes registers in its root.
+PIECES = ("notes/secret-gate", "notes/push-gate")
 #: notes' prepare step, which judges each staged file before the commit.
 PREPARE = "moxi_notes.prepare:prepare"
 #: The whole tree.
@@ -42,6 +46,35 @@ DOC = "commits your notes on its own"
 #: Seconds in one minute of `snapshot.interval_minutes`; tests shorten it.
 MINUTE = 60
 MIB = 1024 * 1024
+# The IDs in repo's local Git config. One read covers both pieces and the saved spec.
+_REGISTRATIONS = (
+    r"^moxi-repo\.("
+    + "|".join(re.escape(name) for name in (f"spec.{NAME}", *(f"piece.{p}" for p in PIECES)))
+    + r")\.[^.]+$"
+)
+
+
+class AgreementUnreadable(Exception):
+    """Git could not say whether notes looks after this root."""
+
+
+def agreed(root: str | os.PathLike) -> bool:
+    """Whether this root holds a notes gate or the saved snapshot spec, by ID alone."""
+    from moxi import git
+
+    try:
+        (Path(root) / ".git").lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise AgreementUnreadable(str(exc)) from exc
+    answer = git.run(root, "--git-dir=.git", "config", "--local", "--name-only",
+                     "--get-regexp", _REGISTRATIONS, timeout_s=2, keep_config=False)
+    if answer.code == 1 and not answer.out and not answer.err:
+        return False
+    if not answer.ok:
+        raise AgreementUnreadable(answer.said)
+    return True
 
 
 def author(settings) -> tuple[str, str]:
@@ -114,5 +147,18 @@ def ensure_saved(spec) -> bool:
     return True
 
 
-__all__ = ["NAME", "PREPARE", "PATHS", "TIMER", "author", "doc", "build", "same",
-           "ensure_saved", "words"]
+__all__ = [
+    "NAME",
+    "PATHS",
+    "PIECES",
+    "PREPARE",
+    "TIMER",
+    "AgreementUnreadable",
+    "agreed",
+    "author",
+    "build",
+    "doc",
+    "ensure_saved",
+    "same",
+    "words",
+]

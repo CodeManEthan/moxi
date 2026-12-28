@@ -54,6 +54,7 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_LAUNCHER_SCRATCH",
+                                     "MOXI_LAUNCHER_WRITING_SKILL",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_SAFETY_AT",
@@ -62,8 +63,10 @@ def test_the_launchers_own_stamps_are_named_exactly_so_its_configuration_stays()
                                      "MOXI_USAGE_STOP_HANDOFFS", "MOXI_USAGE_STOP_ROOT",
                                      "MOXI_USAGE_STOP_WAY_OUT"}
     assert not any(name.endswith("_") for name in found.session_env)
-    kept = common.scrub(CALLER, modules.session_env(), is_windows=False)
+    caller = {**CALLER, "MOXI_LAUNCHER_WRITING_SKILL": "outer skill"}
+    kept = common.scrub(caller, modules.session_env(), is_windows=False)
     assert "MOXI_LAUNCHER_REQUEST" not in kept and "MOXI_LAUNCHER_RELAUNCH" not in kept
+    assert "MOXI_LAUNCHER_WRITING_SKILL" not in kept
     assert kept["MOXI_LAUNCHER_STATE_HOME"] == "/state"
     assert kept["MOXI_LAUNCHER_CONFIG_HOME"] == "/config"
 

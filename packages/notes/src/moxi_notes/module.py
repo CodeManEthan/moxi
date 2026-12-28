@@ -9,6 +9,7 @@ live, its handoffs folder, the inbox one-offs, the frontmatter reader and valida
 ANNOUNCES = 1
 INTERFACES = frozenset({1, 2, 3})
 API = "moxi_notes.api"
+CHOICES = "moxi_notes.module:choices"
 #: What `moxi notes` runs, in process, as `main(argv, prog="moxi notes")`.
 CLI = "moxi_notes.cli:main"
 SUMMARY = 'Where each session keeps its notes, snapshots of the notes repo, and the secret gates that guard it.'
@@ -34,15 +35,50 @@ INTERNAL_ENV = {"MOXI_NOTES_DIR": "set by the launcher for one launch; read from
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then prefix and exclude.
 CONFIG_CHECK = "moxi_notes.settings:check_text"
+QUESTIONS = {"guard.home_paths": "Tell an agent when a note it writes spells your home folder or login?"}
+QUESTIONS_YES = ("guard.home_paths",)
 #: The timer the core writes (systemd, launchd or the Task Scheduler) once its switch is
 #: on: a snapshot outside agent sessions. It runs one pass and takes no settle duty.
 TIMERS = {"snapshot": {"command": "moxi-notes-snapshot", "args": [], "every": "15m",
                        "switch": "snapshot.timer",
                        "doc": "commit a snapshot of the notes outside agent sessions"}}
-#: Asks where the notes are and what a commit does with a secret, previews the first
-#: snapshot, then registers the gates, the clean filter and the snapshot spec.
+#: Asks before taking over an occupied notes folder. For a folder setup can use, it
+#: previews the snapshot and sets up the gates, clean filter and snapshot spec.
 SETUP = "moxi_notes.setup:setup"
 #: Removes the clean filter; repo's own listener removes the pieces and the spec.
 TEARDOWN = "moxi_notes.setup:teardown"
 DOCTOR = "moxi_notes.doctor:rows"
 SEGMENT = None
+
+
+def choices(env):
+    """Read the notes folder's agreement, turn snapshots and Git gate settings."""
+    from moxi.choices import OFF, ON, YOURS, Choice
+    from moxi.terminal import pasted_line
+    from moxi_repo import api
+
+    from . import settings, spec
+
+    places = settings.read()
+    root = places.root
+    if not spec.agreed(root):
+        return [Choice("notes", YOURS, f"notes leaves {root} alone", "moxi notes setup")]
+
+    key = "snapshot.session_end"
+    runs = places.settings[key]
+    rows = [Choice("notes", ON if runs else OFF, f"Snapshots of {root} after agent turns",
+                   f"moxi config set notes {key} {str(not runs).lower()}", key=key)]
+
+    registered, = api.status(root)
+    enabled = {piece["id"] for piece in registered["pieces"] if piece["enabled"]}
+    gates = (("notes/secret-gate", "commit"), ("notes/push-gate", "push"))
+    for state in (ON, OFF):
+        ids = [gate for gate, _ in gates if (gate in enabled) == (state == ON)]
+        if not ids:
+            continue
+        events = " and ".join(event for gate, event in gates if gate in ids)
+        change = ("moxi notes setup" if state == OFF else ", then ".join(
+            pasted_line(["moxi", "repo", "git-hooks", "disable", str(root), gate])
+            for gate in ids))
+        rows.append(Choice("notes", state, f"Secret checks on {events} in {root}", change))
+    return rows

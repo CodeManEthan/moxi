@@ -287,7 +287,7 @@ class Manifest:
 
     `path` is the file and `loadout_dir` the loadout folder; `exists` is False when there is
     no file yet (then nothing is listed). `mode` is `[global] mode`, or None when the
-    file sets none (the install question is asked only then); `global_file` is the
+    file sets none; `global_file` is the
     global text's absolute path. `items` maps `(kind, name)` to the item's table, as
     plain data. `refused` holds the items listed where they can't be written.
     """

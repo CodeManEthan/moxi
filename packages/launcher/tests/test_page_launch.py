@@ -911,7 +911,7 @@ def test_a_preview_shows_the_launch_and_issues_a_ticket(work, harness):
 def test_a_preview_names_what_the_launch_takes_out_of_the_harness_env(work):
     grok = previewed({"values": {"harness": "grok", "target": "terminal", "cwd": str(work)}})
     assert grok["harness"] == "grok" and grok["argv"][:1] == ["grok"]
-    assert grok["removes"] == ["GROK_SANDBOX"]
+    assert grok["removes"] == ["GROK_SANDBOX", "GROK_LEADER_SOCKET"]
     claude = previewed({"values": {"harness": "claude", "target": "terminal", "cwd": str(work)}})
     assert claude["harness"] == "claude" and claude["removes"] == []
 
