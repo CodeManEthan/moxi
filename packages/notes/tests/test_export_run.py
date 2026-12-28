@@ -264,6 +264,34 @@ def test_the_prepare_step_judges_a_hand_edit_in_the_clone(tmp_path):
     assert "plan" in sh(origin, "show", "HEAD:notes/plan.md").stdout
 
 
+def test_a_file_over_the_rows_limit_has_its_line_and_a_lowered_limit_names_the_history(
+        tmp_path):
+    mib = 1024 * 1024
+    _, origin, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                        "work/api/over.md": "x" * (mib + 1)})
+    ran = export.run(row("api"))
+    assert ran.line == "exported api: 2 files, 0 left out, pushed"
+    set_row("api", folder="work/api", clone=str(clone), max_file_mib=1)
+    ran = export.run(row("api"))
+    assert ran.line == "exported api: 1 files, 1 left out, pushed"
+    assert "left out: over.md (notes/over-limit)" in ran.lines
+    assert any(line.startswith("history: 1 files taken out") for line in ran.lines)
+    assert pushed(origin) == {"notes/plan.md", export.MARKER}
+
+
+def test_the_prepare_step_drops_a_hand_made_file_over_the_rows_limit(tmp_path):
+    from moxi_repo.api import commit
+
+    _, origin, clone = world(tmp_path)
+    set_row("api", folder="work/api", clone=str(clone), max_file_mib=1)
+    export.run(row("api"))
+    write(clone, "notes/big.md", "x" * (1024 * 1024 + 1))
+    write(clone, "notes/small.md", "fine\n")
+    result = commit(export.export_spec(row("api"), settings.read().settings))
+    assert dict(result.left) == {"notes/big.md": "dropped: notes/over-limit"}
+    assert pushed(origin) == {"notes/plan.md", "notes/small.md", export.MARKER}
+
+
 def test_the_prepare_step_reads_no_blob_the_cache_holds(tmp_path):
     from types import SimpleNamespace
 

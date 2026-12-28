@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An export row takes `max_file_mib`: a file larger than that many MiB is left out as
+  `notes/over-limit`, with a line and in the marker's count. The new setting
+  `export.max_file_mib` is the limit for every row that doesn't say; `0`, its default,
+  sets none.
 - An export of a folder with more paths than repo's committer takes in one commit now
   commits until nothing is left and only then pushes, so one `moxi notes export` gives
   the whole copy and a push never publishes a part of it under a marker that counts the
