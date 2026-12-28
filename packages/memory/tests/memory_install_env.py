@@ -17,6 +17,7 @@ that setup starts reads nothing and leaves no process behind. POSIX only.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -30,8 +31,6 @@ import tomllib
 import types
 import venv
 from pathlib import Path
-
-import psutil
 
 PACKAGES_DIR = Path(__file__).resolve().parents[2]
 #: The stand-in backend, which lives beside the core's tests.
@@ -120,8 +119,10 @@ def make_env(root: Path) -> Path:
                         ignore=shutil.ignore_patterns("__pycache__"))
         for script in _dist_info(site, PACKAGES_DIR / package):
             scripts.setdefault(script, "#!/bin/sh\n")
-    # The core's one dependency.
-    shutil.copytree(Path(psutil.__file__).parent, site / "psutil")
+    # The core's one dependency, found and not imported: memory doesn't declare it.
+    found = importlib.util.find_spec("psutil")
+    shutil.copytree(Path(found.origin).parent, site / "psutil",
+                    ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(FAKE_BACKEND, site)
     # A path file and not `sitecustomize`, which a system Python may bring its own of.
     (site / "memory_stand_in.py").write_text(STAND_IN, encoding="utf-8")
