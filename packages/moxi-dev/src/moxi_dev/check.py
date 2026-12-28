@@ -91,11 +91,10 @@ package name stops it there, before any step runs. Then, in order:
    and a root file added later among them, picks every package. No dependent is added.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
-   `packages/moxi-dev/` picks every package, but `CHECK_TABLE`, a file no step reads,
-   picks only `moxi-dev`; a path under `packages/`
-   outside every member, and every root path but those `READ_BY` and `PICKS_NOTHING`
-   name, the lock, root `pyproject.toml` and `tools/web/client.d.ts` among them, picks
-   every package. A page's generated `build-stamp.txt` picks its package. Then every
+   `packages/moxi-dev/` picks every package. A path under `packages/` outside every
+   member, and every root path but those `READ_BY` and `PICKS_NOTHING` name, the lock,
+   root `pyproject.toml` and `tools/web/client.d.ts` among them, picks every package.
+   A page's generated `build-stamp.txt` picks its package. Then every
    package that depends on a picked one, by its declared dependencies or optional
    dependencies, is picked too, and so on until nothing is added: a plain path filter
    would skip a dependent's tests and its contract check. Last, each package whose
@@ -553,10 +552,8 @@ def load_workspace(root: Path) -> list[Package]:
 
 # The check's own distribution. Every package lists it in its dev group, so picking
 # ignores edges to it. A change to it touches it alone; with the dependents, it picks
-# every package, but for `CHECK_TABLE`, which picks only it. No step reads that file:
-# it stays while open branches add rows to it, and goes once none does.
+# every package.
 CHECK_DIST = "moxi-dev"
-CHECK_TABLE = "packages/moxi-dev/renames.tsv"
 
 # Root paths that hold no package's code, tests or declarations: a change to one picks
 # no package (the whole-tree steps still read it), unless `READ_BY` names it. Any other
@@ -647,7 +644,7 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
 
     A path under a member's folder touches that member, except a page's generated
     `build-stamp.txt`, which touches nothing in the touched pick and its member with the
-    dependents. One in `CHECK_DIST` picks every package but `CHECK_TABLE`. A path under
+    dependents. One in `CHECK_DIST` picks every package. A path under
     `packages/` outside every member touches nothing, and with the dependents picks every
     package. A root path touches the package `READ_BY` names, nothing when its first part
     is in `PICKS_NOTHING`, the readers `ROOT_READERS` names for the touched pick (the
@@ -660,7 +657,7 @@ def touch(packages: Sequence[Package], path: str) -> Touch:
             member = frozenset({parts[1]})
             if path == stamp.stamp_path(parts[1]):
                 return Touch(frozenset(), member)
-            if by_dir[parts[1]].dist == CHECK_DIST and path != CHECK_TABLE:
+            if by_dir[parts[1]].dist == CHECK_DIST:
                 return Touch(member, None)
             return Touch(member, member)
         return Touch(frozenset(), None)

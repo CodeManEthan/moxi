@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The identifier table's file is gone. Nothing read it.
 - `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
   which runs named test files at one commit on GitHub's Windows or macOS and which
   moxi-dev's tests hold.
