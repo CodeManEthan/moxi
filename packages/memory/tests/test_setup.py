@@ -217,6 +217,62 @@ def test_setup_says_what_memory_keeps_and_leaves_each_harnesss_lines_to_sessions
     assert "cleanupPeriodDays" not in said
 
 
+def test_the_doctor_setup_names_says_how_long_each_harness_keeps_its_files(
+        spawned, capsys, settings_file):
+    write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
+    _, said = run()
+    line = re.search(r"How long each harness keeps its files: (moxi .+)$", said,
+                     re.M).group(1)
+    _, out, _ = follow(capsys, line)
+    rows = [row for row in out.splitlines() if re.match(r"\w+\s+sessions\s+retention\s", row)]
+    assert len(rows) == 1 and "90" in rows[0]
+    named = settings.read()["harnesses"]
+    briefs = [item.brief for item in api.retention() if item.harness in named]
+    assert briefs and all(brief in rows[0] for brief in briefs)
+
+
+def test_the_archive_keys_setup_names_are_sessions_and_hold_a_copy(
+        spawned, capsys, settings_file, tmp_path):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    _, said = run()
+    sentence = next(line for line in said.splitlines()
+                    if "copied into an archive folder" in line)
+    keys = re.findall(r"`(\w+\.archives)`", sentence)
+    assert keys == ["claude.archives", "codex.archives"]
+    code, out, _ = follow(capsys, re.search(r"\(`(moxi [^`]+)`\)", sentence).group(1))
+    assert code == 0
+    assert all(re.search(rf"^{re.escape(key)} = ", out, re.M) for key in keys)
+    # A folder added to the key is read as an archive folder, and stays as it was.
+    kept = tmp_path / "kept"
+    chat = T.ClaudeTranscript(str(kept))
+    chat.user("hello")
+    chat.write()
+    before = {str(path): path.read_bytes() for path in kept.rglob("*") if path.is_file()}
+    config.add_item("sessions", keys[0], str(kept), by="test")
+    _, said = run()
+    assert f"memory: Claude Code: 1 session in archive folder {kept}" in said
+    assert before and before == {str(path): path.read_bytes()
+                                 for path in kept.rglob("*") if path.is_file()}
+
+
+def test_setup_changes_no_retention_setting_and_no_archive_key(spawned, settings_file,
+                                                               tmp_path, person):
+    from moxi.paths import Layout
+
+    write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": True})
+    config.add_item("sessions", "claude.archives", str(tmp_path / "kept"), by="test")
+    sessions_config = Layout("sessions").config_file()
+    before = sessions_config.read_bytes()
+    kept = [(item.harness, item.key, item.value) for item in api.retention()]
+    person("y")         # the one write setup makes
+    code, said = run()
+    assert code == 0 and "Setup changes no retention setting and no archive key." in said
+    assert json.load(open(settings_file)) == {"cleanupPeriodDays": 90,
+                                              "autoMemoryEnabled": False}
+    assert [(item.harness, item.key, item.value) for item in api.retention()] == kept
+    assert sessions_config.read_bytes() == before
+
+
 def test_a_harness_is_named_once_it_has_a_store_here(spawned, settings_file):
     write_settings(settings_file, {"autoMemoryEnabled": False})
     _, said = run()
