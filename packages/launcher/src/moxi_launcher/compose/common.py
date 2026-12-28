@@ -296,6 +296,8 @@ class Context:
     `grok_points` is turns' answer to whether its hook judges a Grok launch's calls
     (`turns.grok_points`, `{"pre", "after", "reason"}`), asked for a Grok launch that
     isn't over ACP, else None.
+    `grok_trust_hold` is the line explaining why a saved no or unreadable record
+    leaves the folder's trust to Grok, read for a Grok launch outside ACP, else None.
     `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
@@ -390,6 +392,7 @@ class Context:
     comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
+    grok_trust_hold: str | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
@@ -1267,10 +1270,13 @@ def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
     """The whole environment the child gets: `environ` scrubbed, then the launch's
-    stamps, less every name the composition takes out (`unset_env`), compared as the
-    scrub compares, case-blind on Windows."""
+    stamps, less every name the composition takes out (`unset_env`). On Windows,
+    stamps replace caller values and removals match without regard to case."""
     configured = launch_env(composition.values, caller_env, is_windows=is_windows)
     env = scrub(configured, session_env, is_windows=is_windows)
+    if is_windows:
+        stamped = {name.upper() for name in composition.env}
+        env = {name: value for name, value in env.items() if name.upper() not in stamped}
     env.update(composition.env)
     if composition.unset_env:
         norm = str.upper if is_windows else (lambda name: name)

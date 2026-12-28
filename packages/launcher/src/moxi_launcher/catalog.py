@@ -97,9 +97,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
     trust_env    a plain harness's table of environment names and values that trust a
-                 slot launch's folder for that launch alone, set only in a slot (Grok's
-                 `GROK_FOLDER_TRUST = "0"`); a terminal, headless or ACP launch never sets
-                 them
+                 folder for one launch, outside ACP (Grok's `GROK_FOLDER_TRUST = "0"`).
+                 Where the launch leaves trust to the harness, it removes these names
+                 from the caller's environment
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -1626,7 +1626,7 @@ class Catalog:
     `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
     folders the launcher tells a plain harness it may write;
     `env_remove`, the names taken out of the child's environment; `trust_env`, the names
-    and values a plain harness's slot launch sets to trust its folder; `search`, per system,
+    and values a plain launch outside ACP can set to trust its folder; `search`, per system,
     the folders its installers use; `background_stop_line`, the compiled pattern of the
     line it logs when it stops background work at its run's end; `signin`, how its
     sign-in is read; `traits`, what the launcher does with its launched session
@@ -3278,8 +3278,14 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
     subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
     a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
     refuses any token, `NoPassthrough`. `settings` is what the launch read of a passed-on
-    `--settings` (`read_settings`); without it a text is judged and a file is not."""
+    `--settings` (`read_settings`); without it a text is judged and a file is not. For
+    interactive Grok, the composer and named terminal host check the leader flags once
+    they know whether the launch has a comms name."""
     tokens = list(tokens)
+    if harness == "grok" and mode in (None, "interactive"):
+        # Keep these in the launch's extra words. Only their generic check is deferred.
+        tokens = [token for token in tokens if token != "--no-leader"
+                  and _split_passed_flag(harness, token)[0] != "--leader"]
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]

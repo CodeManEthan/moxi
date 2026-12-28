@@ -384,14 +384,31 @@ the environment the launch gives Grok (its `GROK_HOME` counts). The launch and i
 warn, and still start, when no guard runs there ("No Moxi guards run in this Grok launch:
 <reason>. Run moxi install turns."), when turns isn't installed or is too old to say, and
 when a guard that is on isn't named by the hook ("The <name> guard doesn't run in this
-Grok launch: ..."). A launch over ACP isn't asked and never warns: turns' ACP host judges
-its calls. With turns' hook in place Grok asks once in each new folder whether you trust
-it, and a slot has nobody to answer, so a slot launch sets `GROK_FOLDER_TRUST=0` (the
-catalog's `trust_env`), over a value of your own too: Grok trusts that folder for this
-launch alone and writes nothing. The launch record's `trust` and the preview's
-`folder trust:` line say so, and that any Grok started from the session's shell inherits
-it, trusting its folder's project hooks and MCP servers too. A terminal, headless or ACP
-launch never sets it. Where an administrator locks folder trust on, Grok still asks.
+Grok launch: ..."). Turns' ACP host judges calls over ACP.
+
+Moxi trusts a new folder for one terminal, slot or headless Grok launch by setting
+`GROK_FOLDER_TRUST=0`. The launch record and the preview's `folder trust:` line show
+the choice. Moxi reads Grok's `trusted_folders.toml` and leaves the choice to Grok if
+you took back trust for that folder or Moxi can't read the record. The launch prints
+the reason. Moxi leaves the record untouched. If you only answered no to Grok's
+question, Grok saved no choice and Moxi still treats the folder as new.
+
+Trust a folder from the Sessions page for an ACP launch. Moxi replaces your exported
+`GROK_FOLDER_TRUST` when it trusts a folder and removes it when it leaves the choice
+to Grok, including over ACP. Grok can therefore ask in a Moxi launch even if your
+export would suppress the question when you type `grok` yourself.
+
+The session's shell inherits the trust variable when Moxi sets it. If you start
+another Grok from that shell in a different folder, it inherits the variable too and
+can load that folder's project hooks and MCP servers. To see the trust question in a
+new folder, type `grok` from your own shell. Where an administrator locks folder
+trust on, Grok still asks.
+
+Grok windows Moxi starts without a comms name run outside Grok's shared leader so
+turns' hooks can run. Background runs end with the window, and it keeps its sessions
+separate from your other Grok windows. Give the launch a comms name for a leader of
+its own. Grok's `features.shared_daemon` and administrator settings alongside
+`--no-leader` are untested.
 
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
