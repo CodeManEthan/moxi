@@ -6,7 +6,7 @@ import { timesFor } from "../../../ui/web/src/times.ts";
 
 import { listView, NO_FILTERS, queryOf, refresh } from "../src/list.ts";
 import {
-  LAUNCHED_LIMIT, launchedPath, launchedReads, parseLaunched, PIN_KIND, pinKey,
+  LAUNCHED_LIMIT, launchedPath, parseLaunched, PIN_KIND, pinKey, readAnother, takePage,
 } from "../src/pin.ts";
 
 const UTC = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -33,8 +33,6 @@ const entry = (request, session) => ({
 const running = (sessions) => ({
   value: { state: "up", detail: null, count: sessions.length, sessions }, failure: null,
 });
-
-const page = (keys, { full = false, before = "2026-11-08T12:00:00Z" } = {}) => ({ keys, full, before });
 
 test("the pin key is the launcher's, where its source sits beside sessions'", async () => {
   const theirs = new URL("../../../launcher/web/src/recent-sessions-model.ts", import.meta.url);
@@ -72,24 +70,29 @@ test("a page of past sessions is their pin keys and the cursor of the next older
   assert.equal(parseLaunched({ status: 200, data: { state: "up", sessions: full } }).full, true);
 });
 
-test("a list of 200 rows whose launches fill the first page asks once, and a running row asks nothing", () => {
-  const rows = Array.from({ length: 200 }, (_, index) => ({ harness: "claude", session: `s${index}` }));
-  const keys = rows.map((one) => pinKey(one.harness, one.session));
-  const first = page(keys, { full: true, before: "t1" });
-  const second = page(["claude/beyond"], { full: true, before: "t0" });
-  assert.equal(launchedReads(rows, new Set(), [first, second]), 1);
-  assert.equal(launchedReads(rows, new Set(keys), [first, second]), 0);
-  assert.equal(launchedReads(rows, new Set(), [first], { launcher: false }), 0);
-  assert.equal(launchedReads(rows, new Set(), [first], { desk: false }), 0);
+test("a launch page covers newer starts and leaves a day for the transcript to start", () => {
+  const hand = row("hand");
+  const older = row("older", { started: Date.parse("2026-11-07T11:00:00Z") / 1000 });
+  const running = new Set(["claude/live"]);
+  const walk = { held: new Set(), before: null, done: false };
+  assert.equal(readAnother([row("live")], running, walk), false);
+  assert.equal(readAnother([hand], running, walk), true);
+  takePage(walk, { keys: ["claude/kept"], full: true, before: "2026-11-07T12:00:00Z" });
+  assert.equal(readAnother([hand, row("kept"), row("live")], running, walk), false);
+  assert.equal(readAnother([hand, older], running, walk), true);
+  assert.equal(readAnother([row("edge", { started: at("12:00") })], running, walk), true);
+  assert.equal(readAnother([row("unknown", { started: null })], running, walk), true);
 });
 
-test("a full page that misses a shown row is followed by the next, and a short page stops", () => {
-  const rows = [{ harness: "claude", session: "late" }, { harness: "claude", session: "hand" }];
-  const full = page(Array.from({ length: 200 }, (_, index) => `claude/old${index}`), { full: true, before: "t1" });
-  const rest = page(["claude/late"], { full: false, before: null });
-  const unused = page(["claude/nope"], { full: false, before: null });
-  assert.equal(launchedReads(rows, new Set(), [full, rest, unused]), 2);
-  assert.equal(launchedReads([{ harness: "claude", session: "hand" }], new Set(), [page([])]), 1);
+test("a short page or a repeated cursor ends coverage even for undated rows", () => {
+  const before = "2026-11-07T12:00:00Z";
+  const missing = [row("missing", { started: null })];
+  for (const page of [{ keys: [], full: true, before }, { keys: [], full: false, before: null }]) {
+    const walk = { held: new Set(["claude/kept"]), before, done: false };
+    takePage(walk, page);
+    assert.deepEqual(walk, { held: new Set(["claude/kept"]), before, done: true });
+    assert.equal(readAnother(missing, new Set(), walk), false);
+  }
 });
 
 test("a row carries the pin when a launch holds its session, and a hand-started row does not", () => {

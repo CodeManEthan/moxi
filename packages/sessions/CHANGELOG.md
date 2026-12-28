@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sessions checks older launches for pins as filters or Find reveal their rows, and
+  stops paging once the launch history covers the sessions shown.
 - A session the launcher launched can be pinned from its row on the Sessions page.
   The control is on that row, including one that is still running, and a session
   started by hand has none. Pinning it shows the session on the left side.

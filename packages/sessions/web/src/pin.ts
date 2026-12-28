@@ -10,10 +10,9 @@
 // so that row adds no further read. A row that is not running has the control when a
 // launch holds its session. `/api/sessions?limit=200&with_session=true` says so, newest
 // first, and the next page is asked with `before` (the page's oldest `created_at`) only
-// while a shown row is still outside the pages read and the last page was full. A short
-// page is the end of the log. A session started by hand is in neither read, so its row
-// has no control. With the launcher not installed, or through the gateway, nothing is
-// read and no row has a key.
+// while a full page leaves a shown row whose launch could be on an older page. A session
+// started by hand is in neither read, so its row has no control. With the launcher not
+// installed, or through the gateway, nothing is read and no row has a key.
 
 /** The pin kind the launcher announces for a session. */
 export const PIN_KIND = "session";
@@ -21,6 +20,9 @@ export const PIN_KIND = "session";
 export const LAUNCHED_LIMIT = 200;
 /** Pages one walk will read before it stops, so a log of unmatched rows cannot run on. */
 export const PIN_PAGE_CAP = 1000;
+/** The launch record can predate the transcript, especially when the harness starts
+ * slowly or the two clocks disagree. */
+const LAUNCH_LEAD_S = 24 * 60 * 60;
 
 /** A session's pin key, `<harness>/<session id>`, as the launcher's session pin declares it. */
 export function pinKey(harness: string, session: string): string {
@@ -99,62 +101,28 @@ export interface PinWalk {
   done: boolean;
 }
 
-/** Whether the walk should read another page. The first page is read when a shown row
- * is not a running launch and not yet held. A later page is read only when one is still
- * outside `held` and the last page was full. */
+/** Whether an older page could still match a shown row. With no usable start or cursor
+ * time, the date comparison cannot rule out a match. */
 export function readAnother(
-  rows: readonly { harness: string; session: string }[],
+  rows: readonly { harness: string; session: string; started: number | null }[],
   running: ReadonlySet<string>,
-  walk: { held: ReadonlySet<string>; done: boolean; pages: number },
-  lastFull: boolean,
+  walk: PinWalk,
 ): boolean {
   if (walk.done) return false;
-  const open = rows.some((row) => {
+  const before = walk.before === null ? NaN : Date.parse(walk.before) / 1000;
+  return rows.some((row) => {
     if (row.session === "") return false;
     const key = pinKey(row.harness, row.session);
-    return !running.has(key) && !walk.held.has(key);
+    if (running.has(key) || walk.held.has(key)) return false;
+    return row.started === null || !Number.isFinite(before) || before >= row.started - LAUNCH_LEAD_S;
   });
-  if (!open) return false;
-  return walk.pages === 0 || lastFull;
 }
 
-/** Fold one past-sessions page into `walk`. A page that cannot be read leaves the walk
- * as it was. A short page, or one whose oldest `created_at` does not move the cursor,
+/** Add a past-sessions page to the walk. A short page or a cursor that cannot advance
  * ends the walk. */
-export function takePage(walk: PinWalk, page: LaunchedPage | null): { walk: PinWalk; failed: boolean; full: boolean } {
-  if (page === null) return { walk, failed: true, full: false };
-  const held = new Set(walk.held);
-  for (const key of page.keys) held.add(key);
-  const stuck = page.before === null || page.before === walk.before;
-  return {
-    walk: { held, before: stuck ? walk.before : page.before, done: !page.full || stuck },
-    failed: false,
-    full: page.full,
-  };
-}
-
-/** How many of `pages`, in order, a walk reads to cover `rows`. It stops when every
- * shown row that is not a running launch is held, or a page is not full. The launcher
- * absent, or the gateway, reads nothing. Supplying a further page past that point does
- * not count it: the walk does not ask for it. */
-export function launchedReads(
-  rows: readonly { harness: string; session: string }[],
-  running: ReadonlySet<string>,
-  pages: readonly { keys: readonly string[]; full: boolean; before: string | null }[],
-  { launcher = true, desk = true }: { launcher?: boolean; desk?: boolean } = {},
-): number {
-  if (!launcher || !desk) return 0;
-  let walk: PinWalk = { held: new Set(), before: null, done: false };
-  let lastFull = true;
-  let read = 0;
-  for (const page of pages) {
-    if (!readAnother(rows, running, { held: walk.held, done: walk.done, pages: read }, lastFull)) break;
-    const taken = takePage(walk, { keys: [...page.keys], before: page.before, full: page.full });
-    if (taken.failed) break;
-    walk = taken.walk;
-    lastFull = taken.full;
-    read += 1;
-    if (walk.done) break;
-  }
-  return read;
+export function takePage(walk: PinWalk, page: LaunchedPage): void {
+  for (const key of page.keys) walk.held.add(key);
+  const advances = page.before !== null && page.before !== walk.before;
+  walk.done = !page.full || !advances;
+  if (advances) walk.before = page.before;
 }

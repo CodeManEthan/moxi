@@ -111,7 +111,7 @@ import { Feed } from "./feed.ts";
 import "./upload.ts";
 import { UPLOAD } from "./upload-model.ts";
 import { parseFolders, parseSession, readWithTyped } from "./list-feed.ts";
-import type { FoldersAnswer, SessionAnswer } from "./list-feed.ts";
+import type { FoldersAnswer, ListRow, SessionAnswer } from "./list-feed.ts";
 import {
   CLEAR, columnsOf, filterLine, FIND_LABEL, FIND_WAIT_MS, folderMenu, foldersPath, FOUND, harnessMenu,
   listPath, listView, NARROW_FOLDERS, NARROW_PROJECTS, NO_FILTERS, OPEN_COLUMN, projectMenu, projectsPath, RANGE_FROM,
@@ -125,7 +125,7 @@ import { ListReader, mayWrite, SavedScroll, unreadOpened } from "./restore.ts";
 import type { Act, Change } from "./restore.ts";
 import { canResume, parseRunning, pastPath, RUNNING_PATH, RUNNING_TOPIC, runningKey, runningRead } from "./running.ts";
 import {
-  launchedPath, parseLaunched, PIN_KIND, PIN_PAGE_CAP, pinKey, readAnother, runningPins, takePage,
+  launchedPath, parseLaunched, PIN_KIND, PIN_PAGE_CAP, readAnother, runningPins, takePage,
 } from "./pin.ts";
 import type { PinWalk } from "./pin.ts";
 import type { RunningEntry, RunningRead } from "./running.ts";
@@ -360,14 +360,9 @@ export class SessionsList extends LitElement {
   /** Pin keys a past launch holds, the cursor of the next older page, and whether the log
    * is finished. Null until a walk has committed. One walk at a time; a change meanwhile
    * queues a fresh walk when it asks for one. */
-  #pins: Set<string> | null = null;
-  #pinBefore: string | null = null;
-  #pinDone = false;
+  #pinWalk: PinWalk | null = null;
   #pinOut = false;
   #pinAgain: boolean | null = null;
-  /** A walk has committed since the list was shown, so the 30-second refresh does not
-   * read the past sessions again. */
-  #pinReady = false;
   #pinTimer: ReturnType<typeof setTimeout> | null = null;
   /** Sessions seen running on this page. A launch that ends keeps its pin until the next
    * past-sessions read names it. */
@@ -674,8 +669,8 @@ export class SessionsList extends LitElement {
   /** The pin keys the rows are matched against: the past-sessions walk, plus every session
    * seen running here. */
   #pinSet(): ReadonlySet<string> | null {
-    if (!installed("launcher") || (this.#pins === null && this.#seenRunning.size === 0)) return null;
-    const keys = new Set(this.#pins ?? []);
+    if (!installed("launcher") || (this.#pinWalk === null && this.#seenRunning.size === 0)) return null;
+    const keys = new Set(this.#pinWalk?.held ?? []);
     for (const key of this.#seenRunning) keys.add(key);
     return keys;
   }
@@ -690,22 +685,15 @@ export class SessionsList extends LitElement {
     }, PIN_AGAIN_MS);
   }
 
-  /** The stored rows a past-sessions page still has to account for. A session a running
-   * launch holds is pinned from `/api/running`, so it is not one of them. A day's program
-   * rows count while that line is open. */
-  #storedRows(): { harness: string; session: string }[] {
+  /** The shown stored rows. A day's program rows count while that line is open. */
+  #storedRows(): ListRow[] {
     const state = this.#reader?.state ?? null;
     if (state === null) return [];
-    const running = runningPins(this.#running?.value?.sessions ?? []);
-    const rows: { harness: string; session: string }[] = [];
-    const take = (row: { harness: string; session: string }): void => {
-      if (row.session === "" || running.has(pinKey(row.harness, row.session))) return;
-      rows.push({ harness: row.harness, session: row.session });
-    };
+    const rows: ListRow[] = [];
     for (const group of state.groups) {
-      for (const row of group.rows) take(row);
+      rows.push(...group.rows);
       const program = group.program;
-      if (program !== null && program !== undefined && program.open) for (const row of program.rows) take(row);
+      if (program?.open) rows.push(...program.rows);
     }
     return rows;
   }
@@ -738,32 +726,27 @@ export class SessionsList extends LitElement {
 
   /** One walk. False when the element is gone and the caller should stop. */
   async #readPins(fresh: boolean): Promise<boolean> {
-    let walk: PinWalk = fresh
-      ? { held: new Set(), before: null, done: false }
-      : { held: new Set(this.#pins ?? []), before: this.#pinBefore, done: this.#pinDone };
-    let pages = 0;
-    let lastFull = true;
-    let failed = false;
-    while (pages < PIN_PAGE_CAP && this.isConnected) {
-      const running = runningPins(this.#running?.value?.sessions ?? []);
-      if (!readAnother(this.#storedRows(), running, { held: walk.held, done: walk.done, pages }, lastFull)) break;
-      const answer = await api("launcher", launchedPath(walk.before));
-      if (!this.isConnected) return false;
-      const taken = takePage(walk, parseLaunched(answer));
-      pages += 1;
-      if (taken.failed) {
-        failed = true;
-        break;
-      }
-      walk = taken.walk;
-      lastFull = taken.full;
+    const kept = fresh ? null : this.#pinWalk;
+    const walk: PinWalk = kept ?? { held: new Set(), before: null, done: false };
+    if (!readAnother(this.#storedRows(), this.#seenRunning, walk)) {
+      // When the log changes with no stored rows to check, forget its old coverage.
+      if (fresh) this.#pinWalk = null;
+      return true;
     }
-    if (pages >= PIN_PAGE_CAP) walk = { ...walk, done: true };
-    if (!failed && this.#reader?.state !== null) {
-      this.#pins = walk.held;
-      this.#pinBefore = walk.before;
-      this.#pinDone = walk.done;
-      this.#pinReady = true;
+    const next = kept === null ? walk : { ...walk, held: new Set(walk.held) };
+    let pages = 0;
+    while (this.isConnected && pages < PIN_PAGE_CAP) {
+      const answer = await api("launcher", launchedPath(next.before));
+      if (!this.isConnected) return false;
+      const page = parseLaunched(answer);
+      if (page === null) return true;
+      takePage(next, page);
+      pages += 1;
+      if (!readAnother(this.#storedRows(), this.#seenRunning, next)) break;
+    }
+    if (pages === PIN_PAGE_CAP) next.done = true;
+    if (this.isConnected && (this.#reader?.state ?? null) !== null) {
+      this.#pinWalk = next;
       this.requestUpdate();
     }
     return true;
@@ -809,10 +792,7 @@ export class SessionsList extends LitElement {
         this.#readSession(row.harness, row.session, row.held_in ?? "live");
       }
     }
-    if (this.#readsPins() && reader.state !== null) {
-      if (change === "list" && !this.#pinReady) void this.#walkPins(true);
-      else if (change === "more") void this.#walkPins(false);
-    }
+    if (reader.state !== null && (change === "list" || change === "more")) void this.#walkPins(false);
     this.#write();
     this.#land();
     this.requestUpdate();

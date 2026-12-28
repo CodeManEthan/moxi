@@ -14,6 +14,7 @@ import getpass
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -132,3 +133,81 @@ def test_a_launched_row_pins_and_a_hand_started_row_does_not(pin_shell, ui_conte
     expect(side.locator(".moxi-pinned-row").filter(
         has=page.locator(f'[key="claude/{sid(2)}"]'))).to_be_visible()
     ui_render(page, module="sessions", route="#pins")
+
+
+@pytest.fixture
+def pin_history(ui_shells, tmp_path):
+    """Recent sessions and an older one that the first page of launches cannot name."""
+    shell = ui_shells(**env_of(tmp_path))
+    projects = Path(shell.env["CLAUDE_CONFIG_DIR"]) / "projects"
+    now = time.time()
+    claude(projects, 1, now - 60, work_dir="current-work")
+    claude(projects, 2, now - 120, work_dir="current-work")
+    claude(projects, 3, now - 12 * 86400, work_dir="archived-work")
+    claude(projects, 4, now - 180, work_dir="current-work")
+    return shell, now
+
+
+def _past_pages(page, now):
+    """Serve a 401-launch log at the browser's bulk route and record its cursors."""
+    entries = [
+        {"harness": "claude", "session_id": sid(1000 + index),
+         "created_at": datetime.fromtimestamp(now - index * 3600, timezone.utc).isoformat()}
+        for index in range(401)
+    ]
+    entries[0]["session_id"] = sid(1)
+    entries[280]["session_id"] = sid(3)
+    requests: list[str | None] = []
+
+    def serve(route):
+        url = route.request.url
+        assert _bulk(url), url
+        query = parse_qs(urlparse(url).query)
+        assert query["limit"] == ["200"], url
+        before = query.get("before", [None])[0]
+        requests.append(before)
+        remaining = [item for item in entries if before is None or item["created_at"] < before]
+        route.fulfill(json={"state": "up", "sessions": remaining[:200]})
+
+    page.route("**/m/launcher/api/sessions?*", serve)
+    return entries, requests
+
+
+def test_a_hand_started_row_stops_the_pin_walk_after_one_full_page(pin_history, ui_contexts):
+    shell, now = pin_history
+    page = ui_contexts(shell).pages[0]
+    entries, requests = _past_pages(page, now)
+    view = open_list(page, "?find=current-work")
+    hand = row(view, "claude", sid(2))
+    expect(hand).to_be_visible()
+    kept = row(view, "claude", sid(1))
+    expect(kept.locator("moxi-ui-pin")).to_have_attribute("key", f"claude/{sid(1)}")
+    expect(hand.locator("moxi-ui-pin")).to_have_count(0)
+    assert requests == [None]
+
+    # Wait for the launcher's snapshot before writing a launch that publishes a change.
+    page.evaluate("""async () => {
+      const {subscribe} = await import("/m/ui/client.js");
+      let stop;
+      await new Promise(resolve => { stop = subscribe("launcher", "launches", resolve); });
+      stop();
+    }""")
+    entries[1]["session_id"] = sid(4)
+    _launch(shell, "pin-new-launch", sid(4), live=False, name="New launch",
+            config_dir=shell.env["CLAUDE_CONFIG_DIR"])
+    expect(row(view, "claude", sid(4)).locator("moxi-ui-pin")).to_have_attribute("key", f"claude/{sid(4)}")
+    expect(hand.locator("moxi-ui-pin")).to_have_count(0)
+    assert requests == [None, None]
+
+
+def test_find_continues_the_pin_walk_for_an_older_launch(pin_history, ui_contexts):
+    shell, now = pin_history
+    page = ui_contexts(shell).pages[0]
+    entries, requests = _past_pages(page, now)
+    view = open_list(page, f"?find={sid(1)}")
+    expect(row(view, "claude", sid(1)).locator("moxi-ui-pin")).to_have_attribute("key", f"claude/{sid(1)}")
+    assert requests == [None]
+
+    view.get_by_label("Find a session").fill("archived-work")
+    expect(row(view, "claude", sid(3)).locator("moxi-ui-pin")).to_have_attribute("key", f"claude/{sid(3)}")
+    assert requests == [None, entries[199]["created_at"]]

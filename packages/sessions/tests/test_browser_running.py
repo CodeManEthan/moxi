@@ -182,10 +182,10 @@ def test_a_loud_row_is_a_plain_warning_with_its_chevron_and_pin(full_shell, ui_c
     expect(row).to_have_attribute("fact-heavy", "")
     expect(row).to_have_attribute("lead", "waiting on 2 agents")
     expect(row).not_to_have_attribute("note", re.compile(""))
-    # Its chevron opens it, and the pin is the launcher's control. Launcher's state sits in
-    # its Harness cell; nothing on it keeps the session warm.
+    # The chevron and the pin are the row's two buttons. Launcher's state sits in the Harness cell.
+    expect(row.get_by_role("button")).to_have_count(2)
     expect(row.get_by_role("button", name="Open")).to_have_count(1)
-    expect(row.locator("moxi-ui-pin")).to_have_count(1)
+    expect(row.locator("moxi-ui-pin").get_by_role("button")).to_have_count(1)
     expect(row.locator('.c-harness > [data-part="state"] moxi-launcher-state')).to_have_count(1)
     expect(row.locator('.c-state moxi-ui-mark')).to_have_attribute("state", "running")
     expect(row.locator('.c-state .words')).to_have_text("waiting on 2 agents")
