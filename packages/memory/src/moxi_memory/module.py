@@ -67,8 +67,9 @@ SESSION_ENV = {
 SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the rules it can't say.
 CONFIG_CHECK = "moxi_memory.settings:check_text"
-#: Says which harness roots hold how many sessions and how long each harness keeps them,
-#: offers to turn Claude Code's auto memory off, and starts the first read in the background.
+#: Says which harness roots hold how many sessions and that nothing outlives a harness's
+#: own cleanup, asks a person who typed a first install whether to turn Claude Code's auto
+#: memory off, and starts the first read in the background.
 SETUP = "moxi_memory.setup:setup"
 #: memory's own lines in the list an install ends with: whether it reads the sessions from
 #: before it was set up, and Claude Code's auto memory, which is the person's own. It only
@@ -79,8 +80,9 @@ CHOICES = "moxi_memory.setup:own_lines"
 TEARDOWN = "moxi_memory.setup:teardown"
 DOCTOR = "moxi_memory.doctor:rows"
 #: The timer the core writes once its switch is on: a catch-up walk outside agent
-#: sessions, for a machine where sessions end rarely or Codex runs outside turns. The
-#: install asks about its switch with its `doc`.
+#: sessions, for a machine where sessions end rarely or Codex runs outside turns. An
+#: install leaves its switch off without asking, and the list it ends with names the
+#: switch by its setting's `label`.
 TIMERS = {"ingest": {"command": "moxi-memory-ingest", "args": ["--walk"], "every": "1h",
                      "switch": "ingest.timer.enabled",
                      "doc": "read the transcripts that changed since the last walk "

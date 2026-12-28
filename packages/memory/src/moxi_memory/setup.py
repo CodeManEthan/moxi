@@ -42,8 +42,14 @@ Redaction speed: setup says nothing about secrets' engine. The first full ingest
 fast enough on secrets' fallback, and where no ready wheel of the fast engine fits, its
 install would build from source; `moxi doctor secrets` offers it where one fits.
 
+`own_lines()` is the announcement's `CHOICES`: memory's lines in the list an install ends
+with, read from the state as it is. `set_auto_memory()` is what
+`moxi memory auto-memory enable` and `disable` do, through the function setup's yes
+writes with.
+
 `teardown()` is the announcement's `TEARDOWN`. It leaves Claude Code's settings as they
-are and says that auto memory is not turned back on.
+are and says that auto memory is not turned back on, naming the key to set in the file:
+`moxi memory auto-memory` goes with memory.
 """
 
 from __future__ import annotations

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi install sessions` says nothing of Cowork while `cowork.enabled` is off. An install
+  leaves Cowork, the cloud sessions' pull and the transcript-read guard off without asking,
+  and the list it ends with names the three switches;
+  `moxi config set sessions cowork.enabled true` turns one on. With Cowork on, setup's
+  line is as it was.
 - Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
   When two endpoints share a Sessions route, their cards show the requests without
   links or launcher locations, and the shared row carries no ask summary.
