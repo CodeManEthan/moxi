@@ -862,12 +862,21 @@ def test_muse_names_the_personal_server_that_can_stop_its_servers(
     monkeypatch.delenv("MOXI_MUSE_TEST_MISSING", raising=False)
     server = {"command": "serve", **server}
     target = _settings({"mcpServers": {"mine": server}})
-    _servers(loadout, "ours")
+    kit.manifest(loadout, """
+[user]
+mcp = ["ours"]
+[mcp.ours]
+command = "serve-ours"
+harnesses = ["muse"]
+env = { X = '${MOXI_MUSE_TEST_MISSING}' }
+""")
     for out in (install.install(), install.status()):
         row = _rows(out)["mcp", "ours"]
         assert row.state == ("partly" if partly else "ok")
         assert row.mendable == partly
+        assert ("empty substitution" in row.reason) == (not partly)
         if partly:
+            assert "Muse cannot load its servers" in row.reason
             assert "'mine'" in row.reason
     assert _read_settings(target)["mcpServers"]["mine"] == server
 

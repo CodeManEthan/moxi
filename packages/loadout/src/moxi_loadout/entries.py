@@ -1639,7 +1639,8 @@ def row(a: Action) -> Row:
     partly = state == "ok" and a.entry is not None and bool(a.partly)
     if partly:
         state, reason = "partly", a.partly
-    if a.entry is not None and a.entry.note and state in ("ok", "partly", "missing", "stale"):
+    if (a.entry is not None and a.entry.note and state in ("ok", "partly", "missing", "stale")
+            and not (partly and a.entry.kind == muse_servers.KIND)):
         reason = " ".join(filter(None, (reason, a.entry.note)))
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
