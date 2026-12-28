@@ -982,7 +982,7 @@ def test_the_gate_asks_about_the_watchers_ref_with_a_short_budget(tmp_path, monk
 
 
 @pytest.mark.parametrize("rewrite", [False, True])
-def test_the_gate_judges_an_old_base_that_the_address_no_longer_has(tmp_path, rewrite):
+def test_the_gate_judges_an_old_base_that_the_address_no_longer_has(tmp_path, said, rewrite):
     bare, clone = export(tmp_path, text=f"token = {token()}\n")
     made = bare.with_name("api-made")
     write(made, "a.md", "removed\n")
@@ -999,8 +999,39 @@ def test_the_gate_judges_an_old_base_that_the_address_no_longer_has(tmp_path, re
         git("remote", "set-url", "origin", str(other), cwd=clone)
     write(clone, "clean.md")
     info = row(passes(clone), clone)
-    assert "push_error" in info
+    assert ("The push would carry a credential the push address doesn't have. Nothing was "
+            "pushed.") in info["push_error"]
     assert not branches(other) and not branches(bare)
+    line, = (line for line in said()[1] if "push refused since" in line)
+    assert line.startswith(f"{clone}: ") and token() not in line
+    for part in ("history was rewritten or origin's address changed", f"are still in {clone}.",
+                 "set it back", "fresh clone of the export"):
+        assert part in line
+    # The way on the row gives.
+    if rewrite:
+        fresh = clone.with_name("fresh")
+        git("clone", "-q", str(bare), str(fresh), cwd=tmp_path)
+        shutil.copy(clone / "notes" / "clean.md", fresh / "notes")
+        passes(fresh)
+    else:
+        git("remote", "set-url", "origin", str(bare), cwd=clone)
+        passes(clone, last=True)
+    assert "notes/clean.md" in on_remote(bare)
+
+
+def test_the_row_of_a_gone_clone_says_where_its_refused_notes_are(tmp_path, clock, said):
+    bare, clone = export(tmp_path, text=f"token = {token()}\n")
+    other, _ = export(tmp_path, name="other")
+    helper = linked(clone)
+    write(helper, "clean.md")
+    away(bare)
+    tree = tree_of(passes(clone), helper)
+    git("remote", "set-url", "origin", str(other), cwd=clone)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    clock.at += 61
+    passes(clone)
+    line, = (line for line in said()[1] if "push refused since" in line)
+    assert f"are still in {tree}." in line and (tree / "notes" / "clean.md").exists()
 
 
 @pytest.mark.parametrize("amend", [False, True])

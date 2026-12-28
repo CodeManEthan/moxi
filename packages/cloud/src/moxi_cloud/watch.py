@@ -1123,7 +1123,8 @@ def report(env=None) -> list[Said]:
         for info in state["clones"].values():
             out += _hide_held_names(info, _of_row(info) + _of_clone(info))
         for info in state["retired"].values():
-            out += _hide_held_names(info, _of_retired(info) + _of_row(info))
+            kept = _tree_path(env, info)
+            out += _hide_held_names(info, _of_retired(info) + _of_row(info, kept))
     return [*out, _of_hook(read_hook(env))]
 
 
@@ -1145,8 +1146,9 @@ def _running(state: dict) -> list[Said]:
     return out
 
 
-def _of_row(info: dict) -> list[Said]:
-    """What keeps the notes of a clone or of a gone one's tree from being saved."""
+def _of_row(info: dict, kept: Path | None = None) -> list[Said]:
+    """What keeps the notes of a clone or of a gone one's tree from being saved. `kept` is
+    that tree, where the clone is gone."""
     path, held = info["path"], info.get("held") or []
     out = []
     for row in held:
@@ -1163,8 +1165,12 @@ def _of_row(info: dict) -> list[Said]:
                         "out of its text or rename the note if the credential is in its name. "
                         "The deletions go with the next save.", warns=True))
     if info.get("push_error"):
+        why = info["push_error"]
+        if notesgate.NOT_THERE in why:
+            why = ("it would send a credential that origin doesn't have. "
+                   + notesgate.history_fix(kept or path))
         out.append(Said(f"{path}: push refused since {_moment(info.get('push_error_since'))}: "
-                        f"{info['push_error']}", warns=True))
+                        f"{why}", warns=True))
     if info.get("reason"):
         out.append(Said(f"{path}: {info['reason']}", warns=True))
     since = {**(info.get("changing") or {}),

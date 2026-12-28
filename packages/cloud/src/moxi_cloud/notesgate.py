@@ -19,6 +19,9 @@ _CREDENTIALS = ("credentials",)
 #: The seconds one question to the push address may take for a ref of the watcher's. Its last
 #: pass at a stop has half a minute for every clone.
 WATCHER_ASK_S = 5.0
+#: What the gate's refusal of the watcher's own ref starts with. Its commits passed the
+#: watcher's scan, so the finding is one the address no longer has, or never had.
+NOT_THERE = "The push would carry a credential the push address doesn't have."
 _UNREADABLE = "Git couldn't read the commits to push."
 
 
@@ -137,7 +140,8 @@ def pre_push(ctx):
                                      and _address_has(repo, ctx, remote, address, tip,
                                                       **_budget(is_watchers=is_watchers))))
         if findings := _outside_allowance(allow, judged.findings):
-            return _refuse_findings(ctx, outcome, secrets.api, findings)
+            return _refuse_findings(ctx, outcome, secrets.api, findings,
+                                    kept=made[0][0].path if is_watchers else None)
     except repo.Unanswered as exc:
         return _failure(outcome, "The push address didn't say which commits it has.",
                         "no-answer", f"Run {exc.fix} to see what Git says.")
@@ -378,7 +382,17 @@ def _failure(outcome, line: str, reason: str, *more: str):
     return outcome.refuse(line, "Nothing was pushed.", _saving(), *more, reason=reason)
 
 
-def _refuse_findings(ctx, outcome, secrets, findings):
+def history_fix(notes_from) -> str:
+    """Why the watcher's own ref is refused and the way on, for a person. `notes_from` is
+    where this session's notes still are."""
+    return ("The export's history was rewritten or origin's address changed. This session's "
+            f"notes are still in {notes_from}. If the address is wrong, set it back with git "
+            "remote set-url origin. If not, make a fresh clone of the export and copy this "
+            "session's notes into its notes folder.")
+
+
+def _refuse_findings(ctx, outcome, secrets, findings, *, kept=None):
+    """Refuse a push for its findings. `kept` is the watcher's tree when the push is its own."""
     from . import watch
 
     # A file can have an unsafe name that was already present at the address.
@@ -406,6 +420,9 @@ def _refuse_findings(ctx, outcome, secrets, findings):
         if finding.kind == "file" and place == finding.path:
             place = f"{place}:{finding.hit.line}"
         lines.append(f"  {place} credentials/{finding.hit.rule}")
+    if kept is not None:
+        return outcome.refuse(f"{NOT_THERE} Nothing was pushed.", *lines, history_fix(kept),
+                              reason="secret", file=file)
     default = watch._default_ref(ctx.root) if ctx.root else None
     if default and (_hits(secrets, default, "@path") or any(value in default for value in matched)):
         default = None
