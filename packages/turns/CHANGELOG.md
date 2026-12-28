@@ -2,10 +2,9 @@
 
 ## Unreleased
 
-- The doctor's failing and warning rows for the config, start list, listeners, guards,
-  launch additions, endpoints, kept ends, held copies and hook times, the Claude setup
-  rows, the terminal leader row and the guard and Codex MCP records now carry a plain
-  sentence and a fix in words with its command apart, and the module's short line is
+- The doctor describes turns' warnings and failures in plain language and shows repair
+  commands separately from the steps in words. Guard repair commands keep paths with
+  spaces or backslashes intact. The module's short line is
   `drives a session's turns on any harness`.
 
 - Interface 18 takes the launch's harness as a required argument to

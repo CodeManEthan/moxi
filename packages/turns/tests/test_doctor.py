@@ -20,7 +20,8 @@ from moxi import doctor as moxi_doctor
 from moxi import modules
 from moxi import proc as moxi_proc
 from moxi.cli import main as moxi_main
-from moxi_dev.testing import PROC_WAIT_S, console_script, short_root, wait_for
+from moxi.terminal import pasted_line
+from moxi_dev.testing import PROC_WAIT_S, console_script, short_root, toml_string, wait_for
 from moxi_turns import (claude_leg, client, codex, codex_hooks, codex_user, doctor, held_copy,
                         grok_user, hooktimes, listeners, module, opencode, opencode_plugin,
                         pi_setup)
@@ -342,6 +343,8 @@ def test_the_transcript_mark_row_reads_the_last_record(monkeypatch):
                         lambda env=None: {"version": "2.1.999", "marked": False})
     row = doctor._field_row()
     assert row.state == "warn" and "2.1.999" in row.detail
+    assert row.problem == "Claude Code did not mark a message from turns as one that nobody typed"
+    assert row.fix_words is None and row.fix_command is None
 
 
 def test_the_announcement_declares_the_doctor_budget_and_store():
@@ -389,7 +392,7 @@ def test_the_config_row(make_endpoint, turns_env, registry):
     write_config(turns_env, "[commands]\nallow = ['clear', 'clera']\n")
     row = rows_by_name()["config"]
     assert row.state == "warn" and "clera" in row.detail and row.fix
-    assert row.problem == "Some names in commands.allow are not session commands"
+    assert row.problem == "Some commands allowed in the turns settings are not session commands"
     assert row.fix_words == "Set commands.allow to only clear, exit and compact"
     assert row.fix_command is None
 
@@ -404,9 +407,35 @@ def test_an_endpoint_that_dropped_a_tools_input_and_result_gets_a_warn_row(
     row = next(r for name, r in rows_by_name().items() if name.endswith(": after-tool drops"))
     assert row.name.startswith("endpoint fake pid")
     assert row.state == "warn" and row.fix
-    assert row.problem == "Some tool results were too large for an after-tool row"
-    assert row.fix_command is None and "reads it another" in row.fix_words
+    assert row.problem == "Some tool calls were too large to hand to a module's listener"
+    assert row.fix_words == ("In that module, read those results another way, or leave the tool "
+                             "out of the listener's tools option")
+    assert row.fix_command is None
     assert "a.rows:after 1, cloud.rows:after 2" in row.detail and "4 MiB" in row.detail
+
+
+def test_the_short_codex_wait_row_explains_the_minimum():
+    from moxi_turns.codex_window import READY_WAIT_KEY, READY_WAIT_LEAST_S
+
+    [row] = doctor._ready_wait_rows({READY_WAIT_KEY: READY_WAIT_LEAST_S - 1})
+    assert row.state == "warn" and row.name == READY_WAIT_KEY
+    assert row.problem == "The Codex wait setting is too short, so turns uses the shortest it allows"
+    assert row.fix_words == "Set the Codex wait to the shortest turns allows"
+    assert row.fix_command == f"moxi config set turns {READY_WAIT_KEY} {READY_WAIT_LEAST_S}"
+
+
+def test_a_check_that_raises_has_its_own_sentence(turns_env, monkeypatch, registry):
+    target = "moxi_turns.pi_setup:rows"
+
+    def broken():
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(pi_setup, "rows", broken)
+    monkeypatch.setattr(doctor, "ADAPTER_ROWS", (target,))
+    row = rows_by_name()[target]
+    assert row.state == "fail" and "RuntimeError: probe failed" in row.detail
+    assert row.problem == "One of turns' checks could not run"
+    assert row.fix_words is None and row.fix_command is None
 
 
 def only_profile(monkeypatch, profile):
@@ -440,6 +469,60 @@ def test_the_base_acp_row_checks_command_pin_and_selected_protocol(monkeypatch):
     assert "version 1.2.3" in rows[0].detail
     assert "tested 1.2.3; ACP v1" in rows[0].detail
     assert "guard tool list read from 1.2.3" in rows[0].detail
+
+
+@pytest.mark.parametrize(("returncode", "stdout", "detail", "sentence"), [
+    (1, b"sample 1.0", "version command exited 1", "This agent's version command failed"),
+    (0, b"sample", "version not found", "This agent's version command gave no version"),
+    (0, b"sample 2.0", "version 2.0", "This agent's version is not the one turns was tested with"),
+])
+def test_acp_version_warnings_say_what_went_wrong(monkeypatch, returncode, stdout, detail,
+                                                 sentence):
+    profile = profiles.test_profile(("sample",))
+    only_profile(monkeypatch, profile)
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    monkeypatch.setattr(moxi_proc, "run", lambda *_args, **_kwargs: types.SimpleNamespace(
+        returncode=returncode, stdout=stdout, stderr=b""))
+    row = next(doctor._acp_rows({}, []))
+    assert row.state == "warn" and detail in row.detail
+    assert row.problem == sentence
+    assert row.fix_words is None and row.fix_command is None
+
+
+def test_acp_reach_row_explains_why_a_launch_would_be_refused(guard_group):
+    from dataclasses import replace
+
+    profile = replace(profiles.test_profile(("sample",)), guard_reach=lambda *_args:
+                      profiles.GuardReach("some calls are out of reach", refuse="a gap"))
+    row = doctor._acp_reach_row(profile)
+    assert row.state == "fail" and "a launch here is refused: a gap" in row.detail
+    assert row.problem == "A launch here would be refused, because the guards cannot check every call"
+    assert row.fix_words is None and row.fix_command is None
+
+
+@pytest.mark.parametrize("hooks", [False, True], ids=["guard row", "hook guard row"])
+@pytest.mark.parametrize(("outcome", "detail", "sentence"), [
+    ("refuse", "the guard cannot cover a tool",
+     "A launch here would be refused, because the guards cannot check every call"),
+    ("error", "the pre-launch guard check failed: RuntimeError: broken check",
+     "The guard check before a launch failed"),
+])
+def test_acp_guard_rows_distinguish_a_refusal_from_a_failed_check(
+        monkeypatch, hooks, outcome, detail, sentence):
+    from dataclasses import replace
+
+    def guard_check(_launch):
+        if outcome == "error":
+            raise RuntimeError("broken check")
+        return "the guard cannot cover a tool"
+
+    profile = replace(profiles.test_profile(("sample",)), guard_check=guard_check)
+    monkeypatch.setattr(doctor, "_guard_launch", lambda *_args: types.SimpleNamespace(argv=("sample",)))
+    monkeypatch.setattr(doctor, "_found_command", lambda word: word)
+    row = doctor._acp_hook_guard_row(profile) if hooks else doctor._acp_guard_row(profile, {})
+    assert row.state == "fail" and row.detail == detail
+    assert row.problem == sentence
+    assert row.fix_words is None and row.fix_command is None
 
 
 @pytest.mark.parametrize(
@@ -606,15 +689,20 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
     assert rows["start list"].detail.startswith(f"{asks}; skipped ")
     assert "notes: not installed" in rows["start list"].detail
     off = rows["start list: other"]
-    assert off.state == "warn" and off.problem == "A start row is not on the start list, so it adds nothing"
-    assert off.fix_words == "Add it to start.order" and off.fix_command is None
-    assert off.fix == "Add it to start.order"
+    assert off.state == "warn"
+    assert off.problem == ("A module's start context reaches no session because "
+                           "the module is not on the start list")
+    assert off.fix_words == "Add other to start.order" and off.fix_command is None
+    assert off.fix == "Add other to start.order"
     assert rows[f"start list: {missing}"].state == "warn"
     assert "does not exist" in rows[f"start list: {missing}"].detail
     if os.name == "posix":
         run_row = rows[f"start list: run:{unrunnable}"]
         assert run_row.state == "warn"
         assert run_row.detail == "this run entry adds nothing: is not executable"
+        assert run_row.problem == "A program on the start list adds nothing"
+        assert run_row.fix_words == "Correct the path in start.order, or remove it"
+        assert run_row.fix_command is None
     else:
         assert f"start list: run:{unrunnable}" not in rows
 
@@ -627,10 +715,15 @@ def test_the_listener_rows(turns_env, registry):
     rows = rows_by_name()
     assert rows["listener early"].state == "fail"
     assert "kept for a later turns" in rows["listener early"].detail
+    assert rows["listener early"].problem == "Turns could not use a module's listeners"
+    assert rows["listener early"].fix_words is None and rows["listener early"].fix_command is None
     assert rows["listener fine"].state == "ok"
     assert rows["listener fine"].detail == "registered for prompt, ready"
     later = [r for r in doctor.check() if r.name == "listener later"]
     assert {r.state for r in later} == {"ok", "warn"}
+    warn = next(r for r in later if r.state == "warn")
+    assert warn.problem == "Turns ignores part of a module's listener registration"
+    assert warn.fix_words is None and warn.fix_command is None
 
 
 def test_a_v1_dir_is_named_and_left(turns_env, registry):
@@ -673,7 +766,8 @@ def test_rows_against_a_fake_floor():
     rows = {r.name: r for r in hooktimes.rows(data, budget=2.0, floor=floor)}
     stop = rows["hook time: claude classic.Stop"]
     assert stop.state == "warn" and "p50 15.0 ms, p90 27.0 ms over 30 samples" in stop.detail
-    assert stop.problem == "Hooks are taking longer than their budget" and stop.fix is None
+    assert stop.problem == "Turns' hooks make the agent wait longer than they should"
+    assert stop.fix_words is None and stop.fix_command is None
     assert "floor 10.0 ms, budget 2 x floor = 20.0 ms" in stop.detail
     assert rows["hook time: claude turn.start"].state == "ok"
     few = rows["hook time: claude classic.SessionStart"]
@@ -992,18 +1086,22 @@ def test_guards_on_the_list_that_do_not_load_fail(turns_env, registry, guard_gro
     rows = guard_rows()
     alias = rows["guard mod.alias"]
     assert alias.state == "fail" and "spawn_agent" in alias.detail
-    assert alias.problem == "A guard that is on cannot be checked"
+    assert alias.problem == "This guard is set to run, but it does not work"
     assert alias.fix_words == "Turn the guard off"
     assert alias.fix_command == "moxi config set turns guards.run --remove mod.alias"
     assert alias.fix == "Turn the guard off. Run: moxi config set turns guards.run --remove mod.alias"
     nojudge = rows["guard mod.nojudge"]
     assert nojudge.state == "fail" and "does not import" in nojudge.detail
-    assert nojudge.problem == "A guard that is on cannot be checked"
+    assert nojudge.problem == "This guard is set to run, but it does not work"
     assert nojudge.fix_command == "moxi config set turns guards.run --remove mod.nojudge"
     assert "guard mod.judged" not in rows
-    assert rows["guard broken.g"].state == "fail"
-    assert "no such module" in rows["guard broken.g"].detail
-    assert rows["guard mod.typo"].state == "fail"
+    broken, undeclared = rows["guard broken.g"], rows["guard mod.typo"]
+    assert broken.state == undeclared.state == "fail"
+    assert "no such module" in broken.detail and "declares no such guard" in undeclared.detail
+    for row in (broken, undeclared):
+        assert row.problem == "This guard is set to run, but it does not work"
+        assert row.fix_words == "Turn the guard off"
+        assert row.fix_command == f"moxi config set turns guards.run --remove {row.name[6:]}"
     # A shape problem of a guard nobody turned on is no row; neither is the module's own
     # load problem, which only its listed ids carry.
     assert "guard mod.unlisted-alias" not in rows and "guard broken" not in rows
@@ -1015,6 +1113,8 @@ def test_a_switch_that_fails_the_core_check_fails_listed_or_not(turns_env, regis
     guard_group["switches"][("mod", "mod.sw")] = (False, "its default is true")
     row = guard_rows()["guard mod.sw"]
     assert row.state == "fail" and "its default is true" in row.detail
+    assert row.problem == "One of the settings that can turn this guard on could not be read"
+    assert row.fix_words is None and row.fix_command is None
     assert [r.state for r in doctor.check() if r.name == "guard mod.sw"] == ["fail"]
 
 
@@ -1032,12 +1132,34 @@ def test_a_guard_by_its_sessions_function_reads_in_the_doctors_env(
     # On by its function alone, its switch off: no config command turns it off.
     yes = rows["guard mod.yes"]
     assert yes.state == "fail" and "does not import" in yes.detail and yes.fix is None
+    assert yes.problem == "This guard is set to run, but it does not work"
+    assert yes.fix_words is None and yes.fix_command is None
     no = rows["guard mod.no"]
     assert (no.state, no.detail) == ("off", "Idle guard; it also runs in each session "
                                             "pkg.mod:no picks")
     faulty = rows["guard mod.faulty"]
     assert faulty.state == "fail"
     assert "sessions pkg.mod:faulty reads off: RuntimeError: gone" in faulty.detail
+    assert faulty.problem == "One of the settings that can turn this guard on could not be read"
+    assert faulty.fix_words is None and faulty.fix_command is None
+
+
+@pytest.mark.parametrize("file_name", [r"with\backslashes.py", "with a space.py"],
+                         ids=["backslashes", "space"])
+def test_the_guard_row_keeps_a_file_path_in_one_argument(
+        turns_env, registry, guard_group, tmp_path, file_name):
+    path = tmp_path / file_name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("from moxi_turns.guards import Guard\n"
+                    "GUARDS = (Guard('sample', {'claude': ('Bash',)}, judge=':missing'),)\n",
+                    encoding="utf-8")
+    write_config(turns_env, f"[guards]\nrun = [{toml_string(str(path))}]\n")
+    row = guard_rows()[f"guard file:{path.stem}.sample"]
+    assert row.state == "fail" and "does not import" in row.detail
+    assert row.problem == "This guard is set to run, but it does not work"
+    assert row.fix_words == "Turn the guard off"
+    command = ["moxi", "config", "set", "turns", "guards.run", "--remove", str(path)]
+    assert row.fix_command == pasted_line(command)
 
 
 def test_a_listed_module_not_installed_and_a_slow_import_warn(turns_env, registry,
@@ -1047,12 +1169,15 @@ def test_a_listed_module_not_installed_and_a_slow_import_warn(turns_env, registr
     rows = guard_rows()
     missing = rows["guard usage.ceiling"]
     assert missing.state == "warn" and "not installed" in missing.detail
-    assert missing.problem == "A guard that is on has a problem"
+    assert missing.problem == "This guard is set to run, but its module does not offer it"
     assert missing.fix_words == "Turn the guard off"
     assert missing.fix_command == "moxi config set turns guards.run --remove usage.ceiling"
     assert missing.fix == "Turn the guard off. Run: moxi config set turns guards.run --remove usage.ceiling"
     slow = rows["guard slow.g"]
     assert slow.state == "warn" and "over 10 ms" in slow.detail
+    assert slow.problem == "This guard takes too long to load"
+    assert slow.fix_words == "Turn the guard off"
+    assert slow.fix_command == "moxi config set turns guards.run --remove slow.g"
 
 
 @pytest.mark.parametrize("installed, warned", [("2.1.330 (Claude Code)", True),
@@ -1069,6 +1194,8 @@ def test_the_removal_guard_warns_on_a_newer_claude_code(turns_env, registry, mon
     monkeypatch.setattr(claude_setup, "_claude", lambda: "/x/claude")
     monkeypatch.setattr(claude_setup, "_run", lambda argv: subprocess.CompletedProcess(
         argv, 0, installed + "\n", ""))
+    if warned:
+        monkeypatch.setattr(doctor, "IMPORT_WARN_MS", -1.0)
     write_config(turns_env, "[guards]\nremoval = true\n")
     rows = guard_rows()
     assert "turns.removal (call step, on by its switch): runs claude in the runner" \
@@ -1076,7 +1203,8 @@ def test_the_removal_guard_warns_on_a_newer_claude_code(turns_env, registry, mon
     row = rows.get("guard turns.removal")
     if warned:
         assert row.state == "warn" and "2.1.330" in row.detail and "2.1.325" in row.detail
-        assert row.problem == "A guard that is on has a problem"
+        assert "its import took" in row.detail
+        assert row.problem == "This guard has not been checked with the installed Claude Code version"
         assert row.fix_words == "Turn the guard off"
         assert row.fix_command == "moxi config set turns guards.removal false"
         assert row.fix == "Turn the guard off. Run: moxi config set turns guards.removal false"
@@ -1095,6 +1223,8 @@ def test_an_after_tool_floor_that_does_not_import_fails_its_listener_row(turns_e
     assert {r.state for r in usage} == {"ok", "fail"}
     fail = [r for r in usage if r.state == "fail"][0]
     assert "nowhere_at_all.mod:floor" in fail.detail and "does not import" in fail.detail
+    assert fail.problem == "A listener's smallest result size could not be read, so it has no minimum"
+    assert fail.fix_words is None and fail.fix_command is None
     assert [r.state for r in doctor.check() if r.name == "listener fine"] == ["ok"]
 
 
@@ -1140,6 +1270,34 @@ def test_opencodes_pre_point_is_the_placed_plugin_and_its_after_the_classs_read(
     assert doctor._tool_points()["opencode"] == {"pre": True, "after": True}
 
 
+@pytest.mark.parametrize(("by", "asker"), [("review-helper", "review-helper"),
+                                          (None, "the one who asked")])
+def test_the_kept_end_uses_the_askers_name_as_written(monkeypatch, by, asker):
+    from moxi_turns import kept
+
+    record = {"ref": "ref-1", "settled_at": 10.0, "by": by, "session_ids": ["s-1"]}
+    monkeypatch.setattr(kept, "records", lambda: [(None, record)])
+    _, row = doctor._kept_rows(now=10.0 + kept.OLD_S + 3600)
+    detail_by = by or "an asker that gave no name"
+    assert row.state == "warn" and row.detail == f"asked by {detail_by}, settled 25 h ago in session s-1; not acked"
+    assert row.problem == "A finished result has waited more than a day for the one who asked for it"
+    assert row.fix_words == f"It goes away once {asker} has taken the result and acked it (turns.ack)"
+    assert row.fix_command is None
+
+
+def test_the_terminal_leader_row_explains_the_process_left_running(monkeypatch):
+    from moxi_turns import terminal
+    from moxi_turns.terminal import host
+
+    record = types.SimpleNamespace(harness="grok", pid=3)
+    monkeypatch.setattr(host, "left_behind", lambda: [host.Left(record, "/socket", 4)])
+    [row] = terminal.rows()
+    assert row.state == "warn" and row.name == "terminal-leader"
+    assert row.problem == "An agent's process is still running after its terminal host ended"
+    assert row.fix_words == f"The next start of a terminal host ({host.PROG}), in any folder, ends it"
+    assert row.fix_command is None
+
+
 def test_the_doctor_lists_old_held_copies_whose_parent_has_no_live_endpoint(make_endpoint):
     make_endpoint(session_id="p-live")
     now = time.time()
@@ -1155,6 +1313,9 @@ def test_the_doctor_lists_old_held_copies_whose_parent_has_no_live_endpoint(make
     old = rows["held copy i-old"]
     assert old.state == "warn"
     assert "sub" in old.detail and "p-gone" in old.detail and "3 h" in old.detail
-    assert old.problem == "A held report has no live session to place it" and old.fix_command is None
+    assert old.problem == "A child session's report is held and its parent has no live turns endpoint"
+    assert old.fix_words == (f"To read the report, open {held_copy.path('i-old')}; "
+                             "turns may remove it once it is a day old")
+    assert old.fix_command is None
     assert "held copy i-new" not in rows and "held copy i-live" not in rows
     assert "held copies" in rows_by_name()

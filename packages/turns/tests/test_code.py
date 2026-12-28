@@ -266,10 +266,18 @@ def test_doctor_words_an_unknown_reading_and_an_endpoint_from_before_the_feature
     assert doctor._code_warning(None, {"started": 300.0}, 200.0) is None
 
 
-def test_the_old_code_warning_makes_the_endpoint_row_warn(monkeypatch):
+@pytest.mark.parametrize(("code_state", "trouble", "sentence"), [
+    ("old", None, "A live session still runs from before the last Moxi update"),
+    ("old", "plugin is not answering",
+     "A live session runs from before the last Moxi update and reports another problem"),
+    ("current", "plugin is not answering", "A live session reports a problem"),
+    (None, None, "A live session still runs from before the last Moxi update"),
+], ids=["old", "both", "trouble", "started before the update"])
+def test_a_live_endpoint_row_says_what_went_wrong(monkeypatch, code_state, trouble, sentence):
     info = {"endpoint_version": "0.2.12", "mod_version": "0.1.0",
-            "started": 100.0, "code": {
-                "state": "old", "packages": ["turns"], "since": 200.0, "why": None}}
+            "started": 100.0, "trouble": trouble}
+    if code_state is not None:
+        info["code"] = {"state": code_state, "packages": ["turns"], "since": 200.0}
     session = SimpleNamespace(info=info, session_id="s-1", capabilities=frozenset(),
                               harness="claude", pid=41, dir=Path("/made/up/claude"))
     monkeypatch.setattr(doctor.client, "sessions", lambda: [session])
@@ -284,10 +292,17 @@ def test_the_old_code_warning_makes_the_endpoint_row_warn(monkeypatch):
     rows = list(doctor._endpoint_rows())
     row = next(row for row in rows if row.name == "endpoint claude pid 41")
     assert row.state == "warn"
-    assert "runs Moxi from before the update" in row.detail
-    assert "resume it in Claude Code" in row.fix
-    assert row.problem == "A live session is running older Moxi code"
-    assert row.fix_words == "Exit the session, then resume it in Claude Code"
+    assert row.problem == sentence
+    if trouble:
+        assert trouble in row.detail
+    if code_state == "old":
+        assert "runs Moxi from before the update" in row.detail
+    elif code_state is None:
+        assert "which parts changed is not known" in row.detail
+    if code_state == "current":
+        assert row.fix_words is None
+    else:
+        assert row.fix_words == "Exit the session, then resume it in Claude Code"
     assert row.fix_command is None
 
 

@@ -159,7 +159,7 @@ def unloaded_fix(e: "Entry") -> str:
     else:
         what = "fix what defines it"
     off = _off_fix(e)
-    then = f", or turn the guard off: {off}" if off else ""
+    then = ", or turn the guard off: " + " ".join(off) if off else ""
     return f"Its judge could not load; to go on, {what}{then}."
 
 
@@ -471,8 +471,8 @@ class _Lane:
 
 #: `() -> (guards.run, guards.max_wait_ms)`.
 Settings = Callable[[], "tuple[list[str], int]"]
-#: `(text, key, fix) -> None` and `(key) -> None`: the doctor's record and clear.
-Record = Callable[[str, str, "str | None"], None]
+#: `(text, key, command) -> None` and `(key) -> None`: the doctor's record and clear.
+Record = Callable[[str, str, "list[str] | None"], None]
 Clear = Callable[[str], None]
 
 
@@ -1220,15 +1220,15 @@ def seen_prefix() -> str:
     return STAND_IN_PREFIX
 
 
-def _off_fix(e: Entry) -> str | None:
+def _off_fix(e: Entry) -> list[str] | None:
     """The command that turns guard `e` off: off the list, else its switch off; None
     when only its `sessions` function turned it on."""
     found = e.found
     if "list" in e.by or not e.by:
         entry = found.path if found is not None and found.path else e.id
-        return f"moxi config set turns {ON_KEY} --remove {entry}"
+        return ["moxi", "config", "set", "turns", ON_KEY, "--remove", entry]
     if "switch" in e.by and found is not None and found.module and found.guard.switch:
-        return f"moxi config set {found.module} {found.guard.switch} false"
+        return ["moxi", "config", "set", found.module, found.guard.switch, "false"]
     return None
 
 
@@ -1247,9 +1247,7 @@ def prompts_of(value: Any) -> tuple[Prompt, ...]:
 
 # -- the doctor's records, off the ask's path -------------------------------------------
 
-def _doctor_record(text: str, key: str, fix: str | None) -> None:
-    import shlex
-
+def _doctor_record(text: str, key: str, command: list[str] | None) -> None:
     from moxi import doctor
 
     if text.endswith("was refused"):
@@ -1258,13 +1256,8 @@ def _doctor_record(text: str, key: str, fix: str | None) -> None:
         problem = "A guard could not check a call, so it was left to you"
     else:
         problem = "A guard could not check a call, so it ran unchecked"
-    if fix is not None and fix.startswith("moxi "):
-        doctor.record(RECORD_MODULE, text, key=key, problem=problem,
-                      fix_words="Turn the guard off", fix_command=shlex.split(fix))
-    elif fix is not None:
-        doctor.record(RECORD_MODULE, text, key=key, problem=problem, fix=fix)
-    else:
-        doctor.record(RECORD_MODULE, text, key=key, problem=problem)
+    doctor.record(RECORD_MODULE, text, key=key, problem=problem,
+                  fix_words="Turn the guard off" if command else None, fix_command=command)
 
 
 def _doctor_clear(key: str) -> None:

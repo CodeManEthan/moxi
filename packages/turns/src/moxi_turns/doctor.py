@@ -49,7 +49,6 @@ import json
 import os
 import queue
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -419,7 +418,8 @@ def _check(settings, reads: _Reads, ahead: dict) -> Iterator[moxi_doctor.Row]:
             else:
                 yield from adapter_rows()
         except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
-            yield Row(target, ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}", problem="One of the harness checks could not be read")
+            yield Row(target, ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}",
+                      problem="One of turns' checks could not run")
 
 
 def _config():
@@ -438,7 +438,7 @@ def _config():
             MODULE, "config", "warn",
             f"{detail}; commands.allow names {', '.join(unknown)}, which are not session "
             "commands and grant nothing",
-            problem="Some names in commands.allow are not session commands",
+            problem="Some commands allowed in the turns settings are not session commands",
             fix_words="Set commands.allow to only clear, exit and compact")
     return settings, Row("config", ok=True, detail=detail, problem=None)
 
@@ -454,8 +454,8 @@ def _ready_wait_rows(settings) -> Iterator[moxi_doctor.Row]:
         MODULE, READY_WAIT_KEY, "warn",
         f"{READY_WAIT_KEY} is written as {settings[READY_WAIT_KEY]} and read as "
         f"{READY_WAIT_LEAST_S}",
-        problem="A Codex wait setting is below the least turns will use",
-        fix_words="Set the Codex ready wait to its least",
+        problem="The Codex wait setting is too short, so turns uses the shortest it allows",
+        fix_words="Set the Codex wait to the shortest turns allows",
         fix_command=["moxi", "config", "set", MODULE, READY_WAIT_KEY,
                      str(READY_WAIT_LEAST_S)])
 
@@ -472,8 +472,9 @@ def _start_list(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
         yield moxi_doctor.Row(MODULE, f"start list: {module}", "warn",
                               f"{module} registers a start row but is not on start.order, "
                               "so it adds no start context",
-                              problem="A start row is not on the start list, so it adds nothing",
-                              fix_words="Add it to start.order")
+                              problem="A module's start context reaches no session because "
+                              "the module is not on the start list",
+                              fix_words=f"Add {module} to start.order")
     for entry, why in plan.skipped:
         if listeners.is_file_entry(entry):
             yield moxi_doctor.Row(MODULE, f"start list: {entry}", "warn",
@@ -483,7 +484,7 @@ def _start_list(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
         elif listeners.is_run_entry(entry):
             yield moxi_doctor.Row(MODULE, f"start list: {entry}", "warn",
                                   f"this run entry adds nothing: {why}",
-                                  problem="A run entry on the start list adds nothing",
+                                  problem="A program on the start list adds nothing",
                                   fix_words="Correct the path in start.order, or remove it")
 
 
@@ -495,7 +496,8 @@ def _listener_rows(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
         yield Row(f"listener {name}", ok=True, problem=None, detail="registered for " + ", ".join(
             e for e in listeners.EVENTS if e in events))
     for b in registry.broken:
-        yield Row(f"listener {b.module}", ok=False, detail=b.reason, problem="A start listener could not be loaded")
+        yield Row(f"listener {b.module}", ok=False, detail=b.reason,
+                  problem="Turns could not use a module's listeners")
     for listener in registry.listeners:
         # A floor is read only for a row naming `after-tool`.
         if listener.floor is None or listeners.AFTER_TOOL not in listener.events:
@@ -504,13 +506,14 @@ def _listener_rows(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
             listener.floor_function()
         except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
             yield Row(f"listener {listener.module}", ok=False,
-                      problem="A listener's floor could not be read, so it runs after every call",
+                      problem="A listener's smallest result size could not be read, "
+                      "so it has no minimum",
                       detail=f"the floor {listener.floor} of its row {listener.target} does not "
                       f"import: {type(exc).__name__}: {exc}; the row reads floor 0, "
                       "so it is asked after every call")
     for n in registry.notices:
         yield moxi_doctor.Row(MODULE, f"listener {n.module}", "warn", n.reason,
-                              problem="A start listener has a problem")
+                              problem="Turns ignores part of a module's listener registration")
 
 
 def _guard_rows(settings, *, claude_version=None) -> list[moxi_doctor.Row]:
@@ -518,6 +521,16 @@ def _guard_rows(settings, *, claude_version=None) -> list[moxi_doctor.Row]:
         return list(_guards(settings, claude_version=claude_version))
     except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
         return [Row("guards", ok=False, detail=f"could not be checked: {type(exc).__name__}: {exc}", problem="The guards could not be checked")]
+
+
+#: Which sentence leads when a guard has several faults. Detail keeps all of them.
+_GUARD_PROBLEMS = {
+    "setting": "One of the settings that can turn this guard on could not be read",
+    "broken": "This guard is set to run, but it does not work",
+    "missing": "This guard is set to run, but its module does not offer it",
+    "newer": "This guard has not been checked with the installed Claude Code version",
+    "slow": "This guard takes too long to load",
+}
 
 
 def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
@@ -528,18 +541,18 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
     max_wait = guards.MAX_WAIT_MS if settings is None else settings[guards.MAX_WAIT_KEY]
     points = _tool_points()
     absent = _absent()
-    fails: dict[str, list[str]] = {}
-    warns: dict[str, list[str]] = {}
-    fixes: dict[str, str] = {}
+    fails: dict[str, list[tuple[str, str]]] = {}
+    warns: dict[str, list[tuple[str, str]]] = {}
+    fixes: dict[str, list[str]] = {}
     for p in loaded.problems:
         if p.kind in ("switch", "sessions"):
-            fails.setdefault(p.id, []).append(p.reason)
-        elif p.kind == "missing" and p.on:
-            warns.setdefault(p.id, []).append(p.reason)
-            fixes[p.id] = f"moxi config set turns {guards.ON_KEY} --remove {p.id}"
+            fails.setdefault(p.id, []).append(("setting", p.reason))
         elif p.on:
-            fails.setdefault(p.id, []).append(p.reason)
-            fixes[p.id] = f"moxi config set turns {guards.ON_KEY} --remove {p.id}"
+            if p.kind == "missing":
+                warns.setdefault(p.id, []).append(("missing", p.reason))
+            else:
+                fails.setdefault(p.id, []).append(("broken", p.reason))
+            fixes[p.id] = ["moxi", "config", "set", MODULE, guards.ON_KEY, "--remove", p.id]
 
     places: dict[str, list[str]] = {}
     info: list[moxi_doctor.Row] = []
@@ -550,13 +563,13 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
             try:
                 guards.judge_of(o.found)
             except Exception as exc:  # noqa: BLE001 - the guard's own fault, reported
-                fails.setdefault(o.id, []).append(
-                    f"its judge {o.guard.judge} does not import: "
-                    f"{type(exc).__name__}: {exc}; each call it covers is a break")
+                fails.setdefault(o.id, []).append((
+                    "broken", f"its judge {o.guard.judge} does not import: "
+                    f"{type(exc).__name__}: {exc}; each call it covers is a break"))
             ms += (time.perf_counter() - t0) * 1000
         if ms > IMPORT_WARN_MS:
-            warns.setdefault(o.id, []).append(
-                f"its import took {ms:.0f} ms, over {IMPORT_WARN_MS:g} ms")
+            warns.setdefault(o.id, []).append((
+                "slow", f"its import took {ms:.0f} ms, over {IMPORT_WARN_MS:g} ms"))
         where = places.setdefault(o.id, [])
         for harness in guards.HARNESSES:
             if harness in absent:
@@ -581,7 +594,8 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
             try:
                 entry = run.entry_for(o, harness, max_wait)
             except re.error as exc:
-                fails.setdefault(o.id, []).append(f"a match regex does not compile: {exc}")
+                fails.setdefault(o.id, []).append((
+                    "broken", f"a match regex does not compile: {exc}"))
                 continue
             if entry is None:
                 info.append(moxi_doctor.Row(MODULE, f"guard {o.id}: {harness}", "ok",
@@ -591,10 +605,10 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
         if o.id == "turns.removal" and o.guard.patterns("claude"):
             newer = _claude_newer_than(removal.CHECKED_CLAUDE, read_version=claude_version)
             if newer:
-                warns.setdefault(o.id, []).append(
-                    f"the installed Claude Code is {newer}, newer than "
+                warns.setdefault(o.id, []).append((
+                    "newer", f"the installed Claude Code is {newer}, newer than "
                     f"{removal.CHECKED_CLAUDE}, which its rule was checked against; "
-                    "Claude Code's own removal handling may have moved")
+                    "Claude Code's own removal handling may have moved"))
 
     if loaded.on:
         yield Row("guards", ok=True, problem=None, detail="; ".join(
@@ -623,22 +637,15 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
     on_ids = {o.id: o for o in loaded.on}
     for gid in dict.fromkeys([*fails, *warns]):
         reasons = fails.get(gid, []) + warns.get(gid, [])
-        fix = fixes.get(gid)
-        if fix is None and gid in on_ids:
-            fix = _off_fix(on_ids[gid])
-        problem = ("A guard that is on cannot be checked" if gid in fails
-                   else "A guard that is on has a problem")
-        if fix is not None and fix.startswith("moxi "):
-            yield moxi_doctor.Row(MODULE, f"guard {gid}", "fail" if gid in fails else "warn",
-                                  "; ".join(reasons), problem=problem,
-                                  fix_words="Turn the guard off",
-                                  fix_command=shlex.split(fix))
-        elif fix is not None:
-            yield moxi_doctor.Row(MODULE, f"guard {gid}", "fail" if gid in fails else "warn",
-                                  "; ".join(reasons), fix, problem=problem)
-        else:
-            yield moxi_doctor.Row(MODULE, f"guard {gid}", "fail" if gid in fails else "warn",
-                                  "; ".join(reasons), problem=problem)
+        command = fixes.get(gid)
+        if command is None and gid in on_ids:
+            command = _off_fix(on_ids[gid])
+        kinds = {kind for kind, _ in reasons}
+        problem = next(sentence for kind, sentence in _GUARD_PROBLEMS.items() if kind in kinds)
+        yield moxi_doctor.Row(MODULE, f"guard {gid}", "fail" if gid in fails else "warn",
+                              "; ".join(reason for _, reason in reasons), problem=problem,
+                              fix_words="Turn the guard off" if command else None,
+                              fix_command=command)
     yield from info
     yield _guard_coverage_row()
 
@@ -679,14 +686,16 @@ def _guard_coverage_row() -> moxi_doctor.Row:
     return moxi_doctor.Row(MODULE, "guard coverage", "ok", detail)
 
 
-def _off_fix(on) -> str | None:
+def _off_fix(on) -> list[str] | None:
     """The command that turns guard `on` off: off the list, else its switch off; None when
     only its `sessions` function turned it on."""
+    from .guards import ON_KEY
+
     found = on.found
     if "list" in on.by:
-        return f"moxi config set turns guards.run --remove {found.path or found.id}"
+        return ["moxi", "config", "set", MODULE, ON_KEY, "--remove", found.path or found.id]
     if "switch" in on.by and found.module and found.guard.switch:
-        return f"moxi config set {found.module} {found.guard.switch} false"
+        return ["moxi", "config", "set", found.module, found.guard.switch, "false"]
     return None
 
 
@@ -787,13 +796,15 @@ def _endpoint_rows(settings=None, *, reads: _Reads | None = None) -> Iterator[mo
         if trouble:
             detail += f"; {trouble}"
         if code_warning:
+            problem = ("A live session runs from before the last Moxi update and reports "
+                       "another problem" if trouble else
+                       "A live session still runs from before the last Moxi update")
+            restart = _restart_words(s.harness)
             yield moxi_doctor.Row(MODULE, f"endpoint {s.harness} pid {s.pid}", "warn", detail,
-                                  problem="A live session is running older Moxi code",
-                                  fix_words=(_restart_words(s.harness)[:1].upper()
-                                             + _restart_words(s.harness)[1:]))
+                                  problem=problem, fix_words=restart[:1].upper() + restart[1:])
         elif trouble:
             yield moxi_doctor.Row(MODULE, f"endpoint {s.harness} pid {s.pid}", "warn", detail,
-                                  problem="A live session reports trouble")
+                                  problem="A live session reports a problem")
         else:
             yield moxi_doctor.Row(MODULE, f"endpoint {s.harness} pid {s.pid}", "ok", detail)
         dropped = info.get("after_tool_dropped")
@@ -804,9 +815,9 @@ def _endpoint_rows(settings=None, *, reads: _Reads | None = None) -> Iterator[mo
                 "calls of a tool an after-tool row names whose input and result would not "
                 f"fit a 4 MiB message, by row: {counts}; each row got the call with "
                 "tool_io_dropped and neither",
-                problem="Some tool results were too large for an after-tool row",
-                fix_words="A row whose listener needs every such result reads it another "
-                "way, or leaves that tool out of its tools option")
+                problem="Some tool calls were too large to hand to a module's listener",
+                fix_words="In that module, read those results another way, or leave the tool "
+                "out of the listener's tools option")
     if reads is None:
         yield from _acp_rows(settings, agent_records)
     else:
@@ -1002,16 +1013,19 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]], *,
         state = "ok" if done.returncode == 0 and version == profile.tested else "warn"
         if done.returncode != 0:
             version_text = f"version command exited {done.returncode}"
+            problem = "This agent's version command failed"
         elif version is None:
             version_text = "version not found"
+            problem = "This agent's version command gave no version"
         else:
             version_text = f"version {version}"
+            problem = "This agent's version is not the one turns was tested with"
         if profile.guard_list_tested is not None:
             version_text += f"; guard tool list read from {profile.guard_list_tested}"
         yield moxi_doctor.Row(
             MODULE, f"ACP {name}", state,
             f"command {command}; {version_text}, tested {profile.tested}; {protocol_text}",
-            problem="The installed agent is not the version turns was tested with")
+            problem=problem)
     for name in profiles.names():
         yield _acp_mcp_row(profiles.get(name), last_mcp.get(name, (0.0, None))[1])
     for name in profiles.names():
@@ -1036,6 +1050,10 @@ def _acp_rows(settings, records: list[tuple[object, dict, dict]], *,
                 yield moxi_doctor.Row(MODULE, f"ACP {profile.name} {what}", "ok", detail)
 
 
+_GUARD_REFUSAL = "A launch here would be refused, because the guards cannot check every call"
+_GUARD_CHECK_FAILED = "The guard check before a launch failed"
+
+
 def _acp_reach_row(profile) -> moxi_doctor.Row:
     """What the guards that are on judge on a harness that asks over ACP only for some
     calls: `fail` when one would refuse a launch in this folder."""
@@ -1045,7 +1063,7 @@ def _acp_reach_row(profile) -> moxi_doctor.Row:
         detail = f"a launch here is refused: {reach.refuse}; {detail}"
     return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
                            "ok" if reach.refuse is None else "fail", detail,
-                           problem="A launch here would be refused by a guard")
+                           problem=_GUARD_REFUSAL)
 
 
 def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
@@ -1058,14 +1076,14 @@ def _acp_hook_guard_row(profile, settings=None) -> moxi_doctor.Row:
             launch = _guard_launch(profile, settings)
             if (problem := profile.guard_check(launch)) is not None:
                 return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "fail", problem,
-                                       problem="A guard check would refuse a launch here")
+                                       problem=_GUARD_REFUSAL)
         except Exception as exc:  # noqa: BLE001 -- a doctor reports a failed check
             if isinstance(exc, NotInstalled):
                 return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards", "off", str(exc))
             return moxi_doctor.Row(
                 MODULE, f"ACP {profile.name} guards", "fail",
                 f"the pre-launch guard check failed: {type(exc).__name__}: {exc}",
-                problem="The guard check before a launch failed")
+                problem=_GUARD_CHECK_FAILED)
     here = sys.platform in profile.hooks.systems
     if here and profile.pre_tool_complete:
         systems = ", ".join({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
@@ -1111,6 +1129,7 @@ def _acp_guard_row(profile, unguarded: dict[str, str],
     (`Profile.guard_unknown`)."""
     unguarded, plugin_judged = dict(unguarded), dict(plugin_judged or {})
     problem = unknown = None
+    sentence = "Some calls a guard covers run without a guard"
     try:
         launch = _guard_launch(profile, settings)
         if not launch.argv or _found_command(launch.argv[0]) is None:
@@ -1118,6 +1137,8 @@ def _acp_guard_row(profile, unguarded: dict[str, str],
                                    f"{profile.title} was not found here")
         if profile.guard_check is not None:
             problem = profile.guard_check(launch)
+            if problem is not None:
+                sentence = _GUARD_REFUSAL
         if problem is None and profile.guard_gaps is not None:
             gaps, judged = profile.guard_gaps(launch, version)
             for tool, why in gaps.items():
@@ -1126,6 +1147,7 @@ def _acp_guard_row(profile, unguarded: dict[str, str],
             unknown = profile.guard_unknown(launch)
     except Exception as exc:  # noqa: BLE001 - a doctor reports a failed check
         problem = f"the pre-launch guard check failed: {type(exc).__name__}: {exc}"
+        sentence = _GUARD_CHECK_FAILED
 
     def named(tools: dict[str, str]) -> str:
         return "; ".join(f"{tool} ({why})" for tool, why in sorted(tools.items()))
@@ -1140,10 +1162,7 @@ def _acp_guard_row(profile, unguarded: dict[str, str],
         said.append(unknown)
     return moxi_doctor.Row(MODULE, f"ACP {profile.name} guards",
                            "fail" if problem is not None else "warn" if unguarded else "ok",
-                           "; ".join(said),
-                           problem=("A launch here would be refused by a guard"
-                                    if problem is not None else
-                                    "Some calls a guard covers run without a guard"))
+                           "; ".join(said), problem=sentence)
 
 
 def _guard_launch(profile, settings):
@@ -1232,14 +1251,14 @@ def _kept_rows(now: float | None = None) -> Iterator[moxi_doctor.Row]:
               detail=f"{len(found)} kept under {kept.kept_dir()}, {len(old)} older than a day")
     for record, age_s in old:
         age_h = age_s / 3600
-        by = record.get("by") or "an asker that gave no name"
+        by = record.get("by")
         yield moxi_doctor.Row(
             MODULE, f"kept end {record['ref']}", "warn",
-            f"asked by {by}, settled {age_h:.0f} h ago in session "
+            f"asked by {by or 'an asker that gave no name'}, settled {age_h:.0f} h ago in session "
             f"{', '.join(record.get('session_ids') or ()) or '(not known)'}; not acked",
-            problem="A kept end has waited more than a day to be taken",
-            fix_words=f"{by[:1].upper()}{by[1:]} acks it once it holds the end (turns.ack); "
-            "turns keeps it until then")
+            problem="A finished result has waited more than a day for the one who asked for it",
+            fix_words=f"It goes away once {by or 'the one who asked'} has taken the result "
+            "and acked it (turns.ack)")
 
 
 def _held_rows(now: float | None = None,
@@ -1265,9 +1284,9 @@ def _held_rows(now: float | None = None,
             f"child {record.get('child') or '(not known)'} held its report {age_h:.0f} h "
             f"ago for parent session {record.get('parent') or '(not known)'}, which has "
             "no live endpoint, so no endpoint will place it",
-            problem="A held report has no live session to place it",
-            fix_words="A turns endpoint that opens removes it a day after it was held; "
-            f"to read it first, open {held_copy.path(record['invocation'])}")
+            problem="A child session's report is held and its parent has no live turns endpoint",
+            fix_words=f"To read the report, open {held_copy.path(record['invocation'])}; "
+            "turns may remove it once it is a day old")
 
 
 def _field_row() -> moxi_doctor.Row:
@@ -1287,7 +1306,8 @@ def _field_row() -> moxi_doctor.Row:
                                f"{seen} left the mark in its transcript when last seen")
     return moxi_doctor.Row(MODULE, "claude transcript mark", "warn",
                            f"{seen} left no mark in its transcript when last seen",
-                           problem="The last Claude Code reading left no mark in its transcript")
+                           problem="Claude Code did not mark a message from turns as one "
+                           "that nobody typed")
 
 
 def _codex_limits_row() -> moxi_doctor.Row:

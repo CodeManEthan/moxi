@@ -851,6 +851,7 @@ def rows() -> list:
     owners: dict[str, dict[str, str]] = {harness: {} for harness in HARNESSES}
     reserved = group.modules()
     legacy = codex_legacy_policy(env)
+    legacy_reason = _legacy_why(legacy) if legacy else None
     for contributor in group.contributors:
         adds, skips, notes, serious = [], [], [], False
         left_out: dict[str, list[str]] = {}
@@ -865,8 +866,8 @@ def rows() -> list:
             owner = owners[harness]
             for why in _left_out(rendered, harness, owner, contributor.module, reserved):
                 left_out.setdefault(why, []).append(harness)
-            if harness == "codex" and legacy and rendered.tokened:
-                left_out.setdefault(_legacy_why(legacy), []).append(harness)
+            if harness == "codex" and legacy_reason and rendered.tokened:
+                left_out.setdefault(legacy_reason, []).append(harness)
             for name in rendered.servers:
                 if _taken(name, contributor.module, owner, reserved) is None:
                     owner[name] = contributor.module
@@ -884,15 +885,27 @@ def rows() -> list:
                 MODULE, f"additions {contributor.module}", "ok",
                 (f"adds to {', '.join(adds)}" if adds else "adds nothing here") + noted))
         if left_out:
+            has_legacy = legacy_reason is not None and legacy_reason in left_out
+            has_omission = any(why != legacy_reason for why in left_out)
+            if has_omission:
+                problem = ("Some launches omit an MCP server and a Codex launch replaces "
+                           "the configured environment lists" if has_legacy else
+                           "An MCP server that a module offers is left out of some launches")
+                words = (f"Correct a bad name or URL in {contributor.module}; a launch "
+                         f"through {contributor.module} can supply the token variable")
+                if has_legacy:
+                    words += ("; write Codex's shell_environment_policy exclude and "
+                              "include_only as filters")
+            else:
+                problem = ("A Codex launch with an MCP token replaces the configured "
+                           "environment lists")
+                words = ("Write Codex's shell_environment_policy exclude and "
+                         "include_only as filters")
             out.append(moxi_doctor.Row(
                 MODULE, f"additions {contributor.module}: mcp_servers", "warn",
                 "; ".join(f"{', '.join(harnesses)}: {why}"
                           for why, harnesses in left_out.items()),
-                problem="An MCP server is left out of a launch",
-                fix_words=f"A launch through {contributor.module} stamps a server's token "
-                f"variable; a bad name or URL is {contributor.module}'s to fix"
-                + ("; write Codex's shell_environment_policy exclude and include_only as "
-                   "filters" if legacy and _legacy_why(legacy) in left_out else "")))
+                problem=problem, fix_words=words))
     return out
 
 
