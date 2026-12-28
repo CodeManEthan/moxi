@@ -79,9 +79,7 @@ def commits(repo_dir) -> list[int]:
 
 def test_more_paths_than_one_commit_takes_are_committed_whole_before_the_push(
         tmp_path, monkeypatch):
-    from moxi_repo import committer
-
-    monkeypatch.setattr(committer, "ADD_PASS_PATHS", 3)
+    monkeypatch.setattr("moxi_repo.committer.ADD_PASS_PATHS", 3)
     notes = {f"work/api/n{i}.md": f"note {i}\n" for i in range(7)}
     _, origin, clone = world(tmp_path, notes)
     ran = export.run(row("api"))
@@ -95,9 +93,7 @@ def test_more_paths_than_one_commit_takes_are_committed_whole_before_the_push(
 
 
 def test_no_push_commits_more_paths_than_one_commit_takes_whole(tmp_path, monkeypatch):
-    from moxi_repo import committer
-
-    monkeypatch.setattr(committer, "ADD_PASS_PATHS", 3)
+    monkeypatch.setattr("moxi_repo.committer.ADD_PASS_PATHS", 3)
     _, origin, clone = world(tmp_path, {f"work/api/n{i}.md": f"note {i}\n"
                                         for i in range(7)})
     ran = export.run(row("api"), push=False)
@@ -108,9 +104,7 @@ def test_no_push_commits_more_paths_than_one_commit_takes_whole(tmp_path, monkey
 
 
 def test_paths_still_left_after_the_most_commits_are_never_pushed(tmp_path, monkeypatch):
-    from moxi_repo import committer
-
-    monkeypatch.setattr(committer, "ADD_PASS_PATHS", 3)
+    monkeypatch.setattr("moxi_repo.committer.ADD_PASS_PATHS", 3)
     monkeypatch.setattr(export, "COMMIT_PASSES", 2)
     _, origin, _ = world(tmp_path, {f"work/api/n{i}.md": f"note {i}\n" for i in range(7)})
     ran = export.run(row("api"))
