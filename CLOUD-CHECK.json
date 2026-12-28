@@ -1,0 +1,17 @@
+{
+  "tip": "af430f8b63b01632f72e4d3c4337ae8b5cfba952",
+  "base": "c8cf799bdd56b5f22e55a72978b36d9bec65bb1b",
+  "command": "uv run --locked moxi-dev check --base c8cf799bdd56b5f22e55a72978b36d9bec65bb1b",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1925,
+  "notes": "launcher: 14795 passed, 9 skipped. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248; npm ci ok."
+}
