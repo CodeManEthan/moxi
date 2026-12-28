@@ -180,10 +180,21 @@
 // `identity`), and on a new preset until it has a name or a project. Home for a seat,
 // and Identity for a seat where it is shown or already set, sit in that group too. A new preset then offers Start from,
 // which copies another preset of the same kind, or the user's defaults with no rows set.
-// Then every catalog row of the harness, in the catalog's groups, including the rows the
-// Options panel leaves out. Each row says where its value came from, and a row the
-// preset sets offers Clear. A new preset's own rows read "set in this preset" until it
-// is saved. Save preset and Create preset write through `/api/preset`. A refusal sits
+// Once the form is in, At its start sits under that group, for a seat or a project, saved
+// or new. It shows what each package adds, a switch where one is possible, and a total
+// that follows the switches and the tool the sheet is set to. The person's own instruction
+// files are a line outside that total. The part takes the place of the Start texts left
+// out row, which this sheet leaves out of its groups and their summaries. The find field
+// matches that row's label, name and doc and shows the part once, in the row's place.
+// The line under the part says where the list came from, and Clear drops it, a name with
+// no row among it too. The part is off while a save or a removal is out, and its event
+// stops here. A sheet opened by address has it too. The panel is narrow, so the part
+// uses its narrow layout, and the sheet scrolls as one piece. An attachment added or
+// taken out here is not in the count. The child sheet and the Options panel keep the
+// plain row. Then every catalog row of the harness, in the catalog's groups, including
+// the rows the Options panel leaves out. Each row says where its value came from, and a
+// row the preset sets offers Clear. A new preset's own rows read "set in this preset"
+// until it is saved. Save preset and Create preset write through `/api/preset`. A refusal sits
 // under the row it names; a name already taken sits under Name. A table that changed on
 // disk since the sheet opened is answered with Reopen, which reads the preset again.
 // Opening the sheet closes Options, and opening Options closes the sheet. The sheet
@@ -879,6 +890,7 @@ import {
   SET_HERE,
   SHADOWS,
   START_FROM,
+  START_TEXT_OFF,
   YOUR_DEFAULTS,
   adoptForms,
   applyAnswer,
@@ -931,11 +943,16 @@ import {
   setQuery,
   setStart,
   sheetBlocks,
+  sheetCount,
   sheetHarness,
   sheetMatches,
   sheetNames,
+  sheetSource,
   sheetSub,
   sheetTitle,
+  sourceLine,
+  startOff,
+  takeStartOff,
   toggleAttachment,
   toggleOpen,
   // keep-sorted end
@@ -953,6 +970,8 @@ import type {
   SheetSub,
   // keep-sorted end
 } from "./sheet-model.ts";
+import type { StartTextOffChange } from "./start-cost.ts";
+import "./start-cost.ts";
 
 const TAG = "moxi-launcher-prompt";
 /** A child's act in the preview, the line under it once one is left out, and its undo. */
@@ -1030,7 +1049,7 @@ const STYLES = css`
   .trig .k { margin-right: 10px; }
   .trig .anchor.open > .pre { text-decoration: underline; text-decoration-color: var(--moxi-border-strong);
                               text-underline-offset: 4px; }
-  .menu.pal { width: 680px; padding: 0; }
+  .menu.pal, .menu.placem { width: 680px; max-width: min(100%, calc(100vw - 32px)); padding: 0; }
   .menu.pal.seat, .menu.pal.childpal { left: auto; right: 0; }
   .where .trig.kids { margin-left: 18px; }
   .pal.childpal .pr { grid-template-columns: 18px 160px 150px minmax(0, 1fr) 0 118px; cursor: default; }
@@ -1050,19 +1069,18 @@ const STYLES = css`
   .pal .find, .placem .find { flex: 1 1 auto; min-width: 0; padding: 7px 10px; border: 0; font-size: 15px; }
   .pal .count, .placem .count { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .pal .list { max-height: 374px; overflow: auto; padding: 4px 0; }
-  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) var(--next-col, auto) 118px;
+  .pr, .colh { display: grid; grid-template-columns: 18px 140px 120px minmax(0, 1fr) minmax(0, var(--next-col, auto)) 118px;
                align-items: baseline; column-gap: 0; padding: 0 14px; }
   .pal.names { --next-col: 160px; }
-  .pal.names .pr .r { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .pr { min-height: 34px; line-height: 34px; cursor: pointer; }
   .pr.act { background: var(--moxi-bg-hover); }
   .pr.nopre { grid-template-columns: 18px 1fr; }
   .colh { padding-top: 6px; color: var(--moxi-text-dim); font-size: 12px; line-height: 16px; }
-  .pr .nm, .pr .pj, .pr .d { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 10px; }
+  .pr .nm, .pr .pj, .pr .d, .pr .r { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 10px; }
   .pr .pj, .pr .d { color: var(--moxi-text-dim); }
   .pr .d .dg { color: var(--moxi-danger); }
   .pr .d .at { display: none; }
-  .pr .r { color: var(--moxi-text-dim); white-space: nowrap; padding-right: 10px; }
+  .pr .r { color: var(--moxi-text-dim); }
   .pr .r .fix { color: var(--moxi-warn); }
   .pr .r .fix + .run, .pr .r .fix + .nx { margin-left: 10px; }
   .pr .r .nx b { color: var(--moxi-text); font-weight: 400; }
@@ -1071,7 +1089,6 @@ const STYLES = css`
   .pr .dot, .placem .prow .dot { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
              background: var(--moxi-state-done); vertical-align: 1px; }
   .pr .acts { display: flex; justify-content: flex-end; gap: 14px; white-space: nowrap; }
-  .menu.placem { width: 680px; padding: 0; }
   .menu.placem:not(.tabbed) { width: 520px; }
   .placem .mh { display: none; }
   .tabs { display: flex; gap: 22px; padding: 0 14px; border-bottom: 1px solid var(--moxi-border); }
@@ -1289,6 +1306,8 @@ const STYLES = css`
   .subopen { padding: 0 0 4px 32px; }
   .loose { padding: 0 0 4px 16px; }
   .prow { padding: 6px 0; }
+  .panel[data-sheet] [data-start-cost] { min-width: 0; }
+  .panel[data-sheet] [data-start-cost] moxi-launcher-start-cost { display: block; min-width: 0; overflow: visible; }
   .at { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 2px; color: var(--moxi-text-dim);
         font-size: 13px; line-height: 18px; }
   .tool { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 29px; }
@@ -1989,7 +2008,13 @@ export class LauncherPrompt extends LitElement {
   }
 
   protected firstUpdated(): void {
-    this.#box()?.focus();
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    // At a narrow width the shell returns focus to Pages when its Home link closes the band.
+    if (focused === null || focused === document.body || focused.id === "moxi-pages-button"
+        || (focused instanceof HTMLAnchorElement && focused.href === location.href)) {
+      this.#box()?.focus();
+    }
     this.#intoView();
   }
 
@@ -4113,7 +4138,8 @@ export class LauncherPrompt extends LitElement {
     if (sheet === null) return nothing;
     const finding = sheet.query.trim() !== "";
     const banner = bannerText(sheet);
-    const blocks = finding ? nothing : sheetBlocks(sheet).map((block) => this.#sheetGroup(block));
+    const blocks = finding ? nothing : sheetBlocks(sheet).map((block) => html`${this.#sheetGroup(block)}${
+      block.key === "preset" ? this.#startCost(sheet) : nothing}`);
     return html`<aside class="panel" data-sheet tabindex="-1" aria-label=${sheetTitle(sheet)}>
       <div class="ph"><b>${sheetTitle(sheet)}</b><button type="button" class="close"
         @click=${() => this.#closeSheet()}>${CLOSE}</button></div>
@@ -4136,7 +4162,45 @@ export class LauncherPrompt extends LitElement {
   #sheetFound(sheet: Sheet) {
     const rows = sheetMatches(sheet, sheet.query);
     if (rows.length === 0) return html`<p class="none" role="status">${NO_MATCH}</p>`;
-    return html`<div class="found">${rows.map((row) => this.#sheetLine(row))}</div>`;
+    return html`<div class="found">${rows.map((row) => row.name === START_TEXT_OFF
+      ? this.#startCost(sheet, row) : this.#sheetLine(row))}</div>`;
+  }
+
+  /** At its start, under the Preset group once the form is in. The list it shows is the
+   * one it tells back, and the launch is the sheet's. Clear drops that list. */
+  #startCost(sheet: Sheet, line: SheetLine | null = null) {
+    const counted = sheetCount(sheet);
+    if (counted === null) return nothing;
+    const field = sheet.fields.find((item) => item.name === START_TEXT_OFF);
+    const label = field === undefined ? "Start texts left out" : rowLabel(field);
+    const source = sourceLine(sheet, START_TEXT_OFF);
+    const clear = sheetSource(sheet, START_TEXT_OFF) === "preset";
+    const problem = problemText(sheet, START_TEXT_OFF);
+    const where = line?.where ?? "";
+    return html`<div class="prow" data-start-cost>
+      ${where === "" ? nothing : html`<div class="at"><span>${where}</span></div>`}
+      <moxi-launcher-start-cost .launch=${counted} .own=${startOff(sheet)} .disabled=${sheet.saving}
+        @moxi-start-text-off=${(event: CustomEvent<StartTextOffChange>) => this.#toldStart(event)}></moxi-launcher-start-cost>
+      ${source === null && !clear ? nothing : html`<div class="src" data-source=${START_TEXT_OFF}><span>${
+        source ?? ""}</span>${clear ? html`<button type="button" aria-label=${`${CLEAR} ${label}`}
+        ?disabled=${sheet.saving} @click=${() => this.#clearStart()}>${CLEAR}</button>` : nothing}</div>`}
+      ${problem === null ? nothing : html`<p class="sprob" data-problem=${START_TEXT_OFF}>${problem}</p>`}
+    </div>`;
+  }
+
+  /** The part told its list. The same list comes back as `own`, so it does not ask again. */
+  #toldStart(event: CustomEvent<StartTextOffChange>): void {
+    event.stopPropagation();
+    const sheet = this.sheet;
+    if (sheet === null || sheet.saving) return;
+    this.sheet = takeStartOff(sheet, event.detail.off);
+  }
+
+  /** Clear under the part: the row goes, and so does a name that has no row. */
+  #clearStart(): void {
+    const sheet = this.sheet;
+    if (sheet === null || sheet.saving) return;
+    this.sheet = takeStartOff(sheet, null);
   }
 
   #sheetGroup(block: SheetBlock) {

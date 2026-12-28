@@ -172,6 +172,8 @@ INTERNAL_ENV = {
                               "comes in its first turn",
     "MOXI_LAUNCHER_SCRATCH": "launcher stamp: the absolute path of the launch's own "
                              "scratch folder, for its probes, logs and test output",
+    "MOXI_LAUNCHER_WRITING_SKILL": "launcher stamp: the skill and drafts folders for "
+                                   "a launch with writing_skill",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
                                "cache's timer asks without it, by the launch log, and "
                                "only a user's own subscription may filter by it",
@@ -191,9 +193,8 @@ CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: The install questions: the switch of each startup screen a slot launch may answer, each
-#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
-#: setting needs slots, so install asks them once slots is installed.
+#: The install choices for answering startup screens in slot launches. Each needs slots.
+#: Install records their current values with slots present and lists them at the end.
 QUESTIONS = {
     "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
                             "(mark the launch folder's git root trusted in Claude Code's "
@@ -258,6 +259,18 @@ COMPONENTS = {
     "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
                   "home": True, "home_as": "row", "order": 400,
                   "doc": "How many queued jobs run, wait and are held, as Home's figures"},
+    "recent-sessions": {"script": "recent-sessions.js", "title": "Recent sessions",
+                        "contract": 1, "place": "block", "panel": "left", "order": 100,
+                        "icon": "time",
+                        "doc": "The sessions the launcher launched, newest activity first, "
+                               "for Home's left side"},
+    "session-pin": {"script": "session-pin.js", "title": "Sessions", "contract": 1,
+                    "place": "block", "pin_kind": "session", "icon": "start",
+                    "doc": "A pinned session the launcher launched",
+                    "attributes": {"key": {"type": "string",
+                                           "doc": "the pin's key, <harness>/<session id>"},
+                                   "find": {"type": "string",
+                                            "doc": "the text to find sessions by"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},
@@ -338,6 +351,7 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
+    "MOXI_LAUNCHER_WRITING_SKILL": "the writing skill and drafts folders for this launch",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
     "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "

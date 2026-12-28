@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Doctor warnings and failures say what is wrong in one sentence, and separate
+  the instructions from the command. The module has a short summary.
+- Loadout installs without asking about the global file. The file starts off unless
+  your manifest sets a mode. The install list shows how to change it.
+- On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
+  show as partial because some PowerShell commands fall outside those rules.
+- Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.
+- Grok `Glob` denies and asks show as partial. Grok applies them to searches
+  with `grep` and the rules leave directory listings open.
+- Uninstall keeps an empty Grok settings section if you removed its last
+  dotted entry while Loadout's entries were still installed.
+- Loadout can add and remove rules and servers in Grok settings written with
+  dotted keys. Removing the rules also restores your original table layout.
+- Grok's global row keeps the state of an edited or out-of-date placement and
+  explains which instructions Grok reads. Imports in prose and Claude files
+  saved with a UTF-8 byte order mark are recognized.
+- Loadout reports temporary file errors when it prepares a change to Grok's settings.
+- The module description and example manifest now include Grok.
+- The page checks whether Grok would read the same Claude files as in your terminal
+  before it applies a change.
+- `moxi loadout add --harness` now handles Grok and Pi. An item previously added
+  for Claude alone can reach Grok on the next install if Grok is available and
+  the item supports it. To keep it out, run
+  `moxi loadout disable KIND:NAME@grok` in the item's scope before installing.
+- On Windows, a Grok file pattern in a deny or ask shows that the rule only
+  covers Grok's file tools.
+- An agent's tool hooks show which Grok names to add if a guard checks `tool_name`.
+- For an agent without a tool allowlist, Loadout names the denied command tools
+  that Grok still gives it with the shell.
+- Grok's global row reports when the shared text imports a file that only Claude reads.
+- When Grok reads extra text from Claude or misses its own part, loadout names
+  Grok's switch for reading Claude's instructions.
+- Loadout checks both files Grok reads for global instructions. It keeps Grok's own
+  copy when Claude's file cannot supply the text and reports extra or skipped text.
+- Loadout keeps your spacing, commas and line endings when it edits Grok's settings.
+- Loadout can remove its last Grok MCP server while keeping your empty server table.
+- Loadout reports malformed Grok permission rules without interrupting install or status.
+- If you use Grok, the next `moxi loadout install` gives it your skills, agents,
+  global instructions, permission rules and MCP servers. The Loadout page and
+  `moxi loadout status` show what reached Grok and which limits only hold in part.
+  Run `moxi loadout disable skill:NAME@grok` to keep a skill's loadout placement
+  out of Grok, or list the harnesses you want in the item's `harnesses` setting.
+  Grok can still read copies from other harnesses.
 - **Some agents and hooks that read `ok` will read `partly` after this update.** Nothing got
   worse: loadout now says what a harness doesn't hold, where it only left a note before or
   said nothing. In Codex that is every agent with a `tools` list, and each

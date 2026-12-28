@@ -76,9 +76,9 @@ ready wait decides.
 No Codex screen is declared, so a Codex slot launch watches none. Its folder's trust is
 settled on its own argv (`codex_trust`), so Codex's trust screen does not show.
 
-The three settings are the launcher's install questions (`QUESTIONS` in its
-announcement), which `moxi install launcher` asks under the core's rules once slots is
-installed, since each `needs` slots.
+The three settings are the launcher's install choices (`QUESTIONS` in its
+announcement). Each needs slots. With slots installed, `moxi install launcher` settles
+the choices at their current values.
 """
 
 from __future__ import annotations

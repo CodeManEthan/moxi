@@ -250,6 +250,7 @@ from . import target
 from . import targets
 from . import tick
 from .compose import common
+from .live import ENDED
 from .live import alive
 from .live import live
 from .page import LAUNCH
@@ -1583,20 +1584,93 @@ def _one_past_session(conn: sqlite3.Connection,
     return [resuming.entry(conn, row, first.turns_api(quiet=True)).as_json()]
 
 
+def _with_last_at(conn: sqlite3.Connection,
+                  entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add the last turn's facts to each entry the list returns."""
+    sessions = joiner.sessions_api()
+    env = dict(os.environ)
+    out = []
+    for entry in entries:
+        row = None if sessions is None or not entry.get("session_id") else store.get(
+            conn, entry["request_id"])
+        facts = (joiner.TranscriptFacts() if row is None
+                 else joiner.transcript_facts(sessions, row, entry["session_id"], env))
+        out.append({**entry, **facts._asdict()})
+    return out
+
+
+#: The number of sessions Home shows, and the most transcript lookups to rank them.
+RECENT_SHOWN = 10
+RECENT_SCAN = 50
+
+
+def _excluded_sessions(query: Mapping[str, Any]) -> set[str]:
+    """The pinned session keys the Recent list leaves out."""
+    if "exclude" not in query:
+        return set()
+    try:
+        value = json.loads(query["exclude"])
+    except ValueError:
+        value = None
+    if not isinstance(value, list) or any(not isinstance(key, str) for key in value):
+        raise lb.Refused("exclude must be a JSON list of session keys")
+    return set(value)
+
+
+def _recent_sessions(conn: sqlite3.Connection, *, by: str | None, excluded: set[str]
+                     ) -> list[dict[str, Any]]:
+    """Rank live launches and ended candidates by activity, up to the scan budget."""
+    sessions = joiner.sessions_api()
+    env = dict(os.environ)
+    ranked = []
+    with store.read_together(conn):
+        candidates = [candidate for candidate in store.activity_candidates(conn, by=by,
+                                                                          end_kind=ENDED)
+                      if f"{candidate.harness}/{candidate.session_id}" not in excluded]
+        running = {row.request_id for row in live(conn)} if candidates and sessions else set()
+        bounds = [(datetime.max.replace(tzinfo=timezone.utc) if row.request_id in running
+                   else store.parse_time(row.through if sessions else row.created_at), row)
+                  for row in candidates]
+        for bound, candidate in sorted(bounds, key=lambda item: item[0], reverse=True)[:RECENT_SCAN]:
+            if len(ranked) == RECENT_SHOWN and bound < ranked[-1][0]:
+                break
+            row = store.get(conn, candidate.request_id)
+            if row is None:
+                continue
+            facts = joiner.transcript_facts(sessions, row, candidate.session_id, env)
+            at = store.parse_time(facts.last_at or row.created_at)
+            ranked.append((at, store.parse_time(row.created_at), row, facts))
+            ranked.sort(key=lambda item: item[:2], reverse=True)
+            del ranked[RECENT_SHOWN:]
+        turns = first.turns_api(quiet=True)
+        return [{**resuming.entry(conn, row, turns).as_json(), **facts._asdict()}
+                for _, _, row, facts in ranked]
+
+
 def read_sessions(call: Any) -> dict[str, Any]:
     """`GET /api/sessions`: the past-sessions list, newest first, paged, each entry's
-    liveness read now. With `session` or `request`, each asked alone, the one entry that
-    session id or launch belongs to, or none when no launch holds it. A read of one entry
-    that fails marks only that entry."""
+    liveness and last activity read now. `actor` keeps that actor's launches alone, and
+    `with_session` those known by a session id. With `session` or `request`, each asked
+    alone, the one entry that session id or launch belongs to, or none when no launch
+    holds it. With `recent`, select Home's rows by activity across history, omitting
+    `exclude`'s pin keys. A read of one entry that fails marks only that entry."""
     query = call.query
     _alone(query, "session")
     _alone(query, "request")
+    recent = query.get("recent") is True
+    if not recent and "exclude" in query:
+        raise lb.Refused("exclude is asked with recent")
+    excluded = _excluded_sessions(query)
     limit, before = _paging(query)
+    by = query.get("actor")
+    with_session = query.get("with_session") is True
     with call.busy("read"):
         try:
             with _store() as conn:
                 if conn is None:
                     found = []
+                elif recent:
+                    return _up(sessions=_recent_sessions(conn, by=by, excluded=excluded))
                 elif "session" in query:
                     raw = query.get("session")
                     session_id = raw.strip() if isinstance(raw, str) else ""
@@ -1608,8 +1682,9 @@ def read_sessions(call: Any) -> dict[str, Any]:
                     found = ([] if request_id == ""
                              else _one_past_session(conn, store.get(conn, request_id)))
                 else:
-                    found = past_sessions(limit=limit, before=before,
-                                          conn=conn).data["sessions"]
+                    found = past_sessions(limit=limit, before=before, conn=conn, by=by,
+                                          with_session=with_session).data["sessions"]
+                found = _with_last_at(conn, found) if conn is not None else found
             return _up(sessions=found)
         except Exception as exc:
             return _failed(exc, "reading the past sessions failed", sessions=[])

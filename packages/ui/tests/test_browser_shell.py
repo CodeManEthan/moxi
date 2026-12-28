@@ -357,6 +357,21 @@ def test_at_a_phones_width_the_band_starts_hidden_and_wider_again_it_is_back(ui_
     expect(band).to_be_visible()
 
 
+def test_the_band_settles_when_the_window_crosses_the_phone_width_both_ways(ui_contexts):
+    wide = {"width": 1280, "height": PHONE["height"]}
+    page = ui_contexts(viewport=wide).pages[0]
+    button, band = _button(page), _band(page)
+    expect(band).to_be_visible()
+
+    page.set_viewport_size(PHONE)
+    expect(band).to_be_hidden(timeout=5_000)
+    expect(button).to_have_attribute("aria-expanded", "false")
+
+    page.set_viewport_size(wide)
+    expect(band).to_be_visible(timeout=5_000)
+    expect(button).to_have_attribute("aria-expanded", "true")
+
+
 def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_page):
     ui_page.set_viewport_size(PHONE)
     button, band = _button(ui_page), _band(ui_page)
@@ -737,9 +752,10 @@ def test_twelve_names_wrap_onto_a_second_row_at_900_px_and_no_name_splits(ui_pag
 
 def test_with_three_pages_the_band_is_one_row_under_the_top_line_with_its_groups_apart(
         ui_shells, fixture_site, ui_contexts):
-    # A small install: the shell's own two pages and the fixture's.
+    # A small install with no review line: the shell's own two pages and the fixture's.
     others = [found.name for found in modules.scan()
-              if found.ok and found.page and found.name not in ("ui", "fixture")]
+              if found.ok and (found.page or found.questions)
+              and found.name not in ("ui", "fixture")]
     shell = ui_shells(site=[fixture_site], leave_out=["tunnel", *others])
     page = ui_contexts(shell).pages[0]
     page.set_viewport_size({"width": 1280, "height": 800})

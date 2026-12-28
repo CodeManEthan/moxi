@@ -328,6 +328,10 @@ marks' `when_unknown` never admits it):
 - The profile holds a job with no recorded tokens. It clears when the last such job is
   more than 30 days old; the answer gives the day.
 
+When a current Claude Code answer says there is no 5-hour or weekly window, the floor
+counts 100 points left for that window and still subtracts the job's predicted share.
+A later Claude Code session report that names the window takes over for that window.
+
 A missing rate holds nothing back. A window whose last two days of readings give no rate
 is checked at its last known rate, worked out again from the readings kept
 (`limits.history_days`) inside the current plan epoch, and the answer says how old it is.
@@ -2123,9 +2127,9 @@ answers from usage's own records on this machine:
   A session the index holds with no session id, or with an id other than 1 to 64 letters,
   digits, `_` and `-`, is left out.
 
-A Claude window is read from Claude Code sessions, so use since its last reading, the
-chat's own included, isn't counted. The structured answer gives every time in UTC and
-names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
+Claude windows come from stored Claude Code session reports or direct answers. Use
+since the last reading, including this chat's use, isn't counted. The structured answer
+gives every time in UTC and names the time zone at its top level: `zone`, the IANA name of the zone every Moxi time
 is shown in (the core's `time.zone`, this machine's own by default), such as
 `America/Chicago`, and `utc_offset`, now's offset there, as `-06:00`. `own_zone`
 says whether the caller used that default, and `history_days` carries the configured

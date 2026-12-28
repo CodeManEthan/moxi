@@ -63,7 +63,7 @@ from typing import Any
 
 from moxi import times
 
-from . import accounts, cost, harnesses, readings, spend
+from . import accounts, claude_limits, cost, harnesses, readings, spend
 from . import windows as window_names
 
 PROVENANCE_LABELS = frozenset({"configured", "estimate", "local-only", "measured"})
@@ -1327,13 +1327,14 @@ class FloorWindow:
     """One plan window of an account under a floor of usage points left after a job.
 
     `state` is `fits`, `short`, `unknown` or `no-rate`. `usage_points_left` is measured,
-    from a fresh reading only. `predicted` is the job's predicted share: the high size of
-    the work label's profile for the entry harness at the window's conservative rate, an
-    estimate and local-only. `after` is `usage_points_left` less `predicted`. Each value
+    from a current reading, with 100 left when Claude reports no window. `predicted` is
+    the job's predicted share: the high size of the work label's profile for the entry
+    harness at the window's conservative rate, an estimate and local-only.
+    `after` is `usage_points_left` less `predicted`. Each value
     is None where it can't be told. `rate_age_s` is how old the rate is when it is the
-    window's last known one, None for the current rate. `reason` says why the window is
-    unknown or has no rate, `clears` what clears an unknown window, and
-    `unpriced_models` names the profile's models with no price."""
+    window's last known one, None for the current rate. `reason` explains an absent
+    Claude window, an unknown result or a missing rate. `clears` names what clears an
+    unknown window, and `unpriced_models` names the profile's models with no price."""
 
     window: str
     limit_id: str
@@ -1368,7 +1369,8 @@ def floor_windows(usage_account: str, *, harness: str, work: str | None, floor: 
     `rows` are the account's limits rows as `limits()` gives them. The order per window
     decides: no rate ever known (the current one, else the last known one inside the
     plan epoch from the kept readings) is `no-rate`, and neither the reading nor the
-    profile is asked; a reading that is not fresh is `unknown`; a profile that is missing,
+    profile is asked. A current answer where Claude names no window counts as 0% used.
+    Otherwise a reading that is not fresh is `unknown`. A profile that is missing,
     holds a job on a model with no price or a job with no recorded tokens is `unknown`;
     else `short` when what is left less the predicted share is under `floor`, and `fits`
     otherwise. Only the profile of `harness` is read, never another harness's."""
@@ -1423,9 +1425,11 @@ def _floor_window(plan_window: accounts.PlanWindow, calibration: Calibration,
                            after=unknown, reason=f"no rate was ever known "
                            f"({calibration.reason})", **common)
     age_s = _known_number(None if row is None else row.age_s)
-    fresh = (row is not None and row.state == "fresh" and age_s is not None
-             and age_s <= max_age_s)
-    used = _known_number(row.used_percent) if fresh else None
+    recent = row is not None and age_s is not None and age_s <= max_age_s
+    absent = recent and row.state == "reset" and row.reason == claude_limits.NO_WINDOW
+    used = _known_number(row.used_percent) if recent and row.state == "fresh" else None
+    if absent:
+        used = 0.0
     left = _measured(None if used is None else max(0.0, 100.0 - used))
     common.update(usage_points_left=left, rate_age_s=age)
     if used is None:
@@ -1464,7 +1468,8 @@ def _floor_window(plan_window: accounts.PlanWindow, calibration: Calibration,
                               uncertainty=predicted.uncertainty,
                               absent_classes=predicted.absent_classes)
     state = SHORT if after_value is not None and after_value < floor else FITS
-    return FloorWindow(state=state, predicted=predicted, after=after, **common)
+    return FloorWindow(state=state, predicted=predicted, after=after,
+                       reason=claude_limits.NO_WINDOW if absent else None, **common)
 
 
 def shown_points(value: float) -> str:

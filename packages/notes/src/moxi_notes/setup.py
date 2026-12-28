@@ -1,35 +1,14 @@
 """notes' setup and teardown: what `moxi install notes` and `moxi notes setup` run.
 
-`setup()` is the announcement's `SETUP`. It asks four things in turn, previews, then
-writes:
+An install asks before setting up an occupied root that notes does not already look
+after. It uses the current or default settings. Typed setup also asks where the notes
+are, whether to initialise Git, how to handle secrets, where to push snapshots and
+whether to enable the home-paths guard. Both preview what a snapshot would find,
+register the Git pieces, update the clean filter and save the snapshot spec.
 
-1. **Root.** Where the notes are. When that folder is in no git work tree, whether to make
-   it a git repo, so notes can snapshot it. This `git init` on the root is the only one
-   notes ever runs: no notes operation makes a git repository inside the notes tree.
-2. **Action.** What a commit does with a file that holds a secret: leave it out (the
-   default), or commit a redacted copy through a git clean filter.
-3. **Push.** When the repo has remotes and no push remote is set, which one snapshots go
-   to.
-4. **The home-paths guard.** Whether turns tells an agent when a note it writes spells the
-   home folder or the login (`guard.home_paths`). The default answer is yes, or the current
-   value once the config file sets it; with it off, nothing warns when such a note is
-   written, and setup says so.
-5. **Preview.** It judges the working tree's tracked and untracked files as a snapshot
-   would, and prints how many hold a secret, the first ten with their rules, how many
-   commit authors the push gate would refuse, a hint naming `moxi notes home-paths` when
-   some of those files spell the home folder, and the allowance lines that would keep the
-   private names it found, with the path of the private allowlist they go in.
-6. **Writes.** The settings, through `moxi.config.set_value(..., by="moxi install")`; in the
-   notes repo, the two git hook pieces (re-enabled if disabled), the clean filter's driver
-   and attribute for `redact` or their removal for `leave-out`, and the snapshot spec.
-
-With a terminal it asks; with nobody at the keyboard it takes the current or default
-value and prints the line that would change it. It can run again at any time: an answer
-equal to the current value writes nothing, and every write is idempotent.
-
-`teardown()` is the announcement's `TEARDOWN`: it removes the clean filter's driver and
-attribute from the notes repo. Repo's own uninstall listener removes the pieces and the
-saved spec, and the notes folder is never touched.
+`teardown()` is the announcement's `TEARDOWN`: in an agreed notes repo it removes the
+clean filter's driver and attribute. Repo's own uninstall listener removes the pieces
+and the saved spec.
 """
 
 from __future__ import annotations
@@ -38,15 +17,15 @@ import datetime
 import os
 import sys
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from dataclasses import dataclass, field
 from typing import TextIO
 
 from . import settings as _settings
+from .spec import AgreementUnreadable, PIECES, agreed
 
 MODULE = "notes"
 BY = "moxi install"
-#: The two git hook pieces setup registers in the notes repo.
-PIECES = ("notes/secret-gate", "notes/push-gate")
 #: How many paths the preview names.
 SHOWN = 10
 
@@ -70,9 +49,6 @@ GUARD_QUESTION = ("Tell an agent when a note it writes spells your home folder o
 GUARD_OFF = ("notes: the home-paths guard is off, so nothing warns an agent whose note "
              "spells your home folder or your login; turn it on with: moxi config set "
              "notes guard.home_paths true")
-GUARD_ON = ("notes: the home-paths guard is on: turns tells an agent when a note it writes "
-            "spells your home folder or your login; turn it off with: moxi config set notes "
-            "guard.home_paths false")
 #: The hint the preview prints when files it found spell the home folder.
 HOME_HINT = ("notes: {count} of them spell your home folder's path. moxi notes home-paths "
              "writes those paths as ~ and session paths as their ids: read its dry run, then "
@@ -345,9 +321,9 @@ def print_preview(found: Preview, *, action: str, common_dir, out: TextIO,
 
 # -- the questions ------------------------------------------------------------------------
 
-def _ask(question: str) -> str:
+def _answer(ask, question: str) -> str:
     try:
-        return input(question)
+        return ask(question)
     except EOFError:
         print()
         return ""
@@ -377,13 +353,60 @@ def _yes(answer: str, *, default: bool) -> bool | None:
     return None
 
 
-def _ask_root(current: str, ask, out) -> str:
-    shown = _shown(current)
+def _permission(found: Where, *, ask, out) -> bool | None:
+    """True to proceed, False to leave the root alone, None on a read error."""
+    root = found.root
+    shown = _shown(root)
+    try:
+        already = agreed(root)
+    except AgreementUnreadable as exc:
+        print(f"notes: setup can't read the Git registrations in {shown}: {exc}",
+              file=out)
+        return None
+    try:
+        with os.scandir(root) as entries:
+            occupied = next(entries, None) is not None
+    except FileNotFoundError:
+        occupied = False
+    except OSError as exc:
+        print(f"notes: setup can't list {shown}: {exc}", file=out)
+        return None
+    if already or (found.in_repo and not found.is_top) or not occupied:
+        return True
+    question = (
+        f"notes: {shown} holds files already. A yes lets Moxi look after it: it commits "
+        "what is in it when an agent's turn ends, and checks commits and pushes for secrets."
+    )
+    if not found.in_repo:
+        question += "\nIt isn't a git repo yet, so it is made one."
+    question += "\nLook after it?"
     if ask is None:
-        print(f"notes: the notes root is {shown}; change it with: moxi config set notes "
-              "root PATH, then moxi notes setup", file=out)
-        return current
-    answer = ask(f"Where are your notes? [{shown}] ").strip()
+        from moxi.choices import ask_own
+
+        answer = ask_own(MODULE, question, suggest=True)
+    else:
+        answer = _ask_permission(ask, question)
+    if answer is True:
+        return True
+    print(f"notes: leaves {shown} alone", file=out)
+    return False
+
+
+def _ask_permission(ask, question: str) -> bool | None:
+    prompt = question + " [Y/n] "
+    try:
+        for _ in range(3):
+            answer = _yes(ask(prompt), default=True)
+            if answer is not None:
+                return answer
+            prompt = "Look after it? [Y/n] "
+    except EOFError:
+        print()
+    return None
+
+
+def _ask_root(current: str, ask) -> str:
+    answer = _answer(ask, f"Where are your notes? [{_shown(current)}] ").strip()
     if not answer:
         return current
     expanded = os.path.expanduser(answer)
@@ -392,30 +415,20 @@ def _ask_root(current: str, ask, out) -> str:
     return answer
 
 
-def _ask_init(root: str, ask, out) -> bool:
+def _ask_init(root: str, ask) -> bool:
     question = f"{_shown(root)} is in no git repo. Make it a git repo so notes can " \
                "snapshot it? [Y/n] "
-    if ask is None:
-        print(f"notes: {_shown(root)} is in no git repo; making it one (the default) so "
-              "notes can snapshot it", file=out)
-        return True
     for _ in range(3):
-        answer = _yes(ask(question), default=True)
+        answer = _yes(_answer(ask, question), default=True)
         if answer is not None:
             return answer
     return True
 
 
-def _ask_action(current: str, ask, out) -> str:
-    if ask is None:
-        other = "redact" if current == "leave-out" else "leave-out"
-        print(f"notes: a note that holds a secret is handled by {current}; change it "
-              f"with: moxi config set notes action {other}, then moxi notes setup",
-              file=out)
-        return current
+def _ask_action(current: str, ask) -> str:
     default = ACTIONS.index(current) + 1
     for _ in range(3):
-        answer = ask(ACTION_QUESTION.format(default=default)).strip().lower()
+        answer = _answer(ask, ACTION_QUESTION.format(default=default)).strip().lower()
         if not answer:
             return current
         if answer in ("1", "leave-out"):
@@ -434,14 +447,10 @@ def _remotes(run) -> list[str]:
         return []
 
 
-def _ask_push(remotes: list[str], ask, out) -> str:
-    if ask is None:
-        print(f"notes: snapshots are not pushed; push them with: moxi config set notes "
-              f"snapshot.push {remotes[0]}", file=out)
-        return ""
+def _ask_push(remotes: list[str], ask) -> str:
     choices = "/".join([*remotes, "none"])
     for _ in range(3):
-        answer = ask(f"Push snapshots to which remote? [{choices}] ").strip()
+        answer = _answer(ask, f"Push snapshots to which remote? [{choices}] ").strip()
         if not answer or answer.lower() == "none":
             return ""
         if answer in remotes:
@@ -449,20 +458,15 @@ def _ask_push(remotes: list[str], ask, out) -> str:
     return ""
 
 
-def _ask_guard(*, current: bool, from_file: bool, ask, out) -> bool:
-    if ask is None:
-        print(GUARD_ON if current else GUARD_OFF, file=out)
-        return current
+def _ask_guard(*, current: bool, from_file: bool, ask) -> bool:
     default = current if from_file else True
     question = GUARD_QUESTION.format(choices="Y/n" if default else "y/N")
     answer = default
     for _ in range(3):
-        typed = _yes(ask(question), default=default)
+        typed = _yes(_answer(ask, question), default=default)
         if typed is not None:
             answer = typed
             break
-    if not answer:
-        print(GUARD_OFF, file=out)
     return answer
 
 
@@ -481,12 +485,14 @@ def _print_report(report, out) -> bool:
     return report.ok
 
 
-def _pieces(root: str, out) -> bool:
-    """Register both pieces in the repo at `root` and enable a disabled one."""
+def _pieces(root: str, out, *, enable_disabled: bool) -> bool:
+    """Register both pieces. Typed setup can also repair disabled pieces."""
     from moxi_repo import api
 
     try:
         ok = _print_report(api.add(root, *PIECES), out)
+        if not enable_disabled:
+            return ok
         listed = api.status(root)
         state = {p["id"]: p["enabled"] for p in (listed[0]["pieces"] if listed else [])}
         for pid in PIECES:
@@ -562,8 +568,6 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
     from . import blobs
 
     out = sys.stdout if out is None else out
-    if ask is None and sys.stdin is not None and sys.stdin.isatty():
-        ask = _ask
     try:
         places = _settings.read()
     except ConfigError as exc:
@@ -572,14 +576,26 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
     current = places.settings
     changes: dict[str, object] = {}
 
-    # 1. the root, and a git repo on it
-    root_text = _ask_root(str(places.root), ask, out)
-    root = os.path.normpath(os.path.expanduser(root_text))
-    if not _same_path(root, str(places.root)):
-        changes["root"] = root_text
+    # Check the current root before asking the other questions. If typed setup selects a
+    # different root, agreement to the first root does not carry over.
+    root = str(places.root)
     found = where(root)
+    permission = _permission(found, ask=ask, out=out)
+    if permission is not True:
+        return 1 if permission is None else 0
+    if ask is not None:
+        root_text = _ask_root(root, ask)
+        chosen = os.path.normpath(os.path.expanduser(root_text))
+        if not _same_path(chosen, root):
+            root = chosen
+            found = where(root)
+            permission = _permission(found, ask=ask, out=out)
+            if permission is not True:
+                return 1 if permission is None else 0
+            changes["root"] = root_text
+
     if not found.in_repo:
-        if _ask_init(root, ask, out):
+        if ask is None or _ask_init(root, ask):
             try:
                 os.makedirs(root, exist_ok=True)
                 blobs.run(_git(root), "init", "-q")
@@ -593,30 +609,38 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
                   "off until it is one; run moxi notes setup again then", file=out)
 
     # 2. the action
-    action = _ask_action(current["action"], ask, out)
+    action = current["action"] if ask is None else _ask_action(current["action"], ask)
     if action != current["action"]:
         changes["action"] = action
 
     # 3. the push remote
     push = current["snapshot.push"]
-    if found.is_top and not push:
+    if ask is not None and found.is_top and not push:
         remotes = _remotes(_git(root))
         if remotes:
-            push = _ask_push(remotes, ask, out)
+            push = _ask_push(remotes, ask)
             if push:
                 changes["snapshot.push"] = push
 
-    # 4. the home-paths guard; an answer is written even when it equals the default, so
-    # the next setup asks with it as the default
-    from_file = current.source(GUARD_KEY) == "file"
-    guard = _ask_guard(current=current[GUARD_KEY], from_file=from_file, ask=ask, out=out)
-    if guard != current[GUARD_KEY] or (ask is not None and not from_file):
-        changes[GUARD_KEY] = guard
+    # 4. the typed answer for the home-paths guard
+    if ask is not None:
+        guard = _ask_guard(current=current[GUARD_KEY],
+                           from_file=current.source(GUARD_KEY) == "file", ask=ask)
 
     # 6a. the settings, so the preview and the spec read them
     ok = all([_set(key, value, out) for key, value in changes.items()])
     if not ok:
         return 1
+    if ask is not None:
+        from moxi.cli import main
+
+        with redirect_stdout(out):
+            code = main(["config", "answer", MODULE, GUARD_KEY, "on" if guard else "off",
+                         "--by", "moxi notes setup"])
+        if code:
+            return code
+        if not guard:
+            print(GUARD_OFF, file=out)
     if not found.is_top:
         if found.in_repo:
             print(f"notes: {_shown(root)} is inside the git repo "
@@ -632,7 +656,7 @@ def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
                   today=today)
 
     # 6b. the notes repo
-    ok = _pieces(root, out)
+    ok = _pieces(root, out, enable_disabled=ask is not None)
     ok = _filter(root, action, out) and ok
     ok = _spec(out) and ok
     return 0 if ok else 1
@@ -661,9 +685,14 @@ def teardown(*, out: TextIO | None = None) -> int:
               f"repo: {exc}", file=out)
         return 1
     root = str(places.root)
-    found = where(root)
-    if not found.in_repo:
-        print(f"notes: {_shown(root)} is no git repo; nothing of notes' is there", file=out)
+    try:
+        looks_after_root = agreed(root)
+    except AgreementUnreadable as exc:
+        print(f"notes: teardown can't read the Git registrations in {_shown(root)}: {exc}",
+              file=out)
+        return 1
+    if not looks_after_root:
+        print(f"notes: leaves {_shown(root)} alone", file=out)
         return 0
     try:
         clean_filter.remove(root)
@@ -676,6 +705,6 @@ def teardown(*, out: TextIO | None = None) -> int:
     return 0
 
 
-__all__ = ["ACTION_QUESTION", "GUARD_KEY", "GUARD_QUESTION", "GUARD_OFF", "GUARD_ON",
+__all__ = ["ACTION_QUESTION", "GUARD_KEY", "GUARD_QUESTION", "GUARD_OFF",
            "HOME_HINT", "PIECES", "Where", "where", "private_allowlist", "Preview",
            "preview", "allowance_lines", "print_preview", "setup", "teardown"]

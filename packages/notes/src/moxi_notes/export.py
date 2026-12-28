@@ -1116,7 +1116,7 @@ def touched_rows(paths, rows, places) -> list:
     return out
 
 
-def after_snapshot(paths, *, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
+def after_snapshot(paths, *, places=None, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
     """With `export.after_snapshot` on, the pass of each row `touched_rows` gives for
     `paths`, the paths a snapshot's commit touched, one after another, each waiting up to
     `wait_s` for the row's lock. A pass that ends refused or failed before repo's
@@ -1126,7 +1126,7 @@ def after_snapshot(paths, *, wait_s: float = COMMIT_WAIT_S) -> list[Ran]:
     from moxi.config import ConfigError
 
     try:
-        places = _settings.read()
+        places = places or _settings.read()
         if not places.settings["export.after_snapshot"]:
             return []
         rows = exports.rows(places=places)

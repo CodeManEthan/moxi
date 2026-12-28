@@ -258,8 +258,8 @@ lowercase base36).
 With the `re2` extra, every pattern runs on RE2 through `google-re2`, the gitleaks
 patterns verbatim, in time linear in the text. google-re2 ships wheels for CPython 3.12 to
 3.14 on Linux with glibc 2.28 or later (x86_64, aarch64), macOS 13 and later, and
-Windows. `moxi install` offers the extra only where a wheel fits, since anywhere else an
-install would try to build the C++ library.
+Windows. Use the `re2` extra where a wheel fits. On other systems, installing
+`google-re2` would try to build the C++ library.
 
 Without it, a fallback runs the same rules on Python's `re`, each pattern translated by
 the generator. A translation folds case exactly as Go does, written out letter by letter
@@ -393,8 +393,8 @@ uv tool install moxi
 moxi install secrets
 ```
 
-`moxi install secrets` offers the `re2` extra where a google-re2 wheel fits, and the
-`personal-data` extra everywhere.
+Pass `--with personal-data` for the personal-data detectors, `--with re2` for the fast
+engine where available, or `--all` for all available extras.
 
 The first line installs `moxi`, the core, whose README covers the `moxi` command. The
 repository, [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), lists the other

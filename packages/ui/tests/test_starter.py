@@ -135,7 +135,7 @@ class Clock:
         self.offset = 0.0
 
     def __call__(self):
-        return time.monotonic() + self.offset
+        return self.offset
 
 
 def make(shell_dirs, **kwargs) -> Starters:
@@ -337,6 +337,7 @@ def test_a_refused_page_fails_for_ten_seconds_then_starts_again(shell_dirs):
         assert first.value.body() == {"error": "start", "module": "stbad", "exit": 3,
                                       "log": starters.log}
         assert starter.state == "failed"
+        assert starter.row()["failed_for_s"] == FAILED_FOR
         clock.offset = FAILED_FOR - 0.1
         with pytest.raises(StartFailed) as again:
             await starters.ensure("stbad")
@@ -363,7 +364,7 @@ def test_a_harness_given_failed_window_replaces_the_ten_seconds(shell_dirs):
         starter = starters.get("stbad")
         with pytest.raises(StartFailed):
             await starters.ensure("stbad")
-        assert 0 < starter.row()["failed_for_s"] <= 0.5
+        assert starter.row()["failed_for_s"] == 0.5
         clock.offset = 0.4
         with pytest.raises(StartFailed):
             await starters.ensure("stbad")

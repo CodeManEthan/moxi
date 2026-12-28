@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  countAnswer, CountRequests, countedRows, firstRows, HOME_WORDS, ownWords, pressOff,
+  countAnswer, countOff, CountRequests, countedRows, firstRows, HOME_WORDS, ownWords, pressOff,
   problemWords, roomWords, rowWords, textsAnswer, totalWords, unlistedWords,
 } from "../src/start-cost-model.ts";
 
@@ -14,6 +14,13 @@ const count = (values = {}) => ({
   state: "up", count: "kept", harness_name: "Claude Code", is_home: false, reached: true,
   total_tokens: 830, at_least: false, used_tokens: 640, room_tokens: 2380,
   rows: [], unlisted: [], own: null, estimate: "Estimated from the text itself.", not_counted: null, ...values,
+});
+
+test("a count is asked with the switches' list, and a null list is the defaults'", () => {
+  assert.deepEqual(countOff(null, ["notes"]), ["notes"]);
+  assert.deepEqual(countOff(null, []), []);
+  assert.deepEqual(countOff(["memory"], ["notes"]), ["memory"]);
+  assert.deepEqual(countOff([], ["notes"]), []);
 });
 
 test("a press keeps unlisted names, compares sets against defaults, and can save an empty override", () => {

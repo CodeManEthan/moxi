@@ -68,11 +68,12 @@ outer's wait for a signal polls (`Waiter`).
 
 Which cap ended a memory kill (`Outer._killed`). The scope's own files are gone by the
 time the outer reads the unit, so the outer names the cap from what outlives it, in this
-order, the first that holds winning: the kernel's `oom-kill:` record whose `task_memcg`
-is this scope or under it (read with `journalctl -k`, retried up to `RECORD_WAIT_S`), whose
-`oom_memcg` names the scope (its own cap), a slice or unit above it (a group's cap), or
-`global_oom` (the machine); else the user manager's "systemd-oomd killed" line for the
-unit with `Result=oom-kill`; else the scope's own `memory.events.local` `oom` and
+order, the first that holds winning: the earliest kernel record of a kill in this scope
+or under it since the scope was found, which the core reads and sorts
+(`moxi.proc.memory_kills`, with `journalctl -k`, retried up to `RECORD_WAIT_S`): the
+scope's own cap, another group's (a slice or unit above it), or the machine; else the
+user manager's "systemd-oomd killed" line for the unit, read by the same call, with
+`Result=oom-kill`; else the scope's own `memory.events.local` `oom` and
 `oom_kill` both above 0 in a read the outer made (its own cap). Otherwise it says which cap
 could not be read: the caps that could have ended it, and why each read failed. No
 counter another run can move (a slice's, the machine's) names a cap.
@@ -710,45 +711,6 @@ def describe(*, peak: int | None, held: int | None, high: int | None, top: int |
 
 # --- which cap ended a memory kill -----------------------------------------------------
 
-_OOM_KILL = re.compile(r"\boom-kill:(.*)$")
-_TASK_MEMCG = re.compile(r"(?:^|,)task_memcg=(.*?),task=")
-_OOM_MEMCG = re.compile(r"(?:^|,)oom_memcg=(.*?),task_memcg=")
-_GLOBAL_OOM = re.compile(r"(?:^|,)global_oom(?:,|$)")
-
-
-@dataclass(frozen=True)
-class KernelRecord:
-    """One kernel `oom-kill:` line: the cgroup whose limit was reached, None where the
-    machine ran out (`global_oom`), and the cgroup of the task the kernel killed."""
-    oom_memcg: str | None
-    task_memcg: str
-
-
-def kernel_records(text: str) -> list[KernelRecord]:
-    """The `oom-kill:` records in kernel log lines, in their order."""
-    records = []
-    for line in text.splitlines():
-        body = _OOM_KILL.search(line)
-        task = body and _TASK_MEMCG.search(body.group(1))
-        if not task:
-            continue
-        if _GLOBAL_OOM.search(body.group(1)):
-            records.append(KernelRecord(None, task.group(1)))
-        elif oom := _OOM_MEMCG.search(body.group(1)):
-            records.append(KernelRecord(oom.group(1), task.group(1)))
-    return records
-
-
-def tied_record(text: str, scope_path: str) -> KernelRecord | None:
-    """The earliest record in `text` whose killed task was in the scope at `scope_path`
-    or under it; None where there is none."""
-    scope_path = scope_path.rstrip("/")
-    for record in kernel_records(text):
-        if record.task_memcg == scope_path or record.task_memcg.startswith(scope_path + "/"):
-            return record
-    return None
-
-
 def _last(group: str) -> str:
     """A cgroup path's last part: the slice or unit it is."""
     return group.rstrip("/").rpartition("/")[2]
@@ -1185,14 +1147,12 @@ class Outer(ScopeWatch):
         """Which cap ended this run's memory kill (module doc, Which cap ended a memory
         kill); `oom_result` is whether the unit's `Result` is `oom-kill`, `forced` whether
         the outer ended the scope on the kill a sample saw (below systemd 253)."""
-        kernel_read, record = self._kernel_record()
-        if record is not None:
-            if record.oom_memcg is None:
-                return End("machine")
-            if record.oom_memcg.rstrip("/") == self.scope_path:
-                return End("own")
-            return End("group", group=record.oom_memcg)
-        user_read, by_oomd = self._oomd_line()
+        found = self._memory_kills()
+        if found.kills:
+            first = found.kills[0]
+            return End(first.cap, group=first.oom_memcg if first.cap == "group" else "")
+        kernel_read = found.log == "read"
+        user_read, by_oomd = found.by_oomd is not None, bool(found.by_oomd)
         if by_oomd and oom_result:
             return End("oomd")
         if any(one.own_ooms > 0 and one.own_oom_kills > 0 for one in self.watch.samples):
@@ -1232,34 +1192,21 @@ class Outer(ScopeWatch):
             reasons.append("the scope's files were gone before a read caught its own count")
         return End("unread", could=tuple(could), reasons=tuple(reasons))
 
-    def _kernel_record(self) -> tuple[bool, KernelRecord | None]:
-        """Whether this user can read the kernel's log, and the earliest `oom-kill:`
-        record in it since `locate` whose killed task was in this scope. The record lands
-        a few ms after the unit's own lines, so it is looked for again every
-        `RECORD_RETRY_S` up to `RECORD_WAIT_S` in total."""
-        if not self.scope_path or self.located_at is None:
-            return False, None
-        code, said = self.system.journal("-k", "-b", "-n", "1")
-        if code != 0 or not said.strip():
-            return False, None
-        deadline = self.clock() + RECORD_WAIT_S
-        while True:
-            code, said = self.system.journal("-k", "-o", "short-unix",
-                                             f"--since=@{self.located_at:.6f}")
-            record = tied_record(said, self.scope_path) if code == 0 else None
-            if record is not None or self.clock() >= deadline:
-                return True, record
-            self.pause(RECORD_RETRY_S)
-
-    def _oomd_line(self) -> tuple[bool, bool]:
-        """Whether the user journal could be read for this unit, and whether it holds the
-        user manager's "systemd-oomd killed" line for it. The unit's name is new each
-        run, so its lines are this run's."""
-        code, said = self.system.journal("--user", f"--unit={self.unit}", "-o",
-                                         "short-unix")
-        if code != 0 or not said.strip():
-            return False, False
-        return True, any("systemd-oomd killed" in line for line in said.splitlines())
+    def _memory_kills(self) -> proc.MemoryKills:
+        """What the system's log holds for this run (`moxi.proc.memory_kills`): the
+        kernel's kills since `locate` of a task in this scope, looked for again every
+        `RECORD_RETRY_S` up to `RECORD_WAIT_S` in total, since a record lands a few ms
+        after the unit's own lines; and, where it lists no kill, whether the user journal
+        holds the user manager's "systemd-oomd killed" line for the unit, whose name is
+        new each run, so its lines are this run's. A scope that was never found has no
+        kernel record read."""
+        located = bool(self.scope_path) and self.located_at is not None
+        log = proc.KillLog(journal=self.system.journal, platform=self.system.platform,
+                           clock=self.clock, sleeper=self.pause)
+        return proc.memory_kills(self.scope_path if located else "",
+                                 self.located_at if located else 0.0, unit=self.unit,
+                                 wait_s=RECORD_WAIT_S, retry_s=RECORD_RETRY_S,
+                                 oomd_after_kill=False, log=log)
 
     def _capped_groups(self) -> list[tuple[str, int | None]]:
         """Each cgroup above the scope, nearest first, whose `memory.max` is a figure, or

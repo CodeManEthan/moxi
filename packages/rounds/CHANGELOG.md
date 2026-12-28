@@ -2,12 +2,28 @@
 
 ## Unreleased
 
+- Rounds can be pinned on Home's left side. The `round-pin` component, the kind of pin
+  `round` keyed by `<project>/<slug>`, offers the shell's finder the open rounds, then
+  the closed ones, and draws a pinned round's row: its step and that step's state as the
+  Rounds page says them, the amber mark and `N questions` while questions wait on the
+  operator, counted as Home's Questions row counts them, and `closed`, greyed, once the
+  round closes. A round no longer on the board is sent as gone. Every pin and the finder
+  share one read of `/api/rounds` and one subscription to the topic `rounds`.
 - Remind the owner and project lead when due put-off work goes unanswered. Show it
   in `list --waiting` after another interval, or when nobody can receive it.
   `fold` and `verdict` point out prose that may need a put-off item or small fix.
 - The merge queue waits for the desktop keyring before running GitHub CLI commands
   that need it and resumes automatically after the unlock. The queue and doctor
   show how to clear the wait.
+- The Rounds page draws each round that still has a build as a row of boxes. A row
+  opens in place and stays open through a later board. Expand all and Collapse all
+  open or close those rows. Rounds with nothing left share two lines. A `round/`
+  address opens the row. `card/` opens the card, and `switch/` still does. A row
+  opened from its button is not written into the address. The walk follows the asks
+  list and leaves switches out. A recent build's card says `Show its round`. The
+  filter chips and the group headings are gone. The strip of recent builds stays.
+  At 720 px and under the same rows are read-only, the desk line grid is not drawn
+  in the row, and the card opens as a sheet.
 
 - Finish reports a landing reminder write error and carries on. A retry completes
   a partially written reminder under the same item ID.

@@ -1308,6 +1308,27 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Writes in my name
+
+Set `writing_skill` in an approved agent's preset, or pass `--writing-skill` when you
+launch it. In the preset sheet, open **Instructions** and fill in **Writes in my name**.
+Use the skill's name or its folder path. For example, a seat could set
+`writing_skill = "write-as-anna"` and keep its main rules in `write-as-anna/SKILL.md`.
+Leave the field empty to start without writing rules. The setting applies on this
+computer only. Cloud sessions do not get the skill.
+
+The launcher adds the main page after the seat's standing instructions. It gives the
+whole page up to 6,000 characters, subject to the available start space on hosted
+Codex. If the page exceeds that space, the launcher names the file so the agent can
+read it. A relaunch or fork keeps the setting and reads the current page.
+
+A Markdown page can name where its rules apply with a `place:` line in its front matter.
+For example, `applications.md` with `place: drafts` names the project's
+`drafts/applications/` folder. When the project has a notes folder, the agent gets
+the drafts path and the page names at startup. The launch and `moxi launcher preview`
+point out invalid `place:` lines, existing drafts folders without pages, and limits
+on startup delivery. This setting gives the agent instructions to follow.
+
 ### Tool limits
 
 Two rows limit what a session may do, a child preset's included. `tool_limit` is `none`
@@ -1374,10 +1395,11 @@ own environment.
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
-launch that doesn't set it starts as it always does. In New agent, switch a text off in
-**At its start** to leave it out. The form saves the whole list when it differs from your
-defaults, including an empty list when you switch everything back on. In a preset it is
-a list, and on the command line one name each time:
+launch that doesn't set it starts as it always does. In New agent, and on a saved agent's
+side sheet, switch a text off in **At its start** to leave it out. The presets file still
+holds a list, and the command line still takes one name. The form saves the whole list
+when it differs from your defaults, including an empty list when you switch everything
+back on.
 
 ```toml
 [seat.reviewer]
@@ -1403,8 +1425,8 @@ program on the start list still runs; only its text stays out. The others share 
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
   takes that session's list.
 - An agent without comms' text isn't told that other agents' messages are information, not
-  orders. Leave `machines` on unless `remote` is on the start list, since remote's text
-  then tells the agent how to use a test machine.
+  orders. Leave `machines` on for an agent that should know your machines and how to run
+  a check on one.
 
 The row needs no module and is stamped on every harness, under turns'
 `START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
@@ -2245,13 +2267,12 @@ handoff:
 
     Handoff waiting: <path> (<date>). Read it before other work, then run: moxi launcher handoff take <path>
 
-then shown one line for each other seat's waiting handoff in the same folder (newest
-first, at most 5, then how many more). A session with no key gets only those lines.
-Showing a handoff picks nothing, so the pointer comes back at every start of the seat
+A session with no waiting handoff of its own gets no pointer. Showing a handoff picks
+nothing, so the pointer comes back at every start of the seat
 until the handoff is taken, given to a launch, or a newer handoff of the key is. A handoff
 given to a launch that ended `failed` still waits. A handoff an older launcher marked as
-shown stays picked. The launcher ships a `moxi-handoff` skill, which `moxi install
-launcher` offers to place for Claude Code and Codex.
+shown stays picked. To place the launcher's `moxi-handoff` skill for Claude Code and
+Codex, run `moxi install launcher --skills`.
 
 **The line about the session.** A handoff can hold one line that says what its session was
 about, best right under the title:
@@ -4975,7 +4996,15 @@ handed to a detached job that runs it, so closing the browser doesn't stop it. A
 only as it was previewed. A launch in your terminal is never run from the browser: it
 gives the `moxi launcher run` command to copy, with the preset, the rows changed and a
 `--leave-out` for each row left out. `GET /api/sessions` lists each launch's session,
-newest first, and `?request=ID` reads one launch's entry. `POST /api/resume` resumes a
+newest first, and `?request=ID` reads one launch's entry. `?actor=NAME` keeps one
+actor's launches and `?with_session=true` those known by a session id. Each entry carries
+`name` (what the launch is called wherever it is listed), `title` (the session's saved
+title, or null), its Comms `scope`, and the last turn's `typed_name` and `last_at`.
+`last_at` is the newest message's time and is null when unknown. The paged route reads
+transcripts only for the entries it returns, reusing the last turn while its file stamp
+stands, including OpenCode's write-ahead log. `?recent=true` picks ten across the launch
+history, skips the session keys in `exclude` (a JSON list), and checks at most 50 transcripts
+in newest possible activity order. `POST /api/resume` resumes a
 session that ran in a slot in a detached job, as a launch runs, and answers one that ran in
 a terminal with the `moxi launcher resume` command to copy. It takes a brief, or a brief
 file (an absolute path), sent as the resumed session's first turn, and `plain`, which
@@ -5030,9 +5059,15 @@ field. `+ New project preset` and `+ New seat preset`, at the foot, open the she
 preset that does not exist yet. The sheet is the same form as Options, opened for the
 preset. A Preset group comes first: the name, the project, a seat's home and its comms
 identity, and, for a new preset, `Start from`, which copies your defaults or another
-preset of the same kind into the new one. Then every row of the preset's harness,
-including the place, the brief and the handoff. A row your defaults or the preset set
-says so under the row, and a row the preset sets offers `Clear`. Where projects is
+preset of the same kind into the new one. Under that group, once the form is in, **At its
+start** shows what each package adds at the agent's start, a switch where one is
+possible, and a total that follows the switches and the tool the sheet is set to. Your
+own instruction files are a line of their own, outside that total. The part takes the
+place of the Start texts left out row. Options, and a child preset's sheet, keep that
+list as a row. The line under the part says where the list came from, and `Clear` drops
+it. Then every row of the preset's harness, including the place, the brief and the
+handoff. A row your defaults or the preset set says so under the row, and a row the
+preset sets offers `Clear`. Where projects is
 installed, a project preset shows its agent names on a line with no field to edit: the
 names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
 would take (see "Project preset agent names"). The line lists the project's lead and
@@ -5456,6 +5491,28 @@ generates. A launch gives no name when it has neither a comms identity nor a rec
 name, when its session id is unknown, or when another running launch holds that session.
 The `session-titles` component gives Home each saved title by the same claim at
 `order` 25, ahead of typed names from sessions (30) and launch names (50).
+
+**Home's left side.** The `recent-sessions` component (`panel: "left"`, `order` 100) is
+the Recent sessions section under Pinned. It lists the launches of the actor
+`/api/places` reports that have a session id, ten of them, by newest activity (`last_at`,
+else `created_at`, and then no time is shown). `Show all launches` includes workers.
+A session already pinned is not repeated, and an entry a later launch
+resumed is left out. A row shows its mark and name, its last activity's time, then its
+harness, folder, slot and state. A Comms ask from the launch's address shows
+`waiting on you`. A session waiting or about to go cold uses the tool box's words.
+Other live sessions show `working` for 120 seconds after their last message, then `idle`.
+An ended row shows `Resume` where it can be resumed, else the
+launcher's reason. Each row carries `<moxi-ui-pin>`. The section reads `/api/places`
+once, then `/api/sessions` and comms' `/api/mail-state`. It follows launch, running,
+Comms roster and pin changes and reads again when the page is shown.
+
+The `session-pin` component is the launcher's pin kind, `session`, keyed
+`<harness>/<session id>`. With `key` it draws the pinned session's row in Pinned and
+sends `moxi-pin-state`; an ended session stays pinned, greyed, with `Resume` where it
+can. With `find` it sends `moxi-pin-options` for the Pin finder. All its blocks share
+one read of the newest 200 launches with a session. Each refresh looks up pins outside
+that page by session id. Home's Launches rows carry the same `<moxi-ui-pin>` beside `Resume`. It shows
+on hover and focus and draws nothing on the phone.
 
 When a session has no saved title, the desk tool boxes and the phone's Sessions row use
 their own running entry if Home hands them a name or title the launcher reported for that
@@ -5912,9 +5969,9 @@ line or in its own run files, which the sweep removes. These are the exceptions:
 
 | Change | Who writes it | When | Where you see it | Undo |
 |---|---|---|---|---|
-| `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set): `projects["<git root>"].hasTrustDialogAccepted = true` | the launcher | a Claude slot launch with `startup.trust_dialog` on, in a git root (or folder outside any) not yet trusted; never the home folder | the install question; the launch's `trust-seed` event in `moxi launcher log` | leaving it is harmless. To take it out, set that folder's key to false while no Claude session is open (a running session can write its own copy back); the next launch there seeds it again unless the setting is off |
+| `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set): `projects["<git root>"].hasTrustDialogAccepted = true` | the launcher | a Claude slot launch with `startup.trust_dialog` on, in a git root (or folder outside any) not yet trusted; never the home folder | the install choice in Settings and the launch's `trust-seed` event in `moxi launcher log` | leaving it is harmless. To take it out, set that folder's key to false while no Claude session is open (a running session can write its own copy back); the next launch there seeds it again unless the setting is off |
 | the same key | Claude Code, after the launcher presses "Yes, I trust this folder" | the seed missed or was refused and the screen showed, with `startup.trust_dialog` on | the launch's `startup-screen` event | as above |
-| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set): `skipDangerousModePermissionPrompt: true`, the file written out again | Claude Code, after the launcher presses "Yes, I accept" | a `bypassPermissions` slot launch with `startup.bypass_warning` on, when the per-launch key did not keep the warning away | the install question; the launch's `startup-screen` event, which names the file | remove the key; the next bypass session started without the per-launch key shows the warning again. While the setting is on, a later held launch writes it back |
+| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set): `skipDangerousModePermissionPrompt: true`, the file written out again | Claude Code, after the launcher presses "Yes, I accept" | a `bypassPermissions` slot launch with `startup.bypass_warning` on, when the per-launch key did not keep the warning away | the install choice in Settings and the launch's `startup-screen` event, which names the file | remove the key; the next bypass session started without the per-launch key shows the warning again. While the setting is on, a later held launch writes it back |
 
 Nothing goes into Codex's config. Before this release a Codex launch under turns' host, or
 headless, could leave `[projects."<path>"] trust_level = "trusted"` tables in
@@ -6024,14 +6081,11 @@ agent's process `moxi config` refuses a change to them, and the agent asks with
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
 
-The three `startup.*` screen settings are the launcher's install questions. With slots
-installed, `moxi install launcher` asks each once, suggesting no; an answer you gave
-before, a key already set in the config file, is kept and not asked again. With no one at
-the keyboard (a script, or a run inside an agent's session) install leaves them off and
-records nothing, and the Settings page lists them under the launcher's install choices,
-counted by the shell's "install choices to review" line, until you answer them there or
-set them with `moxi config set`. Without slots install doesn't ask them; a later
-`moxi install launcher` with slots installed does.
+The three `startup.*` screen settings are the launcher's install choices. With slots
+installed, `moxi install launcher` records their current values, off by default, and
+keeps any values you've set. If slots is absent, the choices wait until you run
+`moxi install launcher` with slots installed. Change them under the launcher's
+Install choices in Settings or with `moxi config set`.
 
 ## Install
 
@@ -6048,12 +6102,12 @@ uv tool install moxi
 moxi install launcher
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds the launcher beside it, offers each module under Optional links as an extra
-(`--with turns,comms`, say, answers ahead) and, with slots installed, asks the install
-questions under Settings. The repository's
-README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi`
-command and lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds the launcher. The list at the end names the optional links you can add. To add
+specific extras, pass `--with` with a comma-separated list, such as
+`moxi install launcher --with turns,comms`. Pass `--all` to add every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Upgrading
 

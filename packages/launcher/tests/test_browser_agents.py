@@ -190,6 +190,21 @@ def test_all_agents_with_data_cuts_off_no_text_at_any_width(no_pins, ui_contexts
     ui_render(page, module="ui", route="#agents")
 
 
+def test_the_phone_launches_row_fits_the_name_beside_resume(desk, ui_contexts):
+    page, _ = _open(desk, ui_contexts, width=390)
+    page.evaluate("location.hash = '#agents'")
+    row = page.locator('moxi-launcher-launches li[data-request="ended-planner"]')
+    expect(row.get_by_role("link", name="Resume")).to_be_visible()
+    expect(row.locator("moxi-ui-pin")).to_have_css("display", "none")
+    name = row.locator(".name")
+    expect(name).to_have_text("planner")
+    assert name.evaluate("""el => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getClientRects().length === 1;
+    }""")
+
+
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_new_agent_with_a_long_agents_dir_cuts_off_no_text_at_any_width(
@@ -303,6 +318,41 @@ def _start_cost_routes(page, *, defaults=()):
     page.route(COUNT, answer)
 
 
+@pytest.mark.parametrize("use_switch", [True, False], ids=["switch", "name"])
+def test_new_agent_keeps_its_focus_when_the_box_arrives(desk, ui_contexts, use_switch):
+    page = ui_contexts(desk).pages[0]
+    script = "**/m/launcher/prompt.js*"
+    held = []
+    page.route(script, lambda route: held.append(route), times=1)
+    _start_cost_routes(page)
+
+    with page.expect_request(script):
+        page.goto("/m/ui/")
+    _, form = _new_form(page)
+    box = kit.home_prompt(page).locator("textarea")
+    expect(box).to_have_count(0)
+
+    name = form.get_by_label("Name")
+    memory = form.get_by_role("switch", name="Memory")
+    control = memory if use_switch else name
+    if use_switch:
+        expect(memory).to_be_checked()
+    else:
+        name.fill("new")
+    control.focus()
+    expect(control).to_be_focused(timeout=5000)
+
+    held.pop().fallback()
+    expect(box).to_be_visible()
+    expect(control).to_be_focused(timeout=5000)
+    if use_switch:
+        page.keyboard.press("Space")
+        expect(memory).not_to_be_checked()
+    else:
+        page.keyboard.type("-agent")
+        expect(name).to_have_value("new-agent")
+
+
 @pytest.mark.parametrize("place", ["own", "project", "none"])
 def test_new_agent_saves_the_switches_in_each_place(desk, ui_contexts, set_agents_dir, place):
     if place != "none":
@@ -327,6 +377,7 @@ def test_new_agent_saves_the_switches_in_each_place(desk, ui_contexts, set_agent
     assert counted.value.request.post_data_json == {
         "launch": {"values": {"identity": "cost-scout", **expected_project}},
         "own_folder": place == "own",
+        "off": defaults,
     }
     expect(status).to_have_text(re.compile(r"tokens from Moxi$"))
     cost.get_by_role("switch", name="Memory").click()

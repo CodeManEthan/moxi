@@ -686,6 +686,8 @@ def test_a_start_the_supervisor_refuses_is_reported_and_recorded(w, capsys, monk
     assert records[f"resume:{SERVICE}"]["fix"] == f"systemctl --user start -- {SERVICE}"
     assert records[f"resume:{SERVICE}"]["text"] == (
         f"demo: {SERVICE}: `systemctl --user start -- {SERVICE}` failed: Unit is masked.")
+    assert records[f"resume:{SERVICE}"]["problem"] == "Moxi could not restart the demo relay service"
+    assert "fix_command" not in records[f"resume:{SERVICE}"]
     assert w.calls("enable") == []
 
 
@@ -707,7 +709,33 @@ def test_a_start_that_raises_is_recorded_with_its_by_hand_command(w, capsys, mon
                          .read_text())
     assert records[f"resume:{SERVICE}"] | {"at": None} == {
         "text": f"demo: {SERVICE}: RuntimeError: the runner broke",
-        "fix": f"systemctl --user start -- {SERVICE}", "at": None}
+        "fix": f"systemctl --user start -- {SERVICE}", "at": None,
+        "problem": "Moxi could not restart the demo relay service"}
+
+
+@pytest.mark.parametrize(("backend", "name", "unit", "by_hand", "problem"), [
+    ("systemd", "relay", "moxi-demo-relay.socket", "systemctl --user start -- moxi-demo-relay.socket",
+     "Moxi could not restart the demo relay socket"),
+    ("launchd", "socket", "moxi.demo.socket", "launchctl kickstart gui/1000/moxi.demo.socket",
+     "Moxi could not restart the demo socket service"),
+])
+def test_a_failed_restart_names_the_kind_of_unit(w, monkeypatch, backend, name, unit, by_hand,
+                                                 problem):
+    from moxi.doctor import _run
+
+    w.module(DAEMONS=SOCKET)
+    step = _settle.Settle("demo", None, stopped=[
+        units.Stopped("demo", name, unit, backend, marked=True)])
+    monkeypatch.setattr(units, "resume", lambda _record: [
+        units.Acted("demo", name, "start", ok=False,
+                    lines=("start failed", f"start it by hand: {by_hand}"))])
+    _settle._restart(step)
+    key = f"resume:{unit}"
+    row = next(row for row in _run.run(["demo"]) if row.name == f"record {key}")
+    assert row.state == "fail"
+    assert row.problem == problem
+    assert row.fix == f"{by_hand}, then: moxi doctor --clear demo {key}"
+    assert row.fix_command is None
 
 
 def test_resume_records_clear_only_when_the_step_ends_clean(w, capsys, monkeypatch):
@@ -735,12 +763,15 @@ def test_a_resume_record_survives_a_clean_rerun_while_its_unit_is_down(
     w.sup.fail[("start", SERVICE)] = "Unit is masked."
     code, _ = settle(w, capsys, monkeypatch)
     assert code == 1 and not w.active(SERVICE)
-    fix = resume_records()[f"resume:{SERVICE}"]["fix"]
+    record = resume_records()[f"resume:{SERVICE}"]
+    assert record["problem"] == "Moxi could not restart the demo relay service"
+    assert record["fix"] == f"systemctl --user start -- {SERVICE}"
+    assert "fix_command" not in record
     # The re-run the failure line advises: nothing to move, the daemon planned keep.
     del w.sup.fail[("start", SERVICE)]
     code, _ = settle(w, capsys, monkeypatch)
     assert code == 0 and not w.active(SERVICE)
-    assert resume_records()[f"resume:{SERVICE}"]["fix"] == fix
+    assert resume_records()[f"resume:{SERVICE}"] == record
     # Started by hand: the next clean step clears it.
     w.sup.state(SERVICE)["active"] = True
     code, _ = settle(w, capsys, monkeypatch)

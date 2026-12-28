@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- `moxi.proc.memory_kills(scope_path, since)` lists the processes the kernel ended for
+  memory in one scope since a time, read from the system's log on Linux: each with its
+  pid, name, time and whether the scope's own limit, another group's or the whole
+  machine did it. With `unit=` it says whether systemd-oomd ended the unit. Its answer
+  says when the log could not be read or starts later than the time asked for, and on
+  macOS and Windows that there is no such log. `moxi.proc.suggested_cap()` gives the
+  memory limit to suggest for one agent session on this machine (a sixth of its memory,
+  at least 4096 MiB, in steps of 512 MiB, and half of that for swap), or says that none
+  can be made here. Nothing calls either yet but `moxi-dev`, and no setting changes.
+- Doctor explains memory cap, memory gate and registered Python environment problems
+  in plain language, with commands shown separately where they can run on their own.
+  New records of failed service or socket restarts carry their own explanation.
+- The terminal record includes Grok's two switches for reading Claude's files.
+- The install list describes the result of the last question about a module's own
+  items. An unanswered question or a failed setup no longer leaves an earlier yes
+  saying that your settings changed.
+
 - `moxi.terminal.desktop_keyring_locked` reads the default Linux Secret Service
   collection's lock state with a deadline and without starting an unlock prompt.
 - On macOS a run in launchd's own session whose starter has ended is cut off. The first

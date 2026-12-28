@@ -142,7 +142,11 @@ def state(loadout_dir: str | os.PathLike, *, enabled: bool, seconds: float | Non
                    "installed: with repo, a commit reinstalls",
                    "moxi install loadout --with repo", needs="repo")
     if link is None:
-        return Row("loadout", name, "warn", why, "moxi doctor")
+        return Row("loadout", name, "warn", why,
+                   problem="The repo module is installed but loadout cannot use it, so "
+                           "a change to the folder will not reinstall",
+                   fix_words="See why repo will not load",
+                   fix_command=["moxi", "doctor"])
     if not enabled:
         return Row("loadout", name, "off", f"{SETTING} is off, so a commit to the loadout "
                    "folder doesn't reinstall it",
@@ -152,24 +156,27 @@ def state(loadout_dir: str | os.PathLike, *, enabled: bool, seconds: float | Non
         have = registered(link, loadout_dir) if seconds is None else _within(
             seconds, registered, link, loadout_dir)
     except link.Failure as exc:
-        return Row("loadout", name, "warn", f"{unread}: {exc.text}",
-                   "moxi repo git-hooks list")
+        return _unreadable(name, f"{unread}: {exc.text}")
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return Row("loadout", name, "warn", f"{unread}: {_git_failed(exc)}",
-                   "moxi repo git-hooks list")
+        return _unreadable(name, f"{unread}: {_git_failed(exc)}")
     missing = [pid for pid in PIECES if pid not in have]
     if missing:
         return Row("loadout", name, "warn", f"{SETTING} is on, and the git hook "
                    f"piece{'s' * (len(missing) != 1)} {', '.join(missing)} "
                    f"{'are' if len(missing) != 1 else 'is'} not registered, so a commit "
-                   "doesn't reinstall", "moxi loadout install")
+                   "doesn't reinstall",
+                   problem="A commit or a merge that changes the loadout folder does not "
+                           "reinstall it",
+                   fix_words="Register the git hook pieces",
+                   fix_command=["moxi", "loadout", "install"])
     off = [pid for pid in PIECES if have[pid].get("enabled") is False]
     if off:
-        root = _quoted(loadout_dir)
         return Row("loadout", name, "warn", f"the git hook piece{'s' * (len(off) != 1)} "
                    f"{', '.join(off)} {'are' if len(off) != 1 else 'is'} disabled in repo",
-                   " and ".join(f"moxi repo git-hooks enable {root} {pid}" for pid in off)
-                   + f" (or, to stop it: moxi config set loadout {SETTING} false)")
+                   problem="A git hook piece that reinstalls the loadout folder is "
+                           "switched off",
+                   fix_words=_enable_words(len(off)),
+                   fix_command=_enable_command(loadout_dir, off[0]))
     return Row("loadout", name, "ok", "a commit or a merge that changes the loadout folder "
                "reinstalls it")
 
@@ -199,14 +206,29 @@ def _within(seconds: float, fn, *args):
     return value
 
 
-def _quoted(path) -> str:
-    import shlex
-    import sys
+def _unreadable(name: str, detail: str):
+    """The warn row when repo cannot read the work tree, whatever stopped it."""
+    from moxi.doctor import Row
 
-    text = os.fspath(path)
-    if sys.platform == "win32":
-        return f'"{text}"' if " " in text else text
-    return shlex.quote(text)
+    return Row("loadout", name, "warn", detail,
+               problem="Loadout cannot read the git work tree, so it cannot tell "
+                       "whether a change reinstalls",
+               fix_words="List the git hook pieces to see why",
+               fix_command=["moxi", "repo", "git-hooks", "list"])
+
+
+def _enable_words(count: int) -> str:
+    """How to turn a switched-off piece back on, and the setting that stops the reinstall."""
+    turn = ("Turn that piece back on" if count == 1 else
+            "Turn each switched-off piece back on the same way")
+    return (f"{turn}, or turn reinstall on commit off with moxi config set loadout "
+            f"{SETTING} false")
+
+
+def _enable_command(loadout_dir, pid: str) -> list[str]:
+    """The first piece's enable command. Later pieces are the same command with their
+    own id, named in the row's detail; enabling one leaves the others no worse."""
+    return ["moxi", "repo", "git-hooks", "enable", os.fspath(loadout_dir), pid]
 
 
 __all__ = ["INTERFACE", "PIECES", "SETTING", "api", "in_work_tree", "registered", "sync",

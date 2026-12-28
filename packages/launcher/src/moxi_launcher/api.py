@@ -347,6 +347,7 @@ from . import recycle
 from . import scratch
 from . import seat_names
 from . import signin as signin_mod
+from . import skills
 from . import slots
 from . import start_count as start_count_mod
 from . import store
@@ -1179,7 +1180,7 @@ def preview_resolution(request, *, env: Mapping[str, str] | None = None,
     begun = start_preview.launch_start(composition, resolved,
                                        is_fork=bool(_fork_of(request)))
     composed = dataclasses.replace(
-        composition, start_plan=start, launch_start=begun,
+        composition, start_plan=composition.start_plan or start, launch_start=begun,
         warnings=_warnings(resolved, composition) + seat)
     version = launch_resolution.version(unnamed, composed) if preset_book is not None else None
     return composed, version
@@ -1705,7 +1706,7 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
                  presets.MODE_FROM_DEFAULTS, "sources", "filled", REQUESTED_LEFT_OUT,
                  "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD,
-                 lead_mod.LEAD, store.RUN_UNIT)
+                 lead_mod.LEAD, store.RUN_UNIT, skills.WRITING_GIVEN)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork

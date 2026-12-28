@@ -2,21 +2,16 @@
 
 remote runs commands on machines from machines' record. Its far scripts make, mark and
 remove one work directory per run, and `moxi remote sweep` removes stale marked ones. The
-far machine needs only its native shell and tar. With turns installed and `remote` on its
-start list, every session's start reads one line naming `moxi remote run` for a live check
-on a test machine; turns is its optional link.
+far machine needs only its native shell and tar. machines can ask remote's API for
+instructions on running a check on a test machine.
 """
 
-INTERFACES = frozenset()
-API = None
+INTERFACES = frozenset({1})
+API = "moxi_remote.api"
 CLI = "moxi_remote.cli:main"
 SUMMARY = ("Run commands on recorded machines, with work directories that clean up even "
            "when the sender stops")
-OPTIONAL = {
-    "turns": "A line at every session's start naming moxi remote run for a live check on "
-             "a test machine, read while remote is on turns' start list and counted by "
-             "turns' start count before a launch.",
-}
+OPTIONAL = {}
 GATED = {}
 INTERNAL_ENV = {}
 SETTINGS = "settings.toml"

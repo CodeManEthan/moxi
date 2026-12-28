@@ -27,8 +27,11 @@ see whether its launch runs on the `acp` target.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from . import listeners
 
@@ -53,7 +56,7 @@ def instructions(values, *, warn: bool = True) -> str | None:
         return None
 
 
-def answer(event) -> str | None:
+def answer(event) -> str | list | None:
     """The identity block and instructions of a held Codex launch, the launch lines of a
     held ACP launch, or None."""
     if event.event != "start":
@@ -65,11 +68,81 @@ def answer(event) -> str | None:
         if event.harness != "codex" and not _on_acp(event, conn):
             return None
         row = listeners.claim(event, conn)
+        if row is None:
+            return None
+        seat = held_text(row, session_id=getattr(event, "session_id", None) or row.session_id)
+        if row.target == "acp" or getattr(event, "agent_id", None) is not None:
+            return seat
+        return _with_writing(seat, row, listeners.event_env(event), conn)
     finally:
         conn.close()
-    if row is None:
-        return None
-    return held_text(row, session_id=getattr(event, "session_id", None) or row.session_id)
+
+
+@dataclass(frozen=True)
+class WritingAnswer:
+    text: str
+    kept: bool
+    given: bool
+    plan: Any
+
+
+def writing_answer(seat: str, main: Path, text: str | None, pages, drafts_dir: Path | None,
+                   values, env) -> WritingAnswer:
+    """Budget the seat and writing text as one kept answer, before the children's kept
+    answer. Admit the whole main page only if the seat still fits in the plain share
+    it would get after reserving the writing text and the children's instructions."""
+    from . import children, listen_children, skills, start_text
+
+    child_text = children.parent_instructions(listen_children.children_on(values))
+    off = start_text.names(values)
+
+    def plan_for(*parts):
+        length = len("\n\n".join(part for part in parts if part))
+        plan = children.kept_start_plan("codex", length, env=env, off=off)
+        entry = next((e for e in plan.entries if e.name == children.START_ENTRY), None) \
+            if plan is not None else None
+        return plan, entry, length
+
+    if text and text.strip() and len(text) <= skills.WRITING_MAIN_CHARS:
+        rules = skills.writing_start(main, text, pages, drafts_dir)
+        _, entry, _ = plan_for(rules, child_text)
+        if entry is not None and len(seat) <= entry.share:
+            joined = f"{seat}\n\n{rules}"
+            plan, entry, length = plan_for(joined, child_text)
+            if entry is not None and entry.kept_chars == length:
+                return WritingAnswer(joined, kept=True, given=True, plan=plan)
+
+    reference = skills.writing_start(main, None, pages, drafts_dir)
+    joined = f"{seat}\n\n{reference}"
+    plan, entry, length = plan_for(joined, child_text)
+    if entry is not None and entry.kept_chars == length:
+        return WritingAnswer(joined, kept=True, given=False, plan=plan)
+    plan, _, _ = plan_for(child_text)
+    return WritingAnswer(joined, kept=False, given=False, plan=plan)
+
+
+def _with_writing(seat, row, env, conn) -> str | list | None:
+    from . import children, skills, store
+
+    stamp = row.env.get(skills.WRITING_SKILL_ENV)
+    if not stamp or not seat:
+        return seat
+    dirs = json.loads(stamp)
+    skill_dir = Path(dirs["skill_dir"])
+    drafts_dir = Path(dirs["drafts_dir"]) if dirs["drafts_dir"] is not None else None
+    main = skill_dir / skills.SKILL_FILE
+    text = None
+    try:
+        text = main.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning("the writing skill's main page %s can't be read: %s", main, exc)
+    pages, _ = skills.writing_pages(skill_dir)
+    answer = writing_answer(seat, main, text, pages, drafts_dir, row.values, env)
+    if row.values.get(skills.WRITING_GIVEN) is not answer.given:
+        store.add_values(conn, row.request_id, **{skills.WRITING_GIVEN: answer.given})
+    if answer.kept:
+        return [children.kept_api().KeptText(answer.text)]
+    return answer.text
 
 
 def held_text(row, *, session_id: str | None, handoff_dir_of=None,

@@ -145,6 +145,7 @@ def test_the_launches_row_keeps_the_contract_and_shows_a_failure_in_the_error_co
 def test_the_section_is_last_under_its_own_heading_and_counts_today(
         ui_shell, ui_times, ui_browser, ended):
     ui_page = ui_times.context(ui_shell).pages[0]
+    kit.wait_for_day(ui_times.zone)
     seed(ui_shell, "counted")
     ui_page.goto("/m/ui/")
     heading = _component(ui_page).get_by_role("heading")
@@ -165,6 +166,7 @@ def test_the_section_is_last_under_its_own_heading_and_counts_today(
 
 def test_each_launch_shows_its_time_name_how_and_state_word(ui_shell, ui_times, ui_browser, ended):
     ui_page = ui_times.context(ui_shell).pages[0]
+    kit.wait_for_day(ui_times.zone)
     running = seed(ui_shell, "kestrel-lead", live=True, identity="kestrel-lead")
     ended.append(running)
     gone = seed(ui_shell, "kestrel-helper")
@@ -377,6 +379,7 @@ _CLEAR = """rows => rows.map((row) => {
 @pytest.mark.parametrize("width", [1280, 390])
 def test_the_time_never_runs_into_the_name_in_either_clock_or_with_a_date(
         ui_shell, ui_times, ui_browser, width):
+    kit.wait_for_day(ui_times.zone)
     today = seed(ui_shell, "kestrel-lead")
     dated = seed(ui_shell, "kestrel-worker-2", state="spawning",
                  at=datetime.now(timezone.utc) - timedelta(days=400))

@@ -84,9 +84,10 @@ def test_a_missing_manifest_is_empty_and_sets_no_mode(loadout_dir):
     assert m.sections() == (m.user,) and m.user.lists == {}
 
 
-def test_no_global_mode_key_reads_none_so_the_question_is_asked(loadout_dir):
-    assert read("[global]\nfile = 'text.md'\n", loadout_dir).mode is None
-    assert read("[global]\nfile = 'text.md'\n", loadout_dir).global_file == loadout_dir / "text.md"
+def test_no_global_mode_key_leaves_the_global_file_off(loadout_dir):
+    found = read("[global]\nfile = 'text.md'\n", loadout_dir)
+    assert found.mode is None and found.global_mode == "off"
+    assert found.global_file == loadout_dir / "text.md"
     assert read("[global]\nmode = 'managed'\n", loadout_dir).mode == "managed"
 
 

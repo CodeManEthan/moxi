@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- In a cloud session, the notes watcher saves what the session writes whatever branch a
+  notes clone is on, and what an agent commits by hand as well. It saves from a work tree
+  of its own (`notes-trees/` in cloud's state folder) and changes nothing in the clone: no
+  file, index, branch or config. Each clone, and each work tree an agent adds to one, has
+  its own `notes-cloud/<id>` branch. New text is saved whoever brought it, also with a
+  merge, a pull or a cherry-pick. An older text or a missing file changes what is saved
+  only when git did nothing but commit since the last look, so switching branches, pulling
+  or stashing deletes nothing and brings back no older text. When a reset, a stash or an
+  aborted merge undoes a deletion or an older text, the saved note has its earlier text
+  again. An edit of an older text is saved beside the newer one, as `<name>.copy-2.<ext>`.
+  The doctor's `notes watcher` row warns whenever a note has waited two minutes, and at
+  once of anything that keeps one back, such as a refused push or a held file. It names,
+  without a warning, a new note git ignores, which isn't saved, and a note whose older
+  text or missing file didn't count. The environment script's last step removes the
+  watcher's work trees; print and paste the script again to get it. This replaces what the
+  two entries on the notes watcher below say about the id in a clone's git config, a clone
+  on another branch and a commit made by hand.
 - cloud runs git through the core's `moxi.git.run`, so it needs the core version that has
   it. The folder decides the repository, not a `GIT_DIR` in the environment; settings given
   in `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` still reach git.

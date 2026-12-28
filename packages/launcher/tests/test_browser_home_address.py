@@ -130,9 +130,10 @@ def live_after_first(page) -> list[str]:
     return reads
 
 
-def ran(shell, request_id: str, times) -> str:
+def ran(shell, request_id: str, times, page) -> str:
     """When the launch `request_id` ran, as the past session's line says it under `times`."""
-    return f"ran {kit.clock_text(kit.launched(shell, request_id).created_at, times)}"
+    at = kit.launched(shell, request_id).created_at
+    return f"ran {kit.place_time_text(at, times, page)}"
 
 
 def opened(page, path: str):
@@ -145,6 +146,7 @@ def opened(page, path: str):
 
 def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_button(
         page, shell, fake, work_dir, ui_times):
+    kit.wait_for_day(ui_times.zone)
     other = Path(shell.env["HOME"]) / "work" / "picked-up"
     other.mkdir(parents=True, exist_ok=True)
     sid = kit.seed(shell, "picked-up", target="slot", cwd=str(other), by=kit.actor(shell))
@@ -160,7 +162,7 @@ def test_a_resume_address_opens_the_box_on_that_session_and_resumes_on_the_butto
     expect(piece.locator(".where .face")).not_to_contain_text(work_dir.name)
     # The box names the session it is on, and what the press ignores is shown off.
     expect(piece.locator('.box [data-line="past"]')).to_have_text(
-        re.compile(rf"^Session\s*claude · slot 3 · .*picked-up · {re.escape(ran(shell, 'picked-up', ui_times))}$"))
+        re.compile(rf"^Session\s*claude · slot 3 · .*picked-up · {re.escape(ran(shell, 'picked-up', ui_times, page))}$"))
     ui_times.check(piece)
     for control in (".where .face", ".opt"):
         expect(piece.locator(control)).to_be_disabled()
@@ -206,12 +208,14 @@ def test_an_unknown_session_opens_the_box_with_the_button_off(page):
 
 
 def test_a_session_that_cannot_be_resumed_keeps_the_button_off(page, shell, work_dir, ui_times):
+    kit.wait_for_day(ui_times.zone)
     sid = kit.seed(shell, "ran-headless", target="headless", cwd=str(work_dir), by=kit.actor(shell))
     sent = posts(page)
     piece = opened(page, f"/m/ui/box/resume/{sid}")
     expect(piece.locator(".go")).to_be_disabled()
     expect(piece.locator("[data-line=resume]")).to_contain_text("headless")
-    expect(piece.locator('.box [data-line="past"]')).to_contain_text(ran(shell, "ran-headless", ui_times))
+    when = re.escape(ran(shell, "ran-headless", ui_times, page))
+    expect(piece.locator('.box [data-line="past"]')).to_have_text(re.compile(rf" · {when}$"))
     ui_times.check(piece)
     assert sent == []
 
@@ -219,12 +223,14 @@ def test_a_session_that_cannot_be_resumed_keeps_the_button_off(page, shell, work
 def test_a_terminal_session_copies_the_resume_and_sends_the_box(context, shell, work_dir, ui_times):
     _copying.ready_copying(context)
     page = context.pages[0]
+    kit.wait_for_day(ui_times.zone)
     sid = kit.seed(shell, "in-a-terminal", target="terminal", cwd=str(work_dir), by=kit.actor(shell))
     sent = posts(page)
     piece = opened(page, f"/m/ui/box/resume/{sid}")
     expect(piece.locator(".go")).to_have_text("Copy resume")
     expect(piece.locator(".more")).to_have_count(0)
-    expect(piece.locator('.box [data-line="past"]')).to_contain_text(ran(shell, "in-a-terminal", ui_times))
+    when = re.escape(ran(shell, "in-a-terminal", ui_times, page))
+    expect(piece.locator('.box [data-line="past"]')).to_have_text(re.compile(rf" · {when}$"))
     ui_times.check(piece)
     assert sent == []
     piece.locator("textarea").fill("Carry the notes.")
@@ -637,13 +643,14 @@ def all_posts(page) -> list[str]:
 
 def test_an_earlier_launchs_address_shows_what_runs_and_sends_nothing_before_the_press(
         page, shell, fake, work_dir, ui_times):
+    kit.wait_for_day(ui_times.zone)
     piece = seat_picked(page, shell, "plain")
     request_id = headless_launch(page, shell, piece, BRIEF, harm=True)
     sent = all_posts(page)
     piece = opened(page, f"/m/ui/box/again/{request_id}")
     expect(piece.locator("[data-box=again]")).to_be_visible()
     expect(piece.locator('.box [data-line="past"]')).to_have_text(
-        re.compile(rf"^Run again\s*claude · headless · .*{re.escape(ran(shell, request_id, ui_times))}$"))
+        re.compile(rf"^Run again\s*claude · headless · .*{re.escape(ran(shell, request_id, ui_times, page))}$"))
     ui_times.check(piece)
     runs = piece.locator("[data-again]")
     expect(runs.locator("[data-prompt]")).to_have_text(BRIEF)

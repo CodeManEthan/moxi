@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove remote's session start text, start count entry and `turns` extra. machines
+  gets the `moxi remote run` instructions through remote's interface 1. A preset
+  naming `machines` in `start_text_off` now gets no text on the machines.
 - Answer turns' start count: `moxi_remote.start:preview`, in the group
   `moxi.turns.start_previews`, gives the start line the session's start would get and
   changes nothing. It needs a turns of interface 16 and gives nothing without one.
