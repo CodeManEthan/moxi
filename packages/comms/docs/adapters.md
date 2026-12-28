@@ -470,9 +470,9 @@ moxi comms claude --name NAME [--scope SCOPE | --global] [--director NAME]...
                   (--brief TEXT | --brief-file F) [--dry-run] [-- CLAUDE FLAGS]
 ```
 
-`--headless` runs the session with nobody in it, through Moxi turns' Claude host,
-`moxi-turns-claude-host` (from the environment's own scripts, never PATH). The wrapper
-binds the name as for any launch, then execs the host:
+On Linux and macOS, `--headless` runs the session with nobody in it through Moxi turns'
+Claude host, `moxi-turns-claude-host` (from the environment's own scripts, never PATH).
+The wrapper binds the name as for any launch, then execs the host:
 `moxi-turns-claude-host --cwd <cwd> --session-id <id> -- <turns' plugins> <claude flags> -n <label>`.
 The host runs each turn as one `claude -p` run that continues the session by its id, so a
 person can open it later with `claude --resume <id>`, and keeps the session's turns
