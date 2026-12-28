@@ -6,6 +6,8 @@
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if
   four takes produce no matching pair.
+- Start each Chromium screenshot context with one shell load, after fixing its clock.
+
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep
   the launch spot mounted when Home switches layouts.
 

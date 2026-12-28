@@ -4,6 +4,9 @@
 
 - Local launches with `writing_skill` ask agents to read the applicable rules before
   saving new drafts, committing, or writing to code sites with `gh` or `glab`.
+- When you add a project with a lead or change its lead, Projects offers to save the
+  lead's context warning and self-restart settings in its seat. A terminal launch
+  that types the lead's name with `--identity` points you to `--seat`.
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
   fleet lead text with the seat's own instructions. The launcher warns if it has
   no way to deliver the text.
