@@ -659,6 +659,66 @@ def test_a_config_that_cant_be_read_is_a_reason_and_no_line(settings_file):
     assert problems[0].startswith("memory: its own entries can't be read: ")
 
 
+def test_auto_memory_settings_lookup_leaves_codex_archives_alone(
+        settings_file, tmp_path, monkeypatch):
+    write_settings(settings_file, {"theme": "dark"})
+    codex_home = tmp_path / "codex-account"
+    archive = codex_home / "archived_sessions"
+    archive.mkdir(parents=True)
+    env = dict(os.environ, CODEX_HOME=str(codex_home))
+    walk = os.walk
+
+    def check_walk(top, *args, **kw):
+        assert not os.path.samefile(top, archive), "settings lookup walked the Codex archive"
+        return walk(top, *args, **kw)
+
+    monkeypatch.setattr(os, "walk", check_walk)
+    assert own(env) == [READING, AUTO_ON]
+    assert setup.set_auto_memory(env, on=False) == (os.path.realpath(settings_file), True)
+    out = io.StringIO()
+    assert setup.teardown(out=out, env=env) == 0
+    assert settings_file in out.getvalue()
+
+
+def test_auto_memory_uses_the_claude_profile_from_the_given_env(settings_file, tmp_path):
+    write_settings(settings_file, {"theme": "dark"})
+    before = bytes_of(settings_file)
+    second = tmp_path / "second-profile" / "settings.json"
+    write_settings(str(second), {"autoMemoryEnabled": False})
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(second.parent))
+    assert own(env) == [READING, AUTO_OFF]
+    assert setup.set_auto_memory(env, on=True) == (os.path.realpath(second), True)
+    assert json.loads(second.read_bytes()) == {"autoMemoryEnabled": True}
+    out = io.StringIO()
+    assert setup.teardown(out=out, env=env) == 0
+    assert str(second) in out.getvalue()
+    assert bytes_of(settings_file) == before
+
+
+def test_auto_memory_explains_when_the_claude_home_cant_be_found(monkeypatch, capsys, person):
+    from moxi import harnesses
+
+    own_dir = harnesses.own_dir
+    reason = "nothing places the home folder"
+
+    def find_home(name, env):
+        if name == "claude":
+            raise LookupError(reason)
+        return own_dir(name, env)
+
+    monkeypatch.setattr(harnesses, "own_dir", find_home)
+    shown = person("y")
+    out = io.StringIO()
+    assert setup.auto_memory(out, os.environ)
+    assert shown == [] and reason in out.getvalue()
+    reading, row = own()
+    assert reading == READING and reason in row[2] and row[3:] == ("", None, None)
+    code, _, err = follow(capsys, "moxi memory auto-memory disable")
+    assert code == 1 and reason in err
+    out = io.StringIO()
+    assert setup.teardown(out=out) == 0 and reason in out.getvalue()
+
+
 def test_reading_the_list_starts_nothing_and_opens_neither_index_nor_transcript(
         spawned, settings_file, monkeypatch, tmp_path):
     write_settings(settings_file, {"theme": "dark"})

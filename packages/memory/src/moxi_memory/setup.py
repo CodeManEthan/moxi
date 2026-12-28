@@ -238,13 +238,15 @@ class NoClaudeCode(Exception):
     """This machine shows no sign of Claude Code; the text names where it was looked for."""
 
 
-def _settings_file(env) -> str:
-    from moxi_sessions import api
+def _settings_file(env: Mapping[str, str]) -> str:
+    from moxi import harnesses
 
-    for item in api.retention(env):
-        if item.harness == "claude" and item.file:
-            return item.file
-    raise Unreadable("Claude Code's settings file is not known")
+    try:
+        claude_dir = harnesses.own_dir("claude", env)
+    except LookupError as exc:
+        raise Unreadable(f"Can't find Claude Code's settings file. {exc}") from None
+    assert claude_dir is not None  # Claude Code's shipped entry gives a default.
+    return str(claude_dir / "settings.json")
 
 
 def _load(path: str) -> dict | None:
@@ -350,9 +352,13 @@ def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
 
     try:
         path = _settings_file(env)
-        if _no_claude_code(path):
-            return True
-        target = os.path.realpath(path)
+    except Unreadable as exc:
+        _say(out, str(exc))
+        return True
+    if _no_claude_code(path):
+        return True
+    target = os.path.realpath(path)
+    try:
         data = _load(target)
     except Unreadable:
         return True
@@ -418,19 +424,19 @@ def auto_memory_line(env: Mapping[str, str]):
     Claude Code."""
     from moxi.choices import YOURS, Choice
 
-    if off_by_variable(env):
-        try:
-            if _no_claude_code(_settings_file(env)):
-                return None
-        except Unreadable:
-            pass
-        return Choice(MODULE, YOURS, f"Claude Code's auto memory is off while "
-                                     f"{AUTO_MEMORY_ENV} is set", "")
+    off_words = (f"Claude Code's auto memory is off while {AUTO_MEMORY_ENV} is set"
+                 if off_by_variable(env) else "")
     try:
         path = _settings_file(env)
-        if _no_claude_code(path):
-            return None
-        target = os.path.realpath(path)
+    except Unreadable as exc:
+        words = f"{off_words}. {exc}" if off_words else f"Claude Code's auto memory can't be told: {exc}"
+        return Choice(MODULE, YOURS, words, "")
+    if _no_claude_code(path):
+        return None
+    if off_words:
+        return Choice(MODULE, YOURS, off_words, "")
+    target = os.path.realpath(path)
+    try:
         data = _load(target)
     except Unreadable as exc:
         return Choice(MODULE, YOURS, f"Claude Code's auto memory can't be told: {exc}", "")
@@ -609,8 +615,9 @@ def teardown(*, out: TextIO | None = None, env: Mapping[str, str] | None = None)
     env = os.environ if env is None else env
     try:
         where = f" ({_settings_file(env)})"
-    except Unreadable:
-        where = ""
+    except Unreadable as exc:
+        _say(out, f"Claude Code's settings are left as they are. {exc}")
+        return 0
     _say(out, f"Claude Code's settings{where} are left as they are. If setup turned auto "
               f"memory off, it stays off; set {AUTO_MEMORY_KEY} to true there to turn it "
               "back on.")
