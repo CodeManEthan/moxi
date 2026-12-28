@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, Loadout can recover its project skill junctions in `.agents/skills`
+  if its record of the junction is lost.
 - Muse keeps reading a project-owned skill in `.claude/skills` on later installs,
   including after you switch the skill from Claude to Muse.
 - If you use Muse, the next `moxi loadout install` places your skills, agents,

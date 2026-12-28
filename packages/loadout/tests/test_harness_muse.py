@@ -121,6 +121,37 @@ def test_muse_and_codex_read_a_shared_project_dir_named_for_another_tool(project
     assert set(ledger.read()["placed"]) == {place.target_key(shared)}
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junctions")
+def test_shared_project_skill_junction_is_kept_when_loadout_loses_its_record(
+        project_skills, loadout):
+    root, select = project_skills
+    select("codex", "muse")
+    config.set_value("moxi", "skills.form", "link", by="test")
+    config.set_value("loadout", "project_folders", {"codex": {"skills": ".agents/skills"}},
+                     by="test")
+    shared = root / ".agents" / "skills" / "review"
+    key = place.target_key(shared)
+    installed = install.install()
+    assert installed.code == 0, installed.text()
+    assert shared.is_junction()
+    before = shared.lstat()
+    data = ledger.read()
+    del data["placed"][key]
+    ledger.write(data)
+
+    for result in (install.status, install.install, install.status):
+        outcome = result()
+        assert outcome.code == 0, outcome.text()
+        rows = _project_rows(outcome)
+        assert rows["codex"].target == str(shared)
+        assert rows["muse"].target == str(shared)
+        assert rows["muse"].reason == f"muse reads this project skill at {shared}"
+    assert shared.is_junction() and shared.resolve() == loadout / "skills" / "review"
+    assert shared.lstat().st_mtime_ns == before.st_mtime_ns
+    assert key in ledger.read()["placed"]
+    assert not (root / ".codex" / "skills").exists()
+
+
 @pytest.mark.parametrize("toward_shared", [True, False])
 @pytest.mark.parametrize("obstacle", ["clear", "occupant", "cutoff", "scope", "lost-record",
                                       "update"])

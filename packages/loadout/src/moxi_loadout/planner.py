@@ -947,8 +947,10 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
                 raise _BadSource(f"clash: {found[0]} and {found[1]}")
             mine = found[0] if found else mine
         theirs = _theirs(machine, root, kind, name)
+        shared = Path(root) / _SHARED_SKILLS / name if root is not None and kind == "skill" else None
         real = [t for t in theirs if t.exists() and not t.is_symlink()
-                and not (t.is_junction() and place.target_key(t) in plan.ledger["placed"])
+                and not (t.is_junction() and (t == shared
+                                             or place.target_key(t) in plan.ledger["placed"]))
                 and not _copied_by_loadout(plan, t)]
         if os.path.lexists(mine) and real:
             raise _BadSource(f"clash: {mine} and the project's own {real[0]}")
