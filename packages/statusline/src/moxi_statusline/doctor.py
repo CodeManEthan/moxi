@@ -29,7 +29,6 @@ from . import module as announcement
 from .fields import RESERVED
 
 MODULE = "statusline"
-INSTALL = "moxi install statusline"
 
 
 def rows() -> list[Row]:
@@ -43,7 +42,9 @@ def rows() -> list[Row]:
         show = list(settings.schema().keys["show"].default)
         out.append(Row(MODULE, "config", "warn",
                        f"{exc}; the rows below read the default show",
-                       "moxi config statusline check"))
+                       problem="Moxi could not load the status line settings",
+                       fix_words="Check the status line settings and correct the reported error",
+                       fix_command=["moxi", "config", MODULE, "check"]))
     items = [item for item in show if item not in RESERVED]
     out.insert(0, command_row())
     out.append(bytecode_row(items))
@@ -65,7 +66,9 @@ def command_row() -> Row:
     try:
         doc = switch.read()
     except Refused as exc:
-        return Row(MODULE, "command", "warn", f"{exc}; its status line can't be checked")
+        return Row(MODULE, "command", "warn", f"{exc}; its status line can't be checked",
+                   problem="Moxi could not read Claude Code's settings to check the status line",
+                   fix_words="Fix the reported error and check the status line again")
     current = doc.data.get(switch.KEY)
     if current is None:
         return Row(MODULE, "command", "ok", "Claude Code sets no status line",
@@ -73,13 +76,18 @@ def command_row() -> Row:
     command = switch.command_of(current)
     if command is None:
         return Row(MODULE, "command", "warn",
-                   f"Claude Code's statusLine in {doc.path} has no command")
+                   f"Claude Code's statusLine in {doc.path} has no command",
+                   problem="Claude Code's status line has no command to run",
+                   fix_words="Set a command for the status line in Claude Code's settings")
     path = switch.moxis_path(current)
     if path is not None:
         if not (os.path.isfile(path) and os.access(path, os.X_OK)):
             return Row(MODULE, "command", "fail",
                        f"Claude Code's status line runs {path}, which is not an "
-                       f"executable here", "moxi statusline use")
+                       f"executable here",
+                       problem="Claude Code cannot run the Moxi status line at its configured path",
+                       fix_words="Point Claude Code at the current Moxi status line",
+                       fix_command=["moxi", MODULE, "use"])
         try:
             here = switch.render_path()
         except FileNotFoundError:
@@ -87,7 +95,10 @@ def command_row() -> Row:
         if here is not None and os.path.realpath(here) != os.path.realpath(path):
             return Row(MODULE, "command", "warn",
                        f"Claude Code's status line runs another environment's render, "
-                       f"{path}", "moxi statusline use")
+                       f"{path}",
+                       problem="Claude Code's status line runs from a different Moxi installation",
+                       fix_words="Point Claude Code at the current Moxi status line",
+                       fix_command=["moxi", MODULE, "use"])
         if switch._WINDOWS and command != switch.render_command(path):
             from . import shell
 
@@ -95,7 +106,10 @@ def command_row() -> Row:
             return Row(MODULE, "command", "warn",
                        f"Claude Code's status line runs {path} in a form written for "
                        f"another shell than the one it runs a line with here ({kind}), "
-                       f"so the line shows nothing", "moxi statusline use")
+                       f"so the line shows nothing",
+                       problem="The status line command is written for a different shell",
+                       fix_words="Rewrite Moxi's status line command for Claude Code's current shell",
+                       fix_command=["moxi", MODULE, "use"])
         return Row(MODULE, "command", "ok", f"Moxi's line, {path}")
     try:
         words = shlex.split(command)
@@ -110,7 +124,10 @@ def command_row() -> Row:
     if found is None:
         return Row(MODULE, "command", "warn",
                    f"Claude Code's status line is your own, and its command's first word, "
-                   f"{first}, doesn't resolve to an executable")
+                   f"{first}, doesn't resolve to an executable",
+                   problem="Moxi could not find the program your custom status line runs",
+                   fix_words="Point the status line command in Claude Code's settings "
+                             "at an executable program")
     return Row(MODULE, "command", "ok", f"your own line; {first} resolves to {found}")
 
 
@@ -129,7 +146,10 @@ def bytecode_row(items: list[str]) -> Row:
     shown = ", ".join(stale[:5]) + (f" and {len(stale) - 5} more" if len(stale) > 5 else "")
     return Row(MODULE, "bytecode", "warn",
                f"no current .pyc for {len(stale)} of the {len(sources)} modules a render "
-               f"loads ({shown}), so each render compiles them again", INSTALL)
+               f"loads ({shown}), so each render compiles them again",
+               problem="The status line recompiles some of its code each time it runs",
+               fix_words="Install statusline to compile the code it loads",
+               fix_command=["moxi", "install", MODULE])
 
 
 def sample_row(floor=None) -> Row:
@@ -141,7 +161,10 @@ def sample_row(floor=None) -> Row:
     try:
         done = render(sample.payload())
     except PreviewError as exc:
-        return Row(MODULE, "sample render", "fail", str(exc), INSTALL)
+        return Row(MODULE, "sample render", "fail", str(exc),
+                   problem="Moxi could not finish a sample status line render",
+                   fix_words="Reinstall statusline, then try the preview again",
+                   fix_command=["moxi", "install", MODULE])
     if floor is None:
         from moxi.doctor import floor_ms
 
@@ -153,7 +176,10 @@ def sample_row(floor=None) -> Row:
     if done.ms > budget:
         return Row(MODULE, "sample render", "warn",
                    detail + "; a busy machine runs it slower, so check again when it is "
-                   "quiet", "moxi statusline preview")
+                   "quiet",
+                   problem="The status line took longer than expected to render the sample",
+                   fix_words="Preview the status line again when the machine is quiet",
+                   fix_command=["moxi", MODULE, "preview"])
     return Row(MODULE, "sample render", "ok", detail)
 
 
@@ -183,7 +209,9 @@ def show_row(items: list[str]) -> Row:
         return Row(MODULE, "show", "ok", "every module item in show has a segment")
     return Row(MODULE, "show", "warn",
                f"these items show nothing: {', '.join(missing)}",
-               "moxi config statusline set show ...")
+               problem="Some configured status line items have no segment to display",
+               fix_words="Pass the items you want to keep as a TOML list to "
+                         "moxi config set statusline show")
 
 
 def names_row() -> Row:
@@ -193,4 +221,7 @@ def names_row() -> Row:
                    "base field")
     return Row(MODULE, "module names", "warn",
                f"installed modules named like a base field, which the line shows in their "
-               f"place: {', '.join(clash)}")
+               f"place: {', '.join(clash)}",
+               problem="A built-in status line item hides a module with the same name",
+               fix_words="If you maintain the module, give it a name that differs "
+                         "from the built-in items")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Doctor warnings and failures describe the status line problem in plain words
+  and give a fix. Commands that run as shown can be copied on their own.
+  The Modules page has a short description of statusline.
+
 - A first install sets Moxi's status line when Claude Code has none. It asks before
   previewing or replacing a line of your own. The install list shows whose line
   Claude Code uses and gives the command to change it. Switching keeps a place for

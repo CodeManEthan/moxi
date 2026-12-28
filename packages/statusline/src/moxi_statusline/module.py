@@ -5,6 +5,7 @@ API = None
 CLI = "moxi_statusline.cli:main"
 SUMMARY = ("A Claude Code status line: your directory, branch, model and context, with the "
            "figures installed modules add.")
+SHORT_SUMMARY = "a status line for Claude Code"
 OPTIONAL = {"ui": "the status line page: pick, order and preview the line"}
 GATED = {}
 INTERNAL_ENV = {}

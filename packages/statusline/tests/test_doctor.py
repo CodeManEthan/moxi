@@ -27,6 +27,8 @@ def test_a_config_that_cant_be_read_is_one_warn_row_and_the_rest_read_the_defaul
     assert rows[1].name == "config"
     assert rows[1].state == "warn"
     assert "'row' first" in rows[1].detail
+    assert rows[1].problem == "Moxi could not load the status line settings"
+    assert rows[1].fix_command == "moxi config statusline check"
     assert [r.name for r in rows[2:]] == ["bytecode", "sample render", "show",
                                           "module names"]
 
@@ -37,7 +39,8 @@ def test_the_sample_render_against_the_budget():
     assert "the budget is 30000.0 ms (3 times the 10000.0 ms start" in row.detail
     row = doctor.sample_row(floor=0.001)
     assert row.state == "warn"
-    assert row.fix == "moxi statusline preview"
+    assert row.problem == "The status line took longer than expected to render the sample"
+    assert row.fix_command == "moxi statusline preview"
 
 
 def test_the_sample_render_fails_when_the_command_is_not_installed(monkeypatch):
@@ -47,6 +50,8 @@ def test_the_sample_render_fails_when_the_command_is_not_installed(monkeypatch):
     row = doctor.sample_row(floor=10.0)
     assert row.state == "fail"
     assert "moxi-statusline-nothing is not installed" in row.detail
+    assert row.problem == "Moxi could not finish a sample status line render"
+    assert row.fix_command == "moxi install statusline"
 
 
 def test_show_items_with_nothing_behind_them(seen):
@@ -58,6 +63,9 @@ def test_show_items_with_nothing_behind_them(seen):
     assert "beta (no status line segment)" in row.detail
     assert "nosuchmodule (not installed)" in row.detail
     assert "alpha" not in row.detail
+    assert row.problem == "Some configured status line items have no segment to display"
+    assert "moxi config set statusline show" in row.fix_words
+    assert row.fix_command is None
 
 
 def test_an_installed_module_named_like_a_base_field(seen):
@@ -66,6 +74,8 @@ def test_an_installed_module_named_like_a_base_field(seen):
     row = doctor.names_row()
     assert row.state == "warn"
     assert row.detail.endswith(": branch")
+    assert row.problem == "A built-in status line item hides a module with the same name"
+    assert row.fix_command is None
 
 
 # -- the statusLine command ------------------------------------------------------------
@@ -82,6 +92,14 @@ def test_no_status_line_is_ok():
     row = doctor.command_row()
     assert (row.name, row.state, row.detail) == ("command", "ok",
                                                  "Claude Code sets no status line")
+
+
+def test_a_status_line_without_a_command_warns():
+    _line(" ")
+    row = doctor.command_row()
+    assert row.state == "warn" and "has no command" in row.detail
+    assert row.problem == "Claude Code's status line has no command to run"
+    assert row.fix_command is None
 
 
 def test_moxis_line_here_is_ok():
@@ -104,8 +122,10 @@ def test_moxis_line_written_for_the_other_shell_warns(monkeypatch):
         monkeypatch.setattr(shell, "find", lambda env=None, now=now: shell.Shell(
             now, ("bash", "-c") if now == "bash" else shell.POWERSHELL))
         row = doctor.command_row()
-        assert (row.state, row.fix) == ("warn", "moxi statusline use"), row.detail
+        assert row.state == "warn", row.detail
         assert f"another shell than the one it runs a line with here ({now})" in row.detail
+        assert row.problem == "The status line command is written for a different shell"
+        assert row.fix_command == "moxi statusline use"
         _line(switch.render_command(kind=now))
         assert doctor.command_row().state == "ok"
 
@@ -117,7 +137,8 @@ def test_moxis_line_at_a_path_that_is_gone_fails():
     assert row.detail == ("Claude Code's status line runs "
                           "/gone/env/bin/moxi-statusline-render, which is not an "
                           "executable here")
-    assert row.fix == "moxi statusline use"
+    assert row.problem == "Claude Code cannot run the Moxi status line at its configured path"
+    assert row.fix_command == "moxi statusline use"
 
 
 def test_moxis_line_in_another_env_warns(tmp_path):
@@ -128,6 +149,8 @@ def test_moxis_line_in_another_env_warns(tmp_path):
     _line(str(other))
     row = doctor.command_row()
     assert row.state == "warn" and "another environment's render" in row.detail
+    assert row.problem == "Claude Code's status line runs from a different Moxi installation"
+    assert row.fix_command == "moxi statusline use"
 
 
 def test_an_own_line_is_checked_by_its_first_word(tmp_path, monkeypatch):
@@ -149,8 +172,13 @@ def test_an_own_line_is_checked_by_its_first_word(tmp_path, monkeypatch):
     _line(str(tmp_path / "missing.sh"))
     row = doctor.command_row()
     assert row.state == "warn" and "doesn't resolve" in row.detail
+    assert row.problem == "Moxi could not find the program your custom status line runs"
+    assert row.fix_command is None
     _line("no-such-command-anywhere")
-    assert doctor.command_row().state == "warn"
+    row = doctor.command_row()
+    assert row.state == "warn"
+    assert row.problem == "Moxi could not find the program your custom status line runs"
+    assert row.fix_command is None
 
 
 def test_settings_that_cant_be_read_warn():
@@ -159,3 +187,5 @@ def test_settings_that_cant_be_read_warn():
     path.write_text("{bad")
     row = doctor.command_row()
     assert row.state == "warn" and "can't be checked" in row.detail
+    assert row.problem == "Moxi could not read Claude Code's settings to check the status line"
+    assert row.fix_command is None
