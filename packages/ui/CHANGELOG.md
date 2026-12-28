@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On the right side, three or more count tiles keep their figures on one line and their
+  captions on one line, and each label stays whole. A feed line's harness mark stays
+  beside its title.
+
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep
   the launch spot mounted when Home switches layouts.
 
