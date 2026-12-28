@@ -1,0 +1,17 @@
+{
+  "tip": "daae98b4b3e6b74df5ae5e10cecb64b85731d3fe",
+  "base": "f22247caff054e7fe549e37abea0d613f6fb2f29",
+  "command": "uv run --locked moxi-dev check --base f22247caff054e7fe549e37abea0d613f6fb2f29",
+  "exit": 0,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44
+  },
+  "duration_s": 615,
+  "notes": "All static steps and the turns suite passed (7801 passed, 44 skipped), browser tests included. git is 2.43.0 (git-core PPA blocked); memory not capped (no systemd user manager)."
+}
