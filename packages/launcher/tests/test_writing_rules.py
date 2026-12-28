@@ -127,3 +127,200 @@ def test_new_sessions_sweep_old_marks(world):
     assert not old.parent.exists()
     assert writing_rules._has_read(current, world.page)
     assert writing_rules._has_read(new, world.page)
+
+
+def write(world, path, **kwargs):
+    return call(world, tool="Write", given={"file_path": str(path), "content": "Plain words."},
+                **kwargs)
+
+
+def read(world, path, **kwargs):
+    return call(world, given={"file_path": str(path)}, **kwargs)
+
+
+def bash(world, command, **kwargs):
+    return call(world, tool="Bash", given={"command": command}, **kwargs)
+
+
+def quote(path):
+    return f'"{path.as_posix()}"'
+
+
+def launch(world, *, given=True):
+    from moxi_launcher import listeners, store
+
+    world.env[listeners.REQUEST_ENV] = "sample-request"
+    conn = store.connect(env=world.env)
+    try:
+        store.insert(conn, request_id="sample-request", by="operator", harness="claude",
+                     target="headless", cwd=str(world.main.parent),
+                     values={skills.WRITING_GIVEN: given}, argv=(), env=world.env,
+                     posture="go", session_id="s1")
+        store.learn_session(conn, "sample-request", "learned", source="resume")
+    finally:
+        conn.close()
+
+
+def refusal(request):
+    answer = writing_rules.judge(request)
+    return "" if answer is None else answer.reason
+
+
+def test_session_without_stamp_has_no_stop_or_marks(world):
+    world.env.pop(skills.WRITING_SKILL_ENV)
+    assert not writing_rules.on_for(world.env)
+    assert not refusal(read(world, world.main))
+    assert not refusal(write(world, world.drafts_dir / "field-notes" / "entry.md"))
+    assert not writing_rules._mark_dir("s1", None, world.env).exists()
+
+
+def test_draft_writes_require_the_page_and_main_rules(world):
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    message = refusal(write(world, path))
+    assert str(world.main) in message
+    assert str(world.page) in message
+    assert not refusal(read(world, world.page))
+    assert str(world.main) in refusal(write(world, path))
+    assert not refusal(read(world, world.main))
+    assert not refusal(write(world, path))
+
+
+def test_giving_main_only_counts_for_the_launchs_main_agent(world):
+    launch(world)
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    for session_id in ("s1", "learned"):
+        request = write(world, path, session_id=session_id)
+        message = refusal(request)
+        assert str(world.page) in message
+        assert str(world.main) not in message
+    for session_id, agent_id in (("s1", "worker"), ("inherited", None)):
+        scope = {"session_id": session_id, "agent_id": agent_id}
+        request = write(world, path, **scope)
+        assert str(world.main) in refusal(request)
+        assert not refusal(read(world, world.main, **scope))
+        assert not refusal(read(world, world.page, **scope))
+        assert not refusal(request)
+
+
+def test_false_given_record_and_compaction(world):
+    launch(world, given=False)
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    assert str(world.main) in refusal(write(world, path))
+    assert not refusal(read(world, world.main))
+    assert not refusal(read(world, world.page))
+    assert not refusal(write(world, path))
+    writing_rules.on_ready(SimpleNamespace(source="compact", session_id="s1", env=world.env))
+    assert str(world.main) in refusal(write(world, path))
+    assert str(world.page) in refusal(write(world, path))
+
+
+def test_existing_uncovered_drafts_are_free(world):
+    existing = world.drafts_dir / "loose.md"
+    existing.touch()
+    old_dir = world.drafts_dir / "old"
+    old_dir.mkdir()
+    elsewhere = world.drafts_dir.parent / "another-project" / "drafts" / "entry.md"
+    assert not refusal(write(world, existing))
+    assert not refusal(write(world, old_dir / "entry.md"))
+    assert not refusal(write(world, elsewhere))
+    assert not refusal(bash(world, f"mv {quote(existing)} {quote(existing.with_name('renamed.md'))}"))
+    assert not refusal(bash(world, f"mv {quote(existing)} {quote(elsewhere)}"))
+    page_target = world.drafts_dir / "field-notes" / "entry.md"
+    assert str(world.page) in refusal(bash(world, f"mv {quote(existing)} {quote(page_target)}"))
+
+
+def test_new_drafts_need_a_page_dir(world):
+    existing = world.drafts_dir.parent / "incoming.md"
+    existing.touch()
+    for path in ("loose.md", "field-notes", "misspelled/entry.md"):
+        message = refusal(write(world, world.drafts_dir / path))
+        assert "has no page folder" in message
+        assert "field-notes" in message
+    assert "has no page folder" in refusal(bash(
+        world, f"cp {quote(existing)} {quote(world.drafts_dir)}"))
+    assert "has no page folder" in refusal(bash(
+        world, f"mkdir {quote(world.drafts_dir / 'misspelled')}"))
+    assert str(world.page) in refusal(bash(
+        world, f"mkdir {quote(world.drafts_dir / 'field-notes')}"))
+
+
+def test_shell_reads_do_not_stop_but_redirection_does(world):
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    assert not refusal(bash(world, f"cat {quote(path)}"))
+    assert not refusal(bash(world, f"rg words {quote(path)}"))
+    assert str(world.page) in refusal(bash(world, f"printf text > {quote(path)}"))
+
+
+def test_a_shell_call_cannot_read_and_write_together(world):
+    launch(world)
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    command = f"cat {quote(world.page)}; echo draft > {quote(path)}"
+    assert str(world.page) in refusal(bash(world, command))
+    assert not writing_rules._has_read(writing_rules._mark_dir("s1", None, world.env), world.page)
+    assert not refusal(bash(world, f"cat {quote(world.page)}"))
+    assert str(world.page) in refusal(bash(world, command))
+    assert not refusal(bash(world, f"echo draft > {quote(path)}"))
+
+
+@pytest.mark.parametrize(("harness", "tool", "path_key", "text_key"), [
+    ("antigravity", "write_file", "file_path", "content"),
+    ("claude", "Edit", "file_path", "new_string"),
+    ("copilot", "Write", "path", "file_text"),
+    ("grok", "write", "file_path", "content"),
+    ("muse", "write_file", "path", "content"),
+    ("opencode", "write", "path", "content"),
+    ("pi", "write", "path", "content"),
+])
+def test_write_tools_ask_for_draft_pages(world, harness, tool, path_key, text_key):
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    request = call(world, harness, tool, given={path_key: str(path), text_key: "words"})
+    assert str(world.page) in refusal(request)
+
+
+@pytest.mark.parametrize(("harness", "tool"), [("codex", "apply_patch"), ("opencode", "patch")])
+def test_patch_asks_for_all_the_draft_pages_it_adds(world, harness, tool):
+    path = world.drafts_dir / "field-notes" / "entry.md"
+    patch = f"*** Begin Patch\n*** Add File: {path}\n+words\n*** End Patch\n"
+    assert str(world.page) in refusal(call(world, harness, tool, given={"command": patch}))
+
+
+def test_draft_paths_follow_the_system_case_rules(world):
+    import sys
+
+    path = world.drafts_dir / "FIELD-NOTES" / "entry.md"
+    expected = str(world.page) if os.name == "nt" or sys.platform == "darwin" else "no page folder"
+    assert expected in refusal(write(world, path))
+
+
+def test_other_places_only_do_not_guard_drafts(world):
+    other = world.main.parent / "other.md"
+    other.write_text("---\nplace: tool Example\n---\nWords.\n", encoding="utf-8")
+    message = refusal(write(world, world.drafts_dir / "other" / "entry.md"))
+    assert ": field-notes." in message
+    assert "other.md" not in message
+
+
+def test_a_broken_check_allows_the_call_and_names_the_guard(world, monkeypatch):
+    import importlib
+
+    guards = importlib.import_module("moxi_turns.guards")
+    run = importlib.import_module("moxi_turns.guards.run")
+    guard_id = "launcher.writing-rules"
+    loaded = guards.load(on=[guard_id], sessions=lambda target: (False, None))
+    runner = run.GuardRunner("claude", settings=lambda: ([], 3000), load=lambda on: loaded,
+                             record=lambda *args: None, clear=lambda key: None)
+
+    def broken(*args):
+        raise OSError("writing pages cannot be read")
+
+    try:
+        runner.reload()
+        path = world.drafts_dir / "field-notes" / "entry.md"
+        assert runner.ask(write(world, path), [guard_id]).deny is not None
+        monkeypatch.setattr(skills, "writing_pages", broken)
+        answer = runner.ask(write(world, path), [guard_id])
+        assert answer.deny is None
+        assert answer.broken == (run.break_line(guard_id, "it raised OSError: writing pages "
+                                                "cannot be read"),)
+    finally:
+        runner.close()
