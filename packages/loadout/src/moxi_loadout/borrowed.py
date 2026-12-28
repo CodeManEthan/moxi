@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from moxi import paths, place
+from moxi import paths
 
 from moxi_loadout import convert, limits, takes
 from moxi_loadout import harness as hz
@@ -16,6 +17,7 @@ from moxi_loadout import harness as hz
 #: The words that switch a variable of Grok's off and on; any other says nothing.
 _OFF = frozenset({"0", "false", "no", "off"})
 _ON = frozenset({"1", "true", "yes", "on"})
+_GROK_SUBAGENTS_ENV = "GROK_SUBAGENTS"
 _OPENCODE_ON = frozenset({"1", "true"})
 
 
@@ -121,38 +123,30 @@ def switch(rule: takes.Borrows) -> str:
     return rule.hint
 
 
-def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
-                 placed: set[tuple[str, str, str]]) -> list[str]:
-    """Copies physically in the vendor's discovery folders for an off skill or agent row."""
+def file_reasons(harness: str, kind: str, name: str, *, root: Path | None) -> list[str]:
+    """Files in the vendor's discovery locations for an off skill or agent row."""
     config = read_config(harness) if harness in ("grok", "codex") else {}
     rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
     if config is None:
         return []
+    if harness == "grok" and kind == "agent":
+        return _grok_agent_reasons(name, config, rules, root=root)
     if harness == "grok" and kind == "skill":
         return _grok_skill_reasons(name, config, rules, root=root)
+    if kind != "skill":
+        return []
     home = paths.home()
     reasons = []
     for rule in rules:
-        target = (root or home) / rule.path.removeprefix("~/")
-        target /= name if kind == "skill" else name + convert.SOURCE_SUFFIX
-        if kind == "agent" and root is None and (kind, name, place.target_key(target)) not in placed:
-            continue
-        file = target / "SKILL.md" if kind == "skill" else target
+        file = (root or home) / rule.path.removeprefix("~/") / name / "SKILL.md"
         fields = _frontmatter(file)
-        if not fields.get("description"):
-            continue
-        if kind == "agent":
-            reason = _agent_reason(config, file, fields)
-        elif fields.get("name", name) == name \
-                and _skill_enabled(harness, config, name, file, root=root):
+        if (fields.get("description") and fields.get("name", name) == name
+                and _skill_enabled(harness, config, name, file, root=root)):
             when = " in a trusted project" if root is not None and harness == "pi" else ""
             hint = switch(rule)
             reason = f"{harness} still reads a copy at {file}{when}."
             if hint:
                 reason += f" To stop borrowing, {hint}."
-        else:
-            continue
-        if reason:
             reasons.append(reason)
     return reasons
 
@@ -182,22 +176,69 @@ def _frontmatter(file: Path) -> dict:
     return fields
 
 
-def _agent_reason(config: Mapping, file: Path, fields: Mapping) -> str:
-    name = fields.get("name")
+def _grok_agent_reasons(name: str, config: Mapping, rules: tuple[takes.Borrows, ...], *,
+                        root: Path | None) -> list[str]:
     subagents = _table(config, "subagents")
-    if not isinstance(name, str) or not name or subagents.get("enabled") is False \
-            or _table(subagents, "toggle").get(name) is False:
-        return ""
-    for home in {paths.home() / ".grok", hz.home("grok")}:
-        if any(_frontmatter(agent).get("name") == name for agent in (home / "agents").glob("*.md")):
-            return ""
-    tools = fields.get("tools")
-    patterned = isinstance(tools, (str, list)) and any("(" in tool for tool in limits.entries(tools))
-    warning = (" Grok can give this agent every tool because the raw file's tool limits "
-               "do not carry over." if patterned or fields.get("disallowedTools") else "")
-    return (f"Grok still reads the raw Claude agent at {file}.{warning} "
-            "Grok has no switch for all Claude agent files. To hide this agent, "
-            f"set {json.dumps(name)} = false under [subagents.toggle] in Grok's config.toml.")
+    word = os.environ.get(_GROK_SUBAGENTS_ENV, "").strip().lower()
+    if word in _OFF or (word not in _ON and subagents.get("enabled") is False):
+        return []
+    if _table(subagents, "toggle").get(name) is False:
+        return []
+    advice = (f"To hide this agent, set {json.dumps(name)} = false under [subagents.toggle] "
+              "in Grok's config.toml.")
+    home = paths.home()
+    # Grok still reads its default agent directory when GROK_HOME points elsewhere.
+    own = [hz.home("grok"), home / ".grok"]
+    if root is not None:
+        own.insert(0, root / ".grok")
+    agent_dir = takes.ROWS["grok"].place_dirs["agent"]
+    if found := _find_agent(name, (base / agent_dir for base in dict.fromkeys(own))):
+        file, _ = found
+        return [f"Grok still reads an agent of this name at {file}. {advice}"]
+    if found := _find_agent(name, ((root or home) / rule.path.removeprefix("~/") for rule in rules)):
+        file, fields = found
+        return [f"Grok still reads the raw Claude agent at {file}.{_grok_agent_warning(fields)} "
+                f"Grok has no switch for all Claude agent files. {advice}"]
+    return []
+
+
+def _find_agent(name: str, locations: Iterable[Path]) -> tuple[Path, dict] | None:
+    for agents_dir in locations:
+        for file in sorted(agents_dir.glob(f"*{convert.SOURCE_SUFFIX}")):
+            fields = _frontmatter(file)
+            if fields.get("name") == name and fields.get("description"):
+                return file, fields
+    return None
+
+
+def _grok_agent_warning(fields: Mapping) -> str:
+    every_tool = (" Grok can give this agent every tool because the raw file's tool limits "
+                  "do not carry over.")
+    try:
+        raw = limits.read(fields)
+    except TypeError:
+        return every_tool
+    allowed = set(raw.allowed or ())
+    if any(not _grok_keeps_tool_limit(entry) for entry in allowed - {"NotebookEdit"}):
+        return every_tool
+    warning = ""
+    if raw.denied or any(entry.startswith("permissionMode:") for entry in raw.others):
+        warning = (every_tool if raw.allowed is None
+                   else " Grok can give this agent tools the raw file rules out.")
+    if "NotebookEdit" in allowed:
+        edit = " Grok can edit any file with NotebookEdit."
+        if not allowed & {"Bash", "PowerShell"}:
+            edit = " With these tools Grok can edit any file and gets no shell tool."
+        warning += edit
+    return warning
+
+
+def _grok_keeps_tool_limit(entry: str) -> bool:
+    if entry in takes.GROK_RAW_AGENT_TOOLS or re.fullmatch(r"Agent\([^(),*]+\)", entry):
+        return True
+    if limits.is_mcp(entry) and "(" not in entry and ")" not in entry:
+        return all(limits.server_and_tool(entry))
+    return False
 
 
 def _skill_enabled(harness: str, config: Mapping, name: str, file: Path, *,

@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- When a harness still reads another harness's copy of an item you switched off,
-  Loadout's shelf, item pane, status and doctor show where it reads the copy and which
-  setting can stop it. Grok's raw Claude agent warning also calls out tool limits that
-  can be lost.
+- When a harness still reads an item you switched off, Loadout's shelf, item pane,
+  status and doctor show the path and the harness's switch when there is one. Grok's
+  row names the skill or agent it takes and warns when a Claude agent can lose its
+  tool limits. In Grok's `config.toml`, `[skills] disabled` and `[subagents.toggle]`
+  also hide Loadout's copy, so remove the item's entry when you switch it back on.
 - On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
   show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.

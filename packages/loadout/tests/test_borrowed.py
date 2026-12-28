@@ -17,6 +17,7 @@ from moxi_loadout import doctor, harness, install, ledger
 @pytest.fixture
 def loadout(loadout_dir, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("GROK_SUBAGENTS", raising=False)
     kit.use_grok()
     kit.use_pi()
     return kit.configure(loadout_dir)
@@ -58,6 +59,105 @@ def test_raw_agent_still_runs_after_disable(loadout):
     assert _row(install.install(), "agent", "denier").reason == "disabled"
     kit.manifest(loadout, '[user]\nagents = ["denier"]\n' + item)
     assert all(r.state == "ok" for r in install.install().rows)
+
+
+@pytest.mark.parametrize("placed", [False, True], ids=["project-owned", "loadout-placed"])
+def test_grok_reads_the_project_claude_agent_until_the_agent_is_toggled(loadout, tmp_path, placed):
+    root = tmp_path / "app"
+    root.mkdir()
+    target = root / ".claude" / "agents" / "denier.md"
+    if placed:
+        kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash, Write\n")
+    else:
+        target = kit.agent(target.with_name("local.md"), "denier", "disallowedTools: Bash, Write\n")
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nagents = ["denier"]\n'
+                          'disabled = ["agent:denier@grok"]\n'
+                          '[agent.denier]\nharnesses = ["claude", "grok"]\n')
+    out = install.install() if placed else install.status()
+    reason = _row(out, "agent", "denier").reason
+    assert target.is_file()
+    assert f"Grok still reads the raw Claude agent at {target}." in reason
+    assert "every tool" in reason
+    assert "trusted" not in reason
+    assert '"denier" = false under [subagents.toggle]' in reason
+    config = harness.home("grok") / "config.toml"
+    config.write_text("[subagents.toggle]\ndenier = false\n", encoding="utf-8")
+    assert _row(install.status(), "agent", "denier").reason == "disabled"
+
+
+@pytest.mark.parametrize("project", [False, True], ids=["user", "project"])
+def test_grok_names_its_own_agent_when_it_takes_precedence(loadout, tmp_path, project):
+    root = tmp_path / "app" if project else paths.home()
+    own_dir = root / ".grok" if project else harness.home("grok")
+    scope = f"project.{toml_string(root)}" if project else "user"
+    kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash\n")
+    kit.manifest(loadout, f'[{scope}]\nagents = ["denier"]\ndisabled = ["agent:denier@grok"]\n'
+                          '[agent.denier]\nharnesses = ["claude", "grok"]\n')
+    assert install.install().code == 0
+    claude = root / ".claude" / "agents" / "denier.md"
+    own = kit.agent(own_dir / "agents" / "different.md", "denier", "tools: [read_file]\n")
+    reason = _row(install.status(), "agent", "denier").reason
+    assert f"Grok still reads an agent of this name at {own}." in reason
+    assert str(claude) not in reason
+    assert "every tool" not in reason
+    assert '"denier" = false under [subagents.toggle]' in reason
+    config = harness.home("grok") / "config.toml"
+    config.write_text("[subagents.toggle]\ndenier = false\n", encoding="utf-8")
+    assert _row(install.status(), "agent", "denier").reason == "disabled"
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["env-off", "env-on"])
+def test_grok_subagents_env_overrides_config(loadout, monkeypatch, enabled):
+    kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash\n")
+    kit.manifest(loadout, '[user]\nagents = ["denier"]\ndisabled = ["agent:denier@grok"]\n'
+                          '[agent.denier]\nharnesses = ["claude", "grok"]\n')
+    assert install.install().code == 0
+    config = harness.home("grok") / "config.toml"
+    config.write_text(f"[subagents]\nenabled = {str(not enabled).lower()}\n", encoding="utf-8")
+    monkeypatch.setenv("GROK_SUBAGENTS", "unrecognized")
+    reason = _row(install.status(), "agent", "denier").reason
+    assert (reason == "disabled") is enabled
+    assert ("every tool" in reason) is not enabled
+    for value in ("1", "true", " yes ", "ON") if enabled else ("0", "false", " no ", "OFF"):
+        monkeypatch.setenv("GROK_SUBAGENTS", value)
+        reason = _row(install.status(), "agent", "denier").reason
+        assert (reason == "disabled") is not enabled
+        assert ("every tool" in reason) is enabled
+
+
+@pytest.mark.parametrize(("extra", "warning"), [
+    ("", ""),
+    ("tools: Read, Grep, Glob, Edit, Write, Bash\n", ""),
+    ("tools: Read, WebFetch, WebSearch, TodoWrite, Skill, ToolSearch, PowerShell\n", ""),
+    ("tools: Read, mcp__own-stdio__x\n", ""),
+    ("tools: Read, Agent(lister)\n", ""),
+    ("disallowedTools: Write, Bash\n", "every tool"),
+    ("permissionMode: plan\n", "every tool"),
+    ("permissionMode: dontAsk\n", "every tool"),
+    ("tools: Read, Bash(git:*)\n", "every tool"),
+    ("tools: Read, SendMessage\n", "every tool"),
+    ("tools: Read, Monitor\n", "every tool"),
+    ("tools: Read, UntriedTool\n", "every tool"),
+    ("tools: NotebookEdit\n", "can edit any file and gets no shell tool"),
+    ("tools: Read, NotebookEdit\n", "can edit any file and gets no shell tool"),
+    ("tools: NotebookEdit, Bash\n", "can edit any file"),
+    ("tools: Read\ndisallowedTools: Read\n", "tools the raw file rules out"),
+])
+def test_grok_warns_when_the_raw_agent_can_lose_its_limits(loadout, extra, warning):
+    kit.agent(loadout / "agents" / "reviewer.md", "reviewer", extra)
+    kit.manifest(loadout, '[user]\nagents = ["reviewer"]\ndisabled = ["agent:reviewer@grok"]\n'
+                          '[agent.reviewer]\nharnesses = ["claude", "grok"]\n')
+    reason = _row(install.install(), "agent", "reviewer").reason
+    path = paths.home() / ".claude" / "agents" / "reviewer.md"
+    prefix = f"disabled. Grok still reads the raw Claude agent at {path}."
+    assert reason.startswith(prefix)
+    warning_text, _, _ = reason.removeprefix(prefix).partition(
+        " Grok has no switch for all Claude agent files."
+    )
+    if warning:
+        assert warning in warning_text
+    else:
+        assert warning_text == ""
 
 
 @pytest.mark.parametrize(("harness_name", "hint"), [

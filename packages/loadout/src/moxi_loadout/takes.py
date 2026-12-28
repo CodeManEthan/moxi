@@ -240,6 +240,24 @@ GROK_TOOLS = (
     Tool(("use_tool",), (MCP,), "use_tool", (MCP,), allowed_by="use_tool"),
 )
 
+#: Claude tool names that Grok 1.0.116 accepted in raw agent files without lifting
+#: the allowlist, in headless turns on Linux and macOS. Named agents and MCP tools
+#: can also appear in the list. NotebookEdit broadens the allowed edit.
+GROK_RAW_AGENT_TOOLS = frozenset({
+    "Bash",
+    "Edit",
+    "Glob",
+    "Grep",
+    "PowerShell",
+    "Read",
+    "Skill",
+    "TodoWrite",
+    "ToolSearch",
+    "WebFetch",
+    "WebSearch",
+    "Write",
+})
+
 
 @dataclass(frozen=True)
 class Borrows:
@@ -277,9 +295,10 @@ def _grok(path: str, evidence: str, *, owner: str = "claude", key: str = "",
 
 
 _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
-    "agent": (_grok("~/.claude/agents", "run",
-                    hint="set the agent's name to false under [subagents.toggle] in Grok's "
-                         "config.toml"),),
+    "agent": (
+        _grok("~/.claude/agents", "run"),
+        _grok(".claude/agents", "run"),
+    ),
     "global": (
         _grok("~/.claude/CLAUDE.md", "run", key="agents"),
         _grok(".claude/CLAUDE.md", "run", key="agents"),

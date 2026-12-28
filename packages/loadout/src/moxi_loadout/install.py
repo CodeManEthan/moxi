@@ -224,10 +224,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
 
 
 def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
-    """Add an on-disk borrowing reason to off rows for skills, agents, rules and servers."""
-    from moxi import place
-
-    placed = None
+    """Explain which skills, agents, rules and servers are still read on off rows."""
     records = [r for r in plan.ledger.get("entries", []) if isinstance(r, dict)]
     out = []
     for r in rows:
@@ -239,14 +236,9 @@ def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
         reasons = []
         if r.kind in ("agent", "skill"):
             root = plan.roots.get(r.scope)
-            if r.scope == USER and placed is None:
-                placed = {(p.kind, p.path.stem if p.kind == "agent" else p.name,
-                           place.target_key(p.path))
-                          for p in place.status(planner.OWNER) if p.state != "missing"}
             if root is not None or r.scope == USER:
                 reasons = borrowed.file_reasons(r.harness, r.kind, r.name,
-                                                root=Path(root) if root is not None else None,
-                                                placed=placed or set())
+                                                root=Path(root) if root is not None else None)
         elif r.scope == USER:
             reasons = entries.borrowed_reasons(r, records)
         if reasons:
