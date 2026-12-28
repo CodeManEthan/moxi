@@ -116,11 +116,11 @@ def install_fixture(site: Path) -> Path:
     return site
 
 
-def options(site: Path, *, with_fixture: bool) -> dict[str, Any]:
+def options(site: Path, *, with_fixture: bool, extra: tuple[str, ...] = ()) -> dict[str, Any]:
     """The `ui_shells` options of the fixture install (`with_fixture`) or the small one, over
-    `site`, a new directory."""
+    `site`, a new directory. `extra` names other installed modules the shell keeps."""
     holds = FIXTURE_INSTALL if with_fixture else SMALL_INSTALL
-    gone = left_out(holds)
+    gone = left_out((*holds, *extra))
     site.mkdir(parents=True, exist_ok=True)
     hidden = sorted(f"moxi-{name}" for name in gone)
     (site / "sitecustomize.py").write_text(_HIDE.format(names=set(hidden)), encoding="utf-8")
@@ -236,8 +236,7 @@ def hold(shell: Any, *, enabled: bool = True) -> None:
 
 
 def asks(shell: Any, *, enabled: bool = True) -> None:
-    """While on, an add puts the fixture's two questions, and `answers` reads what was
-    answered."""
+    """While on, the fixture asks its questions on add and lead changes."""
     _flag(shell, "asks", enabled=enabled)
     if not enabled:
         (_state(shell) / "answers.jsonl").unlink(missing_ok=True)

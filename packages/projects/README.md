@@ -86,8 +86,12 @@ sets it later. The JSON carries those lines in `asked`. Projects acts on a quest
 with a preset in either case (`answered` in JSON). A failed answer leaves the project
 row as written and gives a warning with the command to run.
 
-The Projects page's Add panel shows the same questions as fields under `Name`, each set
-to its suggestion, once the folder has been read, and sends the answers with the add.
+The Add panel shows questions below its other fields. Edit also asks when you change
+the lead. If you press Enter or the submit button before the
+questions appear, the form shows them and focuses the first one. Review the answers
+and submit again to send them. When the preview can't be read, the result lists any
+questions left unasked. Edit stays open if the save has a warning, note or unasked
+question.
 
 A module asks through projects' contribution interface 3. `questions(fields)` gives
 the questions for the row, and `answer(project, key, value)` acts on each answer outside
