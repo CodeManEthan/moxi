@@ -27,8 +27,10 @@ def _fix_command(path: Path, *, is_dir: bool) -> list[str]:
     script = (
         f"$path = '{literal}'; "
         "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; "
-        "$acl = Get-Acl -LiteralPath $path -ErrorAction Stop; "
-        f'$acl.SetSecurityDescriptorSddlForm("D:P(A;{inherit};FA;;;$sid)", "Access"); '
-        "Set-Acl -LiteralPath $path -AclObject $acl -ErrorAction Stop"
+        "$item = Get-Item -LiteralPath $path -ErrorAction Stop; "
+        "$access = [System.Security.AccessControl.AccessControlSections]::Access; "
+        "$acl = $item.GetAccessControl($access); "
+        f"$acl.SetSecurityDescriptorSddlForm(('D:P(A;{inherit};FA;;;' + $sid + ')'), $access); "
+        "$item.SetAccessControl($acl)"
     )
     return ["powershell.exe", "-NoProfile", "-Command", script]
