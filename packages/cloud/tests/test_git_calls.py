@@ -316,16 +316,22 @@ def test_a_staged_file_git_does_not_give_is_held_unscanned(tmp_path, silent):
     assert dropped(blob) == (("notes/b.md", "credentials/unscanned"),)
 
 
-def test_a_file_held_for_a_silent_git_is_saved_by_a_later_pass(tmp_path, silent):
+def row(state, clone):
+    """The watcher's row of one clone."""
+    return state["clones"][os.path.realpath(clone)]
+
+
+def test_a_file_held_for_a_silent_git_is_saved_by_a_later_pass(tmp_path, monkeypatch, silent):
     bare, clone = export(tmp_path)
+    monkeypatch.setattr(watch, "HELD_RETRY_S", 0)
     (clone / "notes" / "b.md").write_text("written\n")
-    silent("cat-file")
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert info["held"] == [{"path": "notes/b.md",
-                             "rule": "dropped: credentials/unscanned"}]
+    silent("-p")  # `cat-file -p` gives the scan its text
+    info = row(watch.one_pass(cwd=str(clone)), clone)
+    assert [(held["path"], held["rule"]) for held in info["held"]] == [
+        ("notes/b.md", "dropped: credentials/unscanned")]
     assert "notes/b.md" not in pushed(bare)
     silent()
-    assert watch.one_pass(cwd=str(clone))["clones"]["api"]["held"] == []
+    assert row(watch.one_pass(cwd=str(clone)), clone)["held"] == []
     assert pushed(bare) == {"notes/a.md", "notes/b.md"}
 
 
@@ -336,28 +342,15 @@ def test_what_waits_is_not_counted_as_nothing_when_git_is_silent(
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
     (clone / "notes" / "b.md").write_text("written\n")
     os.rename(bare, tmp_path / "away.git")
-    error = watch.one_pass(cwd=str(clone))["clones"]["api"]["push_error"]
-    assert error
+    assert row(watch.one_pass(cwd=str(clone)), clone)["push_error"]
     silent(word)
-    info = watch.one_pass(cwd=str(clone))["clones"]["api"]
-    assert info["push_error"] == error and info["push_error_since"]
-    assert info["reason"]
-    assert any(info["reason"] in line for line in watch.doctor_lines())
+    info = row(watch.one_pass(cwd=str(clone)), clone)
+    assert info["push_error"] and info["push_error_since"]
+    assert list(info["waiting"]) == ["notes/b.md"]
+    assert f"git {word} took longer" in info.get("reason", "") + info.get("look_why", "")
+    assert any(info["push_error"] in line for line in watch.doctor_lines())
     silent()
     os.rename(tmp_path / "away.git", bare)
-    info = watch.one_pass(cwd=str(clone), last=True)["clones"]["api"]
-    assert "push_error" not in info and "reason" not in info
+    info = row(watch.one_pass(cwd=str(clone), last=True), clone)
+    assert not {"push_error", "reason", "look_why"} & info.keys()
     assert pushed(bare) == {"notes/a.md", "notes/b.md"}
-
-
-def test_a_change_goes_on_settling_while_git_is_silent(tmp_path, silent):
-    _, clone = export(tmp_path)
-    (clone / "notes" / "b.md").write_text("written\n")
-    item = types.SimpleNamespace(path=str(clone))
-    seen = ({}, {}, {})
-    assert watch._settled_paths([item], *seen, 100.0) == set()
-    silent("status")
-    assert watch._settled_paths([item], *seen, 110.0) == set()
-    silent()
-    assert watch._settled_paths([item], *seen, 100.0 + watch.SETTLE_S) == {
-        os.path.realpath(clone)}

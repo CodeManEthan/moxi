@@ -4959,7 +4959,15 @@ handed to a detached job that runs it, so closing the browser doesn't stop it. A
 only as it was previewed. A launch in your terminal is never run from the browser: it
 gives the `moxi launcher run` command to copy, with the preset, the rows changed and a
 `--leave-out` for each row left out. `GET /api/sessions` lists each launch's session,
-newest first, and `?request=ID` reads one launch's entry. `POST /api/resume` resumes a
+newest first, and `?request=ID` reads one launch's entry. `?actor=NAME` keeps one
+actor's launches and `?with_session=true` those known by a session id. Each entry carries
+`name` (what the launch is called wherever it is listed), `title` (the session's saved
+title, or null), its Comms `scope`, and the last turn's `typed_name` and `last_at`.
+`last_at` is the newest message's time and is null when unknown. The paged route reads
+transcripts only for the entries it returns, reusing the last turn while its file stamp
+stands, including OpenCode's write-ahead log. `?recent=true` picks ten across the launch
+history, skips the session keys in `exclude` (a JSON list), and checks at most 50 transcripts
+in newest possible activity order. `POST /api/resume` resumes a
 session that ran in a slot in a detached job, as a launch runs, and answers one that ran in
 a terminal with the `moxi launcher resume` command to copy. It takes a brief, or a brief
 file (an absolute path), sent as the resumed session's first turn, and `plain`, which
@@ -5437,6 +5445,28 @@ generates. A launch gives no name when it has neither a comms identity nor a rec
 name, when its session id is unknown, or when another running launch holds that session.
 The `session-titles` component gives Home each saved title by the same claim at
 `order` 25, ahead of typed names from sessions (30) and launch names (50).
+
+**Home's left side.** The `recent-sessions` component (`panel: "left"`, `order` 100) is
+the Recent sessions section under Pinned. It lists the launches of the actor
+`/api/places` reports that have a session id, ten of them, by newest activity (`last_at`,
+else `created_at`, and then no time is shown). `Show all launches` includes workers.
+A session already pinned is not repeated, and an entry a later launch
+resumed is left out. A row shows its mark and name, its last activity's time, then its
+harness, folder, slot and state. A Comms ask from the launch's address shows
+`waiting on you`. A session waiting or about to go cold uses the tool box's words.
+Other live sessions show `working` for 120 seconds after their last message, then `idle`.
+An ended row shows `Resume` where it can be resumed, else the
+launcher's reason. Each row carries `<moxi-ui-pin>`. The section reads `/api/places`
+once, then `/api/sessions` and comms' `/api/mail-state`. It follows launch, running,
+Comms roster and pin changes and reads again when the page is shown.
+
+The `session-pin` component is the launcher's pin kind, `session`, keyed
+`<harness>/<session id>`. With `key` it draws the pinned session's row in Pinned and
+sends `moxi-pin-state`; an ended session stays pinned, greyed, with `Resume` where it
+can. With `find` it sends `moxi-pin-options` for the Pin finder. All its blocks share
+one read of the newest 200 launches with a session. Each refresh looks up pins outside
+that page by session id. Home's Launches rows carry the same `<moxi-ui-pin>` beside `Resume`. It shows
+on hover and focus and draws nothing on the phone.
 
 When a session has no saved title, the desk tool boxes and the phone's Sessions row use
 their own running entry if Home hands them a name or title the launcher reported for that

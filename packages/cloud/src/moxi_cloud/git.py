@@ -79,8 +79,10 @@ def present() -> bool:
 
 
 def run(args: list[str], *, cwd: str | os.PathLike | None = None,
-        timeout_s: float = LOCAL_TIMEOUT_S, tell_no_repo: bool = False) -> Ran:
-    """Run `git <args>` in `cwd` (see the module's docs). `tell_no_repo` is the core's."""
+        timeout_s: float = LOCAL_TIMEOUT_S, tell_no_repo: bool = False,
+        stdin_data: bytes | None = None) -> Ran:
+    """Run `git <args>` in `cwd` (see the module's docs), with `stdin_data` as its input.
+    `tell_no_repo` is the core's."""
     if cwd is not None:
         try:
             _enter(cwd)
@@ -90,7 +92,7 @@ def run(args: list[str], *, cwd: str | os.PathLike | None = None,
     # way of a git someone else runs, and a killed one leaves the lock behind.
     extra_env = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     answer = core_git.run(cwd, *args, timeout_s=timeout_s, extra_env=extra_env, asks=True,
-                          tell_no_repo=tell_no_repo)
+                          tell_no_repo=tell_no_repo, stdin_data=stdin_data)
     if answer.state == core_git.TIMED_OUT:
         return Ran(None, why=f"git {args[0]} took longer than {timeout_s:g} s",
                    answer=answer)
@@ -98,6 +100,31 @@ def run(args: list[str], *, cwd: str | os.PathLike | None = None,
         return _not_run(answer.error, answer)
     return Ran(answer.code, answer.shown.strip(),
                answer.err.decode("utf-8", "replace").strip(), answer=answer)
+
+
+@dataclass(frozen=True)
+class RanBytes:
+    """One git call like `Ran`, its standard output `out` the bytes git wrote."""
+
+    code: int | None
+    out: bytes = b""
+    err: str = ""
+    why: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
+
+    def line(self) -> str:
+        return Ran(self.code, "", self.err, self.why).line()
+
+
+def run_bytes(args: list[str], *, cwd: str | os.PathLike | None = None,
+              stdin_data: bytes | None = None,
+              timeout_s: float = LOCAL_TIMEOUT_S) -> RanBytes:
+    """Run `git <args>` in `cwd` as `run` does, with `stdin_data` as its input."""
+    ran = run(args, cwd=cwd, timeout_s=timeout_s, stdin_data=stdin_data)
+    return RanBytes(ran.code, ran.answer.out if ran.answer else b"", ran.err, ran.why)
 
 
 def _enter(cwd: str | os.PathLike) -> None:
@@ -181,6 +208,7 @@ __all__ = [
     "LOCAL_TIMEOUT_S",
     "REMOTE_TIMEOUT_S",
     "Ran",
+    "RanBytes",
     "Told",
     "ask_origin",
     "ask_prefix",
@@ -190,5 +218,6 @@ __all__ = [
     "present",
     "remotes",
     "run",
+    "run_bytes",
     "top",
 ]

@@ -4,6 +4,26 @@
 
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
+- In Home's Pinned list, session names have their own line and wrap as needed.
+  The harness, time, state and Resume sit below, and facts keep their words whole.
+
+- Home's project preset and place menus fit the launch box beside Options. On phones,
+  Launches gives the name the space reserved for the pin on wider screens.
+
+- Recent sessions ranks launches across history before filling its ten unpinned rows.
+  Older pins refresh as sessions end, and both lists follow running activity and Comms
+  asks, show harness-typed names, and use the tool boxes' going-cold state.
+
+- Home's left side lists your recent launched sessions under Pinned: the launcher's new
+  `recent-sessions` component shows ten, by newest activity, each with its name, last
+  activity time, harness, folder and state, and `Resume` once ended. `Show all launches`
+  adds every other launch's session. The new `session-pin` component is the `session`
+  pin kind: a pinned session shows in Pinned and stays there, greyed, once it ends. Home's
+  Launches rows and the Recent rows carry the pin control.
+- `GET /api/sessions` and `moxi launcher sessions --json` give each entry's `name` and
+  `title`, and the route gives `last_at`, read from the transcript for the entries it
+  returns alone. The route takes `actor` and `with_session` to keep one actor's launches
+  and those known by a session id.
 - The launcher sends queue and allow-list notices after releasing the queue lock,
   with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
 - Home's launch box keeps focus on the control you're using when the box appears.

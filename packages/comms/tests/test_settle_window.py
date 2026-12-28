@@ -10,7 +10,8 @@ except the ids the frame reported `unhandled`. A newer `turn` of the binding, or
 binding's end, closes a window early; a `look`, `ready` or register does not.
 
 The daemon's read is cache's seam (`cache.clock_state`), stood in for per name by the
-`seam` fixture with a read that can change with time; one test reads a real transcript.
+`seam` fixture. Tests can change what it returns between reads or after a set number
+of reads. Some tests use a real transcript.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ from conftest import assistant_line, queued, wait_until, write_transcript
 from test_queue import HOUR, REVIEWER_Q, Peer, peers, post, row_for, rows  # noqa: F401
 
 from moxi_comms import cache, daemon as daemon_mod
-from moxi_dev.testing import PROC_WAIT_S
 
 #: A window that runs out in a fraction of a second, for the tests that wait it out.
 SHORT_STEPS = (0.05, 0.1, 0.2)
@@ -62,8 +62,11 @@ class Seam:
 
         self.table[q] = kind
 
-    def reads(self, q: str) -> int:
-        return sum(1 for name, _, _ in self.calls if name == q)
+    def reads(self, q: str, *, include_window: bool = True) -> int:
+        return sum(
+            1 for name, _, thread_name in self.calls
+            if name == q and (include_window or not thread_name.endswith(" (_window_loop)"))
+        )
 
 
 @pytest.fixture
@@ -109,17 +112,17 @@ def still_lines(caplog, q=REVIEWER_Q) -> list:
 
 def test_a_cold_turn_end_releases_at_the_windows_first_passing_read(
         rig, seam, peers, caplog):
-    """A held row; the seam reads cold at the frame and warm from 300 ms
-    later. Within 2 s the row is handed `held: true` and the release is logged."""
+    """The frame reads cold and leaves the row held. Once the name warms, the window's
+    first passing read hands the row `held: true` and logs the release."""
     seam.table[REVIEWER_Q] = cache.COLD
     peer = peers()
     held = post(rig, [REVIEWER_Q], "for your next turn", held=True)
     row_for(rig, REVIEWER_Q, held)
     with caplog.at_level(logging.INFO, logger="comms.daemon"):
-        seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
         peer.turn()
         assert peer.held() == [], "the frame's own read was cold"
-        assert wait_until(lambda: peer.held() == [held], timeout=2.0)
+        seam.table[REVIEWER_Q] = cache.WARM
+        assert wait_until(lambda: peer.held() == [held])
         # The daemon hands the row, flushes, and only then logs the release.
         assert wait_until(lambda: released_lines(caplog), timeout=2.0)
     assert released_lines(caplog) == [f"released 1 queued message(s) to {REVIEWER_Q}"]
@@ -146,26 +149,24 @@ def test_the_real_claude_reader_releases_once_the_turn_reaches_the_transcript(
 
 def test_a_send_queued_cold_inside_a_window_on_an_empty_queue_goes_at_its_pass(
         rig, seam, peers):
-    """The frame finds the queue empty; 50 ms later a
-    send's gate read is cold, so its row is queued; the seam reads warm from 300 ms. The
-    row is handed `held: true` within 2 s."""
+    """The frame finds the queue empty. A send then reads cold and queues a row. Once
+    the name warms, the window's first passing read hands the row `held: true`."""
     seam.table[REVIEWER_Q] = cache.COLD
     peer = peers()
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
     peer.turn()
-    time.sleep(0.05)
     mid = post(rig, [REVIEWER_Q], "while the record lags")
     row_for(rig, REVIEWER_Q, mid)
-    assert wait_until(lambda: peer.held() == [mid], timeout=2.0)
+    seam.table[REVIEWER_Q] = cache.WARM
+    assert wait_until(lambda: peer.held() == [mid])
 
 
 def test_a_send_after_the_record_reads_warm_goes_live(rig, seam, peers):
-    """A send at 400 ms, after the seam reads warm, is handed live and never queued."""
+    """A send after the window's first warm read is handed live and never queued."""
     seam.table[REVIEWER_Q] = cache.COLD
     peer = peers()
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
+    seam.cold_for(REVIEWER_Q, 1)
     peer.turn()
-    time.sleep(0.4)
+    assert wait_until(lambda: REVIEWER_Q in seam.passed)
     mid = post(rig, [REVIEWER_Q], "after the record caught up")
     assert wait_until(lambda: peer.handed() == [mid])
     assert peer.payloads()[0].get("held") is None
@@ -240,10 +241,11 @@ def test_the_window_never_hands_an_id_its_frame_reported_unhandled(rig, seam, pe
     assert wait_until(lambda: peer.handed() == [a])
     b = post(rig, [REVIEWER_Q], "later", held=True)
     row_for(rig, REVIEWER_Q, b)
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
+    seam.table[REVIEWER_Q] = cache.COLD
     peer.turn(unhandled=[a])
     assert rows(rig, REVIEWER_Q) == {a, b}
-    assert wait_until(lambda: peer.held() == [b], timeout=2.0)
+    seam.table[REVIEWER_Q] = cache.WARM
+    assert wait_until(lambda: peer.held() == [b])
     time.sleep(0.6)
     assert peer.held() == [b]
     rig.clock.advance(5)
@@ -295,29 +297,28 @@ def test_a_cold_look_inside_the_window_does_not_close_it(rig, seam, peers):
     peer = peers()
     held = post(rig, [REVIEWER_Q], "for your next turn", held=True)
     row_for(rig, REVIEWER_Q, held)
-    seam.cold_until(REVIEWER_Q, time.monotonic() + PROC_WAIT_S)
     peer.turn()
-    reads = seam.reads(REVIEWER_Q)
+    reads = seam.reads(REVIEWER_Q, include_window=False)
     peer.activity(kind="look")
-    assert seam.reads(REVIEWER_Q) > reads, "the look did not read the cold name"
+    assert seam.reads(REVIEWER_Q, include_window=False) == reads + 1, (
+        "the look did not read the cold name once")
     assert peer.held() == []
     seam.table[REVIEWER_Q] = cache.WARM
     assert wait_until(lambda: peer.held() == [held])
 
 
 def test_a_window_hands_nothing_once_its_binding_is_gone(rig, seam, peers):
-    """The binding ends 100 ms into its window and the name binds again: the old
-    binding's window hands nothing to either, and the held row waits for the new
-    binding's own turn end."""
+    """The old binding ends while the name still reads cold. The name binds again and
+    warms. The old window hands nothing to either binding, and the held row waits for
+    the new binding's own turn end."""
     seam.table[REVIEWER_Q] = cache.COLD
     old = peers()
     held = post(rig, [REVIEWER_Q], "for your next turn", held=True)
     row_for(rig, REVIEWER_Q, held)
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
     old.turn()
-    time.sleep(0.1)
     old.close()
     new = peers()
+    seam.table[REVIEWER_Q] = cache.WARM
     time.sleep(1.2)
     assert old.handed() == [] and new.handed() == []
     assert rows(rig, REVIEWER_Q) == {held}
@@ -347,10 +348,10 @@ def test_a_reads_notes_are_logged_for_the_frame_and_not_per_window_read(
     row_for(rig, REVIEWER_Q, held)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="comms.daemon"):
-        seam.cold_until(REVIEWER_Q, time.monotonic() + 0.6)
+        seam.cold_for(REVIEWER_Q, 3)
         peer.turn()
-        assert wait_until(lambda: peer.held() == [held], timeout=2.0)
-    assert seam.reads(REVIEWER_Q) >= 3
+        assert wait_until(lambda: peer.held() == [held])
+    assert seam.reads(REVIEWER_Q) == 4
     notes = [r for r in caplog.records
              if r.getMessage() == "cache clock: a note about this read"]
     assert len(notes) == 1
@@ -485,18 +486,18 @@ def test_an_answered_turn_end_releases_at_once_however_long_the_transcript_lags(
 
 def test_an_answered_turn_end_with_nothing_queued_reads_nothing_and_keeps_its_window(
         rig, seam, peers):
-    """No row waits: the answered frame reads no cache. Its window still runs, so a send
-    whose gate read meets the record's lag 50 ms later is queued and goes at the
-    window's first passing read."""
+    """The answered frame finds the queue empty and reads no cache. A send then reads
+    cold and queues a row. Once the name warms, the window's first passing read hands
+    the row."""
     peer = peers()
-    seam.cold_until(REVIEWER_Q, time.monotonic() + 0.3)
+    seam.table[REVIEWER_Q] = cache.COLD
     seam.calls.clear()
     peer.turn(answered=True)
-    assert seam.reads(REVIEWER_Q) == 0, "the frame itself reads nothing"
-    time.sleep(0.05)
+    assert seam.reads(REVIEWER_Q, include_window=False) == 0, "the frame itself reads nothing"
     mid = post(rig, [REVIEWER_Q], "while the record lags")
     row_for(rig, REVIEWER_Q, mid)
-    assert wait_until(lambda: peer.held() == [mid], timeout=2.0)
+    seam.table[REVIEWER_Q] = cache.WARM
+    assert wait_until(lambda: peer.held() == [mid])
 
 
 def test_an_answered_turn_end_leaves_the_ids_it_reported_unhandled(rig, seam, peers):

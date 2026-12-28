@@ -12,7 +12,7 @@ import pytest
 from moxi import config, modules, proc
 from moxi.paths import Layout
 
-from moxi_cloud import doctor
+from moxi_cloud import doctor, watch
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 POSIX_ONLY = pytest.mark.skipif(
@@ -478,14 +478,20 @@ def test_the_rows_in_order(tmp_path, monkeypatch):
         "trigger setup checks", "trigger ledger", "trigger ledger drops"]
 
 
-def test_the_notes_watcher_row_warns_only_on_a_lingering_push(monkeypatch):
-    monkeypatch.setattr("moxi_cloud.watch.doctor_lines", lambda: [
-        "notes watcher: running since now, watching 1 clones, 1 paths not pushed",
-        "api: push refused for more than five minutes: denied",
-        "session-start hook: on (last fired now, startup)"])
+@pytest.mark.parametrize("warns", [True, False])
+def test_the_notes_watcher_row_warns_by_the_lines_marks_not_their_words(monkeypatch, warns):
+    monkeypatch.setattr("moxi_cloud.watch.report", lambda: [
+        watch.Said("notes watcher: off, held, refused"),
+        watch.Said("all well", warns=warns)])
     row = doctor.notes_watcher_row()
-    assert row.state == "warn"
-    assert "push refused for more than five minutes" in row.detail
+    assert row.state == ("warn" if warns else "ok")
+    assert row.detail == "notes watcher: off, held, refused; all well"
+
+
+def test_the_notes_watcher_row_is_there_in_a_cloud_session_alone(monkeypatch):
+    assert "notes watcher" not in [row.name for row in doctor.rows()]
+    monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    assert doctor.rows()[-1].name == "notes watcher"
 
 
 def test_the_announcement_names_the_rows():

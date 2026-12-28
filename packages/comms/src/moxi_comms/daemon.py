@@ -1952,9 +1952,12 @@ class Daemon:
                 raise Refusal(seat.refusal, code=wire.NAME_RESERVED, name=q)
             if q in self.bindings:
                 held = self.bindings[q]
+                holder = {"qualified": q, "adapter": held.adapter}
+                if claim_key is not None and claim_key == held.claim_key:
+                    holder["same_claim"] = True
                 raise Refusal(
                     f"{q} is already bound (adapter {held.adapter})", code=wire.NAME_HELD,
-                    name=q, holder={"qualified": q, "adapter": held.adapter})
+                    name=q, holder=holder)
             # The catch-up boundary, FIXED here -- at the same instant the binding becomes
             # visible, and under the same lock. Everything at or below it is replay's
             # business (bounded, possibly dropped); everything above it is live. Without
