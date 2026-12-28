@@ -126,14 +126,16 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
     """Copies physically in the vendor's discovery folders for an off skill or agent row."""
     config = read_config(harness) if harness in ("grok", "codex") else {}
     rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
-    if not rules or config is None:
+    if config is None:
         return []
+    if harness == "grok" and kind == "skill":
+        return _grok_skill_reasons(name, config, rules, root=root)
     home = paths.home()
     reasons = []
     for rule in rules:
         target = (root or home) / rule.path.removeprefix("~/")
         target /= name if kind == "skill" else name + convert.SOURCE_SUFFIX
-        if root is None and (kind, name, place.target_key(target)) not in placed:
+        if kind == "agent" and root is None and (kind, name, place.target_key(target)) not in placed:
             continue
         file = target / "SKILL.md" if kind == "skill" else target
         fields = _frontmatter(file)
@@ -143,7 +145,7 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
             reason = _agent_reason(config, file, fields)
         elif fields.get("name", name) == name \
                 and _skill_enabled(harness, config, name, file, root=root):
-            when = " in a trusted project" if root is not None and harness in ("grok", "pi") else ""
+            when = " in a trusted project" if root is not None and harness == "pi" else ""
             hint = switch(rule)
             reason = f"{harness} still reads a copy at {file}{when}."
             if hint:
@@ -153,6 +155,23 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
         if reason:
             reasons.append(reason)
     return reasons
+
+
+def _grok_skill_reasons(name: str, config: Mapping, rules: tuple[takes.Borrows, ...], *,
+                        root: Path | None) -> list[str]:
+    home = paths.home()
+    own = root / ".grok" if root is not None else hz.home("grok")
+    locations = [own / takes.ROWS["grok"].place_dirs["skill"]]
+    locations.extend((root or home) / rule.path.removeprefix("~/") for rule in rules)
+    when = " in a trusted project" if root is not None else ""
+    for skills_dir in locations:
+        for file in sorted(skills_dir.glob("*/SKILL.md")):
+            fields = _frontmatter(file)
+            if (fields.get("description") and fields.get("name", file.parent.name) == name
+                    and _skill_enabled("grok", config, name, file, root=root)):
+                return [f"Grok still reads a skill of this name at {file}{when}. To hide this skill, "
+                        f"set disabled = [{json.dumps(name)}] under [skills] in Grok's config.toml."]
+    return []
 
 
 def _frontmatter(file: Path) -> dict:
@@ -209,8 +228,11 @@ def _codex_skill_disabled(config: Mapping, file: Path) -> bool:
 
 def _ignores(file: Path, part: str, *, root: Path | None) -> bool:
     path = (root or paths.home()) / os.path.expanduser(part)
-    return file.is_relative_to(path) or Path(os.path.realpath(file)).is_relative_to(
-        Path(os.path.realpath(path)))
+    # Grok follows a skill folder link and compares the SKILL.md name at its destination.
+    resolved_file = Path(os.path.realpath(file.parent)) / file.name
+    resolved_path = (Path(os.path.realpath(path.parent)) / path.name
+                     if path.name == file.name else Path(os.path.realpath(path)))
+    return file.is_relative_to(path) or resolved_file.is_relative_to(resolved_path)
 
 
 __all__ = ["enabled", "file_reasons", "is_imported", "read_by", "read_config", "source_file",

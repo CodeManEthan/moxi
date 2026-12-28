@@ -260,7 +260,6 @@ class Borrows:
 
 
 _CODEX_SKILL_HINT = "set enabled = false for the skill in [[skills.config]] in Codex's config.toml"
-_GROK_SKILL_HINT = "add the skill folder to [skills] ignore in Grok's config.toml"
 _GROK_IMPORT_HINT = "set imported = true under [claude_compat] in Grok's config.toml"
 _OPENCODE_EXTERNAL_SKILLS_ENV = "OPENCODE_DISABLE_EXTERNAL_SKILLS"
 _OPENCODE_CLAUDE_SKILL_SWITCHES = (
@@ -312,10 +311,11 @@ _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
         _grok(".claude/settings.local.json", "docs", hint=_GROK_IMPORT_HINT),
     ),
     "skill": (
-        _grok("~/.agents/skills", "run", owner="", hint=_GROK_SKILL_HINT),
-        _grok(".agents/skills", "run", owner="", hint=_GROK_SKILL_HINT),
+        # After its own skills, Grok takes the first enabled location with the name.
+        _grok("~/.agents/skills", "run", owner=""),
+        _grok(".agents/skills", "run", owner=""),
         _grok("~/.claude/skills", "run", key="skills"),
-        _grok(".claude/skills", "docs", key="skills"),
+        _grok(".claude/skills", "run", key="skills"),
         _grok("~/.cursor/skills", "docs", owner="cursor", key="skills"),
         _grok(".cursor/skills", "docs", owner="cursor", key="skills"),
     ),

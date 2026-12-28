@@ -62,7 +62,7 @@ def test_raw_agent_still_runs_after_disable(loadout):
 
 @pytest.mark.parametrize(("harness_name", "hint"), [
     ("codex", "[[skills.config]]"),
-    ("grok", "[skills] ignore"),
+    ("grok", 'disabled = ["review"] under [skills]'),
     ("opencode", "OPENCODE_DISABLE_EXTERNAL_SKILLS=1"),
     ("pi", "--no-skills"),
 ])
@@ -91,26 +91,103 @@ def test_project_shared_skill_off_row(loadout, harness_name, hint, tmp_path, mon
     assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
 
 
-def test_only_a_user_skill_loadout_placed_is_reported(loadout, tmp_path, monkeypatch):
+def test_a_user_skill_is_reported_whether_loadout_or_you_placed_it(loadout, tmp_path, monkeypatch):
     kit.skill(loadout / "skills", "review")
     kit.manifest(loadout, '[user]\nskills = ["review"]\ndisabled = ["skill:review@grok"]\n'
                           '[skill.review]\nharnesses = ["claude", "grok"]\n')
     out = install.install()
     assert out.code == 0
     reason = _row(out, "skill", "review").reason
-    assert "GROK_CLAUDE_SKILLS_ENABLED=false" in reason
+    assert 'disabled = ["review"] under [skills]' in reason
     monkeypatch.setenv("GROK_CLAUDE_SKILLS_ENABLED", "false")
     assert _row(install.status(), "skill", "review").reason == "disabled"
     monkeypatch.delenv("GROK_CLAUDE_SKILLS_ENABLED")
+    config = harness.home("grok") / "config.toml"
+    config.write_text("[compat.claude]\nskills = false\n", encoding="utf-8")
+    assert _row(install.status(), "skill", "review").reason == "disabled"
+    config.unlink()
     kit.manifest(loadout, '[user]\nskills = ["review"]\ndisabled = ["skill:review@grok", '
                           '"skill:review@claude"]\n[skill.review]\nharnesses = ["claude", "grok"]\n')
     install.install()
-    kit.skill(paths.home() / ".claude" / "skills", "review")
-    assert _row(install.status(), "skill", "review").reason == "disabled"
+    hand = kit.skill(paths.home() / ".claude" / "skills", "review")
+    assert str(hand / "SKILL.md") in _row(install.status(), "skill", "review").reason
+    (hand / "SKILL.md").unlink()
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "elsewhere"))
     kit.manifest(loadout, '[user]\nskills = ["review"]\ndisabled = ["skill:review@grok"]\n'
                           '[skill.review]\nharnesses = ["claude", "grok"]\n')
     assert _row(install.install(), "skill", "review").reason == "disabled"
+
+
+@pytest.mark.parametrize("project", [False, True], ids=["user", "project"])
+def test_grok_reads_only_the_first_skill_copy_and_disables_every_copy(loadout, tmp_path, project):
+    root = tmp_path / "app" if project else paths.home()
+    grok_dir = root / ".grok" if project else harness.home("grok")
+    scope = f"project.{toml_string(root)}" if project else "user"
+    kit.skill(loadout / "skills", "review")
+    kit.manifest(loadout, f'[{scope}]\nskills = ["review"]\ndisabled = ["skill:review@grok"]\n'
+                          '[skill.review]\nharnesses = ["grok"]\n')
+    config = harness.home("grok") / "config.toml"
+    files = [kit.skill(parent / "skills", "review") / "SKILL.md"
+             for parent in (root / ".claude", root / ".agents", grok_dir)]
+    custom_dir = files[-1].parent.rename(grok_dir / "skills" / "custom")
+    files[-1] = custom_dir / "SKILL.md"
+    for file in reversed(files):
+        reason = _row(install.status(), "skill", "review").reason
+        when = " in a trusted project" if project else ""
+        assert reason == (
+            f"disabled. Grok still reads a skill of this name at {file}{when}. "
+            'To hide this skill, set disabled = ["review"] under [skills] in Grok\'s config.toml.'
+        )
+        config.write_text('[skills]\ndisabled = ["review"]\n', encoding="utf-8")
+        assert _row(install.status(), "skill", "review").reason == "disabled"
+        config.unlink()
+        file.unlink()
+    assert _row(install.status(), "skill", "review").reason == "disabled"
+
+
+@pytest.mark.parametrize(("harness_name", "places"), [
+    ("codex", (".agents",)),
+    ("opencode", (".agents", ".claude")),
+    ("pi", (".agents",)),
+])
+def test_other_harnesses_report_each_shared_user_skill_of_that_name(loadout, harness_name, places):
+    kit.skill(loadout / "skills", "review")
+    kit.manifest(loadout, '[user]\nskills = ["review"]\n'
+                          f'disabled = ["skill:review@{harness_name}"]\n'
+                          f'[skill.review]\nharnesses = ["{harness_name}"]\n')
+    files = [kit.skill(paths.home() / part / "skills", "review") / "SKILL.md" for part in places]
+    own = kit.skill(harness.home(harness_name) / "skills", "review") / "SKILL.md"
+    reason = _row(install.status(), "skill", "review", harness_name).reason
+    assert all(reason.count(str(file)) == 1 for file in files)
+    assert str(own) not in reason
+
+
+@pytest.mark.parametrize("link_skill_dir", [False, True], ids=["file-link", "folder-link"])
+def test_grok_skill_ignore_resolves_skill_dir_and_keeps_file_name(loadout, tmp_path, link_skill_dir):
+    root = tmp_path / "app"
+    kit.skill(loadout / "skills", "review")
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                          'disabled = ["skill:review@grok"]\n'
+                          '[skill.review]\nharnesses = ["grok"]\n')
+    file = kit.skill(tmp_path / "file-source", "review") / "SKILL.md"
+    seen_dir = root / ".claude" / "skills" / "review"
+    skill_dir = tmp_path / "folder-source" if link_skill_dir else seen_dir
+    skill_dir.mkdir(parents=True)
+    try:
+        (skill_dir / "SKILL.md").symlink_to(file)
+        if link_skill_dir:
+            seen_dir.parent.mkdir(parents=True)
+            seen_dir.symlink_to(skill_dir, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"cannot make a skill link: {exc}")
+
+    config = harness.home("grok") / "config.toml"
+    for ignored in (file.parent, file):
+        config.write_text(f"[skills]\nignore = [{toml_string(ignored)}]\n", encoding="utf-8")
+        assert str(seen_dir / "SKILL.md") in _row(install.status(), "skill", "review").reason
+    for ignored in (seen_dir, seen_dir / "SKILL.md", skill_dir):
+        config.write_text(f"[skills]\nignore = [{toml_string(ignored)}]\n", encoding="utf-8")
+        assert _row(install.status(), "skill", "review").reason == "disabled"
 
 
 def test_borrowed_permission_decisions_follow_import_switch_and_actual_entries(loadout):
