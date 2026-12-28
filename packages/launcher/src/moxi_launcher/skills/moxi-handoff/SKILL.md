@@ -79,7 +79,7 @@ task.
 
 1. Reach a pause point, let your subagents finish, and start nothing new.
 2. Write the handoff, as above.
-3. Stop your background shells.
+3. Stop your background shells. One that should keep running is registered with moxi services first.
 4. Run `moxi launcher relaunch --self --handoff <file>` in your session's shell.
 5. End your turn and make no further tool call. The launcher exits the session once it is
    idle and starts it again in the same place, with your handoff as its first turn.

@@ -500,6 +500,11 @@ def test_the_daemon_serves_an_inherited_socket_on_another_port_and_revokes_nothi
         assert checks.endpoint_row(answer, config).state == "ok"
         port_row = checks.port_row(answer, config)
         assert port_row.state == "warn" and str(port) in port_row.detail
+        assert port_row.problem == ("Comms serves on the port its socket unit holds, "
+                                    "not the configured port")
+        assert port_row.fix_words == ("Install Comms again to move the socket unit "
+                                      "to the configured port")
+        assert port_row.fix_command == "moxi install comms"
     finally:
         daemon.stop()
         unit.close()
@@ -557,9 +562,12 @@ def test_port_taken_logs_one_line_naming_the_port_and_the_doctor_fails_it(
     assert answer["unit"] == "missing"
     row = checks.endpoint_row(answer)
     assert row.state == "fail" and "revoked" in row.detail
+    assert row.problem == ("Another process listens on the port for Comms' tools, "
+                           "so sessions lost their tools")
+    assert row.fix_command is None
     if LINUX:
         assert f"uid {os.getuid()}" in row.detail
-    move = row.fix.split("; then:")[0]
+    move = row.fix_words.split("; then restart")[0]
     assert "mcp.port" in move and "moxi install comms" not in move
 
 
@@ -578,7 +586,12 @@ def test_bind_failed_revokes_nothing_and_the_doctor_fails_it(serving, sessions):
     assert len(daemon.mcp_tokens.active()) == 1
     row = checks.endpoint_row(answer)
     assert row.state == "fail" and "no token was revoked" in row.detail
-    assert row.fix == checks.restart()
+    assert row.problem == "The port for Comms' tools could not be bound"
+    words, command = checks.restart_parts()
+    assert row.fix_words == words
+    from moxi.terminal import pasted_line
+
+    assert row.fix_command == (pasted_line(command) if command else None)
 
 
 def test_a_daemon_beside_its_active_socket_unit_is_supervised_and_revokes_nothing(
@@ -602,7 +615,10 @@ def test_a_daemon_beside_its_active_socket_unit_is_supervised_and_revokes_nothin
     row = checks.endpoint_row(answer)
     assert row.state == "fail" and "no token was revoked" in row.detail
     assert "socket unit" in row.detail
-    assert row.fix == checks.SUPERVISED
+    assert row.problem == ("Comms' socket unit holds the port while this daemon "
+                           "runs outside it")
+    assert row.fix == checks.SUPERVISED == row.fix_words
+    assert row.fix_command is None
 
 
 @pytest.mark.parametrize("state", ["unknown", "nobackend"])
@@ -745,14 +761,34 @@ def test_the_endpoint_rows_follow_the_daemons_answer(monkeypatch):
     assert held.state == "ok" and "supervisor holds" in held.detail
     own = checks.endpoint_row({"served": True, "url": url, "held": False}, on)
     assert own.state == "warn" and "another local user could take the port" in own.detail
+    assert own.problem == ("Comms' tools serve on a port no supervisor holds, so "
+                           "another local user could take it")
+    assert own.fix_words == ("Install Comms' socket unit. If the daemon still runs "
+                             "outside its service, stop it and start it through the service")
+    assert own.fix_command == "moxi install comms"
+    assert own.fix == f"{own.fix_words}. Run: {own.fix_command}"
     assert checks.endpoint_row({"served": False, "why": "disabled"}, off).state == "off"
     failed = checks.endpoint_row({"served": False, "why": "failed",
                                   "detail": "the endpoint didn't start: x\ny"}, on)
     assert failed.state == "fail" and failed.detail == "the endpoint didn't start: x"
+    assert failed.problem == "Comms' tools endpoint did not start"
     assert checks.port_row({"served": True, "url": url, "held": True}, on) is None
     moved = checks.port_row({"served": True, "url": url, "held": False},
                             type("Mcp", (), {"enabled": True, "port": 8451})())
-    assert moved.state == "warn" and moved.fix == checks.restart()
+    assert moved.state == "warn"
+    assert moved.problem == "Comms' daemon serves on its old port, not the configured one"
+    words, command = checks.restart_parts()
+    assert moved.fix_words == words
+    from moxi.terminal import pasted_line
+
+    assert moved.fix_command == (pasted_line(command) if command else None)
+    held_moved = checks.port_row({"served": True, "url": url, "held": True},
+                                 type("Mcp", (), {"enabled": True, "port": 8451})())
+    assert held_moved.problem == ("Comms serves on the port its socket unit holds, "
+                                  "not the configured port")
+    assert held_moved.fix_words == ("Install Comms again to move the socket unit to "
+                                    "the configured port")
+    assert held_moved.fix_command == "moxi install comms"
 
 
 @pytest.mark.parametrize(("state", "fix"), [
@@ -774,7 +810,16 @@ def test_the_restart_fix_names_services_when_it_is_installed_else_the_supervisor
     assert fix in checks.restart()
     assert "moxi comms" not in checks.restart()
     row = checks.endpoint_row({"served": False, "why": "bind-failed"})
-    assert row.fix == checks.restart()
+    assert row.problem == "The port for Comms' tools could not be bound"
+    if state == "present":
+        assert row.fix_words == checks.RESTART_WORDS
+        assert row.fix_command == "moxi services restart comms/daemon"
+        assert row.fix == ("Restart Comms' delivery daemon. Run: "
+                           "moxi services restart comms/daemon")
+    else:
+        assert row.fix_command is None
+        assert row.fix_words == (checks.SUPERVISOR_RESTART[0].upper()
+                                 + checks.SUPERVISOR_RESTART[1:])
 
 
 #: The ids the core gives comms' daemon in a tagged home, per supervisor.
@@ -820,14 +865,20 @@ def test_the_port_taken_fix_names_moxi_install_comms_when_a_socket_unit_is_insta
               "detail": "another process (uid 1) listens on 127.0.0.1:8450"}
     if unit is None:
         del answer["unit"]                      # an older daemon's answer
-    fix = checks.endpoint_row(answer).fix
-    assert fix.startswith("free the port") and "moxi config set comms mcp.port N" in fix
-    assert fix.endswith(f"then: {checks.restart()}, then relaunch the sessions")
+    row = checks.endpoint_row(answer)
+    assert row.problem == ("Another process listens on the port for Comms' tools, "
+                           "so sessions lost their tools")
+    assert row.fix_command is None
+    fix = row.fix_words
+    assert fix.startswith("Free the port") and "moxi config set comms mcp.port N" in fix
+    assert fix.endswith(f"then restart Comms' delivery daemon ({checks.restart()}), "
+                        "then relaunch the sessions")
+    assert row.fix == fix
     if install == "names":
         assert ("mcp.port N and moxi install comms, which moves the socket unit to that "
                 "port") in fix
     elif install == "omits":
-        assert "moxi install" not in fix.split("; then:")[0]
+        assert "moxi install" not in fix.split("; then restart")[0]
     else:
         assert "moxi install comms, if comms' socket unit is installed" in fix
 
@@ -907,7 +958,10 @@ def test_a_live_session_whose_token_was_revoked_gets_its_own_warn_row(serving, s
     (row,) = checks.revoked_rows(answer)
     assert row.name == f"mcp tokens: {answer['revoked'][0]['identity']}"
     assert row.state == "warn" and "port-taken" in row.detail
-    assert row.fix == "relaunch that session to give it comms' tools"
+    assert row.problem == ("A live session's tool token was revoked, so it runs "
+                           "without Comms' tools")
+    assert row.fix == "Relaunch that session to give it comms' tools" == row.fix_words
+    assert row.fix_command is None
     listed = checks.mcp_rows(ask=lambda: answer, configured=None)
     assert [r.name for r in listed][-1] == row.name
     # Once the session's binding ends, it isn't listed.
@@ -929,7 +983,13 @@ def test_doctor_rows_ask_the_running_daemon(serving):
     daemon.stop()
     assert "mcp endpoint" not in {r.name for r in checks.mcp_rows()}
     health = checks.health()
-    assert health.state == "fail" and health.fix == checks.restart()
+    assert health.state == "fail"
+    assert health.problem == "Comms' delivery daemon does not answer on its socket"
+    words, command = checks.restart_parts()
+    assert health.fix_words == words
+    from moxi.terminal import pasted_line
+
+    assert health.fix_command == (pasted_line(command) if command else None)
 
 
 # ==================================================================== idle cost

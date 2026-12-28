@@ -35,6 +35,7 @@ repository holds all of them.
 | `packages/services` | `moxi-services` | One list of every daemon and timer on the machine, to start, stop, enable, disable and watch |
 | `packages/sessions` | `moxi-sessions` | Reads a harness's own session records |
 | `packages/slots` | `moxi-slots` | Numbered tmux sessions to launch into, on one supervised tmux server |
+| `packages/tracker` | `moxi-tracker` | A private store on your computer for phone reports about your place, driving and sleep |
 | `packages/tunnel` | `moxi-tunnel` | An address off the machine for a loopback service, through Tailscale or a Cloudflare tunnel |
 | `packages/turns` | `moxi-turns` | One interface to a harness session's turns |
 | `packages/ui` | `moxi-ui` | The browser shell: one local web address for every module's page |
