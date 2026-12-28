@@ -677,6 +677,32 @@ def test_auto_memory_writes_the_target_of_a_link(capsys, claude_settings, tmp_pa
         assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": value}
 
 
+@pytest.mark.usefixtures("needs_symlinks")
+def test_auto_memory_writes_the_target_it_read(capsys, claude_settings, tmp_path, monkeypatch):
+    from moxi_memory import setup
+
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    write_claude_settings(str(first), {"theme": "dark"})
+    write_claude_settings(str(second), {"theme": "light"})
+    before = second.read_bytes()
+    os.makedirs(os.path.dirname(claude_settings), exist_ok=True)
+    os.symlink(first, claude_settings)
+    load = setup._load
+
+    def retarget(path):
+        data = load(path)
+        if os.path.samefile(claude_settings, first):
+            os.unlink(claude_settings)
+            os.symlink(second, claude_settings)
+        return data
+
+    monkeypatch.setattr(setup, "_load", retarget)
+    assert memory(capsys, "auto-memory", "disable")[0] == 0
+    assert json.loads(first.read_bytes()) == {"theme": "dark", "autoMemoryEnabled": False}
+    assert second.read_bytes() == before
+
+
 @pytest.mark.parametrize("verb, text", [
     ("disable", '{"autoMemoryEnabled":false,   "theme": "dark"}'),
     ("enable", '{"autoMemoryEnabled":true,   "theme": "dark"}'),

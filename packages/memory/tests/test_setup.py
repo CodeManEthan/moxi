@@ -463,6 +463,57 @@ def test_a_yes_to_a_file_that_no_longer_parses_changes_nothing_and_fails_the_set
     assert "Memory started a background read" in said      # the rest of setup still ran
 
 
+@pytest.mark.usefixtures("needs_symlinks")
+@pytest.mark.parametrize("link_to_dir", [False, True], ids=["file", "parent"])
+def test_a_yes_after_the_settings_path_changes_leaves_both_files(
+        spawned, tmp_path, monkeypatch, link_to_dir):
+    first = tmp_path / "first" / "settings.json"
+    second = tmp_path / "second" / "settings.json"
+    write_settings(str(first), {"theme": "dark"})
+    write_settings(str(second), {"theme": "light"})
+    before = first.read_bytes(), second.read_bytes()
+    claude_dir = tmp_path / "claude"
+    if link_to_dir:
+        link, original, replacement = claude_dir, first.parent, second.parent
+    else:
+        claude_dir.mkdir()
+        link, original, replacement = claude_dir / "settings.json", first, second
+    link.symlink_to(original, target_is_directory=link_to_dir)
+    env = dict(os.environ, CLAUDE_CONFIG_DIR=str(claude_dir))
+
+    def ask(prompt=""):
+        assert prompt == QUESTION
+        if link_to_dir and sys.platform == "win32":
+            link.rmdir()
+        else:
+            link.unlink()
+        link.symlink_to(replacement, target_is_directory=link_to_dir)
+        return "y"
+
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
+    code, said = run(env)
+    assert code == 1
+    assert (first.read_bytes(), second.read_bytes()) == before
+    assert "is now a different settings file, so setup didn't turn auto memory off" in said
+
+
+def test_a_yes_keeps_other_settings_changed_while_waiting(spawned, settings_file, monkeypatch):
+    write_settings(settings_file, {"theme": "dark"})
+
+    def ask(prompt=""):
+        assert prompt == QUESTION
+        write_settings(settings_file, {"theme": "light", "cleanupPeriodDays": 90})
+        return "y"
+
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
+    assert run()[0] == 0
+    assert json.loads(bytes_of(settings_file)) == {
+        "theme": "light", "cleanupPeriodDays": 90, "autoMemoryEnabled": False,
+    }
+
+
 # -- the list of choices ----------------------------------------------------------------------
 
 READING = ("memory", "on", "Reading your past sessions", "moxi memory old-sessions disable",
