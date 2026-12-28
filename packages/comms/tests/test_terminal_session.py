@@ -36,7 +36,7 @@ from fake_turns import FakeSession, Gone, fake_find
 from moxi import exit as moxi_exit
 from moxi import modules
 from moxi_comms import cli, machine_line, sending, teller, wire
-from moxi_comms.adapters import acp_wrapper, binding, terminal_session, word
+from moxi_comms.adapters import acp_wrapper, binding, claude_shim, terminal_session, word
 from moxi_comms.adapters.acp import AcpAgent
 from moxi_comms.adapters.claude_shim import SENT_AGAIN_MARK
 from moxi_comms.adapters.terminal_session import (OLDER_DAEMON, REFUSED, REFUSED_WAIT_S,
@@ -44,6 +44,7 @@ from moxi_comms.adapters.terminal_session import (OLDER_DAEMON, REFUSED, REFUSED
 from moxi_comms.client import DaemonClient, DaemonError, DaemonTimeout
 from moxi_comms.mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
 from moxi_comms.daemon import Daemon, Refusal
+from moxi_comms.membership import root_of
 from moxi_comms.store import books, open_read
 from moxi_dev.testing import PROC_WAIT_S
 from moxi_turns import TurnsError
@@ -1096,6 +1097,104 @@ def test_an_older_daemon_after_a_restart_leaves_the_session_unbound_and_it_retri
         rig, launch, monkeypatch, caplog):
     _check_own_claim_reconnect(
         rig, launch, monkeypatch, caplog, "terminal", "retry", decline=True)
+
+
+def _previous_shim(rig):
+    shim = rig.shim(name=RECIPIENT, claim_key="previous-shim",
+                    claim_roots=[root_of(os.getpid())])
+    shim.stop()
+    assert wait_until(lambda: RECIPIENT not in rig.daemon.bindings)
+    return shim
+
+
+@pytest.mark.parametrize("outcome", ["retry", "expired"])
+def test_a_replaced_shim_retries_its_own_timed_out_first_bind(
+        rig, monkeypatch, caplog, outcome):
+    caplog.set_level(logging.INFO, logger=claude_shim.log.name)
+    prior = _previous_shim(rig)
+    retrying = threading.Event()
+    next_try = threading.Event()
+    ticks = Ticks()
+    monkeypatch.setattr(binding, "monotonic", ticks)
+
+    def backoff():
+        retrying.set()
+        next_try.wait(PROC_WAIT_S)
+        yield 0
+        yield from itertools.repeat(PROC_WAIT_S)
+
+    shim = rig.shim(start=False, autoreconnect=True, backoff=backoff(),
+                    claim_key=prior.claims.key, session_id=prior.session_id)
+    assert shim.identity is None and shim.claims.ever_held
+
+    try:
+        with _hold_first_reconnect(rig, monkeypatch) as (closing, release, refusals):
+            mid = post(rig, "mail for the replacement")
+            rig.daemon.start()
+            shim.start(tolerate_offline=True)
+            assert closing.wait(PROC_WAIT_S)
+            assert wait_until(lambda: retrying.is_set() or shim.claims.state == "standby")
+            assert refusals == [{"qualified": RECIPIENT, "adapter": "claude-shim",
+                                 "same_claim": True}]
+            assert shim.offline and shim.claims.state == "offline"
+            assert shim.claims.lost is None
+            assert shim.statuses == [claude_shim.TOLERATED_OFFLINE_MESSAGE]
+            assert "another session" not in caplog.text
+
+            if outcome == "expired":
+                ticks.advance(binding.OWN_CLAIM_RETRY_S)
+                next_try.set()
+                assert wait_until(lambda: binding.OWN_CLAIM_STILL_HELD in shim.statuses)
+                assert shim.claims.state == "standby" and shim.claims.lost == RECIPIENT
+                assert shim.ended_because == binding.OWN_CLAIM_STILL_HELD
+                assert binding.OWN_CLAIM_STILL_HELD in caplog.text
+                assert "another session" not in caplog.text
+                assert len(refusals) == 2
+            else:
+                release.set()
+                assert wait_until(lambda: RECIPIENT not in rig.daemon.bindings)
+                next_try.set()
+                assert wait_until(lambda: any(p["message_id"] == mid for p in shim.queue))
+                assert shim.claims.state == "bound" and shim.identity == RECIPIENT
+    finally:
+        shim.stop()
+        next_try.set()
+
+
+@pytest.mark.parametrize("previously_held", [
+    pytest.param(True, id="replacement"),
+    pytest.param(False, id="never-held"),
+])
+def test_a_shim_supervisor_refused_by_another_session(rig, monkeypatch, previously_held):
+    prior = _previous_shim(rig) if previously_held else None
+    holder = rig.shim(name=RECIPIENT)
+    shim = rig.shim(start=False, name=RECIPIENT, autoreconnect=True,
+                    backoff=itertools.repeat(PROC_WAIT_S),
+                    claim_key=prior.claims.key if prior else None)
+    assert shim.identity is None and shim.claims.ever_held is previously_held
+    assert holder.claims.key != shim.claims.key
+    real = DaemonClient.bind
+    attempts = []
+
+    def bind(client, **params):
+        attempts.append(params)
+        if len(attempts) == 1:
+            raise DaemonTimeout("timeout waiting for bind")
+        return real(client, **params)
+
+    monkeypatch.setattr(DaemonClient, "bind", bind)
+    shim.start(tolerate_offline=True)
+    status = claude_shim.REFUSED_TERMINAL if previously_held else claude_shim.REFUSED_WAITING
+    assert wait_until(lambda: len(shim.statuses) == 2)
+    assert shim.statuses == [claude_shim.TOLERATED_OFFLINE_MESSAGE, status]
+    assert len(attempts) == 2
+    if previously_held:
+        assert shim.claims.state == "standby" and shim.claims.lost == RECIPIENT
+        assert wait_until(lambda: not shim._supervisor.is_alive())
+        assert shim.ended_because.startswith("name held by another session")
+    else:
+        assert shim.claims.state == "waiting" and shim.claims.lost is None
+        assert shim.claims.may_register() and shim._supervisor.is_alive()
 
 
 def test_a_different_refusal_starts_a_new_own_claim_retry_window(monkeypatch):
