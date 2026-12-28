@@ -1649,6 +1649,86 @@ def test_a_page_is_shot_in_tiles_at_each_band_state_and_equal_shots_are_kept_onc
     assert sorted(path.name for path in tmp_path.iterdir()) == files
 
 
+@pytest.fixture
+def shot_note(ui_page):
+    from moxi_ui.testing import browser
+
+    ui_page.set_viewport_size({"width": 390, "height": browser.shot_height(390)})
+    browser._open_page(ui_page, "fixture", "")
+    note = ui_page.get_by_test_id("note")
+    expect(note).to_be_visible()
+    return note
+
+
+@pytest.mark.browser
+@IN_PAGE
+@pytest.mark.parametrize("options, takes_per_band", [
+    pytest.param({}, 1, id="one-take"),
+    pytest.param({"require_stable": True}, 3, id="matching-takes"),
+])
+def test_page_shots_keep_a_fixture_part_after_it_returns(
+        shot_note, tmp_path, monkeypatch, options, takes_per_band):
+    from moxi_ui.testing import browser
+
+    take_tiles = browser._tiles
+    groups: list[list[list[bytes]]] = []
+    last_band = None
+
+    def move_note(page, width, height):
+        nonlocal last_band
+        band = browser._band_open(page)
+        if band != last_band:
+            groups.append([])
+            last_band = band
+        group = groups[-1]
+        show = bool(group)
+        shot_note.evaluate("(note, show) => { note.hidden = !show; }", show)
+        assert shot_note.is_visible() == show
+        tiles, cut = take_tiles(page, width, height)
+        group.append(tiles)
+        return tiles, cut
+
+    monkeypatch.setattr(browser, "_tiles", move_note)
+    shots, _ = browser.shoot_page(shot_note.page, stem="fixture", theme="light",
+                                  shots_dir=tmp_path, kept={}, **options)
+
+    assert [shot["band"] for shot in shots] == ["shown", "hidden", "again"]
+    assert [len(group) for group in groups] == [takes_per_band] * 3
+    files_by_first = {shot["files"][0]: shot["files"] for shot in shots if "files" in shot}
+    for shot, group in zip(shots, groups, strict=True):
+        if takes_per_band == 3:
+            assert group[0] != group[1] == group[2]
+        names = shot.get("files") or files_by_first[shot["same_as"]]
+        assert [(tmp_path / name).read_bytes() for name in names] == group[-1]
+
+
+@pytest.mark.browser
+@IN_PAGE
+def test_page_shots_fail_after_four_alternating_takes(shot_note, tmp_path, monkeypatch):
+    from moxi_ui.testing import browser
+
+    take_tiles = browser._tiles
+    takes: list[list[bytes]] = []
+
+    def alternate_note(page, width, height):
+        shot_note.evaluate("(note, show) => { note.hidden = !show; }", len(takes) % 2 == 1)
+        tiles, cut = take_tiles(page, width, height)
+        takes.append(tiles)
+        return tiles, cut
+
+    monkeypatch.setattr(browser, "_tiles", alternate_note)
+    kept: dict[str, str] = {}
+    shots_dir = tmp_path / "shots"
+    shots_dir.mkdir()
+    with pytest.raises(AssertionError, match=r"fixture .*390 px.*band shown.*dark.*4 takes"):
+        browser.shoot_page(shot_note.page, stem="fixture", theme="dark",
+                           shots_dir=shots_dir, kept=kept, require_stable=True)
+    assert len(takes) == 4
+    assert takes[0] == takes[2] and takes[1] == takes[3] and takes[0] != takes[1]
+    assert kept == {}
+    assert list(shots_dir.iterdir()) == []
+
+
 #: An inner run's render tests: the fixture's page shot, with what the page shows of its
 #: clock, colour scheme, pixel ratio and viewport read just before each shot; the same
 #: page shot again by a second test; a page left out of `--ui-shot-pages`; and a test that
@@ -1669,6 +1749,7 @@ def test_the_fixture_page(ui_page, ui_render, monkeypatch):
     shoot, seen = browser.shoot_page, []
 
     def reading(page, **kwargs):
+        assert kwargs["require_stable"] is True
         seen.append((kwargs["theme"], page.evaluate(READ)))
         return shoot(page, **kwargs)
 

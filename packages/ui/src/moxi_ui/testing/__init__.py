@@ -111,9 +111,12 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     and shoots it with the shell's band shown, hidden and shown again, each top down in at
     most 3 viewport-high tiles. For each of `--ui-shot-dark-widths` (1280 unless given;
     empty for none) it does the same in a context with the dark colour scheme, band shown
-    and hidden. A shot equal to one already taken is kept once, as `same_as`. It reads the
-    clipped-text check at each shot (`read_clipped`) and keeps what it finds rather than
-    failing. The PNGs, named from `shot_stem`, and the page's record, `<stem>.json`
+    and hidden. Each shot needs two consecutive takes with identical PNG bytes, settling
+    the page before each take. Four takes without a match fail the test without
+    publishing the page's pictures. A shot equal to one already kept is listed as
+    `same_as`. It records what the clipped-text check finds at each shot
+    (`read_clipped`) without failing the test. The PNGs, named from `shot_stem`, and
+    the page's record, `<stem>.json`
     (`page`, `stem`, `module`, `route`, `data` (`fixture`), `test`, `clock_at`, `shots`
     and `clipped`, as `index.json` holds a page), go into a folder under pytest's temp
     root, and into `DIR` once the test's teardown is over, outside its fence, the record
@@ -1105,7 +1108,7 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
         _open_page(page, module, route)
         settled(page)
         taken, found = shoot_page(page, stem=stem, theme=theme, shots_dir=stage_dir,
-                                  kept=kept, again=theme == "light")
+                                  kept=kept, again=theme == "light", require_stable=True)
         shots += taken
         clipped += found
     record = {"page": name, "stem": stem, "module": module, "route": route,
