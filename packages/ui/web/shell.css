@@ -436,29 +436,33 @@ div.moxi-tile { cursor: default; }
 .moxi-feed-item .moxi-panel-diamond { flex: none; width: 9px; height: 9px; color: var(--moxi-state-yours); }
 .moxi-feed-time { flex: none; color: var(--moxi-text-dim); font-variant-numeric: tabular-nums; }
 .moxi-feed-title { font-weight: 600; overflow-wrap: anywhere; }
-/* The harness mark is part of the title's line. The words shorten before that line wraps. */
+/* A row with a harness mark stays on one line. The words start at zero width
+   and grow into the space left by the time, name and mark. */
+.moxi-feed-item:has(moxi-ui-harness):not(:has(> a)),
+.moxi-feed-item > a:has(moxi-ui-harness) {
+  flex-wrap: nowrap;
+  column-gap: 2px;
+}
 .moxi-feed-title:has(moxi-ui-harness) {
-  display: inline-flex;
+  display: flex;
+  flex: 0 1 auto;
   align-items: baseline;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
-  overflow-wrap: normal;
   white-space: nowrap;
 }
+.moxi-feed-title:has(moxi-ui-harness) > moxi-ui-harness { flex: none; }
 .moxi-feed-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.moxi-feed-item > a:has(moxi-ui-harness),
-.moxi-feed-item:not(:has(> a)):has(moxi-ui-harness) {
-  flex-wrap: nowrap;
-  column-gap: 6px;
-}
 .moxi-feed-item:has(moxi-ui-harness) .moxi-feed-words {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

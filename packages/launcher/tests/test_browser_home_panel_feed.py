@@ -172,25 +172,34 @@ def _populated(ui_shells, ui_contexts, *, width: int):
     return shell, page
 
 
+TILE_LINES = """() => {
+  const tiles = [...document.querySelectorAll("#moxi-side-right .moxi-tile")];
+  if (tiles.length !== 3) return null;
+  const rows = [];
+  for (const tile of tiles) {
+    const label = tile.querySelector(".moxi-tile-label");
+    const figure = tile.querySelector(".moxi-tile-figure");
+    const words = tile.querySelector(".moxi-tile-words");
+    if (label === null || figure === null || words === null) return null;
+    const tileBox = tile.getBoundingClientRect();
+    const labelBox = label.getBoundingClientRect();
+    rows.push({
+      label: label.textContent,
+      lines: label.getClientRects().length,
+      labelLeft: labelBox.left, labelRight: labelBox.right,
+      tileLeft: tileBox.left, tileRight: tileBox.right,
+      figureTop: figure.getBoundingClientRect().top,
+      wordsTop: words.getBoundingClientRect().top,
+      wordsLines: words.getClientRects().length,
+    });
+  }
+  return rows;
+}"""
+
+
 def _tile_lines(page):
-    return page.evaluate("""() => [...document.querySelectorAll("#moxi-side-right .moxi-tile")].map(tile => {
-      const label = tile.querySelector(".moxi-tile-label");
-      const figure = tile.querySelector(".moxi-tile-figure");
-      const words = tile.querySelector(".moxi-tile-words");
-      const tileBox = tile.getBoundingClientRect();
-      const labelBox = label.getBoundingClientRect();
-      const wordsBox = words === null ? null : words.getBoundingClientRect();
-      return {
-        label: label.textContent,
-        lines: label.getClientRects().length,
-        labelLeft: labelBox.left, labelRight: labelBox.right,
-        tileLeft: tileBox.left, tileRight: tileBox.right,
-        figureTop: figure.getBoundingClientRect().top,
-        words: words === null ? "" : words.textContent,
-        wordsTop: wordsBox === null ? null : wordsBox.top,
-        wordsLines: words === null ? 0 : words.getClientRects().length,
-      };
-    })""")
+    """Read all three tiles in one poll once each has its label, figure and caption."""
+    return page.wait_for_function(TILE_LINES).json_value()
 
 
 def test_home_aligns_three_count_tiles(ui_shells, ui_contexts):
@@ -218,64 +227,107 @@ def test_home_aligns_three_count_tiles(ui_shells, ui_contexts):
         kit.end(shell, "checkout")
 
 
-def _launch_boxes(page):
-    return page.evaluate("""() => {
-      const badge = document.querySelector("#moxi-side-right .moxi-feed-item moxi-ui-harness");
-      const row = badge === null ? null : badge.closest(".moxi-feed-item");
-      if (row === null) return null;
-      const box = (el) => {
-        const rect = el.getBoundingClientRect();
-        return {x: rect.x, y: rect.y, w: rect.width, h: rect.height, right: rect.right, bottom: rect.bottom};
-      };
-      const words = row.querySelector(".moxi-feed-words");
-      const plain = [...document.querySelectorAll("#moxi-side-right .moxi-feed-item")]
-        .find(item => item.querySelector("moxi-ui-harness") === null && item.querySelector(".moxi-feed-title"));
-      return {
-        row: box(row),
-        name: box(row.querySelector(".moxi-feed-name")),
-        badge: box(badge),
-        words: words === null ? null : box(words),
-        time: box(row.querySelector(".moxi-feed-time")),
-        wordsCut: words !== null && words.scrollWidth > words.clientWidth + 1,
-        nameText: row.querySelector(".moxi-feed-name").textContent,
-        wordsText: words === null ? "" : words.textContent,
-        plain: plain === null ? null : {
-          row: box(plain),
-          title: box(plain.querySelector(".moxi-feed-title")),
-          time: box(plain.querySelector(".moxi-feed-time")),
-        },
-      };
-    }""")
+LAUNCH_BOXES = """(withPlain) => {
+  const panel = document.querySelector("#moxi-side-right");
+  const line = panel?.querySelector('[data-item="launcher:launch/checkout"]');
+  const row = line?.querySelector("a");
+  const name = row?.querySelector(".moxi-feed-name");
+  const badge = row?.querySelector("moxi-ui-harness");
+  const time = row?.querySelector(".moxi-feed-time");
+  const words = row?.querySelector(".moxi-feed-words");
+  if (!panel || !line || !row || !name || !badge || !time || !words) return null;
+  const mark = badge.shadowRoot?.querySelector('[role="img"]');
+  if (!mark || !badge.getClientRects().length) return null;
+
+  let plain = null;
+  if (withPlain) {
+    const ended = panel.querySelector('[data-kind="ended"]');
+    const title = ended?.querySelector(".moxi-feed-title");
+    const endedTime = ended?.querySelector(".moxi-feed-time");
+    if (!ended || !title || !endedTime) return null;
+    plain = {
+      h: ended.getBoundingClientRect().height,
+      titleY: title.getBoundingClientRect().top,
+      timeY: endedTime.getBoundingClientRect().top,
+    };
+  }
+  const box = (el) => el.getBoundingClientRect().toJSON();
+  return {
+    panel: box(panel), line: box(line), row: box(row), time: box(time),
+    name: box(name), badge: box(badge), mark: box(mark), words: box(words), plain,
+    nameScroll: name.scrollWidth, nameClient: name.clientWidth,
+    wordsScroll: words.scrollWidth, wordsClient: words.clientWidth,
+    wordsEllipsis: getComputedStyle(words).textOverflow === "ellipsis"
+      && getComputedStyle(words).overflowX === "hidden",
+    fontFamily: getComputedStyle(words).fontFamily,
+  };
+}"""
+
+
+def _launch_boxes(page, *, with_plain=False):
+    """Read the live launch and its parts together, retrying if a redraw removes any."""
+    return page.wait_for_function(LAUNCH_BOXES, arg=with_plain).json_value()
+
+
+def _draws_first_font(page, family_list):
+    # local() resolves a face by its installed name. A CSS family or a fontconfig
+    # alias can resolve to a different face, and document.fonts.check accepts fallback.
+    first = family_list.split(",", 1)[0].strip().strip("\"'")
+    return page.evaluate("""async (first) => {
+      await document.fonts.ready;
+      const face = new FontFace("Layout probe", `local(${JSON.stringify(first)})`);
+      try {
+        await face.load();
+        return true;
+      } catch (error) {
+        if (error.name !== "NetworkError") throw error;
+        return false;
+      }
+    }""", first)
+
+
+def _assert_launch_line(boxes):
+    row, line, panel = boxes["row"], boxes["line"], boxes["panel"]
+    time, name, badge, words = boxes["time"], boxes["name"], boxes["badge"], boxes["words"]
+    assert line["height"] <= 36, boxes
+    assert row["right"] <= line["right"] <= panel["right"], boxes
+    assert badge["width"] == boxes["mark"]["width"] == 20, boxes
+    assert boxes["mark"]["left"] == badge["left"], boxes
+    assert name["right"] <= badge["left"] < badge["right"] <= row["right"], boxes
+    for part in (time, name, badge, words):
+        assert row["left"] <= part["left"] <= part["right"] <= row["right"] + 0.5, boxes
+        assert line["top"] <= part["top"] <= part["bottom"] <= line["bottom"], boxes
+    for before, after in ((time, name), (name, badge), (badge, words)):
+        assert before["right"] <= after["left"] + 0.5, boxes
+    assert badge["left"] > time["right"], boxes
+    assert badge["top"] < time["bottom"], boxes
+    assert badge["top"] < name["bottom"] and badge["bottom"] > name["top"], boxes
+    assert abs((badge["top"] + badge["height"] / 2) - (name["top"] + name["height"] / 2)) <= 8, boxes
+    _near(words["top"], name["top"], "words line")
 
 
 def test_home_keeps_launch_badge_beside_title(ui_shells, ui_contexts):
     shell, page = _populated(ui_shells, ui_contexts, width=1280)
     side = page.locator("#moxi-side-right")
     try:
-        launch = side.get_by_role("link", name=re.compile(r"Checkout replay claude headless"))
+        launch = side.get_by_role("link", name=re.compile(r"Checkout replay claude headless · orchard"))
+        title = launch.get_by_text("Checkout replay", exact=True)
         expect(launch).to_be_visible()
+        font_family = _launch_boxes(page, with_plain=True)["fontFamily"]
+        draws_first_font = _draws_first_font(page, font_family)
         for width in (1280, 1440, 1920):
             page.set_viewport_size({"width": width, "height": 900})
-            expect(launch).to_be_visible()
-            boxes = _launch_boxes(page)
-            assert boxes is not None, width
-            assert boxes["nameText"] == "Checkout replay", boxes
-            assert "headless" in boxes["wordsText"] and "orchard" in boxes["wordsText"], boxes
-            name, badge, words, time = boxes["name"], boxes["badge"], boxes["words"], boxes["time"]
-            # The mark shares the title's line: their boxes overlap, and it is not a line below.
-            assert badge["y"] < name["bottom"] and badge["bottom"] > name["y"], (width, boxes)
-            assert abs((badge["y"] + badge["h"] / 2) - (name["y"] + name["h"] / 2)) <= 8, (width, boxes)
-            assert badge["x"] >= name["right"] - 1, (width, boxes)
-            assert badge["x"] > time["right"], (width, boxes)
-            assert badge["y"] < time["y"] + time["h"], (width, boxes)
-            assert boxes["row"]["h"] <= 36, (width, boxes)
-            assert words is not None
-            _near(words["y"], name["y"], f"words line at {width}")
-            assert not boxes["wordsCut"], (width, boxes)
+            expect(title).to_be_visible()
+            boxes = _launch_boxes(page, with_plain=True)
+            _assert_launch_line(boxes)
+            assert boxes["nameScroll"] <= boxes["nameClient"], (width, boxes)
+            assert boxes["wordsEllipsis"], (width, boxes)
+            assert boxes["fontFamily"] == font_family, (width, boxes)
+            if draws_first_font:
+                assert boxes["wordsScroll"] <= boxes["wordsClient"], (width, boxes)
             plain = boxes["plain"]
-            assert plain is not None, width
-            assert plain["row"]["h"] <= 36, (width, plain)
-            _near(plain["title"]["y"], plain["time"]["y"], f"plain title line at {width}")
+            assert plain["h"] <= 36, (width, plain)
+            _near(plain["titleY"], plain["timeY"], f"plain title line at {width}")
     finally:
         kit.end(shell, "checkout")
 
@@ -298,24 +350,12 @@ def test_home_ellipsizes_long_launch_name(ui_shells, ui_contexts, width_px, pane
     badge = launch.locator("moxi-ui-harness")
     expect(badge).to_be_visible()
 
-    layout = launch.evaluate("""row => {
-      const panel = row.closest("#moxi-side-right").getBoundingClientRect();
-      const name = row.querySelector(".moxi-feed-name");
-      return {
-        panelWidth: panel.width,
-        panelRight: panel.right,
-        rowRight: row.getBoundingClientRect().right,
-        nameBox: name.getBoundingClientRect().toJSON(),
-        badgeBox: row.querySelector("moxi-ui-harness").getBoundingClientRect().toJSON(),
-        nameClipped: name.clientWidth > 0 && name.scrollWidth > name.clientWidth,
-      };
-    }""")
-    assert layout["panelWidth"] == pytest.approx(panel_width_px, abs=1)
-    assert layout["rowRight"] <= layout["panelRight"], layout
-    name_box, badge_box = layout["nameBox"], layout["badgeBox"]
-    assert name_box["right"] <= badge_box["left"] < badge_box["right"] <= layout["rowRight"], layout
-    assert name_box["top"] < badge_box["bottom"] and badge_box["top"] < name_box["bottom"], layout
-    assert layout["nameClipped"], layout
+    boxes = _launch_boxes(page)
+    assert boxes["panel"]["width"] == pytest.approx(panel_width_px, abs=1)
+    _assert_launch_line(boxes)
+    assert 0 < boxes["nameClient"] < boxes["nameScroll"], boxes
+    assert boxes["wordsClient"] == 0 < boxes["wordsScroll"], boxes
+    assert boxes["wordsEllipsis"], boxes
     title = launch.get_by_text(name, exact=True)
     expect(title).to_have_css("overflow-x", "hidden")
     expect(title).to_have_css("text-overflow", "ellipsis")

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The collapsed right side shows the first letter of each entry without an icon.
+  Launch rows in the right feed shorten the description before the name and keep
+  the harness mark at full size.
+
 - On the right side, three or more count tiles keep their figures on one line and their
   captions on one line, and each label stays whole. A feed line's harness mark stays
   beside its title.
