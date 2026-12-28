@@ -1260,6 +1260,7 @@ def test_a_saved_seat_sheet_with_its_start_renders_whole(page, shell, preset_fil
         expect(part.get_by_role("status")).to_have_text("About 142 tokens from Moxi")
         expect(part.get_by_text("Your own instruction files:", exact=False)).to_be_visible()
         expect(part.get_by_role("switch", name="Memory")).not_to_be_checked()
+        part.scroll_into_view_if_needed()
 
     show(page)
     open_page = browser._open_page
