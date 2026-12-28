@@ -340,7 +340,7 @@ import sys
 import threading
 import time
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePath
 from typing import Callable, Iterator, Mapping, Protocol, Sequence
 
@@ -348,7 +348,7 @@ from moxi import config, git, proc
 from moxi import exit as codes
 from moxi.paths import REAL_PLACES_ENV, publish_real_places
 
-from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, reads, refs,
+from . import (durations, gitcalls, lint, machine_text, naming, passes, pronouns, readers, reads, refs,
                ruff_check, scope, stamp, starts, temp, times)
 from .kit_names import (CHANGED_ENV, DURATIONS_ENV, FINDING_ENV, FINDING_NAME,
                         LEAVE_OUT_ENV, PARENT_PID_ENV, SELECTION_ENV, STACKS_AT_ENV,
@@ -691,17 +691,22 @@ def pick(packages: Sequence[Package], paths: Sequence[str], *,
         picked_dirs |= reach
     picked = {package.dist for package in packages if package.dir in picked_dirs}
     if with_dependents:
-        grew = True
-        while grew:
-            grew = False
-            for package in packages:
-                if (package.dist not in picked
-                        and (package.requires - {CHECK_DIST}) & picked):
-                    picked.add(package.dist)
-                    grew = True
-        picked |= {package.dist for package in packages
-                   if (package.dev_requires - {CHECK_DIST}) & picked}
+        picked = dependent_dists(packages, picked)
     return [package for package in packages if package.dist in picked]
+
+
+def dependent_dists(packages: Sequence[Package], picked: set[str]) -> set[str]:
+    """Follow runtime dependencies to their closure, then include dev readers once."""
+    picked = set(picked)
+    grew = True
+    while grew:
+        grew = False
+        for package in packages:
+            if package.dist not in picked and (package.requires - {CHECK_DIST}) & picked:
+                picked.add(package.dist)
+                grew = True
+    return picked | {package.dist for package in packages
+                     if (package.dev_requires - {CHECK_DIST}) & picked}
 
 
 class GitError(CheckError):
@@ -1983,9 +1988,11 @@ def print_pick(root: Path, base: str, *, with_dependents: bool = False,
         print(f"moxi-dev check: {exc}", file=sys.stderr, flush=True)
         return 2
     left_out = set(ignore)
-    chosen = pick(members, [path for path in changed if path not in left_out],
-                  with_dependents=with_dependents)
-    shown: dict[str, list[str]] = {"packages": [package.dir for package in chosen]}
+    paths = [path for path in changed if path not in left_out]
+    chosen = pick(members, paths, with_dependents=with_dependents)
+    added = () if with_dependents else readers.pick(root, members, chosen, paths)
+    shown = {"packages": [package.dir for package in chosen],
+             "readers": [asdict(file) for file in added]}
     if ignore:
         shown["ignored"] = [path for path in changed if path in left_out]
     print(json.dumps(shown), flush=True)

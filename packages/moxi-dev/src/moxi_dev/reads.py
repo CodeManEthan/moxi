@@ -257,8 +257,8 @@ class _Reader:
                 first = node.body[0]
                 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                     docstrings.add(id(first.value))
-        self.bound = listing._bindings(
-            listing._Nodes(tuple(imports), tuple(assigns), tuple(self.calls)), None)
+        self.nodes = listing._Nodes(tuple(imports), tuple(assigns), tuple(self.calls))
+        self.bound = listing._bindings(self.nodes, None)
         self.consts = _module_strings(tree)
         self.loops = _loop_strings(loops, self.consts)
         names = "|".join(sorted(map(re.escape, members.imports)))

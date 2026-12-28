@@ -27,8 +27,8 @@ from moxi import exit as codes
 from moxi import git as moxi_git
 from moxi import proc
 
-from moxi_dev import (check, gitcalls, machine_text, naming, pronouns, reads, refs, release, stamp,
-                      tags, temp, testing)
+from moxi_dev import (check, gitcalls, machine_text, naming, pronouns, readers, reads, refs,
+                      release, stamp, tags, temp, testing)
 from moxi_dev.testing import can_symlink, need_symlinks, wait_for
 from test_release import METADATA, release_files
 
@@ -226,10 +226,10 @@ def test_pick_prints_the_picked_packages_as_one_json_line_and_runs_nothing(
     assert check.main(["--pick", "--with-dependents", "--base", base]) == 0
     out = capsys.readouterr().out
     assert out.count("\n") == 1
-    assert json.loads(out) == {"packages": ["sessions", "cache", "comms"]}
+    assert json.loads(out) == {"packages": ["sessions", "cache", "comms"], "readers": []}
     assert runs.calls == []
     assert check.main(["--pick"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"packages": []}
+    assert json.loads(capsys.readouterr().out) == {"packages": [], "readers": []}
 
 
 def test_pick_without_the_dependents_prints_the_touched_packages(repo, monkeypatch,
@@ -240,9 +240,9 @@ def test_pick_without_the_dependents_prints_the_touched_packages(repo, monkeypat
     monkeypatch.setattr(check, "_run", runs)
     monkeypatch.chdir(repo)
     assert check.main(["--pick"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"packages": ["sessions"]}
+    assert json.loads(capsys.readouterr().out) == {"packages": ["sessions"], "readers": []}
     assert check.main(["--pick", "--with-dependents"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"packages": list(LAYOUT)}
+    assert json.loads(capsys.readouterr().out) == {"packages": list(LAYOUT), "readers": []}
     assert runs.calls == []
 
 
@@ -260,6 +260,93 @@ def _pick_line(capsys, *args) -> dict:
     return json.loads(out)
 
 
+@pytest.fixture
+def reader_repo(repo):
+    """Tests with explicit, indirect and absent reads of sessions."""
+    repo = repo.rename(repo.with_name("workspace with space"))
+    for name in ("sessions/src/moxi_sessions", "moxi/src/moxi"):
+        module_dir = repo / "packages" / name
+        module_dir.mkdir(parents=True, exist_ok=True)
+        (module_dir / "__init__.py").touch()
+    sources = {
+        "cache/tests/test_import.py": "import moxi_sessions\n",
+        "cache/tests/test_script.py": 'script = "from moxi_sessions import setup"\n',
+        "cache/tests/test_install.py": 'requirement = "moxi-sessions[extra]>=1"\n',
+        "cache/tests/test_mark.py":
+            'import pytest\npytestmark = [pytest.mark.build, '
+            'pytest.mark.touches(*more(), "packages/sessions/src/**/x.py")]\n',
+        "cache/tests/test_other.py":
+            '"""from moxi_sessions import setup, install moxi-sessions"""\n'
+            '# import moxi_sessions, moxi-sessions\n'
+            'name = "unrelated-moxi-sessions-tool"\n'
+            'import pytest\n'
+            'pytestmark = [pytest.mark.touches("packages/sessions/src/**/elsewhere.py"), '
+            'pytest.mark.touches(*made_at_runtime())]\n',
+        "cache/tests/test_browser.py":
+            "import moxi_sessions\nimport pytest\npytestmark = pytest.mark.browser\n",
+        "cache/tests/conftest.py": "import moxi_sessions\npytest_plugins = ['reader_helper']\n",
+        "cache/tests/test_core.py": "import moxi\n",
+        "cache/tests/test_local.py": "from helper import unused\n",
+        "cache/tests/helper.py": "import reader_helper\n",
+        "cache/tests/reader_helper.py": "import helper\nimport moxi_sessions\n",
+        "turns/tests/test_unrelated.py": "import moxi_sessions\n",
+        "comms/tests/test_dev_edge.py": "import moxi_sessions\n",
+    }
+    for path, source in sources.items():
+        (repo / "packages" / path).write_text(source, encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Add test readers")
+    git(repo, "branch", "-f", "main", "HEAD")
+    return repo
+
+
+def test_pick_names_only_the_dependent_files_that_read_the_change(reader_repo, monkeypatch,
+                                                              capsys):
+    commit_file(reader_repo, "packages/sessions/src/moxi_sessions/x.py")
+    monkeypatch.chdir(reader_repo)
+    shown = _pick_line(capsys)
+    assert shown["packages"] == ["sessions"]
+    assert shown["readers"] == [
+        {"package": package, "file": f"tests/test_{name}.py",
+         "reads": [{"package": "sessions", "via": via} for via in ways]}
+        for package, name, ways in [
+            ("cache", "import", ("import",)),
+            ("cache", "install", ("distribution",)),
+            ("cache", "local", ("import",)),
+            ("cache", "mark", ("touches",)),
+            ("cache", "script", ("distribution", "import")),
+            ("comms", "dev_edge", ("import",)),
+        ]
+    ]
+    assert _pick_line(capsys, "--with-dependents") == {
+        "packages": ["sessions", "cache", "comms"], "readers": []}
+    assert _pick_line(capsys, "--ignore", "packages/sessions/src/moxi_sessions/x.py") == {
+        "packages": [], "readers": [], "ignored": ["packages/sessions/src/moxi_sessions/x.py"]}
+
+
+def test_core_and_check_add_no_readers_even_beside_a_package(reader_repo, monkeypatch, capsys):
+    monkeypatch.chdir(reader_repo)
+    commit_file(reader_repo, "packages/moxi/src/moxi/x.py")
+    commit_file(reader_repo, "packages/moxi-dev/x.py")
+    assert _pick_line(capsys) == {"packages": ["moxi", "moxi-dev"], "readers": []}
+    commit_file(reader_repo, "packages/sessions/src/moxi_sessions/x.py")
+    commit_file(reader_repo, "packages/cache/x.py")
+    shown = _pick_line(capsys)
+    assert shown["packages"] == ["moxi", "sessions", "cache", "moxi-dev"]
+    assert [one["file"] for one in shown["readers"]] == ["tests/test_dev_edge.py"]
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_the_real_notes_doctor_change_picks_the_turns_install_file(separator):
+    members = check.load_workspace(REPO)
+    path = "packages/notes/src/moxi_notes/doctor.py"
+    touched = check.pick(members, [path], with_dependents=False)
+    assert readers.File(
+        "turns", "tests/test_install_without_claude.py",
+        (readers.Reason("notes", "distribution"), readers.Reason("notes", "touches")),
+    ) in readers.pick(REPO, members, touched, [path.replace("/", separator)])
+
+
 @pytest.mark.parametrize("wide", [[], ["--with-dependents"]])
 def test_ignored_paths_are_dropped_before_the_touch_and_dependents_rules(
         repo, monkeypatch, capsys, wide):
@@ -270,10 +357,10 @@ def test_ignored_paths_are_dropped_before_the_touch_and_dependents_rules(
     monkeypatch.setattr(check, "_run", runs)
     monkeypatch.chdir(repo)
     before = _pick_line(capsys, *wide)
-    assert before == {"packages": list(LAYOUT) if wide else ["turns", "moxi-dev"]}
+    assert before == {"packages": list(LAYOUT) if wide else ["turns", "moxi-dev"], "readers": []}
     after = _pick_line(capsys, *wide, "--ignore", "uv.lock", "--ignore", ".residue-allow")
     assert after == {"packages": ["turns", "comms"] if wide else ["turns"],
-                     "ignored": [".residue-allow", "uv.lock"]}
+                     "readers": [], "ignored": [".residue-allow", "uv.lock"]}
     assert runs.calls == []
 
 
@@ -284,10 +371,10 @@ def test_ignore_takes_exact_paths_and_names_only_the_changed_ones(repo, monkeypa
     monkeypatch.chdir(repo)
     shown = _pick_line(capsys, "--with-dependents", "--ignore", "packages/turns",
                        "--ignore", "./packages/cache/CHANGELOG.md", "--ignore", "LICENSE")
-    assert shown == {"packages": ["turns", "cache", "comms"], "ignored": []}
+    assert shown == {"packages": ["turns", "cache", "comms"], "readers": [], "ignored": []}
     shown = _pick_line(capsys, "--with-dependents",
                        "--ignore", "packages/cache/CHANGELOG.md")
-    assert shown == {"packages": ["turns", "comms"],
+    assert shown == {"packages": ["turns", "comms"], "readers": [],
                      "ignored": ["packages/cache/CHANGELOG.md"]}
 
 
@@ -295,7 +382,7 @@ def test_ignoring_every_changed_path_picks_nothing(repo, monkeypatch, capsys):
     commit_file(repo, "uv.lock")
     monkeypatch.chdir(repo)
     assert _pick_line(capsys, "--with-dependents", "--ignore", "uv.lock") == {
-        "packages": [], "ignored": ["uv.lock"]}
+        "packages": [], "readers": [], "ignored": ["uv.lock"]}
 
 
 @pytest.mark.parametrize("args", [[], ["--full"], ["--static"], ["--only", "refs"],
