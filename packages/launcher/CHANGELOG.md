@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The launcher sends queue and allow-list notices after releasing the queue lock,
+  with a 35-second deadline. The watch, including its dry run, has a 45-second deadline.
+- Home's launch box keeps focus on the control you're using when the box appears.
 - Home's box addresses escape names and ids in the path, so a copied address opens on a fresh load.
 - Home's preset addresses and Run again wait for another press if the launch changes.
   Run again shows its model on the card.
@@ -22,6 +25,10 @@
   saved agent's side sheet shows the same part under its Preset group, in place of the
   Start texts left out row, and follows the tool set there. Options and a child
   preset's sheet keep that row.
+  estimate. Saving the agent keeps your switch choices even while the count runs.
+- The doctor's scratch scan starts alongside the harness help checks. When it
+  misses its deadline, the other rows still come and the scratch row asks you to retry.
+
 - `moxi doctor`'s launcher rows come in a few seconds with thousands of scratch folders
   too: the harnesses' `--help` commands run side by side, and the scratch row, like
   `moxi launcher scratch list`, reads the mount table once. The rows say the same.

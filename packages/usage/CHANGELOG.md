@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Usage can read an idle Claude account's 5-hour and weekly limits on installs without
+  turns.
+
 - With a core that lists what an install chose, `moxi install usage` no longer asks about
   the worker ceiling, the limit notices' timer or usage's optional extras. The ceiling and
   the notices stay off until you turn them on, and the list at the end of the install
@@ -12,6 +15,8 @@
 - With turns installed, usage can read the 5-hour and 7-day limits of an idle Claude
   account without a prompt or model request. Direct answers carry Claude Code's fetch
   time and stay separate from session history.
+- `moxi doctor usage` names the live recipients of notices set to steer when comms
+  says those notices will wait for the turn to end.
 
 - Grok's weekly limit reader trusts its own empty folder for each dashboard launch and
   mentions Grok's own questions, such as the folder trust prompt, when the dashboard

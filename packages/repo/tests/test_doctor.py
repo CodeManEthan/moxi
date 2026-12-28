@@ -60,10 +60,12 @@ def test_the_git_row_reads_the_floor_and_the_mode(demo):
     # Nothing is indexed yet, so nothing depends on it.
     assert row.state == "warn" and "git 2.34.1" in row.detail and "older than 2.39.0" in \
         row.detail
-    assert row.fix == "install git 2.39.0 or later"
+    assert row.problem == "The installed Git is too old for Moxi to manage its hooks"
+    assert row.fix_words == "Install Git 2.39.0 or later" and row.fix_command is None
     demo.mp.setattr(gitconf, "git_version", lambda: None)
     [row] = rows_named("git")
     assert row.state == "warn" and row.detail.startswith("git is not on PATH")
+    assert row.problem == "Git did not report a usable version" and row.fix_command is None
 
 
 def test_a_git_too_old_for_an_indexed_repo_fails(demo):
@@ -74,11 +76,15 @@ def test_a_git_too_old_for_an_indexed_repo_fails(demo):
     demo.mp.setattr(gitconf, "git_version", lambda: (2, 34, 1))
     [row] = rows_named("git")
     assert row.state == "fail"
+    assert row.problem == "The installed Git is too old for Moxi to manage its hooks"
+    assert row.fix_command is None
     # Above the floor and below config entries: the config-mode repo runs no piece.
     demo.mp.setattr(gitconf, "git_version", lambda: (2, 43, 0))
     [row] = problems(f"hooks {repo}")
     assert row.state == "fail"
     assert row.detail == "git 2.43.0 runs no config entries, so no piece runs here"
+    assert row.problem == "This version of Git skips the hooks configured for this repository"
+    assert row.fix_command is None
     assert row.fix == f"moxi repo git-hooks refresh {quote_arg(repo)}"
 
 
@@ -91,9 +97,13 @@ def test_a_config_mode_repo_under_an_old_git_is_told_the_fix_that_moves_it(demo)
     # Pinned to config, refresh would keep the config entries: the fix moves it to shims.
     [row] = problems(f"hooks {pinned}")
     assert row.detail == "git 2.43.0 runs no config entries, so no piece runs here"
+    assert row.problem == "This version of Git skips the hooks configured for this repository"
+    assert row.fix_command is None
     assert row.fix == pasted("moxi", "repo", "git-hooks", "add", pinned, "--mode", "shim")
     # Not pinned, refresh picks shims for this git.
     [row] = problems(f"hooks {unpinned}")
+    assert row.problem == "This version of Git skips the hooks configured for this repository"
+    assert row.fix_command is None
     assert row.fix == f"moxi repo git-hooks refresh {quote_arg(unpinned)}"
     assert api.refresh(unpinned).ok and problems(f"hooks {unpinned}") == []
     # Run as printed, the pinned repo's fix clears its row.
@@ -111,10 +121,13 @@ def test_another_git_too_old_for_config_entries_beside_a_config_mode_repo(demo):
     assert row.state == "warn"
     assert row.detail == (f"git 2.43.0 runs no config entries, so a commit it makes runs no "
                           f"piece in the config-mode repos {repo}")
-    assert row.fix == f"moxi repo git-hooks add {quote_arg(repo)} --mode shim"
+    assert row.problem == "This copy of Git skips hooks set up through Git configuration"
+    assert row.fix_command == pasted("moxi", "repo", "git-hooks", "add", repo, "--mode", "shim")
     api.add(second, ["demo/gate"], mode="config")
     [row] = rows_named(f"git {other}")
-    assert str(second) in row.detail and row.fix.endswith("for each of them")
+    assert str(second) in row.detail and "add PATH --mode shim" in row.fix_words
+    assert row.problem == "This copy of Git skips hooks set up through Git configuration"
+    assert row.fix_command is None
     for r in (repo, second):
         api.add(r, mode="shim")
     [row] = rows_named(f"git {other}")
@@ -145,6 +158,8 @@ def test_the_interpreter_and_the_runner_are_checked(demo, mode):
     [row] = problems()
     assert (row.name, row.state) == (f"hooks {repo}", "fail")
     assert row.detail == f"pre-commit: the interpreter {gone} is missing"
+    assert row.problem == "A Git hook points to a Python executable that is missing"
+    assert row.fix_command is None
     assert row.fix == f"moxi repo git-hooks refresh {quote_arg(repo)}"
     api.refresh(repo)
     assert problems() == []
@@ -155,12 +170,16 @@ def test_the_interpreter_and_the_runner_are_checked(demo, mode):
     [row] = problems()
     assert row.state == "warn"
     assert row.detail == "pre-commit: written for another interpreter or runner"
+    assert row.problem == "A Git hook points to a different Python executable or Moxi runner"
+    assert row.fix_command is None
     missing = str(demo.tmp / "gone-run.py")
     with demo.mp.context() as mp:
         mp.setattr(gitconf, "runner_file", lambda: missing)
         api.refresh(repo)
     [row] = problems()
     assert row.state == "fail" and row.detail == f"pre-commit: the runner {missing} is missing"
+    assert row.problem == "A Git hook points to a Moxi runner script that is missing"
+    assert row.fix_command is None
     api.refresh(repo)
     assert problems() == []
 
@@ -175,6 +194,10 @@ def test_a_shim_a_manager_renamed_other_than_legacy_fails(demo):
     [row] = problems()
     assert row.state == "fail" and "moved repo's shim to pre-commit.old" in row.detail
     assert "the pieces run only if that tool runs it" in row.detail
+    assert row.problem == (
+        "Another tool moved the Moxi hook script aside under a name it does not call, "
+        "so the hook steps no longer run")
+    assert row.fix_command is None
 
 
 def test_a_registered_piece_no_installed_module_declares(demo):
@@ -191,6 +214,11 @@ def test_a_registered_piece_no_installed_module_declares(demo):
                                            "module declares it")
     assert found["gone/closed"].fix == (
         f"moxi repo git-hooks remove {quote_arg(repo)} gone/closed")
+    assert found["gone/closed"].problem == (
+        "An enabled step can refuse Git operations because no installed module provides it")
+    assert found["gone/open"].problem == (
+        "A Git hook step is registered but no installed module provides it")
+    assert all(row.fix_command is None for row in found.values())
     api.disable(repo, "gone/closed")
     assert {r.state for r in problems()} == {"warn"}
     api.remove(repo, ["gone/closed", "gone/open"])
@@ -232,6 +260,8 @@ def test_uncovered_files_are_named_with_their_count(demo):
     assert row.detail == ("12 changed or untracked files no saved spec covers: README.md, "
                           + ", ".join(f"src/f{n:02}.py" for n in range(9))
                           + " and 2 more")
+    assert row.problem == "Some changed or untracked files are outside every saved commit spec"
+    assert row.fix_command is None
     shutil.rmtree(repo / "src")
     git(repo, "checkout", "-q", "--", "README.md")
     assert rows_named(f"uncovered {repo}") == []
@@ -266,6 +296,8 @@ def test_paths_left_out_over_an_hour_are_shown_and_gone_once_committed(demo, clo
     assert row.detail == (f"1 path left out over an hour: notes/b.md (staged by someone "
                           f"else, since {since})")
     assert_no_raw_times(row.detail, "12-hour")
+    assert row.problem == "The automatic committer has skipped some changes for over an hour"
+    assert row.fix_command is None
     git(repo, "commit", "-q", "-m", "b by hand")
     clock[0] += 10
     assert moxi_repo.commit_saved(repo, "demo/snap").status == "clean"
@@ -286,8 +318,10 @@ def test_paths_behind_a_link_are_shown_at_once_until_it_is_a_dir_again(demo, clo
     assert row.detail == (f"notes/dir is now a link: 12 tracked paths under it left the "
                           f"index and were committed as removed ({shown} and 7 more), "
                           f"since {times.moment(clock[0] - 10)}")
-    assert row.fix == ("make notes/dir a folder again to commit them back, or remove the "
-                       "link if they were meant to go")
+    assert row.fix_words == ("Make notes/dir a folder again to commit the files back, or "
+                             "remove the link if the files were meant to go")
+    assert row.problem == "A folder became a link and its tracked files were committed as removed"
+    assert row.fix_command is None
     assert problems(f"spec {repo} demo/snap left out") == []
     (repo / "notes/dir").unlink()
     for name in names:
@@ -311,7 +345,8 @@ def test_changed_paths_waiting_past_the_interval(demo, clock):
     assert row.state == "warn"
     assert row.detail.startswith("1 changed path waiting (notes/b.md); the last commit by "
                                  "snap-bot was at ")
-    assert row.fix == f"moxi repo commit {quote_arg(repo)} --spec demo/snap"
+    assert row.problem == "Changes are still waiting to be committed past the spec's interval"
+    assert row.fix_command == pasted("moxi", "repo", "commit", repo, "--spec", "demo/snap")
 
 
 def test_commits_not_pushed_are_a_warn_row_until_the_push(demo, clock):
@@ -323,7 +358,8 @@ def test_commits_not_pushed_are_a_warn_row_until_the_push(demo, clock):
     assert row.detail.startswith("main has never been pushed to origin; the last push "
                                  "failed: ")
     assert "remote says no" in row.detail
-    assert row.fix == f"moxi repo commit {quote_arg(repo)} --spec demo/snap"
+    assert row.problem == "Git has no readable tracking information for this branch on its configured remote"
+    assert row.fix_command == pasted("moxi", "repo", "commit", repo, "--spec", "demo/snap")
     deny(bare, enabled=False)
     clock[0] += 400
     assert moxi_repo.commit_saved(repo, "demo/snap").pushed == ("main",)
@@ -333,6 +369,8 @@ def test_commits_not_pushed_are_a_warn_row_until_the_push(demo, clock):
     [row] = problems(f"spec {repo} demo/snap push")
     assert row.detail.startswith("1 commit on main not pushed to origin; the last push "
                                  "failed: ")
+    assert row.problem == "This branch is ahead of the last known state of its remote branch"
+    assert row.fix_command == pasted("moxi", "repo", "commit", repo, "--spec", "demo/snap")
 
 
 def test_the_doctors_push_rows_and_unpushed_name_the_same_branches(demo, clock):
@@ -343,7 +381,13 @@ def test_the_doctors_push_rows_and_unpushed_name_the_same_branches(demo, clock):
         [item] = committer.listing(repo)
         gaps = committer.unpushed(repo, "origin", item["push"],
                                   head=committer.head_branch(repo))
-        return gaps, [row.detail.split(";")[0] for row in problems(f"spec {repo} demo/snap push")]
+        rows = problems(f"spec {repo} demo/snap push")
+        for row, gap in zip(rows, gaps, strict=True):
+            assert row.problem == ("Git has no readable tracking information for this branch on its configured remote"
+                                   if gap["ahead"] is None else
+                                   "This branch is ahead of the last known state of its remote branch")
+            assert row.fix_command == pasted("moxi", "repo", "commit", repo, "--spec", "demo/snap")
+        return gaps, [row.detail.split(";")[0] for row in rows]
 
     assert committer.head_branch(repo) == "main"
     bare = failed_push(demo, repo, clock)
@@ -371,7 +415,8 @@ def test_an_unsaved_specs_push_record_names_its_unseen_ending(demo, clock):
     [row] = problems(f"spec {repo} demo/snap push")
     assert row.detail == ("the spec isn't saved, so only its caller's passes retry the push "
                           "of main; if nothing runs it any more, forget it")
-    assert row.fix == f"moxi repo specs remove {quote_arg(repo)} demo/snap"
+    assert row.problem == "Only the caller of this unsaved commit spec can retry its push"
+    assert row.fix_command == pasted("moxi", "repo", "specs", "remove", repo, "demo/snap")
 
 
 def test_a_saved_specs_push_record_on_a_branch_no_pass_pushes(demo, clock):
@@ -387,6 +432,8 @@ def test_a_saved_specs_push_record_on_a_branch_no_pass_pushes(demo, clock):
     assert row.detail == ("no pass retries the push of a: it isn't checked out, and the "
                           "repo's state file holds no failed push of it")
     assert row.fix.endswith(f"moxi doctor --clear repo {shlex.quote(push_key(repo, 'a'))}")
+    assert row.problem == "No automatic commit pass retries this branch's push"
+    assert row.fix_command is None
 
 
 # -- a root with a space ----------------------------------------------------------------------
@@ -402,14 +449,20 @@ def test_git_and_spec_fix_lines_quote_a_root_with_a_space(demo, clock):
     repo = demo.repo("my notes")
     api.add(repo, ["demo/gate"], mode="config")
     [row] = rows_named(f"git {other}")
-    assert row.fix == pasted("moxi", "repo", "git-hooks", "add", repo, "--mode", "shim")
+    assert row.problem == "This copy of Git skips hooks set up through Git configuration"
+    assert row.fix_command == pasted("moxi", "repo", "git-hooks", "add", repo, "--mode", "shim")
 
     # A spec that ran without being saved, whose push failed: its row and its record.
     failed_push(demo, repo, clock)
     [row] = problems(f"spec {repo} demo/snap push")
-    assert row.fix == pasted("moxi", "repo", "specs", "remove", repo, "demo/snap")
+    assert row.problem == "Only the caller of this unsaved commit spec can retry its push"
+    assert row.fix_command == pasted("moxi", "repo", "specs", "remove", repo, "demo/snap")
     fix = doctor_records()[push_key(repo)]["fix"]
     assert fix.endswith(f"({pasted('moxi', 'repo', 'commit', repo)})")
+    [record] = rows_named(f"record {push_key(repo)}")
+    assert record.problem == (
+        "An automatic push failed and the branch has changes the remote may still need")
+    assert record.fix_command is None
 
     # Saved, with changed paths waiting past the interval and commits not pushed.
     moxi_repo.save_spec(spec(repo, push="origin", min_interval_s=600))
@@ -417,7 +470,12 @@ def test_git_and_spec_fix_lines_quote_a_root_with_a_space(demo, clock):
     now = checks._now
     demo.mp.setattr(checks, "_now", lambda: time.time() + 600 + 3601 + 5)
     retry = pasted("moxi", "repo", "commit", repo, "--spec", "demo/snap")
-    assert {r.fix for r in problems(f"spec {repo} demo/snap")} == {retry}
+    rows = problems(f"spec {repo} demo/snap")
+    assert {r.fix_command for r in rows} == {retry}
+    assert {r.problem for r in rows} == {
+        "Changes are still waiting to be committed past the spec's interval",
+        "Git has no readable tracking information for this branch on its configured remote",
+    }
     demo.mp.setattr(checks, "_now", now)
 
     # A saved push on a branch no pass pushes: every command in the line pastes whole.
@@ -426,8 +484,10 @@ def test_git_and_spec_fix_lines_quote_a_root_with_a_space(demo, clock):
     git(repo, "switch", "-q", "main")
     (repo / ".git" / "moxi-repo" / "state.json").unlink()
     [row] = [r for r in problems(f"spec {repo}") if "no pass retries" in r.detail]
-    switch, rest = row.fix.split(", then: ")
-    again, clear = rest.split("; or: ")
+    assert row.problem == "No automatic commit pass retries this branch's push"
+    assert row.fix_command is None
+    switch, rest = row.fix_words.removeprefix("Switch to the branch with ").split(", then run ")
+    again, clear = rest.split(". If you no longer need the record, run ")
     assert shlex.split(switch) == ["git", "-C", str(repo), "switch", "side"]
     assert shlex.split(again) == ["moxi", "repo", "commit", str(repo), "--spec", "demo/snap"]
     assert shlex.split(clear) == ["moxi", "doctor", "--clear", "repo", push_key(repo, "side")]
@@ -435,7 +495,8 @@ def test_git_and_spec_fix_lines_quote_a_root_with_a_space(demo, clock):
     # A saved spec that can't be read.
     git(repo, "config", "moxi-repo.spec.demo/snap.min-interval-s", "soon")
     [row] = [r for r in problems(f"spec {repo} demo/snap") if "can't be read" in r.detail]
-    assert row.fix == pasted("moxi", "repo", "specs", "remove", repo, "demo/snap")
+    assert row.problem == "Moxi cannot read a saved automatic commit spec"
+    assert row.fix_command == pasted("moxi", "repo", "specs", "remove", repo, "demo/snap")
 
 
 def test_ledger_and_commit_record_fix_lines_quote_a_root_with_a_space(demo):
@@ -455,11 +516,14 @@ def test_ledger_and_commit_record_fix_lines_quote_a_root_with_a_space(demo):
     git(repo, "config", "moxi-repo.piece.demo/lint.enabled", "false")
     git(repo, "config", "--unset-all", "moxi-repo.piece.demo/watch.recorded")
     refresh = pasted("moxi", "repo", "git-hooks", "refresh", repo)
-    assert {row.name: row.fix for row in problems("ledger ")} == {
-        f"ledger {_records.piece_key(repo / '.git', 'demo/lint')}": refresh,
-        f"ledger {_records.piece_key(repo / '.git', 'demo/watch')}": refresh,
+    assert {row.name: (row.problem, row.fix_command) for row in problems("ledger ")} == {
+        f"ledger {_records.piece_key(repo / '.git', 'demo/lint')}":
+            ("A disabled Git hook step still has an open doctor record", refresh),
+        f"ledger {_records.piece_key(repo / '.git', 'demo/watch')}":
+            ("A Git hook step's configuration is missing the marker for its open record", refresh),
         f"ledger {_records.piece_key(gone / '.git', 'demo/lint')}":
-            pasted("moxi", "repo", "git-hooks", "remove", gone)}
+            ("A missing repository still has an open doctor record",
+             pasted("moxi", "repo", "git-hooks", "remove", gone))}
 
 
 # -- the doctor only reads --------------------------------------------------------------------
@@ -511,7 +575,10 @@ def _stale_entries(demo) -> tuple[list[Path], str]:
     Path(hook).parent.mkdir()
     Path(hook).write_text(f"#!/bin/sh\n{line}\n", encoding="utf-8")
     Path(hook).chmod(0o755)
-    assert len([r for r in problems() if "the interpreter" in r.detail]) == 3
+    missing = [r for r in problems() if "the interpreter" in r.detail]
+    assert len(missing) == 3
+    assert all(r.problem == "A Git hook points to a Python executable that is missing"
+               and r.fix_command is None for r in missing)
     return repos, gone
 
 
@@ -526,6 +593,7 @@ def test_the_announcement_declares_setup_and_doctor():
     found = moxi.modules.load("repo")
     assert found.setup == "moxi_repo.install:setup"
     assert found.doctor == "moxi_repo.checks:rows"
+    assert found.short_summary == "git hooks and one shared committer"
 
 
 @NEEDS_CONFIG_GIT
@@ -594,6 +662,8 @@ def test_an_unreadable_index_is_a_fail_row_and_nothing_overwrites_it(demo, capsy
     [row] = doctor("index")
     assert row.state == "fail" and str(index) in row.detail
     assert "moxi repo git-hooks add" in row.fix
+    assert row.problem == "Moxi cannot read its list of repositories with managed Git hooks"
+    assert row.fix_command is None
     capsys.readouterr()
     assert repo_install.setup() == 1
     assert str(index) in capsys.readouterr().err

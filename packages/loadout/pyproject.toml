@@ -1,7 +1,7 @@
 [project]
 name = "moxi-loadout"
 version = "0.1.7"
-description = "Your own skills, agents and settings, placed for Claude Code, Codex, OpenCode and Pi."
+description = "Your own skills, agents and settings, placed for Claude Code, Codex, Grok, OpenCode and Pi."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

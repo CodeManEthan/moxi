@@ -166,9 +166,9 @@ def _facts(page, facts: list[dict]) -> None:
 
 
 def _open(page) -> None:
-    """Home opened, once the boxes have drawn."""
+    """Open Home and wait for Sessions to show and finish its first read."""
     page.goto("/m/ui/")
-    expect(_tools(page).locator("section[aria-label='Sessions']")).to_be_attached()
+    expect(_tools(page).locator("section[aria-label='Sessions']")).to_be_visible()
     expect(_tools(page).locator("[data-line='reading']")).to_have_count(0)
 
 

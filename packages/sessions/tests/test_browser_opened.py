@@ -14,16 +14,22 @@ timed from the moment the test runs.
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
+import test_browser_list
 from playwright.sync_api import expect
 
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
-from test_browser_list import (changed_at, clock_words, count_line, day_words, env_of, in_zone, noon, open_list, row,
-                               sid, tid, times_page)
+from test_browser_list import (ZONE, changed_at, clock_words, count_line, day_words, env_of, in_zone, noon, open_list,
+                               row, sid, tid, times_page)
+
+_ui_days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
               pytest.mark.skipif(not sys.platform.startswith("linux"),
@@ -97,6 +103,21 @@ def seed(env: dict[str, str]) -> None:
     db.write()
 
 
+#: The day in `ZONE` the records were last written for, taken again when a
+#: midnight has passed since.
+_SEEDED_DAY: list = []
+
+
+def clear_records(env: dict[str, str]) -> None:
+    """Take every seeded record out of the roots `env` names, for a fresh seed."""
+    shutil.rmtree(Path(env["CLAUDE_CONFIG_DIR"]) / "projects", ignore_errors=True)
+    shutil.rmtree(Path(env["CODEX_HOME"]) / "sessions", ignore_errors=True)
+    data = Path(env["XDG_DATA_HOME"]) / "opencode"
+    if data.exists():
+        for path in data.glob("opencode.db*"):
+            path.unlink()
+
+
 @pytest.fixture(scope="module")
 def ui_shell_options(tmp_path_factory) -> dict:
     return env_of(tmp_path_factory.mktemp("harnesses"))
@@ -107,6 +128,24 @@ def seeded(ui_shell) -> None:
     # The days are cut in the zone the shell's time setting names, the one `noon` is in.
     in_zone(ui_shell)
     seed(ui_shell.env)
+    _SEEDED_DAY[:] = [test_browser_list.DAYS.today()]
+
+
+@pytest.fixture(autouse=True)
+def records_on_page_day(seeded, ui_shell, ui_days):
+    """Keep the records and the page on one day: wait out a midnight that is close,
+    and when the day is no longer the seeded one, take the shared anchor anew and
+    write the records anew for it, so a day's name, its group and the counts all
+    count from the day the page reads now."""
+    type(ui_days)(zone=ZONE).wait_out_midnight()
+    today = datetime.now(ZoneInfo(ZONE)).date()
+    if _SEEDED_DAY and _SEEDED_DAY[0] == today:
+        return
+    test_browser_list.DAYS = _ui_days.Days(zone=ZONE)
+    test_browser_list.DAYS.today()
+    clear_records(ui_shell.env)
+    seed(ui_shell.env)
+    _SEEDED_DAY[:] = [today]
 
 
 def opened(row_):

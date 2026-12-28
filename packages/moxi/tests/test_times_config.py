@@ -111,7 +111,9 @@ def test_the_row_fails_on_a_hand_edited_bad_zone(monkeypatch):
     row = _run.time_row()
     assert row.state == "fail"
     assert "time.zone = 'Mars/Base'" in row.detail
+    assert row.problem == "The configured time zone is unknown"
     assert row.fix.startswith("moxi config set moxi time.zone <name>")
+    assert row.fix_command is None
 
 
 def test_the_row_warns_on_a_fallback_and_an_ignored_tz(monkeypatch):
@@ -122,7 +124,10 @@ def test_the_row_warns_on_a_fallback_and_an_ignored_tz(monkeypatch):
     assert row.state == "warn"
     assert "no daylight saving" in row.detail
     assert "TZ=CST6CDT,M3.2.0,M11.1.0" in row.detail
-    assert "moxi config set moxi time.zone" in row.fix
+    assert row.problem == ("The time zone lacks daylight saving rules and "
+                           "TZ names an unknown time zone")
+    assert "moxi config set moxi time.zone" in row.fix_words
+    assert row.fix_command is None
 
 
 def test_the_row_names_a_run_zone(monkeypatch):
@@ -138,6 +143,50 @@ def test_the_row_warns_on_a_forced_clock(monkeypatch):
     row = _run.time_row()
     assert row.state == "warn"
     assert "forces 24-hour while its locale prefers 12-hour" in row.detail
+    assert row.problem == "The system overrides its clock format"
+    assert row.fix_words == "Set Moxi to use the system's 24-hour clock"
+    assert row.fix_command == "moxi config set moxi time.clock 24-hour"
+
+
+def test_the_row_offers_a_clock_when_the_system_gives_no_format(monkeypatch):
+    readers = fake_machine(monkeypatch, "UTC")
+    readers[1].read = lambda: _machine.Answer("24-hour", "no clock format", fell_back=True)
+    row = _run.time_row()
+    assert row.problem == "The system gives no clock format"
+    assert row.fix_words == ("Switch Moxi to 12-hour time, or keep 24-hour time with "
+                             "moxi config set moxi time.clock 24-hour")
+    assert row.fix_command == "moxi config set moxi time.clock 12-hour"
+
+
+def test_the_row_puts_both_zone_and_clock_fallback_commands_in_words(monkeypatch):
+    readers = fake_machine(monkeypatch, "Etc/GMT+6")
+    readers[0].read = lambda: _machine.Answer("Etc/GMT+6", "no zone named", fell_back=True)
+    readers[1].read = lambda: _machine.Answer("24-hour", "no clock format", fell_back=True)
+    row = _run.time_row()
+    assert row.state == "warn"
+    assert row.problem == ("The time zone lacks daylight saving rules and "
+                           "the system gives no clock format")
+    assert row.fix_words == (
+        "Set a named time zone with moxi config set moxi time.zone <name> "
+        f"({times.ZONE_FIX}), then switch Moxi to 12-hour time with "
+        "moxi config set moxi time.clock 12-hour, or keep 24-hour time with "
+        "moxi config set moxi time.clock 24-hour"
+    )
+    assert row.fix_command is None
+
+
+def test_the_row_puts_the_forced_clock_command_after_tz_advice(monkeypatch):
+    readers = fake_machine(monkeypatch, "UTC")
+    readers[1].read = lambda: _machine.Answer("24-hour", "AppleICUForce24HourTime in x",
+                                              forced=("24-hour", "12-hour"))
+    times.use_run_zone("CST6CDT,M3.2.0,M11.1.0")
+    row = _run.time_row()
+    assert row.state == "warn"
+    assert row.problem == "TZ names an unknown time zone and the system overrides its clock format"
+    assert row.fix_words == ("Give TZ an IANA name such as America/Chicago, or unset it, then "
+                             "set Moxi to use the system's 24-hour clock with "
+                             "moxi config set moxi time.clock 24-hour")
+    assert row.fix_command is None
 
 
 def test_moxi_doctor_shows_the_time_row(monkeypatch):

@@ -327,6 +327,12 @@ def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
     if api is None:
         return
     key = _unread_key(row, session_id, event_id)
+    retry = getattr(api, "retry_told", None)
+    if callable(retry):
+        try:
+            retry(notices.MODULE, prefix=key)
+        except Exception:  # noqa: BLE001 -- try the keyed tells below
+            pass
     recipients = unread_recipients(row, api, settings)
     body = _unread_text(row, session_id, word, code, reason)
     if recipients:

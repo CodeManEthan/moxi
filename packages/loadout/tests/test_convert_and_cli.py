@@ -11,7 +11,7 @@ import tomllib
 import loadout_kit as kit
 import pytest
 
-from moxi_loadout import convert, manifest
+from moxi_loadout import convert, harness, manifest
 from moxi_loadout.cli import main
 
 
@@ -140,6 +140,31 @@ def test_add_for_a_harness_lists_and_places_it_for_that_harness_only(lo, capsys)
     assert main(["add", "skill", "review"]) == 0
     assert ("user lists skill review already, for claude; enable and disable change its "
             "harnesses") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("target", ["claude", "grok", "pi"])
+def test_add_for_one_harness_uses_the_loadout_adapters_too(lo, capsys, target):
+    kit.use_grok()
+    kit.use_pi()
+
+    assert main(["add", "skill", "review", "--harness", target]) == 0
+    assert f"listed skill review in user for {target}\n" in capsys.readouterr().out
+    for name, skills in {
+        "claude": kit.claude(),
+        "grok": harness.home("grok") / "skills",
+        "pi": harness.pi_home() / "skills",
+    }.items():
+        assert (skills / "review" / "SKILL.md").is_file() == (name == target)
+
+
+@pytest.mark.parametrize("target", ["claude", "grok"])
+def test_add_a_permission_for_one_harness_only_writes_that_harness(lo, capsys, target):
+    kit.use_grok()
+    kit.manifest(lo, '[user]\n[permissions.git]\nallow = [{shell = ["git", "status"]}]\n')
+    assert main(["add", "permissions", "git", "--harness", target]) == 0
+    assert f"listed permissions git in user for {target}\n" in capsys.readouterr().out
+    assert harness.settings_file("grok").is_file() == (target == "grok")
+    assert harness.settings_file("claude").is_file() == (target == "claude")
 
 
 def test_remove_then_add_for_every_harness_places_it_for_every_harness(lo, capsys):

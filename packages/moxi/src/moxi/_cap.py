@@ -640,7 +640,7 @@ def doctor_rows(*, fix: bool = False, env: Mapping[str, str] | None = None,
         policy = cap_policy(env)
     except config.ConfigError as exc:
         return [Row("moxi", "memory cap", "fail", exc.problem if exc.key else str(exc),
-                    exc.fix)]
+                    exc.fix, problem="Moxi could not use its memory cap settings")]
     run_plan = cap_plan(Cap(64), system=system)
     job_plan = cap_plan(Cap(None, kind="job", group="jobs", name="job"), system=system)
     on = ", ".join(policy.on()) or "none"
@@ -652,7 +652,8 @@ def doctor_rows(*, fix: bool = False, env: Mapping[str, str] | None = None,
         if policy.required:
             rows.append(Row("moxi", "memory cap", "warn",
                             detail + ": with memory_cap.required on, every queue job, "
-                            "session and pane start is refused"))
+                            "session and pane start is refused",
+                            problem="The required memory cap is unavailable, so jobs, sessions and panes cannot start"))
     if not rows:
         rows.append(Row("moxi", "memory cap", "ok", detail))
     if run_plan.backend != "scope":

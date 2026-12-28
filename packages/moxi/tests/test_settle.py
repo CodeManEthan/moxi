@@ -306,7 +306,8 @@ def test_an_absolute_legacy_link_is_read_named_and_moved_as_the_link(w):
     new = w.home / "state" / "demo"
     assert moxi.paths.Layout("demo").state_dir() == link
     row = home_rows()["home state"]
-    assert (row.state, row.fix) == ("warn", "moxi install demo")
+    assert (row.state, row.fix_command) == ("warn", "moxi install demo")
+    assert row.problem == "The demo state folder still uses the old location"
     assert str(link) in row.detail
     stopped = home.move("demo", [])
     assert [s.unit for s in stopped] == [SERVICE]
@@ -332,7 +333,9 @@ def test_a_relative_legacy_link_refuses_the_move_before_any_stop(w):
         f"move the folder to {new} by hand, then run `moxi install demo` again")
     assert link.is_symlink() and (link / "data.txt").read_text() == "live"
     row = home_rows()["home state"]
-    assert row.fix == home.link_fix("demo", link, new)
+    assert row.problem == "The demo state folder still uses the old location"
+    assert row.fix_command is None
+    assert row.fix_words == home.link_fix("demo", link, new).replace("make ", "Make ", 1)
 
 
 def test_with_two_labels_whose_first_is_a_link_all_three_take_the_first(w, monkeypatch):
@@ -683,6 +686,8 @@ def test_a_start_the_supervisor_refuses_is_reported_and_recorded(w, capsys, monk
     assert records[f"resume:{SERVICE}"]["fix"] == f"systemctl --user start -- {SERVICE}"
     assert records[f"resume:{SERVICE}"]["text"] == (
         f"demo: {SERVICE}: `systemctl --user start -- {SERVICE}` failed: Unit is masked.")
+    assert records[f"resume:{SERVICE}"]["problem"] == "Moxi could not restart the demo relay service"
+    assert "fix_command" not in records[f"resume:{SERVICE}"]
     assert w.calls("enable") == []
 
 
@@ -704,7 +709,33 @@ def test_a_start_that_raises_is_recorded_with_its_by_hand_command(w, capsys, mon
                          .read_text())
     assert records[f"resume:{SERVICE}"] | {"at": None} == {
         "text": f"demo: {SERVICE}: RuntimeError: the runner broke",
-        "fix": f"systemctl --user start -- {SERVICE}", "at": None}
+        "fix": f"systemctl --user start -- {SERVICE}", "at": None,
+        "problem": "Moxi could not restart the demo relay service"}
+
+
+@pytest.mark.parametrize(("backend", "name", "unit", "by_hand", "problem"), [
+    ("systemd", "relay", "moxi-demo-relay.socket", "systemctl --user start -- moxi-demo-relay.socket",
+     "Moxi could not restart the demo relay socket"),
+    ("launchd", "socket", "moxi.demo.socket", "launchctl kickstart gui/1000/moxi.demo.socket",
+     "Moxi could not restart the demo socket service"),
+])
+def test_a_failed_restart_names_the_kind_of_unit(w, monkeypatch, backend, name, unit, by_hand,
+                                                 problem):
+    from moxi.doctor import _run
+
+    w.module(DAEMONS=SOCKET)
+    step = _settle.Settle("demo", None, stopped=[
+        units.Stopped("demo", name, unit, backend, marked=True)])
+    monkeypatch.setattr(units, "resume", lambda _record: [
+        units.Acted("demo", name, "start", ok=False,
+                    lines=("start failed", f"start it by hand: {by_hand}"))])
+    _settle._restart(step)
+    key = f"resume:{unit}"
+    row = next(row for row in _run.run(["demo"]) if row.name == f"record {key}")
+    assert row.state == "fail"
+    assert row.problem == problem
+    assert row.fix == f"{by_hand}, then: moxi doctor --clear demo {key}"
+    assert row.fix_command is None
 
 
 def test_resume_records_clear_only_when_the_step_ends_clean(w, capsys, monkeypatch):
@@ -732,12 +763,15 @@ def test_a_resume_record_survives_a_clean_rerun_while_its_unit_is_down(
     w.sup.fail[("start", SERVICE)] = "Unit is masked."
     code, _ = settle(w, capsys, monkeypatch)
     assert code == 1 and not w.active(SERVICE)
-    fix = resume_records()[f"resume:{SERVICE}"]["fix"]
+    record = resume_records()[f"resume:{SERVICE}"]
+    assert record["problem"] == "Moxi could not restart the demo relay service"
+    assert record["fix"] == f"systemctl --user start -- {SERVICE}"
+    assert "fix_command" not in record
     # The re-run the failure line advises: nothing to move, the daemon planned keep.
     del w.sup.fail[("start", SERVICE)]
     code, _ = settle(w, capsys, monkeypatch)
     assert code == 0 and not w.active(SERVICE)
-    assert resume_records()[f"resume:{SERVICE}"]["fix"] == fix
+    assert resume_records()[f"resume:{SERVICE}"] == record
     # Started by hand: the next clean step clears it.
     w.sup.state(SERVICE)["active"] = True
     code, _ = settle(w, capsys, monkeypatch)
@@ -835,8 +869,12 @@ def test_a_new_timer_sharing_a_running_daemon_s_switch_leaves_both_and_is_held(
 
     row = {r.name: r for r in _run.run(["demo"])}["timer snapshot"]
     assert (row.state, row.detail) == ("warn", "not installed")
-    assert row.fix == ("moxi config set demo snapshot.enabled false, then: moxi install "
-                       "demo --units-only, then: moxi config set demo snapshot.enabled true")
+    assert row.problem == "The demo snapshot timer has not been installed"
+    assert row.fix_command is None
+    assert row.fix_words == (
+        "Turn off the shared setting, write the jobs, then turn it back on: "
+        "moxi config set demo snapshot.enabled false, then: moxi install "
+        "demo --units-only, then: moxi config set demo snapshot.enabled true")
 
 
 def test_with_the_shared_key_off_the_timer_is_installed_off_and_the_key_left(

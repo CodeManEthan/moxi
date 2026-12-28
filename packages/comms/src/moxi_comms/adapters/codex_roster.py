@@ -20,7 +20,7 @@ thread parameters `launch_options()` gives.
     directors      = ["main"]          # THIS agent's declared directors (authority)
     takes_policy_directors = true      # false: none of the box's [policy] directors
     # steered_by   = "director"        # who may steer a running turn: anyone, director
-    #                                  # or nobody; absent, every sender
+    #                                  # or nobody; absent, director
     # thread_file  = ".../codex/planner@proj-a.json"   # default: STATE/comms/codex/<q>.json
     # model        = "<model id>"
 
@@ -45,8 +45,8 @@ another file, unless the row says `takes_policy_directors = false`.
 
 `steered_by` says whose message, sent with `--steer`, goes into the agent's running
 turn (`directors.may_steer`): `anyone`, `director` or `nobody`, as `--steered-by` says it
-on the `--name` form; any other value is refused. A row without it is steered by every
-sender. The row's `directors` lead it; a row with `steered_by` and no director of its own
+on the `--name` form. It defaults to `director`; any other value is refused. The
+row's `directors` lead it. A row with no director of its own
 is led by the agent in whose session the roster launch was typed, which the launch asks
 for that one row (`roster_rows.row_lead`). Like `directors`, it is one agent's own grant,
 so `[codex.defaults]` refuses it.

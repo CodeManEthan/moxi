@@ -145,14 +145,17 @@ def other_agent(harness: str) -> Path:
                                               "skills": "~/.config/opencode/skills",
                                               "agents": "~/.config/opencode/agents"}, by="test")
         return kit.agent(paths.home() / ".config" / "opencode" / "agents" / "mine.md", "mine")
+    if harness == "grok":
+        return kit.agent(kit.use_grok().parent / "agents" / "mine.md", "mine")
     return kit.agent(kit.codex_agents() / "mine.md", "mine")
 
 
-@pytest.mark.parametrize("harness", ["codex", "opencode"])
+@pytest.mark.parametrize("harness", ["codex", "grok", "opencode"])
 def test_take_refuses_another_harnesss_agent_which_stays_a_stray(lo, capsys, harness):
     target = other_agent(harness)
     text = target.read_text()
-    assert os.fspath(target) in paths_of(install.status())
+    assert {"path": os.fspath(target), "harness": harness, "kind": "agent"} in (
+        install.status().as_json()["strays"])
     manifest = (lo / "loadout.toml").read_text()
     assert cli.main(["take", os.fspath(target)]) == 3
     said = capsys.readouterr().err
@@ -161,6 +164,36 @@ def test_take_refuses_another_harnesss_agent_which_stays_a_stray(lo, capsys, har
     assert not os.path.lexists(lo / "agents" / "mine.md")
     kept = strays.move_aside(target)
     assert not target.exists() and Path(kept["copy"]).read_text() == text
+
+
+def test_groks_project_strays_are_scoped_and_its_placements_are_excluded(lo, tmp_path):
+    kit.use_grok()
+    root = tmp_path / "app"
+    skill = hand_skill(root / ".grok" / "skills")
+    agent = kit.agent(root / ".grok" / "agents" / "helper.md", "helper")
+    kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
+    assert install.install().code == 0
+    assert kit.placed(root / ".grok" / "skills" / "review", lo / "skills" / "review")
+    assert install.status(Scope(projects=(str(root),))).as_json()["strays"] == [
+        {"path": os.fspath(skill), "harness": "grok", "kind": "skill"},
+        {"path": os.fspath(agent), "harness": "grok", "kind": "agent"},
+    ]
+    assert not paths_of(install.status(Scope(user=True)))
+
+
+def test_stray_scan_uses_the_custom_grok_skills_dir(lo, tmp_path):
+    from moxi import config
+
+    default_dir = kit.use_grok().parent / "skills"
+    hand_skill(default_dir, "in-default")
+    custom_dir = tmp_path / "custom-skills"
+    skill = hand_skill(custom_dir, "in-custom")
+    config.add_item("moxi", "harnesses", {"name": "grok", "skills": str(custom_dir)}, by="test")
+
+    found = install.status(Scope(user=True)).as_json()["strays"]
+    assert [stray for stray in found if stray["harness"] == "grok"] == [
+        {"path": os.fspath(skill), "harness": "grok", "kind": "skill"},
+    ]
 
 
 def test_take_refuses_a_path_that_is_no_stray_and_a_name_loadout_holds(lo, tmp_path):

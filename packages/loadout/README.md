@@ -1,7 +1,7 @@
 # moxi-loadout
 
 Your own skills, agents and settings, placed for each harness: Claude Code, Codex,
-OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
+Grok, OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
 which item goes where; `moxi loadout install` puts each item where each harness looks,
 and `moxi loadout status` says what has drifted.
 
@@ -15,16 +15,16 @@ and `moxi loadout status` says what has drifted.
    folder's place, how many backups to keep and each harness's project folders.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
    applies what is in scope (`--user`, `--project P`, or one item's verb). Skills go to
-   each row of the core's harness table and to Pi: at user scope under each harness's
+   each row of the core's harness table and to Grok and Pi: at user scope under each harness's
    own folder, in a project in the folders `project_folders` names (Codex's are
    `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too, and Pi's skills folder is `.pi/skills`). Pi gets the items that don't name it only
-   while it is there: its folder holds something loadout didn't put in it. Otherwise it has
-   no row, no folder is made, and what an earlier install placed there stays as it is until
-   you remove the item with its verb, name Pi in it, or Pi is back. An item whose
-   `harnesses` list names Pi goes there either way. Agent files go to the harness-table
-   rows; Pi has no loadout agent-file form, so its agent rows are off. A project's own
-   copies are placed from where they are; Codex and OpenCode agent files are generated
+   too). Grok uses `~/.grok` or `GROK_HOME`, with project folders `.grok/skills` and
+   `.grok/agents`. Pi's project skills folder is `.pi/skills`. Grok and Pi get items
+   by default when their home holds something loadout didn't put there. An item whose
+   `harnesses` list names one goes there either way. If a harness goes away, loadout
+   keeps its existing placements until you remove the item or name the harness in it.
+   Pi's agent rows are off. A project's own copies are placed from where they are.
+   Codex, Grok and OpenCode agent files are generated
    from the Markdown one, and a hand
    edit to a generated file is kept and reported. Where a limit of the agent's doesn't hold
    there, its row reads `partly` (see "What holds in each harness"). An agent can instead be a Codex agent's
@@ -40,8 +40,8 @@ and `moxi loadout status` says what has drifted.
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
-   extends by plugins), and Pi's `mcp.json`. Pi takes MCP servers only: loadout writes no
-   Pi hook or permission entry. An item of a kind a harness doesn't take reads `off` there,
+   extends by plugins), Grok's `config.toml` and Pi's `mcp.json`. Grok gets permission
+   rules and MCP servers. Pi gets MCP servers. An item of a kind a harness doesn't take reads `off` there,
    with the reason, and the exit code stays 0. With turns installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
@@ -50,6 +50,20 @@ and `moxi loadout status` says what has drifted.
    an entry you had first stays yours, and one you edited is left and reported until
    `--replace` takes it. A hook in Codex reads `partly` until you trust it there (see
    "What holds in each harness").
+
+   Grok gets shell rules like `Bash(git status:*)` under `[permission]`. Put Grok's
+   own rule strings in `[permissions.<name>.grok]`. If an existing `deny` or `ask`
+   entry makes Grok skip the allows, loadout names that entry in the allow item's
+   `partly` row. Grok expands both `${NAME}` and `$NAME` in MCP server entries.
+
+   A Grok `Glob` deny or ask reads `partly`, with or without a pattern. Grok
+   applies the rule to `grep` and the rule leaves directory listings open.
+
+   On Windows, Grok `deny` and `ask` rules for `Edit`, `Read` and `Write` read
+   `partly`, as do `Grep` rules with a pattern. Some PowerShell commands fall
+   outside these rules, including with `GROK_SHELL=bash`. Shell rules
+   can be bypassed through `cmd /c`, `powershell -Command` and `Start-Process`.
+   The shell examples are from Grok 1.0.96.
 
    OpenCode obeys the last permission rule that matches. loadout places its rules so that
    of two rules for one command the stricter one holds, yours or loadout's: a deny over an
@@ -77,15 +91,28 @@ and `moxi loadout status` says what has drifted.
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed
    only where a harness has none). Text for one harness goes beside it in
-   `global.claude.md`, `global.codex.md`, `global.opencode.md` or `global.pi.md`: each
-   harness reads `global.md` and its own part, never another's. Claude gets an `@` line
-   per file; Codex, OpenCode and Pi get one marked block in their `AGENTS.md`, rewritten by each install; in
+   `global.claude.md`, `global.codex.md`, `global.grok.md`, `global.opencode.md` or
+   `global.pi.md`. Claude gets an `@` line per file. Codex, Grok, OpenCode and Pi get
+   one marked block in their `AGENTS.md`, rewritten by each install. In
    `if-absent` a harness with a part gets a generated file of both. OpenCode's `AGENTS.md`
    is under `OPENCODE_CONFIG_DIR` when that is set, else `XDG_CONFIG_HOME/opencode` or
    `~/.config/opencode`; while it exists OpenCode doesn't read Claude's
-   `~/.claude/CLAUDE.md`, so text for OpenCode goes in `global.md` or its part. Use absolute paths for
-   `@` imports in the global text, since a relative one resolves against the file Claude
-   reads. `global show --diff` previews the next install and names each harness's parts.
+   `~/.claude/CLAUDE.md`, so text for OpenCode goes in `global.md` or its part.
+   If Grok reads the shared text inline from `~/.claude/CLAUDE.md`, loadout gives it
+   no second copy and its row points there. The row reads `partly` if Grok also reads
+   Claude's part or skips `global.grok.md`. Set `agents = false` under
+   `[compat.claude]` in Grok's `config.toml`, or set `GROK_CLAUDE_AGENTS_ENABLED=false`,
+   to give Grok its own placement. Either setting also stops Grok from reading a
+   project's `.claude/CLAUDE.md`. Grok gets its own placement when the file it reads
+   from Claude only has an `@` import for the shared text. Grok's row reports an
+   unreadable Claude file and keeps any placement error for Grok's own file.
+   If you pasted an older copy of the shared text into your own `CLAUDE.md`,
+   remove it or turn off Grok's reading of Claude's instructions, because Loadout
+   can't recognize that copy and Grok reads it alongside the current text.
+   Only Claude follows `@` imports in the global text, including imports in prose.
+   Grok and Codex receive the import line as written. Use absolute paths for these
+   imports, since a relative path resolves against the file Claude reads.
+   `global show --diff` previews the next install and names each harness's parts.
 6. No placement lands where git would commit it. In a project tree it writes a
    `.gitignore` of its own, which ignores itself, before it places anything there; where
    a `.gitignore` of yours would leave a target committed, the target is not placed and
@@ -128,8 +155,8 @@ and `moxi loadout status` says what has drifted.
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
-    harnesses the item is on for. Pi is included as loadout's shipped adapter even though
-    the core's placer has no Pi folder row. Any other harness the core's table has no row
+    harnesses the item is on for. Grok and Pi are included as loadout adapters. Any other
+    harness the core's table has no row
     for is refused, and so is one an item's own `harnesses` leaves out.
 12. `status` lists, after its rows and under `not loadout's:`, each entry of a harness's
     skills or agents folder (the user's, and each project section's) that no placement
@@ -174,18 +201,18 @@ and `moxi loadout status` says what has drifted.
 Agents and hooks are written for Claude Code, and `ok` means that everything their source
 asks for holds in that harness too. What doesn't makes the row `partly`, and the reason
 names it; `status --json` says in `mendable` whether you can do something about it. What
-follows is from runs of OpenCode 1.19.5 and Codex 0.172.0.
+follows is from runs of Grok 1.0.116, OpenCode 1.19.5 and Codex 0.172.0.
 
 **An agent's limits**
 
-| The source has | OpenCode | Codex |
-|---|---|---|
-| `tools`, or `disallowedTools` with a tool the harness has | each tool the agent may not have is denied by its name; `partly` for what the next list names | `partly`: no key of an agent file takes a tool away, edits and the shell included |
-| `disallowedTools` with only tools the harness has nothing like, such as `Grep`, `Glob` or `TodoWrite` in Codex | `ok` | `ok` |
-| a denied name loadout doesn't know | `partly` | `partly` |
-| a list that leaves out MCP servers | each server you have is denied; `partly` for an agent of every project, whose projects may add servers | `partly` |
-| `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk` | `partly` | `partly` |
-| a `tools` list with nothing in it that the harness has | `off`, not placed | `off`, not placed |
+| The source has | OpenCode | Codex | Grok |
+|---|---|---|---|
+| `tools`, or `disallowedTools` with a tool the harness has | each tool the agent may not have is denied by its name; `partly` for what the next list names | `partly`: no key of an agent file takes a tool away, edits and the shell included | Grok's own tool names, with `partly` for any limit it can't keep |
+| `disallowedTools` with only tools the harness has nothing like, such as `Grep`, `Glob` or `TodoWrite` in Codex | `ok` | `ok` | `ok` when loadout knows the tool has no counterpart |
+| a denied name loadout doesn't know | `partly` | `partly` | `partly` |
+| a list that leaves out MCP servers | each server you have is denied; `partly` for an agent of every project, whose projects may add servers | `partly` | `mcpInheritance` limits the agent by server. Denying one tool denies its whole server |
+| `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk` | `partly` | `partly` | keeps `isolation: worktree` and supported command hooks. `partly` for the two permission modes and unsupported hooks |
+| a `tools` list with nothing in it that the harness has | `off`, not placed | `off`, not placed | `partly`, with `read_file` alone |
 
 - Loadout writes only denies for OpenCode, never an allow, so an agent file lifts no limit of
   yours. An entry such as `Bash(git:*)` can't be said there: in `tools` it is left out, and
@@ -211,10 +238,23 @@ follows is from runs of OpenCode 1.19.5 and Codex 0.172.0.
   one. `moxi loadout add mcp NAME` writes that server alone, and says which agents need a
   whole `moxi loadout install`.
 - A Codex agent's own `.toml` file is Codex's already, and reads `ok`.
+- Grok's row describes the agent as a subagent. When you run `grok --agent NAME` as
+  the main session, Grok also tells it about the available skills.
+- An agent with its own hook on a tool event reads `partly`. Grok sends its own
+  names in `tool_name`. If your guard checks that field, add the Grok names shown
+  for its matcher. For example, add `run_terminal_command` to a check for `Bash`.
+  MCP tools arrive as `server__tool`, so a check for `mcp__own__ping` needs
+  `own__ping` too.
+  On Windows, agent command hooks run in PowerShell and read `partly` by default.
+  Set `GROK_SHELL=bash` to make Grok use Git Bash.
+- With `GROK_HOME` set elsewhere, Grok can still run an old agent from
+  `~/.grok/agents`.
 
 **Hooks**
 
-OpenCode takes no hooks. Codex gets them as they are, and a hook there reads `ok` only when
+OpenCode takes no manifest hooks. Grok runs hooks it can read from Claude's
+`settings.json`. The Grok row reads `off` and says when it runs that copy.
+Codex gets manifest hooks as they are, and a hook there reads `ok` only when
 you have trusted it and every call it means reaches it:
 
 | The matcher means | In Codex |
@@ -385,7 +425,7 @@ reads through loadout (the shared file, then its part), empty while the global m
 ## Install
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), with the harnesses you
-place for: Claude Code, Codex, OpenCode or Pi, each signed in with its own account. MCP
+place for: Claude Code, Codex, Grok, OpenCode or Pi, each signed in with its own account. MCP
 servers for Claude and Codex are added through their commands, so those need to be on
 `PATH`, and `git` lets loadout check that nothing it places would be committed. loadout
 also has macOS and Windows code, which the repository's CI tests without gating and
@@ -437,7 +477,7 @@ keeps those bytes in the core's `displaced/` folder, in Moxi's data folder, as
 writes over or takes out the same way, as `<stamp>/folder/<file name>`. Nothing in loadout or Moxi deletes there: a
 copy stays until you delete it.
 
-- **A generated agent file** (the Codex and OpenCode forms of an agent) that was edited by
+- **A generated agent file** (the Codex, Grok and OpenCode forms of an agent) that was edited by
   hand, or has no loadout header, reads `modified`. Every install leaves it; only a
   `--replace` naming it writes it, after keeping it. A generated file that is a link is
   refused and left as it is.
@@ -453,7 +493,8 @@ copy stays until you delete it.
   refused (`<path> is tracked by git in <repo>; untracking it is a commit in that
   repo`), since placing over it would leave a deletion in that repo's `git status`.
 - **An entry in a harness's file** (Claude Code's `settings.json` and `.claude.json`,
-  Codex's `hooks.json` and `config.toml`, OpenCode's `opencode.json`, Pi's `mcp.json`, a managed global
+  Codex's `hooks.json` and `config.toml`, Grok's `config.toml`, OpenCode's `opencode.json`,
+  Pi's `mcp.json`, a managed global
   file), when you edited it or loadout didn't write it (one you had before loadout
   included): the whole file is kept before the write, and before the `claude` or `codex`
   command runs for an MCP server. Codex's rules file is kept the same way. The rest of the
@@ -565,7 +606,7 @@ the row then stands open, and its chevron closes the pane.
 - Open an item to Turn off or Turn on per harness (Turn on for every harness when it is
   off through `@*`), Replace where something stands in the way, or Remove it from the
   section while leaving its files in the folder. A stray offers Move into your loadout, or
-  says why it can't be moved in, as with an agent in OpenCode's folder.
+  says why it can't be moved in, as with an agent in Grok's or OpenCode's folder.
   Add opens in the pane: the files in your folder that no section lists come first, each
   opening Add on it with the section picker, and the by-name form after them.
 - **Replace** says what it would do before it does it: what it moves
@@ -614,7 +655,7 @@ write somewhere other than your last `moxi` command in a terminal did. Moxi itse
 record of the environment that command ran in, and the page compares, through the shell's
 own check, every folder the change touches: loadout's data and state folders and config
 file, Moxi's state folder and settings file, each harness row's skills and agents
-folders, Claude Code's, Codex's, OpenCode's and Pi's homes, projects' or repo's folders when the
+folders, Claude Code's, Codex's, Grok's, OpenCode's and Pi's homes, projects' or repo's folders when the
 change reads them, and your home folder. It also refuses when your terminal found git and
 the shell's `PATH` doesn't: without git, nothing could check what git would commit. While
 the two differ, the page says so first and shows each change as the command to run in a
@@ -629,7 +670,8 @@ the count; in a terminal, the note says what the page does, and it shows only wh
 browser UI is installed.
 
 MCP servers for Claude and Codex are added through their CLIs, so the page needs those
-on the shell's `PATH`. Pi's are written directly to `mcp.json`. Without a needed CLI, a
+on the shell's `PATH`. Loadout writes Grok's servers to `config.toml` and Pi's to
+`mcp.json`. Without a needed CLI, a
 change from the page does what the terminal does without it: those servers stand, each
 with a note naming the fix, and the rest is written.
 

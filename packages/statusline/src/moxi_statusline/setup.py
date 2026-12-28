@@ -1,36 +1,17 @@
-"""statusline's setup and teardown, and the verb `use` that shares their questions.
+"""Set up Claude Code's status line, change it with `moxi statusline use`, or put it back.
 
-`setup()` is the announcement's `SETUP`, run after each install:
+On a first install, setup adds Moxi's line where Claude Code has no line. Over a line
+of your own, it asks before running it for a preview and asks again before switching.
+It leaves your line in place if you keep it or either question goes unanswered. Once
+setup has finished here or an answer is saved, use `moxi statusline use` to switch.
+An existing Moxi line keeps pointing to the render in this environment.
 
-1. Read Claude Code's user `settings.json`. A file that isn't a plain JSON object: say
-   why, change nothing, exit 1.
-2. Its `statusLine` is Moxi's line: when it runs another environment's render, rewrite
-   the path to this one's. Done either way.
-3. An answer is recorded in `asked.json`: say that the line is left as it is and that
-   `moxi statusline use` switches. Done. Setup asks once; after that only `use` asks.
-4. No `statusLine`: ask "Use Moxi's status line in Claude Code? [Y/n]". Yes switches
-   and leaves the config's `show` as it is (the default items when none is saved); no
-   says how to switch later.
-5. Another command: `offer(settings, current)`. It asks to run that line once with test
-   input to see what it shows (`moxi_statusline.detect`), says what it found, and offers
-   the switch, set up to show the same, or the keep, with the commands that add Moxi's
-   pieces to the user's own line (`moxi_statusline.offers`).
+`moxi statusline use` asks again at a terminal, even if an answer is saved. With
+nobody there it can set Moxi's line over an empty setting and prints both offers over
+a line of your own.
 
-Steps 4 and 5 record the answer (`switch`, `keep` or `no`) with the time. With nobody at
-the keyboard nothing is asked, run or recorded, so the next install with a keyboard asks;
-step 4 says how to switch, and step 5 prints both offers' commands. An install never
-changes the user's own command: it replaces the `statusLine` value whole, or leaves it.
-
-`use()` is `moxi statusline use`: over Moxi's line it rewrites the path; with no line it
-asks step 4's question again (whatever `asked.json` holds) and records the answer, and
-with nobody at the keyboard the command itself is the yes; over another command it calls
-`offer`, which asks again whatever `asked.json` holds, and with nobody at the keyboard
-prints both offers' commands and changes nothing.
-
-`teardown()` is the announcement's `TEARDOWN`: over Moxi's line with a saved one, it
-puts the saved line back; over Moxi's line with none saved, it removes the setting; over
-the user's own line it changes nothing and says that any pieces of statusline that line
-calls stop working with the uninstall.
+Teardown puts back the line Moxi's replaced, or removes Moxi's line if there is no
+saved line. If you use your own line, it tells you which render calls stop working.
 """
 
 from __future__ import annotations
@@ -40,7 +21,7 @@ import sys
 from collections.abc import Callable, Mapping
 
 from moxi import exit as codes
-from moxi import files, harnessfile, paths
+from moxi import choices, files, harnessfile, modules, paths
 
 from . import switch
 
@@ -53,13 +34,15 @@ QUESTION = "Use Moxi's status line in Claude Code? [Y/n] "
 #: Setup's line once an answer is recorded.
 KEPT = ("Claude Code's status line is left as it is; moxi statusline use switches to "
         "Moxi's.")
-#: Step 4's line when the answer is no, or nobody is at the keyboard to give one.
+#: Setup's line when an update leaves the setting empty.
 NOT_NOW = "Claude Code has no status line; moxi statusline use sets Moxi's."
 #: How many answers that are neither yes nor no are asked again.
 TRIES = 3
 #: Asked before the user's own line is run with test input.
-DETECT_QUESTION = ("Moxi can run your status line once with test input to see what it "
-                   "shows. Your script may store what it is given. Run it? [Y/n] ")
+_PREVIEW = ("Moxi can run your status line once with test input to see what it "
+            "shows. Your script may store what it is given.")
+PREVIEW_QUESTION = f"{_PREVIEW} Run it once?"
+DETECT_QUESTION = f"{_PREVIEW} Run it? [Y/n] "
 ANSWERS = ("switch", "keep", "no")
 
 Say = Callable[[str], object]
@@ -108,27 +91,30 @@ def keyboard(ask: Ask | None = None) -> bool:
     return stdin is not None and stdin.isatty()
 
 
-def yes_no(question: str, ask: Ask | None = None, say: Say = print, *,
-           default: bool = True) -> bool | None:
-    """Ask `question` until the answer is yes or no (an empty one is `default`), at most
-    `TRIES` times. None when no answer came: the input ended, or no answer was yes or
-    no."""
+def _answer(question: str, answers: tuple[str, ...], ask: Ask | None, say: Say,
+            *, default: str | None = None) -> str | None:
+    """Read one of `answers` from the terminal, with up to three tries."""
     ask = input if ask is None else ask
     prompt = question
+    expected = "yes nor no" if default is not None else "1 nor 2"
     for _ in range(TRIES):
         try:
             text = ask(prompt).strip().lower()
         except EOFError:
             say("")
             return None
-        if not text:
+        if text in answers:
+            return text
+        if not text and default is not None:
             return default
-        if text in ("y", "yes"):
-            return True
-        if text in ("n", "no"):
-            return False
-        prompt = f"{text!r} is neither yes nor no; {question}"
+        prompt = f"{text!r} is neither {expected}; {question}"
     return None
+
+
+def yes_no(question: str, ask: Ask | None = None, say: Say = print) -> bool | None:
+    """The yes/no question in `moxi statusline use`, with yes on Enter."""
+    answer = _answer(question, ("y", "yes", "n", "no"), ask, say, default="yes")
+    return None if answer is None else answer in ("y", "yes")
 
 
 def default_show() -> list[str]:
@@ -145,8 +131,8 @@ def _tell(act: switch.Act, say: Say) -> None:
         say(line)
 
 
-def _switch(show, *, by: str, say: Say, env) -> int:
-    act = switch.switch(show, by=by, env=env)
+def _switch(show, *, by: str, say: Say, env, doc: harnessfile.Doc) -> int:
+    act = switch.switch(show, by=by, env=env, doc=doc)
     _tell(act, say)
     if act.ok or act.kind == "config":
         # The line switched; only its items failed. The answer stands.
@@ -154,61 +140,35 @@ def _switch(show, *, by: str, say: Say, env) -> int:
     return act.code
 
 
-def _no_line(*, ask: Ask | None, say: Say, by: str, env, verb: bool) -> int:
-    """Step 4, for setup (`verb` false) and for `use`. The switch keeps a saved `show`,
-    such as a layout made on the page; with none saved the default items show."""
-    if not keyboard(ask):
-        if verb:
-            return _switch(None, by=by, say=say, env=env)
-        say(NOT_NOW)
-        return codes.OK
-    answer = yes_no(QUESTION, ask, say)
-    if answer is None:
-        say(NOT_NOW)
-        return codes.OK
-    if not answer:
-        record("no", env)
-        say(f"{switch.LEFT}." if verb else NOT_NOW)
-        return codes.OK
-    return _switch(None, by=by, say=say, env=env)
+def _use_no_line(doc: harnessfile.Doc, *, ask: Ask | None, say: Say, env) -> int:
+    """Offer Moxi's line and keep any saved layout. Without a terminal, switch."""
+    if keyboard(ask):
+        answer = yes_no(QUESTION, ask, say)
+        if answer is None:
+            say(NOT_NOW)
+            return codes.OK
+        if not answer:
+            record("no", env)
+            say(f"{switch.LEFT}.")
+            return codes.OK
+    return _switch(None, by=BY_USE, say=say, env=env, doc=doc)
 
 
 def choose(ask: Ask | None = None, say: Say = print) -> str | None:
-    """Ask the offers' "Which? [1/2]" until the answer is 1 or 2, at most `TRIES` times.
-    None when no answer came."""
+    """Read the answer to the offers' "Which? [1/2]" in `moxi statusline use`."""
     from .offers import CHOICE
 
-    ask = input if ask is None else ask
-    prompt = CHOICE
-    for _ in range(TRIES):
-        try:
-            text = ask(prompt).strip()
-        except EOFError:
-            say("")
-            return None
-        if text in ("1", "2"):
-            return text
-        prompt = f"{text!r} is neither 1 nor 2; {CHOICE}"
-    return None
+    return _answer(CHOICE, ("1", "2"), ask, say)
 
 
-def offer(settings: harnessfile.Doc, current, *, ask: Ask | None = None,
-          say: Say = print, by: str = BY,
-          env: Mapping[str, str] | None = None, detect_in: str | None = None) -> int:
-    """Step 5: Claude Code's `statusLine` is `current`, another command, in `settings`
-    (the file as setup read it). Returns the exit code.
-
-    At a keyboard it asks to run the line once with test input, and with a yes runs it
-    (`moxi_statusline.detect`); then it says what the line shows and offers the switch or
-    the keep (`moxi_statusline.offers`), and records the answer, `switch` or `keep`. An
-    answer that never comes records nothing and leaves the line. With nobody at the
-    keyboard it runs nothing, writes nothing and records nothing: it prints both offers'
-    commands. `detect_in` is where detection makes its throwaway folder (the system temp
-    folder when None)."""
+def offer(doc: harnessfile.Doc, current, *, by: str, ask: Ask | None = None,
+          say: Say = print, env: Mapping[str, str] | None = None) -> int:
+    """Ask about previewing and replacing Claude Code's own status line."""
     from . import detect, offers, pieces
 
     command = switch.command_of(current)
-    if not keyboard(ask):
+    installing = by == BY
+    if not installing and not keyboard(ask):
         try:
             found = pieces.pieces()
         except FileNotFoundError:
@@ -220,38 +180,54 @@ def offer(settings: harnessfile.Doc, current, *, ask: Ask | None = None,
     say(f"Claude Code's status line is your own{runs}.")
     found_now = detect.nothing()
     if command is not None:
-        answer = yes_no(DETECT_QUESTION, ask, say)
+        answer = (choices.ask_own(MODULE, PREVIEW_QUESTION, suggest=True) if installing
+                  else yes_no(DETECT_QUESTION, ask, say))
         if answer is None:
-            say(f"{switch.LEFT}.")
+            say(KEPT if installing else f"{switch.LEFT}.")
             return codes.OK
         if answer:
-            found_now = detect.detect(command, tmp=detect_in, env=env)
+            found_now = detect.detect(command, env=env)
     segments = _segments()
     default = default_show()
     for line in offers.summary(found_now, segments, default):
         say(line)
-    for line in offers.choices(found_now, segments, default):
-        say(line)
-    picked = choose(ask, say)
-    if picked is None:
-        say(f"{switch.LEFT}.")
-        return codes.OK
-    if picked == "2":
-        record("keep", env)
-        say(f"{switch.LEFT}.")
-        try:
-            listed = pieces.pieces(segments)
-        except FileNotFoundError as exc:
-            say(f"{exc}; moxi statusline pieces prints the commands once it is installed")
+    if installing:
+        answer = choices.ask_own(MODULE, offers.switch_question(found_now, segments, default),
+                                 suggest=False)
+        if answer is None:
+            say(KEPT)
             return codes.OK
-        for line in pieces.lines(listed, pieces.measured(listed)):
+    else:
+        for line in offers.choices(found_now, segments, default):
             say(line)
-        return codes.OK
+        picked = choose(ask, say)
+        if picked is None:
+            say(f"{switch.LEFT}.")
+            return codes.OK
+        answer = picked == "1"
+    if not answer:
+        return _keep_line(segments, say=say, env=env)
     show, _, needs_usage = offers.preset(found_now, segments, default)
-    code = _switch(default if show is None else show, by=by, say=say, env=env)
-    if needs_usage:
+    code = _switch(default if show is None else show, by=by, say=say, env=env, doc=doc)
+    if code == codes.OK and needs_usage:
         say(offers.INSTALL_USAGE)
     return code
+
+
+def _keep_line(segments, *, say: Say, env) -> int:
+    """Record a choice to keep your line and show how to add Moxi's pieces."""
+    from . import pieces
+
+    record("keep", env)
+    say(f"{switch.LEFT}.")
+    try:
+        listed = pieces.pieces(segments)
+    except FileNotFoundError as exc:
+        say(f"{exc}; moxi statusline pieces prints the commands once it is installed")
+        return codes.OK
+    for line in pieces.lines(listed, pieces.measured(listed)):
+        say(line)
+    return codes.OK
 
 
 def _segments() -> list[str]:
@@ -261,28 +237,32 @@ def _segments() -> list[str]:
     return present_segments()
 
 
-def setup(*, say: Say = print, ask: Ask | None = None,
-          env: Mapping[str, str] | None = None) -> int:
-    """The announcement's `SETUP`. See the module's docs. `ask` reads one answer (the
-    terminal's `input` when None, and only with a terminal on stdin)."""
+def setup(*, say: Say = print, env: Mapping[str, str] | None = None) -> int:
+    """Add Moxi's line or ask about the line already set on a first install."""
     try:
         doc = switch.read(env)
     except harnessfile.Refused as exc:
         say(str(exc))
         say(f"{switch.LEFT}.")
         return codes.ERROR
+    if doc.raw is None and not doc.path.parent.is_dir():
+        return codes.OK
     current = doc.data.get(switch.KEY)
     if switch.is_moxis(current):
-        act = switch.switch(None, by=BY, env=env)
+        act = switch.switch(None, by=BY, env=env, doc=doc)
         _tell(act, say)
         return codes.OK if act.ok else codes.ERROR
     if recorded(env) is not None:
         say(KEPT)
         return codes.OK
+    if modules.setup_ran(MODULE):
+        say(NOT_NOW if current is None else KEPT)
+        return codes.OK
     if current is None:
-        code = _no_line(ask=ask, say=say, by=BY, env=env, verb=False)
-    else:
-        code = offer(doc, current, ask=ask, say=say, by=BY, env=env)
+        act = switch.switch(None, by=BY, env=env, doc=doc)
+        _tell(act, say)
+        return codes.OK if act.ok else codes.ERROR
+    code = offer(doc, current, by=BY, say=say, env=env)
     return codes.OK if code == codes.OK else codes.ERROR
 
 
@@ -297,12 +277,12 @@ def use(*, say: Say = print, ask: Ask | None = None,
         return codes.REFUSED
     current = doc.data.get(switch.KEY)
     if switch.is_moxis(current):
-        act = switch.switch(None, by=BY_USE, env=env)
+        act = switch.switch(None, by=BY_USE, env=env, doc=doc)
         _tell(act, say)
         return act.code
     if current is None:
-        return _no_line(ask=ask, say=say, by=BY_USE, env=env, verb=True)
-    return offer(doc, current, ask=ask, say=say, by=BY_USE, env=env)
+        return _use_no_line(doc, ask=ask, say=say, env=env)
+    return offer(doc, current, by=BY_USE, ask=ask, say=say, env=env)
 
 
 def teardown(*, say: Say = print, env: Mapping[str, str] | None = None) -> int:

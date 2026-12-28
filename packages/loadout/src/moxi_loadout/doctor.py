@@ -199,30 +199,32 @@ def _global(found, outcome) -> Row:
     if found.mode is None:
         return Row(MODULE, "global", "ok", "off: the manifest sets no [global] mode",
                    "moxi loadout global mode MODE")
-    from moxi_loadout import globalfile
+    from moxi_loadout import globalfile, grok_global
     from moxi_loadout import harness as hz
 
-    states: dict[str, str] = {}
-    needs: dict[str, bool] = {}
+    placed = {}
     for r in outcome.rows:
-        if r.kind == "global":
-            if r.state != "ok" or r.harness not in states:
-                states[r.harness] = r.state
-                needs[r.harness] = r.needs_you
+        if r.kind == "global" and (r.state != "ok" or r.harness not in placed):
+            placed[r.harness] = r
 
     def reads(h: str) -> str:
         if mode == "off" or found.global_file is None or h not in hz.HARNESSES:
             return ""
-        return " (" + ", ".join(p.name for p in globalfile.reads(found.global_file, h)) + ")"
+        row = placed[h]
+        if h == "grok" and row.reason and row.target == str(grok_global.claude_file()):
+            return f" ({row.reason})"
+        parts = ", ".join(p.name for p in globalfile.reads(found.global_file, h))
+        reason = f". {row.reason}" if h == "grok" and row.reason else ""
+        return f" ({parts}){reason}"
 
-    detail = f"mode {mode}" + (": " + ", ".join(f"{h} {s}{reads(h)}" for h, s in sorted(
-        states.items())) if states else "")
+    detail = f"mode {mode}" + (": " + ", ".join(
+        f"{h} {row.state}{reads(h)}" for h, row in sorted(placed.items())) if placed else "")
     said = list(dict.fromkeys(list(outcome.global_lines) + [
         ("warn", r.reason) for r in outcome.rows
         if r.kind == "global" and r.state == "blocked" and r.reason]))
     warns = [line for level, line in said if level == "warn"]
     detail = "; ".join([detail] + [line for _, line in said])
-    if warns or any(needs.values()):
+    if warns or any(row.needs_you for row in placed.values()):
         return Row(MODULE, "global", "warn", detail, "moxi loadout global show --diff")
     return Row(MODULE, "global", "ok", detail)
 

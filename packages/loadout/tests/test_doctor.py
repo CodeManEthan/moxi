@@ -84,6 +84,50 @@ def test_a_rule_that_holds_partly_is_a_line_with_what_mends_it(lo):
     assert rows["harness claude"].detail == "every item is ok or off"
 
 
+def test_doctor_shows_groks_agent_limit_and_global_text(lo):
+    kit.use_grok()
+    kit.agent(lo / "agents" / "reader.md", "reader",
+              extra="tools: Read\npermissionMode: plan\n")
+    kit.manifest(lo, '[user]\nagents = ["reader"]\n[global]\nmode = "managed"\n')
+    (lo / "global.md").write_text("Shared instructions.\n", encoding="utf-8")
+    assert install.install().code == 0
+    rows = by_name(doctor.rows())
+    assert "1 partly: agent reader" in rows["harness grok"].detail
+    assert "permissionMode: plan" in rows["harness grok"].detail
+    assert "grok ok (global.md)" in rows["global"].detail
+
+
+def test_doctor_says_which_parts_grok_reads_from_claudes_global_file(lo):
+    kit.use_grok()
+    kit.manifest(lo, '[global]\nmode = "if-absent"\n')
+    for name in ("global.md", "global.claude.md", "global.grok.md"):
+        (lo / name).write_text(f"Instructions from {name}.\n", encoding="utf-8")
+    assert install.install().code == 0
+
+    row = by_name(doctor.rows())["global"]
+    assert (row.state, row.fix) == ("warn", "moxi loadout global show --diff")
+    assert "grok partly (reads the shared text in " in row.detail
+    assert "CLAUDE.md" in row.detail
+    assert "it also reads " in row.detail and "global.claude.md" in row.detail
+    assert "it skips " in row.detail and "global.grok.md" in row.detail
+
+
+def test_doctor_names_the_parts_when_grok_reads_its_own_global_file(lo):
+    kit.use_grok()
+    kit.manifest(lo, '[global]\nmode = "if-absent"\n')
+    claude = kit.claude().parent
+    claude.mkdir(parents=True, exist_ok=True)
+    (claude / "CLAUDE.md").write_text("My Claude instructions.\n", encoding="utf-8")
+    (claude / "more.md").write_text("Imported instructions.\n", encoding="utf-8")
+    (lo / "global.md").write_text("Shared instructions.\n@more.md\n", encoding="utf-8")
+    (lo / "global.grok.md").write_text("Grok instructions.\n", encoding="utf-8")
+    assert install.install().code == 0
+
+    row = by_name(doctor.rows())["global"]
+    assert "grok partly (global.md, global.grok.md)" in row.detail
+    assert "only Claude follows @ imports" in row.detail
+
+
 def test_an_item_that_holds_partly_and_cannot_be_mended_is_no_fault_and_is_named(lo):
     kit.manifest(lo, '[user]\nskills = ["review"]\n[global]\nmode = "managed"\n')
     outcome = SimpleNamespace(global_lines=[], rows=[

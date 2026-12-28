@@ -16,11 +16,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from moxi import proc, terminal
+from moxi.cli import main as moxi_main
 from moxi.config import ConfigError
-from moxi_dev.testing import console_script
+from moxi.doctor import Row
+from moxi_dev.testing import PROC_WAIT_S, console_script, wait_for
 
-from moxi_rounds import (checking, ci, commissioning, doctor, log, opening, paths,
-                         places, queue_ci, quiet, settings, showing, steps)
+from moxi_rounds import (checking, ci, ci_times, commissioning, doctor, lander, log, opening,
+                         paths, places, queue_ci, quiet, settings, showing, steps, system_check)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused
@@ -458,7 +461,9 @@ OLD_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
             "browser (cache, firefox)", "browser-other (ui, macos-latest, webkit)"]
 NEW_FULL = ["linux", "web (ubuntu-latest)", "browser (ui, chromium)",
             "browser (ui, firefox, 1 of 2)", "browser (ui, firefox, 2 of 2)",
-            "browser (launcher, chromium, 1 of 2)", "browser (launcher, chromium, 2 of 2)",
+            "browser (launcher, chromium, 1 of 3)",
+            "browser (launcher, chromium, 2 of 3)",
+            "browser (launcher, chromium, 3 of 3)",
             *_LAUNCHER_FIREFOX, "browser (cache, chromium)", "browser (cache, firefox)",
             "browser (every part)", "browser-other (ui, macos-latest, webkit)"]
 #: The full run's entry that reads the browser jobs by pattern, with no pick.
@@ -501,6 +506,30 @@ def test_two_parts_of_three_read_green_alone_and_red_beside_a_red_count_of_the_p
         picked=("launcher",))
     assert whole == ci.RED
     assert readings(flow)[-1] == ("browser (every part)", ci.RED)
+
+
+@pytest.mark.parametrize("parts", [2, 3], ids=["two-parts", "three-parts"])
+def test_a_candidate_reads_its_own_launcher_chromium_split(parts):
+    chromium = [f"browser (launcher, chromium, {part} of {parts})"
+                for part in range(1, parts + 1)]
+    count = "browser (every part)"
+    picks = {None: ["launcher"], "scoped (*)": ["launcher"],
+             "browser (*)": [*chromium, *_LAUNCHER_FIREFOX, count]}
+    fixed = [*(job(name) for name in AFTER.jobs), job("scoped (launcher)"),
+             *(job(name) for name in _LAUNCHER_FIREFOX)]
+
+    for seen, conclusion, expected in [
+        (chromium, "success", ci.GREEN),
+        (chromium[:-1], "failure", ci.RED),
+    ]:
+        jobs = [*fixed, *(job(name) for name in seen), job(count, conclusion=conclusion)]
+        (flow,), whole = ci.reading([AFTER], IDS, [run()], TIP, jobs_of=lambda one: jobs,
+                                    picked_of=lambda one: picks)
+        each = dict(readings(flow))
+        assert whole == expected
+        assert each[count] == expected
+        assert {name for name in each if name.startswith("browser (launcher, chromium, ")} \
+            == set(seen)
 
 
 def test_a_skipped_part_reads_skipped_and_the_red_count_of_the_parts_reads_red():
@@ -1969,6 +1998,158 @@ def test_the_doctor_warns_when_gh_is_not_logged_in(repo, write_config, monkeypat
     [row] = ci_rows()
 
     assert row.state == "warn" and "gh auth status does not exit 0" in row.detail
+
+
+def test_the_doctor_names_the_unlock_even_with_an_env_token(
+        repo, write_config, monkeypatch, tmp_path):
+    default_ci(write_config)
+    gh_on_path(tmp_path, monkeypatch, 0)
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "empty"))
+    probes = []
+
+    def probe(*, timeout_s):
+        probes.append(timeout_s)
+        return True
+
+    def no_command(*_args, **_kwargs):
+        pytest.fail("gh auth status touched the locked keyring")
+
+    monkeypatch.setattr(terminal, "desktop_keyring_locked", probe)
+    monkeypatch.setattr(proc, "run", no_command)
+    [row] = list(doctor._ci(doctor._CiAuth()))
+    assert row.state == "warn"
+    assert "desktop keyring is locked" in row.detail
+    assert row.fix == "Unlock the desktop keyring to resume GitHub CI."
+    assert probes == [2.0]
+
+
+@pytest.mark.parametrize(("argv", "config", "overrides", "blocked"), [
+    (["other-command", "status"], "", {}, False),
+    (["gh", "run", "list", "-R", "owner/repo"], "github.com: {oauth_token: file}", {}, False),
+    (["gh", "auth", "status"], "github.com: {oauth_token: file}", {}, False),
+    (["gh", "auth", "status"], "github.com: {oauth_token: file, users: {other: {}}}", {}, True),
+    (["gh", "api", "--hostname", "git.example", "user"],
+     "github.com: {oauth_token: file}", {"GH_TOKEN": "test-token"}, True),
+    (["gh", "api", "--hostname=git.example", "user"],
+     "git.example: {oauth_token: file}", {}, False),
+    (["gh", "api", "--hostname", "git.example", "user"],
+     "", {"GH_ENTERPRISE_TOKEN": "test-token"}, False),
+])
+def test_only_a_matching_token_bypasses_a_locked_keyring(
+        argv, config, overrides, blocked, monkeypatch, tmp_path):
+    def probe(*, timeout_s):
+        asked.append(timeout_s)
+        return True
+
+    asked = []
+    monkeypatch.setattr(terminal, "desktop_keyring_locked", probe)
+    (tmp_path / "hosts.yml").write_text(config, encoding="utf-8")
+    env = {"GH_CONFIG_DIR": str(tmp_path), **overrides}
+    if blocked:
+        with pytest.raises(ci.KeyringLocked, match="Unlock the desktop keyring"):
+            ci.require_auth(argv, env=env, cwd=tmp_path)
+        assert asked == [2.0]
+    else:
+        ci.require_auth(argv, env=env, cwd=tmp_path)
+        assert not asked
+
+
+def test_timing_and_system_reads_stop_before_starting_gh(monkeypatch, tmp_path):
+    probes = []
+
+    def probe(*, timeout_s):
+        probes.append(timeout_s)
+        return True
+
+    def no_command(*_args, **_kwargs):
+        pytest.fail("gh touched the locked keyring")
+
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path))
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(terminal, "desktop_keyring_locked", probe)
+    monkeypatch.setattr(proc, "run", no_command)
+    timings = ci_times.read("proj-a", ["11", "12", "13"], cwd=tmp_path, slug="owner/repo")
+    assert list(timings.unread) == ["11", "12", "13"]
+    assert all("Unlock the desktop keyring" in reason for reason in timings.unread.values())
+    assert probes == [2.0]
+    with pytest.raises(ci.KeyringLocked, match="Unlock the desktop keyring"):
+        system_check.read_systems(dataclasses.replace(whole_runs(), ids=ci.IDS),
+                                  ["linux"], tip=TIP, cwd=tmp_path,
+                                  values={"tip": TIP})
+    assert probes == [2.0, 2.0]
+
+
+def test_github_cli_uses_its_default_config_dir_from_the_command_env(monkeypatch, tmp_path):
+    def no_probe(**_kwargs):
+        pytest.fail("a token in the default config directory needs no keyring probe")
+
+    monkeypatch.setattr(terminal, "desktop_keyring_locked", no_probe)
+    config_dir = tmp_path / ".config" / "gh"
+    config_dir.mkdir(parents=True)
+    (config_dir / "hosts.yml").write_text("github.com: {oauth_token: file}", encoding="utf-8")
+    ci.require_auth(["gh", "run", "list"], env={"HOME": str(tmp_path),
+                                               "USERPROFILE": str(tmp_path)}, cwd=tmp_path)
+
+
+def test_the_core_doctor_keeps_rounds_rows_when_gh_hangs(
+        repo, write_config, monkeypatch, tmp_path, capsys):
+    default_ci(write_config)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    hang, ready, release = (tmp_path / name for name in ("hang", "ready", "release"))
+    console_script(bin_dir, "gh", textwrap.dedent(f"""\
+        import os, sys, time
+        from pathlib import Path
+        assert sys.argv[1:] == ["auth", "status"]
+        if Path({str(hang)!r}).exists():
+            ready = Path({str(ready)!r})
+            staging = ready.with_suffix(".tmp")
+            staging.write_text(str(os.getpid()), encoding="utf-8")
+            staging.replace(ready)
+            until = time.monotonic() + 50
+            while not Path({str(release)!r}).exists() and time.monotonic() < until:
+                time.sleep(0.01)
+        """))
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(lander, "queue_repos", lambda: ["proj-a"])
+    lane = Row("rounds", "lane test", "ok", "the lane answered")
+    monkeypatch.setattr(doctor, "_ask_lanes", lambda: [doctor._Asked(lane.name, lambda: lane)])
+    real_index = doctor._index
+    children = []
+
+    def index_after_gh_starts(homes):
+        wait_for(ready.exists, timeout=PROC_WAIT_S)
+        child = proc.identity(int(ready.read_text(encoding="utf-8")))
+        assert child is not None and proc.alive(child)
+        children.append(child)
+        return real_index(homes)
+
+    def rows():
+        capsys.readouterr()
+        moxi_main(["doctor", "rounds", "--json"])
+        return [one for one in json.loads(capsys.readouterr().out) if one["module"] == "rounds"]
+
+    baseline = [one["name"] for one in rows()]
+    assert {"ci proj-a", "queue proj-a", "check lock", "lane test", "leftovers"} <= set(baseline)
+    baseline.remove("ci proj-a")
+    hang.touch()
+    monkeypatch.setattr(doctor, "_index", index_after_gh_starts)
+    monkeypatch.setattr(doctor, "AUTH_TIMEOUT_S", PROC_WAIT_S * 2)
+    monkeypatch.setattr(doctor, "LANES_DEADLINE_S", 0.0)
+    try:
+        *other, late = rows()
+        assert [one["name"] for one in other] == baseline
+        assert (late["name"], late["state"]) == ("ci", "warn")
+        assert late["problem"] and "gh auth status" in late["fix_words"]
+        assert late["fix_command"] == "moxi doctor rounds"
+        [child] = children
+        wait_for(lambda: not proc.alive(child), timeout=PROC_WAIT_S)
+    finally:
+        release.touch()
+        for child in children:
+            wait_for(lambda: not proc.alive(child), timeout=PROC_WAIT_S)
 
 
 def test_the_doctor_names_a_repo_that_meets_the_gate_on_ci_alone(repo, write_config,

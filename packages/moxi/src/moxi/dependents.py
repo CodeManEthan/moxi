@@ -47,8 +47,9 @@ file: 0 reads (a `warning: <path>` line leaves a key out), 1 with a `moxi: <path
 refuses, 2 doesn't load the module; anything else could not run.
 
 A row is `fail` when a reader refused, `warn` when code differs, a key was left out, a
-module doesn't load there or a probe could not run, else `ok`. Its fix is the row's `sync`
-followed by "then restart what runs from it".
+module doesn't load there or a probe could not run, else `ok`. The fix for these
+problems gives the registered `sync` command or asks you to align the packages, then
+asks you to restart what runs from the environment.
 """
 
 from __future__ import annotations
@@ -71,8 +72,6 @@ _ROW_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 #: The probe: that environment's `moxi config <m> check`, run in process.
 PROBE_CODE = ("import sys; from moxi.cli import main; "
               "sys.exit(main(['config', sys.argv[1], 'check']))")
-#: The fix of a row naming a folder that is not a Python environment.
-EDIT_FIX = "correct or remove the row: moxi config moxi"
 
 
 class Dependent:
@@ -90,8 +89,8 @@ class Dependent:
     def fix(self) -> str:
         if self.sync:
             return f"{self.sync}, then restart what runs from it"
-        return (f"bring {self.env}'s Moxi packages level with this install's, then restart "
-                "what runs from it")
+        return (f"Match the Moxi packages in the {self.name} environment to this "
+                "installation, then restart what runs from that environment")
 
 
 # -- the rows of the setting -------------------------------------------------------------------
@@ -105,44 +104,60 @@ def _settings(env: Mapping[str, str] | None):
 def parse(rows, env: Mapping[str, str] | None = None) -> tuple[list[Dependent], list[str]]:
     """The setting's valid rows, and one line per row skipped. `env` is the mapping a
     leading `~` is expanded from (`os.environ` without one)."""
+    found, skipped = _parse(rows, env)
+    return found, [detail for detail, _ in skipped]
+
+
+def _parse(rows, env: Mapping[str, str] | None) -> tuple[list[Dependent], list[tuple[str, str]]]:
+    """The valid registrations and each skipped row's detail and problem."""
     from . import paths, strays
 
     env = os.environ if env is None else env
     found: list[Dependent] = []
-    lines: list[str] = []
+    skipped: list[tuple[str, str]] = []
     seen: set[str] = set()
     for number, row in enumerate(rows, 1):
-        fault = None
         name = row.get("name") if isinstance(row, dict) else None
         if not isinstance(row, dict):
             fault = "it is not a table"
+            problem = "A Python environment registration has the wrong format"
+        elif name is None:
+            fault = "its name is missing"
+            problem = "A Python environment registration has no name"
         elif not isinstance(name, str) or not _ROW_NAME.fullmatch(name):
-            fault = ("its name is missing" if name is None else
-                     "its name is not a lower-case word (letters, digits, - and _)")
+            fault = "its name is not a lower-case word (letters, digits, - and _)"
+            problem = "A Python environment registration has an invalid name"
         elif name in seen:
             fault = f"its name {name} is an earlier row's"
+            problem = f"More than one Python environment registration uses the name {name}"
         else:
             seen.add(name)
             given = row.get("env")
             sync = row.get("sync")
             root = (paths._expanduser(given, env) if isinstance(given, str) and given
                     else None)
-            if root is None:
-                fault = ("its env is missing" if given is None
-                         else "its env is not a folder's path")
+            if given is None:
+                fault = "its env is missing"
+                problem = f"The {name} registration is missing its Python environment path"
+            elif root is None:
+                fault = "its env is not a folder's path"
+                problem = f"The {name} registration has an invalid Python environment path"
             elif not os.path.isabs(root):
                 fault = f"its env {given} is not an absolute folder"
+                problem = f"The {name} registration needs an absolute path to its Python environment"
             elif sync is not None and not isinstance(sync, str):
                 fault = "its sync is not a string"
+                problem = f"The {name} registration has an invalid command to sync its Moxi packages"
             elif strays._same(root, sys.prefix):
                 fault = f"its env {given} is this install"
+                problem = f"The {name} registration points to this Moxi installation"
             else:
                 found.append(Dependent(name, given, os.path.abspath(root), sync or None))
                 continue
         label = f"dependents row {number}" + (f" ({name})" if isinstance(name, str)
                                               and name else "")
-        lines.append(f"{label} is skipped: {fault}")
-    return found, lines
+        skipped.append((f"{label} is skipped: {fault}", problem))
+    return found, skipped
 
 
 def roots(env: Mapping[str, str] | None = None) -> list[str]:
@@ -459,15 +474,20 @@ def check(dep: Dependent, *, runner=None, here=None,
     from . import names, strays
 
     title = f"dependent {dep.name}"
+    edit_words = f"Find the {dep.name} registration in the Moxi settings, then correct or remove it"
     python = python_of(dep.root)
     site_dirs = strays._site_dirs(dep.root)
     if not site_dirs or not os.path.isfile(python):
         return Row(names.HARNESS, title, "warn",
-                   f"{dep.env} is not a Python environment", EDIT_FIX)
+                   f"{dep.env} is not a Python environment",
+                   problem=f"The folder registered for {dep.name} is not a Python environment",
+                   fix_words=edit_words, fix_command=["moxi", "config", "moxi"])
     found = _distributions(site_dirs)
     if not found:
         return Row(names.HARNESS, title, "warn",
-                   f"{dep.name} ({dep.env}): no Moxi package is installed there", EDIT_FIX)
+                   f"{dep.name} ({dep.env}): no Moxi package is installed there",
+                   problem=f"The {dep.name} environment has no Moxi packages installed",
+                   fix_words=edit_words, fix_command=["moxi", "config", "moxi"])
     compared = [compare(dist, info, here) for dist, info in found.items()]
     probed_names = [_short(c.distribution) for c in compared
                     if not c.matches and (c.distribution == names.HARNESS
@@ -494,7 +514,23 @@ def check(dep: Dependent, *, runner=None, here=None,
     said = [p.words for p in probes if p.kind != "clean"]
     if said:
         detail += "; " + "; ".join(said)
-    return Row(names.HARNESS, title, state, detail, None if state == "ok" else dep.fix())
+    if state == "ok":
+        return Row(names.HARNESS, title, "ok", detail)
+    if state == "fail":
+        problem = f"The {dep.name} environment rejects the shared Moxi settings"
+    elif "left-out" in kinds:
+        problem = f"The {dep.name} environment skips a shared Moxi setting"
+    elif "no-load" in kinds:
+        problem = f"The {dep.name} environment could not load one of its Moxi modules"
+    elif "could-not-run" in kinds:
+        problem = f"Moxi could not check whether the {dep.name} environment can read its settings"
+    elif any(c.kind == "unread" for c in compared):
+        problem = f"Moxi could not compare the installed code in the {dep.name} environment"
+    else:
+        problem = f"The {dep.name} environment has different Moxi code from this installation"
+    if dep.sync:
+        return Row(names.HARNESS, title, state, detail, dep.fix(), problem=problem)
+    return Row(names.HARNESS, title, state, detail, problem=problem, fix_words=dep.fix())
 
 
 def _config_file(module: str) -> str:
@@ -513,10 +549,14 @@ def rows(env: Mapping[str, str] | None = None, *, runner=None, here=None) -> lis
     except config.ConfigError as exc:
         return [Row(names.HARNESS, "dependents", "warn",
                     f"the core's settings can't be read, so no dependent is checked: {exc}",
-                    "moxi config moxi check")]
-    found, skipped = parse(settings["dependents"], env)
-    out = [Row(names.HARNESS, "dependents", "warn", line, "moxi config moxi")
-           for line in skipped]
+                    problem="Moxi could not read its settings to check the registered Python environments",
+                    fix_words="Check the Moxi settings and correct the reported error",
+                    fix_command=["moxi", "config", "moxi", "check"])]
+    found, skipped = _parse(settings["dependents"], env)
+    out = [Row(names.HARNESS, "dependents", "warn", detail, problem=problem,
+               fix_words="Find the invalid registration in the Moxi settings, then correct or remove it",
+               fix_command=["moxi", "config", "moxi"])
+           for detail, problem in skipped]
     out += [check(dep, runner=runner, here=here) for dep in found]
     return out
 

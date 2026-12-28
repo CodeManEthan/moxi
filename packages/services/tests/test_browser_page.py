@@ -233,8 +233,10 @@ def test_the_summary_keeps_the_contract_and_counts_the_rows_by_verdict(seeded, u
 
 def test_the_page_keeps_the_contract(seeded, ui_page, ui_component_check):
     # The page draws in text tokens and no accent but a focus ring, so the check follows
-    # the text token.
-    check = ui_component_check(ui_page, "services", "page", keep=True, tokens=("text",))
+    # the text token. A marked row's list reads launcher, and usage when a launch names
+    # a session.
+    check = ui_component_check(ui_page, "services", "page", keep=True, tokens=("text",),
+                               allow=("launcher", "usage"))
     assert check.element == "moxi-services-page"
     expect(check.locator.locator('section[data-part="list"]')).to_have_attribute("data-state", "up")
 

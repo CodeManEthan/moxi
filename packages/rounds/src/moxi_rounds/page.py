@@ -181,6 +181,9 @@ ANSWERED = lb.Out("table", nullable=True, items={
 #: `parked`.
 WAITING = lb.Out("table", items={
     "questions": _list(ENTRY), "parked_questions": _list(ENTRY), "decisions": _list(ENTRY),
+    "later": _list(lb.Out("table", items={
+        "holder": TEXT, "id": TEXT, "text": _s("scrub"), "actions": _list(TEXT),
+    })),
     "waits": _list(WAIT), "switches": _list(SWITCH), "parked": INT,
 })
 
@@ -314,11 +317,12 @@ USUAL = lb.Out("table", items={
 
 #: What the summary of what waits on the operator counts (`listing.counted_rows`): each
 #: question and each decision put to the operator, by its holder and id, in the
-#: listing's order, and how many jobs and switches. Their words are under `waiting`.
+#: listing's order, and how many jobs, put-off items and switches. Their words are
+#: under `waiting`.
 COUNTED = lb.Out("table", items={
     "questions": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT})),
     "decisions": _list(lb.Out("table", items={"holder": TEXT, "id": TEXT})),
-    "jobs": INT, "switches": INT,
+    "jobs": INT, "later": INT, "switches": INT,
 })
 
 #: What a session or a lead works on (`session_work`): its key, a session's claim

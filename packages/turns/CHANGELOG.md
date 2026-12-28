@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- A new install turns on the removal guard without asking. Updates keep your guard
+  settings. The install list names the harnesses with turns' hooks in place.
 - Interface 18 takes the launch's harness as a required argument to
   `rounded_tokens(chars, harness)` and uses it throughout the start estimate.
+- The doctor runs harness probes side by side and shares version and plugin-list
+  answers within one run. A probe that misses the deadline gives its own retry warning.
+
 - `moxi_turns.codex_hook_trust(file, event, group, handler=0, env=None)` says whether Codex
   runs one hook of your own, from Codex's files alone: trusted, untrusted, changed since it
   was trusted, switched off, every hook switched off, or not there. This is interface 17.

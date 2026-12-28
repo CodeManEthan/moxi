@@ -813,13 +813,17 @@ def _send_reserved(args, ctx: Context, *, module: str | None, name: str, tags) -
     sid, owner = reserved.credential(name, module, holder)
     whose = f" for {module}" if module else ""
     try:
-        chain = secrets.from_config(env=ctx.env)
-        token = chain.get(sid, owner=owner)["value"]
+        with secrets.keyring_pass() if getattr(args, "check", False) else contextlib.nullcontext():
+            chain = secrets.from_config(env=ctx.env)
+            token = chain.get(sid, owner=owner)["value"]
     except secrets.SecretNotFound:
         _refuse(ctx, "credential",
                 f"comms holds no token for {name}{whose} in this process's "
                 "credential chain — nothing was sent. Run `moxi doctor`.")
         return _REFUSED
+    except secrets.KeyringUnavailable as exc:
+        _refuse(ctx, exc.code, f"{exc} Nothing was sent.")
+        return _FAILED
     except secrets.SecretError as exc:
         _refuse(ctx, "credential", f"{exc} Nothing was sent. Run `moxi doctor`.")
         return _FAILED

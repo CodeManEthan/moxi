@@ -75,6 +75,7 @@ def ask_own(module: str, question: str, *, suggest: bool) -> bool | None:
     if not _install_person.person():
         note("own", module, "nobody")
         return None
+    note("own", module, None)
     prompt = f"{question} {'[Y/n]' if suggest else '[y/N]'} "
     again = prompt.rpartition("\n")[2]
     for _ in range(TRIES):
