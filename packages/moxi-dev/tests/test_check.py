@@ -3087,6 +3087,60 @@ def head(repo):
     return git(repo, "rev-parse", "HEAD").strip()
 
 
+@pytest.mark.parametrize("reader_code", [0, 1, check.NO_TESTS])
+def test_reader_sessions_follow_the_suites_and_keep_only_whole_package_records(
+        reader_repo, capsys, reader_code):
+    (reader_repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    changed = "packages/sessions/src/moxi_sessions/x.py"
+    commit_file(reader_repo, changed)
+    runs = Timed({"sessions": [1.0], "cache": [2.0], "comms": [3.0]}, {
+        lambda cmd, cwd: "pytest" in cmd and cwd.name == "cache": reader_code,
+    })
+    result = run_check(reader_repo, runs, base="main", target="main",
+                       with_dependents=False)
+    assert result.code == (1 if reader_code == 1 else 0)
+    assert result.packages == ["sessions"]
+    assert [name for name, _, _ in result.suites] == ["sessions"]
+    assert [name for name, _, _ in result.reader_suites] == ["cache", "comms"]
+    assert [name for name, _ in runs.suites()] == ["sessions", "cache", "comms"]
+    _, cache_cmd = runs.suites()[1]
+    assert cache_cmd[-7:-5] == ["-m", "not browser and not slow and not build and not live"]
+    assert cache_cmd[-5:] == [str(Path("tests", f"test_{name}.py")) for name in
+                             ("import", "install", "local", "mark", "script")]
+    for cmd, cwd, env in runs.calls:
+        if "pytest" in cmd and cwd.name in ("cache", "comms"):
+            selected = testing.selection(env)
+            assert selected.changed == (changed,)
+            assert selected.left_out == frozenset({"browser"})
+            assert selected.timed == "hold"
+    out = capsys.readouterr().out
+    assert "reader cache/tests/test_mark.py reads sessions via touches" in out
+    assert "reader cache/tests/test_script.py reads sessions via distribution, sessions via import" in out
+    assert "reader comms/tests/test_dev_edge.py reads sessions via import" in out
+    word = {0: "pass", 1: "fail", check.NO_TESTS: "none"}[reader_code]
+    assert f"| readers: cache {word} " in result.line()
+    assert list(json.loads(result.kept.read_text())["packages"]) == ["sessions"]
+    assert result.durations.total == 1.0
+
+
+@pytest.mark.parametrize("options", [
+    {"full": True}, {"with_dependents": True}, {"named": ["sessions"]},
+    {"left_out": ["turns"]}, {"named": ["sessions"], "test_files": ["test_it.py"]},
+    {"named": ["sessions"], "left_out_files": ["test_it.py"]},
+    {"with_dependents": True, "packages": ["sessions"]},
+    {"finding": ["L1"]}, {"static": True},
+])
+def test_other_selections_do_not_add_reader_sessions(reader_repo, monkeypatch, options):
+    commit_file(reader_repo, "packages/sessions/src/moxi_sessions/x.py")
+
+    def unexpected(*args, **kw):
+        pytest.fail("this selection must not scan for readers")
+
+    monkeypatch.setattr(readers, "pick", unexpected)
+    result = run_check(reader_repo, Runs(), **({"with_dependents": False} | options))
+    assert result.reader_suites == [] and "| readers:" not in result.line()
+
+
 def test_the_line_gives_the_tests_seconds_and_the_slowest_share(ignoring):
     commit_file(ignoring, "packages/cache/x.py")
     # 20 tests: one of 10 s, nineteen of 0.5 s. The slowest 5 % is the one.
@@ -3725,6 +3779,16 @@ def test_at_the_tip_every_package_the_pass_covered_is_skipped_whole(listed, caps
     # With the dependents, cache wasn't covered by the pass: it runs whole.
     result, runs, linted = skip_check(listed, here, with_dependents=True)
     assert [name for name, _ in runs.suites()] == ["cache"] and linted == ["cache"]
+
+
+def test_a_line_pass_skips_touched_suites_and_reader_files_still_run(reader_repo):
+    (reader_repo / ".git" / "info" / "exclude").write_text(".moxi-dev/\n")
+    commit_file(reader_repo, "packages/sessions/src/moxi_sessions/x.py")
+    result, runs, linted = skip_check(reader_repo, line_pass(reader_repo))
+    assert result.code == 0 and linted == []
+    assert result.packages == ["sessions"] and result.suites == []
+    assert [name for name, _ in runs.suites()] == ["cache", "comms"]
+    assert result.kept is None and not records(reader_repo).exists()
 
 
 def test_a_pass_git_gives_no_answer_about_skips_nothing_and_is_said(listed, silent, capsys):

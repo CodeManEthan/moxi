@@ -629,8 +629,12 @@ def test_file_args(package: Package, names: Sequence[str],
     if unknown:
         raise CheckError(f"{option} names no test file of {package.dir}: "
                          f"{', '.join(unknown)}")
-    paths = [os.path.join("tests", name) for name in given]
+    paths = _test_paths(given)
     return paths if names else [f"--ignore={path}" for path in paths]
+
+
+def _test_paths(names: Sequence[str]) -> list[str]:
+    return [str(Path("tests", name)) for name in names]
 
 
 
@@ -958,6 +962,9 @@ def suite_tiers(changed: Sequence[str] | None) -> str:
 #: a plain run deselects (moxi_dev.testing's tiers), less the browser tier.
 WITH_BROWSER = "not slow and not build and not live"
 
+# Reader files can lift their marked install tests but never run browser tests.
+_READER_MARKS = f"not browser and {WITH_BROWSER}"
+
 #: Run in the check's environment: exits 0 when Playwright's Chromium starts, else
 #: prints why on its last line of stderr.
 CHROMIUM_PROBE = """\
@@ -1017,6 +1024,8 @@ class Result:
     #: (package, passed, seconds); passed is None under --finding when no test there
     #: carries the finding.
     suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
+    #: Results of sessions that ran only dependent test files.
+    reader_suites: list[tuple[str, bool | None, float]] = field(default_factory=list)
     #: The packages whose browser tests were left out, Chromium not starting.
     no_browser: list[str] = field(default_factory=list)
     #: The packages whose test run the check ended at its bound.
@@ -1096,6 +1105,11 @@ class Result:
             timed = f"held {self.timed}" if self.timed else "none"
         skipped = ("" if self.skipped is None else
                    f"skipped {', '.join(self.skipped) or 'none'} | ")
+        reader_results = ", ".join(
+            f"{name} {word[ok]} {secs:.1f}s"
+            + (" ended at its bound" if name in self.cut else "")
+            for name, ok, secs in self.reader_suites)
+        reader_text = f"readers: {reader_results} | " if reader_results else ""
         return (f"moxi-dev check: commit {self.commit} | packages: {names} | {skipped}"
                 f"lock {self.lock} | tags {self.tags} | refs {self.refs} | "
                 f"names {self.names} | ruff {self.ruff} | "
@@ -1103,7 +1117,8 @@ class Result:
                 f"machine {self.machine} | times {self.shown_times} | reads {self.reads} | "
                 f"stamps {self.stamps} | "
                 f"web {self.web} | sync {self.sync} | starts {self.starts} | "
-                f"lint {self.lint_text()} | {suites} | timed {timed} | {self.timing()} | "
+                f"lint {self.lint_text()} | {suites} | {reader_text}"
+                f"timed {timed} | {self.timing()} | "
                 f"{self.temp_text()} | memory {self.memory} | "
                 f"total {self.seconds:.1f}s | exit {self.code}")
 
@@ -1258,6 +1273,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
                            changed=changed, findings=findings, base=base or "main",
                            target=target,
                            file_args=file_args,
+                           add_readers=(changed is not None
+                                        and not (with_dependents or named or left_out
+                                                 or packages or findings or file_args)),
                            with_dependents=with_dependents, is_named=given is not None,
                            probe=probe, suite_bound_s=bound_s,
                            sweep=lambda: _swept(sweep), standing=standing, listing=listed)
@@ -1346,6 +1364,7 @@ class _Steps:
     base: str = "main"
     target: str | None = None                 # --target; None: the tip of `base`
     file_args: Sequence[str] = ()             # --test-file, --leave-out-test-file
+    add_readers: bool = False
     with_dependents: bool = False
     #: Whether `--package` named the packages: the web step then reads no changed paths.
     is_named: bool = False
@@ -1409,8 +1428,13 @@ class _Steps:
             return False
         running = [package for package in chosen
                    if package.dir not in self.standing or package.dir in self.listing]
-        passed = self.suites(running, venv, suite_env)
-        failed = {name for name, suite_ok, _ in result.suites if suite_ok is False}
+        added: dict[str, list[readers.File]] = {}
+        if self.add_readers and self.changed:
+            for one in readers.pick(root, self.packages, chosen, self.changed):
+                added.setdefault(one.package, []).append(one)
+        passed = self.suites(running, venv, suite_env, added=added)
+        failed = {name for name, suite_ok, _ in (*result.suites, *result.reader_suites)
+                  if suite_ok is False}
         # Under --full a failed static step or lint lets the suites run with ok False.
         self.is_bound_only = (ok and not passed and bool(result.cut)
                               and failed <= set(result.cut))
@@ -1466,8 +1490,9 @@ class _Steps:
         return env
 
     def suites(self, chosen: Sequence[Package], venv: Path,
-               suite_env: Mapping[str, str]) -> bool:
-        """Each picked package's tests, every timed test held back, then the durations;
+               suite_env: Mapping[str, str], *,
+               added: Mapping[str, Sequence[readers.File]]) -> bool:
+        """The picked suites, then the dependent files, with every timed test held back;
         True when every suite passed (and, under --finding, some package had a test that
         carries it, or held one)."""
         run, result = self.run, self.result
@@ -1484,7 +1509,8 @@ class _Steps:
         runs: dict[str, tuple[bool | None, dict | None]] = {}
         result.timed = 0
         browsers = self.browsers(chosen, venv, suite_env)
-        for package in chosen:
+        for package in (*chosen, *(p for p in self.packages if p.dir in added)):
+            reader_files = added.get(package.dir, ())
             where = work / f"{package.dir}.durations.json"
             where.unlink(missing_ok=True)
             journal = durations_journal(where)
@@ -1495,8 +1521,11 @@ class _Steps:
             shutil.rmtree(stacks_dir, ignore_errors=True)
             began = time.monotonic()
             args, extra = browsers.get(package.dir, ((), {}))
+            if reader_files:
+                args, extra = ("-m", _READER_MARKS), {LEAVE_OUT_ENV: "browser"}
             command = suite_command(
-                package, venv, self.suite_workers(package), suite_env,
+                package, venv, self.workers if reader_files else self.suite_workers(package),
+                suite_env,
                 browser_args=args,
                 browser_env=extra,
                 durations_file=where,
@@ -1506,6 +1535,12 @@ class _Steps:
             files = self.listing.get(package.dir) if package.dir in self.standing else None
             if files:
                 result.listing_only.append(package.dir)
+            if reader_files:
+                for one in reader_files:
+                    why = ", ".join(f"{reason.package} via {reason.via}" for reason in one.reads)
+                    print(f"moxi-dev check: reader {package.dir}/{one.file} reads {why}",
+                          flush=True)
+                files = _test_paths([one.file.removeprefix("tests/") for one in reader_files])
             code: int | None
             try:
                 code = run([*command.argv, *self.file_args, *(files or ())], command.cwd,
@@ -1531,7 +1566,8 @@ class _Steps:
                 passed = False
             elif code == NO_TESTS and (self.findings or held or files):
                 passed = None
-            result.suites.append((package.dir, passed, time.monotonic() - began))
+            suite_results = result.reader_suites if reader_files else result.suites
+            suite_results.append((package.dir, passed, time.monotonic() - began))
             ok = ok and passed is not False
             ran = ran or passed is True
             if not files:
