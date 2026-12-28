@@ -4,6 +4,9 @@
 
 - After a daemon restart, a session retries for up to two minutes if its own previous
   connection still holds its comms name.
+- The start text lists the other live names you can write to in one sorted line, with
+  a note where an agent needs to be relaunched. Join and leave notices use the same
+  names. Run `moxi comms agents` for the detailed roster.
 - The Comms page shows separate operator quotes and their question in plain text.
   Quotes that repeat the message appear once.
 - Comms gives you up to 30 seconds to answer a locked keyring's password prompt from

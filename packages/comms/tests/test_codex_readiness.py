@@ -30,7 +30,7 @@ def test_layer_one_is_the_block_then_the_comms_path_then_the_roster():
                            "pending": {}}, COMMS)
     assert text.startswith(CONTEXT_BLOCK + "\n\n")
     assert f"Run every comms verb with {COMMS}" in text
-    assert "Comms roster as of session start" in text and IDENTITY in text
+    assert text.endswith(f"You can write to: {IDENTITY}")
     offline = layer_one_text(None, COMMS)
     assert offline.startswith(CONTEXT_BLOCK) and "offline at session start" in offline
 

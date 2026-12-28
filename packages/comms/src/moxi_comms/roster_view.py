@@ -1,16 +1,4 @@
-"""The ONE rendering of the roster, in a module that pulls nothing behind it.
-
-The `agents` verb and the session-start snapshot call the same function, so the injected
-snapshot is the verb's output verbatim by construction rather than by a second rendering
-kept in sync.
-
-**Why it lives here rather than in `cli`.** If `adapters/shim_roster` imported it from
-`cli`, then `cli`, and everything `cli` imports (the card reader among them), would sit
-inside an adapter's import closure. Here, `cli` is a leaf -- nothing in the package
-imports it -- and a shared renderer is substrate both surfaces use, while a CLI is not
-something an adapter should have to import at all. Pinned by
-`tests/test_cards.py::test_only_the_cli_imports_the_card_reader`.
-"""
+"""The detailed roster printed by the CLI and the agents tool."""
 
 from __future__ import annotations
 
@@ -46,10 +34,7 @@ WAITING_HEADER = ("waiting (queued for each name until its next session start, /
 
 
 def render_agents(info, *, seats: bool = False, now: float | None = None) -> str:
-    """The ONE rendering of the roster: the `agents` verb and the launch snapshot
-    (`moxi-comms-shim-roster`) both call this, so the injected snapshot is the verb's
-    output verbatim by construction — one rendering exists and cannot drift from
-    what an agent sees when it re-runs the verb.
+    """Render the detailed roster from an `agents` answer.
 
     The default view is the names an agent can message, one row each (a binding with a
     `seat_mark` says why its seat's name is bound with no launch of it), then one row for
@@ -62,8 +47,8 @@ def render_agents(info, *, seats: bool = False, now: float | None = None) -> str
     `steered by <value>`; on `--seats`, `director` names the lead where one counts
     (`steered by director (planner)`). On `--seats` a binding that told its session takes
     no message mid-turn (`takes_steer` false) also says `takes no message mid-turn`. A
-    row from an adapter that told neither reads as it always has. The snapshot never
-    asks for `--seats`. `now` (default: the wall clock) ages the waiting rows.
+    row from an adapter that told neither reads as it always has. `now` (default: the wall clock)
+    ages the waiting rows.
     """
     rows = info["bindings"]
     lines = [] if rows else [NO_BINDINGS]
