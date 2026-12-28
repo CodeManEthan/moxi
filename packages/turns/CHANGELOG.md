@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The doctor's rows for Codex, OpenCode, Grok and Pi say what is wrong in one sentence.
+  Where one command repairs it, that command is separate from the words. A policy that
+  lets Grok run managed hooks only still has no command: the words say to ask whoever
+  manages the policy. A Codex config file on record that cannot be read is named in the
+  words, with the install command left out, because the file has to be readable first.
+  An unreadable turns setting keeps that error's own fix beside the sentence.
 - A new install turns on the removal guard without asking. Updates keep your guard
   settings. The install list names the harnesses with turns' hooks in place.
 - The doctor describes turns' warnings and failures in plain language and shows repair

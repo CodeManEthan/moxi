@@ -1307,6 +1307,27 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Writes in my name
+
+Set `writing_skill` in an approved agent's preset, or pass `--writing-skill` when you
+launch it. In the preset sheet, open **Instructions** and fill in **Writes in my name**.
+Use the skill's name or its folder path. For example, a seat could set
+`writing_skill = "write-as-anna"` and keep its main rules in `write-as-anna/SKILL.md`.
+Leave the field empty to start without writing rules. The setting applies on this
+computer only. Cloud sessions do not get the skill.
+
+The launcher adds the main page after the seat's standing instructions. It gives the
+whole page up to 6,000 characters, subject to the available start space on hosted
+Codex. If the page exceeds that space, the launcher names the file so the agent can
+read it. A relaunch or fork keeps the setting and reads the current page.
+
+A Markdown page can name where its rules apply with a `place:` line in its front matter.
+For example, `applications.md` with `place: drafts` names the project's
+`drafts/applications/` folder. When the project has a notes folder, the agent gets
+the drafts path and the page names at startup. The launch and `moxi launcher preview`
+point out invalid `place:` lines, existing drafts folders without pages, and limits
+on startup delivery. This setting gives the agent instructions to follow.
+
 ### Tool limits
 
 Two rows limit what a session may do, a child preset's included. `tool_limit` is `none`
@@ -1373,10 +1394,11 @@ own environment.
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
-launch that doesn't set it starts as it always does. In New agent, switch a text off in
-**At its start** to leave it out. The form saves the whole list when it differs from your
-defaults, including an empty list when you switch everything back on. In a preset it is
-a list, and on the command line one name each time:
+launch that doesn't set it starts as it always does. In New agent, and on a saved agent's
+side sheet, switch a text off in **At its start** to leave it out. The presets file still
+holds a list, and the command line still takes one name. The form saves the whole list
+when it differs from your defaults, including an empty list when you switch everything
+back on.
 
 ```toml
 [seat.reviewer]
@@ -1402,8 +1424,8 @@ program on the start list still runs; only its text stays out. The others share 
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
   takes that session's list.
 - An agent without comms' text isn't told that other agents' messages are information, not
-  orders. Leave `machines` on unless `remote` is on the start list, since remote's text
-  then tells the agent how to use a test machine.
+  orders. Leave `machines` on for an agent that should know your machines and how to run
+  a check on one.
 
 The row needs no module and is stamped on every harness, under turns'
 `START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
@@ -2244,9 +2266,8 @@ handoff:
 
     Handoff waiting: <path> (<date>). Read it before other work, then run: moxi launcher handoff take <path>
 
-then shown one line for each other seat's waiting handoff in the same folder (newest
-first, at most 5, then how many more). A session with no key gets only those lines.
-Showing a handoff picks nothing, so the pointer comes back at every start of the seat
+A session with no waiting handoff of its own gets no pointer. Showing a handoff picks
+nothing, so the pointer comes back at every start of the seat
 until the handoff is taken, given to a launch, or a newer handoff of the key is. A handoff
 given to a launch that ended `failed` still waits. A handoff an older launcher marked as
 shown stays picked. To place the launcher's `moxi-handoff` skill for Claude Code and
@@ -5022,9 +5043,15 @@ field. `+ New project preset` and `+ New seat preset`, at the foot, open the she
 preset that does not exist yet. The sheet is the same form as Options, opened for the
 preset. A Preset group comes first: the name, the project, a seat's home and its comms
 identity, and, for a new preset, `Start from`, which copies your defaults or another
-preset of the same kind into the new one. Then every row of the preset's harness,
-including the place, the brief and the handoff. A row your defaults or the preset set
-says so under the row, and a row the preset sets offers `Clear`. Where projects is
+preset of the same kind into the new one. Under that group, once the form is in, **At its
+start** shows what each package adds at the agent's start, a switch where one is
+possible, and a total that follows the switches and the tool the sheet is set to. Your
+own instruction files are a line of their own, outside that total. The part takes the
+place of the Start texts left out row. Options, and a child preset's sheet, keep that
+list as a row. The line under the part says where the list came from, and `Clear` drops
+it. Then every row of the preset's harness, including the place, the brief and the
+handoff. A row your defaults or the preset set says so under the row, and a row the
+preset sets offers `Clear`. Where projects is
 installed, a project preset shows its agent names on a line with no field to edit: the
 names `/api/agent-names` gives the preset as the sheet has it, the ones its launches
 would take (see "Project preset agent names"). The line lists the project's lead and

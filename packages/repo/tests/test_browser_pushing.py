@@ -61,12 +61,16 @@ moxi_repo.save_spec(moxi_repo.Spec(
     root=sys.argv[1], name="kestrel/billing-export", paths=("exports",),
     author=("export-bot", "export@example.invalid"), push="origin", min_interval_s=0))
 """
+#: Saves notes' snapshot spec in the notes repo, so notes looks after that folder.
+AGREE = """from moxi_notes import spec
+spec.ensure_saved(spec.build())
+"""
 
 
 def notes_repo(shell, tmp_path: Path) -> tuple[Path, Path]:
     """The notes folder at `~/notes`, a repo with a bare remote `origin`, and notes' config
-    for it; returns the repo and the remote's pre-receive hook, which refuses every push
-    once it is made executable."""
+    for it. Notes looks after the folder. Returns the repo and the remote's pre-receive
+    hook, which refuses every push once it is made executable."""
     notes = kit.make_repo(shell, "notes")
     bare = tmp_path / "notes-remote.git"
     kit.git(shell, tmp_path, "init", "-q", "--bare", str(bare))
@@ -77,6 +81,7 @@ def notes_repo(shell, tmp_path: Path) -> tuple[Path, Path]:
     config = Path(shell.env["MOXI_HOME"]) / "config" / "notes" / "config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(NOTES_CONFIG, encoding="utf-8")
+    kit.run(shell, sys.executable, "-c", AGREE)
     return notes, deny
 
 

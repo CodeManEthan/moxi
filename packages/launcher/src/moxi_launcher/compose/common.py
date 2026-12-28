@@ -44,6 +44,7 @@ from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
+from .. import skills
 from ..catalog import COMMS_TOOLS, STEERED_BY, TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
@@ -321,6 +322,11 @@ class Context:
     brief: str | None = None
     handoff_text: str | None = None
     instructions: str | None = None
+    writing_main: Path | None = None
+    writing_text: str | None = field(default=None, repr=False)
+    writing_pages: tuple[skills.WritingPage, ...] = ()
+    writing_invalid_places: tuple[Path, ...] = ()
+    writing_drafts_dir: Path | None = None
     #: The launch's environment for reads such as fleet's settings.
     env: Mapping[str, str] | None = field(default=None, kw_only=True)
     #: Fleet's start-row stamp, or the value its API gave for instructions.
@@ -406,6 +412,20 @@ class Context:
             return self.posture
         return str(values.get("posture") or "")
 
+    @property
+    def writing_body(self) -> str | None:
+        """The main page, when it has text and fits the launcher's page limit."""
+        text = self.writing_text
+        return text if text and text.strip() and len(text) <= skills.WRITING_MAIN_CHARS else None
+
+    @property
+    def writing_rules(self) -> str | None:
+        """The writing text for the launch's system prompt or instructions file."""
+        if self.writing_main is None:
+            return None
+        return skills.writing_start(self.writing_main, self.writing_body,
+                                    self.writing_pages, self.writing_drafts_dir)
+
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
         a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
@@ -413,10 +433,16 @@ class Context:
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
         seat = dict(self.seat.stamps) if self.seat is not None else {}
         scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
+        writing = {}
+        if self.writing_main is not None:
+            writing[skills.WRITING_SKILL_ENV] = json.dumps({
+                "skill_dir": str(self.writing_main.parent),
+                "drafts_dir": str(self.writing_drafts_dir) if self.writing_drafts_dir else None,
+            })
         return {**option_stamps(values, queue_stop=self.queue_stop,
                                 after_update=self.relaunch_after_update,
                                 lead_fleet_stamp=self.lead_fleet_stamp),
-                **self.extra_stamps, **seat, **job, **scratch}
+                **self.extra_stamps, **seat, **job, **scratch, **writing}
 
 
 @dataclass(frozen=True)
@@ -459,8 +485,9 @@ class Composition:
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
     (Claude's settings file, Codex's override), None without the row. `start_plan` is
-    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
-    fills, and only for a launch whose children set `parent_instructions`.
+    turns' start plan for the session, when a Codex host launch sets a writing skill or
+    preview budgets its children's `parent_instructions`. `writing_start` is the
+    planned Codex host answer for the seat's instructions and writing rules.
     `launch_start` is what the launcher's start preview reads of the launch
     (`start_preview.LaunchStart`), which only `preview` fills; it is kept out of the
     `repr`.
@@ -486,6 +513,9 @@ class Composition:
     compaction_controlled: bool = False
     skills_hash: str | None = None
     start_plan: Any = None
+    writing_start: str | None = field(default=None, repr=False)
+    keeps_writing_start: bool = False
+    expects_writing_main: bool = False
     launch_start: Any = field(default=None, repr=False)
     #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
     seat: Any = None
@@ -591,11 +621,14 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
     return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
 
 
-def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
+def seat_text(block: str, instructions: str | None, launch: str = "", *,
+              writing: str | None = None) -> str:
     """A launched session's stable system prompt text."""
     parts = [block]
     if instructions and instructions.strip():
         parts.append(instructions.strip())
+    if writing:
+        parts.append(writing)
     if launch:
         parts.append(launch)
     return "\n\n".join(parts)

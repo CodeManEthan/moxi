@@ -5,6 +5,10 @@
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
   fleet lead text with the seat's own instructions. The launcher warns if it has
   no way to deliver the text.
+- Start text and the start count show only the seat's own waiting handoff.
+- Approved agents can load a writing skill at startup with `writing_skill` in a preset
+  or `--writing-skill` on a local launch. Launches and previews report delivery limits
+  and drafts folders without a matching page.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.
@@ -46,7 +50,10 @@
   with this launcher, whose shell shows them as Home.
 - New agent shows each package's estimated start cost, switches for start texts and a
   total that updates when you use them. Your own instruction files have a separate
-  estimate. Saving the agent keeps your switch choices even while the count runs.
+  estimate. Saving the agent keeps your switch choices even while the count runs. A
+  saved agent's side sheet shows the same part under its Preset group, in place of the
+  Start texts left out row, and follows the tool set there. Options and a child
+  preset's sheet keep that row.
 - The doctor's scratch scan starts alongside the harness help checks. When it
   misses its deadline, the other rows still come and the scratch row asks you to retry.
 

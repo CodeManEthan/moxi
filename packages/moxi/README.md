@@ -602,6 +602,24 @@ command runs in a job object, and elsewhere under a watching process. Every cap 
 off: the `memory_cap` settings, all false or 0, turn each on, and `moxi doctor moxi`
 names the backend this machine gets.
 
+A module that has to say how such a scope ended asks `moxi.proc.memory_kills(scope_path,
+since)`. On Linux it reads the system's log with `journalctl` and lists every process the
+kernel ended for memory in that scope since that time: its pid, its name, the time, and
+whether the scope's own limit was reached, another group's, or the whole machine ran out.
+Given the unit's name it also says whether systemd-oomd ended the unit. It decides
+nothing: the module knows which process's end ended its work and looks for that pid, so
+a browser the kernel ended hours earlier is not taken for the reason a session ended. Its
+answer says when the log could not be read (this user may not read the kernel's log, or
+`journalctl` did not answer within 10 seconds) and when the log starts later than the
+time asked for, since the kernel's lines are read for this start of the computer only.
+On macOS and Windows it says that there is no such log and reads nothing.
+
+`moxi.proc.suggested_cap()` gives the memory limit to suggest for one agent session on
+this machine, so that every module suggests the same: a sixth of the machine's memory, at
+least 4096 MiB, rounded up to the next 512 MiB, and half of that for swap, rounded up
+the same way (5632 and 3072 MiB on 32 GB, 4096 and 2048 MiB on 8 and 16 GB). Where no
+limit for a session can be made it suggests nothing and says why. It changes no setting.
+
 A module that runs git does it with `moxi.git.run(root, *args)`. Its answer's `state` says
 whether git did it, refused, found no repository, ran out of time or couldn't be started,
 and `said` holds the reason in one line. The folder given decides the repository: git's own

@@ -110,6 +110,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         warning = f"compaction stays on: {harness} has no per-run control Moxi knows"
         composition = dataclasses.replace(
             composition, warnings=(*composition.warnings, warning))
+    if ctx.writing_main is not None:
+        carries_file = (composition.prompt_file is not None
+                        or composition.instructions_file is not None)
+        given = carries_file and ctx.writing_body is not None
+        composition = dataclasses.replace(
+            composition, expects_writing_main=given,
+            values={**composition.values, skills.WRITING_GIVEN: given})
     if (values.get("lead_fleet") is True and fleet_warning is None
             and ctx.lead_fleet_stamp == "1"
             and not start_text.reached(composition)):
@@ -252,6 +259,36 @@ def context(values: Mapping[str, object], *, request_id: str,
         handoff_text = _read("handoff", values.get("handoff"))
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
+    writing_main = None
+    writing_text = None
+    writing_pages = ()
+    writing_invalid_places = ()
+    writing_drafts_dir = None
+    if name := values.get(skills.WRITING_ROW):
+        if catalog.plain(harness) or harness == "copilot":
+            target = values.get("target") or "terminal"
+            if target != acp.TARGET and not values.get("identity"):
+                target = None
+            why = plain.not_carried(harness, skills.WRITING_ROW, target)
+            if why is not None:
+                raise plain.NotCarried(skills.WRITING_ROW, *why)
+        writing_main = skills.writing_main(str(name), harness, str(values.get("cwd") or ""),
+                                           launch_env, skills.added_dirs(values))
+        if writing_main is None:
+            raise Unreadable(skills.WRITING_ROW, f"writing skill {name!r} can't be found",
+                             "give the name of an installed skill or the path of its folder")
+        writing_text = _read(skills.WRITING_ROW, writing_main)
+        writing_pages, writing_invalid_places = skills.writing_pages(writing_main.parent)
+        if seat is not None:
+            notes = moxi_modules.load("notes", interface=memory_seat.NOTES_INTERFACE)
+            name = getattr(notes.api, "NOTES_DIR_ENV", None)
+            notes_path = seat.stamps.get(name) if name else None
+            notes_dir = Path(notes_path) if notes_path else None
+        else:
+            notes_dir = handoffs.notes_home(str(values.get("cwd") or ""),
+                                            notes_dir=values.get("notes_dir") or None)
+        if notes_dir is not None:
+            writing_drafts_dir = notes_dir / "drafts"
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
     # Read only for a launch set to relaunch, the one launch it changes.
@@ -376,6 +413,9 @@ def context(values: Mapping[str, object], *, request_id: str,
                    brief=str(brief) if brief else None,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
+                   writing_main=writing_main, writing_text=writing_text,
+                   writing_pages=writing_pages, writing_invalid_places=writing_invalid_places,
+                   writing_drafts_dir=writing_drafts_dir,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
@@ -565,10 +605,69 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
         composition = _resuming(values, ctx, session_id)
     else:
         composition = _on_seat(values, ctx)
-    told = start_text.warnings(composition.values, env=env)
+    if ctx.writing_main is not None and composition.harness == "codex" \
+            and composition.mode == "host":
+        composition = _codex_writing_start(composition, ctx, env)
+    told = (*_writing_warnings(composition, ctx),
+            *start_text.warnings(composition.values, env=env))
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:
+    """What this launch can give the writer and which places lack a page."""
+    main = ctx.writing_main
+    if main is None:
+        return []
+    prefix = "writes in my name: "
+    harness = composition.harness
+    over_acp = composition.target == acp.TARGET
+    warnings = []
+    if not composition.expects_writing_main:
+        if harness in ("codex", "opencode") and not over_acp and composition.mode != "host":
+            reason = "this launch would need turns' host to give the main page at startup"
+        elif ctx.writing_body is not None:
+            reason = "the main page doesn't fit in this launch's start text"
+        elif len(ctx.writing_text or "") > skills.WRITING_MAIN_CHARS:
+            reason = f"the main page exceeds {skills.WRITING_MAIN_CHARS:,} characters"
+        else:
+            reason = "the main page is empty"
+        warnings.append(f"{prefix}{reason}. The agent must read {main} before writing.")
+    if composition.start_plan is not None:
+        other_chars = sum(entry.share for entry in composition.start_plan.entries
+                          if entry.name != MODULE)
+        warnings.append(f"{prefix}Codex has {other_chars:,} characters for other start entries.")
+    if not over_acp and harness in ("grok", "muse"):
+        warnings.append(f"{prefix}{harness} in a terminal can use writing rules at startup only.")
+    elif not over_acp and harness == "pi" and ctx.windows and composition.mode == "interactive":
+        warnings.append(f"{prefix}Pi in a window on Windows can use writing rules at startup only.")
+    elif "turns" not in ctx.modules or not moxi_modules.available("sessions"):
+        warnings.append(f"{prefix}writing rules need turns and sessions for enforcement.")
+    warnings.extend(f"{prefix}can't read the place line in {path}" for path in ctx.writing_invalid_places)
+    uncovered = skills.uncovered_drafts(ctx.writing_drafts_dir, ctx.writing_pages)
+    if uncovered:
+        warnings.append(f"{prefix}no page covers {', '.join(uncovered)}")
+    return warnings
+
+
+def _codex_writing_start(composition: Composition, ctx: Context,
+                         env: Mapping[str, str] | None) -> Composition:
+    """Plan the Codex start before launch. The listener decides again at each start."""
+    from .. import listen_codex, start_preview
+
+    values = composition.values
+    row = SimpleNamespace(target=composition.target, cwd=values["cwd"],
+                          project_key=ctx.project_key, identity=values.get("identity"),
+                          scope=values.get("scope"), posture=ctx.posture_of(values),
+                          values=values)
+    seat = listen_codex.held_text(
+        row, session_id=ctx.session_id or start_preview.NO_SESSION_ID,
+        handoff_dir_of=lambda _: ctx.handoff_dir, warn=False)
+    answer = listen_codex.writing_answer(seat, ctx.writing_main, ctx.writing_text,
+                                         ctx.writing_pages, ctx.writing_drafts_dir, values, env)
+    return dataclasses.replace(composition, start_plan=answer.plan, writing_start=answer.text,
+                               keeps_writing_start=answer.kept, expects_writing_main=answer.given)
 
 
 def _resuming(values: dict[str, object], ctx: Context,

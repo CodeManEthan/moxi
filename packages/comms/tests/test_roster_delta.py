@@ -44,12 +44,12 @@ def seed(path, roster):
 
 # ------------------------------------------------------------------------- the diff
 
-def test_a_join_is_announced_with_its_tier(rig, tmp_path):
+def test_a_join_is_announced_by_name(rig, tmp_path):
     state = seed(tmp_path / "roster.json", {})
     rig.shim(name="reviewer", scope="proj-a")
     envelope, online = shim_roster.delta(daemon_socket(), state, env={})
     assert online
-    assert envelope == ("(comms roster update: reviewer@proj-a [chosen] is now "
+    assert envelope == ("(comms roster update: reviewer@proj-a is now "
                         "reachable — `moxi comms agents` is always current.)")
     assert "\n" not in envelope, "one line"
 
@@ -67,7 +67,7 @@ def test_join_and_leave_share_one_line(rig, tmp_path):
     state = seed(tmp_path / "roster.json", {"agent-3": "ephemeral"})
     rig.shim(name="reviewer", scope="proj-a")
     envelope, _ = shim_roster.delta(daemon_socket(), state, env={})
-    assert envelope == ("(comms roster update: reviewer@proj-a [chosen] is now "
+    assert envelope == ("(comms roster update: reviewer@proj-a is now "
                         "reachable; agent-3 left — `moxi comms agents` is always current.)")
 
 
@@ -105,7 +105,7 @@ def test_ephemerals_are_announced(rig, tmp_path):
     s = rig.shim()
     auto = s.identity
     envelope, _ = shim_roster.delta(daemon_socket(), state, env={})
-    assert envelope == (f"(comms roster update: {auto} [ephemeral] is now reachable "
+    assert envelope == (f"(comms roster update: {auto} is now reachable "
                         "— `moxi comms agents` is always current.)")
 
 
@@ -118,8 +118,8 @@ def test_no_change_says_nothing(rig, tmp_path):
 
 def test_slot_change_under_an_unchanged_name_is_not_announced(rig, tmp_path):
     """The name is the identity: the diff is keyed by qualified name alone, so
-    slot/adapter churn under an unchanged name cannot even reach it (the memory keeps
-    the adapter since reply-enforcement, to render a send-only session's leave)."""
+    slot/adapter churn under an unchanged name cannot even reach it (the memory also keeps
+    the tier and adapter)."""
     s = rig.shim(name="planner", scope="proj-a")
     state = tmp_path / "roster.json"
     shim_roster.delta(daemon_socket(), state, env={})       # missing file: seeds
@@ -131,17 +131,13 @@ def test_slot_change_under_an_unchanged_name_is_not_announced(rig, tmp_path):
 
 
 def test_a_delta_carries_no_seat_context(rig, tmp_path):
-    """Nothing injected into an agent carries a slot.
-    The delta was already clean by design -- a join shows tier, a leave shows the
-    name, and the memory is qualified->tier -- and this pins it rather than trusting
-    that no one adds a column later. The state file is checked too: it is written
-    into the session's runtime dir, so a seat there would be seat context on disk."""
+    """A join shows the name. The memory keeps its tier and adapter."""
     state = seed(tmp_path / "roster.json", {})
     rig.shim(name="reviewer", scope="proj-a")
     envelope, online = shim_roster.delta(daemon_socket(), state, env={})
     assert online
     assert "slot" not in envelope and "seat" not in envelope
-    assert "[chosen]" in envelope, "the tier does ride along"
+    assert "reviewer@proj-a is now reachable" in envelope and "[chosen]" not in envelope
     assert "slot" not in state.read_text()
     assert json.loads(state.read_text()) == {"reviewer@proj-a": CHOSEN_SHIM}
 
@@ -201,7 +197,7 @@ def test_failed_query_does_not_advance_and_the_next_delta_catches_up(rig, tmp_pa
 
     envelope, online = shim_roster.delta(daemon_socket(), state, env={})
     assert online
-    assert "reviewer@proj-a [chosen] is now reachable" in envelope
+    assert "reviewer@proj-a is now reachable" in envelope
 
 
 def test_failed_advance_emits_nothing(rig, tmp_path, capsys):
@@ -222,7 +218,7 @@ def test_failed_advance_emits_nothing(rig, tmp_path, capsys):
 
     assert json.loads(state.read_text()) == {}, "no advance"
     envelope, _ = shim_roster.delta(daemon_socket(), state, env={})
-    assert "reviewer@proj-a [chosen] is now reachable" in envelope
+    assert "reviewer@proj-a is now reachable" in envelope
 
 
 # ----------------------------------------------------------------------- atomicity

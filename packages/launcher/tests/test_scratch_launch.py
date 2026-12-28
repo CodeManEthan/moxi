@@ -26,7 +26,7 @@ import launcher_starts as starts
 from launcher_fake_harness import Harness
 from launcher_remote_kit import Machines, write_harness
 from moxi_launcher import (api, catalog, cli, key_helper, presets, queue, queue_store,
-                           scratch, slots, store, targets, tick, waiter)
+                           scratch, skills, slots, store, targets, tick, waiter)
 from moxi_launcher.api import LaunchRequest, ReplayRequest
 from moxi_launcher.compose import common
 
@@ -513,6 +513,29 @@ def test_a_replay_gets_a_scratch_dir_of_its_own_and_its_values_hold_none(work, h
     assert str(second) in no_exec[-1]["argv"]
     recorded = json.dumps(row("r2").values)
     assert str(first) not in recorded and str(second) not in recorded
+
+
+@pytest.mark.parametrize("how", ["relaunch", "fork"])
+def test_a_replay_keeps_the_writing_skill_and_checks_the_current_page(work, harness, no_exec, how):
+    skill_dir = work / "write-as-anna"
+    skill_dir.mkdir()
+    main = skill_dir / skills.SKILL_FILE
+    main.write_text("Use short sentences.", encoding="utf-8")
+    api.launch(request(work, brief=BRIEF, writing_skill=str(skill_dir)))
+    _ended()
+    old = row()
+    assert old.values[skills.WRITING_GIVEN] is True
+    main.write_text("x" * (skills.WRITING_MAIN_CHARS + 1), encoding="utf-8")
+    asked = {"relaunch_of": "r1"} if how == "relaunch" else {"fork_of": SID}
+    result = api.launch(ReplayRequest(old, request_id="r2", actor="ann", **asked))
+    assert result.state == "started", result.line
+    new = row("r2")
+    assert new.values[skills.WRITING_ROW] == str(skill_dir)
+    assert new.values[skills.WRITING_GIVEN] is False
+    assert json.loads(new.env[skills.WRITING_SKILL_ENV])["skill_dir"] == str(skill_dir)
+    argv = no_exec[-1]["argv"]
+    prompt = Path(argv[argv.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8")
+    assert str(main) in prompt and "Use short sentences." not in prompt
 
 
 def test_a_replay_takes_the_root_from_the_launchers_env_not_the_rows(work, harness, no_exec,

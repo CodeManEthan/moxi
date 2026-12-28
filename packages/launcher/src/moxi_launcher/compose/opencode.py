@@ -422,7 +422,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             agent_role=common.agent_role(str(values.get("agent") or ""),
                                          found=ctx.role_found),
             keep_warm=values.get("keep_warm") == "on")
-        seat = common.seat_text(block, ctx.instructions)
+        seat = common.seat_text(block, ctx.instructions, writing=ctx.writing_rules)
         if posture:
             seat = f"{seat}\n\nstart posture: {posture}" if seat \
                 else f"start posture: {posture}"

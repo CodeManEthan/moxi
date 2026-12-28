@@ -425,19 +425,19 @@ def test_roster_of_keeps_each_names_adapter_beside_its_tier():
 def test_the_operators_join_and_leave_render_like_any_names():
     """`operator` joins and leaves as any name does."""
     from moxi_comms.adapters import shim_roster
-    now = {"operator": {"tier": "standing", "adapter": "claude-shim"}}
+    now = {"bindings": [{"qualified": "operator"}]}
     assert shim_roster.render_delta(["operator"], [], now) == (
-        "(comms roster update: operator [standing] is now reachable — `moxi comms agents` "
+        "(comms roster update: operator is now reachable — `moxi comms agents` "
         "is always current.)")
-    assert shim_roster.render_delta([], ["operator"], {}) == (
+    assert shim_roster.render_delta([], ["operator"], {"bindings": []}) == (
         "(comms roster update: operator left — `moxi comms agents` is always current.)")
 
 
-def test_other_joins_and_leaves_render_as_today_and_an_old_memory_has_no_adapter():
+def test_joins_and_leaves_share_one_notice():
     from moxi_comms.adapters import shim_roster
-    now = {"planner@proj-a": {"tier": "chosen", "adapter": "claude-shim"}}
+    now = {"bindings": [{"qualified": "planner@proj-a"}]}
     assert shim_roster.render_delta(["planner@proj-a"], ["operator"], now) == (
-        "(comms roster update: planner@proj-a [chosen] is now reachable; operator left "
+        "(comms roster update: planner@proj-a is now reachable; operator left "
         "— `moxi comms agents` is always current.)")
 
 
@@ -463,7 +463,7 @@ def test_comms_agents_and_the_snapshot_list_the_operator(rig, bind):
     assert [ln for ln in out.splitlines() if ln.startswith("operator ")] == [
         "operator                 chosen     adapter claude-shim"]
     envelope, online = shim_roster.snapshot(daemon_socket(), env={})
-    assert online and envelope.endswith("\n" + out.rstrip("\n"))
+    assert online and envelope.endswith("\nYou can write to: operator")
 
 
 def test_the_delta_announces_the_operator_joining_and_leaving(rig, bind, tmp_path):
@@ -473,7 +473,7 @@ def test_the_delta_announces_the_operator_joining_and_leaving(rig, bind, tmp_pat
     op = bind_operator(bind)
     wait_until(lambda: "operator" in rig.daemon.bindings)
     envelope, _ = shim_roster.delta(daemon_socket(), state, env={})
-    assert envelope == ("(comms roster update: operator [chosen] is now reachable — "
+    assert envelope == ("(comms roster update: operator is now reachable — "
                         "`moxi comms agents` is always current.)")
     op.close()
     wait_until(lambda: "operator" not in rig.daemon.bindings)

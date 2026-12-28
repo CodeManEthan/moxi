@@ -734,7 +734,8 @@ def _write_layer_one(launch: Launch, env: dict, roster=None) -> None:
 
     info = roster if roster is not None else fetch_roster()
     launch.write_instructions(wrapper_layer_one(
-        info, launch.comms_path, directors=launch.agent.directors,
+        info, launch.comms_path, self_q=launch.agent.qualified,
+        directors=launch.agent.directors,
         policy_directors=launch.agent.policy_directors, form=layer_one_form(env),
         path_class=launch.comms_path_class))
 

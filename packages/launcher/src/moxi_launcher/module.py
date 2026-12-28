@@ -172,6 +172,8 @@ INTERNAL_ENV = {
                               "comes in its first turn",
     "MOXI_LAUNCHER_SCRATCH": "launcher stamp: the absolute path of the launch's own "
                              "scratch folder, for its probes, logs and test output",
+    "MOXI_LAUNCHER_WRITING_SKILL": "launcher stamp: the skill and drafts folders for "
+                                   "a launch with writing_skill",
     "MOXI_LAUNCHER_KEEP_WARM": "launcher stamp: the launch keeps its session warm; "
                                "cache's timer asks without it, by the launch log, and "
                                "only a user's own subscription may filter by it",
@@ -349,6 +351,7 @@ SESSION_ENV = {
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "
                                        "session around its cache's expiry",
+    "MOXI_LAUNCHER_WRITING_SKILL": "the writing skill and drafts folders for this launch",
     "MOXI_USAGE_ACCOUNT": "usage's account id, set on a selected queue run; scrubbed "
                           "even without usage installed",
     "MOXI_USAGE_CLI": "usage's level of usage commands a launched agent may run, set from "

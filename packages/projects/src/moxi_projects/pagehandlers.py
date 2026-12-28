@@ -4,9 +4,9 @@ Each is a plain function, which loopback's base runs off the event loop on its t
 so every store call, contribution and `git init` here runs off the loop. None calls
 `moxi.aio.offload` itself: a worker thread has no loop to offload from.
 
-`/api/questions` lists the questions an add of a project at a typed path would put
-(contribution interface 3), so the Add panel shows them as fields; the add sends the
-answers as `answers` and answers what it didn't put as `asked`.
+`/api/questions` lists the questions an add or set at a typed path would put. The Add
+panel shows its questions as fields. Both writes accept `answers` and list unanswered
+questions in `asked`.
 
 **Reads** call the read API's functions (`list_projects`, `get`, `kinds`) and the remove
 status read, and never write. `/api/github` gives the GitHub repo one project's root
@@ -319,23 +319,28 @@ def browse(call: Any) -> dict[str, Any]:
 
 
 def questions(call: Any) -> dict[str, Any]:
-    """`GET /api/questions?path=P[&kind=K][&create=true]`: the questions an add of a
-    project at P of kind K (default: the verb's) would put, with `create` the mint that
-    kind's create makes. A read: the contributions' `questions` do local reads only. A
-    path this server can't take answers none."""
-    typed = expand_tilde(call.query["path"], _home())
+    """Preview questions for the project fields typed so far. A comma-separated
+    `changed` lists the fields of a set. Otherwise `create` can preview an add's mint.
+    A path this server can't take answers no questions."""
+    query = call.query
+    typed = expand_tilde(query["path"], _home())
     if typed is None or "\0" in typed or not os.path.isabs(typed):
         return {"questions": []}
     found = contributions.load()
-    kind = call.query.get("kind") or DEFAULT_KIND
+    kind = query.get("kind") or DEFAULT_KIND
+    changed = query.get("changed")
     mint = None
-    if call.query.get("create"):
+    if changed is None and query.get("create"):
         try:
             mint = found.kind(kind, "add").kind.mint
         except ProjectsError:
             mint = None
-    fields = {"key": "", "root": os.path.normpath(typed), "kind": kind, "lead": None,
-              "notes_root": None, "mint": mint}
+    fields: dict[str, object] = {
+        "key": query.get("key", ""), "root": os.path.normpath(typed), "kind": kind,
+        "lead": query.get("lead") or None, "notes_root": None, "mint": mint,
+    }
+    if changed is not None:
+        fields["changed"] = [name for name in map(str.strip, changed.split(",")) if name]
     put, _warnings = found.questions(fields)
     return {"questions": [q.as_dict() for q in put]}
 
@@ -465,16 +470,16 @@ def add(call: Any) -> dict[str, Any]:
                          f"{_no_git_fix(body)}") from None
     except ProjectsError as exc:
         raise _answer(exc) from None
-    return {"project": _project(added.project), "notes": list(added.notes),
-            "warnings": list(added.warnings), "asked": list(added.asked)}
+    return _written(added)
 
 
 def set_fields(call: Any) -> dict[str, Any]:
     """`POST /api/set`: `moxi projects set`; `no_lead` and `no_notes_root` are its
-    `--no-lead` and `--no-notes-root`."""
+    `--no-lead` and `--no-notes-root`. `answers` takes the same entries as an add."""
     found = contributions.load()
     _compare(found)
     body = _expand_homes(call.body)
+    answers = _answers(body.get("answers"))
     changes: dict[str, str | None] = {}
     for name in ("root", "kind"):
         if body.get(name) is not None:
@@ -489,11 +494,15 @@ def set_fields(call: Any) -> dict[str, Any]:
         elif clear:
             changes[name] = None
     try:
-        project = acts.set_fields(body["key"], contributions=found, **changes)
+        written = acts.set_fields(body["key"], contributions=found, answers=answers, **changes)
     except ProjectsError as exc:
         raise _answer(exc) from None
-    note = acts.root_note(project.root) if "root" in changes else None
-    return {"project": _project(project), "notes": [note] if note else []}
+    return _written(written)
+
+
+def _written(written: acts.Written) -> dict[str, Any]:
+    return {"project": _project(written.project), "notes": list(written.notes),
+            "warnings": list(written.warnings), "asked": list(written.asked)}
 
 
 def agents_add(call: Any) -> dict[str, Any]:

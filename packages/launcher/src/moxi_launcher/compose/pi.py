@@ -152,7 +152,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         keep_warm=values.get("keep_warm") == "on")
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
                              common.seat_text(block, ctx.instructions,
-                                              "" if ctx.stable_prefix else launch))
+                                              "" if ctx.stable_prefix else launch,
+                                              writing=ctx.writing_rules))
 
     owned = {} if ctx.resume else {"session_id": ctx.session_id}
     fit = catalog.fit(HARNESS, mode_, {**values, **owned}, ctx.chosen)

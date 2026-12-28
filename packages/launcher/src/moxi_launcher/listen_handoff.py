@@ -1,9 +1,8 @@
-"""Three listeners on a session's hand-off: the handoff lines at a seat's start, the hold
+"""Three listeners on a session's hand-off: the handoff pointer at a seat's start, the hold
 of a build job's run at its Stop until its hand-off file names a state, and the line about
 the session, kept at a turn's end from the handoff it wrote.
 
-**The handoff lines** (`answer`): at a seat's start, the handoff waiting for it, then the
-ones waiting for other seats in the same folder.
+**The handoff pointer** (`answer`): at a seat's start, the handoff waiting for it.
 
 A `start` row that answers when a session starts, resumes or is cleared (source
 `startup`, `resume` or `clear`), not at a compaction. A launched session keeps its claim
@@ -26,11 +25,7 @@ The pointer names the newest handoff of the key still waiting and how to take it
 until the handoff is taken (`moxi launcher handoff take`), given to a launch, or a newer
 handoff of the key is.
 
-After the pointer come other seats' waiting handoffs in the same folder, one line each,
-newest first, at most `handoffs.OTHERS_SHOWN`, then how many more (`handoffs.others`). They
-mark nothing picked: each waits for its own seat. A session with no key gets no pointer and
-these lines for every waiting handoff in its folder. A session with no handoff folder (notes
-installed and no notes directory for it) gets nothing.
+A session with no key or no handoff folder gets nothing.
 
 **The hold** (`hold`): a `stop` row. turns asks it at each Stop of a session's main loop,
 and an answer holds that Stop once with the answer as the reason; turns ignores the
@@ -140,7 +135,7 @@ _fault_logged = False
 
 
 def answer(event) -> str | None:
-    """The handoff lines for a session that starts, resumes or is cleared, or None."""
+    """The handoff pointer for a session that starts, resumes or is cleared, or None."""
     if event.event != "start" or getattr(event, "source", None) not in SOURCES:
         return None
     env = listeners.event_env(event)
@@ -180,14 +175,13 @@ def _by_hand(event, env, conn) -> list[str]:
 
 
 def _lines(conn, where, key, *, given: tuple[str, ...] = ()) -> list[str]:
-    """The pointer for `key`'s waiting handoff in `where`, then other seats' lines.
+    """The pointer for `key`'s waiting handoff in `where`.
     `given` names handoffs that count as picked beside the launch log's
     (`handoffs.waiting`)."""
-    lines = []
-    found = handoffs.waiting(conn, where, key, given=given) if key is not None else None
-    if found is not None:
-        lines.append(handoffs.pointer(found))
-    return lines + handoffs.other_lines(handoffs.others(conn, where, key))
+    if key is None:
+        return []
+    found = handoffs.waiting(conn, where, key, given=given)
+    return [handoffs.pointer(found)] if found is not None else []
 
 
 def start_skipped(env) -> bool:

@@ -98,6 +98,8 @@ class LaunchStart:
     composed_mode: str
     is_fork: bool
     start_list_reached: bool = field(repr=False)
+    writing_start: str | None = field(default=None, repr=False)
+    keeps_writing_start: bool = False
 
 
 def launch_start(composition, resolved, *, is_fork: bool) -> LaunchStart:
@@ -115,7 +117,8 @@ def launch_start(composition, resolved, *, is_fork: bool) -> LaunchStart:
         preset_name=getattr(resolved, "preset_name", None),
         posture=str(getattr(resolved, "posture", None) or ""),
         composed_mode=composition.mode, is_fork=is_fork,
-        start_list_reached=start_text.reached(composition))
+        start_list_reached=start_text.reached(composition),
+        writing_start=composition.writing_start, keeps_writing_start=composition.keeps_writing_start)
 
 
 def preview(request) -> list | None:
@@ -142,7 +145,7 @@ def preview(request) -> list | None:
     held = _held(harness, start, settings, env)
     if held is not None:
         text, note = held
-        out.append(part(kind="text", text=text, note=note))
+        out.append(part(kind="text", text=text, note=note, kept=start.keeps_writing_start))
     lines = _handoff_lines(start, settings, env)
     if lines:
         out.append(part(kind="text", text=lines, note="waiting handoffs"))
@@ -195,6 +198,8 @@ def _held(harness: str, start: LaunchStart, settings: Mapping[str, object],
         note = "its session id"
     elif harness == "codex" and start.composed_mode == "host":
         note = "its name and instructions"
+        if start.writing_start is not None:
+            return start.writing_start, note
     else:
         return None
 
