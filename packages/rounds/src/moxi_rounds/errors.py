@@ -274,3 +274,4 @@ class BadBlock(RoundsError):
 __all__ = ["UnfencedTest", "RoundsError", "NoLog", "Unreadable", "TooNew", "Unmet",
            "Refused", "Locked", "BadName", "BadArgument", "UnknownProject", "NoRound", "NoFolder",
            "SharedFolder", "Problem", "BadBlock"]
+# trial line for a cloud check of the suite; never landed
