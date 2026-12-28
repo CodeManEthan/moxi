@@ -21,7 +21,8 @@ None and its start is refused (`CapError`). `capped_argv` builds a `scope` or `w
 command line; `moxi.proc.run` and `spawn` take a cap and start it. `capped_here` says
 what cap can end this process, and `cap_policy` reads the core's `memory_cap.*` keys at
 each call. Every cap the core can make ships off: a caller passes one only where its
-own setting turns it on.
+own setting turns it on. `suggested_cap` gives the figures to suggest for one session's
+limit on this machine, or says that no such limit can be made here.
 """
 
 from __future__ import annotations
@@ -574,6 +575,66 @@ def _watch_cap(env: Mapping[str, str], above: HeldCap | None) -> HeldCap | None:
     return HeldCap("watch", "run", f"watch {watcher.pid}", max_mib, above=above)
 
 
+# -- the figure to suggest -------------------------------------------------------------
+
+#: A session's suggested MemoryMax is this part of the machine's memory,
+SUGGESTED_PART = 6
+#: at least this much, in MiB,
+SUGGESTED_LEAST_MIB = 4096
+#: and it and its swap figure, half of it, are each rounded up to a multiple of this.
+SUGGESTED_STEP_MIB = 512
+MEMINFO = Path("/proc/meminfo")
+
+
+@dataclass(frozen=True)
+class SuggestedCap:
+    """The memory limit to suggest for one agent session on this machine: `max_mib` and
+    `swap_max_mib`, both None where no job cap can be made here, with `why` saying so
+    (a `CapPlan`'s `why`); `total_mib` is the machine's memory the figures come from."""
+
+    max_mib: int | None
+    swap_max_mib: int | None
+    total_mib: int
+    why: str = ""
+
+
+def _up(figure: int) -> int:
+    return -(-figure // SUGGESTED_STEP_MIB) * SUGGESTED_STEP_MIB
+
+
+def suggested_cap(env: Mapping[str, str] | None = None, *, total_mib: int | None = None,
+                  system: System | None = None) -> SuggestedCap:
+    """The figures to suggest for one session's memory limit on this machine: a sixth of
+    its memory, at least `SUGGESTED_LEAST_MIB`, rounded up to the next
+    `SUGGESTED_STEP_MIB`, and half of that for swap, rounded up the same way. Every
+    caller that suggests a figure calls this, so they agree. Where no job cap can be
+    made (`cap_plan` of a job cap finds no backend) it suggests nothing and says why.
+
+    `total_mib` is the machine's memory (None: read here, `MemTotal` on Linux, else the
+    system's physical memory; OSError when it can't be read). `env` and `system` are
+    `cap_plan`'s."""
+    system = system or _system(env)
+    if total_mib is None:
+        total_mib = _total_mib(system)
+    plan = cap_plan(Cap(None, kind="job", group="jobs", name="job"), system=system)
+    if plan.backend is None:
+        return SuggestedCap(None, None, total_mib, plan.why)
+    max_mib = _up(max(-(-total_mib // SUGGESTED_PART), SUGGESTED_LEAST_MIB))
+    return SuggestedCap(max_mib, _up(max_mib // 2), total_mib)
+
+
+def _total_mib(system: System, meminfo: Path = MEMINFO) -> int:
+    if system.platform.startswith("linux"):
+        for line in meminfo.read_text().splitlines():
+            key, _, value = line.partition(":")
+            if key == "MemTotal":
+                return int(value.split()[0]) // 1024
+        raise OSError(f"{meminfo} has no MemTotal line")
+    import psutil
+
+    return psutil.virtual_memory().total // MIB
+
+
 # -- the policy ------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -693,6 +754,6 @@ def _group_row(policy: Policy, system: System):
 
 
 __all__ = ["BACKENDS", "CAP_JOB_ENV", "CAP_WATCH_ENV", "Cap", "CapError", "CapPlan", "GATE_KEYS",
-           "GROUPS", "HeldCap", "Host", "KINDS", "Policy", "System", "cap_plan", "cap_policy",
-           "capped_argv", "capped_here", "doctor_rows", "find_host", "set_group_figure",
-           "slice_name"]
+           "GROUPS", "HeldCap", "Host", "KINDS", "Policy", "SuggestedCap", "System", "cap_plan",
+           "cap_policy", "capped_argv", "capped_here", "doctor_rows", "find_host",
+           "set_group_figure", "slice_name", "suggested_cap"]
