@@ -1353,7 +1353,10 @@ longer open it.
 - **Pi**: sessions gives no retention entry for it, so setup and the doctor print no line
   for Pi.
 
-Setup prints these lines for each harness, and the doctor's `retention` row repeats them.
+sessions' setup prints these lines for each harness, and the doctor's `retention` row
+repeats them (`moxi doctor sessions`, or `moxi doctor memory` for the harnesses memory
+reads). memory's own setup says only that nothing outlives a harness's cleanup, and names
+`moxi doctor sessions`.
 
 ## Recall
 
