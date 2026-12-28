@@ -21,7 +21,6 @@ from types import SimpleNamespace
 import pytest
 from moxi import config, files, modules, proc, units
 from moxi.paths import Layout
-from moxi_cache.clock import FUTURE_STAMP, SKEW_LIMIT, future_stamp
 
 from moxi_launcher import (
     catalog,
@@ -1344,6 +1343,12 @@ def test_a_dry_run_says_nothing_of_an_unread_spell_already_told():
     assert len(watch.run(comms=teller(watch.OPERATOR_INTERFACE), **options).told) == 2
 
 
+def cache_clock():
+    """Cache's clock module, loaded where an optional module is reached by name."""
+    pytest.importorskip("moxi_cache.clock")
+    return importlib.import_module("moxi_cache.clock")
+
+
 class StampCache:
     """A cache that applies cache's skew rule to one last-request stamp."""
 
@@ -1352,29 +1357,31 @@ class StampCache:
         self.nows, self.clock = [], None
 
     def read(self, harness, session_id, **options):
+        clock = cache_clock()
         now = options["now"]
         self.nows.append(now)
-        reason = future_stamp(self.stamp, now)
+        reason = clock.future_stamp(self.stamp, now)
         if reason is None:
             self.clock = SimpleNamespace(kind="warm", age_s=max(0.0, now - self.stamp),
                                          ttl_s=self.ttl_s, code=None, reason=None)
         else:
             self.clock = SimpleNamespace(kind="unknown", age_s=None, ttl_s=None,
-                                         code=FUTURE_STAMP, reason=reason)
+                                         code=clock.FUTURE_STAMP, reason=reason)
         return self.clock
 
 
 def test_a_slow_pass_does_not_read_a_request_stamped_during_it_as_a_future_stamp():
+    clock = cache_clock()
     real = time.time()
-    pass_now = real - (SKEW_LIMIT + 30.0)
+    pass_now = real - (clock.SKEW_LIMIT + 30.0)
     stamp = real - 1.0
     cache = StampCache(stamp)
     comms = teller(watch.OPERATOR_INTERFACE)
     launch()
     watch.run(now=pass_now, comms=comms, rounds_api=None, cache=cache)
     [read_at] = cache.nows
-    assert read_at > pass_now + SKEW_LIMIT
-    assert stamp - read_at <= SKEW_LIMIT
+    assert read_at > pass_now + clock.SKEW_LIMIT
+    assert stamp - read_at <= clock.SKEW_LIMIT
     assert cache.clock.kind == "warm" and cache.clock.code is None
     assert 0.0 <= cache.clock.age_s < 60.0
     assert keepwarm.window(cache.clock).word == "outside"
@@ -1383,20 +1390,21 @@ def test_a_slow_pass_does_not_read_a_request_stamped_during_it_as_a_future_stamp
 
 
 def test_a_clock_that_stepped_back_is_still_a_future_stamp():
+    clock = cache_clock()
     real = time.time()
-    cache = StampCache(real + SKEW_LIMIT + 20.0)
+    cache = StampCache(real + clock.SKEW_LIMIT + 20.0)
     comms = teller(watch.OPERATOR_INTERFACE)
     launch()
     watch.run(now=real - 30.0, comms=comms, rounds_api=None, cache=cache)
-    assert cache.clock.code == FUTURE_STAMP and cache.clock.age_s is None
+    assert cache.clock.code == clock.FUTURE_STAMP and cache.clock.age_s is None
     assert not keepwarm.asked_before_shut(cache.clock.ttl_s, cache.clock.age_s, 10.0)
     assert spells() == ["keep-warm-unread"]
     assert comms.api.tells == [] and comms.api.operators == []
     watch.run(now=real - 20.0, comms=comms, rounds_api=None, cache=cache)
     assert spells() == ["keep-warm-unread"]
     assert len(comms.api.tells) == len(comms.api.operators) == 1
-    assert FUTURE_STAMP in comms.api.tells[0].text
-    assert FUTURE_STAMP in comms.api.operators[0].text
+    assert clock.FUTURE_STAMP in comms.api.tells[0].text
+    assert clock.FUTURE_STAMP in comms.api.operators[0].text
 
 
 def test_a_dry_run_without_comms_says_an_unread_cache_s_tells_can_t_be_sent():
