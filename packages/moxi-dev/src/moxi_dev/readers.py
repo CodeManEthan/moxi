@@ -10,7 +10,7 @@ from functools import cache
 from pathlib import Path
 
 from . import check, listing, reads
-from .testing import touches_match
+from .kit_names import touches_match
 
 _DIST_WORD = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 
