@@ -882,26 +882,27 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     state["watching"] = len(present)
     keys = [("clones", key) for key in state["clones"] if key not in kept] + [
         ("retired", key) for key in state["retired"]]
-    # In the last pass every tree is committed before a push can hang.
-    for commit, push in ((True, False), (False, True)) if last else ((True, True),):
-        if last:
-            silent = _silent_first_pushes(env, state, keys) if push else set()
-            keys.sort(key=lambda row: (row in silent, *_may_hold_up(state, *row)))
-        how = {"commit": commit, "push": push, "settle": settle,
-               "push_retry_s": 0 if last else PUSH_RETRY_S}
-        for kind, key in keys:
-            info = state[kind].get(key)
-            if info is None:
-                continue
-            try:
-                if kind == "clones":
-                    _pass_clone(env, state, key, items[key], look=commit,
-                                wait_s=0 if settle else LAST_LOOK_S, last=last, **how)
-                else:
-                    _save_retired(env, state, key, **how)
-            except _CANT_SAY as exc:
-                state[kind].get(key, info)["reason"] = str(exc)
-            _write_state(env, state)
+    with notesgate.last_pass_marked(last=last):
+        # In the last pass every tree is committed before a push can hang.
+        for commit, push in ((True, False), (False, True)) if last else ((True, True),):
+            if last:
+                silent = _silent_first_pushes(env, state, keys) if push else set()
+                keys.sort(key=lambda row: (row in silent, *_may_hold_up(state, *row)))
+            how = {"commit": commit, "push": push, "settle": settle,
+                   "push_retry_s": 0 if last else PUSH_RETRY_S}
+            for kind, key in keys:
+                info = state[kind].get(key)
+                if info is None:
+                    continue
+                try:
+                    if kind == "clones":
+                        _pass_clone(env, state, key, items[key], look=commit,
+                                    wait_s=0 if settle else LAST_LOOK_S, last=last, **how)
+                    else:
+                        _save_retired(env, state, key, **how)
+                except _CANT_SAY as exc:
+                    state[kind].get(key, info)["reason"] = str(exc)
+                _write_state(env, state)
     state["passed_at"] = time.time()
     _write_state(env, state)
     return state
@@ -931,7 +932,7 @@ def _silent_first_pushes(env, state: dict, keys: list[tuple[str, str]]) -> set:
         address = git.origin(tree_path)
         if address not in answers:
             answers[address] = git.run(["ls-remote", "--heads", "origin", branch], cwd=tree_path,
-                                       timeout_s=notesgate.WATCHER_ASK_S).ok
+                                       timeout_s=notesgate.LAST_PASS_ASK_S).ok
         if not answers[address]:
             silent.add((kind, key))
     return silent

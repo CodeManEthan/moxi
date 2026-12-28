@@ -527,12 +527,16 @@ the push is refused.
 
 When the watcher first pushes a new branch, the gate asks the destination whether it
 already has the branch's base and the last fetched default tip. If it lacks either, the
-gate scans every commit the push would send, older ones too. A destination that doesn't
-answer such a question within 5 seconds refuses that push, and the watcher tries again
-about a minute later. If those commits have a credential the destination lacks, the
-export's history was rewritten or its address changed. The row then says where this
-session's notes still are. Set the address back if it is wrong, or make a fresh clone of
-the export and copy the notes into it.
+gate scans every commit the push would send, older ones too. The destination has 90 seconds
+to answer, including the time to fetch what the gate needs to compare. In the watcher's last
+pass, when it is stopped, it has 5 seconds, so that a slow destination doesn't hold up the
+other clones. Without an answer the gate refuses that push, and the watcher tries again on a
+later pass, about a minute after the refusal.
+
+If the commits the gate scans have a credential the destination lacks, the export's history
+was rewritten or its address changed. The row then says where this session's notes still
+are. Set the address back if it is wrong, or make a fresh clone of the export and copy the
+notes into it.
 
 The watcher holds a note that fails its scan and keeps saving other notes. If it holds a
 new note, deletions wait too. Take the credential out of that note, or rename it if the

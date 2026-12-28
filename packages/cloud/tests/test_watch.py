@@ -4,6 +4,7 @@ only the clock is the test's own."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import importlib
 import json
@@ -1037,12 +1038,87 @@ def test_a_first_push_whose_address_answers_no_read_holds_up_no_other_in_the_las
     assert "notes/one.md" in on_remote(silent)
 
 
-def test_the_gate_asks_about_the_watchers_ref_with_a_short_budget(tmp_path, monkeypatch):
+def move_default_branch(bare):
+    """Give the export a newer snapshot, which its clones don't have."""
+    made = bare.with_name(f"{bare.stem}-made")
+    write(made, "newer.md")
+    commit(made)
+    git("push", "-q", "origin", "main", cwd=made)
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_slow_first_push_gets_home_in_any_pass_but_the_last(tmp_path, monkeypatch, last):
+    """The gate judges the slow clone's push in this process, in the environment its git
+    hook would get, on a clock where each of its reads of the address takes 3 s."""
+    (slow, slow_clone), (bare, clone) = (export(tmp_path, name) for name in ("api", "web"))
+    passes(slow_clone)
+    move_default_branch(slow)
+    for each in (slow_clone, clone):
+        write(each, "one.md")
+    repo = modules.load("repo", interface=6).api
+    ticks, reads = [0.0], []
+
+    class SlowReads(repo.HookContext):
+        def git(self, *args, timeout_s=None, **how):
+            for read in {"--heads", "fetch"}.intersection(args):
+                reads.append(read)
+                ticks[0] += min(3.0, timeout_s)
+                if timeout_s < 3.0:
+                    raise subprocess.TimeoutExpired(["git", read], timeout_s)
+            return super().git(*args, timeout_s=timeout_s, **how)
+
+    committer = importlib.import_module("moxi_repo.committer")
+    run = committer._g
+
+    def run_git(state, *args, **how):
+        tree = state.where.top
+        if args[0] == "push" and git("remote", "get-url", "origin", cwd=tree) == str(slow):
+            ref = args[-1].partition(":")[2]
+            line = f"{ref} {git('rev-parse', ref, cwd=tree)} {ref} {'0' * 40}\n"
+            with contextlib.chdir(tree):
+                answer = notesgate.pre_push(SlowReads("pre-push", ("origin", str(slow)),
+                                                      line.encode()))
+            if answer.kind != "ok":
+                return subprocess.CompletedProcess(args, 1, "", f"repo: {answer.lines[0]}\n")
+        return run(state, *args, **how)
+
+    monkeypatch.setattr("moxi_repo.outgoing._clock", lambda: ticks[0])
+    monkeypatch.setattr(committer, "_g", run_git)
+    info = row(passes(slow_clone, last=last), slow_clone)
+    assert reads == ["--heads", "fetch"]
+    assert "notes/one.md" in on_remote(bare)
+    if last:
+        assert "didn't say which commits it has" in info["push_error"]
+        assert on_remote(slow) == set() and ticks[0] <= notesgate.LAST_PASS_ASK_S
+    else:
+        assert "push_error" not in info and "notes/one.md" in on_remote(slow)
+
+
+def test_only_the_last_passes_pushes_carry_its_mark(tmp_path, monkeypatch):
+    _, clone = export(tmp_path)
+    seen = tmp_path / "seen"
+    hook(clone, "pre-push", f'echo "${{MOXI_CLOUD_LAST_PASS-none}}" >> "{seen.as_posix()}"')
+    monkeypatch.setenv("MOXI_CLOUD_LAST_PASS", "1")
+    for name, last in (("one.md", False), ("two.md", True), ("three.md", False)):
+        write(clone, name)
+        passes(clone, last=last)
+        assert "MOXI_CLOUD_LAST_PASS" not in os.environ
+    assert seen.read_text().split() == ["none", "1", "none"]
+
+
+@pytest.mark.parametrize("mark, budget_s", [
+    (None, None), ("", None), ("0", None), ("yes", None), ("1", 5.0)])
+def test_the_gate_has_a_short_budget_only_for_the_last_passes_push(
+        tmp_path, monkeypatch, mark, budget_s):
     bare, clone = export(tmp_path)
     away(bare)
     write(clone, "one.md")
     tree = tree_of(passes(clone), clone)
     back(bare)
+    if mark is None:
+        monkeypatch.delenv("MOXI_CLOUD_LAST_PASS", raising=False)
+    else:
+        monkeypatch.setenv("MOXI_CLOUD_LAST_PASS", mark)
     repo = modules.load("repo", interface=6).api
     outgoing, budgets = repo.outgoing, []
 
@@ -1058,7 +1134,38 @@ def test_the_gate_asks_about_the_watchers_ref_with_a_short_budget(tmp_path, monk
         line = f"{ref} {tip} {remote_ref} {'0' * 40}\n"
         assert notesgate.pre_push(repo.HookContext(
             "pre-push", ("origin", str(bare)), line.encode())).kind == "ok"
-    assert budgets == [notesgate.WATCHER_ASK_S, None]
+    # An agent's push has repo's own budget whatever the mark says.
+    assert budgets == [budget_s, None]
+
+
+def test_the_gate_asks_once_about_a_first_push_and_ends_before_the_push_does(
+        tmp_path, monkeypatch):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    away(bare)
+    write(clone, "quoted.md", text)
+    tree = tree_of(passes(clone), clone)
+    # An address that lacks the base and the default tip leaves the most to find out.
+    other, _ = export(tmp_path, name="other")
+    git("remote", "set-url", "origin", str(other), cwd=clone)
+    repo = modules.load("repo", interface=6).api
+    asked = []
+
+    class Reads(repo.HookContext):
+        def git(self, *args, **how):
+            if "--heads" in args:
+                asked.append(how["timeout_s"])
+            return super().git(*args, **how)
+
+    monkeypatch.chdir(tree)
+    tip = git("rev-parse", "HEAD", cwd=tree)
+    ref = git("symbolic-ref", "HEAD", cwd=tree)
+    answer = notesgate.pre_push(Reads("pre-push", ("origin", str(other)),
+                                      f"{ref} {tip} {ref} {'0' * 40}\n".encode()))
+    assert answer.kind == "refuse" and notesgate.NOT_THERE in answer.lines[0]
+    timeout_s, = asked
+    committer = importlib.import_module("moxi_repo.committer")
+    assert notesgate.LAST_PASS_ASK_S < timeout_s < committer.PUSH_TIMEOUT
 
 
 @pytest.mark.parametrize("rewrite", [False, True])

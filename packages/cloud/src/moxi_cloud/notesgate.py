@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
@@ -16,9 +17,13 @@ from .gitpieces import NOTES_GATE
 _EVENT = "pre-push"
 _UPGRADE = "Update moxi-repo in this session, then run moxi doctor cloud."
 _CREDENTIALS = ("credentials",)
-#: The seconds one question to the push address may take for a ref of the watcher's. Its last
-#: pass at a stop has half a minute for every clone.
-WATCHER_ASK_S = 5.0
+#: Set to `LAST_PASS` by the watcher around its last pass at a stop, and by nothing else: the
+#: gate's git hook inherits it from the watcher's push.
+LAST_PASS_ENV = "MOXI_CLOUD_LAST_PASS"
+LAST_PASS = "1"
+#: The seconds an origin has to answer in the last pass, which has half a minute for every
+#: clone. In any other pass the gate's question has repo's own budget.
+LAST_PASS_ASK_S = 5.0
 #: What the gate's refusal of the watcher's own ref starts with. Its commits passed the
 #: watcher's scan, so the finding is one the address no longer has, or never had.
 NOT_THERE = "The push would carry a credential the push address doesn't have."
@@ -115,7 +120,10 @@ def pre_push(ctx):
     try:
         made = [_watcher_made(ctx, address, update) for update in updates]
         is_watchers = None not in made
-        sends = [_to_scan(repo, ctx, remote, address, update, own)
+        tips_there: set[str] = set()
+        sends = [repo.outgoing(ctx.git, remote, (update,), url=address) if own is None else
+                 _watcher_sends(repo, ctx, remote, address, update, own, tips_there,
+                                **_budget(is_watchers=is_watchers))
                  for update, own in zip(updates, made, strict=True)]
         commits = dict.fromkeys(commit for sent in sends for commit in sent.commits)
         if not commits:
@@ -134,11 +142,14 @@ def pre_push(ctx):
         if judged.incomplete:
             raise _ScanUnavailable
         is_silent = any(sent.unanswered for sent in sends)
-        allow = Allowance(
-            ctx.root, secrets.api, repo, ctx.git, address=address,
-            address_has=lambda tip: (not is_silent
-                                     and _address_has(repo, ctx, remote, address, tip,
-                                                      **_budget(is_watchers=is_watchers))))
+
+        def address_has(tip):
+            if is_watchers:
+                return tip in tips_there
+            return not is_silent and _address_has(repo, ctx, remote, address, tip)
+
+        allow = Allowance(ctx.root, secrets.api, repo, ctx.git, address=address,
+                          address_has=address_has)
         if findings := _outside_allowance(allow, judged.findings):
             return _refuse_findings(ctx, outcome, secrets.api, findings,
                                     kept=made[0][0].path if is_watchers else None)
@@ -181,15 +192,33 @@ def _watcher_made(ctx, address, update) -> tuple[notestree.Tree, set[str]] | Non
     return None if commits is None else (tree, commits)
 
 
+@contextlib.contextmanager
+def last_pass_marked(*, last: bool):
+    """Tell the push gate, through the environment its git hook gets, whether this is the
+    last pass, where time is short. Any other pass has no mark, not even one inherited."""
+    os.environ.pop(LAST_PASS_ENV, None)
+    if last:
+        os.environ[LAST_PASS_ENV] = LAST_PASS
+    try:
+        yield
+    finally:
+        os.environ.pop(LAST_PASS_ENV, None)
+
+
 def _budget(*, is_watchers: bool) -> dict:
-    return {"budget_s": WATCHER_ASK_S} if is_watchers else {}
+    """The budget for `repo.outgoing`: the short one for the watcher's own push in its last
+    pass, else none, which leaves repo's default."""
+    is_short = is_watchers and os.environ.get(LAST_PASS_ENV) == LAST_PASS
+    return {"budget_s": LAST_PASS_ASK_S} if is_short else {}
 
 
-def _to_scan(repo, ctx, remote, address, update, own):
-    """Repo's `Outgoing` answer for the commits of `update` to scan. It has none when the
-    watcher made all it sends; `own` is what `_watcher_made` says of the update."""
-    if own is None:
-        return repo.outgoing(ctx.git, remote, (update,), url=address)
+def _watcher_sends(repo, ctx, remote, address, update, own, tips_there: set[str], **budget):
+    """Repo's `Outgoing` answer for the commits of the watcher's `update` to scan. It has
+    none when the watcher made all it sends; `own` is what `_watcher_made` says of the
+    update. The cached default tip goes into `tips_there` when the address has it.
+
+    The address is asked once at most, so one `budget` covers all that is asked about the
+    push, and repo's default ends before the committer's limit for a push does."""
     tree, commits = own
     if update.remote_sha.strip("0"):
         try:
@@ -206,10 +235,16 @@ def _to_scan(repo, ctx, remote, address, update, own):
     asked = [update]
     if tip := _default_tip(ctx.root):
         asked.append(SimpleNamespace(local_sha=tip, remote_sha=update.remote_sha))
-    budget = _budget(is_watchers=True)
-    if commits.issuperset(repo.outgoing(ctx.git, remote, asked, url=address, **budget).commits):
+    answer = repo.outgoing(ctx.git, remote, asked, url=address, **budget)
+    lacking = set(answer.commits)
+    if tip and tip not in lacking and not answer.unanswered:
+        tips_there.add(tip)
+    if commits.issuperset(lacking):
         return repo.Outgoing(())
-    return repo.outgoing(ctx.git, remote, (update,), url=address, **budget)
+    # With no remote and no address repo asks nothing and gives all the update reaches.
+    reached = repo.outgoing(ctx.git, "", (update,)).commits
+    return repo.Outgoing(tuple(commit for commit in reached if commit in lacking),
+                         answer.unanswered)
 
 
 def _default_tip(clone) -> str | None:
@@ -220,11 +255,11 @@ def _default_tip(clone) -> str | None:
     return watch._tip(clone, ref) if ref else None
 
 
-def _address_has(repo, ctx, remote, address, tip, **budget) -> bool:
+def _address_has(repo, ctx, remote, address, tip) -> bool:
     """Whether the push address says it has every commit of `tip`. False when it can't say."""
     asked = SimpleNamespace(local_sha=tip, remote_sha="")
     try:
-        return not repo.outgoing(ctx.git, remote, (asked,), url=address, **budget).commits
+        return not repo.outgoing(ctx.git, remote, (asked,), url=address).commits
     except (repo.ReadError, OSError, TimeoutExpired):
         return False
 
