@@ -9,12 +9,45 @@ import pytest
 
 from moxi import harnesses
 
-from moxi_loadout import convert, entries, harness, settings, takes
+from moxi_loadout import borrowed, convert, entries, harness, settings, takes
 
 
 def test_every_row_is_a_harness_the_core_knows():
     assert set(takes.ROWS) <= set(harnesses.built_in())
     assert all(name == row.name for name, row in takes.ROWS.items())
+
+
+@pytest.mark.parametrize("name", ("codex", "grok", "opencode", "pi"))
+def test_shared_skills_have_both_scopes(name):
+    for prefix, project in (("~/", False), ("", True)):
+        paths = {rule.path for rule in borrowed.sources(name, "skill", project=project)}
+        assert f"{prefix}.agents/skills" in paths
+
+
+def test_opencode_skill_switches_match_launcher():
+    packages = Path(__file__).resolve().parents[2]
+    preview = packages / "launcher" / "src" / "moxi_launcher" / "start_preview.py"
+    if not preview.is_file():
+        pytest.skip("launcher's source isn't in this checkout")
+    tree = ast.parse(preview.read_text(encoding="utf-8"))
+    assignments = {stmt.targets[0].id: stmt.value for stmt in tree.body
+                   if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name)}
+    switches = tuple(ast.literal_eval(assignments[name]) for name in (
+        "OPENCODE_DISABLE_CLAUDE_CODE_ENV",
+        "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS_ENV",
+        "OPENCODE_DISABLE_EXTERNAL_SKILLS_ENV",
+    ))
+    on = ast.literal_eval(assignments["_SWITCHED"].args[0])
+    for project in (False, True):
+        rules = borrowed.sources("opencode", "skill", project=project, env={})
+        claude = next(rule for rule in rules if rule.owner == "claude")
+        assert claude.env_switches == switches
+        for switch in switches:
+            for value in on:
+                remaining = borrowed.sources("opencode", "skill", project=project,
+                                             env={switch: value})
+                assert claude not in remaining
+                assert bool(remaining) is (switch != switches[-1])
 
 
 def test_a_run_goes_through_the_cores_table_then_loadouts_own_rows():

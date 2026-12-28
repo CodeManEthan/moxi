@@ -243,15 +243,83 @@ GROK_TOOLS = (
 
 @dataclass(frozen=True)
 class Borrows:
-    """What a harness reads of another's own files by itself. `owner` is that harness and
-    `owner_dir` the one place it reads them in, whatever the owner's variable says. `key` is
-    the switch that stops it, under `[compat.<owner>]` in its `config.toml`, and `env` the
-    variable that wins over the key; `moxi_loadout.borrowed` reads both."""
+    """A file or folder read independently of Loadout. A path starting with `~/` is
+    relative to the account home. Other paths are relative to the project. `owner`
+    is empty for a shared location. `evidence` names what established the read and
+    the version checked. `compat_key` is a Grok key under `[compat.<owner>]`, with
+    the variable in `env_switches` taking precedence. OpenCode's switches are
+    independent opt-outs. `hint` names an item-level switch or import setting."""
 
-    owner: str
-    owner_dir: str
-    key: str
-    env: str
+    path: str
+    evidence: str
+    owner: str = ""
+    compat_key: str = ""
+    env_switches: tuple[str, ...] = ()
+    imported_stops: bool = False
+    hint: str = ""
+
+
+_CODEX_SKILL_HINT = "set enabled = false for the skill in [[skills.config]] in Codex's config.toml"
+_GROK_SKILL_HINT = "add the skill folder to [skills] ignore in Grok's config.toml"
+_GROK_IMPORT_HINT = "set imported = true under [claude_compat] in Grok's config.toml"
+_OPENCODE_EXTERNAL_SKILLS_ENV = "OPENCODE_DISABLE_EXTERNAL_SKILLS"
+_OPENCODE_CLAUDE_SKILL_SWITCHES = (
+    "OPENCODE_DISABLE_CLAUDE_CODE",
+    "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS",
+    _OPENCODE_EXTERNAL_SKILLS_ENV,
+)
+
+
+def _grok(path: str, evidence: str, *, owner: str = "claude", key: str = "",
+          imported_stops: bool = False, hint: str = "") -> Borrows:
+    switches = (f"GROK_{owner.upper()}_{key.upper()}_ENABLED",) if key else ()
+    return Borrows(path, f"Grok 1.0.116 {evidence}", owner, key, switches,
+                   imported_stops=imported_stops, hint=hint)
+
+
+_GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
+    "agent": (_grok("~/.claude/agents", "run",
+                    hint="set the agent's name to false under [subagents.toggle] in Grok's "
+                         "config.toml"),),
+    "global": (
+        _grok("~/.claude/CLAUDE.md", "run", key="agents"),
+        _grok(".claude/CLAUDE.md", "run", key="agents"),
+        _grok("~/.claude/rules", "run", key="rules"),
+        _grok(".claude/rules", "docs", key="rules"),
+        _grok("~/.cursor", "docs", owner="cursor", key="agents"),
+        _grok("~/.cursor/rules", "docs", owner="cursor", key="rules"),
+        _grok(".cursor/rules", "docs", owner="cursor", key="rules"),
+        _grok(".cursorrules", "docs", owner="cursor", key="rules"),
+    ),
+    "hook": (
+        _grok("~/.claude/settings.json", "run", key="hooks", imported_stops=True),
+        _grok("~/.claude/settings.local.json", "docs", key="hooks", imported_stops=True),
+        _grok(".claude/settings.json", "docs", key="hooks", imported_stops=True),
+        _grok(".claude/settings.local.json", "docs", key="hooks", imported_stops=True),
+        _grok("~/.cursor/hooks.json", "docs", owner="cursor", key="hooks"),
+        _grok(".cursor/hooks.json", "docs", owner="cursor", key="hooks"),
+    ),
+    "mcp": (
+        _grok("~/.claude.json", "run", key="mcps", imported_stops=True),
+        _grok(".mcp.json", "run", imported_stops=True, hint=_GROK_IMPORT_HINT),
+        _grok("~/.cursor/mcp.json", "docs", owner="cursor", key="mcps"),
+        _grok(".cursor/mcp.json", "docs", owner="cursor", key="mcps"),
+    ),
+    "permissions": (
+        _grok("~/.claude/settings.json", "run", hint=_GROK_IMPORT_HINT),
+        _grok("~/.claude/settings.local.json", "docs", hint=_GROK_IMPORT_HINT),
+        _grok(".claude/settings.json", "docs", hint=_GROK_IMPORT_HINT),
+        _grok(".claude/settings.local.json", "docs", hint=_GROK_IMPORT_HINT),
+    ),
+    "skill": (
+        _grok("~/.agents/skills", "run", owner="", hint=_GROK_SKILL_HINT),
+        _grok(".agents/skills", "run", owner="", hint=_GROK_SKILL_HINT),
+        _grok("~/.claude/skills", "run", key="skills"),
+        _grok(".claude/skills", "docs", key="skills"),
+        _grok("~/.cursor/skills", "docs", owner="cursor", key="skills"),
+        _grok(".cursor/skills", "docs", owner="cursor", key="skills"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -305,7 +373,7 @@ class Takes:
     event_values: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     hook_limits: Mapping[str, int] = field(default_factory=dict)
     hook_trust: bool = False
-    borrows: Mapping[str, Borrows] = field(default_factory=dict)
+    borrows: Mapping[str, tuple[Borrows, ...]] = field(default_factory=dict)
 
     def kind(self, kind: str) -> Kind:
         """How it takes `kind`: `agent`, `hook`, `permissions` or `mcp`."""
@@ -336,20 +404,43 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
                   "SubagentStop", "UserPromptSubmit"),
           event_values={"SessionEnd": ("other",)},
           hook_limits={"SessionEnd": 3},
-          hook_trust=True),
+          hook_trust=True,
+          borrows={"skill": (
+              Borrows("~/.agents/skills", "Codex 0.172.0 source", hint=_CODEX_SKILL_HINT),
+              Borrows(".agents/skills", "Codex run and 0.172.0 source", hint=_CODEX_SKILL_HINT),
+          )}),
     Takes("opencode", "opencode.json", "AGENTS.md",
           agent=Kind("opencode-markdown", own_keys=()),
           hook=Kind(None, "OpenCode takes no hooks; it extends by plugins"),
           permissions=Kind("opencode-patterns", own_keys=()),
           mcp=Kind("opencode-servers"),
-          tools=OPENCODE_TOOLS),
+          tools=OPENCODE_TOOLS,
+          borrows={
+              "global": (Borrows("~/.claude/CLAUDE.md", "OpenCode 1.19.5 source", "claude",
+                                 env_switches=("OPENCODE_DISABLE_CLAUDE_CODE",
+                                               "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")),),
+              "skill": (
+                  Borrows("~/.agents/skills", "OpenCode 1.19.5 source",
+                          env_switches=(_OPENCODE_EXTERNAL_SKILLS_ENV,)),
+                  Borrows(".agents/skills", "OpenCode 1.19.5 source",
+                          env_switches=(_OPENCODE_EXTERNAL_SKILLS_ENV,)),
+                  Borrows("~/.claude/skills", "OpenCode 1.19.5 source", "claude",
+                          env_switches=_OPENCODE_CLAUDE_SKILL_SWITCHES),
+                  Borrows(".claude/skills", "OpenCode 1.19.5 source", "claude",
+                          env_switches=_OPENCODE_CLAUDE_SKILL_SWITCHES),
+              ),
+          }),
     Takes("pi", "mcp.json", "AGENTS.md",
           agent=Kind(None, "Pi doesn't read loadout agent files"),
           hook=Kind(None, "loadout writes no hooks for Pi"),
           permissions=Kind(None, "loadout writes no permission rules for Pi"),
           mcp=Kind("pi-servers"),
           place_dirs={"skill": "skills"},
-          presence_dirs=(".",)),
+          presence_dirs=(".",),
+          borrows={"skill": (
+              Borrows("~/.agents/skills", "Pi 1.10.0 docs", hint="start Pi with --no-skills"),
+              Borrows(".agents/skills", "Pi 1.10.0 docs", hint="start Pi with --no-skills"),
+          )}),
     Takes("grok", "config.toml", "AGENTS.md",
           agent=Kind("grok-markdown", own_keys=()),
           hook=Kind(None, "loadout doesn't place hooks for Grok yet"),
@@ -359,10 +450,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           scan_strays=True,
           presence_dirs=(".",),
           tools=GROK_TOOLS,
-          borrows={"global": Borrows("claude", "~/.claude", "agents",
-                                     "GROK_CLAUDE_AGENTS_ENABLED"),
-                   "hook": Borrows("claude", "~/.claude", "hooks",
-                                   "GROK_CLAUDE_HOOKS_ENABLED")}),
+          borrows=_GROK_BORROWS),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.
