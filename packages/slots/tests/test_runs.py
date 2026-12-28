@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import signal
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from moxi_slots import registry, runs
-from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last, RunEnd
+from moxi import proc
+from moxi_slots import backend, cli, panes, registry, runs
+from moxi_slots.model import ENDED, FREE, MISSING, OCCUPIED, Last, PaneScope, RunEnd
 from moxi_slots.panes import ServerNow
 from moxi_slots.registry import Registry, Row
 
@@ -19,6 +21,15 @@ pytestmark = pytest.mark.touches("packages/slots/src/moxi_slots/runs.py",
 BOOT = "11111111-2222-3333-4444-555555555555"
 OLD_BOOT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 MAC_BOOT = "9F1C2D3E-4A5B-6C7D-8E9F-0A1B2C3D4E5F"
+PANE_SCOPE = PaneScope("moxi-pane-d634831f9a63.scope",
+                       "/user.slice/moxi.slice/moxi-sessions.slice/moxi-pane-d634831f9a63.scope",
+                       12345, 5632, 2560)
+PANE_BEGAN = 46_800.0
+PANE_ENDED = 61_200.0
+OWN_WORDS = ("ended: it reached its memory limit (5632 MiB and 2560 MiB of swap). "
+             "Go on with it: moxi launcher run --resume session-id. "
+             "Change the limit: moxi config set slots memory.pane_max_mib N")
+GROUP_WORDS = "ended: the computer ran out of memory. Its own limit wasn't the cause."
 #: The server answering now: started at 10000 in this boot.
 NOW = ServerNow(pid=700, start_time=10000)
 #: The journal read and the boot id, before the fixture stands in for them.
@@ -42,6 +53,66 @@ def last(server, ended=None, *, trusted=True) -> Last:
 
 def died(at, status=None, signal=None) -> RunEnd:
     return RunEnd(at, status, signal)
+
+
+def kernel_kill(at, *, pid=PANE_SCOPE.pid, task="codex", cgroup=PANE_SCOPE.cgroup,
+                cap=PANE_SCOPE.cgroup):
+    constraint = (f"CONSTRAINT_MEMCG,oom_memcg={cap}" if cap
+                  else "CONSTRAINT_NONE,global_oom")
+    return (f"{at:.6f} host kernel: oom-kill:constraint={constraint},task_memcg={cgroup},"
+            f"task={task},pid={pid},uid=1000")
+
+
+@pytest.mark.parametrize(("records", "status", "ended_signal", "readable", "oomd", "words"), [
+    ([kernel_kill(PANE_ENDED + 0.2)], None, 9, True, False, OWN_WORDS),
+    ([kernel_kill(PANE_BEGAN + 1, pid=23456, task="chrome-headless")],
+     None, 9, True, False, None),
+    ([kernel_kill(PANE_BEGAN + 2, pid=23456, cap="/user.slice"),
+      kernel_kill(PANE_ENDED - 1)], None, 9, True, False, OWN_WORDS),
+    ([], None, 9, True, False, None),
+    ([kernel_kill(PANE_BEGAN + 2, pid=23456)], 0, None, True, False, None),
+    ([kernel_kill(PANE_ENDED - 20, pid=23456)], 1, None, True, False, None),
+    ([kernel_kill(PANE_ENDED - 1, cap="/user.slice")], None, 9, True, False, GROUP_WORDS),
+    ([kernel_kill(PANE_ENDED - 1, cap=None)], None, 9, True, False, GROUP_WORDS),
+    ([kernel_kill(PANE_BEGAN - 1), kernel_kill(PANE_ENDED + 1)],
+     None, 9, True, False, None),
+    ([kernel_kill(PANE_ENDED - 1, cgroup=f"{PANE_SCOPE.cgroup}/child")],
+     None, 9, True, False, None),
+    ([], None, 9, False, False, None),
+    ([], None, 9, False, True, "ended by the system because memory was short."),
+])
+def test_show_uses_the_panes_own_memory_evidence(
+        records, status, ended_signal, readable, oomd, words, monkeypatch, tmp_path, capsys):
+    stat = tmp_path / "stat"
+    stat.write_text("btime 1000\n")
+
+    def journal(*args):
+        if args[:3] == ("-k", "-b", "-n"):
+            return (0, "kernel line") if readable else (1, "")
+        if "--user" in args:
+            assert f"--unit={PANE_SCOPE.unit}" in args
+            assert f"--since=@{PANE_BEGAN:.6f}" in args
+            assert f"--until=@{PANE_ENDED + 0.999999:.6f}" in args
+            return 0, "systemd-oomd killed the scope" if oomd else ""
+        return 0, "\n".join(records)
+
+    log = proc.KillLog(journal=journal, platform="linux", stat=stat,
+                       clock=lambda: 0, sleeper=lambda delay_s: None)
+    scope_words = runs.memory_end_words
+    monkeypatch.setattr(runs, "memory_end_words", lambda record: scope_words(record, log=log))
+    monkeypatch.setattr(backend, "current", lambda: SimpleNamespace(
+        snapshot=lambda reg: panes.join(reg, [], PANE_ENDED)))
+    monkeypatch.setattr(cli.support, "system_ok", lambda: True)
+    record = Last(PANE_BEGAN, "launcher:job", {"session_id": "session-id"}, run="tok",
+                  ended=RunEnd(PANE_ENDED, status, ended_signal), scope=PANE_SCOPE)
+    registry.write(Registry({1: Row(PANE_BEGAN, last=record)}))
+    assert registry.read().rows[1].last == record
+    assert cli.main(["show", "1"]) == 0
+    out = capsys.readouterr().out
+    if words is not None:
+        assert words in out
+    else:
+        assert "memory" not in out
 
 
 THIS_OLD = f"{BOOT}:600"

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi slots show` explains a capped pane's end when the system journal names
+  its process or scope. An end at the pane's limit names `memory.pane_max_mib`.
+
 ## 0.1.3 (2026-12-24)
 
 - `CLAUDE_ADD_DIR` recognizes the question Claude Code 2.1.357 asks before it starts about
