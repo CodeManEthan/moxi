@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
@@ -86,13 +87,19 @@ def test_the_whole_lead_text_goes_between_identity_and_own_instructions(
     turns = modules.load("turns", interface=start_count.TURNS_INTERFACE).api
     preview = start_count.preview_request(turns, request, launch)
     event = SimpleNamespace(env=preview.env)
-    from moxi_fleet import start
+    [listener_entry] = modules.extensions("moxi.turns.listeners", module="fleet")
+    [((event_name,), target)] = listener_entry.load().LISTENERS
+    assert event_name == "start"
+    module_name, handler_name = target.split(":")
+    answer = getattr(import_module(module_name), handler_name)
+    [preview_entry] = modules.extensions("moxi.turns.start_previews", module="fleet")
+    preview_fleet = preview_entry.load()
 
-    assert start.answer(event) is None
-    assert start.preview(preview) is None
+    assert answer(event) is None
+    assert preview_fleet(preview) is None
     event.env = {LEAD_ENV: "1"}
-    assert start.answer(event) == fleet.text(event.env)
-    [part] = start.preview(turns.PreviewRequest(harness, str(rig), env=event.env))
+    assert answer(event) == fleet.text(event.env)
+    [part] = preview_fleet(turns.PreviewRequest(harness, str(rig), env=event.env))
     assert part.text == fleet.text(event.env)
 
 
