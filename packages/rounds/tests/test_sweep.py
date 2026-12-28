@@ -636,7 +636,11 @@ def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_
     assert row.state == "warn"
     assert f"would go {placed(event, 'worktree')}" in row.detail
     assert f"would go {placed(event, 'scratch')}" in row.detail
-    assert "armed = true" in row.fix and sweeping.REMOVE in row.fix
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep found leftovers to clean up after ended builds",
+        "Preview what the sweep would remove. To remove it, set armed = true under [sweep] "
+        "in rounds' config and run moxi rounds drop --leftovers --remove",
+        "moxi rounds drop --leftovers")
 
 
 def test_the_doctor_folds_only_logs_that_name_a_place_here_with_the_same_answer(

@@ -444,6 +444,10 @@ def test_the_doctor_names_each_entry_commission_would_refuse(repo, listing):
     assert "GONE.md is not at" in row.detail
     assert "TRACKED.md is tracked at HEAD" in row.detail
     assert "LOOSE.md is not ignored: add the line LOOSE.md to" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The project lists private files that would block commissioning a build",
+        "Correct the listed private file entries before commissioning a build",
+        None)
 
 
 def test_the_doctor_is_fine_with_a_listed_file_commission_would_bring(repo, listing):
