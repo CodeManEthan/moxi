@@ -868,6 +868,16 @@ def test_push_scan_reports_incomplete_without_a_hit(repo):
     assert result.incomplete and not result.findings
 
 
+def test_push_scan_reports_an_unfinished_file_and_an_unfinished_new_name(repo):
+    in_file = commit(repo, "change a file", {"plan.md": b"unfinished\n"})
+    in_name = commit(repo, "add a file", {"unfinished.md": b"clean\n"})
+    finished = commit(repo, "add another", {"notes.md": b"clean\n"})
+    for pushed, incomplete in ((in_file, True), (in_name, True), (finished, False)):
+        result = push_scan.scan_push(reader(repo), [pushed], "origin", scan_marks)
+        assert result.incomplete is incomplete
+        assert not result.findings
+
+
 def test_push_scan_caps_blob_reads_and_can_read_uncapped(repo):
     pushed = commit(repo, "change", {"big.md": b"marker\n"})
     commands = []
@@ -885,6 +895,17 @@ def test_push_scan_caps_blob_reads_and_can_read_uncapped(repo):
     assert [item.place for item in uncapped.findings] == ["big.md"]
     assert not uncapped.oversized
     assert not any(any(arg.startswith("--batch-check") for arg in cmd) for cmd in commands)
+
+
+def test_push_scan_numbers_an_oversized_file_whose_name_has_a_hit(repo):
+    pushed = commit(repo, "change", {"a.md": b"clean\n", "marker.md": b"too long\n"})
+    result = push_scan.scan_push(reader(repo), [pushed], "origin", scan_marks, max_bytes=6)
+    place = f"path 2 of {pushed[:12]}"
+    assert [(item.commit, item.place, item.size_bytes, item.path) for item in result.oversized] == [
+        (pushed, place, 9, "marker.md"),
+    ]
+    assert [(f.kind, f.place) for f in result.findings] == [("name", place)]
+    assert "marker" not in repr(result)
 
 
 def test_push_scan_reads_a_repeated_blob_once_and_judges_both_paths(repo):
