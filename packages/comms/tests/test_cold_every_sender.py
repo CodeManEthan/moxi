@@ -936,6 +936,7 @@ def test_the_trim_keeps_a_cold_bare_bindings_row_and_takes_the_message_once_hand
     the row goes, and the trim takes the message like any other."""
     if rig.backend != "local":
         pytest.skip("only the local record trims")
+    rig.record.retain_days = 90
     helper = bare_shim(adapters, sid=SESS_D, age=3 * HOUR)
     msg = post(rig, [HELPER_Q])
     assert wait_until(lambda: record_rows(rig.record, HELPER_Q) == {msg.id})
@@ -1011,6 +1012,7 @@ def test_a_gate_that_raises_reads_unknown_and_the_sends_cold_at_decides(
 def test_the_trim_keeps_cold_held_ids(rig):
     if rig.backend != "local":
         pytest.skip("only the local record trims")
+    rig.record.retain_days = 90
     shim(rig, SESS_A, age=2 * HOUR)
     msg = post(rig, [REVIEWER_Q])
     # The trim keeps queued ids only: the row must be in before it runs.

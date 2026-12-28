@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Comms keeps every message by default. Set `[local] retain_days` to a positive number
+  of days to trim older messages. If you left the setting at its default, the daemon
+  stops trimming messages the next time it starts with this update.
 - After a daemon restart, a session retries for up to two minutes if its own previous
   connection still holds its comms name.
 - The start text lists the other live names you can write to in one sorted line, with

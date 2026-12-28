@@ -426,7 +426,8 @@ name is offline, its cache is cold, or the message is flagged. One queue holds a
 for every adapter alike. It is a table in the record (`queue`, one row per waiting name
 and message), loaded by the daemon before its socket listens. A row stays until the
 adapter it was handed to reports the turn that read it completed, so held mail survives
-restarts, and the record keeps a waiting message past `retain_days` whatever its age.
+restarts. If you set a retention limit in `retain_days`, the record still keeps a
+waiting message whatever its age.
 No sender, lane, flag or adapter is exempt from the cache rule: a message that wakes an
 agent on an expired cache writes all of its context to cache again at full price, and
 no sender may cause that.
@@ -1051,6 +1052,7 @@ comms 0.2's `STATE/comms/record.db`, `STATE/comms/cursors/`, `DATA/comms/directo
 and `DATA/comms/bindings.db` are moved into `comms.db` at its first open and renamed
 `<name>.0.2-moved` in place.
 
-The roots are in [configuration.md](configuration.md). Retention trims message bodies
-older than `[local] retain_days` (90) at start and once a day, never one a queue row
-still waits on; nothing the daemon derives looks back further than 24 hours.
+The roots are in [configuration.md](configuration.md). The local record keeps every
+message by default (`[local] retain_days = 0`). Set a positive number of days and the
+daemon deletes older message rows at start and once a day. A message with a queue
+row stays until handled. The daemon's derived views look back at most 24 hours.
