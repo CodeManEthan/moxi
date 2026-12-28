@@ -266,7 +266,8 @@ class Borrows:
     is empty for a shared location. `evidence` names what established the read and
     the version checked. `compat_key` is a Grok key under `[compat.<owner>]`, with
     the variable in `env_switches` taking precedence. OpenCode's switches are
-    independent opt-outs. `hint` names an item-level switch or import setting."""
+    independent opt-outs. `context_key` is a Muse key under `context` in its
+    settings. `hint` names an item-level switch or import setting."""
 
     path: str
     evidence: str
@@ -275,6 +276,7 @@ class Borrows:
     env_switches: tuple[str, ...] = ()
     imported_stops: bool = False
     hint: str = ""
+    context_key: str = ""
 
 
 _CODEX_SKILL_HINT = "set enabled = false for the skill in [[skills.config]] in Codex's config.toml"
@@ -340,6 +342,24 @@ _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
     ),
 }
 
+_MUSE_RUN = "Muse Code 1.5.5 run"
+_MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
+    "global": (
+        Borrows("~/.claude/CLAUDE.md", _MUSE_RUN, "claude",
+                context_key="foreign_personal_rules"),
+        Borrows("~/.codex/AGENTS.md", _MUSE_RUN, "codex",
+                context_key="foreign_personal_rules"),
+    ),
+    "skill": (
+        Borrows("~/.agents/skills", _MUSE_RUN),
+        Borrows("~/.claude/skills", _MUSE_RUN, "claude", context_key="foreign_personal_skills"),
+        Borrows("~/.codex/skills", _MUSE_RUN, "codex", context_key="foreign_personal_skills"),
+        Borrows(".agents/skills", _MUSE_RUN),
+        Borrows(".codex/skills", _MUSE_RUN, "codex"),
+        Borrows(".claude/skills", _MUSE_RUN, "claude"),
+    ),
+}
+
 
 @dataclass(frozen=True)
 class Takes:
@@ -361,6 +381,7 @@ class Takes:
     `presence_dirs` names the folders, from its home, that show whether the harness is
     here (`moxi_loadout.presence`): while none holds anything but loadout's own things, it
     gets only the items that name it. None named: it gets every item with no list.
+    `hide_absent_forms` hides the item's pane for an absent harness with no row for it.
 
     `tools` is every tool the harness gives an agent, for a harness that gets a file made
     from Claude's, and `by_shell` those of Claude's whose work it does through its shell.
@@ -386,6 +407,7 @@ class Takes:
     scan_strays: bool = False
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
     presence_dirs: tuple[str, ...] = ()
+    hide_absent_forms: bool = False
     tools: tuple[Tool, ...] = ()
     by_shell: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
@@ -468,8 +490,19 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           place_dirs={"skill": "skills", "agent": "agents"},
           scan_strays=True,
           presence_dirs=(".",),
+          hide_absent_forms=True,
           tools=GROK_TOOLS,
           borrows=_GROK_BORROWS),
+    Takes("muse", "settings.json", "AGENTS.md",
+          agent=Kind(None, "loadout doesn't place agents for Muse yet"),
+          hook=Kind(None, "loadout doesn't place hooks for Muse yet"),
+          permissions=Kind(None, "Muse has no permission rules that hold in every project"),
+          mcp=Kind(None, "loadout doesn't place MCP servers for Muse yet"),
+          global_form="",
+          place_dirs={"agent": "agents", "skill": "skills"},
+          presence_dirs=(".",),
+          hide_absent_forms=True,
+          borrows=_MUSE_BORROWS),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.

@@ -472,7 +472,7 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
     `managed` always, otherwise when loadout has a record in it to remove."""
     mode = manifest.global_mode
     path = manifest.global_file
-    every = [h for h in given if h in hz.HARNESSES]
+    every = [h for h in given if h in takes.ROWS and takes.ROWS[h].global_form]
     if mode != "off" and path is not None:
         for p in globalfile.mistyped(path, rows):
             _say(run, "note", f"{p} is named like a part of the global file but isn't "

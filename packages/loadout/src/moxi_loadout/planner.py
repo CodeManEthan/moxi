@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -151,6 +151,7 @@ class Want:
     #: that.
     partly: str = ""
     mendable: bool = False
+    inactive: str = ""
     #: The Claude file that supplies Grok's shared text in if-absent mode.
     borrowed_global: Path | None = None
     #: The placer still records Grok's global file, which was edited at its target.
@@ -309,7 +310,7 @@ def build(manifest: Manifest, machine, data: dict, *,
     from moxi import place
 
     rows, skipped = place.harnesses()
-    # A harness the core's table has no folder for (Pi, Grok) is loadout's own adapter row, and
+    # A harness the core's table has no folder for is loadout's own adapter row, and
     # its placements get an explicit destination (`harness.place_dir`).
     every = takes.names(rows)
     given = [h for h in every if h not in absent]
@@ -358,7 +359,7 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
     from moxi_loadout import harness as hz
 
     source = Path(manifest.global_file)
-    names = [h for h in every if h in hz.HARNESSES]
+    names = [h for h in every if h in takes.ROWS and takes.ROWS[h].global_form]
     states = placed_states()
     mine = {path for path, state in states.items() if state != "modified"}
     dests = {h: hz.global_file(h) for h in names}
@@ -560,6 +561,11 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                           f"harness {harness} has no project folder for {_KIND_DIRS[kind]} "
                           "(the setting project_folders)", REFUSED, filename=filename)
         dest = Path(root) / project_dir / filename
+    if harness == "muse" and kind == "skill":
+        problem = _muse_skill(want, fields, dest, root=root)
+        if problem:
+            return _carry(plan, want, "blocked", problem, REFUSED,
+                          filename=filename, root=root, machine=machine)
     from moxi.place import Item
 
     want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held,
@@ -608,9 +614,22 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
         fields = {}
     description = fields.get("description")
     want.description = description if isinstance(description, str) else None
-    want.item = Item(want.source, want.harness, skill,
-                     dest=_own_dest(plan, want.harness, "skill", skill))
+    dest = _own_dest(plan, want.harness, "skill", skill)
+    if want.harness == "muse" and (problem := _muse_skill(want, fields, dest)):
+        return _carry(plan, want, "blocked", problem, REFUSED, filename=skill)
+    want.item = Item(want.source, want.harness, skill, dest=dest)
     return want
+
+
+def _muse_skill(want: Want, fields: Mapping, dest: Path | None, *,
+                root: Path | None = None) -> str:
+    from moxi_loadout import borrowed
+
+    if not borrowed.skill_has_description(fields):
+        return f"Muse needs a description. Add one to {want.source / 'SKILL.md'}."
+    if dest is not None:
+        want.inactive = borrowed.muse_skill_off(dest / "SKILL.md", root=root)
+    return ""
 
 
 def _own_dest(plan: Plan, harness: str, kind: str, filename: str) -> Path | None:
@@ -940,6 +959,8 @@ def state_of(want: Want) -> tuple[str, str, int]:
 def _standing(want: Want) -> tuple[str, str, int]:
     """The state of a want that is placed as it should be: `ok`, or `partly` with what
     doesn't hold."""
+    if want.inactive:
+        return "off", want.inactive, 0
     return ("partly", want.partly, 0) if want.partly else ("ok", "", 0)
 
 
