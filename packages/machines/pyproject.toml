@@ -31,6 +31,8 @@ dependencies = ["moxi>=0.1.16,<0.2"]
 # owner route). machines loads it only at a pass, so without this extra the watch keeps
 # its record and prints what it would tell.
 comms = ["moxi-comms>=0.3.4,<0.4"]
+# The instructions for running a check, read through moxi.modules at interface 1.
+remote = ["moxi-remote>=0.1.1,<0.2"]
 # The start line every session reads, and the doctor's start line row, which reads
 # turns' start plan (the release whose default start order names machines). machines also
 # answers turns' start count through the moxi.turns.start_previews group, with a turns of
@@ -59,7 +61,7 @@ machines = "moxi_machines.listeners"
 machines = "moxi_machines.start:preview"
 
 [dependency-groups]
-dev = ["pytest", "moxi-dev", "moxi-turns"]
+dev = ["pytest", "moxi-dev", "moxi-remote", "moxi-turns"]
 
 [build-system]
 requires = ["hatchling>=1.27"]

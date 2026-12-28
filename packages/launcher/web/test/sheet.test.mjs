@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { panelFields } from "../src/options-model.ts";
 import { parsePresets } from "../src/panel.ts";
 import {
-  adoptForms, applyAnswer, askRemove, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName, editsOnKey,
+  adoptForms, applyAnswer, askRemove, attachChild, bannerText, canSave, clearRow, CREATE_PRESET, editField, editName,
+  editsOnKey,
   fieldValue,
   isWithheld, leadLines, openNew, openSheet, overlayOwn, parseSaved, presentFields,
-  MORE_NAMES, nameMark, namesPath, parseSheetNames, presetRemove, presetSave, projectKey, sheetNames,
+  MORE_NAMES, nameMark, namesPath, parseSheetNames, presetRemove, presetSave, projectKey, setQuery, sheetCount,
+  sheetNames,
   problemText,
-  reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, SAVE_PRESET, EDIT,
+  reopenSheet, replaceRow, setStart, sheetBlocks, sheetMatches, sheetSource, sheetTitle, sourceLine, startOff,
+  takeStartOff, toggleOpen, SAVE_PRESET, EDIT,
 } from "../src/sheet-model.ts";
 import { PALETTES } from "../src/preset-model.ts";
 
@@ -151,6 +155,47 @@ test("find matches a row's label across groups and misses a row the sheet does n
   assert.deepEqual(found.map((line) => line.name), ["handoff"]);
   assert.equal(found[0].where, "Seat › Instructions");
   assert.equal(sheetMatches(sheet, "secret").length, 0);
+});
+
+/** A sheet whose catalog offers Start texts left out beside Instructions. */
+function offSheet(extra = []) {
+  const listed = [
+    field("instructions", { group: "seat", sub: "Instructions", label: "Instructions" }),
+    field("start_text_off", {
+      type: "list", group: "seat", sub: "Instructions", label: "Start texts left out",
+      doc: "Texts the agent starts without.",
+    }),
+    ...extra,
+  ];
+  const held = preset("seat", "planner", { harness: "claude", start_text_off: ["memory", "notes"] });
+  const filled = form([
+    row("harness", "claude", "preset"),
+    row("instructions", "", "shipped"),
+    row("start_text_off", ["memory", "notes"], "preset"),
+  ]);
+  const choice = { kind: "seat", name: "planner" };
+  return adoptForms(openSheet(held), presentFields(listed, filled, choice), filled, filled, false);
+}
+
+test("the sheet leaves start_text_off out of its groups and find still matches that one row", () => {
+  const sheet = offSheet();
+  const lines = sheetBlocks(sheet).flatMap((block) => block.subs.flatMap((sub) => sub.lines));
+  assert.equal(lines.some((line) => line.name === "start_text_off"), false);
+  const seat = sheetBlocks(sheet).find((block) => block.key === "seat");
+  const words = seat.subs.flatMap((sub) => sub.words).map((word) => word.text);
+  assert.equal(words.some((text) => text.includes("Start texts")), false);
+  assert.equal(panelFields(sheet.fields).some((item) => item.name === "start_text_off"), true);
+  for (const query of ["start texts", "start_text_off", "starts without", "start"]) {
+    const found = sheetMatches(sheet, query);
+    assert.deepEqual(found.map((line) => line.name), ["start_text_off"], query);
+    assert.equal(found[0].where, "Seat › Instructions");
+  }
+  assert.deepEqual(sheetMatches(sheet, "").map((line) => line.name), []);
+
+  const alone = offSheet().fields.filter((item) => item.name !== "instructions");
+  const only = { ...offSheet(), fields: alone };
+  assert.equal(sheetBlocks(only).some((block) => block.key === "seat"), false);
+  assert.equal(sheetMatches(only, "start_text_off")[0].where, "Seat › Instructions");
 });
 
 test("a save sends the preset's rows as shown, not the layers under it, and keeps a withheld text", () => {
@@ -505,4 +550,226 @@ test("the names line marks a name running, taken or next, and leaves the rest pl
     .map((state) => nameMark({ name: "kestrel-db", state, source: "associated" }));
   assert.deepEqual(marks, ["running", "taken", "next", null, null]);
   assert.equal(MORE_NAMES, "…");
+});
+
+const costFields = () => FIELDS.map((item) => (item.name === "permission_mode" ? { ...item, posture: true } : item))
+  .concat([field("start_text_off", { type: "list", group: "config", label: "Start texts left out" })]);
+
+const homeField = { name: "home", type: "string", label: "Home" };
+
+/** A sheet with a form in, for the start-cost list and the launch it counts. */
+function costSheet(kind, name, heldValues, filledRows, baseRows) {
+  const listed = costFields();
+  const harness = heldValues.harness ?? "claude";
+  const held = preset(kind, name, heldValues, harness);
+  const filled = form(filledRows, harness);
+  const base = form(baseRows, harness);
+  return adoptForms(openSheet(held), presentFields(listed, filled, { kind, name }), filled, base, false);
+}
+
+const SEAT_ROWS = [
+  row("harness", "claude", "preset"),
+  row("model", "opus", "preset"),
+  row("effort", "low", "defaults"),
+  row("cwd", null, "shipped"),
+  row("project", null, "shipped"),
+  row("brief", "kept", "preset"),
+  row("permission_mode", "plan", "preset"),
+  row("start_text_off", ["memory", "notes"], "preset"),
+];
+
+const SEAT_BASE = [
+  row("harness", "claude", "shipped"),
+  row("model", "haiku", "defaults"),
+  row("effort", "low", "defaults"),
+  row("cwd", null, "shipped"),
+  row("project", null, "shipped"),
+  row("brief", null, "shipped"),
+  row("permission_mode", "default", "shipped"),
+  row("start_text_off", ["notes"], "defaults"),
+];
+
+function seatCost() {
+  return costSheet("seat", "planner", {
+    harness: "claude", model: "opus", home: "proj-b", brief: "kept", permission_mode: "plan",
+    start_text_off: ["memory", "notes"],
+  }, SEAT_ROWS, SEAT_BASE);
+}
+
+const launchOf = (sheet) => JSON.stringify(sheetCount(sheet));
+
+test("the part's list comes back as told, and each answer saves as that answer", () => {
+  const sheet = seatCost();
+  assert.deepEqual(startOff(sheet), ["memory", "notes"]);
+  assert.equal(startOff(costSheet("seat", "scout", { harness: "claude" }, [
+    row("harness", "claude", "preset"),
+  ], [row("harness", "claude", "shipped")])), null);
+  const emptyHeld = costSheet("seat", "scout", { harness: "claude", start_text_off: null }, [
+    row("harness", "claude", "preset"), row("start_text_off", null, "preset"),
+  ], [row("harness", "claude", "shipped"), row("start_text_off", ["notes"], "defaults")]);
+  assert.deepEqual(startOff(emptyHeld), []);
+
+  const before = presetSave(sheet);
+  const reordered = takeStartOff(sheet, ["notes", "memory"]);
+  assert.deepEqual(presetSave(reordered), before);
+  assert.deepEqual(startOff(reordered), ["notes", "memory"]);
+  assert.equal(JSON.stringify(startOff(reordered)), JSON.stringify(["notes", "memory"]));
+  assert.equal(launchOf(reordered), launchOf(sheet));
+
+  const told = takeStartOff(sheet, ["fleet"]);
+  assert.deepEqual(startOff(told), ["fleet"]);
+  assert.deepEqual(presetSave(told).values.start_text_off, ["fleet"]);
+  assert.equal(presetSave(told).cleared.includes("start_text_off"), false);
+
+  const none = takeStartOff(sheet, null);
+  assert.equal(startOff(none), null);
+  assert.equal(presetSave(none).values.start_text_off, undefined);
+  assert.ok(presetSave(none).cleared.includes("start_text_off"));
+
+  const emptied = takeStartOff(sheet, []);
+  assert.deepEqual(startOff(emptied), []);
+  assert.deepEqual(presetSave(emptied).values.start_text_off, []);
+  assert.equal(presetSave(emptied).cleared.includes("start_text_off"), false);
+
+  const extra = takeStartOff(sheet, ["memory", "run:keep"]);
+  assert.deepEqual(startOff(extra), ["memory", "run:keep"]);
+  assert.deepEqual(presetSave(extra).values.start_text_off, ["memory", "run:keep"]);
+
+  // The same names twice leave a save that writes nothing new. One copy of a repeated name does not.
+  assert.deepEqual(presetSave(takeStartOff(sheet, ["memory", "notes"])), before);
+  const doubled = costSheet("seat", "planner", { harness: "claude", start_text_off: ["notes", "notes"] }, [
+    row("harness", "claude", "preset"), row("start_text_off", ["notes", "notes"], "preset"),
+  ], [row("harness", "claude", "shipped"), row("start_text_off", ["notes"], "defaults")]);
+  assert.deepEqual(presetSave(takeStartOff(doubled, ["notes", "notes"])), presetSave(doubled));
+  assert.deepEqual(presetSave(takeStartOff(doubled, ["notes"])).values.start_text_off, ["notes"]);
+
+  // A list set on the row after the part told one follows the row.
+  const field = told.fields.find((item) => item.name === "start_text_off");
+  assert.deepEqual(startOff(editField(told, field, { name: "start_text_off", remove: "fleet" })), []);
+  assert.equal(startOff(setStart(told, null)), null);
+});
+
+test("the launch names the preset as it stands, and the same sheet gives the same one", () => {
+  const sheet = seatCost();
+  const untouched = {
+    launch: { seat: "planner", values: {}, leave_out: [], off_posture: false }, own_folder: false,
+  };
+  assert.equal(launchOf(sheet), JSON.stringify(untouched));
+  assert.equal(launchOf(sheet), launchOf(sheet));
+  assert.equal(sheetCount(openSheet(sheet.held)), null);
+  const renamed = sheetCount(editName(sheet, "renamed"));
+  assert.equal(renamed.launch.seat, "planner");
+  assert.equal(JSON.stringify(renamed).includes("renamed"), false);
+  for (const key of ["form_version", "resolution", "filled", "start_text_off", "name", "home"]) {
+    assert.equal(JSON.stringify(sheetCount(sheet).launch).includes(`"${key}"`), false);
+  }
+
+  const project = costSheet("project", "atlas", { harness: "claude", model: "opus" }, [
+    row("harness", "claude", "preset"), row("model", "opus", "preset"),
+  ], [row("harness", "claude", "shipped"), row("model", null, "shipped")]);
+  assert.equal(launchOf(project), JSON.stringify({
+    launch: { project_preset: "atlas", values: {}, leave_out: [], off_posture: false }, own_folder: false,
+  }));
+
+  let fresh = openNew("seat");
+  assert.equal(sheetCount(fresh), null);
+  const bare = form([row("harness", "claude", "shipped"), row("model", null, "shipped")]);
+  fresh = adoptForms(editName(fresh, "fresh"), presentFields(costFields(), bare, { kind: "seat", name: "" }),
+    bare, bare, false);
+  assert.equal(launchOf(fresh), JSON.stringify({
+    launch: { values: {}, leave_out: [], off_posture: false }, own_folder: false,
+  }));
+
+  let copied = setStart(openNew("project"), preset("project", "atlas", { harness: "codex" }, "codex"));
+  assert.equal(sheetCount(copied), null);
+  const copiedForm = form([row("harness", "codex", "preset")], "codex");
+  copied = adoptForms(copied, presentFields(costFields(), copiedForm, { kind: "project", name: "" }),
+    copiedForm, copiedForm, false);
+  assert.equal(launchOf(copied), JSON.stringify({
+    launch: { project_preset: "atlas", values: {}, leave_out: [], off_posture: false }, own_folder: false,
+  }));
+});
+
+test("a row set, cleared or emptied, and a home, go into the launch as the count reads them", () => {
+  const sheet = seatCost();
+  const model = sheet.fields.find((item) => item.name === "model");
+  let next = editField(sheet, model, { name: "model", value: "sonnet" });
+  assert.equal(sheetCount(next).launch.values.model, "sonnet");
+
+  next = clearRow(sheet, "model");
+  assert.equal(sheetCount(next).launch.values.model, "haiku");
+  assert.equal(sheetCount(next).launch.leave_out.includes("model"), false);
+
+  next = clearRow(sheet, "brief");
+  assert.equal(sheetCount(next).launch.values.brief, undefined);
+  assert.deepEqual(sheetCount(next).launch.leave_out, ["brief"]);
+
+  const effort = sheet.fields.find((item) => item.name === "effort");
+  next = editField(sheet, effort, { name: "effort", value: "" });
+  assert.equal(sheetCount(next).launch.values.effort, undefined);
+  assert.deepEqual(sheetCount(next).launch.leave_out, ["effort"]);
+
+  next = editField(sheet, homeField, { name: "home", value: "/srv/work" });
+  assert.equal(sheetCount(next).launch.values.cwd, "/srv/work");
+  assert.equal(sheetCount(next).launch.values.project, undefined);
+  next = editField(sheet, homeField, { name: "home", value: "C:\\work" });
+  assert.equal(sheetCount(next).launch.values.cwd, "C:\\work");
+  next = editField(sheet, homeField, { name: "home", value: "billing" });
+  assert.equal(sheetCount(next).launch.values.project, "billing");
+  assert.equal(sheetCount(next).launch.values.cwd, undefined);
+
+  next = clearRow(sheet, "home");
+  assert.equal(sheetCount(next).launch.leave_out.includes("home"), false);
+  assert.equal(sheetCount(next).launch.values.home, undefined);
+  assert.equal(sheetCount(next).launch.values.cwd, undefined);
+  next = editField(sheet, homeField, { name: "home", value: "" });
+  assert.equal(sheetCount(next).launch.leave_out.includes("home"), false);
+  assert.equal(sheetCount(next).launch.values.cwd, undefined);
+  assert.equal(sheetCount(next).launch.values.project, undefined);
+
+  const cwd = sheet.fields.find((item) => item.name === "cwd");
+  next = editField(sheet, cwd, { name: "cwd", value: "" });
+  assert.ok(sheetCount(next).launch.leave_out.includes("cwd"));
+  next = editField(next, homeField, { name: "home", value: "/srv/work" });
+  assert.equal(sheetCount(next).launch.values.cwd, "/srv/work");
+  assert.equal(sheetCount(next).launch.leave_out.includes("cwd"), false);
+
+  assert.equal(sheetCount(sheet).launch.off_posture, false);
+  const permission = sheet.fields.find((item) => item.name === "permission_mode");
+  next = editField(sheet, permission, { name: "permission_mode", value: "default" });
+  assert.equal(sheetCount(next).launch.off_posture, true);
+  assert.equal(sheetCount(next).launch.values.permission_mode, "default");
+
+  const told = takeStartOff(sheet, ["fleet", "run:keep"]);
+  assert.equal(sheetCount(told).launch.values.start_text_off, undefined);
+  assert.equal(sheetCount(told).launch.leave_out.includes("start_text_off"), false);
+});
+
+test("another tool keeps the last launch until its form is in, and a find or a refusal changes nothing", () => {
+  const sheet = seatCost();
+  const marked = editField(sheet, sheet.fields.find((item) => item.name === "model"), { name: "model", value: "sonnet" });
+  const before = launchOf(marked);
+  const harness = marked.fields.find((item) => item.name === "harness");
+  const pending = editField(marked, harness, { name: "harness", value: "codex" });
+  assert.equal(launchOf(pending), before);
+  assert.equal(sheetCount(pending).launch.values.harness, undefined);
+  assert.equal(sheetCount(pending).launch.values.model, "sonnet");
+
+  const arrived = form(pending.form.rows.map((item) => (item.name === "harness"
+    ? { ...item, value: "codex" } : item)), "codex");
+  const ready = adoptForms(pending, presentFields(costFields(), arrived, { kind: "seat", name: "planner" }),
+    arrived, pending.base, true);
+  assert.equal(sheetCount(ready).launch.values.harness, "codex");
+  assert.equal(sheetCount(ready).launch.values.model, "sonnet");
+  assert.equal(launchOf(ready), launchOf(ready));
+
+  const quiet = launchOf(sheet);
+  assert.equal(launchOf(setQuery(sheet, "hand")), quiet);
+  assert.equal(launchOf(toggleOpen(sheet, "access")), quiet);
+  const refused = applyAnswer(sheet, {
+    refused: { code: "bad-value", row: "model", problem: "no", hint: "" },
+    rows: [], changed: false, preset: null, problems: [],
+  });
+  assert.equal(launchOf(refused), quiet);
+  assert.equal(launchOf(attachChild(sheet, "subconscious")), quiet);
 });

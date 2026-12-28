@@ -4,9 +4,8 @@ A record of your machines: how Moxi reaches each one from here, how Moxi runs th
 system and what it is for.
 
 The record is your own config. `moxi machines check` asks each machine over ssh whether
-it answers, and with turns installed every agent session started here reads one line
-naming your machines, so an agent runs a check for another system on your test machine
-itself instead of waiting for you.
+it answers. With turns installed, the session start text tells an agent which machines
+you have and how to run checks on them.
 
 ```sh
 moxi install machines
@@ -193,29 +192,30 @@ the `comms` extra the watch keeps the record and prints what it would tell.
 ## The start line
 
 With turns installed and `machines` on turns' `start.order`, every session turns gives
-start context to reads one paragraph and then one line per machine. On a Linux machine
-with two test machines reached by ssh and two other machines:
+start context to reads one paragraph and then one line per machine. This example is
+from Linux with remote installed and two test machines reached by ssh.
 
 ```
-Your machines (moxi machines list). This machine runs Linux. A check that needs Windows runs on a Windows test machine below, and a Linux check asked to run off this machine runs on a Linux test machine below: run it there over ssh yourself. Mark a step "user required" only if it needs the person, such as a desktop sign-in or a password typed at the machine. Record a check as waiting for a machine only when that machine doesn't answer (moxi machines check NAME), and say so in the wait.
-- build-box (Linux, test): ssh build-box
-- win-test (Windows, PowerShell, Windows paths, test): ssh tester@win-test.example
-- nas (Linux, roles backup): ssh nas
+Your machines (moxi machines list). This machine runs Linux. A check that needs Windows runs on a Windows test machine below, and a Linux check asked to run off this machine runs on a Linux test machine below: run it there yourself with moxi remote run NAME -- <command> (or --line TEXT for one far-shell line). It ships this worktree's tracked and unignored files, runs the command in a work folder of its own on that machine, returns its output and exit code, and removes the folder however the run ends. Use plain ssh only when moxi remote run can't do the check; moxi machines list gives each machine's ssh command. Mark a step "user required" only if it needs the person, such as a desktop sign-in or a password typed at the machine. Record a check as waiting for a machine only when that machine doesn't answer (moxi machines check NAME), and say so in the wait.
+- build-box (Linux, test)
+- win-test (Windows, PowerShell, Windows paths, test)
+- nas (Linux, roles backup)
 - lab-pc (Windows, Windows paths): not reached from here
 ```
 
 The paragraph sends a check to a test machine only when it needs a system other than
 this one's, or was asked to run off this machine. A test machine counts only when it is
 reached by ssh; with none, the paragraph says to run nothing on the machines unless you
-ask. Test machines come first in the list, then the others, each group in the record's
-order, at most 12, with a last line counting the rest. Each line names the shell only
-where it isn't a POSIX shell, and the path form only on Windows.
+ask. If remote is missing or too old to supply its instructions, the paragraph tells
+you to connect over ssh and look up the command with `moxi machines list`. Test machines
+reached by ssh come first, then the others, each group in the record's order. The text
+lists up to 12 machines and counts the rest on the last line. Each machine's line gives
+its system, any non-default shell, its path form when recorded, and its roles.
 
 The line reads the record and asks no machine: whether one answers now is `moxi machines
 check`'s to say. With no machine recorded there is no line. A record that can't be read
-gives one line saying so and naming `moxi config machines check`. When turns' share of
-the start context is too small for the whole line, the cut drops machines from the end
-and keeps the paragraph.
+gives one line saying so and naming `moxi config machines check`. When turns cuts the
+text at a line break, it keeps the paragraph and drops machine entries from the end.
 
 turns' start count asks machines for this text before a launch (the group
 `moxi.turns.start_previews`, with a turns of interface 16), with a note that counts every

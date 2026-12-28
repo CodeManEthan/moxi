@@ -75,24 +75,26 @@ row of its kind before it is written, and refuse a remove while it still holds t
 project: services while a service names it, notes while removing it would move where the
 project's sessions find notes that are already there.
 
-## Questions at add
+## Questions at add and set
 
-Once a project is added, other modules may ask about it: publishing, for one, asks whether
-to keep a git repository's history publishable. Run in a terminal (on both stdin and
-stdout) and without `--json`, `moxi projects add` asks each question, its suggestion the
-default answer; press Enter to take it. Run from a script or an agent's shell, or with
-`--json`, it asks nothing and turns nothing on: it prints one `not asked:` line per
-question naming the command that sets it later (with `--json`, the project carries them
-as `asked`). A question a module's own setting already answers is not asked, and that
-answer is acted on either way (`answered` in `--json`). An answer that fails leaves the
-project added, and a warning names the failure and the command to run.
+Other modules may ask about a project after its row is written. Publishing asks at add
+whether to keep a git repository's history publishable. With a terminal on both stdin
+and stdout and without `--json`, `moxi projects add` and `moxi projects set` prompt for
+each question. Press Enter to take the suggested answer. Without a terminal or with
+`--json`, each unanswered question gets a `not asked:` line naming the command that
+sets it later. The JSON carries those lines in `asked`. Projects acts on a question
+with a preset in either case (`answered` in JSON). A failed answer leaves the project
+row as written and gives a warning with the command to run.
 
 The Projects page's Add panel shows the same questions as fields under `Name`, each set
 to its suggestion, once the folder has been read, and sends the answers with the add.
 
-A module asks through projects' contribution interface 3: `questions(fields)` gives the
-questions for the new row, and `answer(project, key, value)` acts on each answer
-(`moxi_projects/contributions.py` holds the contract).
+A module asks through projects' contribution interface 3. `questions(fields)` gives
+the questions for the row, and `answer(project, key, value)` acts on each answer outside
+the store lock. To ask at a set as well, declare `ASKS_ON_SET = True` in the link module.
+At a set, `fields["changed"]` lists the names of the changed fields, such as `lead`.
+At an add, `fields` has no `changed` key. In a page preview, `lead` may be a name typed
+so far. See the contract in `moxi_projects/contributions.py`.
 
 A module whose part of projects won't load blocks only what it bears on: a remove, since
 it can't say whether it holds the project, and an add or set of a kind no loaded module

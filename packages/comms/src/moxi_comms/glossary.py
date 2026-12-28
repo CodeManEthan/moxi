@@ -11,10 +11,7 @@ tier table, the attribution rules, the frame line), compressed for an agent read
 mid-turn. When the protocol changes, the entry changes with it -- the table is the drift
 surface, and it is ONE table.
 
-The table is DATA, and this module owns it. The `render_agents()` precedent: the roster
-has exactly one rendering because the verb and the injected snapshot call the same
-function, so "verbatim" holds by construction rather than by discipline. Any other
-surface that ever quotes a glossary entry imports it from here for the same reason.
+This module owns the table. Callers that quote a glossary entry import it from here.
 
 Transport-free is a property of this surface, not a style preference: an agent
 must never learn transport vocabulary through comms. No entry says Discord, webhook,

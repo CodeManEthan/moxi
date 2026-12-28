@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Start text and the start count show only the seat's own waiting handoff.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.
@@ -43,7 +44,10 @@
   with this launcher, whose shell shows them as Home.
 - New agent shows each package's estimated start cost, switches for start texts and a
   total that updates when you use them. Your own instruction files have a separate
-  estimate. Saving the agent keeps your switch choices even while the count runs.
+  estimate. Saving the agent keeps your switch choices even while the count runs. A
+  saved agent's side sheet shows the same part under its Preset group, in place of the
+  Start texts left out row, and follows the tool set there. Options and a child
+  preset's sheet keep that row.
 - The doctor's scratch scan starts alongside the harness help checks. When it
   misses its deadline, the other rows still come and the scratch row asks you to retry.
 

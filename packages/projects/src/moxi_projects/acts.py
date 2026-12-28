@@ -1,15 +1,16 @@
 """projects' acts: add (for an existing directory or a minted one), set, remove, and the
-associated agents. The verbs call these, and so will the page.
+associated agents. The verbs and the page call these.
 
 Each act checks everything it can before it writes, writes through the store's one write
 sequence (`moxi_projects.store.write`), and returns the project as it now stands (for
 remove, as it was). Each refusal is a `moxi_projects.api.ProjectsError` carrying the
 reason, the fix and the exit code.
 
-Once the row is written, `add` puts the questions contributions offer (contribution
-interface 3): each takes its preset, the caller's answer, or what the caller's `ask`
-callback returns, and the contribution acts on it. One left unanswered is named with the
-command that sets it later, and an answer that fails leaves the project added.
+Once the row is written, `add` and `set_fields` put the questions contributions offer.
+At a set, a link must opt in. Each question takes its preset, the caller's answer, or what
+the caller's `ask` callback returns, and the contribution acts on it. The reply names
+each unanswered question and the command that sets it later. A failed answer leaves the
+written row in place.
 
 `add` with `create=True` mints the root first, then writes the row, in three steps:
 
@@ -61,10 +62,10 @@ from .rules import check_root, same_root
 GIT_TIMEOUT = 30
 
 
-class Added:
-    """What `add` did: `project`, the row as written; `notes`, the sentences worth
+class Written:
+    """What a write did: `project`, the row as written; `notes`, the sentences worth
     showing that refuse nothing (a root that doesn't exist yet, what a mint made, what an
-    answer did); `warnings`, sentences about what the add went ahead without (a contribution
+    answer did); `warnings`, sentences about what the write went ahead without (a contribution
     skipped since it won't load, an answer that failed, each naming the fix);
     `asked`, a line per question not asked, naming the command that sets it later; and
     `answered`, `{module, key, value}` for each answer acted on."""
@@ -98,7 +99,7 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
         contributions: Contributions | None = None, notes_installed: bool | None = None,
         git_timeout: float = GIT_TIMEOUT,
         answers: Mapping[tuple[str, str], str] | None = None,
-        ask: Callable[[Question], str | None] | None = None) -> Added:
+        ask: Callable[[Question], str | None] | None = None) -> Written:
     """Add project `key`; with `create`, mint its root first; then put the contributions'
     questions.
 
@@ -106,13 +107,13 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
     entries are absolute or relative with no `..` part (`rules.expand_dir_path` makes a
     command line's `--dir` absolute). A root left out comes from a contribution's
     default, or the add stops with `Usage`. A contribution that won't load is skipped
-    unless the kind may be its own, and `Added.warnings` names it. `contributions` and
+    unless the kind may be its own, and `Written.warnings` names it. `contributions` and
     `notes_installed` stand in for the installed contributions and for whether notes is
     installed. `git_timeout` bounds a `git` mint's `git init`, in seconds.
 
     `answers` holds answers to the questions, keyed by `(module, key)`; `ask` is called
     with each question that has no preset and no answer there, and returns the answer or
-    None. With neither, nothing is asked and `Added.asked` names each question's command.
+    None. With neither, nothing is asked and `Written.asked` names each question's command.
     """
     contributions = contributions if contributions is not None else _contributions.load()
     planned = _contributions.plan_add(key, kind=kind, root=root, lead=lead,
@@ -121,7 +122,7 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
     if not create:
         project = store.write(planned.insert)
         note = root_note(project.root)
-        return _put_questions(Added(project, [note] if note else [], planned.warnings),
+        return _put_questions(Written(project, [note] if note else [], planned.warnings),
                               contributions, mint=None, answers=answers, ask=ask)
     command = _add_command(planned, notes_root, dirs)
     git = _check_mint(planned)
@@ -134,28 +135,33 @@ def add(key: str, *, root: str | None = None, kind: str = DEFAULT_KIND,
         _amend(exc, f"{exc.reason}; {what}, and is left as it is",
                f"{exc.fix + '; then ' if exc.fix else ''}`{command}` adds its row")
         raise
-    return _put_questions(Added(project, [_made_words(planned, made)], planned.warnings),
+    return _put_questions(Written(project, [_made_words(planned, made)], planned.warnings),
                           contributions, mint=planned.kind.kind.mint, answers=answers, ask=ask)
 
 
-def _put_questions(added: Added, found: Contributions, *, mint: str | None,
+def _put_questions(written: Written, found: Contributions, *, mint: str | None,
                    answers: Mapping[tuple[str, str], str] | None,
-                   ask: Callable[[Question], str | None] | None) -> Added:
-    """`added` with the contributions' questions put and answered for its project, which
-    is written: `mint` is what `--create` made, or None."""
-    project = added.project
-    fields = {"key": project.key, "root": project.root, "kind": project.kind,
-              "lead": project.lead, "notes_root": project.notes_root, "mint": mint}
+                   ask: Callable[[Question], str | None] | None,
+                   changed: list[str] | None = None) -> Written:
+    """Put and answer the questions for a row already written. `mint` is what
+    `--create` made, or None. Only a set passes `changed`."""
+    project = written.project
+    fields: dict[str, object] = {
+        "key": project.key, "root": project.root, "kind": project.kind,
+        "lead": project.lead, "notes_root": project.notes_root, "mint": mint,
+    }
+    if changed is not None:
+        fields["changed"] = changed
     questions, warnings = found.questions(fields)
-    added.warnings.extend(warnings)
+    written.warnings.extend(warnings)
     if not questions:
-        return added
-    settled = found.settle(questions, project, given=answers, ask=ask)
-    added.notes.extend(settled.notes)
-    added.warnings.extend(settled.warnings)
-    added.asked.extend(settled.asked)
-    added.answered.extend(settled.answered)
-    return added
+        return written
+    settled = found.settle(questions, project, given=answers, ask=ask, on_set=changed is not None)
+    written.notes.extend(settled.notes)
+    written.warnings.extend(settled.warnings)
+    written.asked.extend(settled.asked)
+    written.answered.extend(settled.answered)
+    return written
 
 
 def _check_mint(planned: Planned) -> str | None:
@@ -311,7 +317,7 @@ TOPIC = "topic"
 
 
 def promote(slug: str, key: str, *, kind: str = TOPIC, root: str | None = None,
-            create: bool = False, contributions: Contributions | None = None) -> Added:
+            create: bool = False, contributions: Contributions | None = None) -> Written:
     """Make notes' inbox one-off `slug` project `key`, and move its folder to the
     project's notes folder.
 
@@ -414,7 +420,7 @@ def promote(slug: str, key: str, *, kind: str = TOPIC, root: str | None = None,
         if note:
             said.append(note)
     said.append(f"moved {source} to {target}")
-    return Added(project, said, planned.warnings)
+    return Written(project, said, planned.warnings)
 
 
 def _notes():
@@ -500,8 +506,10 @@ _FIELDS = ("root", "kind", "lead", "notes_root", "dirs")
 
 
 def set_fields(key: str, *, contributions: Contributions | None = None,
-               notes_installed: bool | None = None, **changes) -> Project:
-    """Change the named fields of project `key` and return it as it now stands.
+               notes_installed: bool | None = None,
+               answers: Mapping[tuple[str, str], str] | None = None,
+               ask: Callable[[Question], str | None] | None = None, **changes) -> Written:
+    """Change the named fields of project `key`, then put opted-in questions as `add` does.
 
     `changes` holds any of `root`, `kind`, `lead`, `notes_root` and `dirs`; None clears
     `lead` or `notes_root`, and `dirs` maps directory names to a path or None to clear
@@ -511,8 +519,20 @@ def set_fields(key: str, *, contributions: Contributions | None = None,
         raise Usage("nothing to change: name at least one field",
                     "pass --root, --kind, --lead, --no-lead, --notes-root, "
                     "--no-notes-root, --dir or --no-dir")
-    _contributions.plan_set(key, contributions=contributions, notes_installed=notes_installed, **changes)
-    return store.write(lambda conn: store.update(conn, key, **changes))
+    found = contributions if contributions is not None else _contributions.load()
+    _contributions.plan_set(key, contributions=found, notes_installed=notes_installed, **changes)
+
+    def update(conn: sqlite3.Connection) -> tuple[Project, list[str]]:
+        before = store.project(conn, key)
+        after = store.update(conn, key, **changes)
+        changed = [name for name in sorted(changes)
+                   if getattr(before, name) != getattr(after, name)]
+        return after, changed
+
+    project, changed = store.write(update)
+    note = root_note(project.root) if "root" in changes else None
+    return _put_questions(Written(project, [note] if note else []), found, mint=None,
+                          answers=answers, ask=ask, changed=changed)
 
 
 #: What `remove` gives its `record`: the connection of the write it runs in, and the
@@ -621,6 +641,6 @@ def remove_agent(key: str, name: str) -> Project:
     return store.write(lambda conn: store.remove_agent(conn, key, name))
 
 
-__all__ = ["GIT_TIMEOUT", "TOPIC", "Added", "Record", "root_note", "add", "promote",
+__all__ = ["GIT_TIMEOUT", "TOPIC", "Record", "Written", "root_note", "add", "promote",
            "set_fields", "remove", "record_status", "remove_status", "add_agent",
            "remove_agent"]

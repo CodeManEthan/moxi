@@ -1031,12 +1031,12 @@ def test_with_notes_and_no_notes_dir_a_seat_is_pointed_to_nothing(conn, endpoint
 def test_the_lines_answer_at_a_clear_and_not_at_a_compaction(conn, endpoint):
     launch_claude(conn)
     waiting = handoff("lead")
-    other = handoff("planner", "2026-10-28")
-    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) is not None
+    handoff("planner", "2026-10-28")
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == pointer(
+        waiting, "2026-10-29")
     listen_ready.observe(ready("claude", CLAUDE_ID, "r1"))
     cleared = listen_handoff.answer(start("claude", CLEARED_ID, "r1", source="clear"))
-    assert cleared == (pointer(waiting, "2026-10-29") + "\n"
-                       + f"Another seat's handoff: {other} (planner, 2026-10-28)")
+    assert cleared == pointer(waiting, "2026-10-29")
     assert listen_handoff.answer(start("claude", CLEARED_ID, "r1", source="compact")) is None
     assert store.picked(conn, "lead") == []
 
@@ -1052,31 +1052,35 @@ def test_a_clear_in_a_session_that_did_not_claim_the_launch_gets_nothing(conn, e
 def test_a_resume_of_a_held_launch_is_pointed_and_marks_nothing(conn, endpoint):
     launch_claude(conn)
     waiting = handoff("lead")
-    other = handoff("planner", "2026-10-28")
+    handoff("planner", "2026-10-28")
     text = listen_handoff.answer(start("claude", CLAUDE_ID, "r1", source="resume"))
-    assert text == (pointer(waiting, "2026-10-29") + "\n"
-                    + f"Another seat's handoff: {other} (planner, 2026-10-28)")
+    assert text == pointer(waiting, "2026-10-29")
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
     assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1", source="resume")) == text
 
 
-def test_other_seats_lines_follow_the_pointer_newest_first_and_mark_nothing(conn, endpoint):
+def test_each_seat_gets_its_own_pointer_and_start_leaves_the_files_alone(conn, endpoint):
     launch_claude(conn)
     own = handoff("lead", "2026-10-20")
-    others = [handoff(f"seat{n}", f"2026-10-2{n}") for n in range(7, 0, -1)]
-    lines = listen_handoff.answer(start("claude", CLAUDE_ID, "r1")).split("\n")
-    assert lines[0] == pointer(own, "2026-10-20")
-    assert lines[1:6] == [f"Another seat's handoff: {path} (seat{n}, 2026-10-2{n})"
-                          for path, n in zip(others, range(7, 2, -1))]
-    assert lines[6:] == ["\u2026 and 2 more"]
-    assert all(store.picked(conn, f"seat{n}") == [] for n in range(1, 8))
-
-
-def test_a_seat_with_nothing_of_its_own_still_gets_other_seats_lines(conn, endpoint):
-    launch_claude(conn)
     other = handoff("planner")
-    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == (
-        f"Another seat's handoff: {other} (planner, 2026-10-29)")
+    before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in (own, other)}
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == pointer(
+        own, "2026-10-20")
+    event = Event("start", "claude", "hand-1", {"MOXI_COMMS_NAME": "planner"},
+                  source="startup")
+    assert listen_handoff.answer(event) == pointer(other, "2026-10-29")
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in own.parent.iterdir()} == before
+    assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
+
+
+def test_a_seat_with_only_other_seats_handoffs_gets_no_pointer(conn, endpoint):
+    launch_claude(conn)
+    handoff("planner")
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) is None
+    event = Event("start", "claude", "hand-1", {"MOXI_COMMS_NAME": "lead"},
+                  source="startup")
+    assert listen_handoff.answer(event) is None
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
 
 
@@ -1134,14 +1138,12 @@ def test_a_session_started_by_hand_is_shown_its_handoff_and_never_marks_it(conn,
     assert store.picked(conn, "planner") == []
 
 
-def test_a_session_started_by_hand_gets_other_seats_lines_at_a_resume(conn, endpoint):
+def test_a_session_started_by_hand_gets_its_own_pointer_at_a_resume(conn, endpoint):
     waiting = handoff("planner")
-    other = handoff("lead", "2026-10-28")
+    handoff("lead", "2026-10-28")
     event = Event("start", "claude", "hand-1", {"MOXI_COMMS_NAME": "planner"},
                   source="resume")
-    assert listen_handoff.answer(event) == (
-        pointer(waiting, "2026-10-29") + "\n"
-        + f"Another seat's handoff: {other} (lead, 2026-10-28)")
+    assert listen_handoff.answer(event) == pointer(waiting, "2026-10-29")
     assert store.picked(conn, "planner") == [] and store.picked(conn, "lead") == []
 
 
@@ -1153,16 +1155,13 @@ def test_a_session_by_hand_reads_no_store_it_would_have_to_make(endpoint):
     assert not store.path().exists()
 
 
-def test_a_session_without_a_key_gets_every_waiting_handoff_as_another_seats(conn,
-                                                                            endpoint):
+def test_a_session_without_a_key_gets_no_pointer_in_a_shared_handoff_dir(conn, endpoint):
     launch_claude(conn, preset_kind=None, preset_name=None)
-    lead = handoff("lead")
-    planner = handoff("planner", "2026-10-28")
-    lines = [f"Another seat's handoff: {lead} (lead, 2026-10-29)",
-             f"Another seat's handoff: {planner} (planner, 2026-10-28)"]
-    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) == "\n".join(lines)
+    handoff("lead")
+    handoff("planner", "2026-10-28")
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1")) is None
     assert listen_handoff.answer(Event("start", "claude", "x", {"PWD": "/work"},
-                                       source="resume")) == "\n".join(lines)
+                                       source="resume")) is None
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
 
 
