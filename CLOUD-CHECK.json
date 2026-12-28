@@ -1,0 +1,24 @@
+{
+  "tip": "a1366183f54e74be5c7f03d53d86b762a777217e",
+  "base": "e04ed8b1ef6833388bdb3f28f05a776c92195097",
+  "command": "uv run --locked moxi-dev check --base e04ed8b1ef6833388bdb3f28f05a776c92195097",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9,
+    "slots": 0
+  },
+  "duration_s": 1743.4,
+  "failure_text": {
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal": "\ntests/test_live_runs.py:208: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function test_a_hook_a_signal_ends_is_logged_as_that_signal.<locals>.<lambda> at 0x7f3e3a59bc40>\ntimeout = 20.0, what = 'the hooks log line'\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the hooks log line"
+  },
+  "notes": "git 2.43.0 is older than 2.54 (git-core PPA blocked); Chromium linked from /opt/pw-browsers 1243 as 1248, browser tests ran. Only failure (slots hooks-log wait timeout) passed its rerun alone; memory not capped (no systemd user manager)."
+}
