@@ -764,6 +764,10 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         if want.state is not None or step is None:
             rows.append(planner.row(want))
             continue
+        if planner.holds_shared_skill(step):
+            # The plan knows the skill stands here. Applying this keep would claim it.
+            rows.append(planner.row(want))
+            continue
         in_the_way = step.action == "refuse" and step.cause == "occupant"
         if step.action == "refuse" and step.cause == "tracked" and _claimed(claims, want):
             rows.append(planner.row(want, reason=_tracked_refusal(step.target)))

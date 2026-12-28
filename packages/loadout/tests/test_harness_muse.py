@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 
 import loadout_kit as kit
@@ -278,29 +279,63 @@ def test_project_muse_agents_are_copies_and_warn_when_antigravity_is_present(loa
     assert target.is_file() and not target.is_symlink()
 
 
-def test_project_held_shared_skill_survives_disable_remove_and_uninstall(project_skills, loadout):
+@pytest.mark.parametrize("harnesses", [
+    ("codex",), ("muse",), ("codex", "muse"), ("claude", "codex", "muse"),
+    ("codex", "muse", "pi"),
+])
+def test_project_held_shared_skill_survives_disable_remove_and_uninstall(
+        project_skills, loadout, harnesses):
     root, select = project_skills
-    select("codex", "muse", "pi")
+    select(*harnesses)
     held = kit.skill(root / ".agents" / "skills", "review") / "SKILL.md"
-    original = held.read_bytes()
     # The project's held copy is the source, without a same-named file in loadout.
     (loadout / "skills" / "review" / "SKILL.md").unlink()
     (loadout / "skills" / "review").rmdir()
-    out = install.install()
-    assert out.code == 0, out.text()
-    for name in ("codex", "muse"):
-        row = _project_rows(out)[name]
-        assert row.state == "ok" and row.target == str(held.parent)
-    writes.disable("skill:review@codex", project=str(root))
-    off = _project_rows(install.install())["codex"]
+    key = place.target_key(held.parent)
+
+    def snapshot(project_dir):
+        return {p.relative_to(project_dir): (
+            p.lstat().st_mtime_ns, os.readlink(p) if p.is_symlink()
+            else p.read_bytes() if p.is_file() else None,
+        ) for p in project_dir.rglob("*")}
+
+    def check(out, *, before=False):
+        if not before:
+            assert out.code == 0, out.text()
+        rows = _project_rows(out)
+        for name in set(harnesses) & {"codex", "muse"}:
+            row = rows[name]
+            assert row.state == "ok" and row.target == str(held.parent)
+            assert row.reason == f"{name} reads this project skill at {held.parent}"
+
+    original = snapshot(held.parent.parent)
+    check(install.status(), before=True)
+    for repeat in range(3):
+        check(install.install())
+        status = install.status()
+        check(status)
+        assert all(place.target_key(s.path) != key for s in status.strays)
+        assert key not in ledger.read()["placed"]
+        assert key not in place.placed_targets()
+        assert not (root / ".codex" / "skills").exists()
+        assert snapshot(held.parent.parent) == original
+        if repeat == 0:
+            first = snapshot(root)
+        else:
+            assert snapshot(root) == first
+
+    disabled = "codex" if "codex" in harnesses else "muse"
+    writes.disable(f"skill:review@{disabled}", project=str(root))
+    off = _project_rows(install.install())[disabled]
     assert off.state == "off" and str(held) in off.reason
+    assert snapshot(held.parent.parent) == original
     writes.remove("skill", "review", project=str(root))
     assert install.install(Scope(item=("skill", "review"))).code == 0
-    assert held.read_bytes() == original and not (held.parent / place.MARK).exists()
-    select("codex", "muse", "pi")
+    assert snapshot(held.parent.parent) == original
+    select(*harnesses)
     assert install.install().code == 0
     assert teardown.teardown(say=lambda _: None) == 0
-    assert held.read_bytes() == original
+    assert snapshot(held.parent.parent) == original
     assert not (root / ".pi" / "skills" / "review").exists()
 
 

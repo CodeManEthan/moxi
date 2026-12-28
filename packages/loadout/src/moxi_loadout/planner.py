@@ -1266,6 +1266,15 @@ def placed_row(want: Want) -> Row:
     return row(want, *_standing(want))
 
 
+def holds_shared_skill(step) -> bool:
+    """Whether a keep step points to the project's own skill in its shared folder."""
+    from moxi.place import HELD_IN_PLACE
+
+    item = step.item
+    return (item.kind == "skill" and step.reason == HELD_IN_PLACE and item.root is not None
+            and item.dest == item.root / _SHARED_SKILLS / item.name)
+
+
 def places(want: Want, *, forced: bool = False) -> bool:
     """Whether applying `want`'s step places (or keeps) a placement of loadout's at its
     target: an `add`, an `update`, a `keep` (but never a target held in place), and with
@@ -1359,4 +1368,4 @@ def exit_code(codes: Iterable[int]) -> int:
 __all__ = ["OWNER", "STATES", "FINE", "CAUSES", "Resolution", "resolve_key", "Want", "Row", "Plan",
            "Scope", "build", "run", "state_of", "row", "placed_row", "removal_row", "rows", "sourced_rows",
            "exit_code",
-           "places", "replaceable", "target_of", "placed_states", "edited"]
+           "holds_shared_skill", "places", "replaceable", "target_of", "placed_states", "edited"]
