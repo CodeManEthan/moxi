@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import loadout_kit as kit
 import pytest
+from moxi_dev.testing import toml_string
 
-from moxi import paths
+from moxi import config, paths, place
 
-from moxi_loadout import borrowed, globalfile, harness, install
-from moxi_loadout.planner import Scope
+from moxi_loadout import borrowed, globalfile, harness, install, ledger, takes, teardown, writes
+from moxi_loadout.planner import Resolution, Scope
 
 
 @pytest.fixture
@@ -30,6 +32,232 @@ def _settings(data):
 
 def _rows(outcome):
     return {(r.kind, r.name): r for r in outcome.rows if r.harness == "muse"}
+
+
+@pytest.fixture
+def project_skills(loadout, tmp_path):
+    root = tmp_path / "app"
+    root.mkdir()
+    _settings({})
+
+    def select(*names, disabled=""):
+        kit.manifest(loadout, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                              f'disabled = [{disabled}]\n'
+                              f'[skill.review]\nharnesses = {json.dumps(names)}\n')
+
+    return root, select
+
+
+def _project_rows(outcome, kind="skill", name="review"):
+    return {r.harness: r for r in outcome.rows if (r.kind, r.name) == (kind, name)
+            and r.state != "stale"}
+
+
+@pytest.mark.parametrize("harnesses, relative", [
+    (("claude", "muse"), ".claude"),
+    (("claude", "codex", "muse"), ".codex"),
+    (("muse",), ".agents"),
+])
+def test_muse_uses_one_project_skill_location(project_skills, harnesses, relative):
+    root, select = project_skills
+    select(*harnesses)
+    target = root / relative / "skills" / "review"
+    for outcome in (install.install(), install.status()):
+        assert outcome.code == 0, outcome.text()
+        row = _project_rows(outcome)["muse"]
+        assert row.state == "ok" and row.target == str(target)
+    assert (target / "SKILL.md").is_file()
+    assert (root / ".agents" / "skills" / "review").exists() == (relative == ".agents")
+    if relative == ".agents":
+        assert (target / place.MARK).is_file()
+
+
+@pytest.mark.parametrize("toward_shared", [True, False])
+@pytest.mark.parametrize("obstacle", ["clear", "occupant", "cutoff", "scope", "lost-record",
+                                      "update"])
+def test_project_skill_moves_wait_for_a_copy_found_standing(
+        project_skills, loadout, monkeypatch, toward_shared, obstacle):
+    if obstacle == "update":
+        config.set_value("moxi", "skills.form", "copy", by="test")
+    root, select = project_skills
+    shared = root / ".agents" / "skills" / "review"
+    codex = root / ".codex" / "skills" / "review"
+    old, new = (codex, shared) if toward_shared else (shared, codex)
+    before, after = (("codex", "muse"), ("muse",)) if toward_shared else (
+        ("muse",), ("codex", "muse"))
+    select(*before)
+    assert install.install().code == 0
+    assert (old / "SKILL.md").is_file() and not new.exists()
+    select(*after)
+    scoped = Scope(projects=(str(root),), item=("skill", "review"))
+    if obstacle == "occupant":
+        new.parent.mkdir(parents=True, exist_ok=True)
+        new.write_text("My file", encoding="utf-8")
+        refused = install.install(scoped)
+        assert refused.code != 0 and new.read_text(encoding="utf-8") == "My file"
+        assert (old / "SKILL.md").is_file()
+        new.unlink()
+    if obstacle == "cutoff":
+        def cutoff(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(place, "_place", cutoff)
+            with pytest.raises(KeyboardInterrupt):
+                install.install(scoped)
+        assert (old / "SKILL.md").is_file() and not new.exists()
+    if obstacle == "scope":
+        assert install.install(Scope(user=True)).code == 0
+        assert (old / "SKILL.md").is_file() and not new.exists()
+    if obstacle == "lost-record":
+        data = ledger.read()
+        del data["placed"][place.target_key(old)]
+        ledger.write(data)
+    first = install.install(scoped)
+    assert first.code == 0, first.text()
+    assert (old / "SKILL.md").is_file() and (new / "SKILL.md").is_file()
+    assert _project_rows(first)["muse"].target == str(shared)
+    if obstacle == "update":
+        kit.skill(loadout / "skills", "review", "Updated instructions.\n")
+        assert install.install(scoped).code == 0
+        assert (old / "SKILL.md").is_file()
+    second = install.install(scoped)
+    assert second.code == 0, second.text()
+    assert not old.exists() and (new / "SKILL.md").is_file()
+    assert _project_rows(second)["muse"].target == str(new)
+    assert not any(line.startswith(("placed ", "updated ", "removed "))
+                   for line in install.install(scoped).lines)
+
+
+def test_antigravity_keeps_one_shared_copy_for_all_three_project_skill_rows(
+        project_skills, monkeypatch):
+    root, select = project_skills
+    monkeypatch.setitem(takes.ROWS, "antigravity", replace(takes.ROWS["muse"],
+                        name="antigravity", presence_dirs=(), global_form=None))
+    config.set_value("loadout", "project_folders", {
+        "antigravity": {"skills": ".agents/skills"},
+        "codex": {"skills": ".codex/skills"},
+        "muse": {"skills": ".agents/skills"},
+        "pi": {"skills": ".pi/skills"},
+    }, by="test")
+    select("codex", "muse", "antigravity", "pi")
+    target = root / ".agents" / "skills" / "review"
+    out = install.install()
+    assert out.code == 0, out.text()
+    rows = _project_rows(out)
+    for name in ("antigravity", "codex", "muse"):
+        assert rows[name].state == "ok" and rows[name].target == str(target)
+    assert (target / place.MARK).is_file()
+    assert (root / ".pi" / "skills" / "review" / "SKILL.md").is_file()
+    assert not (root / ".codex" / "skills" / "review").exists()
+    assert set(ledger.read()["placed"]) == {
+        place.target_key(target), place.target_key(root / ".pi" / "skills" / "review")}
+
+
+def test_codex_reads_the_shared_skill_an_absent_muse_carries(loadout, project_skills):
+    root, _ = project_skills
+    section = f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+    kit.manifest(loadout, section + 'disabled = ["skill:review@claude", "skill:review@codex"]\n')
+    assert install.install().code == 0
+    shared = root / ".agents" / "skills" / "review"
+    assert (shared / place.MARK).is_file()
+    _settings({}).unlink()
+    kit.manifest(loadout, section)
+    result = install.install()
+    assert result.code == 0, result.text()
+    rows = _project_rows(result)
+    assert "muse" not in rows and rows["codex"].target == str(shared)
+    assert not (root / ".codex" / "skills" / "review").exists()
+    assert ledger.read()["placed"][place.target_key(shared)]["harness"] == "muse"
+
+
+def test_a_scope_for_one_project_section_keeps_the_other_sections_skill(loadout, tmp_path):
+    root = tmp_path / "app"
+    root.mkdir()
+
+    def resolve(_key):
+        return Resolution(str(root))
+
+    only_muse = ('[project.app-muse]\nskills = ["review"]\n'
+                 'disabled = ["skill:review@codex"]\n')
+    only_codex = ('[project.app-codex]\nskills = ["review"]\n'
+                  'disabled = ["skill:review@muse"]\n')
+    both = '[skill.review]\nharnesses = ["codex", "muse"]\n'
+    kit.manifest(loadout, only_muse + both)
+    assert install.install(resolver=resolve).code == 0
+    shared = root / ".agents" / "skills" / "review" / "SKILL.md"
+    codex = root / ".codex" / "skills" / "review" / "SKILL.md"
+    kit.manifest(loadout, only_muse + only_codex + both)
+    assert install.install(Scope(projects=("app-codex",)), resolver=resolve).code == 0
+    assert shared.is_file() and codex.is_file()
+    assert install.install(Scope(projects=("app-muse",)), resolver=resolve).code == 0
+    assert not shared.exists() and codex.is_file()
+    record = ledger.read()["placed"][place.target_key(codex.parent)]
+    assert (record["section"], record["harness"]) == ("app-codex", "codex")
+
+
+@pytest.mark.parametrize("act", ["disable", "remove", "uninstall"])
+def test_the_last_want_releases_a_managed_shared_skill(project_skills, act):
+    root, select = project_skills
+    select("muse")
+    assert install.install().code == 0
+    shared = root / ".agents" / "skills" / "review" / "SKILL.md"
+    assert shared.is_file()
+    if act == "uninstall":
+        assert teardown.teardown(say=lambda _: None) == 0
+    else:
+        if act == "disable":
+            writes.disable("skill:review@muse", project=str(root))
+        else:
+            writes.remove("skill", "review", project=str(root))
+        assert install.install(Scope(projects=(str(root),), item=("skill", "review"))).code == 0
+    assert not shared.exists()
+
+
+def test_project_muse_agents_are_copies_and_warn_when_antigravity_is_present(loadout, tmp_path):
+    from moxi.harnesses import config_dir
+
+    root = tmp_path / "app"
+    root.mkdir()
+    config.set_value("moxi", "skills.form", "link", by="test")
+    agy_dir = config_dir("antigravity")
+    agy_dir.mkdir(parents=True, exist_ok=True)
+    (agy_dir / "settings.json").write_text("{}", encoding="utf-8")
+    kit.agent(loadout / "agents" / "helper.md", "helper")
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nagents = ["helper"]\n'
+                          '[agent.helper]\nharnesses = ["muse"]\n')
+    target = root / ".agents" / "agents" / "helper.md"
+    for out in (install.install(), install.status()):
+        assert out.code == 0, out.text()
+        row = _project_rows(out, "agent", "helper")["muse"]
+        assert row.state == "partly" and "Antigravity" in row.reason
+    assert target.is_file() and not target.is_symlink()
+
+
+def test_project_held_shared_skill_survives_disable_remove_and_uninstall(project_skills, loadout):
+    root, select = project_skills
+    select("codex", "muse", "pi")
+    held = kit.skill(root / ".agents" / "skills", "review") / "SKILL.md"
+    original = held.read_bytes()
+    # The project's held copy is the source, without a same-named file in loadout.
+    (loadout / "skills" / "review" / "SKILL.md").unlink()
+    (loadout / "skills" / "review").rmdir()
+    out = install.install()
+    assert out.code == 0, out.text()
+    for name in ("codex", "muse"):
+        row = _project_rows(out)[name]
+        assert row.state == "ok" and row.target == str(held.parent)
+    writes.disable("skill:review@codex", project=str(root))
+    off = _project_rows(install.install())["codex"]
+    assert off.state == "off" and str(held) in off.reason
+    writes.remove("skill", "review", project=str(root))
+    assert install.install(Scope(item=("skill", "review"))).code == 0
+    assert held.read_bytes() == original and not (held.parent / place.MARK).exists()
+    select("codex", "muse", "pi")
+    assert install.install().code == 0
+    assert teardown.teardown(say=lambda _: None) == 0
+    assert held.read_bytes() == original
+    assert not (root / ".pi" / "skills" / "review").exists()
 
 
 def _global(loadout, mode, text):

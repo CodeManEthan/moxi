@@ -217,7 +217,7 @@ def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path
     """loadout's Codex skills placed in `~/.agents/skills` and a project's `.agents/skills`
     (the folders the defaults named before) move to the new ones at the next install; a
     skill there that loadout didn't place is left alone."""
-    from moxi import config
+    from moxi import config, place
 
     home = Path(os.environ["HOME"])
     root = project(tmp_path)
@@ -227,19 +227,20 @@ def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path
     config.set_value("moxi", "harnesses", [
         {"name": "claude", "skills": "", "agents": ""},
         {"name": "codex", "skills": "~/.agents/skills", "agents": ""}], by="test")
-    config.set_value("loadout", PROJECT_DIRS,
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
-    assert install.install().code == 0
     old_user, old_project = home / ".agents" / "skills", root / ".agents" / "skills"
+    assert install.install(Scope(user=True)).code == 0
+    old = place.Item(lo / "skills" / "deploy", "codex", "deploy", dest=old_project / "deploy")
+    assert place.apply(place.plan("loadout", [old])[:1])
     assert kit.placed(old_user / "review") and kit.placed(old_project / "deploy")
     theirs = kit.skill(old_user, "theirs")
     config.unset("moxi", "harnesses", by="test")
-    config.unset("loadout", PROJECT_DIRS, by="test")
     out = install.install()
     assert out.code == 0, out.text()
     assert kit.placed(kit.codex_skills() / "review", lo / "skills" / "review")
     assert kit.placed(root / ".codex" / "skills" / "deploy")
     assert not os.path.lexists(old_user / "review")
+    assert os.path.lexists(old_project / "deploy")
+    assert install.install().code == 0
     assert not os.path.lexists(old_project / "deploy")
     assert (theirs / "SKILL.md").is_file()
     targets = {Path(t) for t in kit.core_ledger()["loadout"]["placed"]}
@@ -283,10 +284,10 @@ def test_a_codex_project_dir_set_by_hand_is_kept(lo, tmp_path):
     root = project(tmp_path)
     kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
     config.set_value("loadout", PROJECT_DIRS,
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
+                     {"codex": {"skills": ".codex/team/skills"}}, by="test")
     assert install.install().code == 0
-    assert kit.placed(root / ".agents" / "skills" / "review")
-    assert not os.path.lexists(root / ".codex")
+    assert kit.placed(root / ".codex" / "team" / "skills" / "review")
+    assert not os.path.lexists(root / ".codex" / "skills")
     assert set(states(install.status()).values()) == {"ok"}
 
 

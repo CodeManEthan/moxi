@@ -20,8 +20,9 @@ Rule: loadout always plans the whole manifest; what it applies may be less.
 Sources: an item's own `source` key wins; else `<folder>/skills/<n>/`, or
 `<folder>/agents/<n>.md` or `<folder>/agents/<n>.toml`; else, in a project section, the
 project's own copy in Claude's project folder for the kind, or for an agent its own
-`<n>.toml` in Codex's project folder (held: placed from where it is, and nothing is
-placed onto it). A copy loadout placed there itself (under a copy form) is not the
+`<n>.toml` in Codex's project folder, or its own skill in `.agents/skills` (held:
+placed from where it is, and nothing is placed onto it). A copy loadout placed
+there itself (under a copy form) is not the
 project's own. An item found both in the folder and held, or an agent found in both
 forms (in the folder, or the project's own), is a clash, not an order. A missing or
 symlinked source, a frontmatter (or `.toml`) `name` that differs, or a clash is
@@ -61,12 +62,12 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import convert, ledger, muse_agents, takes
+from moxi_loadout import borrowed, convert, ledger, muse_agents, takes
 from moxi_loadout.manifest import USER, Manifest, Section, is_module_skill
 
 OWNER = "loadout"
@@ -80,6 +81,8 @@ FINE = ("ok", "partly", "off")
 STATE_CODES = {"bad-source": ERROR, "missing": ERROR, "stale": ERROR, "blocked": REFUSED,
                "modified": REFUSED, "would-commit": REFUSED}
 _KIND_DIRS = {"skill": "skills", "agent": "agents"}
+_SHARED_SKILLS = Path(takes.PROJECT_SHARED_SKILLS)
+_MUSE_SKILL_DIRS = tuple(Path(path) for path in takes.MUSE_PROJECT_SKILL_DIRS.values())
 #: The kind and name a want of the global file carries, in `if-absent` mode.
 GLOBAL_KIND = "global"
 
@@ -154,6 +157,8 @@ class Want:
     inactive: str = ""
     #: The Claude file that supplies Grok's shared text in if-absent mode.
     borrowed_global: Path | None = None
+    #: A project skill served by a shared or another harness's copy.
+    borrowed_skill: Path | None = None
     #: The placer still records Grok's global file, which was edited at its target.
     edited_placement: bool = False
 
@@ -237,6 +242,8 @@ class Plan:
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
     #: agents}`, each relative to a project's root.
     project_dirs: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Project skill wants grouped by their physical project root and item name.
+    project_skills: dict[tuple[Path, str], list[Want]] = field(default_factory=dict)
     #: The harnesses that aren't present, which get only the items that name them
     #: (`moxi_loadout.presence`), and the scope of the run the plan is for.
     absent: frozenset[str] = frozenset()
@@ -255,6 +262,27 @@ class Plan:
     def record(self, step) -> dict | None:
         return self.ledger["placed"].get(str(step.target))
 
+    def skill_project(self, step) -> tuple[Path, str] | None:
+        """The project of a removal, also when only the core placer records it."""
+        from moxi.place import target_key
+
+        if step.item.kind != "skill" or step.item.dest is None:
+            return None
+        name = step.item.name
+        record = self.record(step)
+        if record is not None:
+            root = self.roots.get(record.get("section"))
+            return (Path(root).resolve(), name) if root is not None else None
+        native = self.project_dirs.get(step.item.harness, {}).get("skills")
+        skill_dirs = [_SHARED_SKILLS, *_MUSE_SKILL_DIRS]
+        if native is not None:
+            skill_dirs.append(Path(native))
+        for root in self.roots.values():
+            real = Path(root).resolve()
+            if str(step.target) in {target_key(real / d / name) for d in skill_dirs}:
+                return real, name
+        return None
+
     def stands(self, step) -> bool:
         """Whether the placement the placer would take out in `step` is left as it is,
         since its harness isn't present (`presence.stands`)."""
@@ -262,10 +290,39 @@ class Plan:
 
         if step.item.harness not in self.absent:
             return False
+        if self.skill_project(step) is not None \
+                and self.manifest.harnesses("skill", step.item.name) is not None:
+            return False
         r = self.record(step)
-        return r is None or presence.stands(self.manifest, self.scope, r.get("section"),
-                                            str(r.get("kind")), str(r.get("item")),
-                                            step.item.harness)
+        if r is None:
+            project = self.skill_project(step)
+            if project is None:
+                return True
+            root, name = project
+            return any(Path(path).resolve() == root and presence.stands(
+                self.manifest, self.scope, section, "skill", name, step.item.harness)
+                for section, path in self.roots.items())
+        return presence.stands(self.manifest, self.scope, r.get("section"),
+                               str(r.get("kind")), str(r.get("item")), step.item.harness)
+
+    def waits_for_skill(self, step) -> bool:
+        """A project skill's old path can go once every replacement already stands."""
+        from moxi.place import target_key
+
+        key = self.skill_project(step)
+        if key is None:
+            return False
+        root, name = key
+        shared = str(step.target) == target_key(root / _SHARED_SKILLS / name)
+        if shared:
+            readers = takes.PROJECT_SHARED_SKILL_READERS
+        else:
+            readers = {step.item.harness}
+            if str(step.target) in {target_key(root / d / name) for d in _MUSE_SKILL_DIRS}:
+                readers.add("muse")
+        return any(w.harness in readers and w.state != "off"
+                   and (w.step is None or w.step.action != "keep" or w.inactive)
+                   for w in self.project_skills.get(key, ()))
 
 
 @dataclass(frozen=True)
@@ -339,8 +396,12 @@ def build(manifest: Manifest, machine, data: dict, *,
             for name in section.names(kind):
                 harnesses = manifest.harnesses(kind, name)
                 for harness in (given if harnesses is None else harnesses):
-                    plan.wants.append(_want(plan, machine, section, root, kind, name,
-                                            harness, user_skills))
+                    want = _want(plan, machine, section, root, kind, name, harness, user_skills)
+                    plan.wants.append(want)
+                    if kind == "skill" and root is not None and not want.module:
+                        key = Path(root).resolve(), name
+                        plan.project_skills.setdefault(key, []).append(want)
+    _route_project_skills(plan)
     for (agents_dir, user), wants in muse_agent_dirs(plan).items():
         reason = _muse_agent_link(agents_dir, user=user, replace_own=True)
         if not reason:
@@ -578,16 +639,36 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                           "(the setting project_folders)", REFUSED, filename=filename)
         dest = Path(root) / project_dir / filename
     if harness == "muse" and kind == "skill":
-        problem = _muse_skill(want, fields, dest, root=root)
-        if problem:
+        if problem := _muse_skill(want, fields, dest if root is None else None):
             return _carry(plan, want, "blocked", problem, REFUSED,
                           filename=filename, root=root, machine=machine)
     from moxi.place import Item
 
-    form = "copy" if harness == "muse" and kind == "agent" else None
+    shared = root is not None and dest is not None \
+        and dest.relative_to(root).parts[0] == ".agents"
+    form = "copy" if shared or (harness == "muse" and kind == "agent") else None
     want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held, form=form,
                      root=Path(root) if held else None)
+    if harness == "muse" and kind == "agent" and shared and _antigravity_present():
+        warning = "Antigravity can read this project agent and may hang on Muse's tools."
+        want.partly = " ".join(filter(None, (want.partly, warning)))
     return want
+
+
+def _antigravity_present() -> bool:
+    from moxi import harnesses
+
+    for path in (harnesses.config_dir("antigravity"), harnesses.own_dir("antigravity")):
+        if path is None:
+            continue
+        try:
+            if next(path.iterdir(), None) is not None:
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
 
 
 def muse_agent_dirs(plan: Plan) -> dict[tuple[Path, bool], list[Want]]:
@@ -678,15 +759,135 @@ def _module_want(plan: Plan, want: Want, user_skills) -> Want:
     return want
 
 
-def _muse_skill(want: Want, fields: Mapping, dest: Path | None, *,
-                root: Path | None = None) -> str:
-    from moxi_loadout import borrowed
-
+def _muse_skill(want: Want, fields: Mapping, dest: Path | None) -> str:
     if not borrowed.skill_has_description(fields):
         return f"Muse needs a description. Add one to {want.source / 'SKILL.md'}."
     if dest is not None:
-        want.inactive = borrowed.muse_skill_off(dest / "SKILL.md", root=root)
+        want.inactive = borrowed.muse_skill_off(dest / "SKILL.md")
     return ""
+
+
+def _route_project_skills(plan: Plan) -> None:
+    """Choose one shared copy, or Muse's first readable native project copy."""
+    from moxi import place
+
+    for (root, name), wants in plan.project_skills.items():
+        shared = root / _SHARED_SKILLS / name
+        viable = [w for w in wants if w.item is not None]
+        if not viable:
+            continue
+        later_copy = None
+        native = {place.target_key(w.item.dest): w.item for w in viable
+                  if w.harness in takes.MUSE_PROJECT_SKILL_DIRS}
+        for skill_dir in _MUSE_SKILL_DIRS:
+            path = root / skill_dir / name
+            source = _project_copy(plan, path, name, description=True)
+            if source or place.target_key(path) in native:
+                later_copy = path, source
+                break
+        personal = _project_copy(plan, shared, name)
+        share = personal or any(w.harness == "antigravity" for w in viable) \
+            or (later_copy is None and any(w.harness == "muse" for w in viable))
+        carried = not share and _carried_shared_skill(plan, wants, shared)
+        for want in viable:
+            item = want.item
+            if carried and want.harness in takes.PROJECT_SHARED_SKILL_ALIASES:
+                want.borrowed_skill = shared
+                want.carried = (replace(item, dest=shared),)
+                want.item = None
+                if want.harness == "muse":
+                    want.inactive = borrowed.muse_skill_off(shared / "SKILL.md", root=root)
+                want.state, want.reason, want.code = _standing(want)
+                continue
+            use_shared = share and want.harness in takes.PROJECT_SHARED_SKILL_ALIASES
+            if use_shared:
+                item = replace(item, dest=shared, form="copy")
+                if personal:
+                    item = replace(item, source=shared, held=True, root=root)
+            elif want.harness == "muse":
+                dest, held = later_copy
+                item = replace(item, dest=dest, form=None)
+                if held:
+                    item = replace(item, source=dest, held=True, root=root)
+                else:
+                    item = replace(native[place.target_key(dest)], harness=want.harness)
+            elif item.dest == shared:
+                item = replace(item, dest=root / f".{want.harness}" / "skills" / name, form=None)
+            if want.harness == "muse":
+                if personal and use_shared and not _project_copy(
+                        plan, shared, name, description=True):
+                    want.state, want.code = "blocked", REFUSED
+                    want.reason = f"Muse needs a description. Add one to {shared / 'SKILL.md'}."
+                    want.borrowed_skill = shared
+                    want.item = None
+                    continue
+                want.inactive = borrowed.muse_skill_off(item.dest / "SKILL.md", root=root)
+            if (use_shared and (want.harness == "codex" or personal)) \
+                    or (want.harness == "muse" and not use_shared):
+                want.borrowed_skill = item.dest
+            want.item = item
+
+
+def _carried_shared_skill(plan: Plan, wants: list[Want], shared: Path) -> bool:
+    """A refused or absent harness still keeps its managed shared copy."""
+    from moxi.place import target_key
+
+    from moxi_loadout import presence
+
+    fields = _skill_fields(shared)
+    if fields.get("name") != shared.name or not borrowed.skill_has_description(fields):
+        return False
+    key = target_key(shared)
+    if any(item.dest is not None and target_key(item.dest) == key
+           for want in wants for item in want.carried):
+        return True
+    record = plan.ledger["placed"].get(key, {})
+    harness = record.get("harness")
+    return harness in plan.absent and presence.stands(
+        plan.manifest, plan.scope, record.get("section"), "skill", shared.name, harness)
+
+
+def _skill_fields(skill_dir: Path) -> Mapping:
+    try:
+        fields, _ = convert.read(skill_dir / "SKILL.md")
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return fields
+
+
+def _project_copy(plan: Plan, path: Path, name: str, *, description: bool = False) -> bool:
+    """A skill held by the project, outside the placer's ownership."""
+    from moxi import place
+
+    if not path.is_dir() or path.is_symlink() or path.is_junction() \
+            or place.target_key(path) in plan.ledger["placed"] \
+            or _copied_by_loadout(plan, path):
+        return False
+    fields = _skill_fields(path)
+    return fields.get("name") == name and (
+        not description or borrowed.skill_has_description(fields))
+
+
+def read_project_skill(plan: Plan, row: Row) -> Row:
+    """During a move back to native folders, the shared copy still gets read."""
+    if row.kind != "skill" or row.harness not in takes.PROJECT_SHARED_SKILL_ALIASES \
+            or row.target is None \
+            or row.state not in ("ok", "off"):
+        return row
+    root = plan.roots.get(row.scope)
+    if root is None:
+        return row
+    root = Path(root).resolve()
+    shared = root / _SHARED_SKILLS / row.name
+    if Path(row.target) == shared:
+        return row
+    fields = _skill_fields(shared)
+    if fields.get("name") != row.name or not borrowed.skill_has_description(fields):
+        return row
+    inactive = (borrowed.muse_skill_off(shared / "SKILL.md", root=root)
+                if row.harness == "muse" else "")
+    return replace(row, target=str(shared), state="off" if inactive else "ok",
+                   reason=inactive or f"{row.harness} reads this project skill at {shared}")
 
 
 def _own_dest(plan: Plan, harness: str, kind: str, filename: str) -> Path | None:
@@ -756,12 +957,16 @@ def _theirs(machine, root, kind, name) -> list[Path]:
     if root is None:
         return []
     out = []
+    if kind == "skill":
+        shared = Path(root) / _SHARED_SKILLS / name
+        if (shared / "SKILL.md").is_file():
+            out.append(shared)
     for row in takes.ROWS.values():
         suffix = row.source_suffixes.get(kind)
         project_dir = machine.project_dirs.get(row.name, {}).get(_KIND_DIRS[kind])
         if suffix is not None and project_dir is not None:
             out.append(Path(root) / project_dir / (name + suffix))
-    return out
+    return list(dict.fromkeys(out))
 
 
 def _copied_by_loadout(plan: Plan, path: Path) -> bool:
@@ -887,20 +1092,35 @@ def run(plan: Plan, *, git_seconds: float | None = None) -> Plan:
     from moxi import place
 
     items, owners = [], []
+    shared: dict[str, list[Want]] = {}
     for want in plan.wants:
         if want.item is not None:
-            items.append(want.item)
-            owners.append(want)
+            if not want.section.is_user and want.kind == "skill" and want.item.dest is not None:
+                shared.setdefault(place.target_key(want.item.dest), []).append(want)
+            else:
+                items.append(want.item)
+                owners.append([want])
+    for wants in shared.values():
+        first = min(wants, key=lambda w: (
+            w.borrowed_skill is not None, not plan.scope.covers(w.scope, w.kind, w.name)))
+        items.append(first.item)
+        owners.append(wants)
+    named = set(shared)
     for want in plan.wants:
         for item in want.carried:
+            if item.kind == "skill" and item.dest is not None and not want.section.is_user:
+                key = place.target_key(item.dest)
+                if key in named:
+                    continue
+                named.add(key)
             items.append(item)
-            owners.append(None)
+            owners.append([])
     steps = place.plan(OWNER, items, git_s=git_seconds)
-    for want, step in zip(owners, steps[:len(items)]):
-        if want is not None:
+    for wants, step in zip(owners, steps[:len(items)]):
+        for want in wants:
             want.step = step
     plan.removals = [s for s in steps[len(items):]
-                     if s.action == "remove" and not plan.stands(s)]
+                     if s.action == "remove" and not plan.stands(s) and not plan.waits_for_skill(s)]
     adoptable = _adoptable(plan)
     states: dict[str, str] | None = None
     for want in plan.wants:
@@ -1018,6 +1238,8 @@ def _standing(want: Want) -> tuple[str, str, int]:
     doesn't hold."""
     if want.inactive:
         return "off", want.inactive, 0
+    if want.borrowed_skill is not None:
+        return "ok", f"{want.harness} reads this project skill at {want.borrowed_skill}", 0
     return ("partly", want.partly, 0) if want.partly else ("ok", "", 0)
 
 
@@ -1062,6 +1284,8 @@ def replaceable(want: Want) -> bool:
 def target_of(want: Want) -> str | None:
     if want.borrowed_global is not None:
         return str(want.borrowed_global)
+    if want.borrowed_skill is not None:
+        return str(want.borrowed_skill)
     return None if want.step is None or want.step.target is None else str(want.step.target)
 
 

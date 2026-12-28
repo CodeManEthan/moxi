@@ -214,7 +214,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                 run.lines.append(line)
     blocks = planner.muse_agent_blocks(plan)
     sourced = [(_muse_agent_row(r, blocks), src) for r, src in sourced]
-    rows = _borrowed_off(plan, [r for r, _ in sourced])
+    rows = _borrowed_off(plan, [planner.read_project_skill(plan, r) for r, _ in sourced])
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
                for r in rows):
@@ -754,6 +754,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     mine = {str(p.path) for p in place.status(planner.OWNER)}
     plain, forced, seeded = [], [], []
+    left = []
     replaced: set[int] = set()   # the seeded wants `--replace` places over an occupant
     for want in in_scope:
         step = want.step
@@ -779,7 +780,10 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                 or want.same_as_source):
             forced.append(step)
         else:
-            rows.append(planner.row(want))
+            left.append(want)
+    plain = list(dict.fromkeys(plain))
+    forced = list(dict.fromkeys(forced))
+    rows.extend(planner.row(w) for w in left if w.step not in forced)
     touched |= _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
                       rows, say)
     removes = [s for s in plan.removals if _remove_in_scope(plan, s, scope)]
@@ -808,6 +812,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
             continue
         rows.append(planner.row(want, "ok", ""))
 
+    reported = set()
     for want in in_scope:
         step = want.step
         if want is early:
@@ -820,9 +825,10 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         if step in plain or step in forced:
             target = str(step.target)
             if target in done:
-                if step.action != "keep":
+                if step.action != "keep" and target not in reported:
                     verb = "updated" if step.action == "update" else "placed"
                     say(f"{verb} {want.label()} ({target})")
+                    reported.add(target)
                 rows.append(planner.placed_row(want) if want.commit is None
                             else planner.row(want))
             else:
@@ -862,7 +868,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     notes += _drop_generated(plan, data, say)
     blocks = planner.muse_agent_blocks(plan)
     rows = [_muse_agent_row(r, blocks) for r in rows]
-    rows = _borrowed_off(plan, rows)
+    rows = _borrowed_off(plan, [planner.read_project_skill(plan, r) for r in rows])
     for name, res in plan.refused.items():
         if scope.sections() is not None and name not in scope.sections():
             continue
@@ -1133,7 +1139,8 @@ def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
     run places and its removes: another want for the same target, refused as a duplicate,
     would name the wrong item and way back."""
     steps = {id(step) for step in forced}
-    wants = [w for w in plan.wants if w.step is not None and id(w.step) in steps]
+    wants = [w for w in plan.wants if w.step is not None and id(w.step) in steps
+             and w.item is w.step.item]
     over = {str(want.step.target): want for want in wants + seeded}
     gone = {}
     for step in removes:
@@ -1267,6 +1274,10 @@ def _drop_generated(plan: planner.Plan, data: dict, say) -> list[str]:
 def _remove_in_scope(plan: planner.Plan, step, scope: Scope) -> bool:
     record = plan.record(step)
     if record is None:
+        if project := plan.skill_project(step):
+            root, name = project
+            return any(Path(path).resolve() == root and scope.covers(section, "skill", name)
+                       for section, path in plan.roots.items())
         return scope.whole and plan.resolved_all
     return scope.covers(record.get("section"), record.get("kind"), record.get("item"))
 
@@ -1275,7 +1286,7 @@ def _write_ledger(plan, data, source, done, seeded_done, removes, now) -> None:
     placed = data["placed"]
     for want in plan.wants:
         step = want.step
-        if step is None or want.item is None:
+        if step is None or want.item is not step.item:
             continue
         target = str(step.target)
         if target not in done and target not in seeded_done:

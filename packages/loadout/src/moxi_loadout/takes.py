@@ -372,6 +372,7 @@ _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
 }
 
 _MUSE_RUN = "Muse Code 1.5.5 run"
+PROJECT_SHARED_SKILLS = ".agents/skills"
 _MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
     "global": (
         Borrows("~/.claude/CLAUDE.md", _MUSE_RUN, "claude",
@@ -383,7 +384,7 @@ _MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
         Borrows("~/.agents/skills", _MUSE_RUN),
         Borrows("~/.claude/skills", _MUSE_RUN, "claude", context_key="foreign_personal_skills"),
         Borrows("~/.codex/skills", _MUSE_RUN, "codex", context_key="foreign_personal_skills"),
-        Borrows(".agents/skills", _MUSE_RUN),
+        Borrows(PROJECT_SHARED_SKILLS, _MUSE_RUN),
         Borrows(".codex/skills", _MUSE_RUN, "codex"),
         Borrows(".claude/skills", _MUSE_RUN, "claude"),
     ),
@@ -538,6 +539,17 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
 #: The harness a `.toml` agent source is placed for, the only one that reads one.
 TOML_HARNESS = next(row.name for row in ROWS.values()
                     if row.source_suffixes.get("agent") == ".toml")
+
+#: Harnesses that substitute the shared skill for their usual project placement.
+PROJECT_SHARED_SKILL_ALIASES = frozenset(("antigravity", "codex", "muse"))
+#: Harnesses that read a copy here, including ones that keep their own placements.
+PROJECT_SHARED_SKILL_READERS = PROJECT_SHARED_SKILL_ALIASES | {
+    name for name, row in ROWS.items()
+    if any(rule.path == PROJECT_SHARED_SKILLS for rule in row.borrows.get("skill", ()))
+}
+#: Muse's project skill folders following the shared folder, in discovery order.
+MUSE_PROJECT_SKILL_DIRS = {rule.owner: rule.path for rule in _MUSE_BORROWS["skill"]
+                          if not rule.path.startswith("~/") and rule.owner}
 
 
 def names(table: Iterable[str]) -> list[str]:
