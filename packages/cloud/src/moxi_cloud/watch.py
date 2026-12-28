@@ -829,7 +829,8 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     With `settle`, as the loop runs it, a tree that hasn't held still is left for a later
     pass, and so is a clone whose look doesn't count. The `last` pass, at a stop, commits every
     tree before it pushes any, and then tries each push once, however short ago one failed.
-    A clone that may hold the others up goes after them."""
+    A clone that may hold the others up goes after them, and so does a first push to an
+    address that answers no read."""
     from moxi import modules
     state = read_state(env)
     state.setdefault("since", _now_stamp())
@@ -873,7 +874,8 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     # In the last pass every tree is committed before a push can hang.
     for commit, push in ((True, False), (False, True)) if last else ((True, True),):
         if last:
-            keys.sort(key=lambda row: _may_hold_up(state, *row))
+            silent = _silent_first_pushes(env, state, keys) if push else set()
+            keys.sort(key=lambda row: (row in silent, *_may_hold_up(state, *row)))
         how = {"commit": commit, "push": push, "settle": settle,
                "push_retry_s": 0 if last else PUSH_RETRY_S}
         for kind, key in keys:
@@ -901,6 +903,27 @@ def _may_hold_up(state: dict, kind: str, key: str) -> tuple[bool, bool, bool]:
     info = state[kind].get(key) or {}
     return (kind == "clones" and _has_lock(info),
             _recorded_default(info.get("path", ".")) is None, "push_error" in info)
+
+
+def _silent_first_pushes(env, state: dict, keys: list[tuple[str, str]]) -> set:
+    """Those of `keys` whose branch goes to its remote for the first time while origin
+    answers no read. The push gate and repo's committer both ask origin about such a push,
+    so it takes long to fail. Each origin is asked once, and none for a push that is alone."""
+    waiting = [(kind, key, info) for kind, key in keys if (info := state[kind].get(key))
+               and info.get("id") and info.get("waiting") and not info.get("lost")]
+    silent, answers = set(), {}
+    for kind, key, info in waiting if len(waiting) > 1 else ():
+        tree_path = _tree_path(env, info)
+        branch = BRANCH_PREFIX + info["id"]
+        if info.get("pushed_tip") or _tip(tree_path, f"refs/remotes/origin/{branch}"):
+            continue
+        address = git.origin(tree_path)
+        if address not in answers:
+            answers[address] = git.run(["ls-remote", "--heads", "origin", branch], cwd=tree_path,
+                                       timeout_s=notesgate.WATCHER_ASK_S).ok
+        if not answers[address]:
+            silent.add((kind, key))
+    return silent
 
 
 def _stop_pass(env, starter: str, cwd: str | None = None) -> None:

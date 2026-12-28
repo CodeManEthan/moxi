@@ -16,6 +16,9 @@ from .gitpieces import NOTES_GATE
 _EVENT = "pre-push"
 _UPGRADE = "Update moxi-repo in this session, then run moxi doctor cloud."
 _CREDENTIALS = ("credentials",)
+#: The seconds one question to the push address may take for a ref of the watcher's. Its last
+#: pass at a stop has half a minute for every clone.
+WATCHER_ASK_S = 5.0
 _UNREADABLE = "Git couldn't read the commits to push."
 
 
@@ -106,7 +109,10 @@ def pre_push(ctx):
     remote, address = ctx.args[:2]
 
     try:
-        sends = [_to_scan(repo, ctx, remote, address, update) for update in updates]
+        made = [_watcher_made(ctx, address, update) for update in updates]
+        is_watchers = None not in made
+        sends = [_to_scan(repo, ctx, remote, address, update, own)
+                 for update, own in zip(updates, made, strict=True)]
         commits = dict.fromkeys(commit for sent in sends for commit in sent.commits)
         if not commits:
             return outcome.ok()
@@ -127,7 +133,8 @@ def pre_push(ctx):
         allow = Allowance(
             ctx.root, secrets.api, repo, ctx.git, address=address,
             address_has=lambda tip: (not is_silent
-                                     and _address_has(repo, ctx, remote, address, tip)))
+                                     and _address_has(repo, ctx, remote, address, tip,
+                                                      **_budget(is_watchers=is_watchers))))
         if findings := _outside_allowance(allow, judged.findings):
             return _refuse_findings(ctx, outcome, secrets.api, findings)
     except repo.Unanswered as exc:
@@ -159,14 +166,27 @@ def _watcher_tree(ctx, address, update) -> notestree.Tree | None:
     return None
 
 
-def _to_scan(repo, ctx, remote, address, update):
-    """Repo's `Outgoing` answer for the commits of `update` to scan. It has none when the
-    watcher made all it sends."""
+def _watcher_made(ctx, address, update) -> tuple[notestree.Tree, set[str]] | None:
+    """The watcher's tree and the commits it made, when `update` pushes the watcher's ref
+    and holds no other commit since the tree's base."""
     from . import watch
 
     tree = _watcher_tree(ctx, address, update)
-    own = watch._watcher_commits(tree, update.local_sha) if tree else None
-    if own is not None and update.remote_sha.strip("0"):
+    commits = watch._watcher_commits(tree, update.local_sha) if tree else None
+    return None if commits is None else (tree, commits)
+
+
+def _budget(*, is_watchers: bool) -> dict:
+    return {"budget_s": WATCHER_ASK_S} if is_watchers else {}
+
+
+def _to_scan(repo, ctx, remote, address, update, own):
+    """Repo's `Outgoing` answer for the commits of `update` to scan. It has none when the
+    watcher made all it sends; `own` is what `_watcher_made` says of the update."""
+    if own is None:
+        return repo.outgoing(ctx.git, remote, (update,), url=address)
+    tree, commits = own
+    if update.remote_sha.strip("0"):
         try:
             there = ctx.git("--no-replace-objects", "merge-base", "--is-ancestor",
                             tree.base, update.remote_sha, timeout_s=git.LOCAL_TIMEOUT_S)
@@ -175,18 +195,16 @@ def _to_scan(repo, ctx, remote, address, update):
         else:
             if there.returncode == 0:
                 return repo.Outgoing(())
-    if own is None:
-        return repo.outgoing(ctx.git, remote, (update,), url=address)
     # A new ref has no old tip in the push negotiation. Cached tracking refs alone can't
     # prove that this address has the base of the watcher's tree, nor the default tip whose
     # notes the watcher's scan allowed findings by. One question covers both.
-    tip = _default_tip(ctx.root)
     asked = [update]
-    if tip:
+    if tip := _default_tip(ctx.root):
         asked.append(SimpleNamespace(local_sha=tip, remote_sha=update.remote_sha))
-    if own.issuperset(repo.outgoing(ctx.git, remote, asked, url=address).commits):
+    budget = _budget(is_watchers=True)
+    if commits.issuperset(repo.outgoing(ctx.git, remote, asked, url=address, **budget).commits):
         return repo.Outgoing(())
-    return repo.outgoing(ctx.git, remote, (update,), url=address)
+    return repo.outgoing(ctx.git, remote, (update,), url=address, **budget)
 
 
 def _default_tip(clone) -> str | None:
@@ -197,11 +215,11 @@ def _default_tip(clone) -> str | None:
     return watch._tip(clone, ref) if ref else None
 
 
-def _address_has(repo, ctx, remote, address, tip) -> bool:
+def _address_has(repo, ctx, remote, address, tip, **budget) -> bool:
     """Whether the push address says it has every commit of `tip`. False when it can't say."""
     asked = SimpleNamespace(local_sha=tip, remote_sha="")
     try:
-        return not repo.outgoing(ctx.git, remote, (asked,), url=address).commits
+        return not repo.outgoing(ctx.git, remote, (asked,), url=address, **budget).commits
     except (repo.ReadError, OSError, TimeoutExpired):
         return False
 

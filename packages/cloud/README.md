@@ -526,7 +526,9 @@ the push is refused.
 
 When the watcher first pushes a new branch, the gate asks the destination whether it
 already has the branch's base and the last fetched default tip. If it lacks either, the
-gate scans every commit the push would send, older ones too.
+gate scans every commit the push would send, older ones too. A destination that doesn't
+answer such a question within 5 seconds refuses that push, and the watcher tries again
+about a minute later.
 
 The watcher holds a note that fails its scan and keeps saving other notes. If it holds a
 new note, deletions wait too. Take the credential out of that note, or rename it if the

@@ -909,6 +909,53 @@ def test_an_existing_watcher_ref_needs_no_extra_remote_read(tmp_path, clock):
     assert remote_text(bare, "second.md") == text.strip()
 
 
+@pytest.mark.parametrize("reads", ["hang", "fail"])
+def test_a_first_push_whose_address_answers_no_read_holds_up_no_other_in_the_last_pass(
+        tmp_path, monkeypatch, reads):
+    (silent, stuck), (bare, clone) = (export(tmp_path, name) for name in ("api", "web"))
+    # The clone the watcher runs in is found first. Its address takes a push all the same.
+    monkeypatch.chdir(stuck)
+    git("config", "remote.origin.uploadpack",
+        "sleep 25; git-upload-pack" if reads == "hang" else "missing-upload-pack", cwd=stuck)
+    assert list(passes(stuck)["clones"]) == [os.path.realpath(each) for each in (stuck, clone)]
+    for each in (stuck, clone):
+        write(each, "one.md")
+    monkeypatch.setattr(watch, "STOP_PASS_TIMEOUT_S", 20.0)
+    watch._stop_pass(None, "test", str(stuck))
+    assert "notes/one.md" in on_remote(bare)
+    assert on_remote(silent) == set()
+    if reads == "fail":
+        assert "The push address didn't say which commits it has" in row(
+            watch.read_state(), stuck)["push_error"]
+    git("config", "--unset", "remote.origin.uploadpack", cwd=stuck)
+    passes(stuck, last=True)
+    assert "notes/one.md" in on_remote(silent)
+
+
+def test_the_gate_asks_about_the_watchers_ref_with_a_short_budget(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    away(bare)
+    write(clone, "one.md")
+    tree = tree_of(passes(clone), clone)
+    back(bare)
+    repo = modules.load("repo", interface=6).api
+    outgoing, budgets = repo.outgoing, []
+
+    def ask(*args, **how):
+        budgets.append(how.get("budget_s"))
+        return outgoing(*args, **how)
+
+    monkeypatch.setattr(repo, "outgoing", ask)
+    monkeypatch.chdir(tree)
+    tip = git("rev-parse", "HEAD", cwd=tree)
+    ref = git("symbolic-ref", "HEAD", cwd=tree)
+    for remote_ref in (ref, "refs/heads/agent"):
+        line = f"{ref} {tip} {remote_ref} {'0' * 40}\n"
+        assert notesgate.pre_push(repo.HookContext(
+            "pre-push", ("origin", str(bare)), line.encode())).kind == "ok"
+    assert budgets == [notesgate.WATCHER_ASK_S, None]
+
+
 @pytest.mark.parametrize("rewrite", [False, True])
 def test_the_gate_judges_an_old_base_that_the_address_no_longer_has(tmp_path, rewrite):
     bare, clone = export(tmp_path, text=f"token = {token()}\n")
