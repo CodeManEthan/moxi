@@ -706,7 +706,7 @@ def test_a_free_lock_ignores_a_left_runtime_file_and_a_listening_socket_is_not_c
     row = health.shell_row(health.probe())
     assert row.state == "fail" and seen == []
     assert (row.problem, row.fix_command) == (
-        "The socket that starts the browser shell is not listening on IPv4", "moxi install ui")
+        "The browser socket is not listening as expected", "moxi install ui")
     _units(monkeypatch, [SimpleNamespace(module="ui", name="shell", kind="daemon",
                                          state="unknown", detail="read failed", backend="systemd")])
     row = health.shell_row(health.probe())

@@ -249,10 +249,23 @@ def test_an_unreadable_port_setting_leaves_the_logon_task_visible(monkeypatch):
     monkeypatch.setattr(health, "_platform", lambda: "win32")
     rows = doctor.shell_rows(health.Probe("error", detail="the port can't be read: bad setting"))
     assert [(row.name, row.state, row.problem, row.fix_command) for row in rows] == [
-        ("shell", "fail", "Moxi could not read the browser shell's port setting", None),
+        ("shell", "fail", "Moxi could not get a valid port from the browser shell's settings", None),
         ("logon task", "warn", "No Windows logon task is available to start the browser shell",
          "moxi install ui"),
     ]
+
+
+def test_an_out_of_range_port_leaves_the_value_in_the_shell_detail(monkeypatch):
+    monkeypatch.setattr(health.cli, "lock_held", lambda: False)
+    monkeypatch.setattr(health, "_units_status", lambda: [])
+    _set_port(70000)
+
+    found = health.probe()
+    row = health.shell_row(found)
+    assert found.state == "error" and row.state == "fail"
+    assert "70000" in row.detail
+    assert (row.problem, row.fix_command) == (
+        "Moxi could not get a valid port from the browser shell's settings", None)
 
 
 def test_a_held_port_from_a_failed_shell_proof_has_no_logon_task_read(monkeypatch):
@@ -350,7 +363,7 @@ def test_a_socket_not_all_listening_makes_no_connect(monkeypatch, listener, stat
         assert "localhost is refused" in found.detail
         assert found.problem == "The browser socket listens only on IPv4, so the shell refuses localhost"
     else:
-        assert found.problem == "The socket that starts the browser shell is not listening on IPv4"
+        assert found.problem == "The browser socket is not listening as expected"
     assert listener.connects() == 0
 
 

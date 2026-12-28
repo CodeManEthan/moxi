@@ -353,14 +353,14 @@ def shell_row(found: Probe) -> Row:
                    fix_command=_INSTALL)
     if state == "socket":
         return Row(MODULE, "shell", "fail", found.detail,
-                   problem="The socket that starts the browser shell is not listening on IPv4",
+                   problem="The browser socket is not listening as expected",
                    fix_words="Install UI again to repair the socket", fix_command=_INSTALL)
     if state == "unknown":
         return Row(MODULE, "shell", "warn", found.detail,
                    problem="Moxi could not read the service status for the browser shell")
     if state == "error":
         return Row(MODULE, "shell", "fail", found.detail,
-                   problem="Moxi could not read the browser shell's port setting",
+                   problem="Moxi could not get a valid port from the browser shell's settings",
                    fix_words="Fix the UI settings file if it cannot be read, then set a valid "
                              "port with moxi config set ui port N")
     return _down_row(found)
