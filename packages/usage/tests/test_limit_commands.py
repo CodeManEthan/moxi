@@ -246,7 +246,7 @@ def test_switch_and_period_settings():
 @pytest.fixture
 def installed_reader(monkeypatch, fake_run):
     monkeypatch.setattr(limit_commands, "READERS", (reader(),))
-    monkeypatch.setattr(limits_mod, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits_mod, "_turns_available", lambda _settings: True)
     return fake_run
 
 
@@ -292,7 +292,7 @@ def test_limits_failed_read_holds_and_notes_a_stored_reading(installed_reader):
 def test_limits_turned_off_runs_and_claims_nothing(monkeypatch, fake_run):
     off = reader(switch_key="ceiling.enabled")
     monkeypatch.setattr(limit_commands, "READERS", (off,))
-    monkeypatch.setattr(limits_mod, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits_mod, "_turns_available", lambda _settings: True)
     result = limits_mod.limits(harness="grok", now=NOW)
     assert fake_run["calls"] == []
     row = next(r for r in result.rows if r.harness == "grok")

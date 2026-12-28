@@ -5,8 +5,10 @@
 import type { Ends } from "./acts-model.ts";
 import { actsOf, inUse, SHELL, SHELL_STOP, SHELL_STOP_COMMAND } from "./acts-model.ts";
 import type { When } from "./facts.ts";
-import type { Row } from "./feed.ts";
+import type { AdoptedSchedule, Row } from "./feed.ts";
 import { JOIN, nextRunWords, rowFact, timeWords, timingWords } from "./list-model.ts";
+import { runLaunch, showsLaunchFacts } from "./runs-model.ts";
+import type { Launch } from "./runs-model.ts";
 
 /** One run line of `/api/row`: when, its result, its exit code and how long it took. */
 export interface Run {
@@ -65,6 +67,7 @@ export interface Restarted {
 
 /** What only `/api/row` gives an opened row. */
 export interface One {
+  adopted_schedule: AdoptedSchedule | null;
   runs: Run[];
   log: string | null;
   unit: string | null;
@@ -81,6 +84,18 @@ export interface One {
   switch_label: string | null;
 }
 
+/** One line under a labelled line. A string is the whole line. A run line is the run's
+ * own words, then the session it launched when one is named. */
+export interface RunMore {
+  text: string;
+  name: string;
+  link: { text: string; module: string; route: string } | null;
+  /** `, and N more`, or empty. */
+  tail: string;
+}
+
+export type MoreLine = string | RunMore;
+
 /** One labelled line: its label, its text, dim words after it, a command or path shown in
  * mono with `Copy`, and a link. */
 export interface Line {
@@ -92,15 +107,21 @@ export interface Line {
   copy?: boolean;
   link?: { text: string; module: string; route: string } | null;
   /** More lines under it (the runs, the details). */
-  more?: string[];
+  more?: MoreLine[];
 }
 
 /** What the opened row is drawn against. */
 export interface Opened {
+  /** The desk's separate log read gave lines to show. */
+  hasLog?: boolean;
   /** The phone: only the lines whose facts reach it. */
   phone: boolean;
   /** usage is installed: `Usage` links to its page. */
   usage: boolean;
+  /** sessions is installed: a launched session's name links to its page. */
+  sessions?: boolean;
+  /** Launches read for the list. Null or absent: the runs name no session. */
+  launches?: readonly Launch[] | null;
   /** The module page a Moxi row links to, when it has one; else `Modules`. */
   modulePage: string | null;
 }
@@ -167,7 +188,7 @@ export function runsAgain(next: string): string {
   return /^\d/.test(next) ? `It runs again at ${next}.` : `It runs again ${next}.`;
 }
 
-function stateLine(row: Row, one: One | null, when: When): Line {
+function stateLine(row: Row, one: One | null, when: When, adopted: AdoptedSchedule | null): Line {
   const found = rowFact(row, when);
   const text = found.line !== null && found.rise === "fail" ? found.line : sentence(found.fact);
   const more: string[] = [];
@@ -179,7 +200,7 @@ function stateLine(row: Row, one: One | null, when: When): Line {
   if (row.kind === "timer") {
     const next = found.rise === "last-run" ? nextRunWords(row, when) : null;
     if (next !== null) more.push(runsAgain(next));
-    const timing = timingWords(row.timing, when);
+    const timing = timingWords(adopted ?? row.timing, when);
     if (timing !== null) more.push(`On schedule: ${timing}`);
     const today = one?.today ?? null;
     if (today !== null) {
@@ -303,8 +324,11 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
   const lines: Line[] = [];
   const desk = !opened.phone;
   const mine = row.form !== "module";
-  if (desk && row.doc) lines.push({ label: "For", text: row.doc });
-  lines.push(stateLine(row, one, when));
+  const purpose = row.purpose || row.doc;
+  if (desk && purpose) lines.push({ label: "For", text: purpose });
+  const adopted = desk && row.form === "adopted" && row.kind === "timer" ? one?.adopted_schedule ?? null : null;
+  lines.push(stateLine(row, one, when, adopted));
+  if (adopted?.text) lines.push({ label: "On schedule", text: null, mono: adopted.text });
   const approval = approvalLine(row);
   if (approval !== null) lines.push(approval);
   if (desk && mine && row.checked !== null && row.health !== null) {
@@ -316,7 +340,17 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
                  mono: row.health.every((w) => w !== null) ? row.health.join(" ") : null });
   }
   if (one !== null && one.runs.length) {
-    lines.push({ label: "Last runs", text: null, more: [...one.runs].reverse().map((run) => runWords(run, when)) });
+    const mine = opened.phone || !showsLaunchFacts(row) ? null
+      : (opened.launches ?? []).filter((launch) => launch.runUnit === row.id);
+    lines.push({
+      label: "Last runs", text: null,
+      more: one.runs.map((run, index, runs) => {
+        const words = runWords(run, when);
+        if (mine === null) return words;
+        const named = runLaunch(run, mine, opened.sessions === true, runs[index + 1]?.at);
+        return named === null ? words : { text: words, name: named.name, link: named.link, tail: named.tail };
+      }).reverse(),
+    });
   }
   if (row.launches_session) {
     lines.push({ label: "Usage", text: "Its runs launch agent sessions, so they spend usage",
@@ -325,8 +359,12 @@ export function openedLines(row: Row, one: One | null, ends: Ends | null, when: 
   if (row.ends_slots) {
     const text = needsIt(ends, opened.phone);
     if (text !== null) lines.push({ label: "Needs it", text });
+  } else if (desk && row.kind === "daemon" && row.needed_by) {
+    lines.push({ label: "Needs it", text: row.needed_by });
   }
-  if (desk && one?.log) lines.push({ label: "Log", text: null, mono: one.log, copy: true });
+  if (desk && (opened.hasLog || one?.log)) {
+    lines.push({ label: "Log", text: null, mono: one?.log ?? null, copy: true });
+  }
   if (desk && mine && row.argv !== null && row.argv.every((w) => w !== null)) {
     const on = row.flag === null ? null : !row.flag ? "off" : row.kind === "daemon" ? "on at login" : "on";
     lines.push({ label: "Command", text: null, mono: row.argv.join(" "),

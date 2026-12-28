@@ -12,16 +12,17 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from moxi import times as moxi_times
+from moxi import modules, terminal, times as moxi_times
 from test_finish import ignored_file_in, kept_write_locked
 
 from moxi_rounds import (batching, check_line, checking, ci, commissioning, dropping,
                          finishing, joining, lander, log, opening, places, queue_ci,
-                         queue_file, queue_log, queue_view, settings, verdicts, write)
+                         queue_file, queue_log, queue_view, settings, telling, verdicts, write)
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
 from moxi_rounds.errors import Refused, Unmet
@@ -1533,6 +1534,243 @@ def test_a_failed_read_is_tried_again_and_pauses_the_queue_after_too_many(
 
 
 BAD_GATEWAY = ("exited 1: HTTP 502: Server Error (https://ci.example/runs/101/jobs)")
+
+
+@pytest.fixture
+def gh_host(tmp_path, monkeypatch, fake):
+    """Run the real queue CI reader against a stand-in for GitHub CLI."""
+    from moxi import proc
+
+    host = SimpleNamespace(locked=False, answer=None, calls=[], probes=[])
+    for name in ("GH_HOST", "GH_REPO", "GH_TOKEN", "GITHUB_TOKEN",
+                 "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / "gh"))
+
+    def probe(*, timeout_s):
+        host.probes.append(timeout_s)
+        return host.locked
+
+    original = proc.run
+
+    def run(argv, **kwargs):
+        if argv[0] != "gh":
+            return original(argv, **kwargs)
+        host.calls.append(tuple(argv))
+        if host.answer is not None:
+            return host.answer(argv, **kwargs)
+        if host.locked is True and not (kwargs["env"].get("GH_TOKEN")
+                                        or kwargs["env"].get("GITHUB_TOKEN")):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout_s"])
+        if argv[1:3] == ["workflow", "list"]:
+            data = [{"id": 1, "path": "ci.yml"}]
+        else:
+            tip = argv[argv.index("--commit") + 1]
+            data = [{"headSha": tip, "workflowDatabaseId": 1, "databaseId": 101,
+                     "status": "completed", "conclusion": "success",
+                     "createdAt": "2026-01-01T12:00:00Z"}]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(data).encode(), stderr=b"")
+
+    monkeypatch.setattr(terminal, "desktop_keyring_locked", probe)
+    monkeypatch.setattr(proc, "run", run)
+    monkeypatch.setattr(queue_ci.QueueCi, "push", lambda _ci, *args: fake.push(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "remove",
+                        lambda _ci, *args, **kwargs: fake.remove(*args, **kwargs))
+    return host
+
+
+def test_a_locked_keyring_waits_past_the_read_limit_and_then_lands(
+        repo, ready, configure, gh_host, capsys):
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\ndirector = "director"')
+    ready()
+    said = []
+
+    def step():
+        outcome = batching.step("proj-a", comms=None, say=said.append, lock_wait_s=0)
+        assert outcome.failed is None
+
+    step()
+    batch = queue().running()
+    gh_host.calls.clear()
+    gh_host.probes.clear()
+    gh_host.locked = True
+    passes = batching.READ_FAILS_MAX + 2
+    for _ in range(passes):
+        step()
+        assert queue().paused is None
+        assert queue().running().id == batch.id
+    assert not gh_host.calls
+    assert gh_host.probes == [2.0] * passes
+    assert len([one for one in said if "unlock" in one.lower()]) == 1
+    assert len([one for one in queue().told if "unlock" in one["text"].lower()]) == 1
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    assert "desktop keyring" in capsys.readouterr().out
+    assert main(["queue", "--repo", "proj-a", "--json"]) == 0
+    assert "desktop keyring" in json.loads(capsys.readouterr().out)["repos"][0]["keyring_wait"]
+
+    gh_host.locked = False
+    step()
+    assert gh_host.calls
+    assert repo.rev("main") == batch.candidate
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert any("resuming GitHub CI" in one for one in said)
+    assert main(["queue", "--repo", "proj-a"]) == 0
+    assert "desktop keyring" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("token", ["GH_TOKEN", "GITHUB_TOKEN"])
+def test_an_env_token_reads_ci_with_a_locked_keyring(
+        repo, ready, gh_host, monkeypatch, token):
+    gh_host.locked = True
+    monkeypatch.setenv(token, "test-token")
+    ready()
+    for _ in range(2):
+        assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert gh_host.calls and not gh_host.probes
+
+
+@pytest.mark.parametrize("action", ["cancel", "rerun"])
+def test_a_github_action_waits_for_the_keyring_and_runs_once(
+        repo, ready, gh_host, fake, monkeypatch, action):
+    # Let the CI reads run while the action still needs gh to use the keyring.
+    monkeypatch.setattr(queue_ci.QueueCi, "read", lambda _ci, *args: fake.read(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "read_full",
+                        lambda _ci, *args: fake.read_full(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "latest_jobs",
+                        lambda _ci, *args: fake.latest_jobs(*args))
+    ready()
+    assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
+    batch = queue().running()
+    fake.word = ci.RED
+    fake.going = (lambda: True) if action == "cancel" else None
+
+    def respond(argv, **_kwargs):
+        assert argv[1:3] == ["run", action]
+        fake.word = ci.GREEN
+        fake.going = None
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    gh_host.answer = respond
+    gh_host.locked = True
+    for _ in range(2):
+        outcome = batching.step("proj-a", comms=None, lock_wait_s=0)
+        assert outcome.failed is None and queue().running().id == batch.id
+    assert not gh_host.calls and queue().keyring_wait is not None
+
+    gh_host.locked = False
+    for _ in range(4):
+        assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
+    assert [one[2] for one in gh_host.calls] == [action]
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+
+
+def test_an_ended_batch_waits_to_cancel_once_and_then_waits_for_github(
+        repo, ready, gh_host, fake, monkeypatch):
+    monkeypatch.setattr(queue_ci.QueueCi, "read", lambda _ci, *args: fake.read(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "read_full",
+                        lambda _ci, *args: fake.read_full(*args))
+    fake.word = ci.PENDING
+    fake.going = lambda: True
+    gh_host.answer = lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=0, stdout="", stderr="")
+    ready()
+
+    def step(now_s):
+        return batching.step("proj-a", comms=None, clock=lambda: now_s, lock_wait_s=0)
+
+    assert step(1.0).failed is None
+    batch = queue().running()
+    joining.leave(ROUND, "B1", by="coder")
+    gh_host.locked = True
+    assert step(2.0).failed is None
+    assert queue().batch(batch.id).ended and not gh_host.calls
+    assert queue().keyring_wait is not None
+
+    gh_host.locked = False
+    assert step(3.0).failed is None
+    assert step(4.0).failed is None
+    assert [one[2] for one in gh_host.calls] == ["cancel"]
+    fake.going = None
+    assert step(5.0).failed is None
+    assert next(one for one in reversed(queue().events)
+                if one.get("event") == queue_file.CANCEL
+                and one.get("batch") == batch.id)["state"] == "done"
+
+
+@pytest.mark.parametrize("locked", [True, None], ids=["locked", "unresponsive"])
+def test_the_shared_teller_keeps_notices_owed_and_ci_reads_when_it_can(
+        repo, ready, gh_host, configure, monkeypatch, locked):
+    if not modules.available("comms"):
+        pytest.skip("comms is not installed")
+    api = telling.comms_api()
+    assert api is not None
+    secrets = pytest.importorskip("moxi_comms.secrets")
+    teller = pytest.importorskip("moxi_comms.teller")
+
+    configure('ci = { workflows = ["ci.yml"], local = "none" }\ndirector = "director"')
+    gh_host.locked = locked
+    now = [60.0]
+    attempts, delivered = [], []
+    result = "locked" if locked else "timeout"
+
+    class LockedError(Exception):
+        name = "org.freedesktop.Secret.Error.IsLocked"
+
+    def read_keyring(_service, _entry):
+        attempts.append(result)
+        if result == "timeout":
+            raise TimeoutError("the test keyring did not answer")
+        if result == "locked":
+            raise LockedError("the test keyring is locked")
+        return "test-token"
+
+    resolver = secrets.KeychainResolver(
+        backend=SimpleNamespace(priority=1, get_password=read_keyring))
+
+    def send(_module, _name, to, text, **_kwargs):
+        try:
+            assert resolver.get("notices")["value"] == "test-token"
+        except secrets.KeyringUnavailable as exc:
+            return api.SendResult("failed", refusal=api.Refusal(exc.code, str(exc)))
+        delivered.append((tuple(to), text))
+        return api.SendResult("sent", message_id=f"message-{len(delivered)}",
+                              recipients=tuple(api.Recipient(name, "live") for name in to))
+
+    monkeypatch.setattr(secrets, "_recent_failure", None)
+    monkeypatch.setattr(secrets, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(teller, "_clock", lambda: now[0])
+    monkeypatch.setattr(teller, "_queue_owner", lambda: "")
+    monkeypatch.setattr(teller, "_send_as", send)
+
+    notice = telling.Teller("proj-a", comms=api)
+    texts = [f"Owed notice {index}" for index in range(4)]
+    for index, text in enumerate(texts):
+        notice.tell("director", "owed", f"owed:{index}", text)
+    assert len(attempts) == 1 and not delivered
+    ready()
+    gh_host.calls.clear()
+    for _ in range(2):
+        now[0] += 60.0
+        outcome = batching.step("proj-a", comms=api, lock_wait_s=0)
+        assert outcome.failed is None and queue().paused is None
+    assert bool(gh_host.calls) is (locked is None)
+    assert not delivered
+    owed = {one.text: one.state for one in api.told_records("rounds")
+            if one.text in texts}
+    assert owed == dict.fromkeys(texts, "trying")
+
+    gh_host.locked = False
+    result = "ok"
+    for _ in range(3):
+        now[0] += 60.0
+        assert batching.step("proj-a", comms=api, lock_wait_s=0).failed is None
+    assert gh_host.calls
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert Counter(text for to, text in delivered if to == ("director",)
+                   and text in texts) == Counter(texts)
+    assert sum("unlock the desktop keyring" in text.lower() for _, text in delivered) == (
+        1 if locked else 0)
 
 
 def server_error(place, commit):

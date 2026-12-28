@@ -1006,6 +1006,9 @@ class LaunchRow:
 COLUMNS = tuple(f.name for f in fields(LaunchRow) if f.name != "newest_session_id")
 _SELECT = "SELECT " + ", ".join(COLUMNS) + " FROM launches"
 
+#: The launch value that holds the caller's unit while its run was on.
+RUN_UNIT = "run_unit"
+
 
 class Inserted(NamedTuple):
     """What `insert` did: the row now stored, and whether this call made it."""
@@ -1777,21 +1780,88 @@ def session_ids(conn: sqlite3.Connection, request_id: str) -> list[tuple[str, st
 
 
 def log(conn: sqlite3.Connection, *, limit: int | None = None,
-        before: str | datetime | None = None) -> list[LaunchRow]:
+        before: str | datetime | None = None, by: str | None = None,
+        with_session: bool = False) -> list[LaunchRow]:
     """Launches newest first, at most `limit`, only those made before `before` when it is
     given (a time; one with no zone is UTC). Page on by passing the last row's
-    `created_at`."""
+    `created_at`. With `by`, only the launches whose `actor` it is; with `with_session`,
+    only those known by a session id, on the row or in `session_ids`."""
     sql, params = _SELECT, []
+    where: list[str] = []
     if before is not None:
         moment = before if isinstance(before, datetime) else parse_time(before)
-        sql += " WHERE created_at < ?"
+        where.append("created_at < ?")
         params.append(stamp(moment))
+    if by is not None:
+        where.append("actor = ?")
+        params.append(by)
+    if with_session:
+        where.append("(session_id IS NOT NULL OR EXISTS (SELECT 1 FROM session_ids "
+                     "WHERE session_ids.request_id = launches.request_id))")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY created_at DESC, rowid DESC"
     if limit is not None:
         sql += " LIMIT ?"
         params.append(int(limit))
     cursor = conn.execute(sql, params)
     return [_row(cursor, values) for values in cursor.fetchall()]
+
+
+class ActivityCandidate(NamedTuple):
+    """A current holder and the newest time its launch log can put activity at."""
+
+    request_id: str
+    harness: str
+    session_id: str
+    created_at: str
+    through: str
+
+
+def activity_candidates(conn: sqlite3.Connection, *, by: str | None,
+                        end_kind: str) -> list[ActivityCandidate]:
+    """The current holder of each launch's newest session id (as `resolve` picks
+    it), optionally filtered by actor. Read only the ids and timestamps across
+    history. Activity in an ended launch is bounded by its end, or its last update
+    when the log has no end. Ties keep the launch log's newest-first order."""
+    return [ActivityCandidate(*values) for values in conn.execute("""
+        WITH learned AS (
+            SELECT request_id, session_id,
+                   row_number() OVER (PARTITION BY request_id ORDER BY seen_at DESC, rowid DESC) AS n
+            FROM session_ids
+        ),
+        known AS (
+            SELECT l.request_id, l.harness, l.created_at, l.updated_at, l.rowid AS position,
+                   coalesce(s.session_id, l.session_id) AS newest
+            FROM launches l LEFT JOIN learned s ON s.request_id = l.request_id AND s.n = 1
+            WHERE (? IS NULL OR l.actor = ?)
+        )
+        SELECT k.request_id, k.harness, k.newest, k.created_at,
+               max(k.created_at, coalesce((
+                   SELECT at FROM events e WHERE e.request_id = k.request_id AND e.kind = ?
+                   ORDER BY e.at DESC, e.id DESC LIMIT 1
+               ), k.updated_at))
+        FROM known k
+        WHERE k.newest IS NOT NULL AND k.request_id = coalesce((
+            SELECT l.request_id FROM session_ids s JOIN launches l USING (request_id)
+            WHERE s.session_id = k.newest
+            ORDER BY (l.state = 'failed' AND l.endpoint IS NULL), l.created_at DESC, l.rowid DESC
+            LIMIT 1
+        ), k.request_id)
+        ORDER BY k.created_at DESC, k.position DESC
+    """, (by, by, end_kind))]
+
+
+def unit_launches(conn: sqlite3.Connection, *, since: datetime,
+                  until: datetime) -> Iterator[LaunchRow]:
+    """Launches attributed to a unit in the given time window, newest first."""
+    cursor = conn.execute(
+        f"{_SELECT} WHERE created_at BETWEEN ? AND ? "
+        "AND json_type(values_json, ?) = 'text' AND json_extract(values_json, ?) <> '' "
+        "ORDER BY created_at DESC, rowid DESC",
+        (stamp(since), stamp(until), f"$.{RUN_UNIT}", f"$.{RUN_UNIT}"))
+    for values in cursor:
+        yield _row(cursor, values)
 
 
 class Place(NamedTuple):

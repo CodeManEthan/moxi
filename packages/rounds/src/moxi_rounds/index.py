@@ -121,7 +121,7 @@ STEPS = ("""
 
 #: Counts the changes to what a row is made from. A row made under another count is
 #: stale, so it is not trusted after an upgrade that derives more from a log.
-DERIVED = 47
+DERIVED = 48
 
 #: How long a write's update of the index waits for the index's write lock, in seconds.
 WRITE_WAIT_S = 5.0
@@ -483,6 +483,28 @@ def holder_rows(kind: str, *, env=None) -> dict[str, bool] | None:
         except sqlite3.Error:
             return None
     return {str(project): bool(stale) for project, stale in found}
+
+
+def wait_rounds(*, env=None) -> list[tuple[str, str]] | None:
+    """The open rounds, as `(project, slug)` in key order, whose log has a waiting item
+    with an `until` code can read (`waits.items`), or a row that is stale: one query.
+    None when there is no usable index. Writes nothing."""
+    with _reading(env) as conn:
+        if conn is None:
+            return None
+        try:
+            found = conn.execute(
+                "SELECT logs.project, logs.slug FROM logs LEFT JOIN rounds ON "
+                "rounds.project = logs.project AND rounds.slug = logs.slug "
+                "WHERE logs.slug != ? AND (rounds.status IS NULL OR rounds.status = ?) "
+                "AND (logs.derived != ? OR EXISTS (SELECT 1 FROM items WHERE "
+                "items.project = logs.project AND items.slug = logs.slug AND "
+                "items.kind = ? AND json_extract(items.body, '$.until') IS NOT NULL)) "
+                "ORDER BY logs.project, logs.slug",
+                (_PROJECT, state.OPEN, DERIVED, WAIT)).fetchall()
+        except sqlite3.Error:
+            return None
+    return [(str(project), str(slug)) for project, slug in found]
 
 
 def usable(*, env=None) -> bool:
@@ -890,5 +912,5 @@ __all__ = ["STEPS", "DERIVED", "QUESTION", "STAGE", "VERSION", "VERDICT", "THREA
            "BUILD", "WAIT", "DECISION", "STANDING", "SWITCH", "HOLD", "LEVEL",
            "SPAN", "TIMES", "LATER",
            "PENDING", "ITEMS", "Item", "Summary", "Landed", "Disagreement", "on_append",
-           "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "usable",
+           "refresh", "rebuild", "read", "rounds", "glance", "landings", "holding", "wait_rounds", "usable",
            "disagreements"]

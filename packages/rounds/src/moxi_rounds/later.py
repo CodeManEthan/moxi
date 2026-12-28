@@ -1,18 +1,19 @@
 """Put-off work: a project's list of what is put off, each with what it waits for.
 
 An *item* is one thing put off. It holds its id `D<n>` (one count per project), what is
-put off in words or, for a build, the stage it starts (`stage`), its *waits*, the round it came from, an owner if one was named, its
-writer, time and machine, and, where the user asked for the work, the pointer to where
-they said so (`record`). An item is *waiting*, *due* (its wait came, never can, or
-can't be read) or *ended*: done, removed, or started.
+put off, its *waits*, the round it came from, an owner if named, its writer, time and
+machine, and, where the user asked for the work, the pointer to where they said so
+(`record`). An item is *waiting*, *due* (its wait came, never can, or can't be read)
+or *ended*: done, removed, or started.
 
 **The list** is kept in the project's own log, beside the small fixes', never in a
 round's, so a round's close or drop takes no item with it and no item holds a close. It
 is these events and nothing else:
 
-    later.added    the item, as above; an item that names a stage holds it in `stage`
+    later.added    the item, as above, with `stage` for a build to start or
+                   `landed_stage` for a landing reminder
     later.unread   a wait can't be read (`read` false), or can again (`read` true)
-    later.due      the item is due: `why` (`come`, `never`, `unread`) and the `reason`
+    later.due      the item is due: `why` (`come`, `never`, `unread`, `landed`) and the `reason`
     later.taken    another machine took the item over to send its message
     later.telling  a message is about to go: the `items` in it, each with what it is
                    told (`told`), the recipient `to`, comms' `key` and the `text`
@@ -87,6 +88,9 @@ TYPES = (ADDED, UNREAD, DUE, TAKEN, TELLING, TOLD, WAITS, ENDED)
 
 #: An item's id.
 ID = re.compile(r"D([1-9][0-9]*)")
+#: A done-when wait's key in its round's log, `B7.W1`: it is no item, but its due, its
+#: tellings and how they ended stand there under it (`fold`'s `seeds`).
+WAIT_KEY = re.compile(r"B[1-9][0-9]*\.W[1-9][0-9]*")
 
 #: The states of an item.
 WAITING = "waiting"
@@ -99,16 +103,25 @@ REMOVED = "removed"
 STARTED = "started"
 ENDS = (DONE, REMOVED, STARTED)
 
+DAY_S = 86400
+DEFAULT_AGAIN_DAYS = 7
+
 #: Why an item is due: its waits came, one can never come, or one could not be read for
-#: a day. A round that was dropped makes its items due as `never`.
+#: a day. A round that was dropped makes its items due as `never`. The item a landed
+#: build leaves is due as `landed` from the finish that writes it (`landed_entries`).
 COME = "come"
 NEVER = "never"
 UNREAD_WHY = "unread"
+LANDED = "landed"
 
 #: What a message tells of an item: that it is due. A dropped build's line is told as
-#: `dropped:<wait>:<n>`, the wait and the line of the build's commission.
+#: `dropped:<wait>:<n>`, the wait and the line of the build's commission. A reminder
+#: says which recipient's turn it covers.
 TOLD_DUE = "due"
 DROPPED_PREFIX = "dropped:"
+REMIND_LEAD = "reminder:lead"
+REMIND_OWNER = "reminder:owner"
+REMINDERS = (REMIND_LEAD, REMIND_OWNER)
 
 #: How a send ended, as `later.told` keeps it: comms' words, and `closed` for a telling
 #: the look closed itself because what it holds changed before it went.
@@ -173,7 +186,8 @@ class Item:
     stage an item starts, `<project>/<slug>:B<n>`, None for words; `tellings` are
     its messages since `waits_at`, oldest first; `passed` the names it passed over
     since then, because they can't get mail; `told` what was delivered of it since then
-    (`TOLD_DUE`, a dropped build's line)."""
+    (`TOLD_DUE`, a dropped build's line). `landed_stage` identifies the stage whose
+    landing left this item, even if its wait changes."""
 
     id: str
     text: str
@@ -198,6 +212,7 @@ class Item:
     ended: Ended | None = None
     waits_n: int = 0
     stage: str | None = None
+    landed_stage: str | None = None
 
     @property
     def number(self) -> int:
@@ -217,6 +232,14 @@ class Item:
     def was_told(self, what: str) -> bool:
         """Whether `what` was delivered of it since it last began to wait."""
         return what in self.told
+
+    def delivered(self, *, reminder: bool) -> Telling | None:
+        """The last delivery about this item's due work, in the requested telling."""
+        return max((one for one in self.tellings if one.delivered
+                    and any(item_id == self.id and not what.startswith(DROPPED_PREFIX)
+                            and (what in REMINDERS) == reminder
+                            for item_id, what in one.items)),
+                   key=lambda one: one.ended_at or one.at, default=None)
 
 
 @dataclass(frozen=True)
@@ -240,12 +263,16 @@ class Listing:
 
     def next_id(self) -> str:
         """The id the next item takes: one past the highest ever given."""
-        return f"D{max((one.number for one in self.items), default=0) + 1}"
+        return f"D{max((one.number for one in self.items if is_id(one.id)), default=0) + 1}"
 
 
 def is_id(text: object) -> bool:
     """Whether `text` is an item's id, `D<n>`."""
     return isinstance(text, str) and ID.fullmatch(text) is not None
+
+
+def _is_key(text: object) -> bool:
+    return is_id(text) or (isinstance(text, str) and WAIT_KEY.fullmatch(text) is not None)
 
 
 def _strings(value: object) -> tuple[str, ...]:
@@ -263,15 +290,16 @@ def _said(value: object) -> str | None:
 def _pairs(value: object) -> tuple[tuple[str, str], ...]:
     found = []
     for one in value if isinstance(value, list) else ():
-        if isinstance(one, Mapping) and is_id(one.get("id")) \
+        if isinstance(one, Mapping) and _is_key(one.get("id")) \
                 and isinstance(one.get("told"), str):
             found.append((one["id"], one["told"]))
     return tuple(found)
 
 
-def fold(events: Iterable[Mapping]) -> Listing:
-    """The list a project's log `events` holds."""
-    found: dict[str, Item] = {}
+def fold(events: Iterable[Mapping], *, seeds: Iterable[Item] = ()) -> Listing:
+    """The list a project's log `events` holds. `seeds` are items no `later.added`
+    writes, a round's done-when waits, which the events then move as any other."""
+    found: dict[str, Item] = {one.id: one for one in seeds}
     tellings: dict[str, Telling] = {}  # every telling, by key, for its `later.told`
     for event in events:
         kind = event.get("type")
@@ -282,6 +310,8 @@ def fold(events: Iterable[Mapping]) -> Listing:
         item = found.get(item_id) if isinstance(item_id, str) else None
         if kind == ADDED:
             if is_id(item_id) and item is None:
+                stage = event.get("stage")
+                landed_stage = _said(event.get("landed_stage"))
                 found[item_id] = Item(
                     id=item_id, text=str(event.get("text") or ""),
                     until=_strings(event.get("until")), round=_said(event.get("round")),
@@ -289,8 +319,8 @@ def fold(events: Iterable[Mapping]) -> Listing:
                     at=at, machine=str(event.get("machine") or ""),
                     record=_said(event.get("record")), waits_at=at,
                     waits_n=int(event.get("n") or 0),
-                    stage=_said(event.get("stage")) if needs.is_need(event.get("stage"))
-                    else None)
+                    stage=stage if landed_stage is None and needs.is_need(stage) else None,
+                    landed_stage=landed_stage)
             continue
         if kind == TELLING:
             _telling(found, tellings, event, at)
@@ -386,6 +416,8 @@ def body(item: Item) -> dict:
              "at": item.at, "waits_at": item.waits_at}
     if item.stage is not None:
         found["stage"] = item.stage
+    if item.landed_stage is not None:
+        found["landed_stage"] = item.landed_stage
     if item.due_at is not None:
         found.update(due_at=item.due_at, why=item.why, reason=item.reason)
     return found
@@ -466,7 +498,7 @@ def data(item: Item, project: str, now_s: float) -> dict:
              "record": item.record, "waits_at": item.waits_at,
              "age_s": age_s(item.waits_at or item.at, now_s),
              "due_at": item.due_at, "why": item.why, "reason": item.reason,
-             "told": list(item.told), "stage": item.stage}
+             "told": list(item.told), "stage": item.stage, "landed_stage": item.landed_stage}
     if item.ended is not None:
         found["ended"] = {"how": item.ended.how, "record": item.ended.record,
                           "reason": item.ended.reason, "by": item.ended.by,
@@ -534,6 +566,53 @@ def _queue_owner() -> str | None:
         raise
     except Exception:  # noqa: BLE001 -- an unreadable policy reads as no owner
         return None
+
+
+def reminder_names(item: Item, first: Telling, lead: str | None) -> list[tuple[str, str]]:
+    """Each still-owed reminder as (what, recipient). An unowned item stays with the
+    recipient who heard it. One delivery can cover both roles at the same address."""
+    reminded = {one.to for one in item.tellings if one.delivered and any(
+        item_id == item.id and what in REMINDERS for item_id, what in one.items)}
+    owner = item.owner if item.owner and item.owner not in item.passed else first.to
+    return [(what, name) for what, name in ((REMIND_OWNER, owner), (REMIND_LEAD, lead))
+            if name and name not in item.passed and name not in reminded
+            and not item.was_told(what)]
+
+
+def waits_on_operator(item: Item, home: folders.Home, *, settings, now_s: float) -> bool:
+    """Whether a due item has no way to send its first message or has waited out its
+    last message."""
+    if item.state != DUE_STATE or stage_is_waiting(item, settings=settings):
+        return False
+    first = item.delivered(reminder=False)
+    if first is None:
+        from . import telling
+
+        if telling.comms_api() is None:
+            return True
+        return not any(name not in item.passed for name, _ in names(
+            item, home.project, settings=settings))
+    days = own.round_setting(settings, home.project, "later_again_days")
+    last = item.delivered(reminder=True)
+    if days and reminder_names(item, first, home.lead):
+        return False
+    if days and last is None:
+        return True  # Every reminder recipient is out of reach.
+    last = last or first
+    return age_s(last.ended_at or last.at, now_s) >= (days or DEFAULT_AGAIN_DAYS) * DAY_S
+
+
+def stage_is_waiting(item: Item, *, settings) -> bool:
+    """Whether the build is already in hand, held, or waiting for the queue or a need."""
+    if item.stage is None:
+        return False
+    from . import starting
+
+    name, stage = needs.split(item.stage)
+    plan = starting.planned(name, stage, settings=settings)
+    if plan.how in (starting.PLAN_BUILT, starting.PLAN_PARKED, starting.PLAN_RESUME):
+        return True
+    return item.why == COME and plan.how in (starting.PLAN_WAITING, starting.ALL_PLANNED)
 
 
 def hears(item: Item, project: str, *, settings=None,
@@ -800,6 +879,52 @@ def add(target: str, text: str, *, until: Sequence[str], by: str, owner: str | N
     return _changed(home, made[-1], written)
 
 
+def landed_text(stage: str, owed: str, left: Sequence[str]) -> str:
+    """The words of the item the landed build of `stage` leaves: what its hand-in says is
+    still `owed`, in its own words, and the findings its checker `left` for later, by
+    key."""
+    said = [f"{stage} landed."]
+    if owed:
+        said.append(f"Its builder says this is still owed: {owed.rstrip('.')}.")
+    if left:
+        keys = list(left)
+        named = keys[0] if len(keys) == 1 else f"{', '.join(keys[:-1])} and {keys[-1]}"
+        said.append(f"Its checker left {named} for later.")
+    return " ".join(said)
+
+
+def is_landed(item: Item) -> bool:
+    """Whether `item` is one a landed build left."""
+    return item.landed_stage is not None or item.why == LANDED
+
+
+def landed_entries(listing: Listing, name: str, stage: str, *, owed: str,
+                   left: Sequence[str], machine: str) -> list[write.Entry]:
+    """The entries that put on a project's list, due at once, the item the landed build
+    of `stage` of the round `name` leaves. A retry makes the existing item due if its
+    original wait still holds. A build that leaves nothing needs no new item."""
+    until = (f"{name}:{stage}",)
+    entries: list[write.Entry] = []
+    item = next((one for one in listing.items if one.round == name and
+                 (one.landed_stage == stage or (one.why == LANDED and one.until == until))),
+                None)
+    if item is not None:
+        if item.state != WAITING or item.until != until:
+            return []
+        item_id = item.id
+    else:
+        if not owed and not left:
+            return []
+        item_id = listing.next_id()
+        entries.append(write.Entry(ADDED, {"id": item_id, "text": landed_text(stage, owed, left),
+                                          "until": list(until), "round": name,
+                                          "machine": machine, "landed_stage": stage},
+                                   log=write.PROJECT))
+    entries.append(write.Entry(DUE, {"id": item_id, "why": LANDED, "reason": f"{stage} landed"},
+                               log=write.PROJECT))
+    return entries
+
+
 def _stage_named(named: str, project: str, round_name: str | None, target: str,
                  settings) -> str | None:
     """The stage an item starts, named in full, or None for words. Raises
@@ -1037,10 +1162,11 @@ def installs_seen(project: str, *, prefix: str | None = None) -> bool:
 
 __all__ = ["ADDED", "UNREAD", "DUE", "TAKEN", "TELLING", "TOLD", "WAITS", "ENDED", "TYPES",
            "ID", "WAITING", "DUE_STATE", "ENDED_STATE", "DONE", "REMOVED", "STARTED", "ENDS",
-           "COME", "NEVER", "UNREAD_WHY", "TOLD_DUE", "DROPPED_PREFIX", "CLOSED", "KIND",
+           "COME", "NEVER", "UNREAD_WHY", "LANDED", "WAIT_KEY", "TOLD_DUE", "DROPPED_PREFIX", "CLOSED", "KIND",
            "OWNER", "ROUND_LEAD", "PROJECT_LEAD", "QUEUE_OWNER", "FROM_WORDS", "LIST_COMMAND",
            "Telling", "Ended", "Item", "Listing", "Changed",
            "add", "age", "age_s", "body", "data", "done", "fold", "for_next", "gather", "hears",
            "hears_at_add", "installs_seen",
-           "is_id", "items", "line", "listing_of", "names", "read", "remove", "wait",
+           "is_id", "is_landed", "items", "landed_entries", "landed_text", "line",
+           "listing_of", "names", "read", "remove", "wait",
            "waits_said"]

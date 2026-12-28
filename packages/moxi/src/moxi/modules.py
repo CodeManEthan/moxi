@@ -61,8 +61,11 @@ is checked. A failed check makes the module `broken`, with the reason.
                     that only the person at the keyboard may, in words, or None; asked by
                     `moxi config set` and `unset` run inside an agent's session (see
                     `moxi.config.person_only`)
-    QUESTIONS       {settings key: one line}: install questions
-    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys whose question suggests yes
+    QUESTIONS       {settings key: one line}: the switches `moxi install` settles, asking
+                    nothing
+    QUESTIONS_YES   [settings key]: the `QUESTIONS` keys a new install turns on
+    CHOICES         target, `fn(env) -> list[moxi.choices.Choice]`: the module's own lines
+                    in the list an install ends with and `moxi modules --choices` shows
 
 Neither `SHORT_SUMMARY` nor `SHOWN_ON` needs a raised `ANNOUNCES`: an older core ignores
 a name it does not know, so a module of any schema may give them.
@@ -177,6 +180,7 @@ KNOWN: Mapping[str, object] = MappingProxyType({
     "CONFIG_FENCE": None,
     "QUESTIONS": _EMPTY,
     "QUESTIONS_YES": (),
+    "CHOICES": None,
 })
 
 #: The core's own `SHORT_SUMMARY`, which `moxi modules --json` gives at its top level.
@@ -389,7 +393,7 @@ class Found(_Frozen):
         "timers", "units_from", "health", "doctor", "stores", "budgets", "skills", "page",
         "shown_on", "components",
         "reserved_names", "teardown", "session_env", "config_check", "config_tables",
-        "config_fence", "questions", "questions_yes")
+        "config_fence", "questions", "questions_yes", "choices")
     _defaults = MappingProxyType({
         "reason": "", "distribution": None, "version": None, "target": None,
         "package": None, "api": None,
@@ -444,8 +448,10 @@ class Found(_Frozen):
     #: The `CONFIG_FENCE` target; imported only by `moxi.config`.
     config_fence: str | None
     questions: Mapping[str, str]
-    #: The `QUESTIONS` keys asked `[Y/n]`, an empty answer meaning yes.
+    #: The `QUESTIONS` keys a new install turns on.
     questions_yes: tuple[str, ...]
+    #: The `CHOICES` target; imported only by `moxi.choices`.
+    choices: str | None
 
     @property
     def ok(self) -> bool:
@@ -1663,6 +1669,7 @@ _CHECKS = {
     "CONFIG_FENCE": _target,
     "QUESTIONS": _questions,
     "QUESTIONS_YES": _questions_yes,
+    "CHOICES": _target,
 }
 
 

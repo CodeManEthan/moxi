@@ -140,7 +140,8 @@ def test_the_link_opens_the_round_on_the_rounds_page(shell, ui_page, ui_componen
     block.get_by_role("link", name="Open on the Rounds page").click()
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/round/kestrel/billing-export$"))
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
-    expect(panel.locator(".pop .title")).to_be_visible()
+    expect(panel.locator(f'[data-round-btn="{BUSY}"]')).to_have_attribute("aria-expanded", "true")
+    expect(panel.locator(".pop .title")).to_have_count(0)
 
 
 def test_a_round_not_open_says_so(shell, ui_page, ui_component_check):

@@ -516,6 +516,41 @@ def clock_text(at: Any, times: Any) -> str:
     return f"{local.hour:02d}:{local.minute:02d}"
 
 
+def wait_for_day(zone: str | None = None) -> None:
+    """Wait out a near midnight in the shell's zone, within the running test's bound."""
+    days = pytest.importorskip("moxi_ui.testing.days", reason="ui is not installed")
+    days.wait_out_midnight(zone=ZoneInfo(zone) if zone is not None else None)
+
+
+def _month_day(local: datetime) -> str:
+    months = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return f"{months[local.month - 1]} {local.day}"
+
+
+def near_text(at: Any, times: Any, page: Any, *, say_today: bool = False) -> str:
+    """The exact words for `at` as ui's `near` writes them on the page's current day."""
+    local = _local(at, times)
+    now = _local(page.evaluate("Date.now() / 1000"), times)
+    clock = clock_text(local, times)
+    ahead = (local.date() - now.date()).days
+    if ahead == 0:
+        return f"today {clock}" if say_today else clock
+    if 1 <= ahead <= 6:
+        weekdays = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        return f"{weekdays[local.weekday()]} {_month_day(local)} {clock}"
+    day = _month_day(local) if local.year == now.year else local.date().isoformat()
+    return f"{day} {clock}"
+
+
+def place_time_text(at: Any, times: Any, page: Any) -> str:
+    """A launch's clock time on the page's current day, or its date on another day."""
+    local = _local(at, times)
+    now = _local(page.evaluate("Date.now() / 1000"), times)
+    if local.date() == now.date():
+        return clock_text(local, times)
+    return _month_day(local) if local.year == now.year else local.date().isoformat()
+
+
 def moment_text(at: Any, times: Any) -> str:
     """`at` in full as ui's `moment` writes it under `times`: `2026-11-08 7:12 PM`."""
     return f"{_local(at, times).date().isoformat()} {clock_text(at, times)}"
@@ -648,6 +683,12 @@ def without_cloud_contexts(open_context: Callable[..., Any]) -> Iterator[Callabl
             unroute_context(context)
 
 
+def close_home_left(page: Any) -> None:
+    """Save the left side closed before Home opens."""
+    page.add_init_script("""localStorage.setItem('moxi-ui-panels',
+        JSON.stringify({left: {open: false, width: 280}}))""")
+
+
 def open_home(page: Any) -> Any:
     """Home opened anew in `page`; returns the launcher's piece once its button can be
     pressed, so the places, the launch form and where a launch may run are all read, and
@@ -660,6 +701,41 @@ def open_home(page: Any) -> Any:
     piece = home_prompt(page)
     piece.locator(".go:not([disabled])").wait_for()
     return piece
+
+
+#: Whether the page, or the shell's panel, scrolls sideways.
+SIDEWAYS = """() => [document.documentElement, document.querySelector('#moxi-panel')]
+  .filter(Boolean).some((box) => box.scrollWidth > box.clientWidth + 1)"""
+#: A control that is shown and can be pressed.
+PRESSABLE = ("button:visible:not([disabled]), input:visible:not([disabled]), "
+             "select:visible:not([disabled]), textarea:visible:not([disabled])")
+
+
+def fits_narrow(page: Any, scope: Any, width: int = 390, *, covered: bool = False) -> None:
+    """At `width`, the page doesn't scroll sideways, the clipped-text check passes, and every
+    control in `scope` that is shown and on can be brought into view and pressed. `covered`:
+    a sheet fills the page, so the check leaves the shell's band as it is, its button under
+    the sheet, and reads a page tall enough to show the whole sheet: its frame hides what
+    its body holds past the fold, which the check would count as cut."""
+    check_clipped = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").check_clipped
+    assert not page.evaluate(SIDEWAYS)
+    controls = scope.locator(PRESSABLE).all()
+    assert controls, "no control to press"
+    for control in controls:
+        control.scroll_into_view_if_needed()
+        box = control.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (control, box)
+        control.click(trial=True)
+    # Back at the top, so nothing the presses scrolled past is read as cut.
+    scope.evaluate("(top) => [top, ...top.querySelectorAll('*')].forEach((box) => { box.scrollTop = 0; })")
+    height = 900
+    if covered:
+        # What the sheet's scrolling boxes hold past their fold, on top of the window now.
+        hidden = scope.evaluate("(top) => [top, ...top.querySelectorAll('*')]"
+                                ".reduce((sum, box) => sum + Math.max(0, box.scrollHeight - box.clientHeight), 0)")
+        height = page.viewport_size["height"] + hidden + 50
+    check_clipped(page, widths=(width,), toggle_band=not covered, height=height)
+    assert not page.evaluate(SIDEWAYS)
 
 
 def expect_chip(chip: Any, words: str | re.Pattern[str]) -> None:

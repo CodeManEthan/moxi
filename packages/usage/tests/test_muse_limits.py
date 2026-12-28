@@ -159,7 +159,7 @@ def fake_muse(monkeypatch, tmp_path):
                                            f"{SECRET_EMAIL} {SECRET_TOKEN}".encode())
 
     monkeypatch.setattr(limit_commands.proc, "run", run)
-    monkeypatch.setattr(limits_mod, "_turns_available", lambda: True)
+    monkeypatch.setattr(limits_mod, "_turns_available", lambda _settings: True)
     monkeypatch.setenv("PATH", str(bin_dir))
     monkeypatch.setenv("META_API_KEY", "example-key")
     monkeypatch.delenv("MUSE_NO_AUTO_UPDATE", raising=False)

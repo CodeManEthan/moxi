@@ -866,15 +866,15 @@ stays.
 It then prints what the agent would read at its start, counted by turns before the
 launch: turns asks each installed package what it would give (its start preview, the
 launcher's own among them), shares the start text's room as a real start does and adds
-it up. It is an estimate, at 4 characters a token:
+it up. The estimate uses 3 characters a token on Claude Code and 4 on other tools.
 
 ```text
-at its start, about 470 tokens on claude (estimate; start text 380 of 2,380):
-  comms         about 270  how it uses its mail
-  memory        about 70   past sessions and how to search them; grows to about 300
-  launcher      about 60   its name and instructions
-  launcher      about 45   its helpers' instructions; the helpers it can start
-  comms' tools  about 30   its six message tools, once comms runs; about 1,160 more on first use
+at its start, about 630 tokens on claude (estimate; start text 510 of 3,170):
+  comms         about 360  how it uses its mail
+  memory        about 95   past sessions and how to search them; grows to about 400
+  launcher      about 80   its name and instructions
+  launcher      about 60   its helpers' instructions; the helpers it can start
+  comms' tools  about 40   its six message tools, once comms runs; about 1,550 more on first use
 off for every agent: remote, rounds, turns
 your own instruction files: none
 not counted: Claude Code's own prompt and tools, other tools' servers
@@ -1373,8 +1373,10 @@ own environment.
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
-launch that doesn't set it starts as it always does. In a preset it is a list, and on the
-command line one name each time:
+launch that doesn't set it starts as it always does. In New agent, switch a text off in
+**At its start** to leave it out. The form saves the whole list when it differs from your
+defaults, including an empty list when you switch everything back on. In a preset it is
+a list, and on the command line one name each time:
 
 ```toml
 [seat.reviewer]
@@ -2247,8 +2249,8 @@ first, at most 5, then how many more). A session with no key gets only those lin
 Showing a handoff picks nothing, so the pointer comes back at every start of the seat
 until the handoff is taken, given to a launch, or a newer handoff of the key is. A handoff
 given to a launch that ended `failed` still waits. A handoff an older launcher marked as
-shown stays picked. The launcher ships a `moxi-handoff` skill, which `moxi install
-launcher` offers to place for Claude Code and Codex.
+shown stays picked. To place the launcher's `moxi-handoff` skill for Claude Code and
+Codex, run `moxi install launcher --skills`.
 
 **The line about the session.** A handoff can hold one line that says what its session was
 about, best right under the title:
@@ -4957,7 +4959,15 @@ handed to a detached job that runs it, so closing the browser doesn't stop it. A
 only as it was previewed. A launch in your terminal is never run from the browser: it
 gives the `moxi launcher run` command to copy, with the preset, the rows changed and a
 `--leave-out` for each row left out. `GET /api/sessions` lists each launch's session,
-newest first, and `?request=ID` reads one launch's entry. `POST /api/resume` resumes a
+newest first, and `?request=ID` reads one launch's entry. `?actor=NAME` keeps one
+actor's launches and `?with_session=true` those known by a session id. Each entry carries
+`name` (what the launch is called wherever it is listed), `title` (the session's saved
+title, or null), its Comms `scope`, and the last turn's `typed_name` and `last_at`.
+`last_at` is the newest message's time and is null when unknown. The paged route reads
+transcripts only for the entries it returns, reusing the last turn while its file stamp
+stands, including OpenCode's write-ahead log. `?recent=true` picks ten across the launch
+history, skips the session keys in `exclude` (a JSON list), and checks at most 50 transcripts
+in newest possible activity order. `POST /api/resume` resumes a
 session that ran in a slot in a detached job, as a launch runs, and answers one that ran in
 a terminal with the `moxi launcher resume` command to copy. It takes a brief, or a brief
 file (an absolute path), sent as the resumed session's first turn, and `plain`, which
@@ -5096,7 +5106,7 @@ where it started, or why it failed or was refused. A terminal launch is not run:
 command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
 An address opens the same box on one thing and applies no preset, unless it names a
-seat's comms name.
+seat's comms name or a preset. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5109,8 +5119,51 @@ can't be pressed twice. A session the launcher never launched leaves the button 
 says `Nothing to resume`. `/m/ui/box/name/<name>` fills the identity with that comms name,
 ready to launch. A name that is a seat's identity (its `identity` row, or, for a name
 with no scope, the one seat with that name in any scope) opens that seat instead, with
-its preset and its place, as a pick of it in the seat palette does. `/m/ui/box/project/<key>` puts the line on that project. The id is one
-path segment, encoded. The shell shows the address as Home.
+its preset and its place, as a pick of it in the seat palette does. A name that is no
+seat's but the key of a project of kind `agent` puts the line on that project beside the
+name. `/m/ui/box/project/<key>` puts the line on that project.
+`/m/ui/box/seat/<seat preset>` puts that seat preset and its place on, by the preset's own
+name; a seat that sets no `identity` fills its own name as the comms name.
+`/m/ui/box/preset/<project preset>` puts that project preset and its place on, and the
+launch takes the project's next free name; `/m/ui/box/preset/<project preset>:<name>`
+fills `<name>` as the comms name instead. A bare colon separates the preset key from the
+comms name. A preset that isn't there says so in one line in the box (`No seat
+preset is named planner.`, `No project preset is named crew.`), and the rest of the box is
+as on Home; when the presets file can't be read, the line says that, with the problem's
+words, and the address is followed once a later read works, unless something was picked
+meanwhile.
+
+`/m/ui/box/again/<request id>` is the box on one earlier launch, to run it again. A line
+at the top names it (`Run again` and the words of a past session's line, or its id when
+the launcher has no entry for it), the place shows where it runs, and above the button
+stands what the `Run again` card shows: the prompt whole, harness, model and effort, the
+preset, where it ran, the permission rows off the defaults (a value that can do harm
+first, in the warning colour) and what this install no longer offers. The button says
+what a press does by the button's default place (`Run again in slot 3`, `Run again in a
+new slot`, `Run again headless`, `Run again on the Sessions page`, or `Copy command` for
+your terminal), and is off until the targets and the launch have been read. A press sends
+that launch's request, as the card's `Run again` does, and nothing from the box: the text
+box and `+` are off there. What is drawn is read again when the default place changes, on
+a new launch and when the tab is shown, and at the press when it is old; an answer that
+changed is drawn and the box waits for another press. The launcher checks the resolution
+again before starting, for Run again and for a preset opened by address. A launch that
+can't run again says why (`Can't run again: ...`) with the button off.
+
+`/m/ui/box/edit-seat/<seat preset>`, `/m/ui/box/edit-preset/<project preset>` and
+`/m/ui/box/edit-helper/<helper>` open Home with that preset's or helper's side sheet, as
+its palette's Edit does, `/m/ui/box/new/project-preset` and `/m/ui/box/new/helper` an empty one, and
+`/m/ui/box/new/helper/<helper>` a new helper filled from a shipped one, saved under a new
+name. The sheet opens once the presets and the catalog have both been read; the box
+beside it applies no preset. One that isn't there says so in the box (`No helper is named
+tidy.`), as does a helper name two modules ship and a copy of the user's own helper
+(`Only a helper that comes with a module can be copied.`). The address stays when the
+sheet is closed or saved.
+
+In box addresses, ASCII letters, digits, dots, underscores and hyphens can be written
+as they are. A whole `.` or `..` segment uses `~2E` for each dot. Write other characters
+as one tilde and two uppercase hex digits per UTF-8 byte, as in
+`/m/ui/box/preset/crew:ops~3A2` for the preset `crew` and the comms name `ops:2`.
+These addresses need the moxi-ui released with this launcher.
 
 `Preview`, the last entry of the button's menu, previews the launch the button would
 start where it points, without starting it, and shows the whole preview under the
@@ -5393,6 +5446,28 @@ name, when its session id is unknown, or when another running launch holds that 
 The `session-titles` component gives Home each saved title by the same claim at
 `order` 25, ahead of typed names from sessions (30) and launch names (50).
 
+**Home's left side.** The `recent-sessions` component (`panel: "left"`, `order` 100) is
+the Recent sessions section under Pinned. It lists the launches of the actor
+`/api/places` reports that have a session id, ten of them, by newest activity (`last_at`,
+else `created_at`, and then no time is shown). `Show all launches` includes workers.
+A session already pinned is not repeated, and an entry a later launch
+resumed is left out. A row shows its mark and name, its last activity's time, then its
+harness, folder, slot and state. A Comms ask from the launch's address shows
+`waiting on you`. A session waiting or about to go cold uses the tool box's words.
+Other live sessions show `working` for 120 seconds after their last message, then `idle`.
+An ended row shows `Resume` where it can be resumed, else the
+launcher's reason. Each row carries `<moxi-ui-pin>`. The section reads `/api/places`
+once, then `/api/sessions` and comms' `/api/mail-state`. It follows launch, running,
+Comms roster and pin changes and reads again when the page is shown.
+
+The `session-pin` component is the launcher's pin kind, `session`, keyed
+`<harness>/<session id>`. With `key` it draws the pinned session's row in Pinned and
+sends `moxi-pin-state`; an ended session stays pinned, greyed, with `Resume` where it
+can. With `find` it sends `moxi-pin-options` for the Pin finder. All its blocks share
+one read of the newest 200 launches with a session. Each refresh looks up pins outside
+that page by session id. Home's Launches rows carry the same `<moxi-ui-pin>` beside `Resume`. It shows
+on hover and focus and draws nothing on the phone.
+
 When a session has no saved title, the desk tool boxes and the phone's Sessions row use
 their own running entry if Home hands them a name or title the launcher reported for that
 session while the page was open. If you type a name that exactly matches one of those
@@ -5531,6 +5606,12 @@ Settings`. The form waits at most 10 seconds for each of the two reads it makes 
 opens, then goes on as if that read failed. A save has no time limit; while it is out the
 form says so. Cancel always closes the form and the save goes on: its outcome, with the
 agent's name, comes on the line under the row, and never changes a form opened after it.
+
+**At its start** shows what each package adds and updates Moxi's estimated total when you
+change a switch. Your own instruction files appear on a separate line outside that total.
+You can save while a count is running or after a count fails. If the form can't read the
+list of start texts, it uses your defaults and offers **Try again**.
+
 The row reads `GET /api/agents` when it is placed, when the
 page is shown again and on the `launches` topic, at most once in 5 seconds; on a launch
 log of 14,000 launches a read takes about 40 ms. The phone's Home has no Agents row.
@@ -5575,7 +5656,7 @@ phone's gateway's. Both answer `state`, `detail` and `why`: null, or `no-turns`,
 
 `GET /api/start-texts` asks no package: `names`, the entries of turns' start plan in
 order, each `{name, label, fixed}` (`fixed` is `always there` for `launcher`, null for
-the rest), empty without turns at interface 17; and `off`, the names `[defaults]` leaves
+the rest), empty without turns at interface 18; and `off`, the names `[defaults]` leaves
 out.
 
 `POST /api/start-count` counts a launch not saved yet. Its body is `launch`, the launch
@@ -5762,7 +5843,7 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 
 | Module | With it | Without it |
 |---|---|---|
-| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 17, `preview`'s estimate of what a launch's agent reads at its start, at 4 characters a token, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
+| turns | the first turn delivered once the session is ready; Codex session ids learned; a Codex seat's instructions in its start context; the handoff lines at a seat's start, resume or clear; the line a handoff holds about its session, read at a turn's end; a line for each child that starts only when asked; every act on a launched session; what each running session waits on, in its tool box and on the phone's Sessions row; with interface 18, `preview`'s estimate of what a launch's agent reads at its start, at 3 characters a token on Claude Code and 4 on other tools, the tool's own prompt and tools and other tools' servers not counted | the brief is the opening prompt; no readiness, no pointer, no line kept about a session; a Codex seat gets only its `AGENTS.md`; Codex session ids unknown; no relaunch, exit-session, recycle or keep-warm; no session reads as waiting; `preview` says in one line that nothing was counted |
 | comms | identities, scopes, directors and the `with:` start posture; a headless launch with an identity, and the `headless_exit` row; a director's relaunch, and notices of a failed relaunch; the relaunch line under a held send to a cold session the sender directs; a director waiting on its agents, in its tool box and on the phone's Sessions row; a keep-warm launch kept warm while its agents work; with interface 9, the allow list's requests, read from the replies to them, and its notices | plain harness launches; `with:` and `director` refused; relaunch with `--self` only, its failures recorded only; a session waits on its subagents only; with the allow list on, an agent's `declare` of a name not listed is refused `no-door` |
 | slots | `--target slot`, `--slot`, and answering the startup screens you turn on; relaunch, and answering the exit dialog | `terminal` and `headless` only; no relaunch, and an exit stops at the exit dialog |
 | cache | the `keep_warm` and `recycle_on_expiry` rows, and a director's relaunch refused while the session's cache is warm; each running session's cache in its tool box and on the phone's Sessions row; the doctor rows `keep-warm.timer` and `session.clock` | neither row is offered; no session reads as kept warm |
@@ -5842,9 +5923,9 @@ line or in its own run files, which the sweep removes. These are the exceptions:
 
 | Change | Who writes it | When | Where you see it | Undo |
 |---|---|---|---|---|
-| `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set): `projects["<git root>"].hasTrustDialogAccepted = true` | the launcher | a Claude slot launch with `startup.trust_dialog` on, in a git root (or folder outside any) not yet trusted; never the home folder | the install question; the launch's `trust-seed` event in `moxi launcher log` | leaving it is harmless. To take it out, set that folder's key to false while no Claude session is open (a running session can write its own copy back); the next launch there seeds it again unless the setting is off |
+| `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when set): `projects["<git root>"].hasTrustDialogAccepted = true` | the launcher | a Claude slot launch with `startup.trust_dialog` on, in a git root (or folder outside any) not yet trusted; never the home folder | the install choice in Settings and the launch's `trust-seed` event in `moxi launcher log` | leaving it is harmless. To take it out, set that folder's key to false while no Claude session is open (a running session can write its own copy back); the next launch there seeds it again unless the setting is off |
 | the same key | Claude Code, after the launcher presses "Yes, I trust this folder" | the seed missed or was refused and the screen showed, with `startup.trust_dialog` on | the launch's `startup-screen` event | as above |
-| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set): `skipDangerousModePermissionPrompt: true`, the file written out again | Claude Code, after the launcher presses "Yes, I accept" | a `bypassPermissions` slot launch with `startup.bypass_warning` on, when the per-launch key did not keep the warning away | the install question; the launch's `startup-screen` event, which names the file | remove the key; the next bypass session started without the per-launch key shows the warning again. While the setting is on, a later held launch writes it back |
+| `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set): `skipDangerousModePermissionPrompt: true`, the file written out again | Claude Code, after the launcher presses "Yes, I accept" | a `bypassPermissions` slot launch with `startup.bypass_warning` on, when the per-launch key did not keep the warning away | the install choice in Settings and the launch's `startup-screen` event, which names the file | remove the key; the next bypass session started without the per-launch key shows the warning again. While the setting is on, a later held launch writes it back |
 
 Nothing goes into Codex's config. Before this release a Codex launch under turns' host, or
 headless, could leave `[projects."<path>"] trust_level = "trusted"` tables in
@@ -5954,14 +6035,11 @@ agent's process `moxi config` refuses a change to them, and the agent asks with
   the template a launch's session name is made from, and a project's own by project key
   (see "The session's name").
 
-The three `startup.*` screen settings are the launcher's install questions. With slots
-installed, `moxi install launcher` asks each once, suggesting no; an answer you gave
-before, a key already set in the config file, is kept and not asked again. With no one at
-the keyboard (a script, or a run inside an agent's session) install leaves them off and
-records nothing, and the Settings page lists them under the launcher's install choices,
-counted by the shell's "install choices to review" line, until you answer them there or
-set them with `moxi config set`. Without slots install doesn't ask them; a later
-`moxi install launcher` with slots installed does.
+The three `startup.*` screen settings are the launcher's install choices. With slots
+installed, `moxi install launcher` records their current values, off by default, and
+keeps any values you've set. If slots is absent, the choices wait until you run
+`moxi install launcher` with slots installed. Change them under the launcher's
+Install choices in Settings or with `moxi config set`.
 
 ## Install
 
@@ -5978,12 +6056,12 @@ uv tool install moxi
 moxi install launcher
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds the launcher beside it, offers each module under Optional links as an extra
-(`--with turns,comms`, say, answers ahead) and, with slots installed, asks the install
-questions under Settings. The repository's
-README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi`
-command and lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds the launcher. The list at the end names the optional links you can add. To add
+specific extras, pass `--with` with a comma-separated list, such as
+`moxi install launcher --with turns,comms`. Pass `--all` to add every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Upgrading
 

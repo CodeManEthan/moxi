@@ -19,13 +19,16 @@ uv tool install moxi
 moxi install usage
 ```
 
-`moxi install usage` brings sessions with it and asks about usage's optional extras:
-`turns` (Claude limits, Codex limits pulled from its app-server, the warn-at mark, the
-worker ceiling and the stop), `projects` (a session's project in the reports), `ui` (the page),
-`connector` (`refresh_usage` in the Claude apps, below) and `secrets` (the redaction
-`refresh_usage` names today's dearest sessions through, which `connector` brings), and
-`comms` (delivery of configured limit notices). Add
-one later with `moxi install usage --with <extra>`. The core's README, at
+`moxi install usage` brings sessions with it. usage's optional extras are `turns` (Claude
+session limit reports, Codex limits pulled from its app-server, the warn-at mark, the worker ceiling and
+the stop), `projects` (a session's project in the reports), `ui` (the page), `connector`
+(`refresh_usage` in the Claude apps, below) and `secrets` (the redaction `refresh_usage`
+names today's dearest sessions through, which `connector` brings), `comms` (delivery of
+configured limit notices) and `launcher` (a doctor check of the usage store against the
+launcher's last queue observation, and an agent's own usage under `usage_cli = own`). Add
+one with `moxi install usage --with <extra>`. The install asks about none of them: it ends
+with a list of what is on, what is off and what isn't installed, and `moxi modules
+--choices usage` shows usage's part of it again. The core's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi/tree/main/packages/moxi), covers
 the `moxi` command.
 
@@ -33,17 +36,15 @@ the `moxi` command.
 
 - Python 3.12 or later, with [uv](https://docs.astral.sh/uv/) to install, on Windows, macOS
   and Linux. usage keeps times in UTC. Its commands show them in the machine's zone, and its
-  page in the browser's. A live
-  reading comes through sessions and turns, which find the harness's files on that
-  system. The core's README treats macOS and Windows as untested.
+  page in the browser's. The core's README treats macOS and Windows as untested.
 - `moxi`, Moxi's core, 0.1.16 or later, and `moxi-sessions` 0.2.13 or later.
-- The live parts need turns 0.2.13 or later and the harness it reaches: Claude limits,
-  the warn-at mark and the worker ceiling need Claude Code (or Codex) sessions running
-  under turns, and a pulled Codex limits reading needs `codex` on PATH. The token index,
-  the reports, the prices and the stored limits need no harness running.
-- `moxi usage prices update` fetches LiteLLM's price file from GitHub; nothing else in
-  usage fetches from the web unless turns pulls a Codex reading, or `prices.fetch_unknown`
-  is on (see Commands).
+- Claude session limit reports, the warn-at mark and the worker ceiling need sessions
+  running under turns 0.2.13 or later. A pulled Codex reading needs turns and `codex` on
+  PATH. Idle Claude accounts need Claude Code 2.1.353 or later on PATH and a plan sign-in.
+  The token index, reports, prices and stored limits need no harness running.
+- `moxi usage prices update` fetches LiteLLM's price file from GitHub. A limits pull can
+  reach the harness's provider. With `prices.fetch_unknown` on, usage can also fetch
+  prices as described under Commands.
 
 ## Where its files live
 
@@ -142,14 +143,25 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
   `limits.codex_pull_after_s` seconds (600), `limits` asks Codex for a new one through
   turns; when it can't, it keeps the stored reading and says why, and it waits
   `limits.codex_pull_after_s` again before the next try.
-- **Claude** readings come from Claude Code's own session report, which turns hands
-  usage after each turn. Without turns there are none, and Claude's rows say so. A
-  headless `claude -p` run has no turns endpoint, so it gives no Claude reading.
+- **Claude** session reports arrive through turns after each turn. They can report
+  windows the direct answer leaves out, such as a model's weekly cap. With or without
+  turns, when an account's latest report is at least `limits.claude_pull_after_s` seconds old
+  (600 by default, 60 or more), usage asks Claude Code 2.1.353 or later for its plan
+  limits. It uses that account's sign-in and sends no prompt or model request. The
+  answer carries Claude Code's fetch time. Usage keeps it only if it was fetched no
+  more than five minutes before the command started. If turns is absent and
+  `limits.pull_claude` is off, Claude's rows say `turns is not installed`.
+
+  Each start rewrites the account's `.claude.json`, may renew its sign-in, and keeps
+  one of the five most recent backups. If something asks for the limits all day, the
+  backups can all be from the last hour. To stop these reads, turn off "Read idle
+  Claude accounts" in Settings or set `limits.pull_claude = false`.
 - A harness with a usage-command reader is read by running that harness's own
   usage command (its reader says how often, and the switch that turns it off).
   Before each run the runner checks the program's version, runs the command in
-  an empty folder with a 10-second deadline, and ends only the process it
-  started if the deadline passes or the wait is interrupted. A failed read
+  an empty folder with a 10-second deadline. At the deadline the runner ends Claude
+  Code's process tree. For commands without input it ends the process it started.
+  A failed read
   keeps the stored readings and says why; `--no-pull` runs no harness's usage
   command.
 - **Muse** readings come from `muse usage --json`, run when the newest Muse reading is
@@ -195,7 +207,9 @@ Every limits reading usage sees is kept for `limits.history_days` (8) in
 
 A window is known by its duration, whatever slot the harness puts it in: `5h`, `7d`, or
 its minutes. A per-model weekly cap is its own row (`7d opus`). Each row is `fresh`,
-`reset` or `unavailable` with the reason. Claude's row takes the reading with the latest
+`reset` or `unavailable` with the reason. A direct Claude answer supplies a 5-hour or
+7-day row until a session reports that window again. A direct answer supplies no start,
+pace or projection. Among Claude session readings, the one with the latest
 future reset time, so an idle session's old number never passes for fresh; on a tie the
 newest reading, or the highest percent among readings observed within 15 minutes of it,
 so a counter cleared before its reset shows its new number. Codex's takes the newest
@@ -306,9 +320,7 @@ An entry with a floor waits while one of these holds on a window the floor appli
 unless it sets `when_usage_points_unknown = "go"` (reason `usage-points-unknown`; the
 marks' `when_unknown` never admits it):
 
-- The account's reading is stale or missing. The next reading of the account clears it.
-  A Claude account is read only through a live session there, so an idle one waits until
-  a session runs on it, even when its rate is known.
+- The reading is stale or missing. A reading that names this window clears it.
 - The harness has no profile for the work label: it ended no such job in the last 30
   days. One ended job clears it, from an entry with no floor or with `go`.
 - The profile holds a job on a model with no price. The model's price clears it at once,
@@ -385,6 +397,13 @@ Each recipient is sent separately, so one refusal does not stop the rest. `text`
 `copy_text` after every first send has an outcome; it may also use `{told}`, the names
 comms reached, and never interrupts. The shipped mark and reset texts are used when the
 row leaves either text out.
+
+`interrupt = true` asks to steer the recipient's running turn. Usage sends as a
+send-only name, so a notice to an agent on `director` or `nobody` waits for the turn to
+end. `moxi doctor usage` names live recipients that comms says the notice cannot steer.
+For an agent whose session supports mid-turn delivery, set `steered_by = "anyone"` in
+its launch preset to let the notice steer. To accept delivery at the turn's end, remove
+`interrupt` from the notice row.
 
 Firings are kept for eight days in `STATE/usage/notices.json`, keyed by the harness,
 window, kind, percent and period reset. A firing is written before delivery, then its
@@ -1071,7 +1090,12 @@ compared as text, in the session shell's own form: `/path/moxi comms send ...`,
 `moxi` by any other path is refused; a `.json` words file for `moxi comms send
 --message-file` written with `Write` under the handoff or round folder, and on Codex
 added by `apply_patch` (no other file type, no `Edit` of one, and nothing in the project
-folders); `moxi launcher handoff dir`;
+folders); a new `.json` words file, written the same ways, directly in the folder comms
+names for the session's message files (`moxi comms send --help` prints it), and nothing
+else there: no other file type, no `Edit` or `Read`, no file that is there already, no
+link and no folder below (with no comms, with one that names no such folder, or in a
+session whose message files go in its working folder, a words file goes only under the
+handoff or round folder); `moxi launcher handoff dir`;
 `moxi launcher relaunch --self --handoff FILE` with FILE a `.md` file under the handoff
 folder; and Claude's `Skill` and `ToolSearch`, which load a skill (the handoff skill) or a
 held-back tool (comms' own) and act on nothing themselves. A tool `ToolSearch` loads is
@@ -1149,8 +1173,8 @@ with no request yet and the wrap-up calls are let through as before.
 
 With turns installed, usage offers turns a guard, `usage.ceiling`, that stops a subagent
 whose context has grown too far since its first model call. It is off until you turn it on,
-with `ceiling.enabled` (the install asks) or by adding `usage.ceiling` to turns' `guards.run`,
-and it acts only when `ceiling.warn_tokens` and `ceiling.hard_tokens` are both above 0
+with `ceiling.enabled` (an install leaves it off and lists it) or by adding `usage.ceiling`
+to turns' `guards.run`, and it acts only when `ceiling.warn_tokens` and `ceiling.hard_tokens` are both above 0
 (both start at 0):
 
     moxi config set usage ceiling.enabled true
@@ -1445,10 +1469,7 @@ answer as one object and exits the same way. `--no-pull` answers from the store 
 is. The rule's fields are under Room.
 
 `prices` with a model prints its facts and where each came from; without one, it prints the
-layers in effect. `prices update` fetches from the web only when you run it, and nothing
-else in usage does unless `prices.fetch_unknown` is on. (With turns installed, `limits` and the API's `limits()` may also ask
-Codex for a new limits reading through its app-server, which asks OpenAI; `--no-pull` stops
-that.) `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
+layers in effect. `prices update` fetches LiteLLM's file from `prices.url`, converts it, refuses a
 result with under half the shipped table's rows, prints which models were added or repriced,
 which models LiteLLM no longer lists (against the snapshot it replaces, or the shipped table
 when there is none; the table may still price them from a lower layer), any supplement row
@@ -1825,8 +1846,8 @@ the cache module is installed, the page reads cache's `/api/clocks` and follows 
 gone, nothing stands in their place and no line names it, and the next good answer puts
 them back.
 
-**A small install.** Without turns there are no Claude readings, so Codex leads when it
-has one, else cost does. Without projects the tab, the select and the split are by folder.
+**A small install.** Without turns the page can show limits read directly from Claude
+Code. Without projects the tab, the select and the split are by folder.
 Without the launcher there is no `Running now`, no launch's name and no `Needs a look` row
 for running sessions past their 2× mark; without cache, no Cache or To resume and no cold
 or warm words or resume cost; without the Sessions page, no `Open in
@@ -1925,8 +1946,8 @@ With both windows filling early, the one that fills first leads and the other fo
 (`, 5-hour fills 20:40`). `today $19.54+` means a model of today's has no price, so the sum
 is short. A time today is the time alone, on the next day `tomorrow 17:51`, and later
 the weekday (`Wed 23:58`), in the browser's zone and its way of writing a time. `read
-19:08` is when those figures were last reported. Without turns there are no Claude
-readings, so the row shows Codex's, or the cost alone.
+19:08` is when those figures were last reported. When no harness has a fresh reading,
+the row shows the cost alone.
 
 Its report to Home (ui's `docs/home.md`, "Items and figures") also carries:
 
@@ -2175,9 +2196,9 @@ firings `STATE/usage/notices.json` (kept 8 days).
   kept files, counts the sessions with a safety limit stamped, those whose size can't be
   read and those on an assumed window; a warning when the worker ceiling is on but a
   threshold is 0, so it allows every call.
-- `turns`: off when turns is not installed, since Claude limits, Codex limits from the
-  app-server, the warn-at mark and the worker ceiling need it; else the events usage
-  registers with turns, and its worker-ceiling guard.
+- `turns`: off when turns is absent. Claude session limit reports, Codex limits from the
+  app-server, the warn-at mark, the worker ceiling and the stop need it. When turns is
+  installed, the row lists the events and guards usage registers.
 - `notices`: off with the timer; otherwise warns when comms is absent, the cache module
   is absent and a cold session may be woken, a send was refused, a firing has no outcome,
   or a configured row names a window outside its harness reader.

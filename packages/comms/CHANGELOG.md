@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- The Comms page shows separate operator quotes and their question in plain text.
+  Quotes that repeat the message appear once.
+- Comms gives you up to 30 seconds to answer a locked keyring's password prompt from
+  your terminal on Linux Secret Service and macOS.
+- Comms reports a locked or unresponsive keyring promptly. The doctor gives one keyring
+  warning, and told notices stay queued until their credentials can be read.
+- With the new `director` default, a message sent to steer by another agent waits for
+  the turn to end unless that agent leads or directs the recipient. Set
+  `steered_by = "anyone"` to let every verified sender steer again. Resumes and
+  relaunches keep their recorded lead, including when the launch record has none.
+  Launch anew from the lead's session to record it, or name a `director` in the preset
+  for a fresh launch. An already running session without a steering stamp keeps its
+  behavior until the next launch.
+
+- `moxi comms help` accepts abbreviated help flags. When the send box confirms steering
+  for an unchecked delivery, the check for a working recipient and the receipt explain
+  steering alongside the cache warning.
+
+- A message that asks to go into a running turn is sent with `--steer` on `moxi comms
+  send` and `reply`, `steer` on the agent tools' `send` and `reply`, and `steer=` on
+  every comms API call that takes `interrupt=` (interface 15); the tools' answer carries
+  `steer` beside `interrupt`. `--interrupt`, a tool's `interrupt` and `interrupt=` work
+  as before. A recipient's frame line shows such a message as `[steered]`, `moxi comms
+  help steer` explains it, and `agents --seats` says `takes no message mid-turn`. Line
+  zero, the payload, the record and the wire keep `[interrupt]` and `interrupt`. The
+  page's send box adds a Steer button beside Send when the last check says the message
+  can go into the recipient's running turn, and the page's check and send routes take
+  `steer` and answer `steers` for each recipient.
+- A message-file refusal names a fresh path and leaves drafts alone. Comms preserves
+  replacement drafts during cleanup and skips automatic cleanup in the working folder.
+  Codex keeps the comms tools when its shell policy can redirect the scratch stamp.
+
+- A message file (`--message-file`) goes outside the project and is removed once it is
+  sent, so it no longer leaves a checkout unclean. The help and the refusals print the
+  full path of a new file: in the launch's scratch folder, where the launcher made one,
+  else in comms' own `CACHE/comms/message-files`. After a send that was posted comms
+  removes the file it read there, and no file anywhere else, so each file is sent once. A
+  relative path is still read from the working folder. The wrappers' test of whether an
+  agent's shell can send now asks about that folder: Claude Code in `acceptEdits` needs it
+  among the launch's own `--add-dir` folders, as `bypassPermissions` does where
+  `permissions.blockWritesOutsideWorkingDirectories` is on, and Codex in `workspace-write`
+  among its writable folders. OpenCode agents keep comms' tools unless an
+  `external_directory` rule allows the folder. A launch left without the tools that can't
+  write there unasked keeps its message files in the working folder
+  (`MOXI_COMMS_MESSAGE_FILE_DIR=cwd`). A session started before this update may be asked
+  once about the write, until it is launched again. comms' API offers the folder as
+  `message_file_dir`. turns' start count judges a launch of the launcher's with the
+  scratch folder it will have, and reads an empty `tools` row as unset.
+
 - Codex keeps message tools when a system or project config can restrict its shell or
   when a launch can replace the shell's claim environment. Pi keeps them when custom
   shell settings or an unconfirmed default shell may block a send. OpenCode's start
@@ -26,6 +75,11 @@
   gets none, whatever it asks. turns' start count gives the tools part by the same
   test, from the rows of its request, and the session's own row carries its steering as
   a bind tells it.
+- A reply under any configured operator name clears the answered ask from the next
+  Comms feed read.
+
+- Open asks to you appear in Home's right feed and link to their Comms threads.
+  The Waiting on you tile names the agents and asks it counts.
 
 - The start count uses the running daemon's tool descriptions and honors Codex's
   network overrides. It leaves short socket directories alone and reports a busy

@@ -76,7 +76,7 @@ from dataclasses import dataclass
 
 from moxi import proc
 
-from . import builds, checking, ci, folders, gitreads, stages, write
+from . import builds, checking, ci, folders, gh_auth, gitreads, stages, write
 from . import failures as failing
 from . import settings as own
 from . import state as states
@@ -211,8 +211,10 @@ def _push_said(remote: str, ref: str, tip: str, systems: Sequence[str], *, name:
 def _output(argv: Sequence[str], *, cwd, timeout_s: float) -> bytes:
     """What `argv` printed on its standard output. Raises `ci.ReadFailed` when it
     fails."""
+    env = gitreads.git_env()
+    ci.require_auth(argv, env=env, cwd=cwd)
     try:
-        done = proc.run(list(argv), timeout_s=timeout_s, env=gitreads.git_env(), cwd=cwd)
+        done = proc.run(list(argv), timeout_s=timeout_s, env=env, cwd=cwd)
     except subprocess.TimeoutExpired:
         raise ci.ReadFailed(argv, f"ran past its limit of {timeout_s:g} s") from None
     except OSError as exc:
@@ -319,6 +321,7 @@ class Reading:
     readings: dict
 
 
+@gh_auth.group()
 def read_systems(found: ci.Declared, systems: Sequence[str], *, tip: str, cwd,
                  values: Mapping[str, str]) -> Reading:
     """Read the proof run of `tip` for `systems`, in `cwd`, as the module's docstring

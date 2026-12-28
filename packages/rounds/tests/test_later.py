@@ -791,8 +791,9 @@ def looked(lists):
     now_s = time.time()
     look = later_look.look
 
-    def run(comms, *, after_s=0.0, machine=HERE):
-        look(comms=comms, now_s=now_s + after_s, machine=machine, say=said.append)
+    def run(comms, *, after_s=0.0, machine=HERE, settings=None):
+        look(comms=comms, now_s=now_s + after_s, machine=machine, say=said.append,
+             settings=settings)
         return said
 
     return run
@@ -945,10 +946,184 @@ def test_mail_to_a_cold_owner_is_still_there_after_a_day(lists, looked):
     finish(lists)
     looked(comms)
     looked(comms, after_s=25 * 3600)
-    looked(comms, after_s=8 * 86400)
+    looked(comms, after_s=6 * 86400)
     assert [call["to"] for call in comms.calls] == [["kestrel"]]
     assert comms.calls[0]["expires"] == "never" and comms.calls[0]["heads_up"]
     assert item_of().passed == ()
+
+
+def _interval(days):
+    from moxi import config
+    from moxi_rounds import settings
+
+    return settings.check(config.check_text(settings.MODULE, settings.schema(),
+                                            f"[projects.{PROJ}]\nlater_again_days = {days}\n"))
+
+
+def _project_lead(name):
+    from moxi import cli
+
+    assert cli.main(["projects", "set", PROJ, "--lead", name]) == 0
+
+
+def test_due_work_leaves_the_waiting_list_after_comms_is_installed_and_tells_its_owner(
+        lists, looked, monkeypatch):
+    from moxi_rounds import listing, telling as tells
+
+    def listed():
+        waiting = listing.waiting(PROJ, read_git=False)
+        return [one.id for one in dict(waiting.found)["later"]]
+
+    put(owner="owner-a")
+    finish(lists)
+    monkeypatch.setattr(tells, "comms_at", lambda: (None, 0))
+    looked(tells.LOAD)
+    assert listed() == ["D1"]
+
+    comms = Comms()
+    monkeypatch.setattr(tells, "comms_at", lambda: (comms, tells.HEADS_UP_INTERFACE))
+    looked(tells.LOAD)
+    assert [call["to"] for call in comms.calls] == [["owner-a"]]
+    assert item_of().was_told(later.TOLD_DUE)
+    assert listed() == []
+
+
+@pytest.mark.parametrize("lead,reminded", [("lead-p", ["lead-p", "owner-a"]),
+                                           ("owner-a", ["owner-a"]), (None, ["owner-a"])])
+def test_a_due_item_is_reminded_then_waits_on_the_operator(lists, looked, lead, reminded):
+    from moxi import times
+    from moxi_rounds import listing
+
+    settings = _interval(1)
+    if lead is not None:
+        _project_lead(lead)
+    comms = Comms()
+    put(owner="owner-a")
+    finish(lists)
+    looked(comms, settings=settings)
+    first = times.read_local(item_of().delivered(reminder=False).ended_at)
+
+    def listed(after_s):
+        rows = listing.waiting(PROJ, settings=settings, now=log.stamp(first + after_s),
+                               read_git=False)
+        return [one.id for one in dict(rows.found)["later"]]
+
+    looked(comms, settings=settings, after_s=later.DAY_S - 1)
+    assert [one["to"] for one in comms.calls] == [["owner-a"]]
+    assert listed(later.DAY_S - 1) == []
+    looked(comms, settings=settings, after_s=later.DAY_S)
+    assert sorted(one["to"][0] for one in comms.calls[1:]) == reminded
+    assert all(one["heads_up"] and one["expires"] == "never" for one in comms.calls)
+    assert listed(2 * later.DAY_S - 1) == []
+    assert listed(2 * later.DAY_S) == ["D1"]
+    looked(comms, settings=settings, after_s=3 * later.DAY_S)
+    assert len(comms.calls) == 1 + len(reminded)
+
+
+def test_a_reminder_survives_a_cut_between_delivery_and_recording(lists, looked, monkeypatch):
+    from moxi_rounds import later_look
+
+    settings = _interval(1)
+    put(owner="owner-a")
+    finish(lists)
+    comms = Comms()
+    looked(comms, settings=settings)
+    _project_lead("lead-p")
+    ended = later_look._ended
+
+    def cut(api, told, to):
+        if to == "owner-a":
+            raise OSError("cut off after delivery")
+        return ended(api, told, to)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(later_look, "_ended", cut)
+        looked(comms, settings=settings, after_s=later.DAY_S)
+    open_key = item_of().open_telling().key
+    assert open_key == "/".join(comms.calls[1]["key"])
+    looked(comms, settings=settings, after_s=later.DAY_S + 1)
+    looked(comms, settings=settings, after_s=2 * later.DAY_S)
+    assert [one["to"] for one in comms.calls] == [["owner-a"], ["owner-a"], ["lead-p"]]
+    assert item_of().open_telling() is None
+    assert item_of().was_told(later.REMIND_OWNER) and item_of().was_told(later.REMIND_LEAD)
+
+
+def test_zero_sends_only_once_and_lists_the_item_after_the_default_interval(lists, looked):
+    from moxi import times
+    from moxi_rounds import listing
+
+    settings = _interval(0)
+    put(owner="owner-a")
+    finish(lists)
+    comms = Comms()
+    looked(comms, settings=settings)
+    first = times.read_local(item_of().delivered(reminder=False).ended_at)
+    for after_s, expected in ((6 * later.DAY_S, []), (7 * later.DAY_S, ["D1"])):
+        looked(comms, settings=settings, after_s=after_s)
+        found = listing.waiting(PROJ, settings=settings, now=log.stamp(first + after_s),
+                                read_git=False)
+        assert [one.id for one in dict(found.found)["later"]] == expected
+    assert len(comms.calls) == 1
+
+
+def test_work_left_at_landing_gets_the_same_reminder(lists, looked):
+    from moxi_rounds import write
+
+    home, _ = later.read(PROJ)
+    _project_lead("lead-p")
+    write.record(write.Where(PROJ, home.rounds_dir), by="lander",
+                 event=lambda view, _: later.landed_entries(
+                     later.fold(view.project_events), f"{PROJ}/x", "B3",
+                     owed="check the screen", left=(), machine=HERE))
+    settings = _interval(1)
+    comms = Comms()
+    looked(comms, settings=settings)
+    assert [one["to"] for one in comms.calls] == [["lead-x"]]
+    looked(comms, settings=settings, after_s=later.DAY_S)
+    assert sorted(one["to"][0] for one in comms.calls[1:]) == ["lead-p", "lead-x"]
+    assert all("check the screen" in one["text"] and "small-fix list" in one["text"]
+               for one in comms.calls)
+
+
+def test_a_planned_build_gets_a_reminder_if_its_items_wait_can_never_come(
+        lists, looked, monkeypatch):
+    from moxi_rounds import starting
+
+    put("B2", until=("2d",), owner="owner-a")
+    home, _ = later.read(PROJ)
+    log.append(log.project_log(home.rounds_dir), later.DUE,
+               {"id": "D1", "why": later.NEVER, "reason": "the item’s wait will never come"},
+               by="look")
+    monkeypatch.setattr(starting, "planned", lambda name, stage, **_: starting.Planned(
+        name, stage, starting.ALL_PLANNED, "the build is all planned"))
+    settings = _interval(1)
+    comms = Comms()
+    looked(comms, settings=settings)
+    looked(comms, settings=settings, after_s=later.DAY_S)
+    assert [one["to"] for one in comms.calls] == [["owner-a"], ["owner-a"]]
+    assert "the item’s wait will never come" in comms.calls[1]["text"]
+
+
+@pytest.mark.parametrize("how", (later.DONE, later.REMOVED, later.STARTED, later.WAITS))
+def test_a_changed_item_does_not_get_its_old_reminder(lists, looked, how):
+    settings = _interval(1)
+    put(owner="owner-a")
+    finish(lists)
+    comms = Comms()
+    looked(comms, settings=settings)
+    home, _ = later.read(PROJ)
+    path = log.project_log(home.rounds_dir)
+    if how == later.WAITS:
+        later.wait(PROJ, "D1", until=["5d"], by="scout", machine=HERE)
+    else:
+        log.append(path, later.ENDED, {"id": "D1", "how": how}, by="scout")
+    looked(comms, settings=settings, after_s=2 * later.DAY_S)
+    assert len(comms.calls) == 1
+    if how == later.WAITS:
+        looked(comms, settings=settings, after_s=6 * later.DAY_S)
+        assert len(comms.calls) == 2 and not item_of().was_told(later.REMIND_OWNER)
+        looked(comms, settings=settings, after_s=7 * later.DAY_S)
+        assert len(comms.calls) == 3 and item_of().was_told(later.REMIND_OWNER)
 
 
 def test_an_owner_name_nobody_ever_held_passes_to_the_rounds_lead(lists, looked):
@@ -1261,3 +1436,43 @@ def test_the_tick_looks_before_any_switch_and_a_finish_only_marks(lists, monkeyp
     monkeypatch.setattr(driving, "_quiet", lambda *a, **k: None)
     driving.after_finish(f"{PROJ}/x", "B3", by="lander")
     assert len(seen) == 1 and (paths.state_dir() / later_look.MARK_FILE).exists()
+
+
+# -- what a landed build leaves ----------------------------------------------------------
+
+def landed_item(owed="a run on the Mac", left=("B7.L2", "B7.L5")):
+    fields = {"text": later.landed_text("B7", owed, left), "until": ["proj-a/x:B7"],
+              "round": "proj-a/x"}
+    return later.fold([added(**fields), event(2, later.DUE, id="D1", why=later.LANDED,
+                                              reason="B7 landed")]).find("D1")
+
+
+def test_a_landed_builds_item_names_what_is_owed_and_the_findings_left_for_later():
+    item = landed_item()
+    assert item.text == ("B7 landed. Its builder says this is still owed: a run on the "
+                         "Mac. Its checker left B7.L2 and B7.L5 for later.")
+    assert (item.state, later.is_landed(item)) == (later.DUE_STATE, True)
+    assert landed_item(owed="", left=("B7.L2",)).text == (
+        "B7 landed. Its checker left B7.L2 for later.")
+    assert later.landed_entries(later.Listing(), "proj-a/x", "B7", owed="", left=(),
+                                machine=HERE) == []
+    held = later.Listing(items=(item,))
+    assert later.landed_entries(held, "proj-a/x", "B7", owed="more", left=(),
+                                machine=HERE) == []
+    [add_, due] = later.landed_entries(held, "proj-a/x", "B8", owed="more", left=(),
+                                       machine=HERE)
+    assert (add_.fields["id"], due.fields["why"]) == ("D2", later.LANDED)
+
+
+def test_the_message_of_a_landed_builds_item_says_small_faults_go_on_the_small_fix_list():
+    from moxi_rounds import later_look
+
+    told = [(later.TOLD_DUE, "B7 landed")]
+    text = later_look.text_of(PROJ, "lead-x", [(landed_item(), told)], again=False,
+                              first=None)
+    assert "small-fix list, never on the put-off list" in text
+    assert f"moxi rounds fix add {PROJ} NAME" in text
+    assert "keeps its small faults elsewhere or keeps no such list" in text
+    plain = later.fold([added()]).find("D1")
+    assert "fix add" not in later_look.text_of(PROJ, "lead-x", [(plain, told)],
+                                               again=False, first=None)

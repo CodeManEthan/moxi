@@ -172,12 +172,15 @@ TERMS: tuple[Entry, ...] = (
         aliases=("no clock",),
     ),
     Entry(
-        "interrupt",
-        "`[interrupt]` on a frame line means the sender asked for the message to reach "
+        "steer",
+        "`[steered]` on a frame line means the sender asked for the message to reach "
         "you while you work, between the steps of a running turn, instead of after the "
-        "turn ends. Send one with `moxi comms send --interrupt`. It skips no hold: mail to "
-        "a session that is not running, or whose cache is cold, waits like any other. "
-        "Where the harness cannot take mail mid-turn, it arrives when the turn ends.",
+        "turn ends. Ask for it with `moxi comms send --steer`; the recipient's setup and "
+        "harness decide whether it comes then. It skips no hold: mail to a session that "
+        "is not running, or whose cache is cold, waits like any other. Where the harness "
+        "cannot take mail mid-turn, it arrives when the turn ends. A session that an "
+        "older comms runs shows the same mark as `[interrupt]`.",
+        aliases=("steered", "interrupt"),
     ),
     Entry(
         "expiry",

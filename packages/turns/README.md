@@ -685,13 +685,13 @@ extension from the folder and is unguarded unless a launch's `-e` names it.
 
 ## The guards
 
-A guard refuses an agent's tool call before it runs, and the agent reads why. turns ships
-six. Four have switches and are off until you turn one on; the other two run only in a
-session whose launch stamps their limit. `moxi install turns` asks about the four with
-switches at a terminal, suggesting the removal guard on (`[Y/n]`, so pressing Enter
-turns it on) and the kill guard, no-nested-agents guard and question mode off (`[y/N]`);
-with no one at the keyboard it asks nothing and each stays off. Afterwards set its switch, for
-example `moxi config set turns guards.removal true`:
+A guard refuses an agent's tool call before it runs, and the agent reads why. Turns ships
+six. Four have switches. A new install turns on the removal guard without asking, even
+when nobody is at the keyboard. The kill guard, no-nested-agents guard and question mode
+start off. Updates keep your choices. The other two guards run only in a session whose
+launch stamps their limit. The install list shows the guard settings and which harnesses
+have turns' hooks. To turn the removal guard off, run
+`moxi config set turns guards.removal false`.
 
 - **The removal guard** (`turns.removal`, switch `guards.removal`): refuses a Claude Code
   shell command that Claude Code's own dangerous-removal check would stop for your
@@ -1693,9 +1693,10 @@ cost.as_dict()
 (`wait_s`) for them together; it reads the start list from turns' config of the request's
 environment and the list's files as a start reads them. `start_cost` gives one count: a
 row for each package's part of each kind and route (the start list's order first, then by
-name), the total in characters and in rounded tokens (4 characters to a token, to the
-nearest 5 under 100 and the nearest 10 from there; `rounded_tokens`), the room and how
-much of it the start-list text uses, and what comes later. `off` names entries whose text
+name), the total in characters and in rounded tokens, the room and how much of it the
+start-list text uses, and what comes later. `rounded_tokens(chars, harness)` estimates
+3 characters a token on Claude Code and 4 on other tools. It rounds to the nearest 5
+under 100 and the nearest 10 from there. `off` names entries whose text
 the launch goes without, as `start_plan`'s does: their rows stay, with what the agent
 misses, and the rest share their room. `reached=False` counts a launch no start text
 reaches: the start list's text counts nothing then, what a package puts in another way

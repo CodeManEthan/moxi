@@ -26,9 +26,9 @@ pytestmark = [pytest.mark.browser, pytest.mark.timeout(60, method="thread")]
 
 @pytest.fixture(scope="module")
 def ui_shell_options(fixture_site):
-    """The shell without launcher's desk or rounds' right section. Home has rows and the
-    band tests use the top line without side panel toggles."""
-    return {"site": [fixture_site], "leave_out": ["launcher", "rounds"]}
+    """The shell without launcher's desk or rounds' and comms' right sections. Home has rows
+    and the band tests use the top line without side panel toggles."""
+    return {"site": [fixture_site], "leave_out": ["launcher", "rounds", "comms"]}
 
 
 # The doctor runs `moxi doctor --json` in a child; give it longer than a click.
@@ -355,6 +355,21 @@ def test_at_a_phones_width_the_band_starts_hidden_and_wider_again_it_is_back(ui_
     assert ui_page.evaluate("localStorage.getItem('moxi-ui-band')") is None
     ui_page.set_viewport_size({"width": 1280, "height": 800})
     expect(band).to_be_visible()
+
+
+def test_the_band_settles_when_the_window_crosses_the_phone_width_both_ways(ui_contexts):
+    wide = {"width": 1280, "height": PHONE["height"]}
+    page = ui_contexts(viewport=wide).pages[0]
+    button, band = _button(page), _band(page)
+    expect(band).to_be_visible()
+
+    page.set_viewport_size(PHONE)
+    expect(band).to_be_hidden(timeout=5_000)
+    expect(button).to_have_attribute("aria-expanded", "false")
+
+    page.set_viewport_size(wide)
+    expect(band).to_be_visible(timeout=5_000)
+    expect(button).to_have_attribute("aria-expanded", "true")
 
 
 def test_at_a_phones_width_tab_walks_the_opened_band_in_the_order_it_is_seen(ui_page):
@@ -878,11 +893,12 @@ def test_the_current_page_is_in_the_accent_at_600_with_an_underline_that_moves_n
 
 
 def test_the_band_wraps_the_same_on_every_page(ui_page):
-    ui_page.set_viewport_size({"width": 900, "height": 800})
+    # Narrow enough that the names wrap in every system's font, and wider than a phone.
+    ui_page.set_viewport_size({"width": 740, "height": 800})
     band = _band(ui_page)
     expect(band).to_be_visible()
     first = ui_page.evaluate(_NAME_BOXES)["boxes"]
-    assert len({box["top"] for box in first}) >= 2, "the band wraps at 900 px"
+    assert len({box["top"] for box in first}) >= 2, "the band wraps at 740 px"
     for name in ("Fixture", "Modules", "Home"):
         band.locator("a", has_text=name).first.click()
         expect(band.locator("a[aria-current=page]")).to_have_text(name)

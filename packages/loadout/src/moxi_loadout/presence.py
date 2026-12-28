@@ -99,13 +99,14 @@ def _only_loadouts(path: Path, records: list) -> bool:
     try:
         if not path.read_bytes().strip():
             return True
-        doc = hz.Doc(path, "json" if path.suffix == ".json" else "text")
+        doc = entries.read_file(path, records[0].get("kind", "") if records else "")
         for r in records:
             if not r.get("prior"):
                 entries.take_out(doc, r)
+        left = doc.kind == "toml" and doc.dumps().strip()   # a comment is the person's too
     except (OSError, hz.Refused, AttributeError, KeyError, TypeError):
         return False   # not the shape loadout writes
-    return not (doc.data.strip() if isinstance(doc.data, str) else doc.data)
+    return not (doc.data.strip() if isinstance(doc.data, str) else doc.data or left)
 
 
 def stands(manifest, scope, section: str | None, kind: str, name: str, harness: str) -> bool:

@@ -118,9 +118,9 @@ test("on the desk, each name with mail nobody runs is its own item, named", () =
                    state());
   assert.deepEqual(got.items, [
     { key: "name/curator@proj-a", title: "curator", words: "3 messages, nobody runs this name",
-      detail: "since 09:15", href: "/m/comms/agent/curator%40proj-a" },
+      detail: "since 09:15", href: "/m/comms/agent/curator%40proj-a", noun: { one: "agent", many: "agents" } },
     { key: "name/scout@proj-a", title: "scout", words: "1 message, nobody runs this name",
-      detail: "since 11:00", href: "/m/comms/agent/scout%40proj-a" },
+      detail: "since 11:00", href: "/m/comms/agent/scout%40proj-a", noun: { one: "agent", many: "agents" } },
   ]);
   assert.equal(got.needs, WAITS);
   assert.deepEqual(got.parts, line(up(entry("curator", 3, at("2026-11-12T09:15:00Z")),
@@ -132,7 +132,7 @@ test("an ask whose questions a module keeps isn't counted; one with no mark is",
   const got = desk(up(), state(ask("7", "planner@proj-a", "2026-11-12T10:00:00Z", "rounds"),
                                ask("9", "reviewer@proj-a", "2026-11-12T12:30:00Z")));
   assert.deepEqual(got.items, [{ key: "ask/9", title: "reviewer", words: ASK_WORDS, detail: "asked 12:30",
-                                 href: "/m/comms/reply/9" }]);
+                                 href: "/m/comms/reply/9", noun: { one: "ask", many: "asks" } }]);
   assert.deepEqual(got.parts, [{ text: "1 ask waits for your reply", heavy: true }]);
   assert.equal(got.needs, WAITS);
   assert.deepEqual(got.figures, []);

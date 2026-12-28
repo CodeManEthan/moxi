@@ -83,12 +83,17 @@
                         again, newest first, one for each request
     POST /api/resume    a past session resumed: a slot one as a detached job (202), a
                         terminal one answered with the command to copy
+    GET  /api/run-sessions
+                        sessions launched by units' runs in the last seven days
     GET  /api/running   the launches running now, as Home's Sessions row reads them; the
                         one route the gateway reaches
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
-                        with `session` or `request`, each asked alone, the one entry
-                        that session id or launch belongs to
+                        with `actor`, only that actor's launches, and with
+                        `with_session`, only launches known by a session id; with `recent`,
+                        Home's ten sessions by activity, omitting `exclude`'s pin keys; with
+                        `session` or `request`, each asked alone, the one entry that
+                        session id or launch belongs to
     POST /api/start-count
                         what a launch not saved yet would get at its start, as turns
                         counts it, with the start texts `off` names switched off: its
@@ -400,9 +405,9 @@ RECENT_SHOWS = _table(nullable=True, harness=_text(), model=_text(nullable=True)
                       cwd=_text(nullable=True, mark="path"),
                       project_key=_text(nullable=True), off_posture=_texts(),
                       danger=_texts(), not_offered=_texts())
-#: One earlier launch run again: `request` and `shows`, or, when it can't run again,
-#: both null and `refused`.
-RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS,
+#: One earlier launch run again: `request`, `shows` and the version of that resolution,
+#: or, when it can't run again, a refusal.
+RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS, "resolution": _text(nullable=True),
           "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: The launch form for one harness: the harness drawn, the value of each row offered for
@@ -410,9 +415,11 @@ RECENT = {**STANDING, "request": RECENT_REQUEST, "shows": RECENT_SHOWS,
 #: `modes` has one entry per value of the `target` row, in the row's order, for a launch
 #: under the comms name the query's `identity` gives. `accounts` holds the harness's listed
 #: accounts when it has more than one, else none: a launch then has no account to pick.
+#: `form_version` names the saved launch inputs that filled the rows.
 FORM = {**STANDING, "harness": _text(), "rows": Out("list", items=FORM_ROW),
         "modes": Out("list", items=FORM_MODE),
         "accounts": Out("list", items=FORM_ACCOUNT),
+        "form_version": _text(nullable=True),
         "refused": Out("table", items=REFUSAL.items, nullable=True)}
 
 #: One launch log row, cut to what the page shows: none of its argv, environment or brief,
@@ -445,7 +452,11 @@ LAUNCHES = {**STANDING, "launches": Out("list", items=LAUNCH),
 
 #: One entry of the past-sessions list. `live` is null when it could not be read;
 #: `project_key` is null for a launch in a folder alone; `parked` is the slot an open
-#: park entry keeps for the session, null when none does.
+#: park entry keeps for the session, null when none does. `name` is what the launch is
+#: called wherever it is listed (`names.shown`) and `title` the title the user gave its
+#: session, null for none. `last_at` is when the newest message of its session's
+#: transcript was written (`joiner.transcript_facts`), and `typed_name` the name typed
+#: in its last turn, each null when unknown. `scope` is its recorded Comms scope.
 PAST = _table(
     request_id=_text(), created_at=_text(), harness=_text(), target=_text(),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
@@ -454,7 +465,8 @@ PAST = _table(
     resumable=Out("bool"), why=_text(nullable=True), hint=_text(nullable=True),
     unread=_text(nullable=True), held_by=_text(nullable=True),
     resume_of=_text(nullable=True), relaunch_of=_text(nullable=True),
-    parked=Out("int", nullable=True),
+    parked=Out("int", nullable=True), name=_text(), title=_text(nullable=True),
+    last_at=_text(nullable=True), scope=_text(nullable=True), typed_name=_text(nullable=True),
 )
 #: With `session`, asked alone, `sessions` holds the one entry that id belongs to, the
 #: newest launch that holds it, or nothing when no launch does.
@@ -744,6 +756,8 @@ REQUEST = {
     "off_posture": Field("bool", required=False),
     "filled": Field("list", required=False, max=len(VALUES),
                     items=Field("string", max=QUERY_MAX)),
+    "form_version": Field("string", required=False, max=64),
+    "resolution": Field("string", required=False, max=64),
 }
 
 #: The keys of a preset's table the page can send: every settable row, of the launcher
@@ -825,7 +839,7 @@ PREVIEW = {
     "removes": _texts(), "children": Out("list", items=PREVIEW_CHILD),
     "command": _text(nullable=True, mark="redact"),
     "request_id": _text(nullable=True), "ticket": _text(nullable=True),
-    "expires_at": _text(nullable=True),
+    "expires_at": _text(nullable=True), "resolution": _text(nullable=True),
 }
 
 #: A refusal a page launch or resume meets before anything runs; null when it went ahead
@@ -918,7 +932,7 @@ START_STANDING = {"state": _text(), "detail": _text(nullable=True, mark="scrub")
 #: One start text a switch can take away: its name on turns' start list, what the page
 #: calls it, and why it has no switch (`always there`), null where it has one.
 START_TEXT = _table(name=_text(), label=_text(), fixed=_text(nullable=True))
-#: The start texts of turns' start plan, in order (none without turns at interface 17),
+#: The start texts of turns' start plan, in order (none without turns at interface 18),
 #: and `off`, the names `[defaults]` switches off.
 START_TEXTS = {**START_STANDING, "names": Out("list", items=START_TEXT), "off": _texts()}
 #: A start count the page asks for: the launch as `/api/preview` takes it, whether it
@@ -1071,6 +1085,10 @@ PAGE = lb.Page(
                        "brief_file": Field("string", required=False, max=PATH_MAX),
                        "plain": Field("bool", required=False)},
                  returns={**ACTED, "command": _text(nullable=True)}),
+        lb.Route("/api/run-sessions", "read", "moxi_launcher.run_sessions:read_run_sessions",
+                 returns={**STANDING, "sessions": Out("list", items=_table(
+                     run_unit=_text(), started_at=_text(), name=_text(),
+                     harness=_text(), session_id=_text(nullable=True)))}),
         lb.Route("/api/running", "read", _target("read_running"), returns=RUNNING,
                  gateway=True),
         lb.Route("/api/runs", "read", _target("read_runs"),
@@ -1079,8 +1097,12 @@ PAGE = lb.Page(
                  returns=RUNS),
         lb.Route("/api/sessions", "read", _target("read_sessions"),
                  query={**_PAGED,
+                        "actor": Field("string", required=False, max=QUERY_MAX),
+                        "exclude": Field("string", required=False),
+                        "recent": Field("bool", required=False),
                         "request": Field("string", required=False, max=QUERY_MAX),
-                        "session": Field("string", required=False, max=QUERY_MAX)},
+                        "session": Field("string", required=False, max=QUERY_MAX),
+                        "with_session": Field("bool", required=False)},
                  returns=SESSIONS),
         lb.Route("/api/start-count", "act", "moxi_launcher.start_count_page:count_start",
                  body=START_COUNT_ASK, returns=START_COUNT),

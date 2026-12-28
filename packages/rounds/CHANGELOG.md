@@ -9,6 +9,39 @@
   operator, counted as Home's Questions row counts them, and `closed`, greyed, once the
   round closes. A round no longer on the board is sent as gone. Every pin and the finder
   share one read of `/api/rounds` and one subscription to the topic `rounds`.
+- Remind the owner and project lead when due put-off work goes unanswered. Show it
+  in `list --waiting` after another interval, or when nobody can receive it.
+  `fold` and `verdict` point out prose that may need a put-off item or small fix.
+- The merge queue waits for the desktop keyring before running GitHub CLI commands
+  that need it and resumes automatically after the unlock. The queue and doctor
+  show how to clear the wait.
+- The Rounds page draws each round that still has a build as a row of boxes. A row
+  opens in place and stays open through a later board. Expand all and Collapse all
+  open or close those rows. Rounds with nothing left share two lines. A `round/`
+  address opens the row. `card/` opens the card, and `switch/` still does. A row
+  opened from its button is not written into the address. The walk follows the asks
+  list and leaves switches out. A recent build's card says `Show its round`. The
+  filter chips and the group headings are gone. The strip of recent builds stays.
+  At 720 px and under the same rows are read-only, the desk line grid is not drawn
+  in the row, and the card opens as a sheet.
+
+- Finish reports a landing reminder write error and carries on. A retry completes
+  a partially written reminder under the same item ID.
+
+- A landed build that leaves something puts one item, due at once, on its project's
+  put-off list: what its hand-in says is still owed and the findings its checker left
+  for later. Its lead gets one message, which says that small faults go on the
+  small-fix list. A build that leaves nothing gets no item. A done-when wait whose
+  `until` is a build, a round, an install, a switch, a question or a date is told to
+  its round's lead when it comes; one in other words gets the forms that can be read.
+  `mark --accept --record PROJECT:D<n>` names a filed put-off item as an accepted
+  decision's follow-up.
+- A slow GitHub CLI login check gives its own doctor warning and lets the other
+  rounds checks report their results.
+
+- The doctor's leftovers scan starts after it reads the logs and checks candidates'
+  Git state concurrently. A slow scan gives its own warning at the lanes' deadline.
+
 - Build timing keeps readable landings and stretches when a passing check's time
   cannot be read. The build clock starts at the first builder claim, or at commission
   if there is no claim. Landing times with ISO offsets count by their UTC instant.

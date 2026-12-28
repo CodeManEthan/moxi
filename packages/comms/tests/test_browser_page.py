@@ -1346,6 +1346,103 @@ def test_the_page_fits_both_widths_in_both_themes_and_only_send_takes_the_accent
     assert len(texts) == 2, f"the text colour is the same in both themes: {texts}"
 
 
+# --- Steer ---------------------------------------------------------------------------------
+
+def steerable(rig, who: dict, *, takes_steer: bool | None) -> Any:
+    """A shim whose adapter tells comms the launch lets every sender steer and, when given,
+    whether its session takes a message mid-turn."""
+    shim = rig.shim(**who, start=False, steered_by="anyone")
+    shim.takes_steer = takes_steer
+    shim.start()
+    return shim
+
+
+def test_steer_appears_after_the_check_sends_once_and_says_what_it_did(page_shell, rig, ui_contexts):
+    steerable(rig, PLANNER, takes_steer=True)
+    steerable(rig, REVIEWER, takes_steer=False)
+    bound(rig, P, R)
+    shell = page_shell()
+    roster_kit.current(shell, holding([P, R]))
+    _, root, _ = open_page(shell, ui_contexts, [])
+    agent(root, P).locator('[data-action="message"]').click()
+    box = root.locator('[data-part="box"][data-to="planner"]')
+    steer, send_button = box.locator('[data-action="steer"]'), box.locator('[data-action="send"]')
+    dry = root.locator('[data-line="dry"]')
+    expect(dry).to_contain_text("Delivered. planner reads it at its next turn boundary.")
+    # The check said planner can be steered: Steer stands left of Send, an outline, and
+    # waits for text as Send does.
+    expect(steer).to_have_count(1)
+    expect(steer).to_have_text("Steer")
+    expect(steer).to_have_accessible_name("Steer: hand it in during the running turn")
+    expect(steer).to_be_disabled()
+    box.locator("textarea").fill("Stop before the migration.")
+    expect(steer).to_be_enabled()
+    expect(send_button).to_have_class("go")
+    expect(steer).not_to_have_class(re.compile(r"\bgo\b"))
+    assert steer.bounding_box()["x"] < send_button.bounding_box()["x"]
+    before = len(rig.record.history(rig.names_channel))
+    steer.click()
+    expect(dry.locator(".k")).to_have_text(re.compile(rf"^Sent {T}$"))
+    expect(dry).to_contain_text("Delivered. planner can read it between two steps of its turn.")
+    expect(box.locator("textarea")).to_have_value("")
+    assert len(rig.record.history(rig.names_channel)) == before + 1
+    posted = machine_line.parse(last(rig).content)
+    assert posted.recipients == ("planner",) and posted.interrupt
+    # A session that takes no message mid-turn gets Send alone.
+    press_past_box(root, agent(root, R).locator('[data-action="message"]'))
+    box = root.locator('[data-part="box"][data-to="reviewer"]')
+    expect(box).to_have_count(1)
+    expect(dry).to_contain_text("Delivered. reviewer reads it at its next turn boundary.")
+    box.locator("textarea").fill("The parser change is yours.")
+    expect(box.locator('[data-action="send"]')).to_be_enabled()
+    expect(box.locator('[data-action="steer"]')).to_have_count(0)
+    box.locator('[data-action="send"]').click()
+    expect(box.locator("textarea")).to_have_value("")
+    expect(dry.locator(".k")).to_have_text(re.compile(rf"^Sent {T}$"))
+    expect(dry).to_contain_text("Delivered. reviewer reads it at its next turn boundary.")
+    sent = machine_line.parse(last(rig).content)
+    assert sent.recipients == ("reviewer",) and not sent.interrupt
+
+
+@needs_turns
+def test_while_its_turn_is_open_the_check_says_what_steer_does(page_shell, rig, ui_contexts):
+    planner = steerable(rig, PLANNER, takes_steer=True)
+    bound(rig, P)
+    shell = page_shell()
+    roster_kit.current(shell, holding([P]))
+    turns = TurnsStub({planner.session_id: True})
+    _, root, _ = open_page(shell, ui_contexts, turns=turns)
+    agent(root, P).locator('[data-action="message"]').click()
+    expect(root.locator('[data-line="dry"]')).to_contain_text(
+        "Delivered. planner is working; it reads this when its turn ends. Steer hands it in "
+        "between two steps.")
+
+
+def test_steer_and_send_keep_one_line_in_a_narrow_window_and_tab_reaches_steer_then_send(
+        page_shell, rig, ui_contexts):
+    steerable(rig, PLANNER, takes_steer=True)
+    bound(rig, P)
+    shell = page_shell()
+    roster_kit.current(shell, holding([P]))
+    page, root, _ = open_page(shell, ui_contexts, [])
+    page.set_viewport_size({"width": 390, "height": 844})
+    agent(root, P).locator('[data-action="message"]').click()
+    box = root.locator('[data-part="box"][data-to="planner"]')
+    steer, send_button = box.locator('[data-action="steer"]'), box.locator('[data-action="send"]')
+    box.locator("textarea").fill("Stop before the migration.")
+    expect(steer).to_be_enabled()
+    expect(send_button).to_be_enabled()
+    a, b = steer.bounding_box(), send_button.bounding_box()
+    assert abs(a["y"] - b["y"]) < 1 and a["x"] + a["width"] <= b["x"], (a, b)
+    assert b["x"] + b["width"] <= 390, b
+    # From the last control before them, the keyboard reaches Steer, then Send.
+    box.locator(".cl button").last.focus()
+    page.keyboard.press("Tab")
+    expect(steer).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(send_button).to_be_focused()
+
+
 # --- The small install -----------------------------------------------------------------------
 
 def test_on_the_small_install_mail_reads_not_read_yet_with_no_session_cache_or_links(

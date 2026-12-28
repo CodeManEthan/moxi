@@ -3,6 +3,7 @@
 // their turn. The page hands in what a click does; the words come from now-model.ts.
 
 import { css, html, nothing, type TemplateResult } from "lit";
+import { ref } from "lit/directives/ref.js";
 
 import type { Board, Doing, Job } from "./feed.ts";
 import { itemsOf, type Lengths, type Motion, slugOf, WALK_BUTTON } from "./model.ts";
@@ -65,7 +66,9 @@ export const NOW_STYLES = css`
             padding: 4px 14px; }
   .nowrow { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; break-inside: avoid;
             border-bottom: 1px solid var(--moxi-border); }
-  .nowrow:last-child { border-bottom: 0; }
+  /* The last row of each column, not only the last row of the list: in two columns the
+     left column's last row is not the element's last child. */
+  .nowrow.colend { border-bottom: 0; }
   .nowrow .who { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; column-gap: 12px; }
   .nowrow .stepw { max-width: 65%; overflow-wrap: anywhere; text-align: right; }
   .phone .nowrow { flex-wrap: wrap; }
@@ -76,6 +79,29 @@ export const NOW_STYLES = css`
   .turns .turnrow { margin: 4px 0; }
   .foldnow { margin: 2px 0 8px; }
 `;
+
+/** Drops the divider under the last row of each column. One column marks only the last row. */
+function markColumnEnds(box: HTMLElement): void {
+  const rows = [...box.querySelectorAll<HTMLElement>(":scope > .nowrow")];
+  rows.forEach((row) => row.classList.remove("colend"));
+  rows.forEach((row, at) => {
+    const next = rows[at + 1];
+    if (!next || next.offsetTop < row.offsetTop) row.classList.add("colend");
+  });
+}
+
+const columnEnds = new WeakMap<HTMLElement, ResizeObserver>();
+
+/** Marks column ends once the columns have a width, and again when that width changes. */
+function watchColumns(el: Element | undefined): void {
+  if (!(el instanceof HTMLElement)) return;
+  markColumnEnds(el);
+  if (columnEnds.has(el)) return;
+  const observer = new ResizeObserver(() => markColumnEnds(el));
+  observer.observe(el);
+  columnEnds.set(el, observer);
+  requestAnimationFrame(() => markColumnEnds(el));
+}
 
 const showAll = (list: string, n: number, hands: NowHands): TemplateResult | typeof nothing =>
   n > SHOWN && !hands.unfolded.has(list)
@@ -163,7 +189,7 @@ function runningView(board: Board, hands: NowHands): TemplateResult {
   return html`<section class="nowlist running" aria-label=${RUNNING_HEAD}>
     ${head(running === null ? null : running.length, RUNNING_HEAD, RUNNING_MEANS)}
     ${running !== null && running.length === 0 ? html`<p class="dim nowempty">${NO_RUNNING}</p>` : nothing}
-    ${running === null || running.length === 0 ? nothing : html`<div class="runbox">${running.map((one) => {
+    ${running === null || running.length === 0 ? nothing : html`<div class="runbox" ${ref(watchColumns)}>${running.map((one) => {
       const motion = hands.motionOf(one);
       return html`<div class="nowrow" data-now=${doingKey(one)}>
         <span class="who">${nameView(board, one, hands)}${roundView(one.round, hands)}</span>

@@ -153,6 +153,7 @@ _FIRST_SECTION = """home => Math.min(...[...home.shadowRoot.querySelectorAll('[d
 
 
 def test_the_piece_fills_homes_main_spot_and_homes_sections_keep_their_places(page):
+    page.set_viewport_size({"width": 1600, "height": 900})
     piece = kit.open_home(page)
     home = page.locator("#moxi-panel > moxi-ui-page moxi-ui-home")
     expect(home.get_by_text(SENTENCE)).to_have_count(0)

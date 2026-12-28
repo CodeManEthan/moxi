@@ -1165,9 +1165,28 @@ def anchor_dir(env: Mapping[str, str] | None = None) -> Path:
         if base is None:
             raise NoAnchor(f"the account has no entry in the user database (uid {uid})",
                            f"give uid {uid} an entry in the user database", uid)
+    return _anchor_under(base)
+
+
+def _anchor_under(base: str) -> Path:
     if _WINDOWS:
         return Path(base) / names.NAMESPACE / "data" / names.HARNESS
     return Path(base) / ".local" / "share" / names.NAMESPACE / names.HARNESS
+
+
+def real_terminal_record() -> Path | None:
+    """The account's own `terminal.json`, which no variable moves, `MOXI_ANCHOR_HOME`
+    included, or None when the account's folder can't be placed. It asks the resolvers the
+    write guard kept when it was armed, so a test that patches the account's folder has a
+    stand-in here as it has for the guard."""
+    _arm()
+    from . import _guard
+
+    try:
+        base = _guard.SHELL_FN("local") if _WINDOWS else _guard.ACCOUNT_HOME_FN()
+    except OSError:
+        return None
+    return None if base is None else _anchor_under(base) / TERMINAL_RECORD
 
 
 def terminal_record(env: Mapping[str, str] | None = None) -> Path:
@@ -1308,6 +1327,7 @@ __all__ = [
     "pi_path",
     "publish_real_places",
     "python",
+    "real_terminal_record",
     "register_fence",
     "running_under_pytest",
     "script",

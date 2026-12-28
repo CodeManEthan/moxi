@@ -32,6 +32,7 @@ OPTIONAL = {
                 "approve.",
     "projects": "Project keys on services, and projects' remove check: a project is not "
                 "removed while a service still names it.",
+    "secrets": "Redacts the text of logs read at the desk with the credentials and broad sets.",
     "slots": "What a stop or restart of slots' server would end: the services page "
              "and `moxi services stop` and `restart` read the sessions, open slots and "
              "jobs in its slots, warn with the count, and refuse the act while more runs "

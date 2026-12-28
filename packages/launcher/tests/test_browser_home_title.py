@@ -257,6 +257,7 @@ def previewed(page, piece) -> tuple[dict, dict]:
 
 
 def test_the_chips_say_what_the_launch_may_do_and_a_pick_reaches_the_launch(page, shell, work_dir):
+    page.set_viewport_size({"width": 1600, "height": 900})
     piece = kit.open_home(page)
     chips = piece.locator(".boxrow .left > *")
     perm, tools = perm_chip(piece), tools_chip(piece)
@@ -370,6 +371,7 @@ def test_the_tools_chip_leaves_a_narrow_box_first_and_nothing_leaves_a_narrow_wi
 # --- the render test ------------------------------------------------------------------------
 
 @pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
 def test_the_box_with_its_title_and_chips_renders_whole(shell, fake, work_dir, ui_contexts, ui_render, tmp_path):
     shots: list[str] = []
 

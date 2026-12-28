@@ -25,8 +25,8 @@ correction; a new question without a reload; a board behind a newer one, saying 
 again" and read at the next mark; the count of the server's first reading, shown from the
 topic while the first read of the route waits; a server started again under an open page, its rows kept
 stale until the new board; an address opened during the first reading, opened once the
-board is whole; a change made while the stream is down, shown when it is back; the strip's way back to a line a filter
-hides; a closed round's card; the phone layout at 390 px; each step's times, on the
+board is whole; a change made while the stream is down, shown when it is back; the strip's way back to its
+round; a closed round's card; the phone layout at 390 px; each step's times, on the
 board, the strip, a step's record and the phone; and each open build's words, under its
 line at desk width with the board no wider, and on the phone."""
 
@@ -36,9 +36,10 @@ import json
 import re
 import textwrap
 import time
+from types import SimpleNamespace
 
 import pytest
-from playwright.sync_api import expect
+from playwright.sync_api import Route, expect
 
 import design_kit
 import page_kit
@@ -123,7 +124,11 @@ def install_options(install, ui_shell_options):
 def open_panel(page, route=""):
     page.goto(f"/m/rounds/{route}")
     panel = page.locator("#moxi-panel > moxi-rounds-page")
-    expect(panel.get_by_text("Open rounds")).to_be_visible()
+    expand = panel.get_by_role("button", name="Expand all")
+    expect(expand).to_be_visible()
+    # Press it without leaving the page scrolled to it: a record opened from the address
+    # hangs at the top, and a scroll down to this control would take that record with it.
+    expand.evaluate("el => el.click()")
     return panel
 
 
@@ -134,6 +139,114 @@ def mark(panel, key, *, round_=BUSY, line=0):
 
 def popover(panel):
     return panel.locator(".pop")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_closed_and_open_round_rows_fit_the_board(shell, times_page, width):
+    page = times_page(shell, viewport={"width": width, "height": 900})
+    page.goto(f"/m/rounds/round/{BUSY}")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    opened = panel.locator(f'[data-round-row="{BUSY}"]')
+    closed = panel.locator(f'[data-round-row="{page_kit.SMALL}"]')
+    expect(opened.locator(".rowbtn")).to_have_attribute("aria-expanded", "true")
+    expect(closed.locator(".rowbtn")).to_have_attribute("aria-expanded", "false")
+    fold = opened.get_by_role("button", name=re.compile("5 stages not started"))
+    expect(fold).to_be_visible()
+
+    assert panel.locator(".board").evaluate("""(board, [openName, closedName]) => {
+      const row = name => board.querySelector(`[data-round-row="${name}"]`);
+      const open = row(openName);
+      const closed = row(closedName);
+      const fits = (el, parent) => {
+        const rect = el.getBoundingClientRect();
+        const edge = parent.getBoundingClientRect();
+        return rect.left >= edge.left - 1 && rect.right <= edge.right + 1;
+      };
+      const box = getComputedStyle(open.querySelector(".box"));
+      const fold = open.querySelector(".fold");
+      const boxes = [...open.querySelectorAll(".bx")].map(el => el.getBoundingClientRect());
+      const phone = window.innerWidth === 390;
+      return {
+        rowsFit: fits(open, board) && fits(closed, board),
+        doorFits: fits(open.querySelector(".door"), open),
+        boardFits: !phone || board.scrollWidth <= board.clientWidth,
+        foldFits: !phone || fold.scrollWidth <= fold.clientWidth,
+        singleBorder: box.borderBottomWidth === "0px" && box.marginBottom === "0px",
+        sixOnOneLine: !phone || (boxes.length === 6 && boxes.every(
+          box => box.top === boxes[0].top && box.width >= 24 && box.width <= 56)),
+      };
+    }""", [BUSY, page_kit.SMALL]) == {
+        "rowsFit": True,
+        "doorFits": True,
+        "boardFits": True,
+        "foldFits": True,
+        "singleBorder": True,
+        "sixOnOneLine": True,
+    }
+
+
+@pytest.mark.parametrize("color_scheme", ["light", "dark"])
+def test_wrapped_boxes_keep_one_width_when_the_page_resizes(
+        ui_shells, ui_shell_options, times_page, color_scheme):
+    own = ui_shells(**ui_shell_options)
+    many = "kestrel/forty-shelf"
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        opening.open_round(many, description="a round with forty builds", by="planner")
+        page_kit.design(rounds_dir / "forty-shelf", many,
+                        "".join(page_kit.stage(f"B{n}") for n in range(1, 41)))
+
+    page = times_page(own, viewport={"width": 1280, "height": 900}, color_scheme=color_scheme)
+    page.goto("/m/rounds/")
+    wrapped = page.locator(f'[data-round-btn="{many}"] .bx')
+    single = page.locator(f'[data-round-btn="{BUSY}"] .bx')
+    expect(wrapped).to_have_count(40)
+    expect(single).to_have_count(6)
+    measure = """boxes => ({
+      boxes: boxes.map(box => {
+        const {top, width} = box.getBoundingClientRect();
+        return {top, width};
+      }),
+      stripWidth: boxes[0].closest(".bxrow").getBoundingClientRect().width,
+    })"""
+
+    widths_by_viewport = {}
+    for width in (1280, 390, 1440, 1920):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.wait_for_function("""phone => {
+          const panel = document.querySelector("#moxi-panel > moxi-rounds-page");
+          const board = panel?.shadowRoot?.querySelector(".board");
+          return board && Boolean(board.closest(".phone")) === phone && board.clientWidth > 0
+            && board.style.getPropertyValue("--board-room") === `${board.clientWidth}px`;
+        }""", arg=width == 390, timeout=5_000)
+        boxes = wrapped.evaluate_all(measure)["boxes"]
+        assert len({box["top"] for box in boxes}) > 1, width
+        widths_by_viewport[width] = sorted({box["width"] for box in boxes})
+
+        short = single.evaluate_all(measure)
+        assert len({box["top"] for box in short["boxes"]}) == 1, width
+        usual_width = min(56, (short["stripWidth"] - 5 * 3) / 6)
+        assert [box["width"] for box in short["boxes"]] == pytest.approx([usual_width] * 6, abs=1)
+
+    assert all(max(widths) - min(widths) <= 1 for widths in widths_by_viewport.values()), widths_by_viewport
+
+
+def test_all_done_round_names_sit_apart_from_hide_them(ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        round_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        page_kit.seed_ruled_round(round_dir)
+    page = times_page(own)
+    page.goto("/m/rounds/")
+    line = page.locator("[data-all-done]")
+    show = line.get_by_role("button", name="Show them", exact=True)
+    expect(show).to_be_visible()
+    show.evaluate("el => el.click()")
+    hide = line.get_by_role("button", name="Hide them", exact=True)
+    tally = line.get_by_role("button", name="tally", exact=True)
+    expect(tally).to_be_visible()
+    button = hide.bounding_box()
+    assert tally.bounding_box()["y"] >= button["y"] + button["height"] + 4
 
 
 def test_the_page_keeps_the_contract(shell, ui_page, ui_component_check):
@@ -159,6 +272,9 @@ def test_the_operator_sees_what_waits_and_walks_it_in_order(shell, ui_page):
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/walk/question/kestrel/billing-export/Q1$"))
     ui_page.keyboard.press("ArrowRight")
     expect(pop).to_contain_text("2 of 4")
+    ui_page.keyboard.press("j")
+    # Questions come before jobs, so the third ask is the project question and the job is last.
+    expect(pop).to_contain_text("Which repo keeps the ledgers?")
     ui_page.keyboard.press("j")
     expect(pop.locator(".title")).to_have_text("Job B1.W1")
     ui_page.keyboard.press("Escape")
@@ -272,7 +388,7 @@ def test_a_strip_card_opens_its_step_and_moves_along_its_stage(shell, ui_page):
     pop.locator('moxi-ui-rail.tabs moxi-ui-mark[key="commission|B1"]').click()
     expect(pop.locator(".title")).to_have_text("commission of B1")
     expect(pop).to_contain_text("builder-1")
-    expect(pop.get_by_role("button", name="Show its line on the board")).to_be_visible()
+    expect(pop.get_by_role("button", name="Show its round")).to_be_visible()
 
 
 def test_a_strip_card_shows_the_step_its_build_is_on_or_the_step_that_failed(install_page):
@@ -380,26 +496,24 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
     round_line = panel.locator(".line").filter(
         has=page.locator(f'moxi-ui-rail[data-round="{tally}"][data-line="0"]'))
     expect(round_line.locator(".stagecell")).to_contain_text("B1")
-    head = panel.locator(".labels")
-    stage_x = head.locator(".stagecell").bounding_box()["x"]
-    column_x = head.locator(".col").first.bounding_box()["x"]
     lines = panel.locator(".line").filter(has=page.locator("moxi-ui-rail"))
     assert lines.count() > 4
+    stage_x = lines.first.locator(".stagecell").bounding_box()["x"]
+    column_x = lines.first.locator("moxi-ui-rail").bounding_box()["x"]
     for at in range(lines.count()):
         line = lines.nth(at)
         cell = line.locator(".stagecell").bounding_box()
         rail = line.locator("moxi-ui-rail").bounding_box()
         assert cell["x"] + cell["width"] <= rail["x"] + 0.5, (at, cell, rail)
-        # Every line keeps the columns of the labels row.
+        # Every line keeps the same stage column and rail column.
         assert abs(cell["x"] - stage_x) < 0.5 and abs(rail["x"] - column_x) < 0.5, at
-    # No line's text spills onto another's rail: the unreadable round's reason wraps
-    # inside its own line.
+    # No line's text spills onto another's rail. The unreadable round's reason stays in its row.
     boxes = [box for box in (panel.locator(".line").nth(at).bounding_box()
                              for at in range(panel.locator(".line").count())) if box]
     for upper, lower in zip(boxes, boxes[1:]):
         assert upper["y"] + upper["height"] <= lower["y"] + 0.5, (upper, lower)
-    reason = panel.locator(".line.unreadable .phrase").bounding_box()
-    line_box = panel.locator(".line.unreadable").bounding_box()
+    reason = panel.locator(".roundrow.unread .reason").bounding_box()
+    line_box = panel.locator(".roundrow.unread").bounding_box()
     assert reason["y"] >= line_box["y"] and reason["y"] + reason["height"] <= line_box["y"] + line_box["height"] + 0.5
 
 
@@ -407,7 +521,7 @@ def test_a_stage_name_sits_beside_the_rail_never_on_its_line(ui_shells, ui_shell
 #: how far the board's grid runs past its shown width.
 REASON_EDGES = """(page) => {
   const board = page.shadowRoot.querySelector(".board").getBoundingClientRect();
-  const reason = page.shadowRoot.querySelector(".line.unreadable .phrase").getBoundingClientRect();
+  const reason = page.shadowRoot.querySelector(".roundrow.unread .reason").getBoundingClientRect();
   const scroller = page.shadowRoot.querySelector(".board");
   return { left: reason.left, right: reason.right, boardLeft: board.left, boardRight: board.right,
            overflow: scroller.scrollWidth - scroller.clientWidth };
@@ -424,7 +538,7 @@ def test_an_unreadable_rounds_reason_wraps_inside_the_board_when_it_scrolls(inst
                                                                              times_page):
     page = times_page(install_shell, viewport={"width": 900, "height": 900})
     panel = open_panel(page)
-    expect(panel.locator(".line.unreadable")).to_have_count(1)
+    expect(panel.locator(".roundrow.unread")).to_have_count(1)
     for width in (900, 800):
         page.set_viewport_size({"width": width, "height": 900})
         seen = []
@@ -499,7 +613,7 @@ def test_a_long_name_and_branch_show_whole_on_two_lines(ui_shells, install_optio
     phone = times_page(own, viewport={"width": 390, "height": 844})
     phone.goto("/m/rounds/")
     small = phone.locator("#moxi-panel > moxi-rounds-page")
-    expect(small.locator(f'.round[data-name="{name}"] .slug')).to_have_text(LONG_NAME)
+    expect(small.locator(f'[data-round-btn="{name}"]')).to_contain_text(LONG_NAME)
     expect(small.locator(".recent").filter(has_text=LONG_NAME).first).to_be_visible()
     assert small.evaluate(ELLIPSES) == []
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390
@@ -515,19 +629,6 @@ FULL_FLOW = {
     "kestrel/time-format": {"B2": "time-ui-client", "B10": "time-rounds"},
     "osprey/overseer-queue-lanes": {"B1": "queue-lanes-local-check"},
 }
-
-
-#: The room between each two neighbouring column labels' text, left to right.
-LABEL_GAPS = """(page) => {
-  const texts = [...page.shadowRoot.querySelectorAll(".board .labels .col")].map((col) => {
-    const range = document.createRange();
-    range.selectNodeContents(col);
-    const box = range.getBoundingClientRect();
-    return { text: col.textContent.trim(), left: box.left, right: box.right };
-  });
-  return texts.slice(1).map((one, i) => ({
-    between: `${texts[i].text} ${one.text}`, gap: one.left - texts[i].right }));
-}"""
 
 
 def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_page):
@@ -553,10 +654,6 @@ def test_the_full_flow_fits_a_desk_width_page(ui_shells, install_options, times_
     page = times_page(own, viewport={"width": 1280, "height": 900})
     panel = open_panel(page)
     expect(panel.locator(".box")).to_have_count(len(FULL_FLOW))
-    expect(panel.locator(".labels .col")).to_have_count(12)
-    # Every column label clears its neighbours, commission's spill over its cell included.
-    gaps = panel.evaluate(LABEL_GAPS)
-    assert [one for one in gaps if one["gap"] < 0] == [], gaps
     board = panel.locator(".board")
     # The whole board shows with no scroll: every line's codes and age inside it.
     assert board.evaluate("(one) => one.scrollWidth <= one.clientWidth"), board.evaluate(
@@ -659,12 +756,13 @@ def test_an_open_builds_words_show_under_its_line_and_widen_nothing(ui_shells,
     phone = times_page(own, viewport={"width": 390, "height": 844})
     phone.goto("/m/rounds/")
     found = phone.locator("#moxi-panel > moxi-rounds-page")
-    roundbox = found.locator(f'.roundbox[data-box="{USUAL_ROUND}"]')
-    expect(roundbox.locator(".usual")).to_have_count(4)
-    expect(roundbox.locator(".usual").nth(0)).to_have_text(USUAL_WORDS["B1"])
-    expect(roundbox.locator(".usual").nth(3)).to_have_text("and 1 more build")
+    row = found.locator(f'[data-round-row="{USUAL_ROUND}"]')
+    row.locator(".rowbtn").click()
+    expect(row.locator(".usual")).to_have_count(4)
+    expect(row.locator(".usualin").nth(0)).to_have_text(USUAL_WORDS["B1"])
+    expect(row.locator(".usualin").nth(3)).to_have_text(USUAL_WORDS["B4"])
     assert phone.evaluate("document.documentElement.scrollWidth") <= 390
-    roundbox.locator(".sheetbtn").click()
+    row.locator("[data-card-for]").click()
     sheet = found.locator(".sheet")
     expect(sheet.locator(".usual")).to_have_count(4)
     expect(sheet.locator(".usual").nth(3)).to_have_text(USUAL_WORDS["B4"])
@@ -802,6 +900,17 @@ def test_thirty_running_builds_all_show_without_a_click_at_desk_and_phone(ui_she
         # More than twelve: on the desk it stands under the other two, over the whole width.
         if width == 1440:
             expect(panel.locator(".now.wide")).to_have_count(1)
+        # The last row of each column has no divider under it.
+        expect(panel.locator(".running .nowrow.colend").last).to_be_attached()
+        assert panel.evaluate("""panel => {
+          const rows = [...panel.shadowRoot.querySelectorAll(".running .nowrow")];
+          return rows.length > 1 && rows.every((row, i) => {
+            const next = rows[i + 1];
+            const end = !next || next.offsetTop < row.offsetTop;
+            const border = getComputedStyle(row).borderBottomWidth;
+            return end ? border === "0px" : border !== "0px";
+          });
+        }""")
         expect(panel.locator(".nowstuck")).to_contain_text("Nothing is stuck.")
         expect(panel.locator("[data-turns]")).to_contain_text("3 more are waiting their turn.")
         panel.locator("[data-turns]").get_by_role("button", name="Show them").click()
@@ -988,7 +1097,7 @@ def test_a_rounds_card_and_the_key_open(shell, ui_page):
     pop = popover(panel)
     expect(pop.locator(".title")).to_have_text("billing-export")
     expect(pop).to_contain_text("billing export")
-    expect(ui_page).to_have_url(re.compile(r"/m/rounds/round/kestrel/billing-export$"))
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/card/kestrel/billing-export$"))
     panel.get_by_role("button", name="Key").click()
     expect(pop.locator(".title")).to_have_text("Key")
     expect(pop).to_contain_text("Built in a round of its own.")
@@ -1018,11 +1127,11 @@ def test_where_it_is_shows_codes_with_their_words_and_the_key_lists_them(install
     expect(pop).to_contain_text("Roles: L the lead, B the builder, C the checker")
 
 
-#: Each round box's edges and border, and the board grid's own edges.
-BOX_EDGES = """(boxes) => boxes.map((box) => {
-  const at = box.getBoundingClientRect(), style = getComputedStyle(box);
-  const grid = box.parentElement.getBoundingClientRect();
-  return { name: box.dataset.box, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
+#: Each round row's edges and border, and the board grid's own edges.
+ROW_EDGES = """(rows) => rows.map((row) => {
+  const at = row.getBoundingClientRect(), style = getComputedStyle(row);
+  const grid = row.parentElement.getBoundingClientRect();
+  return { name: row.dataset.roundRow, top: at.top, bottom: at.bottom, left: at.left, right: at.right,
            gridLeft: grid.left, gridRight: grid.right, border: style.borderTopWidth,
            radius: style.borderTopLeftRadius, sizing: style.boxSizing };
 })"""
@@ -1031,23 +1140,23 @@ BOX_EDGES = """(boxes) => boxes.map((box) => {
 def test_each_round_sits_in_one_box(install_page):
     panel = open_panel(install_page)
     panel.get_by_role("button", name=re.compile(r"stages not started")).click()
-    busy = panel.locator(f'.box[data-box="{BUSY}"]')
+    busy = panel.locator(f'[data-round-row="{BUSY}"]')
     expect(busy).to_have_count(1)
     # The round's every line and its fold are in its one box.
     rails = panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]')
     expect(rails).not_to_have_count(1)
     expect(busy.locator("moxi-ui-rail[data-round]")).to_have_count(rails.count())
     expect(busy.locator(".fold")).to_have_count(1)
-    boxes = panel.locator(".box").evaluate_all(BOX_EDGES)
-    assert {box["name"] for box in boxes} >= {BUSY, page_kit.SMALL, page_kit.FRESH}
-    assert len(boxes) == len({box["name"] for box in boxes})
-    for box in boxes:
-        assert box["border"] == "1px" and box["radius"] == "6px", box
-        assert box["sizing"] == "border-box", box
-        # Each box spans the board's grid.
-        assert abs(box["left"] - box["gridLeft"]) < 0.5 and abs(box["right"] - box["gridRight"]) < 0.5, box
-    for upper, lower in zip(boxes, boxes[1:]):
-        assert lower["top"] - upper["bottom"] >= 6 - 0.5, (upper, lower)
+    rows = panel.locator(".roundrow").evaluate_all(ROW_EDGES)
+    assert {row["name"] for row in rows} >= {BUSY, page_kit.SMALL}
+    assert len(rows) == len({row["name"] for row in rows})
+    for row in rows:
+        assert row["border"] == "1px" and row["radius"] == "8px", row
+        assert row["sizing"] == "border-box", row
+        assert abs(row["left"] - row["gridLeft"]) < 0.5, row
+        assert abs(row["right"] - row["gridRight"]) < 0.5, row
+    for upper, lower in zip(rows, rows[1:]):
+        assert lower["top"] - upper["bottom"] >= 8 - 0.5, (upper, lower)
 
 
 def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(
@@ -1259,7 +1368,8 @@ def test_the_phone_opens_read_only_job_and_switch_records(stuck_with_job, ui_con
     expect(job.get_by_role("button")).to_have_count(1)
     job.get_by_role("button", name="Close").click()
     stuck.get_by_role("button", name="Open", exact=True).click()
-    expect(panel.get_by_role("dialog", name="billing-export")).to_be_visible()
+    expect(panel.locator(f'[data-round-btn="{BUSY}"]')).to_have_attribute("aria-expanded", "true")
+    expect(panel.get_by_role("dialog", name="billing-export")).to_have_count(0)
 
     page.goto(f"/m/rounds/switch/{BUSY}/N1")
     card = panel.get_by_role("dialog", name="billing-export")
@@ -1396,8 +1506,8 @@ def test_an_address_opened_during_the_first_reading_opens_when_the_board_is_whol
     expect(panel.locator('[data-line="reading"]')).to_have_count(0)
 
 
-def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_board(shell,
-                                                                               ui_page):
+@pytest.fixture
+def hold_first_rows(ui_page):
     held = {"on": True}
 
     def answer(route):
@@ -1405,7 +1515,13 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
         if not held["on"]:
             route.continue_()
             return
-        whole = route.fetch().json()
+        deadline = time.monotonic() + 10
+        while True:
+            timeout_ms = int((deadline - time.monotonic()) * 1_000)
+            assert timeout_ms > 0, "the server did not return a whole board within 10 s"
+            whole = route.fetch(timeout=timeout_ms).json()
+            if whole.get("reading") is None:
+                break
         so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted",
                                               "closed", "notices")}
         so_far["rounds"] = [one for one in whole["rounds"] if one["name"] != page_kit.SMALL]
@@ -1413,6 +1529,15 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
                             "reading": {"done": 2, "of": 3}, "so_far": so_far})
 
     ui_page.route(BOARD_ROUTE, answer)
+
+    def release():
+        held["on"] = False
+
+    return release
+
+
+def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_board(
+        shell, ui_page, hold_first_rows):
     ui_page.goto("/m/rounds/")
     panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
     expect(panel.locator('[data-line="reading"]')).to_have_text("Reading 2 of 3 rounds")
@@ -1421,6 +1546,7 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
     # Where each build stands isn't served before the first whole board.
     expect(read.locator(".nowstuck [data-reading]")).to_have_text("still reading")
     expect(read.locator(".running [data-reading]")).to_have_text("still reading")
+    read.get_by_role("button", name="Expand all").evaluate("el => el.click()")
     expect(mark(panel, "docket")).to_have_count(1)
     expect(panel.locator(f'moxi-ui-rail[data-round="{page_kit.SMALL}"]')).to_have_count(0)
     expect(panel.locator(".foot")).to_have_count(0)
@@ -1428,13 +1554,48 @@ def test_the_first_rows_show_under_the_count_and_one_pressed_opens_with_the_boar
     mark(panel, "docket").click()
     expect(popover(panel)).to_have_count(0)
     expect(ui_page).not_to_have_url(re.compile(r"/m/rounds/$"))
-    held["on"] = False
+    hold_first_rows()
     pop = popover(panel)
     expect(pop.locator(".question")).to_have_text("Which name does the export keep?",
                                                   timeout=10_000)
     expect(panel.locator('[data-line="reading"]')).to_have_count(0)
     expect(panel.locator("[data-so-far]")).to_have_count(0)
     expect(mark(panel, "build|B1", round_=page_kit.SMALL)).to_have_count(1)
+
+
+@pytest.mark.parametrize("close", ["all", "one"])
+def test_closing_first_rows_after_expand_all_keeps_them_closed(
+        shell, ui_page, hold_first_rows, close, monkeypatch):
+    fetch = Route.fetch
+    first = True
+
+    def fetch_board(route, **options):
+        nonlocal first
+        if first:
+            first = False
+            # The server can return a progress answer before it has a whole board.
+            return SimpleNamespace(json=lambda: {"reading": {"done": 1, "of": 3}})
+        return fetch(route, **options)
+
+    monkeypatch.setattr(Route, "fetch", fetch_board)
+    ui_page.goto("/m/rounds/")
+    panel = ui_page.locator("#moxi-panel > moxi-rounds-page")
+    read = panel.locator("[data-so-far]")
+    expand = read.get_by_role("button", name="Expand all")
+    billing = panel.locator(f'[data-round-btn="{BUSY}"]')
+    nest = panel.locator(f'[data-round-btn="{page_kit.SMALL}"]')
+    expect(expand).to_be_visible()
+    expand.evaluate("el => el.click()")
+    expect(billing).to_have_attribute("aria-expanded", "true")
+    if close == "all":
+        read.get_by_role("button", name="Collapse all").evaluate("el => el.click()")
+    else:
+        billing.evaluate("el => el.click()")
+    expect(billing).to_have_attribute("aria-expanded", "false")
+    hold_first_rows()
+    expect(read).to_have_count(0)
+    expect(billing).to_have_attribute("aria-expanded", "false")
+    expect(nest).to_have_attribute("aria-expanded", "false" if close == "all" else "true")
 
 
 @pytest.mark.parametrize("width", [390, 1440])
@@ -1638,16 +1799,17 @@ def test_a_sent_correction_finds_a_closed_rounds_replacing_ruling(ui_shells, ui_
     expect(row).to_contain_text("by builder-1")
 
 
-def test_show_its_line_sets_the_filter_that_hides_it_and_scrolls_to_it(shell, ui_page):
+def test_show_its_round_opens_the_round_and_scrolls_to_it(shell, ui_page):
     panel = open_panel(ui_page)
-    panel.get_by_role("button", name=re.compile(r"^Wrapping up")).click()
-    expect(panel.locator(f'moxi-ui-rail[data-round="{BUSY}"]')).to_have_count(0)
+    panel.get_by_role("button", name="Collapse all").click()
+    expect(panel.locator(f'[data-round-btn="{BUSY}"]')).to_have_attribute("aria-expanded", "false")
     panel.locator(".strip .card").filter(has_text="billing-export B1").first.click()
-    popover(panel).get_by_role("button", name="Show its line on the board").click()
-    expect(panel.get_by_role("button", name="All", exact=True)).to_have_attribute("aria-pressed", "true")
-    line = mark(panel, "check|B1")
-    expect(line).to_be_in_viewport()
-    expect(popover(panel).locator(".title")).to_be_visible()
+    popover(panel).get_by_role("button", name="Show its round").click()
+    row = panel.locator(f'[data-round-btn="{BUSY}"]')
+    expect(row).to_have_attribute("aria-expanded", "true")
+    expect(row).to_be_in_viewport()
+    expect(popover(panel)).to_have_count(0)
+    expect(ui_page).to_have_url(re.compile(r"/m/rounds/round/kestrel/billing-export$"))
 
 
 def test_a_closed_rounds_name_opens_its_card(shell, ui_page):
@@ -1685,7 +1847,7 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     page = times_page(own)
     panel = open_panel(page)
     expect(panel.locator('[data-stall="B1:check"]')).to_contain_text(
-        "Stalled at B1 check; owner-a error (socket broke)")
+        "Nobody has taken the check of B1. Its lead was told: owner-a error (socket broke).")
     unresolved = panel.get_by_role("region", name="Unresolved queue notices")
     expect(unresolved).to_contain_text("kestrel line 1: B1 landed to lead-a")
     expect(unresolved).to_contain_text("refused (lead-a is unbound)")
@@ -1724,13 +1886,13 @@ def test_the_phone_strip_precedes_the_rounds_with_or_without_your_turn(
     page.goto("/m/rounds/")
     panel = page.locator("moxi-rounds-page")
     expect(panel.locator(".recent").first).to_be_visible()
-    expect(panel.locator(".roundbox").first).to_be_visible()
+    expect(panel.locator("[data-round-row]").first).to_be_visible()
     assert panel.evaluate("""panel => {
       const root = panel.shadowRoot;
       const recent = root.querySelector(".recent");
       return recent.previousElementSibling.textContent.trim() === "Last acted on"
         && recent.previousElementSibling.previousElementSibling.matches("[data-turns]")
-        && !!(recent.compareDocumentPosition(root.querySelector(".roundbox")) & Node.DOCUMENT_POSITION_FOLLOWING);
+        && !!(recent.compareDocumentPosition(root.querySelector("[data-round-row]")) & Node.DOCUMENT_POSITION_FOLLOWING);
     }""")
 
 
@@ -1752,7 +1914,9 @@ def test_a_parked_stage_is_shown_with_what_parks_it_and_its_pointer(
     expect(held).to_have_text(said)
 
     phone = open_panel_phone(times_page(own, viewport={"width": 390, "height": 844}))
-    phone.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
+    held_row = phone.locator(f'[data-round-row="{BUSY}"]')
+    held_row.locator(".rowbtn").click()
+    held_row.locator("[data-card-for]").click()
     expect(phone.locator(f'.sheet [data-on-hold="{BUSY}"]')).to_have_text(said)
 
 
@@ -1767,7 +1931,9 @@ def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_wi
     expect(asks.get_by_role("button", name="Answer")).to_have_count(0)
     expect(asks).to_contain_text("Answer these at your desk.")
     expect(panel.get_by_role("button", name="Go through in order")).to_have_count(0)
-    panel.locator(f'.roundbox[data-box="{BUSY}"] .sheetbtn').click()
+    opened = panel.locator(f'[data-round-row="{BUSY}"]')
+    opened.locator(".rowbtn").click()
+    opened.locator("[data-card-for]").click()
     sheet = panel.locator(".sheet")
     expect(sheet).to_contain_text("billing export")
     expect(sheet.locator("moxi-ui-rail[vertical] moxi-ui-mark").first).to_be_visible()
@@ -1778,7 +1944,7 @@ def test_the_phone_layout_fits_390_px_and_opens_a_sheet(shell, times_page, ui_wi
 def open_panel_phone(page):
     page.goto("/m/rounds/")
     panel = page.locator("#moxi-panel > moxi-rounds-page")
-    expect(panel.get_by_text("Your turn")).to_be_visible()
+    expect(panel.get_by_role("button", name="Expand all")).to_be_visible()
     return panel
 
 
@@ -1842,7 +2008,9 @@ def test_each_step_shows_how_long_it_took_and_how_long_ago(ui_shells, install_op
     expect(mark(panel, "commission|B1", round_=TIMED)).to_have_attribute(
         "label", re.compile(r"^commission of B1, timed: done 3h 05m ago, took 1d 20h"))
     # An owed here mark shows how long its line has been on it, in place of its word; a
-    # waiting one keeps its word, and its name says how long.
+    # waiting one keeps its word, and its name says how long. A round with no build yet
+    # is a name on the designing line until that name is opened.
+    panel.locator(f'[data-shared="{FRESH_TIMED}"]').click()
     owed = mark(panel, "design", round_=FRESH_TIMED)
     expect(owed).to_have_attribute("word", "13h")
     expect(owed).to_have_attribute("label", "design, fresh-timed: owed by lead for 13h")
@@ -1870,10 +2038,13 @@ def test_each_step_shows_how_long_it_took_and_how_long_ago(ui_shells, install_op
     phone = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
     phone.goto("/m/rounds/")
     small = phone.locator("#moxi-panel > moxi-rounds-page")
-    row = small.locator(f'.round[data-name="{TIMED}"]')
-    expect(row.locator(".top .dim")).to_have_text("14m")
-    expect(small.locator(f'.round[data-name="{FRESH_TIMED}"] .top .dim')).to_have_text("13h")
-    small.locator(f'.roundbox[data-box="{TIMED}"] .sheetbtn').click()
+    row = small.locator(f'[data-round-row="{TIMED}"]')
+    row.locator(".rowbtn").click()
+    expect(row.locator(".line").first.locator(".age")).to_have_text("14m")
+    small.locator(f'[data-shared="{FRESH_TIMED}"]').click()
+    fresh = small.locator(f'[data-round-row="{FRESH_TIMED}"]')
+    expect(fresh.locator(".line").first.locator(".age")).to_have_text("13h")
+    row.locator("[data-card-for]").click()
     sheet = small.locator(".sheet")
     expect(sheet.locator('moxi-ui-mark[label="design: done 2d 1h ago, took 4h"]')).to_have_count(1)
     expect(sheet.locator('moxi-ui-mark[label="build of B1: waiting for 3h 05m"]')).to_have_count(1)
@@ -2056,10 +2227,11 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
         small = open_panel_phone(phone)
         expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B1"] moxi-ui-mark[moving]')).to_have_count(1)
         expect(small.locator('.recent moxi-ui-rail[aria-label^="motion B2"] moxi-ui-mark[stalled]')).to_have_count(1)
-        phone_box = small.locator(f'.roundbox[data-box="{motion}"]')
-        expect(phone_box.locator('a.round[href="/m/sessions/claude/live-lead"]')).to_be_visible()
+        phone_box = small.locator(f'[data-round-row="{motion}"]')
+        phone_box.locator(".rowbtn").click()
+        expect(phone_box.locator('a.session[href="/m/sessions/claude/live-lead"]')).to_be_visible()
         expect(phone_box.locator("moxi-ui-mark[moving]")).to_have_count(1)
-        phone_box.locator(".sheetbtn").click()
+        phone_box.locator("[data-card-for]").click()
         expect(small.locator('.sheet moxi-ui-mark[key="build|B1"]')).to_have_attribute("moving", "")
         expect(small.locator('.sheet moxi-ui-mark[key="build|B2"]')).to_have_attribute("stalled", "")
     else:
@@ -2073,9 +2245,10 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
         expect(popover(panel).locator(".title")).to_have_text("billing-export")
 
         small = open_panel_phone(phone)
-        phone_box = small.locator(f'.roundbox[data-box="{BUSY}"]')
-        expect(phone_box.locator("a.round")).to_have_count(0)
+        phone_box = small.locator(f'[data-round-row="{BUSY}"]')
+        phone_box.locator(".rowbtn").click()
+        expect(phone_box.locator("a.session, .name a.link")).to_have_count(0)
         expect(phone_box.locator("moxi-ui-mark[moving], moxi-ui-mark[stalled]")).to_have_count(0)
-        phone_box.locator(".sheetbtn").click()
+        phone_box.locator("[data-card-for]").click()
         expect(small.locator(".sheet")).to_be_visible()
 

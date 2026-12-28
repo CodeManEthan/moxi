@@ -24,10 +24,10 @@ codes.
 
 `--steered-by anyone|director|nobody` and `--lead NAME` are comms' own options on both,
 as on the other wrappers (`session.add_steering_flags`): who may steer the session, whose
-message sent with `--interrupt` goes into its running turn (`directors.may_steer`), and
-who leads it where the launch declares no director. Without `--lead`, a launch with
-`--steered-by` typed in an agent's shell is led by that agent (`session.lead_for`),
-asked in `plan` before anything starts. Neither goes to the host. Both reach the
+message sent with `--steer` goes into its running turn (`directors.may_steer`), and
+who leads it where the launch declares no director. Without `--lead`, a launch typed in
+an agent's shell is led by that agent (`session.lead_for`). The wrapper finds the lead
+in `plan` before anything starts. Neither option goes to the host. Both reach the
 adapter and the session's environment (`MOXI_COMMS_STEERED_BY`, `MOXI_COMMS_LEAD`), and
 the plan prints who they come to. On `acp` a message goes in mid-turn only where turns'
 ACP host offers `steer`, which it does for a harness whose profile has `steer` or
@@ -195,13 +195,15 @@ class Launch(hosted_wrapper.HostedLaunch):
     def env(self, base=None) -> dict:
         """The host's environment: `base` with comms variables scrubbed, the identity
         and claim socket stamped, `MOXI_COMMS_SHELL_REACH=off` when the session is
-        taught the tools only (`shell_reach_off`), and no inherited lifeline."""
+        taught the tools only (`shell_reach_off`), `MOXI_COMMS_MESSAGE_FILE_DIR=cwd` when
+        it carries no tools (`stamp_message_file_dir`), and no inherited lifeline."""
         from moxi import proc as moxi_proc
 
         env = self.agent.env(os.environ if base is None else base)
         env[CLAIM_SOCKET_ENV] = str(self.claim_socket)
         if self.shell_reach_off:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
+        self.stamp_message_file_dir(env)
         if self.comms_path:
             env[COMMAND_ENV] = self.comms_path
         if self.comms_path_class:
@@ -387,7 +389,7 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
         cfg = load()
         directors, policy = directors_mod.effective(
             args.director, cfg, own=qualified, use_policy=takes)
-        steered_by = getattr(args, "steered_by", None)
+        steered_by = directors_mod.launch_steered_by(getattr(args, "steered_by", None))
         lead = lead_for(steered_by, getattr(args, "lead", None), directors, policy)
     except (ConfigError, directors_mod.BadDirector) as exc:
         raise Refused(str(exc)) from None

@@ -71,7 +71,7 @@ SUMMARY = ("How much of each plan window is used, whether a harness has room und
            "limit rule, how full a session's context is, what the tokens cost and how "
            "often each skill is loaded, from each harness's own records.")
 OPTIONAL = {
-    "turns": "Claude limits, Codex limits from the app-server, the warn-at mark, the "
+    "turns": "Claude session limit reports, Codex limits from the app-server, the warn-at mark, the "
              "worker ceiling and the stop",
     "projects": "the token index records each session's project, so the projects report "
                 "and --project keep one project across worktrees and harnesses",
@@ -138,7 +138,8 @@ RESERVED_NAMES = ["usage"]
 TIMERS = {"notice": {"command": "moxi-usage-notice", "args": [], "every": "5m",
                      "switch": "notices.enabled",
                      "doc": "announce configured limit marks and resets"}}
-#: The install question: the worker ceiling's switch, asked as "usage: <text>? [y/N]".
+#: The install's one choice: the worker ceiling's switch, which an install leaves off and
+#: lists, asking nothing.
 QUESTIONS = {
     "ceiling.enabled": "the worker ceiling (warn a subagent, then refuse its tools except to "
                   "hand off, once its context grows past ceiling.warn_tokens and "

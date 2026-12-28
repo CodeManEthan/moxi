@@ -18,6 +18,7 @@ row adds none. `in_set(name)` matches it by name, so recording needs no module d
   `WIN_PD_OVERRIDE_APPDATA` and `WIN_PD_OVERRIDE_LOCAL_APPDATA`;
 - `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `OPENCODE_CONFIG_DIR`,
   `GROK_HOME` and `PI_CODING_AGENT_DIR`;
+- `GROK_CLAUDE_AGENTS_ENABLED` and `GROK_CLAUDE_HOOKS_ENABLED`;
 - `PATH` and `PATHEXT`.
 
 What the core reads for other purposes (the stray check's `UV_TOOL_DIR` and `APPDATA`)
@@ -40,6 +41,7 @@ terminal on this process's input.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import sys
@@ -54,9 +56,11 @@ _WINDOWS = sys.platform == "win32"
 #: The record's format this core writes and reads.
 FORMAT = 1
 
-#: The names of the set that no prefix makes: the resolvers' and each shipped harness
-#: row's home variable.
+#: The names of the set that no prefix makes: the resolvers' variables and each shipped
+#: harness row's home variable.
 FIXED = frozenset({
+    "GROK_CLAUDE_AGENTS_ENABLED",
+    "GROK_CLAUDE_HOOKS_ENABLED",
     "MOXI_HOME", "MOXI_DEVICE",
     "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
     "XDG_RUNTIME_DIR",
@@ -275,12 +279,26 @@ def write(env: Mapping[str, str] | None = None, *, path: str | os.PathLike | Non
     newer format included. Returns the path.
 
     Raises `paths.NoAnchor` when the account's folder can't be placed, and `OSError`
-    when the file can't be written. Only the `moxi` command's record step writes the real
-    account's record; this is also the test kits' writer, under a test's anchor.
+    when the file can't be written. It is the test kits' writer, under a test's anchor
+    (`MOXI_ANCHOR_HOME`), and applies no rule for who records, so it refuses the account's
+    real record with `PermissionError`, whatever names it: only the `moxi` command's
+    record step (`step`) writes that one.
     """
     path = paths.terminal_record() if path is None else Path(path)
+    if _is_real(path):
+        raise PermissionError(
+            errno.EPERM, "only the moxi command, typed in a terminal, writes the real "
+            f"record; to write one for a test, set {paths.ANCHOR_HOME_ENV} to a folder "
+            "of the test's", str(path))
     files.atomic_write(path, text(of(env), moxi or version()), mode=0o600)
     return path
+
+
+def _is_real(path: Path) -> bool:
+    """Whether `path` is the account's real record, both with their links followed."""
+    real = paths.real_terminal_record()
+    return real is not None and (os.path.normcase(os.path.realpath(path))
+                                 == os.path.normcase(os.path.realpath(real)))
 
 
 # -- the core's own version -----------------------------------------------------------------
@@ -506,6 +524,9 @@ def _undecided(found) -> str:
         return (f"this terminal is inside a tmux server (pid {found.pid}) that moxi can't "
                 "tell from slots' own, because no service manager runs slots' server here; "
                 "type the command in a terminal outside tmux")
+    if found.reason == _walk.CUT:
+        return ("the program that started this command has ended, so moxi can't tell "
+                "whether a person typed it; type the command in a terminal")
     if found.reason == _walk.ENDED:
         return "a process above this one ended while moxi read it; run the command again"
     name = found.program or "a process"

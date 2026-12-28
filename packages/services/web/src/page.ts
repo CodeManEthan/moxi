@@ -68,6 +68,15 @@
 // job ends the page reads the rows again. Otherwise it reads `/api/rows` when it opens and
 // when its tab is shown again, and follows the topic `rows`.
 //
+// At the desk, when a listed row's runs launch sessions, the page also reads launcher's
+// recent launches once for the whole list, when the list is first read and again when
+// such a row's newest run changes. It does not read them on a later rows event that
+// leaves those runs as they were, and it reads none when no such row is listed. With a
+// launch that names a session and usage installed, it then reads usage's sessions, a
+// page at a time, until each of those sessions is found or the pages end. Each read
+// waits briefly (`slots-model.ts`). A read that fails or is late leaves the row as the
+// list gave it. The phone reads neither.
+//
 // On the phone the panel, the projects list and Remove are left out: from the phone a
 // service is acted on, never added or removed.
 
@@ -79,7 +88,7 @@ import {
   WaitClock,
 } from "/m/ui/client.js";
 
-import { NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve } from "./address.ts";
+import { logRow, NO_SUCH_ADDRESS, NOTHING_OPEN, parseRoute, pathToWrite, resolve, rowRoute } from "./address.ts";
 import type { Address } from "./address.ts";
 
 import {
@@ -91,7 +100,7 @@ import {
 } from "./acts-model.ts";
 import type { Act as RowAct, Confirm, Ends, Sends } from "./acts-model.ts";
 import type { When } from "./facts.ts";
-import { Feed, parseEnds, parseOne, parseProjects, parseRows, parseStatus, saidOf, statusPathOf } from "./feed.ts";
+import { Feed, parseEnds, parseOne, parseProjects, parseRows, parseStatus, saidOf, serviceName, statusPathOf } from "./feed.ts";
 import type { Projects, Row, Rows, Status } from "./feed.ts";
 import {
   ADD_A_SERVICE, COLUMNS, filtered, headerOf, kindCounts, listShape, narrowRows, NEEDS_ATTENTION, noServiceBelongs,
@@ -99,13 +108,20 @@ import {
   WHAT_A_SERVICE_IS, YOURS,
 } from "./list-model.ts";
 import type { HeaderSummary, KindFilter, ListShape, PageState, RowView, TileView } from "./list-model.ts";
+import { droppedLines, followLog, logLines, logPath, logStyles, parseLog } from "./log.ts";
+import type { LogLine, LogValue } from "./log.ts";
 import { approving, footLinks, openedLines, PUT_BACK_ASK, puttingBack, YOU_APPROVED } from "./opened-model.ts";
-import type { Approve, Line, One, Opened, PutBack, Restarted } from "./opened-model.ts";
+import type { Approve, Line, MoreLine, One, Opened, PutBack, Restarted } from "./opened-model.ts";
 import { outcomeSaid, statusLost, statusSaid } from "./views.ts";
 import type { Said } from "./views.ts";
 import { PANEL_WIDTH_PX } from "./panel.ts";
 import { keepPresses } from "./press.ts";
 import { NAMES_WAIT_MS, parseInSlots, parseTurns, RUNNING_PATH, SESSIONS_PATH, slotNames } from "./slots-model.ts";
+import {
+  closedLaunch, newestRunKey, nextUsageSkip, parseLaunches, parseUsagePage, RUN_SESSIONS_PATH,
+  sessionKey, showsLaunchFacts, usagePath, usageWindow, wantedSessions,
+} from "./runs-model.ts";
+import type { Launch, SessionSum } from "./runs-model.ts";
 import { addRefused } from "./panel-model.ts";
 import type { addBody, Way } from "./panel-model.ts";
 
@@ -222,6 +238,9 @@ const STYLES = css`
   .services-table .moxi-group moxi-ui-icon { color: var(--moxi-text-dim); flex: none; }
   .services-table .c-state { font-variant-numeric: tabular-nums; }
   .services-table .c-state .st-text { color: var(--moxi-text); }
+  .services-table .c-state .launch { display: block; color: var(--moxi-text-dim); font-weight: 400; }
+  .services-table .c-state .launch a { color: var(--moxi-accent); text-decoration: none; }
+  .services-table .c-state .launch a:hover { text-decoration: underline; }
   .services-table .c-act { display: flex; justify-content: flex-end; align-items: center; }
   .services-table [slot="cell"] .moxi-button { white-space: nowrap; }
   .services-table [slot="cell"] .moxi-button.w { color: var(--moxi-danger); border-color: var(--moxi-danger); }
@@ -235,10 +254,11 @@ const STYLES = css`
     .services-table .c-act { justify-content: flex-start; padding-top: 6px; }
   }
 
-  /* The opened row: a dim label at the left of each line, as today. */
+  /* The opened row: a dim label at the left of each line, as today. 96px holds the
+     longest label, "On schedule", on one line at 13px. */
   .det { padding: 4px 0 6px; border-top: 1px solid var(--moxi-border); margin-top: 2px; }
-  .det .r { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
-  .det .k { color: var(--moxi-text-dim); font-size: 13px; }
+  .det .r { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 0 8px; padding: 2px 0; }
+  .det .k { color: var(--moxi-text-dim); font-size: 13px; white-space: nowrap; }
   .det .f { min-width: 0; }
   .det .d { color: var(--moxi-text-dim); }
   .det p.d { font-size: 13px; }
@@ -246,13 +266,13 @@ const STYLES = css`
   .det .code { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
   .det details.r { display: block; }
   .det details.r > summary { cursor: pointer; }
-  .det details.r > .f { padding-left: 84px; }
+  .det details.r > .f { padding-left: 104px; }
   .det button.copy { padding: 0; margin: 0; border: 0; background: none; color: var(--moxi-text); font: inherit;
                      font-size: 13px; cursor: pointer; }
   .det button.copy:hover:not(:disabled) { background: none; text-decoration: underline; }
   .det a { color: var(--moxi-accent); text-decoration: none; }
   .det a:hover { text-decoration: underline; }
-  .det .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 8px 0 0 84px; }
+  .det .foot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; padding: 8px 0 0 104px; }
   .det button.act { padding: 0; margin: 0; border: 0; background: none; font: inherit; font-size: 13px;
                     line-height: 18px; color: var(--moxi-text); cursor: pointer; }
   .det button.act.d { color: var(--moxi-text-dim); }
@@ -260,7 +280,7 @@ const STYLES = css`
   .det .foot .note { flex: 1 1 14em; text-align: right; font-size: 13px; }
   .det button.act.w { color: var(--moxi-danger); }
   /* An act's confirm, in place under the foot. */
-  .det .cf { margin: 10px 0 2px 84px; padding-top: 10px; border-top: 1px solid var(--moxi-border); }
+  .det .cf { margin: 10px 0 2px 104px; padding-top: 10px; border-top: 1px solid var(--moxi-border); }
   .det .cf .q { margin: 0; padding-bottom: 4px; font-weight: 600; }
   .det .cf.w .q { color: var(--moxi-danger); }
   .det .cf .btns { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 0 2px; }
@@ -272,7 +292,7 @@ const STYLES = css`
   .det .cf button.lnk:hover:not(:disabled) { background: none; color: var(--moxi-text); }
   /* The block a press approves, whole, as the operator is asked it. */
   .det pre.blk { margin: 0; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 84px; font-size: 13px; }
+  .det .links { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 6px 0 0 104px; font-size: 13px; }
   @media (max-width: 720px) {
     .det .r { grid-template-columns: minmax(0, 1fr); }
     .det details.r > .f, .det .links, .det .foot { padding-left: 0; }
@@ -299,13 +319,21 @@ interface Told {
   said: Said;
 }
 
-/** The opened row's own reads: `/api/row`, and `/api/ends` for slots' server. `seen` is
+/** The opened row's own reads: `/api/row`, `/api/log` at the desk, and `/api/ends` for slots' server. `seen` is
  * the row as the list last gave it, so a change to it reads the row again. */
 interface OpenReads {
   id: string;
   seen: string;
   one: Feed<One>;
   ends: Feed<Ends> | null;
+  log: Feed<LogValue> | null;
+}
+
+interface FullLog {
+  id: string;
+  one: Feed<One>;
+  stop: () => void;
+  value: LogValue | null;
 }
 
 /** The job the page follows; `act` is the row's act it runs, null for an add or an act
@@ -354,7 +382,7 @@ function wholeTimes(text: string) {
 }
 
 export class ServicesPage extends LitElement {
-  static styles = [kitStyles, STYLES];
+  static styles = [kitStyles, STYLES, logStyles];
 
   static properties = {
     route: { type: String },
@@ -384,6 +412,13 @@ export class ServicesPage extends LitElement {
   #panelKey = 0;
   /** Whether the page came through the gateway, on the phone. */
   #phone = false;
+  /** Launcher's recent launches for the listed rows, and usage's costs when that read
+   * answered. Null until then, and when the read is not made or does not answer. */
+  #launches: { launches: Launch[]; costs: ReadonlyMap<string, SessionSum> | null } | null = null;
+  /** The marked rows' newest runs the launch read was made for. */
+  #launchKey = "";
+  /** Bumps when a newer read starts or the page closes, so a late answer is dropped. */
+  #launchGen = 0;
 
   // What is open: the filter's project key, the opened row's id and the add form's way.
   // The route given is opened once the rows are read; `#unknown` is the foot's line for
@@ -407,6 +442,10 @@ export class ServicesPage extends LitElement {
   /** The first read's wait, for its `Reading…`. */
   #waited = new WaitClock(READING_AFTER_MS);
   #reads: OpenReads | null = null;
+  #logId: string | null = null;
+  #fullLog: FullLog | null = null;
+  #paintedLog: readonly LogLine[] | null = null;
+  #logScrollTop: number | null = null;
   /** The text whose `Copy` reads `Copied` for a while. */
   #copied: string | null = null;
   #copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -442,9 +481,10 @@ export class ServicesPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    for (const feed of [this.#rows, this.#projects, this.#job?.feed, this.#reads?.one, this.#reads?.ends]) feed?.close();
+    for (const feed of [this.#rows, this.#projects, this.#job?.feed]) feed?.close();
+    this.#dropReads();
+    this.#setLog(null);
     this.#rows = this.#projects = null;
-    this.#reads = null;
     clearTimeout(this.#copyTimer);
     this.#job = null;
     this.#stop?.();
@@ -453,6 +493,7 @@ export class ServicesPage extends LitElement {
     this.#waited.stop();
     clearTimeout(this.#reloadTimer);
     document.removeEventListener("visibilitychange", this.#shown);
+    this.#launchGen += 1;
     this.#presses?.();
     this.#presses = null;
     this.#keys?.stop();
@@ -465,11 +506,11 @@ export class ServicesPage extends LitElement {
       this.#openPending();
     }
     this.#readOpen();
+    this.#saveLogScroll();
   }
 
   /** The opened row's own reads: `/api/row` when it opens and whenever the list gives its
-   * row a new value, and `/api/ends` for slots' server when it opens. Closing it drops
-   * them. */
+   * row a new value, and the log preview and slots' ends when it opens. Closing it drops them. */
   #readOpen(): void {
     const id = this.#open;
     const row = id === null ? undefined : this.#rows?.value?.rows.find((item) => item.id === id);
@@ -492,6 +533,7 @@ export class ServicesPage extends LitElement {
       id: row.id, seen,
       one: new Feed<One>(() => api("services", `api/row${query}`), parseOne, changed),
       ends: null,
+      log: this.#phone ? null : new Feed(() => api("services", logPath(row.id, 5)), parseLog, changed),
     };
     if (row.ends_slots) {
       const ends: Feed<Ends> = new Feed<Ends>(() => api("services", `api/ends${query}`), parseEnds, () => {
@@ -503,11 +545,13 @@ export class ServicesPage extends LitElement {
     this.#reads = fresh;
     void fresh.one.refresh();
     void fresh.ends?.refresh();
+    void fresh.log?.refresh();
   }
 
   #dropReads(): void {
     this.#reads?.one.close();
     this.#reads?.ends?.close();
+    this.#reads?.log?.close();
     this.#reads = null;
   }
 
@@ -528,6 +572,8 @@ export class ServicesPage extends LitElement {
   }
 
   protected updated(): void {
+    const log = this.#logScroller();
+    if (log !== null) log.scrollTop = this.#logScrollTop ?? log.scrollHeight;
     const panel = this.renderRoot.querySelector<HTMLElement>("moxi-services-panel");
     this.toggleAttribute("data-side", panel !== null && !panel.hidden);
     const to = this.#scrollTo;
@@ -547,6 +593,14 @@ export class ServicesPage extends LitElement {
 
   /** Takes `route` as the address to open once the rows are read. */
   #take(route: string): void {
+    const id = logRow(route ?? "");
+    this.#setLog(id);
+    if (id !== null) {
+      this.#pending = null;
+      this.#setOpen(null);
+      this.#panel = null;
+      return;
+    }
     const { address, known } = parseRoute(route ?? "");
     this.#pending = address;
     this.#pendingKnown = known;
@@ -564,7 +618,78 @@ export class ServicesPage extends LitElement {
     }
     this.#setOpen(this.#open);
     this.#openPending();
+    this.#readLaunches();
     this.requestUpdate();
+  }
+
+  /** Reads launcher's recent launches once for the list, and usage's costs when a launch
+   * names a session. The phone reads neither. A list with no marked row reads neither,
+   * and a later rows event reads again only when a marked row's newest run changed. */
+  #readLaunches(): void {
+    if (this.#phone) return;
+    const value = this.#rows?.value ?? null;
+    if (value === null || value.state !== "up" || this.#rows?.failure !== null) return;
+    const key = newestRunKey(value.rows);
+    if (key === this.#launchKey) return;
+    this.#launchKey = key;
+    this.#launches = null;
+    this.#launchGen += 1;
+    if (key === "" || !installed("launcher")) return;
+    void this.#fetchLaunches(this.#launchGen, value.rows);
+  }
+
+  /** One launcher read, then usage's pages. Launcher gets `NAMES_WAIT_MS` and usage
+   * shares a second wait of that length across all its pages. A launcher read that
+   * fails or is late leaves the rows as they were. A usage read that fails or is late
+   * keeps the sessions' names and shows no cost. */
+  async #fetchLaunches(gen: number, rows: Row[]): Promise<void> {
+    const current = (): boolean => gen === this.#launchGen && this.isConnected;
+    const within = <V>(read: Promise<V | null>): Promise<V | null> => Promise.race([
+      read.catch(() => null),
+      new Promise<null>((done) => { setTimeout(() => done(null), NAMES_WAIT_MS); }),
+    ]);
+    const body = await within(api("launcher", RUN_SESSIONS_PATH)
+      .then((answer) => (answer.status === 200 ? answer.data : null)));
+    if (!current()) return;
+    const launches = body === null ? null : parseLaunches(body);
+    if (launches === null) return;
+    const marked = new Set(rows.filter(showsLaunchFacts).map((row) => row.id));
+    const wanted = wantedSessions(launches, marked);
+    let costs: ReadonlyMap<string, SessionSum> | null = null;
+    if (wanted.size > 0 && installed("usage")) {
+      const window = usageWindow(Date.now());
+      const deadline = performance.now() + NAMES_WAIT_MS;
+      costs = await within(this.#readUsage(window.since, window.until, wanted,
+                                           () => current() && performance.now() < deadline));
+      if (!current()) return;
+    }
+    this.#launches = { launches, costs };
+    this.requestUpdate();
+  }
+
+  /** usage's sessions, from the first page, until every wanted session is found or the
+   * pages end. Null when a page fails or the read can no longer ask for another page. */
+  async #readUsage(since: string, until: string, wanted: ReadonlySet<string>,
+                   mayRead: () => boolean): Promise<Map<string, SessionSum> | null> {
+    const found = new Map<string, SessionSum>();
+    const seen = new Set<string>();
+    let skip = 0;
+    for (;;) {
+      if (!mayRead()) return null;
+      const answer = await api("usage", usagePath(since, until, skip));
+      if (answer.status !== 200) return null;
+      const page = parseUsagePage(answer.data);
+      if (page === null) return null;
+      for (const row of page.rows) {
+        const key = sessionKey(row.harness, row.sessionId);
+        if (!wanted.has(key) || seen.has(key)) continue;
+        seen.add(key);
+        found.set(key, row);
+      }
+      const next = nextUsageSkip(skip, page, wanted, seen);
+      if (next === null) return found;
+      skip = next;
+    }
   }
 
   /** Opens the route given, once the rows have been read. */
@@ -595,6 +720,7 @@ export class ServicesPage extends LitElement {
 
   /** Puts what is open in the browser's address, rewriting the entry the page is on. */
   #write(): void {
+    if (this.#logId !== null) return;
     const path = pathToWrite(this.#address(), location.pathname);
     if (path !== null) history.replaceState(history.state, "", path);
   }
@@ -706,7 +832,7 @@ export class ServicesPage extends LitElement {
       this.#sending = false;
       this.requestUpdate();
     }
-    const confirm = slotsConfirm(a, ends, this.#phone, named);
+    const confirm = slotsConfirm(a, ends, this.#phone, named, row.title);
     if (confirm !== null) this.#ask(row, a, confirm);
     else if (refused !== null) this.#told = { where: row.id, said: { tone: "error", lines: [refused] } };
     else await this.#send(row, a, {});
@@ -752,7 +878,7 @@ export class ServicesPage extends LitElement {
       const answer = await api("services", "api/act", { ...a.body, ...sends, job: mintJob() });
       const status = answer.status === 202 ? (answer.data as { status?: unknown } | null)?.status : undefined;
       if (status !== undefined) {
-        this.#follow(status, `${a.label} ${row.name}`, row.id, a);
+        this.#follow(status, `${a.label} ${serviceName(row)}`, row.id, a);
         return;
       }
       const said = transportSaid(answer.status, saidOf(answer.data));
@@ -801,7 +927,7 @@ export class ServicesPage extends LitElement {
         const sheet = phoneSheet(row, a, ends);
         const outcome = await confirm("services", route.path, route.body, refused !== null ? [refused, ...sheet] : sheet);
         if (outcome.outcome === "accepted") {
-          this.#follow(outcome.status, `${a.label} ${row.name}`, row.id, a);
+          this.#follow(outcome.status, `${a.label} ${serviceName(row)}`, row.id, a);
           return;
         }
         if (slots && outcome.outcome === "refused" && outcome.code === 422) {
@@ -944,6 +1070,67 @@ export class ServicesPage extends LitElement {
 
   // -- rendering ---------------------------------------------------------------------------
 
+  #setLog(id: string | null): void {
+    if (id === this.#logId) return;
+    this.#fullLog?.one.close();
+    this.#fullLog?.stop();
+    this.#fullLog = null;
+    this.#logId = id;
+    this.#paintedLog = null;
+    this.#logScrollTop = null;
+    if (id === null || this.#phone) return;
+    const one = new Feed(() => api("services", `api/row?id=${encodeURIComponent(id)}`),
+                         parseOne, () => this.requestUpdate());
+    const stop = followLog(id, (value) => {
+      if (this.#fullLog?.id === id) {
+        this.#fullLog.value = value;
+        this.requestUpdate();
+      }
+    });
+    this.#fullLog = { id, one, stop, value: null };
+    void one.refresh();
+  }
+
+  #logScroller(): HTMLElement | null {
+    return this.renderRoot.querySelector<HTMLElement>(".log-scroll");
+  }
+
+  /** Follow new output at the bottom. Above it, keep the first visible line in place
+   * when older lines roll out of the tail. */
+  #saveLogScroll(): void {
+    const before = this.#paintedLog;
+    const after = this.#fullLog?.value?.lines ?? null;
+    this.#paintedLog = after;
+    const log = this.#logScroller();
+    if (before === null || after === null || log === null
+        || log.scrollHeight - log.clientHeight - log.scrollTop <= 1) {
+      this.#logScrollTop = null;
+      return;
+    }
+    const dropped = before === after ? 0 : droppedLines(before, after);
+    const height = Array.from(log.children).slice(0, dropped)
+      .reduce((sum, line) => sum + line.getBoundingClientRect().height, 0);
+    this.#logScrollTop = Math.max(0, log.scrollTop - height);
+  }
+
+  #logView(id: string) {
+    const full = this.#fullLog;
+    const value = full?.value;
+    const name = id.startsWith("services/") ? id.slice("services/".length) : id;
+    const command = full?.one.value?.log;
+    const back = this.#link({ text: "Back to the service", module: "services", route: `row/${rowRoute(id)}` },
+                            "log-back", "log-back");
+    return html`<section class="moxi-page log-view">
+      ${back}
+      <h1>Log for ${name}</h1>
+      ${this.#phone ? html`<p>The log is read at the desk.</p>` : html`
+        ${value?.lines.length ? html`<div class="log-scroll" role="region" aria-label="Log lines" tabindex="0">${logLines(value.lines)}</div>` : nothing}
+        ${value?.problem ? html`<p>${value.problem}</p>` : nothing}
+        ${command ? html`<div class="det">${this.#line({ label: "Log", text: null, mono: command, copy: true })}</div>` : nothing}
+      `}
+    </section>`;
+  }
+
   /** What the list and the opened row word their times against: now, ui's shared
    * formatter in the shown zone and clock, and whether that is the machine's zone. */
   #when(): When {
@@ -951,6 +1138,7 @@ export class ServicesPage extends LitElement {
   }
 
   render() {
+    if (this.#logId !== null) return keyed(this.#logId, this.#logView(this.#logId));
     const rows = this.#rows;
     if (rows === null) return nothing;
     const when = this.#when();
@@ -1140,6 +1328,9 @@ export class ServicesPage extends LitElement {
     const closed = acts && !open ? this.#actsOf(row).closed : null;
     const stateCls = doing !== null ? "" : item.weight === "heavy" || item.need ? "moxi-need"
       : item.weight === "text" ? "st-text" : "";
+    const held = this.#phone ? null : this.#launches;
+    const launch = held === null ? null
+      : closedLaunch(row, held.launches, held.costs, installed("sessions"));
     return html`<moxi-ui-row class="item" layout="table" name=${item.name} note=${item.line ?? nothing}
         ?toggles=${opens} ?open=${open} data-id=${row.id} data-cause=${row.verdict.cause ?? ""}
         data-verdict=${row.verdict.state} data-weight=${item.weight} data-kind=${row.kind}
@@ -1151,7 +1342,9 @@ export class ServicesPage extends LitElement {
       <div slot="cell" role="cell" class="c-what" data-label="What it does">${item.what ?? ""}</div>
       <div slot="cell" role="cell" class="c-kind" data-label="Kind">${item.kind}</div>
       <div slot="cell" role="cell" class="c-state" data-label="State"><span class=${stateCls}
-        data-line="fact">${wholeTimes(fact)}</span></div>
+        data-line="fact">${wholeTimes(fact)}</span>${launch === null ? nothing
+        : html`<span class="launch" data-line="launch">${launch.lead} ${launch.link !== null
+          ? this.#link(launch.link, "session-link") : launch.name}${launch.cost}</span>`}</div>
       <div slot="cell" role="cell" class="c-act">${closed !== null ? this.#button(row, closed, "closed") : nothing}</div>
       ${open ? html`${this.#openedPart(row)}${told !== null ? this.#saidPart(told) : nothing}` : nothing}
     </moxi-ui-row>${!open && told !== null ? html`<div class="wide" role="row" data-said=${row.id}><div role="cell">${
@@ -1163,16 +1356,25 @@ export class ServicesPage extends LitElement {
   #openedPart(row: Row) {
     const reads = this.#reads?.id === row.id ? this.#reads : null;
     const answered = reads !== null && !reads.one.loading && !(reads.ends?.loading ?? false);
+    const log = reads?.log?.value?.lines ?? [];
+    const held = this.#phone ? null : this.#launches;
     const opened: Opened = {
+      hasLog: log.length > 0,
       phone: this.#phone, usage: installed("usage"),
+      sessions: installed("sessions"),
+      launches: held?.launches ?? null,
       modulePage: components(row.module).some((item) => item.name === "page") ? row.module : null,
     };
     const lines = openedLines(row, reads?.one.value ?? null, reads?.ends?.value ?? null, this.#when(), opened);
     const links = footLinks(row, opened);
     const ended = this.#ended?.where === row.id ? this.#ended : null;
+    const preview = opened.hasLog ? html`<div class="log-preview" aria-label="Recent log lines">${logLines(log, { preview: true })}
+      ${this.#link({ text: "Open the full log", module: "services", route: `log/${rowRoute(row.id)}` }, "full-log")}
+    </div>` : nothing;
     return html`<div class="det" data-part="opened">
       ${lines.map((line) => line.label === "Details" ? this.#details(line)
-        : line.label === "State" && ended !== null ? html`${this.#line(line)}${this.#endedPart(row, ended)}` : this.#line(line))}
+        : line.label === "State" && ended !== null ? html`${this.#line(line)}${this.#endedPart(row, ended)}`
+        : this.#line(line, line.label === "Log" ? preview : nothing))}
       ${answered ? this.#approvePart(row, reads.one.value?.approve ?? null, reads.one.value?.put_back ?? null) : nothing}
       ${answered ? this.#restartedPart(reads.one.value?.restarted ?? null) : nothing}
       ${answered ? this.#foot(row) : nothing}
@@ -1194,7 +1396,7 @@ export class ServicesPage extends LitElement {
     const cls = where === "closed" ? `moxi-button moxi-small${warn ? " w" : ""}`
       : `act ${warn ? "w" : PLAIN_ACTS.has(a.name) && !a.tucked ? "" : "d"}`;
     return html`<button type="button" class=${cls} data-action=${a.name}
-      data-warn=${warn ? "true" : nothing} ?disabled=${this.#busy} aria-label=${`${label} ${row.name}`}
+      data-warn=${warn ? "true" : nothing} ?disabled=${this.#busy} aria-label=${`${label} ${serviceName(row)}`}
       @click=${() => void (this.#phone ? this.#phonePress(row, a) : this.#press(row, a))}>${label}</button>`;
   }
 
@@ -1287,7 +1489,7 @@ export class ServicesPage extends LitElement {
 
   /** One labelled line: its text, or its command in mono with `Copy`, then dim words and
    * a link at the right; a command under text goes on its own line; then its more lines. */
-  #line(line: Line) {
+  #line(line: Line, before: ReturnType<typeof html> | typeof nothing = nothing) {
     const mono = line.mono ?? null;
     const code = mono === null ? nothing : html`<span class="code"><code data-line="mono">${mono}</code>${line.copy
       ? html`<button type="button" class="copy" data-action="copy" aria-label=${`Copy ${mono}`}
@@ -1295,23 +1497,31 @@ export class ServicesPage extends LitElement {
     const first = line.text !== null;
     const runs = line.label === "Last runs";
     return html`<div class="r" data-line=${line.label}><span class="k">${line.label}</span><div class="f">
-        <p>${first ? html`<span data-line="text">${line.text}</span>` : code}${line.dim
+        ${before}
+        ${before !== nothing && mono === null ? nothing : html`<p>${first ? html`<span data-line="text">${line.text}</span>` : code}${line.dim
           ? html`<span class="d" data-line="dim"> · ${line.dim}</span>` : nothing}${line.link
-          ? html` <span class="d">·</span> ${this.#link(line.link, "line-link")}` : nothing}</p>
+          ? html` <span class="d">·</span> ${this.#link(line.link, "line-link")}` : nothing}</p>`}
         ${first && mono !== null ? html`<p>${code}</p>` : nothing}
-        ${(line.more ?? []).map((more) => html`<p class=${runs ? "" : "d"} data-line="more">${more}</p>`)}
+        ${(line.more ?? []).map((more) => this.#moreLine(more, runs))}
       </div></div>`;
   }
 
   /** `Details`, folded: the supervisor's words, the verdict's, the row's ids. */
   #details(line: Line) {
     return html`<details class="r" data-line="Details"><summary class="k">${line.label}</summary><div class="f">${
-      (line.more ?? []).map((more) => html`<p class="d" data-line="more">${more}</p>`)}</div></details>`;
+      (line.more ?? []).map((more) => this.#moreLine(more, false))}</div></details>`;
+  }
+
+  /** One line under a label. A run's session is a link when the list read named its page. */
+  #moreLine(more: MoreLine, runs: boolean) {
+    if (typeof more === "string") return html`<p class=${runs ? "" : "d"} data-line="more">${more}</p>`;
+    const name = more.link !== null ? this.#link(more.link, "session-link") : more.name;
+    return html`<p data-line="more">${more.text} · ${name}${more.tail}</p>`;
   }
 
   /** A link to another page in the shell. */
-  #link(link: { text: string; module: string; route: string }, action: string) {
-    return html`<a href=${`/m/${link.module}/${link.route}`} data-action=${action}
+  #link(link: { text: string; module: string; route: string }, action: string, style = "") {
+    return html`<a href=${`/m/${link.module}/${link.route}`} data-action=${action} class=${style || nothing}
       @click=${(event: MouseEvent) => {
         if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();

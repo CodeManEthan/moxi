@@ -2,10 +2,16 @@
 
 A launch gives an agent comms' six message tools only where it needs them. An agent
 needs none when its shell can send any text with `moxi comms send` or `reply`, and can
-make a words file in its working folder and send that with `--message-file`, with nobody
-approving either. `answer` says, for one launch, whether that holds: yes (`sends` True),
-no (False) or can't tell (None), with the reason in a few words. Only yes leaves the
-tools off; no and can't tell turn them on (`Answer.needs_tools`).
+make a words file in the folder comms names for one and send that with `--message-file`,
+with nobody approving either. `answer` says, for one launch, whether that holds: yes
+(`sends` True), no (False) or can't tell (None), with the reason in a few words. Only yes
+leaves the tools off; no and can't tell turn them on (`Answer.needs_tools`).
+
+The folder is `message_dir.unstamped_dir`'s for the launch's environment: the launcher's
+scratch folder, else comms' own. Where nothing places one, the words file goes in the
+working folder and the folder decides nothing. Every wrapper asks, also where the tools
+aren't served: a launch that ends with no tools and no yes is stamped to write its words
+files in its working folder (`session.stamp_message_file_dir`).
 
 The launch's own flags and settings come first, as in the harness. The harness's saved
 settings are read by the launcher (`moxi_launcher.api.saved_asking`, its interface 18,
@@ -21,7 +27,8 @@ on by itself, since the start text then names the full path.
 * **Codex.** Off with `danger-full-access`, or `workspace-write` with its network opened.
   On with `read-only`, `workspace-write` with the network off, and a permission profile.
   comms' wrapper always passes a sandbox and its network, so saved values of these never
-  count. On with an `ask` or `deny` rule of the tool `shell` whose pattern can be the
+  count. In `workspace-write` the folder must be one of the launch's `writable_roots` or
+  lie under one. On with an `ask` or `deny` rule of the tool `shell` whose pattern can be the
   start of the comms command (under the name the start text gives, or the base name of
   its path, or of a shell that calls it), under full access too and whatever `allow`
   stands beside it; a rule that plainly names another command doesn't count. On when the
@@ -45,8 +52,14 @@ on by itself, since the start text then names the full path.
   settings file holds `permissions.disableBypassPermissionsMode`; with any
   managed settings file that is there; with `--settings` that can't be read; on Windows
   unless the mode is `bypassPermissions`; and in `acceptEdits` when the command the start
-  text names needs quotes.
-* **OpenCode.** Off with nothing that asks or denies. On with an `ask` or `deny` rule for
+  text names needs quotes. The last question is the folder's: `acceptEdits` writes there
+  unasked only where it is one of the launch's own `--add-dir` folders or lies under one,
+  and so does `bypassPermissions` where a saved file or the launch's `--settings` switch
+  `permissions.blockWritesOutsideWorkingDirectories` on. `Answer.lacks_only_dir` says
+  that nothing else is missing.
+* **OpenCode.** On unless its `external_directory` rules allow the folder, which OpenCode
+  asks about by itself (`_opencode_writes_in`), and nothing else asks or denies. On with
+  an `ask` or `deny` rule for
   `*`, `bash`, `edit` or `write`, saved or in the launch's options, of no agent or of the
   agent the launch runs. That agent is the one the launch names, else the first `agent`
   value of the reading, else `build`; one that no rule names, but `build`, is can't
@@ -83,17 +96,22 @@ from pathlib import Path
 
 from moxi import paths
 
+from .. import message_dir
+
 #: The launcher's interface that offers `saved_asking`.
 LAUNCHER_INTERFACE = 18
 
-#: Claude Code's modes in which a shell command or a write in the working folder can run
-#: without asking (`acceptEdits` with comms' allow rules for the command).
+#: Claude Code's modes in which a shell command or a write in its folders can run without
+#: asking (`acceptEdits` with comms' allow rules for the command).
 CLAUDE_SENDING_MODES = ("acceptEdits", "bypassPermissions")
 ACCEPT_EDITS = "acceptEdits"
 BYPASS = "bypassPermissions"
 #: Claude Code's shell tools, and its file tools a words file needs.
 CLAUDE_SHELL_TOOLS = ("Bash", "PowerShell")
 CLAUDE_FILE_TOOLS = ("Edit", "Write")
+#: Claude Code's setting under `permissions` that keeps its file tools, in every mode, to
+#: the working folder and the added ones.
+CLAUDE_BLOCKS_OUTSIDE = "blockWritesOutsideWorkingDirectories"
 #: Claude Code's flags that change its tools, or which saved settings count, in a way the
 #: reading doesn't show.
 CLAUDE_UNREAD_FLAGS = ("--agent", "--bare", "--restricted", "--setting-sources")
@@ -102,6 +120,8 @@ ALLOWED_VERBS = ("send", "reply", "agents", "whoami", "history", "remove", "help
 
 #: OpenCode's tools whose rules decide a send from the shell, `*` for every tool.
 OPENCODE_TOOLS = ("*", "bash", "edit", "write")
+#: OpenCode's permission for a file outside the project.
+OPENCODE_OUTSIDE = "external_directory"
 #: OpenCode's own agent, the one a session runs when nothing names another.
 OPENCODE_BUILD = "build"
 #: OpenCode's own agent that denies edits by itself.
@@ -151,11 +171,13 @@ CODEX_SEND_ENV_PREFIXES = ("DYLD_", "LD_", "MOXI_COMMS_", "PYTHON", "XDG_")
 class Answer:
     """Whether the agent's shell can send: `sends` True (yes), False (no) or None (can't
     tell), and `why`, a few words. `mode` is Claude Code's permission mode as the launch
-    runs it, where the answer read one."""
+    runs it, where the answer read one. `lacks_only_dir`: a Claude Code launch whose
+    shell sends, but that can't write a words file in the folder for them unasked."""
 
     sends: bool | None
     why: str
     mode: str | None = None
+    lacks_only_dir: bool = False
 
     @property
     def needs_tools(self) -> bool:
@@ -187,23 +209,25 @@ def on_acp_host() -> Answer:
 
 def answer(harness: str, *, cwd, env: Mapping[str, str], command: str | None,
            flags=(), options: Mapping | None = None, platform: str | None = None,
-           read=None) -> Answer:
+           read=None, files_dir=None) -> Answer:
     """Whether an agent of `harness` launched in `cwd` with the environment `env` can send
     from its shell (see the module's text). `command` is the comms command its start text
     names (None: this install has no `moxi` script). `flags` are a Claude Code or Pi
     launch's own words; `options` a Codex launch's thread parameters, as the wrapper will pass
     them, or an OpenCode launch's options (its agent as `default_agent`). `platform`
-    stands in for `sys.platform`, `read` for the launcher's `saved_asking`. Never
-    raises."""
+    stands in for `sys.platform`, `read` for the launcher's `saved_asking`, `files_dir`
+    for the folder words files go in: a preview names the scratch folder its launch will
+    have, which isn't there yet. Never raises."""
     try:
         return _answer(harness, cwd=cwd, env=dict(env or {}), command=command,
                        flags=list(flags or ()), options=dict(options or {}),
-                       platform=platform or sys.platform, read=read)
+                       platform=platform or sys.platform, read=read, files_dir=files_dir)
     except Exception as exc:                                     # noqa: BLE001
         return _unsure(f"the check of its settings failed ({type(exc).__name__})")
 
 
-def _answer(harness, *, cwd, env, command, flags, options, platform, read) -> Answer:
+def _answer(harness, *, cwd, env, command, flags, options, platform, read,
+            files_dir) -> Answer:
     tools_env = _turns_tools_env()
     if (env.get(tools_env) or "").strip():
         return _unsure(f"its launch limits its tools ({tools_env})")
@@ -217,13 +241,21 @@ def _answer(harness, *, cwd, env, command, flags, options, platform, read) -> An
     unread = tuple(getattr(reading, "unread", ()) or ())
     if unread:
         return _unsure(f"a settings file can't be read ({_unread_text(unread[0])})")
+    if files_dir is None:
+        place = _FilesDir(message_dir.unstamped_dir(env, cwd=cwd))
+    else:
+        same_as_cwd = message_dir.same_dir(files_dir, cwd or os.curdir)
+        place = _FilesDir(None if same_as_cwd else Path(files_dir), will_be=True)
     if harness == "claude":
         return _claude(reading, cwd=cwd, env=env, command=command, flags=flags,
-                       platform=platform)
+                       platform=platform, place=place)
     if harness == "codex":
-        return _codex(reading, cwd=cwd, command=command, options=options, platform=platform)
+        scratch = message_dir.launcher_scratch(env, must_exist=not place.will_be)
+        return _codex(reading, cwd=cwd, command=command, options=options,
+                      platform=platform, place=place, scratch=scratch)
     if harness == "opencode":
-        return _opencode(reading, env=env, options=options)
+        return _opencode(reading, env=env, options=options, platform=platform,
+                         place=place)
     if harness == "pi":
         return _pi(cwd=cwd, env=env, flags=flags, platform=platform)
     return _unsure(f"comms can't tell how {harness} asks")
@@ -272,6 +304,48 @@ def _table(value) -> Mapping:
     return value if isinstance(value, Mapping) else {}
 
 
+# ------------------------------------------------------------------- the folder's place
+
+@dataclass(frozen=True)
+class _FilesDir:
+    """The folder the launch's words files go in: its `path`, None for the working
+    folder, and whether it is one the launch `will_be` given, so it needn't be there."""
+
+    path: Path | None
+    will_be: bool = False
+
+    def lies_in(self, roots, cwd) -> bool:
+        """Whether the folder is one of `roots` (relative ones from `cwd`) or lies under
+        one; True for the working folder. A root that isn't there counts for nothing: a
+        harness passes over it."""
+        if self.path is None:
+            return True
+        return any(isinstance(root, str) and root and self._under(root, cwd)
+                   for root in roots)
+
+    def _under(self, root: str, cwd) -> bool:
+        root = root if cwd is None else os.path.join(str(cwd), root)
+        if not os.path.isabs(root):
+            return False
+        wanted = os.path.realpath(root)
+        here = Path(os.path.realpath(self.path))
+        if not os.path.isdir(wanted):
+            return self.will_be and os.path.normcase(here) == os.path.normcase(wanted)
+        for at in (here, *here.parents):
+            if os.path.normcase(at) == os.path.normcase(wanted):
+                return True
+            try:
+                if os.path.samefile(at, wanted):    # by the disk's own rule for case
+                    return True
+            except OSError:
+                continue
+        return False
+
+    @property
+    def why_not(self) -> str:
+        return f"it can't write a message file in {self.path} unasked"
+
+
 # ---------------------------------------------------------------------------- the command
 
 def command_names(command: str | None) -> set[str]:
@@ -306,7 +380,7 @@ def needs_quotes(command: str | None) -> bool:
 
 # ---------------------------------------------------------------------------- Claude Code
 
-def _claude(reading, *, cwd, env, command, flags, platform) -> Answer:
+def _claude(reading, *, cwd, env, command, flags, platform, place) -> Answer:
     launch = _claude_flags(flags)
     if launch["unread"]:
         return _unsure(f"its {launch['unread']} changes its tools or which settings count")
@@ -343,7 +417,10 @@ def _claude(reading, *, cwd, env, command, flags, platform) -> Answer:
                                    if v.kind == "sandbox")]:
         if value is not None and value is not False:
             return _no("a sandbox is switched on in its settings", mode)
+    blocks_outside = False
     for where, table in [("its --settings", settings), *_saved_tables(reading, json.loads)]:
+        blocked = _table(table.get("permissions")).get(CLAUDE_BLOCKS_OUTSIDE)
+        blocks_outside = blocks_outside or (blocked is not None and blocked is not False)
         if table.get("agent"):
             return _unsure(f"{where} names an agent, whose own tools aren't read", mode)
         if mode == BYPASS and _table(table.get("permissions")).get(
@@ -379,18 +456,21 @@ def _claude(reading, *, cwd, env, command, flags, platform) -> Answer:
     if mode == ACCEPT_EDITS and needs_quotes(command):
         return _unsure("the comms command its start text names needs quotes, which an "
                        "allow rule isn't shown to fit", mode)
+    if (mode == ACCEPT_EDITS or blocks_outside) \
+            and not place.lies_in(launch["add_dirs"], cwd):
+        return Answer(sends=False, why=place.why_not, mode=mode, lacks_only_dir=True)
     return _yes(f"Claude Code's mode {mode} runs it", mode)
 
 
 def _claude_flags(flags) -> dict:
     """The words of a Claude Code launch that bear on asking: its last mode, its
-    `--settings`, its `--disallowedTools` rules, its `--tools` list (None: none) and the
-    first of `CLAUDE_UNREAD_FLAGS` among them (None: none)."""
+    `--settings`, its `--disallowedTools` rules, its `--tools` list (None: none), its
+    `--add-dir` folders and the first of `CLAUDE_UNREAD_FLAGS` among them (None: none)."""
     words = list(flags)
     if "--" in words:
         words = words[:words.index("--")]
     found = {"mode": None, "settings": None, "disallowed": [], "tools": None,
-             "unread": None}
+             "add_dirs": [], "unread": None}
 
     def values(at: int, inline: str | None) -> list[str]:
         if inline is not None:
@@ -418,6 +498,8 @@ def _claude_flags(flags) -> dict:
         elif name in ("--disallowedTools", "--disallowed-tools"):
             for value in values(at, inline):
                 found["disallowed"] += split_rules(value)
+        elif name == "--add-dir":
+            found["add_dirs"] += values(at, inline)
         elif name == "--tools":
             listed = []
             for value in values(at, inline):
@@ -503,7 +585,7 @@ def allow_rules(command: str) -> list[str]:
 
 # ---------------------------------------------------------------------------- Codex
 
-def _codex(reading, *, cwd, command, options, platform) -> Answer:
+def _codex(reading, *, cwd, command, options, platform, place, scratch) -> Answer:
     requirements = next((f for f in reading.files
                          if f.source == "managed" and Path(f.file).name == "requirements.toml"),
                         None)
@@ -524,7 +606,7 @@ def _codex(reading, *, cwd, command, options, platform) -> Answer:
     for where, table in _codex_tables(reading, project_dirs, Path(requirements.file).parent,
                                       options):
         for part in (table, *_table(table.get("profiles")).values()):
-            why = _codex_shell_gap(_table(part), platform)
+            why = _codex_shell_gap(_table(part), platform, scratch, will_be=place.will_be)
             if why:
                 return _unsure(f"{where} {why}")
     known = {Path(f.file).resolve() for f in reading.files if f.rules_only}
@@ -545,6 +627,9 @@ def _codex(reading, *, cwd, command, options, platform) -> Answer:
         settings = (options.get("config") or {}).get("sandbox_workspace_write")
         settings = settings if isinstance(settings, dict) else {}
         if settings.get("network_access") is True:
+            roots = settings.get("writable_roots")
+            if not place.lies_in(roots if isinstance(roots, list) else (), cwd):
+                return _no(place.why_not)
             return _yes("its workspace-write sandbox has the network on")
         return _no("its sandbox has the network off")
     if sandbox == READ_ONLY:
@@ -584,7 +669,7 @@ def _codex_tables(reading, project_dirs, system_dir, options):
             continue
 
 
-def _codex_shell_gap(table: Mapping, platform: str) -> str | None:
+def _codex_shell_gap(table: Mapping, platform: str, scratch, *, will_be: bool) -> str | None:
     """What in a Codex config `table` can leave the agent without a shell, or its shell
     without comms' variables; None for nothing."""
     if table.get("project_root_markers", [".git"]) != [".git"]:
@@ -596,8 +681,12 @@ def _codex_shell_gap(table: Mapping, platform: str) -> str | None:
     if isinstance(policy, Mapping) and all(
             _codex_keeps_env(key, value) for key, value in policy.items()):
         changed = policy.get("set", {})
-        for name in changed:
+        for name, value in changed.items():
             key = name.upper() if platform == "win32" else name
+            if key == message_dir.LAUNCHER_SCRATCH_ENV:
+                stamped = message_dir.launcher_scratch({key: value}, must_exist=not will_be)
+                if scratch is None or stamped is None or not message_dir.same_dir(scratch, stamped):
+                    return f"can replace {name} in its shell environment"
             if key in CODEX_SEND_ENV_KEYS or key.startswith(CODEX_SEND_ENV_PREFIXES):
                 return f"can replace {name} in its shell environment"
         return None
@@ -650,7 +739,20 @@ def _alternatives(word) -> list[str] | None:
 
 # ---------------------------------------------------------------------------- OpenCode
 
-def _opencode(reading, *, env, options) -> Answer:
+@dataclass(frozen=True)
+class _OpenCodeRule:
+    """One of OpenCode's permission rules: its `action`, `tool` and `pattern` (None: any),
+    its `agent` (None: every one), and the table it stands in (`source`), whose rules
+    keep the order they are written in."""
+
+    action: str
+    tool: str
+    pattern: str | None
+    agent: str | None
+    source: tuple
+
+
+def _opencode(reading, *, env, options, platform, place) -> Answer:
     for name in OPENCODE_UNSEEN_ENV:
         if env.get(name):
             return _unsure(f"{name} holds settings the reading doesn't")
@@ -670,53 +772,129 @@ def _opencode(reading, *, env, options) -> Answer:
             if described.is_file():
                 return _unsure(f"its agent {agent} is described in {described}, which isn't "
                                "read")
-    rules = [(r.action, r.tool, r.agent) for r in reading.rules] + launch_rules
-    if agent != OPENCODE_BUILD and agent not in {who for _a, _t, who in rules if who}:
+    rules = [_OpenCodeRule(r.action, r.tool, r.pattern, r.agent,
+                           _opencode_source(r.file, r.key)) for r in reading.rules]
+    rules += launch_rules
+    if agent != OPENCODE_BUILD and agent not in {r.agent for r in rules if r.agent}:
         return _unsure(f"its agent {agent} isn't in the reading (it may be described in "
                        "a Markdown file)")
-    for action, tool, who in rules:
-        if (action in ("ask", "deny") and who in (None, agent)
-                and any(fnmatch.fnmatchcase(name, tool) for name in OPENCODE_TOOLS)):
-            return _no(f"a rule {action}s {tool}"
-                       + (f" for the agent {who}" if who else ""))
+    for rule in rules:
+        if (rule.action in ("ask", "deny") and rule.agent in (None, agent)
+                and any(fnmatch.fnmatchcase(name, rule.tool) for name in OPENCODE_TOOLS)):
+            return _no(f"a rule {rule.action}s {rule.tool}"
+                       + (f" for the agent {rule.agent}" if rule.agent else ""))
+    if place.path is not None:
+        writes = _opencode_writes_in(place.path, rules, agent, env=env, platform=platform)
+        if writes is None:
+            return _unsure(f"the order of its {OPENCODE_OUTSIDE} rules for {place.path} "
+                           "can't be told")
+        if not writes:
+            return _no(place.why_not)
     return _yes("nothing in its settings asks or denies")
 
 
+def _opencode_writes_in(files_dir: Path, rules, agent: str, *, env, platform) -> bool | None:
+    """Whether OpenCode's agent `agent` writes a file directly in `files_dir`, outside its
+    project, without asking; None where that can't be told.
+
+    For such a file OpenCode asks its permission `external_directory` about the text
+    `<folder>/*`. The last rule whose tool and pattern both fit decides, the agent's own
+    rules after the ones for every agent, and with none that fits it asks. Rules of one
+    table keep the order they are written in, as OpenCode 1.19.5 has it. Another version
+    may put tools named by a wildcard first, so both orders must agree. Tables from several
+    files are merged key by key, and a later file can replace a rule or a whole table: they
+    count only where every rule on the permission fits and allows."""
+    asked = {f"{path}/*".replace("\\", "/")
+             for path in (str(files_dir), os.path.realpath(files_dir))}
+
+    def verdict(who, text) -> str | None:
+        """`allow`, `ask`, `deny`, "" for no rule that fits, None for can't tell."""
+        about = [r for r in rules if r.agent == who
+                 and _opencode_fits(OPENCODE_OUTSIDE, r.tool, platform)]
+        fitting = [r for r in about
+                   if _opencode_fits(text, _opencode_home(r.pattern or "*", env, platform),
+                                     platform)]
+        if not fitting:
+            return ""
+        if len({r.source for r in about}) > 1:
+            return "allow" if (len(fitting) == len(about)
+                               and all(r.action == "allow" for r in fitting)) else None
+        named_last = sorted(fitting, key=lambda r: "*" not in r.tool)
+        return fitting[-1].action if fitting[-1].action == named_last[-1].action else None
+
+    found = set()
+    for text in asked:
+        own = verdict(agent, text)
+        found.add(verdict(None, text) if own == "" else own)
+    if None in found or len(found) > 1:
+        return None
+    return found == {"allow"}
+
+
+def _opencode_fits(text: str, pattern: str, platform: str) -> bool:
+    """OpenCode's own wildcard match: `*` for any text, a separator included, `?` for one
+    character, either separator for the other, and on Windows no difference of case."""
+    shaped = re.escape(pattern.replace("\\", "/")).replace(r"\*", ".*").replace(r"\?", ".")
+    if shaped.endswith(r"\ .*"):
+        shaped = shaped[:-len(r"\ .*")] + r"(?:\ .*)?"
+    return re.fullmatch(shaped, text.replace("\\", "/"), re.DOTALL | (
+        re.IGNORECASE if platform == "win32" else 0)) is not None
+
+
+def _opencode_home(pattern: str, env, platform: str) -> str:
+    """`pattern` with a leading `~` or `$HOME` as the home folder, as OpenCode reads it."""
+    for name in ("~", "$HOME"):
+        if pattern == name or pattern.startswith((f"{name}/", f"{name}\\")):
+            return env["USERPROFILE" if platform == "win32" else "HOME"] + pattern[len(name):]
+    return pattern
+
+
+def _opencode_source(file, key: str) -> tuple:
+    """The one table a rule of the reading at `key` stands in, whose order is kept: its
+    file, and the key as far as `permission` or `tools`."""
+    words = str(key).split(".")
+    at = 0 if words[0] in ("permission", "tools") else 2
+    return (str(file), *words[:at + 1])
+
+
 def _opencode_option_rules(options):
-    """The rules a launch's own OpenCode options hold: (action, tool, agent)."""
-    yield from _opencode_permission(options.get("permission"), None)
-    yield from _opencode_tools(options.get("tools"), None)
+    """The rules a launch's own OpenCode options hold."""
+    yield from _opencode_permission(options.get("permission"), None, ("", "permission"))
+    yield from _opencode_tools(options.get("tools"), None, ("", "tools"))
     for table in ("agent", "mode"):
         agents = options.get(table)
         if not isinstance(agents, Mapping):
             continue
         for name, profile in agents.items():
             if isinstance(profile, Mapping):
-                yield from _opencode_permission(profile.get("permission"), str(name))
-                yield from _opencode_tools(profile.get("tools"), str(name))
+                yield from _opencode_permission(profile.get("permission"), str(name),
+                                                ("", table, name, "permission"))
+                yield from _opencode_tools(profile.get("tools"), str(name),
+                                           ("", table, name, "tools"))
 
 
-def _opencode_permission(found, agent):
+def _opencode_permission(found, agent, source):
     if isinstance(found, str):
-        yield found, "*", agent
+        yield _OpenCodeRule(found, "*", None, agent, source)
     elif isinstance(found, Mapping):
         for tool, entry in found.items():
             if isinstance(entry, str):
-                yield entry, str(tool), agent
+                yield _OpenCodeRule(entry, str(tool), None, agent, source)
             elif isinstance(entry, Mapping):
-                for word in entry.values():
-                    yield (word if isinstance(word, str) else "ask"), str(tool), agent
+                for pattern, word in entry.items():
+                    yield _OpenCodeRule(word if isinstance(word, str) else "ask", str(tool),
+                                        str(pattern), agent, source)
             else:
-                yield "ask", str(tool), agent
+                yield _OpenCodeRule("ask", str(tool), None, agent, source)
     elif found is not None:
-        yield "ask", "*", agent
+        yield _OpenCodeRule("ask", "*", None, agent, source)
 
 
-def _opencode_tools(found, agent):
+def _opencode_tools(found, agent, source):
     if isinstance(found, Mapping):
         for tool, on in found.items():
             if on is False:
-                yield "deny", str(tool), agent
+                yield _OpenCodeRule("deny", str(tool), None, agent, source)
 
 
 # ---------------------------------------------------------------------------- Pi

@@ -70,8 +70,10 @@ scheduled task, or for a launcher whose action starts a program and exits.
 
 An adopted timer may take `--every`, or `--at` with `--days`: the schedule its unit
 already runs on. Moxi records it on the row and never writes it into the unit, whose own
-schedule still decides when it runs; `list`, `show` and the page print it as they print a
-written timer's. The alerts pass counts a timer's silence by that period, so an adopted
+schedule still decides when it runs. The terminal's `list` and `show` print the recorded
+schedule. At the desk, opening the row reads the supervisor's schedule. If a completed
+read gives no usable schedule, the row can show the recorded one. The alerts pass counts
+a timer's silence by that period, so an adopted
 timer the gate wraps is counted only when it has one, and a schedule that is wrong makes
 the count early or late for that row alone. No verb changes it later: `remove` the row
 and `add` it again.
@@ -508,8 +510,16 @@ first while one fails, and its `Services` link opens this page filtered to the p
   spend usage. Each of those times and codes shows only where the supervisor says it: a
   timer whose enablement is unknown can read `can't tell · next 00:15` while it is active
   and on. A timer that is off, paused or failing shows no next run in the list, and a
-  next run that has passed drops out. Open a row to see its state, command, unit,
-  folder, schedule, health check, last runs and the supervisor's own words. A Moxi row's
+  next run that has passed drops out. At the desk, a row whose runs launch sessions also
+  names the last session one of them started and, when each of this week's launches has a
+  known cost, what those sessions cost this week. Opened, each of its five runs names the
+  session it launched. The phone shows neither, and neither is read for it. Open a row
+  to see its state, command, unit,
+  folder, schedule, health check, last runs and the supervisor's own words. At the desk,
+  a Moxi row uses its module's title when it has one, and find matches the title and the
+  id in `Details`. `For` shows the module's purpose or description. On a daemon,
+  `Needs it` shows what depends on it when known. The slots server's line lists what's
+  using its slots. A Moxi row's
   `Switch` line leads with the plain words its setting carries as its `label` in the
   module's settings (`Alert on failing checks: off`), its key dim after it; a setting
   with no label, and the phone, show the key alone. With no row
@@ -581,7 +591,8 @@ first while one fails, and its `Services` link opens this page filtered to the p
   `moxi services add` takes: a command to run, or a unit already on this computer to
   adopt, with its schedule, folder, health check, project and description. Once you type
   a unit, the panel reads what your system says of it: found, and whether it is a timer or
-  a service and on or off, or missing, or why it can't be adopted. Where your system
+  a service and on or off, or missing, or why it can't be adopted. A timer's schedule
+  appears when the system gives it. Where your system
   can't tell a unit's kind (launchd, Task Scheduler), the panel asks whether it keeps
   running or runs on a schedule, and reads it again as that. A command line's first word
   must be a full path (`/usr/bin/python3`, not `python3`), and the page refuses one that
@@ -659,12 +670,13 @@ uv tool install moxi
 moxi install services
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds services beside it and offers its optional extras: `comms` (the alert pass's
-messages), `projects` (project keys on rows), `slots` (what stopping slots' server ends)
-and `ui` (the page). The repository's README, at
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
-lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds services. The list at the end names the extras you can add, including `comms`
+for alert messages, `projects` for project keys on rows, `slots` for warnings about
+what stopping the slots server ends and `ui` for the page. Pass `--with ui` for the
+page or `--all` for every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## Dependencies
 

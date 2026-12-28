@@ -113,18 +113,18 @@ HELD_NOTE_SESSION_ONLY = ("NOTE: {name} reads this after its own next turn in th
 HELD_IGNORED_OPERATOR = ("NOTE: --held was ignored for operator: the operator has no "
                          "session to hold it for, so it went as an ordinary message.")
 
-#: `--interrupt` with the operator among the recipients: the operator has no session to
+#: `--steer` with the operator among the recipients: the operator has no session to
 #: steer.
-INTERRUPT_IGNORED_OPERATOR = ("NOTE: --interrupt was ignored for operator: the operator "
+INTERRUPT_IGNORED_OPERATOR = ("NOTE: --steer was ignored for operator: the operator "
                               "has no session to steer, so it went as an ordinary message.")
 
-INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: interrupt was ignored for operator: the operator "
+INTERRUPT_IGNORED_OPERATOR_TOOL = ("NOTE: steer was ignored for operator: the operator "
                                    "has no session to steer, so it went as an ordinary "
                                    "message.")
 
-#: `--interrupt` beside `--held`: one says go into a running turn, the other wait for
-#: the next release point.
-INTERRUPT_WITH_HELD = ("--interrupt asks for the message to go into a running turn, and "
+#: `--steer` beside `--held`: one says go into a running turn, the other wait for the
+#: next release point.
+INTERRUPT_WITH_HELD = ("--steer asks for the message to go into a running turn, and "
                        "--held asks for it to wait for the recipient's next turn. They "
                        "can't both hold; nothing was sent. Drop one of them.")
 
@@ -813,13 +813,17 @@ def _send_reserved(args, ctx: Context, *, module: str | None, name: str, tags) -
     sid, owner = reserved.credential(name, module, holder)
     whose = f" for {module}" if module else ""
     try:
-        chain = secrets.from_config(env=ctx.env)
-        token = chain.get(sid, owner=owner)["value"]
+        with secrets.keyring_pass() if getattr(args, "check", False) else contextlib.nullcontext():
+            chain = secrets.from_config(env=ctx.env)
+            token = chain.get(sid, owner=owner)["value"]
     except secrets.SecretNotFound:
         _refuse(ctx, "credential",
                 f"comms holds no token for {name}{whose} in this process's "
                 "credential chain — nothing was sent. Run `moxi doctor`.")
         return _REFUSED
+    except secrets.KeyringUnavailable as exc:
+        _refuse(ctx, exc.code, f"{exc} Nothing was sent.")
+        return _FAILED
     except secrets.SecretError as exc:
         _refuse(ctx, "credential", f"{exc} Nothing was sent. Run `moxi doctor`.")
         return _FAILED
@@ -1502,8 +1506,8 @@ class SendPlan:
     #: had none (seconds, None when the daemon did not say), and the Claude apps' chat
     #: while it can't be woken (`CHAT_ASLEEP`).
     waiting: dict = field(default_factory=dict)
-    #: Line zero carries `[interrupt]` (`--interrupt`, or the connector's `steer`, to a
-    #: non-operator).
+    #: Line zero carries `[interrupt]`, the stored mark of a message sent to steer
+    #: (`--steer`, or the connector's `steer`, to a non-operator).
     interrupt: bool = False
     #: The recipients delivered with no clock to read their cache by, each with its read
     #: (`DELIVERY_UNCHECKED`).
@@ -1548,7 +1552,7 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
 
       1. the flag checks, before the daemon: the `--reply-to` digits, the audience, the
          posture requirement, `--new` with `--reply-to`, `--cap` with `--no-cap`, the
-         `--cap` shape, `--interrupt` with `--held`, the `--expires` shape, the config
+         `--cap` shape, `--steer` with `--held`, the `--expires` shape, the config
          file's `block`;
       2. the daemon block: the connection (refused when the daemon's wire version
          doesn't match or the daemon is offline), resolution (with the send-only
@@ -1623,12 +1627,17 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
             _refuse(ctx, "cap-shape", CAP_SHAPE)
             return _USAGE, None
         cap = int(text)
+    # Two attributes of `args` ask to steer. `interrupt` is the typed wish: `--steer` or
+    # its older spelling `--interrupt`, a tool's `steer` or `interrupt`, the API's
+    # `steer=` or `interrupt=`; it is noted for the operator and refused beside `--held`.
+    # `steer` is the connector's own wish, which only its `send` sets, for a message
+    # with the operator's words; it is noted nowhere.
     interrupt_typed = bool(getattr(args, "interrupt", False))
     if interrupt_typed and getattr(args, "held", False):
         _refuse(ctx, "interrupt-with-held", INTERRUPT_WITH_HELD)
         return _USAGE, None
-    # The wish to steer: `--interrupt`, or the connector's `steer`. It is worked out
-    # here, before the daemon is asked, so the `session` read can carry the question.
+    # The wish to steer is worked out here, before the daemon is asked, so the `session`
+    # read can carry the question.
     steer = bool(getattr(args, "steer", False))
     wish = interrupt_typed or steer
     expires = getattr(args, "expires", None)
@@ -1834,9 +1843,9 @@ def _send_checks(args, ctx: Context, *, sender, operator_id, tags, reply_to, pro
     flagged = held_typed and any(q != OPERATOR for q in resolved)
     if held_typed and OPERATOR in resolved:
         notes.append(HELD_IGNORED_OPERATOR)
-    # `[interrupt]` likewise: the operator has no session to steer. The connector's
-    # `steer` asks for it too, and its sender typed no interrupt, so only the typed flag
-    # is noted.
+    # `[interrupt]`, the stored mark of a message sent to steer, likewise: the operator
+    # has no session to steer. The connector's `steer` asks for it too, and its sender
+    # typed no `--steer`, so only the typed wish is noted.
     interrupt = wish and any(q != OPERATOR for q in resolved)
     if interrupt_typed and OPERATOR in resolved:
         notes.append(INTERRUPT_IGNORED_OPERATOR_TOOL if _tool(ctx)
@@ -2798,12 +2807,14 @@ def _cure_flags(args, *, tool: bool = False) -> str:
     carried.
     `--audience` is left out: a reply takes the ask's.
 
-    `tool`: the same, as the tools' parameters (`, interrupt: true`). A tool passes no
-    `--held` or `--standing`, so only `interrupt`, `expires` and `posture` can be named."""
+    `--steer` names the typed wish to steer, whichever spelling was typed.
+
+    `tool`: the same, as the tools' parameters (`, steer: true`). A tool passes no
+    `--held` or `--standing`, so only `steer`, `expires` and `posture` can be named."""
     if args is None:
         return ""
     if tool:
-        params = ["interrupt: true"] if getattr(args, "interrupt", False) else []
+        params = ["steer: true"] if getattr(args, "interrupt", False) else []
         if getattr(args, "expires", None) is not None:
             params.append(
                 f"expires: {args.expires}")  # noqa: MX7 -- a typed --expires echoed
@@ -2814,7 +2825,7 @@ def _cure_flags(args, *, tool: bool = False) -> str:
         return "".join(f", {param}" for param in params)
     flags = ["--held"] if getattr(args, "held", False) else []
     if getattr(args, "interrupt", False):
-        flags.append("--interrupt")
+        flags.append("--steer")
     if getattr(args, "expires", None) is not None:
         flags.append(f"--expires {args.expires}")  # noqa: MX7 -- a typed --expires echoed
     if getattr(args, "standing", False):
@@ -3182,14 +3193,15 @@ def run(ctx: Context, args, *, tags=None, sender=None) -> SendResult:
     in the result's `lines()`.
 
     `args` carries the verb's fields by their flag names: `text`, `posture`, `cap`,
-    `no_cap`, `audience`, `new`, `held`, `interrupt`, `expires`, `standing`,
+    `no_cap`, `audience`, `new`, `held`, `interrupt` (`--steer`, or its older spelling
+    `--interrupt`), `expires`, `standing`,
     `new_name`, `check`, and either
     `reply_to` (with `tags`, the names) or `message_id` (the reply verb: the names come
     from the message it answers). `person`, read only on the operator's lane, is
     `PERSON_TEST` or a mark of True (`_person_mark`); without it the send has no mark. The sender is the one `ctx.env` describes, or
     `sender`, a `Sender.bound` (comms' tools, inside the daemon). `steer`, which only the
-    connector's `send` passes, asks for `[interrupt]` as `interrupt` does, apart from it:
-    no note and no cure names it."""
+    connector's `send` passes, asks for `[interrupt]`, the stored mark of a message sent to
+    steer, as `interrupt` does, apart from it: no note and no cure names it."""
     bound = _bound(sender)
     capture, outer = _Capture(), ctx.capture
     ctx.capture = capture

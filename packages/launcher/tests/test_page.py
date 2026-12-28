@@ -72,6 +72,7 @@ ROUTES = [
     "/api/recent",
     "/api/recents",
     "/api/resume",
+    "/api/run-sessions",
     "/api/running",
     "/api/runs",
     "/api/sessions",
@@ -255,7 +256,8 @@ def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["agents.js", "build-stamp.txt", "launch-names.js",
                                   "launches.js", "project-facts.js", "prompt.js",
-                                  "queue-row.js", "queue.js", "running.js", "sessions.js",
+                                  "queue-row.js", "queue.js", "recent-sessions.js",
+                                  "running.js", "session-pin.js", "sessions.js",
                                   "state.js", "tools.js"]
 
 
@@ -1707,13 +1709,21 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         "prompt": "block",
         "queue": "block",
         "queue-row": "block",
+        "recent-sessions": "block",
         "running": "block",
+        "session-pin": "block",
         "session-titles": "block",
         "sessions": "block",
         "state": "inline",
         "tools": "block",
     }
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == places
+    recent = module.COMPONENTS["recent-sessions"]
+    assert (recent["panel"], recent["icon"], "home" in recent, "attributes" in recent) == (
+        "left", "time", False, False)
+    pin = module.COMPONENTS["session-pin"]
+    assert (pin["pin_kind"], set(pin["attributes"])) == ("session", {"find", "key"})
+    assert {attr["type"] for attr in pin["attributes"].values()} == {"string"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {
@@ -1790,7 +1800,8 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         # Each imports only the shared client, by its absolute URL, and defines its
         # element once. Only an import's or an export's `from` is read: page text that
         # ends in "from" is not one.
-        assert re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text) == ["/m/ui/client.js"]
+        sources = set(re.findall(r'\b(?:import|export)\b[^"`;]*?\bfrom\s*"([^"]+)"', text))
+        assert sources == {"/m/ui/client.js"}, (name, sources)
         assert re.search(r'\bimport\s*"', text) is None
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
