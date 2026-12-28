@@ -29,8 +29,10 @@ The core's own rows already show every loadout placement that isn't ok. These ad
   repo or secrets (naming the install line) or with the folder in no git work tree;
   `warn` when the last push was refused or failed (its line, a refusal's hits counted
   by commit and kind, its fix what clears them: a staged file fixed, the commits
-  rewritten, or an allowlist line), when the remote's branch has commits this clone
-  lacks (its fix the pull that takes them, then the push) or git can't read the branch;
+  rewritten, or an allowlist line; with no branch, a git problem or commits this clone
+  lacks, the sentence names both and the instructions take that step first), when the
+  remote's branch has commits this clone lacks (its fix the pull that takes them, then
+  the push) or git can't read the branch;
   else `ok`, saying never pushed, how many commits ahead of the remote, or that the
   remote has every commit.
 - codex: Codex's agents switch and its desktop import (`ok` with the detail).
@@ -147,7 +149,7 @@ def _manifest(found, source) -> Row:
 
     gone = [] if found.exists else ledger.missing_manifest(found.path)
     if gone:
-        lines = [line.strip() for line in gone[1:] if line.strip()]
+        lines = [_source_setting_step(line.strip()) for line in gone[1:] if line.strip()]
         words = "; ".join(lines)
         words = (words[:1].upper() + words[1:] if words else
                  "Put the manifest back, or point loadout at the folder that has it")
@@ -161,6 +163,20 @@ def _manifest(found, source) -> Row:
                 for kind in ("skill", "agent", "hook", "permissions", "mcp"))
     return Row(MODULE, "manifest", "ok", f"{found.path} reads: {count} item"
                f"{'s' * (count != 1)} listed")
+
+
+def _source_setting_step(line: str) -> str:
+    """The ledger's statement about the source setting, as a step that names it.
+
+    The statement's "it" is the folder, which only the row's detail names. The steps
+    that follow this line are left as the ledger wrote them.
+    """
+    if line == "the source setting names it; moxi config loadout shows it":
+        return "see where the source setting points with moxi config loadout"
+    if line == "the source setting is empty, so it is loadout's default folder":
+        return ("see the source setting with moxi config loadout; the setting is "
+                "empty, so the folder is loadout's default")
+    return line
 
 
 def _harnesses(outcome) -> Iterator[Row]:
@@ -460,19 +476,25 @@ def _push_parts(state) -> tuple[str, str, list[str] | None]:
 
     A checkout with no branch is not offered the push: that command cannot check out a
     branch. A refusal that names what to clear keeps those instructions and no command,
-    because they are several steps. When this clone is behind, the command is the pull
-    and the words name the push after it.
+    because they are several steps. When that refusal comes with a second fault, the
+    sentence names both, and the instructions do that fault's step before the scan's:
+    check out a branch, wait until loadout can tell how the clone stands, or pull.
+    When this clone is behind and the scan named nothing, the command is the pull and
+    the words name the push after it.
     """
     last = state.last
     failed = last is not None and last.status in ("refused", "failed")
-    if state.behind:
-        problem = "The remote has commits this clone lacks, so a push cannot send"
-        command = _pull_command(state)
-        if command is None and state.fix:
-            return problem, state.fix[:1].upper() + state.fix[1:], None
-        return (problem, "Pull the commits the remote has, then push the loadout folder",
-                command)
     step = last.next_step() if last is not None else None
+    if state.behind:
+        return _behind_parts(state, step)
+    if step and state.problem == "HEAD is detached":
+        return ("The loadout folder's git checkout has no branch, and a scan stopped "
+                "the last push from sending",
+                f"Check out a branch, then {step}", None)
+    if step and state.problem:
+        return ("Loadout could not tell how this clone stands against the remote, and "
+                "a scan stopped the last push",
+                f"Once loadout can tell how this clone stands, {step}", None)
     if step:
         return ("A scan stopped the last push from sending everything",
                 step[:1].upper() + step[1:], None)
@@ -492,6 +514,35 @@ def _push_parts(state) -> tuple[str, str, list[str] | None]:
                 "Try the push again", ["moxi", "loadout", "push"])
     return ("The last push of the loadout folder did not succeed",
             "Try the push again", ["moxi", "loadout", "push"])
+
+
+def _behind_parts(state, step: str | None) -> tuple[str, str, list[str] | None]:
+    """The push row when the remote has commits this clone lacks.
+
+    A refusal on hits is the second fault: the sentence names it, and the words pull
+    and then take the scan's own step. The pull stays the command when it can be built.
+    """
+    problem = ("The remote has commits this clone lacks, so a push cannot send, and a "
+               "scan stopped the last push" if step else
+               "The remote has commits this clone lacks, so a push cannot send")
+    command = _pull_command(state)
+    if command is None and state.fix:
+        words = state.fix[:1].upper() + state.fix[1:]
+        if step:
+            words = _pull_then_scan(words, step)
+        return problem, words, None
+    if step:
+        return problem, f"Pull the commits the remote has, then {step}", command
+    return (problem, "Pull the commits the remote has, then push the loadout folder",
+            command)
+
+
+def _pull_then_scan(words: str, step: str) -> str:
+    """The pull's own text, with the scan's step in place of its closing push."""
+    tail = ", then moxi loadout push"
+    if words.endswith(tail):
+        return f"{words[:-len(tail)]}, then {step}"
+    return f"{words}, then {step}"
 
 
 def _pull_command(state) -> list[str] | None:
