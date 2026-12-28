@@ -117,6 +117,9 @@ def rows() -> Iterator[Row]:
         outcome = None
     if outcome is not None:
         yield from _harnesses(outcome)
+        for r in outcome.rows:
+            if r.borrowed:
+                yield Row(MODULE, f"borrowed {r.kind} {r.name} for {r.harness}", "off", r.line())
         yield from _sections(outcome)
         yield _global(found, outcome)
         yield from _skipped(outcome)

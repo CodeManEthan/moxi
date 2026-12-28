@@ -66,13 +66,13 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import (adoption, codex_skills, displaced, entries, grok_global, homes,
+from moxi_loadout import (adoption, borrowed, codex_skills, displaced, entries, grok_global, homes,
                           ignores, ledger, planner, presence, repo_link, stores, takes)
 from moxi_loadout import harness as hz
 from moxi_loadout import strays as strays_mod
@@ -204,7 +204,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     if scope.covers(USER, "global", "global"):
         sourced = _grok_global_row(plan, sourced)
-    rows = [r for r, _ in sourced]
+    rows = _borrowed_off(plan, [r for r, _ in sourced])
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
                for r in rows):
@@ -221,6 +221,38 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                               if _stray_shown(scope, s)],
                       codex_skills=codex_skills.find() if _user_shown(scope) else [])
     return Status(plan, run, outcome, [src for _, src in sourced])
+
+
+def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
+    """Add an on-disk borrowing reason to off rows for skills, agents, rules and servers."""
+    from moxi import place
+
+    placed = None
+    records = [r for r in plan.ledger.get("entries", []) if isinstance(r, dict)]
+    out = []
+    for r in rows:
+        takes_row = takes.ROWS.get(r.harness)
+        if r.state != "off" or takes_row is None or r.kind not in takes_row.borrows \
+                or r.kind in ("global", "hook"):
+            out.append(r)
+            continue
+        reasons = []
+        if r.kind in ("agent", "skill"):
+            root = plan.roots.get(r.scope)
+            if r.scope == USER and placed is None:
+                placed = {(p.kind, p.path.stem if p.kind == "agent" else p.name,
+                           place.target_key(p.path))
+                          for p in place.status(planner.OWNER) if p.state != "missing"}
+            if root is not None or r.scope == USER:
+                reasons = borrowed.file_reasons(r.harness, r.kind, r.name,
+                                                root=Path(root) if root is not None else None,
+                                                placed=placed or set())
+        elif r.scope == USER:
+            reasons = entries.borrowed_reasons(r, records)
+        if reasons:
+            r = replace(r, reason=f"{r.reason}. {' '.join(reasons)}", borrowed=True)
+        out.append(r)
+    return out
 
 
 def _removal(src: tuple[str, object]) -> bool:
@@ -258,8 +290,6 @@ def _grok_global_row(plan, sourced):
 
 def _left(r: Row, path) -> Row:
     """Row `r` of a removal while the manifest at `path` isn't there: install leaves it."""
-    from dataclasses import replace
-
     return replace(r, reason=ledger.missing_reason(path))
 
 
@@ -760,6 +790,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
+    rows = _borrowed_off(plan, rows)
     for name, res in plan.refused.items():
         if scope.sections() is not None and name not in scope.sections():
             continue

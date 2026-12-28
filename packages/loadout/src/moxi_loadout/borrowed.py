@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 
-from moxi import paths
+from moxi import paths, place
 
-from moxi_loadout import takes
+from moxi_loadout import convert, limits, takes
 from moxi_loadout import harness as hz
 
 #: The words that switch a variable of Grok's off and on; any other says nothing.
@@ -58,11 +59,14 @@ def sources(harness: str, kind: str, *, project: bool = False,
             env: Mapping[str, str] | None = None) -> tuple[takes.Borrows, ...]:
     """Rules for this scope whose source switches allow discovery."""
     env = os.environ if env is None else env
-    row = takes.ROWS.get(harness)
-    if row is None or not (rules := row.borrows.get(kind)):
-        return ()
     config = read_config(harness, env) if harness == "grok" else {}
-    if config is None:
+    return _sources(harness, kind, project=project, env=env, config=config)
+
+
+def _sources(harness: str, kind: str, *, project: bool, env: Mapping[str, str],
+             config: Mapping | None) -> tuple[takes.Borrows, ...]:
+    row = takes.ROWS.get(harness)
+    if config is None or row is None or not (rules := row.borrows.get(kind)):
         return ()
     return tuple(rule for rule in rules
                  if rule.path.startswith("~/") != project
@@ -90,9 +94,12 @@ def is_imported(config: Mapping) -> bool:
 
 def read_config(harness: str, env: Mapping[str, str] | None = None) -> Mapping | None:
     """Read the harness's TOML. A missing file uses defaults, an unreadable file is unknown."""
+    return _read_toml(hz.home(harness, env) / "config.toml")
+
+
+def _read_toml(file: Path) -> Mapping | None:
     try:
-        return tomllib.loads((hz.home(harness, env) / "config.toml")
-                             .read_text(encoding="utf-8"))
+        return tomllib.loads(file.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     except (LookupError, OSError, ValueError):
@@ -104,4 +111,107 @@ def _table(config: Mapping, name: str) -> Mapping:
     return found if isinstance(found, Mapping) else {}
 
 
-__all__ = ["enabled", "is_imported", "read_by", "read_config", "source_file", "sources"]
+def switch(rule: takes.Borrows) -> str:
+    """How to switch off this source, where the harness has a switch."""
+    if rule.compat_key:
+        return (f"set {rule.compat_key} = false under [compat.{rule.owner}] in Grok's "
+                f"config.toml or set {rule.env_switches[0]}=false")
+    if rule.env_switches:
+        return " or ".join(f"set {name}=1" for name in rule.env_switches)
+    return rule.hint
+
+
+def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
+                 placed: set[tuple[str, str, str]]) -> list[str]:
+    """Copies physically in the vendor's discovery folders for an off skill or agent row."""
+    config = read_config(harness) if harness in ("grok", "codex") else {}
+    rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
+    if not rules or config is None:
+        return []
+    home = paths.home()
+    reasons = []
+    for rule in rules:
+        target = (root or home) / rule.path.removeprefix("~/")
+        target /= name if kind == "skill" else name + convert.SOURCE_SUFFIX
+        if root is None and (kind, name, place.target_key(target)) not in placed:
+            continue
+        file = target / "SKILL.md" if kind == "skill" else target
+        fields = _frontmatter(file)
+        if not fields.get("description"):
+            continue
+        if kind == "agent":
+            reason = _agent_reason(config, file, fields)
+        elif fields.get("name", name) == name \
+                and _skill_enabled(harness, config, name, file, root=root):
+            when = " in a trusted project" if root is not None and harness in ("grok", "pi") else ""
+            hint = switch(rule)
+            reason = f"{harness} still reads a copy at {file}{when}."
+            if hint:
+                reason += f" To stop borrowing, {hint}."
+        else:
+            continue
+        if reason:
+            reasons.append(reason)
+    return reasons
+
+
+def _frontmatter(file: Path) -> dict:
+    try:
+        fields, _ = convert.read(file)
+    except (OSError, ValueError):
+        return {}
+    return fields
+
+
+def _agent_reason(config: Mapping, file: Path, fields: Mapping) -> str:
+    name = fields.get("name")
+    subagents = _table(config, "subagents")
+    if not isinstance(name, str) or not name or subagents.get("enabled") is False \
+            or _table(subagents, "toggle").get(name) is False:
+        return ""
+    for home in {paths.home() / ".grok", hz.home("grok")}:
+        if any(_frontmatter(agent).get("name") == name for agent in (home / "agents").glob("*.md")):
+            return ""
+    tools = fields.get("tools")
+    patterned = isinstance(tools, (str, list)) and any("(" in tool for tool in limits.entries(tools))
+    warning = (" Grok can give this agent every tool because the raw file's tool limits "
+               "do not carry over." if patterned or fields.get("disallowedTools") else "")
+    return (f"Grok still reads the raw Claude agent at {file}.{warning} "
+            "Grok has no switch for all Claude agent files. To hide this agent, "
+            f"set {json.dumps(name)} = false under [subagents.toggle] in Grok's config.toml.")
+
+
+def _skill_enabled(harness: str, config: Mapping, name: str, file: Path, *,
+                   root: Path | None) -> bool:
+    if harness == "codex":
+        configs = [config]
+        if root is not None:
+            configs.append(_read_toml(root / ".codex" / "config.toml"))
+        return all(cfg is not None and not _codex_skill_disabled(cfg, file) for cfg in configs)
+    if harness == "grok":
+        skills = _table(config, "skills")
+        disabled, ignore = skills.get("disabled", []), skills.get("ignore", [])
+        return (isinstance(disabled, list) and name not in disabled and isinstance(ignore, list)
+                and not any(_ignores(file, part, root=root) for part in ignore
+                            if isinstance(part, str) and part))
+    return True
+
+
+def _codex_skill_disabled(config: Mapping, file: Path) -> bool:
+    rows = _table(config, "skills").get("config", [])
+    return not isinstance(rows, list) or any(
+        isinstance(row, Mapping) and row.get("enabled") is False
+        and (row.get("name") == file.parent.name or (
+            isinstance(row.get("path"), str)
+            and os.path.realpath(os.path.expanduser(row["path"])) == os.path.realpath(file)
+        )) for row in rows)
+
+
+def _ignores(file: Path, part: str, *, root: Path | None) -> bool:
+    path = (root or paths.home()) / os.path.expanduser(part)
+    return file.is_relative_to(path) or Path(os.path.realpath(file)).is_relative_to(
+        Path(os.path.realpath(path)))
+
+
+__all__ = ["enabled", "file_reasons", "is_imported", "read_by", "read_config", "source_file",
+           "sources", "switch"]
