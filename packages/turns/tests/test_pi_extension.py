@@ -92,7 +92,18 @@ def test_it_never_returns_a_system_prompt_or_registers_a_context_handler():
 def test_the_doctor_reads_the_extension_shipped():
     row = pi_endpoint.rows()[0]
     assert (row.name, row.state) == ("Pi extension", "ok")
+    assert row.problem is None and row.fix is None
     assert EXTENSION.is_file()
+
+
+def test_the_doctor_fails_when_the_extension_file_is_missing(monkeypatch, tmp_path):
+    missing = tmp_path / "index.ts"
+    monkeypatch.setattr(pi_endpoint, "extension_path", lambda: missing)
+    row = pi_endpoint.rows()[0]
+    assert row.state == "fail" and str(missing) in row.detail
+    assert row.problem == "The Pi extension file is missing from this install of turns"
+    assert row.fix_words == "Reinstall the turns package"
+    assert row.fix_command is None and row.fix == row.fix_words
 
 
 def spawned(r, start: str) -> str:

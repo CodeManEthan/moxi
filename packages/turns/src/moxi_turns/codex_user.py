@@ -777,7 +777,24 @@ def switch_row(env: Mapping[str, str] | None = None):
     if unread:
         said.append(f"turns' line {SWITCH_LINE} is on record in a file that can't be read: "
                     f"{', '.join(unread)}; fix that and run {_FIX}")
-    return Row(MODULE, SWITCH_ROW, "warn", ". ".join(said), _FIX)
+    detail = ". ".join(said)
+    if unread and held:
+        return Row(MODULE, SWITCH_ROW, "warn", detail,
+                   problem="Turns still blocks Codex terminal shells, and a config file "
+                   "on record could not be read",
+                   fix_words="Fix the unreadable file, then install turns again so it "
+                   "takes its line out of the others")
+    if unread:
+        return Row(MODULE, SWITCH_ROW, "warn", detail,
+                   problem="A Codex config file on turns' record could not be read",
+                   fix_words="Fix the unreadable file, then install turns again so it "
+                   "takes its line out")
+    return Row(MODULE, SWITCH_ROW, "warn", detail,
+               problem="Turns still blocks terminal shells in Codex, so agents reading "
+               "those files cannot open one",
+               fix_words="Install turns again so it takes that line out of the Codex "
+               "config",
+               fix_command=_INSTALL)
 
 
 # -- the doctor ----------------------------------------------------------------------------
@@ -880,6 +897,8 @@ def _unnamed(matcher: str | None, env: Mapping[str, str] | None) -> list[str]:
 #: The doctor row's name.
 ROW = "Codex hook"
 _FIX = "moxi install turns"
+#: The same command as a list, so a row never splits the finished line.
+_INSTALL = ["moxi", "install", "turns"]
 #: The line setup says when it skips Codex's step.
 SKIPPED = ("Codex is not installed; skipped its guards hook. Run moxi install turns "
            "again once Codex is installed to place it.")
@@ -985,8 +1004,11 @@ def run_row(env: Mapping[str, str] | None = None):
     ok, said = run_check(env)
     if ok:
         return Row(MODULE, RUN_ROW, "ok", said)
-    return Row(MODULE, RUN_ROW, "fail",
-               f"{said}. Codex reads a hook that fails as no answer and runs the call", _FIX)
+    detail = f"{said}. Codex reads a hook that fails as no answer and runs the call"
+    return Row(MODULE, RUN_ROW, "fail", detail,
+               problem=_run_problem(said),
+               fix_words="Install turns again so it rewrites the Codex hook command",
+               fix_command=_INSTALL)
 
 
 def row(env: Mapping[str, str] | None = None, *, cwd=None,
@@ -1021,17 +1043,32 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         config_dir = codex_dir(env)
         placed, status = files_status(env)
     except LookupError as exc:
-        return Row(MODULE, ROW, "fail", f"Codex's config folder can't be found: {exc}")
+        return Row(MODULE, ROW, "fail", f"Codex's config folder can't be found: {exc}",
+                   problem="Codex's config folder cannot be found")
     except CodexConfigError as exc:
-        return Row(MODULE, ROW, "fail", str(exc), _FIX)
+        return Row(MODULE, ROW, "fail", str(exc),
+                   problem="Turns cannot read Codex's config, so it cannot check the "
+                   "hook",
+                   fix_words="Install turns again so it rewrites the Codex hook files "
+                   "it owns",
+                   fix_command=_INSTALL)
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {config_dir}: "
-                   "Codex runs every call unguarded", _FIX)
+                   "Codex runs every call unguarded",
+                   problem="Turns' Codex hook is missing, so Codex runs every call "
+                   "unguarded",
+                   fix_words="Install turns again so it places the Codex hook",
+                   fix_command=_INSTALL)
     if not ping_present(placed.group):
         words = command_words(placed.group)
         return Row(MODULE, ROW, "fail", f"turns' hook in {placed.path} names a ping that "
                    f"isn't there ({words[0] if words else '?'}): Codex can't start it and "
-                   "runs every call unguarded", _FIX)
+                   "runs every call unguarded",
+                   problem="Turns' Codex hook names a ping program that is not there, "
+                   "so the call runs unguarded",
+                   fix_words="Install turns again so it points the hook at a ping "
+                   "program that is there",
+                   fix_command=_INSTALL)
     try:
         unnamed = _unnamed(placed.matcher, env)
     except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
@@ -1041,7 +1078,11 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         missing_note = ""
     if unnamed:
         return Row(MODULE, ROW, "fail", f"its matcher in {placed.path} doesn't name "
-                   f"{', '.join(unnamed)}, which a guard on covers", _FIX)
+                   f"{', '.join(unnamed)}, which a guard on covers",
+                   problem="The Codex hook matcher leaves out a tool a guard that is "
+                   "on covers",
+                   fix_words="Install turns again so it rewrites the Codex hook matcher",
+                   fix_command=_INSTALL)
     try:
         program = find_program(env)
         if program is None:
@@ -1051,24 +1092,102 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         raise
     except Exception as exc:  # noqa: BLE001 - CodexUnasked, or codex.program that fails
         why = str(exc).strip() or type(exc).__name__
+        unread = bool(missing_note)
         if status == codex_hooks.TRUSTED:
+            if unread:
+                problem = ("Codex could not be asked and the guards on could not be "
+                           "read, though files show it trusted")
+            else:
+                problem = ("Codex could not be asked, though the files show the hook "
+                           "as trusted")
             return Row(MODULE, ROW, "warn",
                        f"could not ask Codex ({why}); {placed.path} and its trust in "
-                       f"{config_dir / CONFIG_FILE} show turns' hook trusted{missing_note}")
+                       f"{config_dir / CONFIG_FILE} show turns' hook trusted{missing_note}",
+                       problem=problem)
         return Row(MODULE, ROW, "fail", f"could not ask Codex ({why}); the files show "
-                   f"turns' hook {placed.key} as {status}: Codex skips it", _FIX)
+                   f"turns' hook {placed.key} as {status}: Codex skips it",
+                   problem=_unasked_problem(status, guards_unread=unread),
+                   fix_words="Install turns again so it writes the hook and records "
+                   "it as trusted",
+                   fix_command=_INSTALL)
     if not listed:
         return Row(MODULE, ROW, "fail", f"Codex does not list turns' hook {placed.key}: "
-                   "Codex skips it", _FIX)
+                   "Codex skips it",
+                   problem="Codex does not list turns' hook, so Codex skips it",
+                   fix_words="Install turns again so it places the Codex hook",
+                   fix_command=_INSTALL)
     if not listed.get("enabled", True):
         return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as disabled: "
-                   "Codex skips it, and moxi install turns turns it back on", _FIX)
+                   "Codex skips it, and moxi install turns turns it back on",
+                   problem="Codex has turns' hook switched off, so Codex skips it",
+                   fix_words="Install turns again so it turns the Codex hook back on",
+                   fix_command=_INSTALL)
     trust = listed.get("trustStatus")
     if trust != codex_hooks.TRUSTED:
         return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as "
-                   f"{trust!r}, not trusted: Codex skips it", _FIX)
+                   f"{trust!r}, not trusted: Codex skips it",
+                   problem=_trust_problem(trust),
+                   fix_words="Install turns again so it writes the hook and records "
+                   "it as trusted",
+                   fix_command=_INSTALL)
     return Row(MODULE, ROW, "ok", f"Codex lists turns' hook {placed.key} as trusted"
                f"{missing_note}")
+
+
+def _unasked_problem(status: str, *, guards_unread: bool) -> str:
+    """The sentence when Codex could not be asked and the files do not show the hook trusted."""
+    if guards_unread and status == UNTRUSTED:
+        return ("Codex could not be asked, the hook is not trusted and the guards on "
+                "could not be read")
+    if guards_unread and status == DISABLED:
+        return ("Codex could not be asked, the hook is switched off and the guards on "
+                "could not be read")
+    if guards_unread and status == MODIFIED:
+        return ("Codex could not be asked, the hook has changed and the guards on "
+                "could not be read")
+    if guards_unread:
+        return ("Codex could not be asked, Codex skips the hook and the guards on "
+                "could not be read")
+    if status == UNTRUSTED:
+        return ("Codex could not be asked and the files show the hook as not trusted, "
+                "so Codex skips it")
+    if status == DISABLED:
+        return ("Codex could not be asked and the files show the hook switched off, "
+                "so Codex skips it")
+    if status == MODIFIED:
+        return ("Codex could not be asked and the files show the hook changed since "
+                "it was trusted")
+    return "Codex could not be asked, and the files show Codex skipping the hook"
+
+
+def _trust_problem(trust: object) -> str:
+    """The sentence for a hook Codex lists with a trust other than trusted."""
+    if trust == UNTRUSTED:
+        return "Codex has not trusted turns' hook, so Codex skips it"
+    if trust == MODIFIED:
+        return ("Codex sees turns' hook as changed since it was trusted, so Codex "
+                "skips it")
+    return "Codex does not trust turns' hook, so Codex skips it"
+
+
+def _run_problem(said: str) -> str:
+    """The sentence for a hook command that did not answer as Codex's hook."""
+    if said.startswith("the Codex config can't be read"):
+        return "Turns cannot read Codex's config, so it cannot run the hook"
+    if said.startswith("turns' guards hook is not in"):
+        return "Turns' Codex hook is not in the config, so there is nothing to run"
+    if "lookup failed" in said:
+        return "The shell Codex uses for hooks did not start, so the hook never runs"
+    if "did not start" in said:
+        return ("Turns' Codex hook command did not start, so Codex runs the call "
+                "unguarded")
+    if "no answer within" in said:
+        return ("Turns' Codex hook did not answer in time, so Codex runs the call "
+                "unguarded")
+    if "exit 0 with other output" in said:
+        return ("Turns' Codex hook answered something other than its ping, so Codex "
+                "runs the call unguarded")
+    return "Turns' Codex hook command failed, so Codex runs the call unguarded"
 
 
 def _not_installed_row(row_type, module, env: Mapping[str, str] | None):

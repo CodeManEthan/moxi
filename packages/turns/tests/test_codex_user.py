@@ -636,6 +636,13 @@ def doctor_row(**kwargs):
     return codex_user.row(cwd=config_dir().parent, **kwargs)
 
 
+def _remedy(row, problem, words, command="moxi install turns"):
+    """The row's sentence, and the command when one repairs it."""
+    whole = words if command is None else f"{words}. Run: {command}"
+    assert (row.problem, row.fix_words, row.fix_command, row.fix) == (
+        problem, words, command, whole), row
+
+
 def test_the_run_row_passes_with_the_ping_at_a_spaced_path(some_codex, tmp_path):
     codex_user.place(ping=stand_in_ping(tmp_path))
     row = codex_user.run_row()
@@ -649,7 +656,8 @@ def test_the_run_row_fails_when_the_hook_names_a_missing_program(some_codex, tmp
     codex_user.place(ping=argv)
     row = codex_user.run_row()
     assert row.state == "fail", row
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Turns' Codex hook command failed, so Codex runs the call unguarded",
+            "Install turns again so it rewrites the Codex hook command")
     assert codex_shell.hook_shell().program in row.detail
     assert "runs the call" in row.detail
 
@@ -702,8 +710,9 @@ def test_the_row_passes_when_codex_lists_the_hook_trusted(stub_codex, here_ping)
 
 def test_the_row_fails_on_a_hook_missing_from_the_files(stub_codex):
     row = doctor_row()
-    assert (row.state, row.fix) == ("fail", "moxi install turns")
-    assert "missing" in row.detail
+    assert row.state == "fail" and "missing" in row.detail
+    _remedy(row, "Turns' Codex hook is missing, so Codex runs every call unguarded",
+            "Install turns again so it places the Codex hook")
 
 
 def test_the_row_is_off_with_no_hook_and_no_codex():
@@ -735,6 +744,8 @@ def test_the_row_fails_on_a_stale_hash_from_hooks_list(stub_codex, here_ping):
     (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     row = doctor_row()
     assert row.state == "fail" and "'modified'" in row.detail, row
+    _remedy(row, "Codex sees turns' hook as changed since it was trusted, so Codex skips it",
+            "Install turns again so it writes the hook and records it as trusted")
 
 
 def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex, here_ping):
@@ -744,6 +755,8 @@ def test_the_row_fails_on_a_user_group_put_ahead_from_hooks_list(stub_codex, her
     (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     row = doctor_row()
     assert row.state == "fail" and "'untrusted'" in row.detail, row
+    _remedy(row, "Codex has not trusted turns' hook, so Codex skips it",
+            "Install turns again so it writes the hook and records it as trusted")
 
 
 def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping):
@@ -756,6 +769,8 @@ def test_the_row_fails_when_codex_lists_the_hook_disabled(stub_codex, here_ping)
     row = doctor_row()
     assert row.state == "fail" and "disabled" in row.detail, row
     assert "moxi install turns turns it back on" in row.detail
+    _remedy(row, "Codex has turns' hook switched off, so Codex skips it",
+            "Install turns again so it turns the Codex hook back on")
 
 
 def test_install_turns_its_own_disabled_hook_back_on_and_no_users(stub_codex, here_ping):
@@ -783,7 +798,10 @@ def test_the_row_fails_on_a_hook_whose_ping_isnt_there(stub_codex):
     # can't start it.
     codex_user.place(ping=PING)
     row = doctor_row()
-    assert (row.state, row.fix) == ("fail", "moxi install turns"), row
+    assert row.state == "fail", row
+    _remedy(row, "Turns' Codex hook names a ping program that is not there, so the call "
+            "runs unguarded",
+            "Install turns again so it points the hook at a ping program that is there")
     assert "isn't there" in row.detail and PING[0] in row.detail
 
 
@@ -791,6 +809,8 @@ def test_with_no_home_the_row_fails_saying_so(monkeypatch, some_codex):
     _no_home(monkeypatch)
     row = codex_user.row(cwd=Path.cwd())
     assert row.state == "fail" and "nothing places the home folder" in row.detail, row
+    assert row.problem == "Codex's config folder cannot be found"
+    assert row.fix is None and row.fix_command is None
 
 
 def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, stub_codex,
@@ -801,6 +821,8 @@ def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, 
     write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
     row = doctor_row()
     assert row.state == "fail" and "apply_patch" in row.detail, row
+    _remedy(row, "The Codex hook matcher leaves out a tool a guard that is on covers",
+            "Install turns again so it rewrites the Codex hook matcher")
 
 
 @pytest.mark.parametrize("how", ["never answers", "errs"])
@@ -813,12 +835,18 @@ def test_with_codex_unasked_it_warns_on_trusted_files_and_fails_on_untrusted(
     codex_user.place(ping=here_ping)
     row = doctor_row(timeout_s=3.0)
     assert row.state == "warn" and "could not ask Codex" in row.detail, row
+    assert row.problem == ("Codex could not be asked, though the files show the hook "
+                           "as trusted")
+    assert row.fix is None and row.fix_command is None
     # The trust entry's hash goes stale: the files show the hook modified.
     data = hooks_json()
     data["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
     (config_dir() / HOOKS_FILE).write_text(json.dumps(data))
     row = doctor_row(timeout_s=3.0)
     assert row.state == "fail" and "modified" in row.detail, row
+    _remedy(row, "Codex could not be asked and the files show the hook changed since "
+            "it was trusted",
+            "Install turns again so it writes the hook and records it as trusted")
 
 
 # -- one judge per call --------------------------------------------------------------------
@@ -1010,8 +1038,12 @@ def test_a_recorded_file_that_does_not_parse_is_left_and_fails_an_install_where_
         is here
     assert path.read_text() == OLD_LINE + "model = [\n"
     assert list(shell_records()) == [real(path)]
-    state_, detail, fix = switch_row()
-    assert state_ == "warn" and real(path) in detail and fix == "moxi install turns"
+    row = codex_user.switch_row()
+    assert row.state == "warn" and real(path) in row.detail
+    assert "moxi install turns" in row.detail
+    _remedy(row, "A Codex config file on turns' record could not be read",
+            "Fix the unreadable file, then install turns again so it takes its line out",
+            command=None)
 
 
 def test_two_files_on_record_one_gone_the_other_is_cleaned_and_the_record_ends_empty(
@@ -1073,9 +1105,12 @@ def test_the_doctor_warns_while_a_recorded_line_is_in_its_file_and_asks_codex_no
     write_config(turns_env, REMOVAL_ON)
     assert switch_row() is None
     path = old_line()
-    state_, detail, fix = switch_row()
-    assert state_ == "warn" and real(path) in detail and "moxi install turns" in detail
-    assert fix == "moxi install turns" and codex_user.SWITCH_ROW == "Codex terminal shells"
+    row = codex_user.switch_row()
+    assert row.state == "warn" and real(path) in row.detail and "moxi install turns" in row.detail
+    assert row.name == "Codex terminal shells"
+    _remedy(row, "Turns still blocks terminal shells in Codex, so agents reading those "
+            "files cannot open one",
+            "Install turns again so it takes that line out of the Codex config")
     write_config(turns_env, "")
     assert switch_row()[0] == "warn"
     path.write_text("")

@@ -587,10 +587,14 @@ def rows() -> list[moxi_doctor.Row]:
     """Pi's doctor rows: the extension file the package ships, and whether `pi` is on
     PATH (`off` when it isn't: Pi is optional)."""
     path = extension_path()
-    out = [moxi_doctor.Row(MODULE, "Pi extension", "ok" if path.is_file() else "fail",
-                           f"ships at {path}" if path.is_file()
-                           else f"missing from the package: {path}",
-                           None if path.is_file() else "reinstall moxi-turns")]
+    if path.is_file():
+        extension = moxi_doctor.Row(MODULE, "Pi extension", "ok", f"ships at {path}")
+    else:
+        extension = moxi_doctor.Row(
+            MODULE, "Pi extension", "fail", f"missing from the package: {path}",
+            problem="The Pi extension file is missing from this install of turns",
+            fix_words="Reinstall the turns package")
+    out = [extension]
     found = shutil.which("pi")
     out.append(moxi_doctor.Row(MODULE, "Pi", "ok" if found else "off",
                                f"pi is at {found}" if found else "pi is not on PATH"))

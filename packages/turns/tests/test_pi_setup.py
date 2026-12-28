@@ -257,6 +257,13 @@ def test_teardown_that_cannot_remove_it_stops_the_uninstall(monkeypatch, capsys)
 # -- the doctor --------------------------------------------------------------------------------
 
 
+def _remedy(row, problem, words, command="moxi install turns"):
+    """The row's sentence, and the command when one repairs it."""
+    whole = words if command is None else f"{words}. Run: {command}"
+    assert (row.problem, row.fix_words, row.fix_command, row.fix) == (
+        problem, words, command, whole), row
+
+
 def test_the_row_is_off_with_no_extension_and_no_pi(no_pi):
     row = pi_setup.row()
     assert (row.name, row.state, row.fix) == (pi_setup.ROW, "off", None)
@@ -274,7 +281,9 @@ def test_an_extension_left_from_before_reads_off_while_pi_is_not_installed(no_pi
 
 def test_the_row_fails_on_a_missing_extension_where_pi_is(some_pi):
     row = pi_setup.row()
-    assert (row.state, row.fix) == ("fail", "moxi install turns"), row
+    assert row.state == "fail", row
+    _remedy(row, "Turns' Pi extension is missing, so a hand-typed Pi run has no guards",
+            "Install turns again so it places the Pi extension")
     assert str(ext_dir()) in row.detail
     assert "Pi runs hand-typed sessions without turns' guards" in row.detail
     assert "-e" in row.detail
@@ -285,7 +294,9 @@ def test_the_row_fails_on_a_placed_file_that_differs(some_pi):
     with open(ext_dir() / "index.ts", "a") as fh:
         fh.write("// edited\n")
     row = pi_setup.row()
-    assert (row.state, row.fix) == ("fail", "moxi install turns"), row
+    assert row.state == "fail", row
+    _remedy(row, "The placed Pi extension is not the copy this turns ships",
+            "Install turns again so it replaces the Pi extension")
     assert "differs" in row.detail
 
 
@@ -301,13 +312,17 @@ def test_the_row_fails_when_the_settings_name_no_endpoint_it_can_start(settings,
         settings_file().write_text(settings if isinstance(settings, str)
                                    else json.dumps(settings))
     row = pi_setup.row()
-    assert (row.state, row.fix) == ("fail", "moxi install turns"), row
+    assert row.state == "fail", row
     assert "only the guards' stand-in holds" in row.detail
     if settings is not None and isinstance(settings, dict) and settings["endpoint"] \
             and os.path.isabs(settings["endpoint"][0]):
         assert "isn't there" in row.detail
+        _remedy(row, "The Pi extension settings name an endpoint program that is not there",
+                "Install turns again so it writes an endpoint program that is there")
     else:
         assert "doesn't name an absolute endpoint command" in row.detail
+        _remedy(row, "The Pi extension settings name no endpoint command it can start",
+                "Install turns again so it writes the endpoint command")
 
 
 def test_the_row_warns_on_another_environments_command_or_record(some_pi, tmp_path):
@@ -319,16 +334,21 @@ def test_the_row_warns_on_another_environments_command_or_record(some_pi, tmp_pa
     row = pi_setup.row()
     assert row.state == "warn", row
     assert f"another environment's endpoint command ({other})" in row.detail
+    _remedy(row, "The Pi extension settings name another environment's endpoint command",
+            "Install turns again so it rewrites the Pi extension settings")
     settings_file().write_text(json.dumps({**data, "guards_seen": str(tmp_path / "x.json")}))
     row = pi_setup.row()
     assert row.state == "warn", row
     assert row.detail == "its settings name another record of the last guard table"
+    _remedy(row, "The Pi extension settings name another record of the last guard table",
+            "Install turns again so it rewrites the Pi extension settings")
 
 
 def test_the_row_passes_on_what_setup_placed(some_pi):
     pi_setup.place()
     row = pi_setup.row()
     assert row.state == "ok", row
+    assert row.problem is None and row.fix is None
     assert row.detail == (f"in {ext_dir()}; every Pi run loads it but one started with "
                           "--no-extensions")
 

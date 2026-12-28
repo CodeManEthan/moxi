@@ -2339,13 +2339,33 @@ def rows() -> list[moxi_doctor.Row]:
     if refusal is not None:
         output.append(moxi_doctor.Row(MODULE, "Codex host", "off",
                                       f"the Codex host can't start here: {refusal}"))
-    from .codex_appserver import program
+    from moxi.config import ConfigError
+
+    from .codex_appserver import ProgramMissing, program
 
     try:
         binary = program()
+    except ConfigError as exc:
+        output.append(moxi_doctor.Row(
+            MODULE, "Codex binary", "fail", str(exc).strip() or type(exc).__name__,
+            exc.fix,
+            problem="Turns could not read its settings, so it cannot find the Codex "
+            "program"))
+    except ProgramMissing as exc:
+        detail = str(exc).strip() or type(exc).__name__
+        if "no known native" in detail:
+            problem = ("This machine has no native Codex program for the npm wrapper "
+                       "that was found")
+        elif "native Codex executable is missing" in detail:
+            problem = "The native Codex program behind the npm wrapper is missing"
+        else:
+            problem = "The Codex program turns is set to use is not on this machine"
+        output.append(moxi_doctor.Row(MODULE, "Codex binary", "fail", detail,
+                                      problem=problem))
     except Exception as exc:  # noqa: BLE001 - the row names why the program wasn't found
-        output.append(moxi_doctor.Row(MODULE, "Codex binary", "fail",
-                                      str(exc).strip() or type(exc).__name__))
+        output.append(moxi_doctor.Row(
+            MODULE, "Codex binary", "fail", str(exc).strip() or type(exc).__name__,
+            problem="Turns could not find the Codex program"))
     else:
         output.append(moxi_doctor.Row(MODULE, "Codex binary", "ok" if binary else "off",
                                       binary or "codex is not on PATH"))
@@ -2359,7 +2379,11 @@ def rows() -> list[moxi_doctor.Row]:
         try:
             ping = script("moxi-turns-ping")
         except FileNotFoundError as exc:
-            output.append(moxi_doctor.Row(MODULE, "Codex hook command", "fail", str(exc)))
+            output.append(moxi_doctor.Row(
+                MODULE, "Codex hook command", "fail", str(exc),
+                problem="The ping program turns' Codex hook runs is missing from this "
+                "install",
+                fix_words="Reinstall the turns package"))
         else:
             output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
     output.append(codex_user.row())

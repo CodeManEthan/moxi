@@ -3,15 +3,8 @@
 # the check refuses a line whose file would pass, so the list only shrinks.
 src/moxi_turns/additions.py
 src/moxi_turns/claude_setup.py
-src/moxi_turns/codex.py
 src/moxi_turns/codex_mcp.py
-src/moxi_turns/codex_user.py
 src/moxi_turns/doctor.py
-src/moxi_turns/grok_user.py
 src/moxi_turns/guards/run.py
 src/moxi_turns/hooktimes.py
-src/moxi_turns/opencode.py
-src/moxi_turns/opencode_plugin.py
-src/moxi_turns/pi_endpoint.py
-src/moxi_turns/pi_setup.py
 src/moxi_turns/terminal/__init__.py

@@ -1403,10 +1403,25 @@ def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text,
     if state == "fail":
         assert "host doesn't run on OpenCode 2 yet" in row.detail
         assert "guards still hold" in row.detail
-    if state != "ok":
-        assert row.fix == "install an OpenCode 1.x: npm install -g opencode-ai@1"
+    if state == "ok":
+        assert row.problem is None and row.fix is None
+        return
+    from moxi.terminal import pasted_line
+
+    words = "Install an OpenCode 1.x, which turns' host is measured on"
+    command = pasted_line(["npm", "install", "-g", "opencode-ai@1"])
+    if text == "opencode v2.4.3":
+        problem = ("Turns' OpenCode host does not run on OpenCode 2, though its "
+                   "guards plugin still does")
+    elif text == "0.9.1":
+        problem = "This OpenCode is older than the 1.x turns' host is measured on"
+    elif text is None:
+        problem = ("OpenCode did not report a version, so turns cannot tell if its "
+                   "host can run")
     else:
-        assert row.fix is None
+        problem = "OpenCode printed a version turns cannot read"
+    assert (row.problem, row.fix_words, row.fix_command) == (problem, words, command)
+    assert row.fix == f"{words}. Run: {command}"
 
 
 @pytest.mark.skipif(sys.platform == "win32",

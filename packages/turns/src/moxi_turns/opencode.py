@@ -186,7 +186,8 @@ INSTALL_DIR = Path("~/.opencode/bin")
 #: The OpenCode versions turns is measured on.
 MEASURED = "1.18 to 1.19"
 #: How to install an OpenCode 1.x, the major version turns' plugin and host speak.
-INSTALL_1X = "npm install -g opencode-ai@1"
+_OPENCODE_INSTALL = ["npm", "install", "-g", "opencode-ai@1"]
+INSTALL_1X = " ".join(_OPENCODE_INSTALL)
 #: Seconds `opencode --version` may take.
 VERSION_TIMEOUT_S = 10.0
 #: The top-level config keys turns owns.
@@ -2020,7 +2021,7 @@ _UNREAD = object()
 def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
     """The binary row, read against the OpenCode versions turns is measured on."""
     name = "OpenCode binary (experimental host)"
-    fix = f"install an OpenCode 1.x: {INSTALL_1X}"
+    words = "Install an OpenCode 1.x, which turns' host is measured on"
     if text is _UNREAD:
         text = version_text(binary)
     if major is _UNREAD:
@@ -2034,15 +2035,22 @@ def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
             f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
             f"yet; turns' guards still hold there through its plugin; turns is "
             f"measured on OpenCode {MEASURED}",
-            fix)
+            problem="Turns' OpenCode host does not run on OpenCode 2, though its "
+            "guards plugin still does",
+            fix_words=words, fix_command=_OPENCODE_INSTALL)
     if major is not None:
         said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
+        problem = "This OpenCode is older than the 1.x turns' host is measured on"
     elif text is None:
         said = f"{binary} didn't say its version (`opencode --version` failed)"
+        problem = "OpenCode did not report a version, so turns cannot tell if its host can run"
     else:
         said = f"{binary} printed {text!r} for its version, with no version number"
+        problem = "OpenCode printed a version turns cannot read"
     return moxi_doctor.Row(MODULE, name, "warn",
-                           f"{said}; turns is measured on OpenCode {MEASURED}", fix)
+                           f"{said}; turns is measured on OpenCode {MEASURED}",
+                           problem=problem, fix_words=words,
+                           fix_command=_OPENCODE_INSTALL)
 
 
 def rows() -> list[moxi_doctor.Row]:

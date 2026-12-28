@@ -76,7 +76,8 @@ HOST_ENV = "MOXI_TURNS_OPENCODE_HOST"
 CONTACT_ENV = "MOXI_TURNS_OPENCODE_PLUGIN_CONTACT"
 #: The doctor row's name.
 ROW = "OpenCode plugin"
-_FIX = "moxi install turns"
+#: The command that places the plugin again, as the words of a row's fix.
+_INSTALL = ["moxi", "install", "turns"]
 #: The line setup says when it skips OpenCode's step.
 SKIPPED = ("OpenCode is not installed; skipped its guards plugin. Run moxi install turns "
            "again once OpenCode is installed to place it.")
@@ -466,30 +467,62 @@ def row(env: Mapping[str, str] | None = None):
     try:
         plugins_dir = plugin_dir(env)
     except LookupError as exc:
-        return Row(MODULE, ROW, "fail", f"OpenCode's plugin folder can't be found: {exc}")
+        return Row(MODULE, ROW, "fail", f"OpenCode's plugin folder can't be found: {exc}",
+                   problem="OpenCode's plugin folder cannot be found")
     target = plugins_dir / PLUGIN_FILE
     placed = plugin_place.read_bytes(target)
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' guards plugin is missing from "
-                   f"{plugins_dir}: OpenCode runs every call unguarded", _FIX)
+                   f"{plugins_dir}: OpenCode runs every call unguarded",
+                   problem="Turns' OpenCode guards plugin is missing, so every call "
+                   "runs unguarded",
+                   fix_words="Install turns again so it places the guards plugin",
+                   fix_command=_INSTALL)
     effective = dict(os.environ if env is None else env)
     state, reason = _activation_state(target, effective)
     if state == "failed":
         return Row(MODULE, ROW, "fail", f"{target} can't be loaded by OpenCode: "
-                   f"{reason}, so OpenCode runs every call unguarded", _FIX)
-    if state in ("unloadable", "unknown"):
+                   f"{reason}, so OpenCode runs every call unguarded",
+                   problem=_failed_problem(reason),
+                   fix_words="Install turns again so it replaces the guards plugin",
+                   fix_command=_INSTALL)
+    if state == "unloadable":
         return Row(MODULE, ROW, "fail", f"{target} can't be confirmed loadable: "
-                   f"{reason}, so OpenCode runs every call unguarded", _FIX)
+                   f"{reason}, so OpenCode runs every call unguarded",
+                   problem="Turns could not load its OpenCode plugin, so every call "
+                   "runs unguarded",
+                   fix_words="Install turns again so it replaces the guards plugin",
+                   fix_command=_INSTALL)
+    if state == "unknown":
+        return Row(MODULE, ROW, "fail", f"{target} can't be confirmed loadable: "
+                   f"{reason}, so OpenCode runs every call unguarded",
+                   problem="Turns could not tell whether its OpenCode plugin loads, "
+                   "so calls run unguarded",
+                   fix_words="Install turns again so it replaces the guards plugin",
+                   fix_command=_INSTALL)
     if placed != plugin_source().read_bytes():
         return Row(MODULE, ROW, "fail", f"{target} differs from the plugin this turns "
-                   "ships, so its moxi.turns.guards identity is not confirmed", _FIX)
+                   "ships, so its moxi.turns.guards identity is not confirmed",
+                   problem="The placed OpenCode plugin is not the one this turns ships",
+                   fix_words="Install turns again so it replaces the guards plugin",
+                   fix_command=_INSTALL)
     settings_path = plugins_dir / SETTINGS_FILE
     failed, settings_warns = plugin_place.settings_checks(
         settings_path, plugin_place.read_json(settings_path), key="ping", noun="ping",
         unguarded="the plugin judges every call by the record alone", here=_ping_here,
         record=str(seen.record_path(env)))
     if failed is not None:
-        return Row(MODULE, ROW, "fail", failed, _FIX)
+        if "isn't there" in failed:
+            return Row(MODULE, ROW, "fail", failed,
+                       problem="The OpenCode plugin settings name a ping program that "
+                       "is not there",
+                       fix_words="Install turns again so it writes the plugin's ping",
+                       fix_command=_INSTALL)
+        return Row(MODULE, ROW, "fail", failed,
+                   problem="The OpenCode plugin settings name no ping, so calls are "
+                   "judged from the record alone",
+                   fix_words="Install turns again so it writes the plugin's ping",
+                   fix_command=_INSTALL)
     warns = []
     if state == "unconfirmed":
         warns.append(f"OpenCode doesn't report {PLUGIN_ID} active here ({reason}); "
@@ -497,9 +530,56 @@ def row(env: Mapping[str, str] | None = None):
                      "activation is unconfirmed")
     warns += settings_warns
     if warns:
-        return Row(MODULE, ROW, "warn", "; ".join(warns), _FIX)
+        return Row(MODULE, ROW, "warn", "; ".join(warns),
+                   problem=_warn_problem(unconfirmed=state == "unconfirmed",
+                                        settings_warns=settings_warns),
+                   fix_words="Install turns again so it rewrites the plugin and its "
+                   "settings",
+                   fix_command=_INSTALL)
     return Row(MODULE, ROW, "ok", f"in {plugins_dir}; every OpenCode run loads it but one "
                "started with --pure")
+
+
+def _failed_problem(reason: str) -> str:
+    """The sentence for an OpenCode report that the placed plugin is not active."""
+    if reason.startswith("OpenCode's dry run did not report"):
+        return ("OpenCode did not report turns' guards plugin loading, so every call "
+                "runs unguarded")
+    if reason.startswith("OpenCode's dry run ended without"):
+        return ("OpenCode's check of the guards plugin stopped before it could report, "
+                "so every call runs unguarded")
+    if reason.startswith("Transport:") or reason.startswith("OpenCode's dry run exited"):
+        return ("OpenCode's check of the guards plugin failed, so every call runs "
+                "unguarded")
+    if reason.startswith("its debug config"):
+        return ("OpenCode does not report turns' guards plugin as active, so calls "
+                "run unguarded")
+    return ("OpenCode cannot load turns' guards plugin, so every call runs unguarded")
+
+
+def _warn_problem(*, unconfirmed: bool, settings_warns: list[str]) -> str:
+    """The sentence for a plugin that is placed but not confirmed for this environment."""
+    other_ping = any(item.startswith("its settings name another environment")
+                     for item in settings_warns)
+    other_record = any(item.startswith("its settings name another record")
+                       for item in settings_warns)
+    if unconfirmed and other_ping and other_record:
+        return ("OpenCode has not confirmed the plugin is active and its settings "
+                "name another ping and guard record")
+    if unconfirmed and other_ping:
+        return ("OpenCode has not confirmed the guards plugin is active and its "
+                "settings name another ping")
+    if unconfirmed and other_record:
+        return ("OpenCode has not confirmed the guards plugin is active and its "
+                "settings name another guard record")
+    if unconfirmed:
+        return "OpenCode has not confirmed that turns' guards plugin is active"
+    if other_ping and other_record:
+        return ("The OpenCode plugin settings name another environment's ping and "
+                "guard record")
+    if other_ping:
+        return "The OpenCode plugin settings name another environment's ping"
+    return "The OpenCode plugin settings name another record of the last guard table"
 
 
 __all__ = ["CONTACT_ENV", "HOST_ENV", "NOT_INSTALLED", "PING_SCRIPT", "PLUGIN_FILE", "PLUGIN_ID", "PLUGIN_SUBDIR", "ROW",

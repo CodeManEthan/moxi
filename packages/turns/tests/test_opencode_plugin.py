@@ -1166,6 +1166,13 @@ def test_a_real_opencode_loads_the_plugin_and_refuses_a_covered_call(
 # -- the doctor ----------------------------------------------------------------------------
 
 
+def _remedy(row, problem, words, command="moxi install turns"):
+    """The row's sentence, and the command when one repairs it."""
+    whole = words if command is None else f"{words}. Run: {command}"
+    assert (row.problem, row.fix_words, row.fix_command, row.fix) == (
+        problem, words, command, whole), row
+
+
 def test_the_row_is_off_with_no_plugin_and_no_opencode(no_opencode):
     row = opencode_plugin.row()
     assert (row.name, row.state, row.fix) == ("OpenCode plugin", "off", None)
@@ -1188,7 +1195,8 @@ def test_a_plugin_left_from_before_reads_off_while_opencode_is_not_installed(
 def test_the_row_names_a_missing_plugin_where_opencode_is(some_opencode):
     row = opencode_plugin.row()
     assert row.state == "fail" and "missing" in row.detail and str(plugins_dir()) in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Turns' OpenCode guards plugin is missing, so every call runs unguarded",
+            "Install turns again so it places the guards plugin")
 
 
 def test_the_row_passes_once_opencode_reports_it_active_without_node(
@@ -1217,6 +1225,12 @@ def test_the_row_fails_when_the_plugin_cant_start_its_ping(
         path.write_text(settings if isinstance(settings, str) else json.dumps(settings))
     row = opencode_plugin.row()
     assert row.state == "fail" and "by the record alone" in row.detail
+    if settings == {"ping": ["/no/such/moxi-turns-ping"]}:
+        problem = "The OpenCode plugin settings name a ping program that is not there"
+    else:
+        problem = ("The OpenCode plugin settings name no ping, so calls are judged "
+                   "from the record alone")
+    _remedy(row, problem, "Install turns again so it writes the plugin's ping")
 
 
 def test_the_row_fails_on_a_loadable_plugin_other_than_this_turns_ships(
@@ -1227,7 +1241,8 @@ def test_the_row_fails_on_a_loadable_plugin_other_than_this_turns_ships(
     row = opencode_plugin.row()
     assert row.state == "fail" and "differs" in row.detail
     assert "identity is not confirmed" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "The placed OpenCode plugin is not the one this turns ships",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_fails_on_a_named_export_only_plugin_opencode_2_reports_rejected(
@@ -1240,7 +1255,8 @@ def test_the_row_fails_on_a_named_export_only_plugin_opencode_2_reports_rejected
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "must export a default definition" in row.detail and "unguarded" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode cannot load turns' guards plugin, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_fails_when_opencode_reports_its_setup_threw(
@@ -1254,7 +1270,8 @@ def test_the_row_fails_when_opencode_reports_its_setup_threw(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "setup-failed-test" in row.detail and "unguarded" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode cannot load turns' guards plugin, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_fails_when_any_plugin_setup_throws(
@@ -1268,7 +1285,8 @@ def test_the_row_fails_when_any_plugin_setup_throws(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "wrong-id-failed-test" in row.detail and "unguarded" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode cannot load turns' guards plugin, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_fails_when_opencodes_dry_run_ends_abnormally(
@@ -1279,7 +1297,8 @@ def test_the_row_fails_when_opencodes_dry_run_ends_abnormally(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "Transport: ECONNRESET" in row.detail and "unguarded" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode's check of the guards plugin failed, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_fails_on_a_transport_error_with_exit_zero(
@@ -1289,7 +1308,8 @@ def test_the_row_fails_on_a_transport_error_with_exit_zero(
     monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     row = opencode_plugin.row()
     assert row.state == "fail" and "Transport: ECONNRESET" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode's check of the guards plugin failed, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_requires_the_loaded_path_to_match_exactly(
@@ -1299,7 +1319,9 @@ def test_the_row_requires_the_loaded_path_to_match_exactly(
     monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     row = opencode_plugin.row()
     assert row.state == "fail" and "did not report this plugin loading" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode did not report turns' guards plugin loading, so every call "
+            "runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_does_not_promote_a_loading_line_without_opencodes_end(
@@ -1309,7 +1331,9 @@ def test_the_row_does_not_promote_a_loading_line_without_opencodes_end(
     monkeypatch.setattr(shutil, "which", lambda name, path=None: None)
     row = opencode_plugin.row()
     assert row.state == "fail" and "shutdown report" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode's check of the guards plugin stopped before it could report, "
+            "so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 @needs_node
@@ -1320,7 +1344,8 @@ def test_the_row_only_warns_when_opencode_cant_be_asked_and_node_confirms_the_sh
     row = opencode_plugin.row()
     assert row.state == "warn" and "unconfirmed" in row.detail
     assert "moxi.turns.guards" in row.detail and "active" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode has not confirmed that turns' guards plugin is active",
+            "Install turns again so it rewrites the plugin and its settings")
 
 
 def test_the_row_fails_on_invalid_javascript_opencode_reports_without_node(
@@ -1333,7 +1358,8 @@ def test_the_row_fails_on_invalid_javascript_opencode_reports_without_node(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be loaded" in row.detail
     assert "Unexpected ," in row.detail and "unguarded" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "OpenCode cannot load turns' guards plugin, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 @needs_node
@@ -1346,6 +1372,8 @@ def test_the_row_fails_on_invalid_javascript_through_the_node_fallback(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be confirmed loadable" in row.detail
     assert "SyntaxError:" in row.detail and "unguarded" in row.detail
+    _remedy(row, "Turns could not load its OpenCode plugin, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 @needs_node
@@ -1358,6 +1386,8 @@ def test_the_node_fallback_reads_the_module_not_a_commented_default_export(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be confirmed loadable" in row.detail
     assert "no default export" in row.detail and "unguarded" in row.detail
+    _remedy(row, "Turns could not load its OpenCode plugin, so every call runs unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_the_row_fails_when_neither_opencode_nor_node_can_confirm_the_plugin(
@@ -1368,7 +1398,9 @@ def test_the_row_fails_when_neither_opencode_nor_node_can_confirm_the_plugin(
     row = opencode_plugin.row()
     assert row.state == "fail" and "can't be confirmed loadable" in row.detail
     assert "dry run couldn't run" in row.detail and "node is not installed" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Turns could not tell whether its OpenCode plugin loads, so calls run "
+            "unguarded",
+            "Install turns again so it replaces the guards plugin")
 
 
 def test_a_guard_on_runs_in_the_plugin_once_it_is_placed(

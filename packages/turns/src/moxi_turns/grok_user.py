@@ -109,7 +109,8 @@ MANAGED_ONLY = "nonManagedHooks"
 #: The doctor rows' names.
 ROW = "Grok hook"
 RUN_ROW = "Grok hook runs"
-_FIX = "moxi install turns"
+#: The command that places the hook again, as the words of a row's fix.
+_INSTALL = ["moxi", "install", "turns"]
 #: How each doctor row that speaks of Grok's hook says Grok isn't here (`installed`).
 NOT_INSTALLED = "Grok is not installed here"
 #: The line setup says when it skips Grok's step.
@@ -845,11 +846,16 @@ def row(env: Mapping[str, str] | None = None, *, timeout_s: float = INSPECT_TIME
         hook_dir, hook, script = hooks_dir(effective), hook_path(effective), \
             script_path(effective)
     except LookupError as exc:
-        return Row(MODULE, ROW, "fail", f"Grok's folder can't be found: {exc}")
+        return Row(MODULE, ROW, "fail", f"Grok's folder can't be found: {exc}",
+                   problem="Grok's folder cannot be found, so the hook cannot be checked")
     for path in (hook, script):
         if not path.is_file():
             return Row(MODULE, ROW, "fail", f"turns' Grok hook is missing {path}: Grok runs "
-                       "every call unguarded", _FIX)
+                       "every call unguarded",
+                       problem="Turns' Grok hook is missing, so Grok runs every call "
+                       "unguarded",
+                       fix_words="Install turns again so it places the Grok hook",
+                       fix_command=_INSTALL)
     match = placed_matcher(effective)
     try:
         missed = unnamed(match, effective)
@@ -861,7 +867,10 @@ def row(env: Mapping[str, str] | None = None, *, timeout_s: float = INSPECT_TIME
     if missed:
         said = "; ".join(f"{gid} ({', '.join(tools)})" for gid, tools in missed)
         return Row(MODULE, ROW, "fail", f"the matcher in {hook} doesn't name the Grok tools "
-                   f"of guards that are on: {said}", _FIX)
+                   f"of guards that are on: {said}",
+                   problem="The Grok hook matcher leaves out tools of guards that are on",
+                   fix_words="Install turns again so it rewrites the Grok hook matcher",
+                   fix_command=_INSTALL)
     stale = _current(effective)
     try:
         data = inspect(program, env=effective, timeout_s=timeout_s)
@@ -869,21 +878,75 @@ def row(env: Mapping[str, str] | None = None, *, timeout_s: float = INSPECT_TIME
         why = f"could not ask Grok ({exc}); the files are in {hook_dir}"
         if stale:
             why += f", but out of date: {stale}"
-        return Row(MODULE, ROW, "warn", f"{why}{note}; {UNSEEN}", _FIX)
+        return Row(MODULE, ROW, "warn", f"{why}{note}; {UNSEEN}",
+                   problem=_ask_problem(stale=stale is not None, guards_unread=bool(note)),
+                   fix_words="Install turns again so it rewrites the Grok hook",
+                   fix_command=_INSTALL)
     policy = managed_only(data)
     if policy is not None:
         return Row(MODULE, ROW, "fail", f"{policy} lets Grok run managed hooks only, so Grok "
                    "runs no hook of turns' and no install fixes it; ask whoever manages "
-                   "that policy")
+                   "that policy",
+                   problem="A policy lets Grok run managed hooks only, so turns' hook "
+                   "never runs",
+                   fix_words="Ask whoever manages that policy to allow hooks other than "
+                   "managed ones")
     if not listed(data, hook_dir, match):
         return Row(MODULE, ROW, "fail", f"Grok doesn't list turns' hook in {hook_dir} for "
                    f"{INSPECT_EVENT} with matcher {match!r}: Grok runs every call "
-                   "unguarded", _FIX)
+                   "unguarded",
+                   problem="Grok does not list turns' hook, so every call runs unguarded",
+                   fix_words="Install turns again so it places the Grok hook",
+                   fix_command=_INSTALL)
     if stale:
+        if note:
+            problem = ("Turns' Grok hook files are out of date and the guards on could "
+                       "not be read")
+        else:
+            problem = "Turns' Grok hook files are out of date"
         return Row(MODULE, ROW, "warn", f"Grok lists turns' hook, but it is out of date: "
-                   f"{stale}{note}; {UNSEEN}", _FIX)
+                   f"{stale}{note}; {UNSEEN}",
+                   problem=problem,
+                   fix_words="Install turns again so it rewrites the Grok hook",
+                   fix_command=_INSTALL)
     return Row(MODULE, ROW, "ok", f"Grok lists turns' hook in {hook_dir} for {match}{note}; "
                f"{UNSEEN}")
+
+
+def _ask_problem(*, stale: bool, guards_unread: bool) -> str:
+    """The sentence when Grok could not be asked, with whatever else the files showed."""
+    if stale and guards_unread:
+        return ("Grok could not be asked, the hook files are out of date and the "
+                "guards on could not be read")
+    if stale:
+        return "Grok could not be asked and the hook files are out of date"
+    if guards_unread:
+        return ("Grok could not be asked and the guards that are on could not be "
+                "read")
+    return "Grok could not be asked whether it lists turns' hook"
+
+
+def _run_problem(said: str) -> str:
+    """The sentence for a hook run that did not pass."""
+    if said.startswith("Grok's folder can't be found"):
+        return "Grok's folder cannot be found, so the hook cannot be run"
+    if "did not end within" in said:
+        return ("Turns' Grok hook did not finish in time, so the call can go on "
+                "unchecked")
+    if "doesn't hold turns' hook" in said:
+        return "The Grok hook file does not hold turns' hook, so it cannot be run"
+    if "can't be run" in said:
+        return ("Turns' Grok hook could not be started, so the call can go on "
+                "unchecked")
+    if "call refused" in said:
+        return "Turns' Grok hook refused the call because its guards could not run"
+    if "goes on unchecked" in said:
+        return ("Turns' Grok hook could not run its guards, so the call goes on "
+                "unchecked")
+    if "ended with" in said:
+        return ("Turns' Grok hook ended with an error, so the call can go on without "
+                "its guards")
+    return "Turns' Grok hook did not run, so the call can go on without its guards"
 
 
 def run_row(env: Mapping[str, str] | None = None):
@@ -902,7 +965,10 @@ def run_row(env: Mapping[str, str] | None = None):
     ok, said = run_check(effective)
     if ok:
         return Row(MODULE, RUN_ROW, "ok", said)
-    return Row(MODULE, RUN_ROW, "fail", said, _FIX)
+    return Row(MODULE, RUN_ROW, "fail", said,
+               problem=_run_problem(said),
+               fix_words="Install turns again so it rewrites the Grok hook",
+               fix_command=_INSTALL)
 
 
 def rows():

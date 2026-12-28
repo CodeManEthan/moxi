@@ -969,6 +969,29 @@ def test_a_guard_on_runs_nowhere_on_claude_not_installed_here(
 def test_the_codex_hook_command_row_names_the_ping_where_codex_is(harnesses_here):
     row = next(r for r in codex.rows() if r.name == "Codex hook command")
     assert row.state == "ok" and "moxi-turns-ping" in row.detail, row
+    assert row.problem is None and row.fix is None
+
+
+def test_the_codex_hook_command_row_fails_when_the_ping_script_is_missing(monkeypatch):
+    from moxi.doctor import Row
+
+    monkeypatch.setattr(codex_user, "installed", lambda env=None: True)
+
+    def missing(name):
+        raise FileNotFoundError(f"{name} is not installed in this environment")
+
+    monkeypatch.setattr(codex, "script", missing)
+    monkeypatch.setattr(codex_user, "row", lambda *args, **kwargs: Row(
+        "turns", "Codex hook", "off", "not this test"))
+    monkeypatch.setattr(codex_user, "run_row", lambda *args, **kwargs: Row(
+        "turns", "Codex hook runs", "off", "not this test"))
+    monkeypatch.setattr(codex_user, "switch_row", lambda *args, **kwargs: None)
+    row = next(item for item in codex.rows() if item.name == "Codex hook command")
+    assert row.state == "fail" and "moxi-turns-ping" in row.detail
+    assert row.problem == ("The ping program turns' Codex hook runs is missing from "
+                           "this install")
+    assert row.fix_words == "Reinstall the turns package"
+    assert row.fix_command is None and row.fix == row.fix_words
 
 
 def test_guards_on_the_list_that_do_not_load_fail(turns_env, registry, guard_group):

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The doctor's rows for Codex, OpenCode, Grok and Pi say what is wrong in one sentence.
+  Where one command repairs it, that command is separate from the words. A policy that
+  lets Grok run managed hooks only still has no command: the words say to ask whoever
+  manages the policy. A Codex config file on record that cannot be read is named in the
+  words, with the install command left out, because the file has to be readable first.
+  An unreadable turns setting keeps that error's own fix beside the sentence.
+
 - Interface 18 takes the launch's harness as a required argument to
   `rounded_tokens(chars, harness)` and uses it throughout the start estimate.
 - The doctor runs harness probes side by side and shares version and plugin-list
