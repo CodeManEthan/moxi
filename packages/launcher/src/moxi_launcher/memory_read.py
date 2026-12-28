@@ -12,10 +12,10 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from contextlib import closing, suppress
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 import psutil
-from moxi import _cap, capwatch, memgate
 from moxi import store as core_store
 
 from . import agent_names, catalog, store, wake
@@ -23,8 +23,9 @@ from . import agent_names, catalog, store, wake
 MIB = 1 << 20
 MEMINFO = Path("/proc/meminfo")
 MOUNTINFO = Path("/proc/self/mountinfo")
+PRESSURE = Path("/proc/pressure/memory")
 HARNESS_NAMES = frozenset(catalog.HARNESSES)
-_TEST_UNIT = re.compile(r"moxi-dev-[a-z-]+-[a-f0-9]+\.scope")
+_RUN_UNIT = re.compile(r"moxi-(?:check|dev(?:-[a-z-]+)?|run|static|test)-[a-f0-9]+\.scope")
 _SCOPE = re.compile(r"moxi-[a-z-]+-[a-f0-9]+\.scope")
 _SESSION_UNIT = re.compile(r"moxi-(?:job|pane|session)-[a-f0-9]+\.scope")
 
@@ -121,7 +122,15 @@ def _mac_pressure() -> int:
     return int(result.stdout)
 
 
-def read_pressure(platform: str, machine: memgate.Machine | None = None) -> tuple[str, bool]:
+def _linux_pressure() -> float:
+    for line in PRESSURE.read_text().splitlines():
+        words = line.split()
+        if words[:1] == ["some"]:
+            return float(next(word[6:] for word in words if word.startswith("avg60=")))
+    raise ValueError("no memory stall reading")
+
+
+def read_pressure(platform: str) -> tuple[str, bool]:
     """The system's pressure display and whether it calls memory critical."""
     try:
         if platform == "darwin":
@@ -133,25 +142,30 @@ def read_pressure(platform: str, machine: memgate.Machine | None = None) -> tupl
             if limit > 0:
                 remaining = max(0, limit - used)
                 return f"{100 * remaining / limit:.1f}% of commit limit free", remaining * 10 < limit
-        if platform.startswith("linux") and machine is not None:
-            return f"Linux memory stalls {memgate.pressure(machine):.2f}% over 60 seconds", False
-    except (OSError, ValueError, subprocess.SubprocessError):
+        if platform.startswith("linux"):
+            return f"Linux memory stalls {_linux_pressure():.2f}% over 60 seconds", False
+    except (OSError, StopIteration, ValueError, subprocess.SubprocessError):
         pass
     return "", False
 
 
 def read_memory() -> MachineMemory:
     """Read physical memory, swap and the system's own pressure indicator."""
-    machine = memgate._machine(None)
     memory = psutil.virtual_memory()
+    available_mib = memory.available // MIB
+    if sys.platform.startswith("linux"):
+        with suppress(OSError, StopIteration, ValueError):
+            available_mib = next(int(line.split()[1]) // 1024
+                                 for line in MEMINFO.read_text().splitlines()
+                                 if line.startswith("MemAvailable:"))
     swap_used_mib = swap_free_mib = 0
     # Windows can report commit while its optional page-file counter is disabled.
     with suppress(OSError, RuntimeError):
         swap = psutil.swap_memory()
         swap_used_mib, swap_free_mib = swap.used // MIB, swap.free // MIB
-    pressure, critical = read_pressure(sys.platform, machine)
+    pressure, critical = read_pressure(sys.platform)
     return MachineMemory(total_mib=memory.total // MIB,
-                         available_mib=memgate.available_mib(machine),
+                         available_mib=available_mib,
                          swap_used_mib=swap_used_mib, swap_free_mib=swap_free_mib,
                          pressure=pressure, critical=critical)
 
@@ -176,33 +190,77 @@ def _scope(pid: int) -> str:
 
 
 def _capped_run(scope: str) -> bool:
-    return bool(_TEST_UNIT.fullmatch(scope) or (
-        _SCOPE.fullmatch(scope) and _cap._unit_kind(scope) == "run"
-    ))
+    return bool(_RUN_UNIT.fullmatch(scope))
 
 
 def _watch_marker(process: psutil.Process) -> tuple[int, float, int, float] | None:
     with suppress(psutil.Error, OSError, ValueError):
-        fields = process.environ().get(_cap.CAP_WATCH_ENV, "").split(":")
+        fields = process.environ().get("MOXI_CAP_WATCH", "").split(":")  # noqa: MX2 -- process marker has no public reader in the core
         if len(fields) == 5:
             return int(fields[0]), float(fields[1]), int(fields[2]), float(fields[3])
     return None
 
 
-def _windows_run_root(pid: int) -> bool:
-    from moxi import _win
+@cache
+def _windows_jobs():
+    from ctypes import wintypes
 
-    api = _win._bind()
-    handle = api.OpenProcess(_win._PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
-    if not handle:
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenJobObjectW.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR)
+    kernel.OpenJobObjectW.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE,
+                                     ctypes.POINTER(wintypes.BOOL))
+    kernel.IsProcessInJob.restype = wintypes.BOOL
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.restype = wintypes.BOOL
+    return kernel
+
+
+def _windows_run_root(pid: int) -> bool:
+    api = _windows_jobs()
+    job = api.OpenJobObjectW(0x0004, 0, f"Local\\moxi-cap-run-{pid}")
+    if not job:
         return False
     try:
-        found = _win._cap_job_holding(api, handle, pid)
-        return found is not None and found[0] == "run"
-    except OSError:
-        return False
+        process = api.OpenProcess(0x1000, 0, pid)
+        if not process:
+            return False
+        try:
+            from ctypes import wintypes
+
+            inside = wintypes.BOOL()
+            return bool(api.IsProcessInJob(process, job, ctypes.byref(inside)) and inside.value)
+        finally:
+            api.CloseHandle(process)
     finally:
-        api.CloseHandle(handle)
+        api.CloseHandle(job)
+
+
+@cache
+def _mac_rusage():
+    call = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).proc_pid_rusage
+    call.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+    call.restype = ctypes.c_int
+    return call
+
+
+def _process_mib(process: psutil.Process) -> float | None:
+    if sys.platform == "win32":
+        return process.memory_info().private / MIB
+    if sys.platform == "darwin":
+        # RUSAGE_INFO_V0 places the footprint after the UUID and seven uint64 fields.
+        info = ctypes.create_string_buffer(16 + 10 * 8)
+        if _mac_rusage()(process.pid, 0, info) != 0:
+            return None
+        offset = 16 + 7 * 8
+        return int.from_bytes(info.raw[offset:offset + 8], sys.byteorder) / MIB
+    with suppress(OSError, ValueError):
+        lines = Path(f"/proc/{process.pid}/status").read_text(errors="replace").splitlines()
+        return sum(int(line.split()[1]) for line in lines
+                   if line.startswith(("RssAnon:", "RssShmem:", "VmSwap:"))) / 1024
+    return None
 
 
 def _launch_word(process: psutil.Process, name: str) -> str:
@@ -220,14 +278,10 @@ def read_process(pid: int) -> ProcessMemory | None:
         with process.oneshot():
             name = _clean_name(process.name())
             parent_pid, started = process.ppid(), process.create_time()
-            if sys.platform == "win32":
-                try:
-                    held_mib = process.memory_info().private / MIB
-                except psutil.AccessDenied:
-                    held_mib = None
-            else:
-                held_bytes = capwatch._held(pid, sys.platform)
-                held_mib = held_bytes / MIB if held_bytes else None
+            try:
+                held_mib = _process_mib(process)
+            except (OSError, psutil.AccessDenied):
+                held_mib = None
             scope = _scope(pid)
             if sys.platform == "win32" and _windows_run_root(pid):
                 scope = f"moxi-run-{pid:x}.scope"

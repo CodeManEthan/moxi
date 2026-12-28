@@ -660,6 +660,15 @@ line = "In MiB; 0 starts sessions in no job scope."
 group = "Memory caps"
 unit = "MiB"
 
+[memory_warning.enabled]
+type = "bool"
+default = false
+doc = "Check the machine's memory every minute and tell the configured receivers when it runs short."
+read = "use"
+label = "Early memory warning"
+line = "Watch this machine's memory and send a warning when it runs short."
+group = "Memory warning"
+
 [scratch.enabled]
 type = "bool"
 default = true
