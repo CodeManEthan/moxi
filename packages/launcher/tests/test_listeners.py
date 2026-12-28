@@ -1084,12 +1084,22 @@ def test_a_seat_with_only_other_seats_handoffs_gets_no_pointer(conn, endpoint):
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
 
 
-def test_a_relaunch_gets_no_pointer(conn, endpoint):
-    launch_claude(conn)
-    handoff("lead")
-    handoff("planner")
-    event = start("claude", CLAUDE_ID, "r1", MOXI_LAUNCHER_RELAUNCH="1")
-    assert listen_handoff.answer(event) is None
+def test_a_relaunch_gets_its_waiting_handoff_after_a_clear_and_a_resume(conn, endpoint):
+    carried = handoff("lead", "2026-10-28")
+    launch_claude(conn, handoff_path=str(carried), handoff_key="lead")
+    waiting = handoff("lead")
+    relaunch = {"MOXI_LAUNCHER_RELAUNCH": "1"}
+
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1", **relaunch)) is None
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1", **relaunch))
+
+    cleared = start("claude", CLEARED_ID, "r1", source="clear", **relaunch)
+    assert listen_handoff.answer(cleared) == pointer(waiting, "2026-10-29")
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear", **relaunch))
+
+    resumed = start("claude", CLEARED_ID, "r1", source="resume", **relaunch)
+    assert listen_handoff.answer(resumed) == pointer(waiting, "2026-10-29")
+    assert store.picked(conn, "lead") == [str(carried)]
 
 
 def test_a_headless_launch_gets_no_pointer(conn, endpoint):

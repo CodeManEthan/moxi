@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A relaunched session gets its waiting handoff pointer again after a clear or resume.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits
