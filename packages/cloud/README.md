@@ -449,10 +449,11 @@ in a session that runs none of those, what is written stays in the session until
 runs.
 
 The watcher looks at each notes clone about every five seconds and saves what the session
-wrote there, whatever branch the clone is on and whoever commits. The clone stays as it is:
-the watcher changes none of its files, its index, its branch or its config. It saves from a
-work tree of its own, in cloud's state folder under `notes-trees/`, which `git worktree list`
-in the clone shows beside the branch `notes-cloud/<id>`.
+wrote there, whatever branch the clone is on and whoever commits. It saves from its own
+work tree in cloud's state folder under `notes-trees/`, which `git worktree list` in the
+clone shows beside the branch `notes-cloud/<id>`. The clone keeps its files, index, branch
+and HEAD. The watcher registers the push gate through the clone's local Git configuration
+or hooks directory, depending on the Git version.
 
 - **New text is saved:** what is in a note's file, and what a commit brings that the
   export doesn't have yet, whether an agent made it, on its own branch too, or it was merged,
@@ -480,8 +481,8 @@ in the clone shows beside the branch `notes-cloud/<id>`.
   `plan.copy-2.md`, and lands under that name for you to merge. So is an edit when the
   watcher can't tell what it was made from.
 - **What isn't saved:** these stay in the session:
-  - a file in which the scan with the credentials set finds something the export doesn't
-    hold yet;
+  - a note with a credential finding in its text or new name, subject to the file text
+    allowance below;
   - a new note that git ignores, by a line in `.gitignore` for one. A note that was saved
     before such a line was added is still saved when it changes;
   - a link or a nested repository under `notes/`;
@@ -502,3 +503,40 @@ pushed. The row names these without a warning:
 - a new note that git ignores;
 - a clone whose export the session's catalogue doesn't list: it comes home only where a
   machine has an export row for it.
+
+### The notes push gate
+
+The watcher registers `cloud/notes-push-gate` in each watched clone. The gate needs
+`moxi-repo` interface 6 and the `credentials` scan in `moxi-secrets`. It checks changed
+files, commit messages and new file names in outgoing commits, even when a later commit
+removes the credential. A refusal names the rule and where to look. If the name itself has
+a finding, the refusal uses a number for the path. If Git or the scanner can't supply what
+the gate needs to check the push, it refuses with the reason.
+
+The watcher checks note text and new names before it commits. Both checks can reuse a
+credential in note text if any file under `notes/` at the last fetched default tip has the
+same finding. This requires exactly one origin fetch address and one origin push address,
+and they must match. A manual push must also go to that address. A new name or a commit
+message gets no such allowance. If you change the origin URLs or rewrite the remote's
+history, the local default tip can still reflect the previous fetch.
+
+When the watcher first pushes a new branch, the gate asks the destination whether it
+already has the branch's base. If the destination lacks the base, the gate also scans the
+older commits the push would send.
+
+The watcher holds a note that fails its scan and keeps saving other notes. If it holds a
+new note, deletions wait too. Take the credential out of that note, or rename it if the
+finding is in its name. The deletions go with the next save. The `notes watcher` row gives
+the clone's path and a numbered reference for any held name that has a finding.
+
+Git 2.54 and newer run the gate from a local config entry. Older Git uses a small script in
+the hooks directory when that directory is inside Git's directory. If an older Git uses an
+external hooks directory, the `notes watcher` row gives the line to add to its pre-push hook.
+The row also warns when the gate is disabled or can't be registered. The watcher leaves a
+disabled gate off.
+
+The gate runs only through Git's pre-push hook. It can't check pushes that bypass the hook,
+writes through a hosting API or connector, or pushes made before the watcher registers the
+gate. The scan covers outgoing commits. It skips tag annotations, branch and tag names,
+author and committer lines, and changes a clone's commit hooks add to the watcher's commits
+after its scan.

@@ -4,18 +4,19 @@ folder, on a branch `notes-cloud/<id>` of the export.
 It runs only in a cloud session. Every pass takes one look at each clone (`notesedits`),
 whatever branch the clone is on and whoever commits there, and brings what the session wrote
 into a work tree of the watcher's own (`notestree`). Repo's committer commits and pushes from
-that tree. The clone's files, index, branch and HEAD are never changed, and the branch holds
-only the watcher's own commits.
+that tree. The clone keeps its files, index, branch and HEAD. The watcher registers the
+notes push gate through repo in the clone's shared local config or hooks directory.
 
 Each linked work tree an agent makes of a clone is a clone of its own here, with its own id,
 tree and branch. The tree of a clone that is gone is retired: what it holds is still pushed,
 except deletions not yet committed, which are given back, because the removal may have made
 them. It goes once all of it is pushed.
 
-The committer's prepare step drops a staged blob holding a credential its tip copy (at the
-remote-tracking default branch) does not hold. A push that failed is tried again by a later
-pass, with or without a new change: repo's committer keeps the time between tries, and only
-the last pass at a stop goes ahead of it.
+The committer's prepare step holds a note with a credential in its text or new name. The
+shared allowance can clear a text finding already present in any note at the cached default
+tip when origin has a single matching fetch and push address. A push that failed is tried
+again by a later pass, with or without a new change. Repo's committer keeps the time between
+tries, and only the last pass at a stop goes ahead of it.
 
 The state file is written after the tree. A pass cut off between the two is taken again and
 ends at the same notes.
@@ -767,8 +768,11 @@ def _has_lock(info: dict) -> bool:
 
 def _pass_clone(env, state: dict, key: str, item: _Item, *, look: bool, wait_s: float,
                 last: bool, **how) -> None:
-    """One clone's part of a pass: with `look`, a look at it, tried again for `wait_s` while
-    none counts; then its tree is saved."""
+    """Check the clone's gate when due, then find its default branch and save its tree.
+
+    With `look`, retry a look that doesn't count for up to `wait_s`. The last pass skips
+    registration.
+    """
     info = state["clones"][key]
     gate = info.get("push_gate") or {}
     now = time.time()

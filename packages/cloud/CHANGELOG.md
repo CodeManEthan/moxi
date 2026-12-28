@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The notes watcher registers a pre-push gate through each watched clone's local Git
+  config or hooks directory. The `notes watcher` row warns when Git skips the gate, the
+  gate is disabled, or registration fails. Manual pushes through the gate are checked for
+  credentials in outgoing commit files, messages and new file names. The watcher holds
+  notes with a credential in a new name and keeps saving other notes. Both scans can reuse
+  a credential in note text when any note on the last fetched default branch already has
+  the same finding and origin has a single matching fetch and push address. The gate
+  applies that allowance only to pushes to that address. This supersedes the earlier entry
+  on clone config. The watcher still saves from its own work tree.
 - In a cloud session, the notes watcher saves what the session writes whatever branch a
   notes clone is on, and what an agent commits by hand as well. It saves from a work tree
   of its own (`notes-trees/` in cloud's state folder) and changes nothing in the clone: no

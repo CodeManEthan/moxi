@@ -91,7 +91,7 @@ def forget_gone(common_dir: str | None, repo) -> None:
 
 
 def pre_push(ctx):
-    """Judge each ref's outgoing commits with the shared push reader and credentials scan."""
+    """Scan outgoing commits for credentials unless the watcher already judged them."""
     outcome = modules.load("repo", interface=1).api.Outcome
     updates = [update for update in ctx.updates if update.local_ref != "(delete)"]
     if not updates:
@@ -190,7 +190,11 @@ def _hits(secrets, text, path):
 
 
 class Allowance:
-    """Findings already present in a note at origin's cached default tip."""
+    """Allow file text findings already in a note at origin's cached default tip.
+
+    Origin must have a single matching fetch and push address. When the gate supplies
+    the push address, it must match as well.
+    """
 
     def __init__(self, clone, secrets, *, address: str | None = None):
         self.clone = clone

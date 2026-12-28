@@ -306,7 +306,7 @@ def test_a_staged_file_git_does_not_give_is_held_unscanned(tmp_path, silent):
     blob = git("hash-object", "-w", "notes/b.md", cwd=clone)
 
     def dropped(blob):
-        change = types.SimpleNamespace(path="notes/b.md", blob=blob)
+        change = types.SimpleNamespace(status="A", path="notes/b.md", blob=blob)
         return watch.prepare(types.SimpleNamespace(root=clone, changes=[change])).drop
 
     assert dropped(blob) == ()
