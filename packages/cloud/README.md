@@ -517,12 +517,16 @@ The watcher checks note text and new names before it commits. Both checks can re
 credential in note text if any file under `notes/` at the last fetched default tip has the
 same finding. This requires exactly one origin fetch address and one origin push address,
 and they must match. A manual push must also go to that address. A new name or a commit
-message gets no such allowance. If you change the origin URLs or rewrite the remote's
-history, the local default tip can still reflect the previous fetch.
+message gets no such allowance.
+
+The last fetched default tip may be out of date: you changed the origin URLs, or the
+remote's history was rewritten. So before the gate lets a credential through, it asks the
+destination whether it has every commit of that tip. If it doesn't, or it gives no answer,
+the push is refused.
 
 When the watcher first pushes a new branch, the gate asks the destination whether it
-already has the branch's base. If the destination lacks the base, the gate also scans the
-older commits the push would send.
+already has the branch's base and the last fetched default tip. If it lacks either, the
+gate scans every commit the push would send, older ones too.
 
 The watcher holds a note that fails its scan and keeps saving other notes. If it holds a
 new note, deletions wait too. Take the credential out of that note, or rename it if the

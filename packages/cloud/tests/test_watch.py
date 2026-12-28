@@ -656,7 +656,7 @@ def test_the_notes_push_gate_refuses_when_it_cannot_judge(tmp_path, monkeypatch,
         raise RuntimeError(token())
 
     monkeypatch.setattr(repo, "outgoing", unreadable if reason in ("read", "no-answer")
-                        else lambda *args, **kwargs: types.SimpleNamespace(commits=("123",)))
+                        else lambda *args, **kwargs: repo.Outgoing(("123",)))
     monkeypatch.setattr(repo, "scan_push", scan)
     if reason == "missing":
         monkeypatch.setattr(modules, "load", missing)
@@ -728,6 +728,77 @@ def test_the_allowance_only_applies_to_one_origin_address(tmp_path, mode):
         assert any("matching fetch and push address" in line for line in info["push_gate"]["lines"])
         assert "notes/clean.md" in on_remote(elsewhere)
         assert "notes/quoted.md" not in on_remote(elsewhere)
+
+
+@pytest.mark.parametrize("new_repo", ["empty", "a main of its own", "behind"])
+@pytest.mark.parametrize("who", ["agent", "watcher"])
+def test_a_new_origin_address_gets_no_credential_the_old_one_had(tmp_path, clock, new_repo, who):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path)
+    write(clone, "first.md")
+    passes(clone)
+    made = bare.with_name("api-made")
+    write(made, "b.md", text)
+    commit(made)
+    git("push", "-q", "origin", "main", cwd=made)
+    git("fetch", "-q", "origin", cwd=clone)
+    if new_repo == "a main of its own":
+        other, _ = export(tmp_path, name="other")
+    else:
+        other = bare.with_name("other.git")
+        git("init", "-q", "--bare", "--template=", "-b", "main", str(other), cwd=tmp_path)
+        if new_repo == "behind":
+            git("push", "-q", str(other), "main^:refs/heads/main", cwd=made)
+    git("remote", "set-url", "origin", str(other), cwd=clone)
+
+    write(clone, "quoted.md", text)
+    if who == "agent":
+        commit(clone)
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+        assert b"notes/quoted.md:1 credentials/github-pat" in refused.value.stderr
+        assert not git("branch", "--list", "agent", cwd=other)
+    else:
+        clock.at += 61
+        info = row(passes(clone), clone)
+        assert "The push would carry a credential" in info["push_error"]
+        assert not branches(other)
+    # The same push goes to the repository the text came from.
+    git("remote", "set-url", "origin", str(bare), cwd=clone)
+    if who == "agent":
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    else:
+        clock.at += 61
+        passes(clone)
+    assert remote_text(bare, "quoted.md", "agent" if who == "agent" else None) == text.strip()
+
+
+@pytest.mark.parametrize("silent", ["at first", "when asked for the default tip", "never"])
+def test_an_address_that_gives_no_answer_gets_no_allowance(tmp_path, monkeypatch, silent):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    write(clone, "quoted.md", text)
+    commit(clone)
+    tip = git("rev-parse", "HEAD", cwd=clone)
+    repo = modules.load("repo", interface=6).api
+    asked = []
+
+    def outgoing(_git, _remote, updates, **how):
+        asked.append([update.local_sha for update in updates])
+        if len(asked) == 1:
+            return repo.Outgoing((tip,), "no answer" if silent == "at first" else None)
+        if silent != "never":
+            raise repo.Unanswered("bare", "no answer", "git ls-remote bare")
+        return repo.Outgoing(())
+
+    monkeypatch.setattr(repo, "outgoing", outgoing)
+    monkeypatch.chdir(clone)
+    line = f"refs/heads/main {tip} refs/heads/agent {'0' * 40}\n"
+    answer = notesgate.pre_push(repo.HookContext("pre-push", ("origin", str(bare)),
+                                                 line.encode()))
+    assert answer.kind == ("ok" if silent == "never" else "refuse")
+    default = git("rev-parse", "origin/main", cwd=clone)
+    assert asked == ([[tip]] if silent == "at first" else [[tip], [default]])
 
 
 def test_the_watcher_names_held_notes_by_number_and_explains_pending_deletions(

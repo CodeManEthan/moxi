@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 from subprocess import TimeoutExpired
+from types import SimpleNamespace
 
 from moxi import modules
 
@@ -105,9 +106,8 @@ def pre_push(ctx):
     remote, address = ctx.args[:2]
 
     try:
-        commits = dict.fromkeys(
-            commit for update in updates
-            for commit in _commits_to_scan(repo, ctx, remote, address, update))
+        sends = [_to_scan(repo, ctx, remote, address, update) for update in updates]
+        commits = dict.fromkeys(commit for sent in sends for commit in sent.commits)
         if not commits:
             return outcome.ok()
         secrets = modules.load("secrets", interface=1)
@@ -123,7 +123,12 @@ def pre_push(ctx):
         judged = repo.scan_push(ctx.git, commits, address, scan)
         if judged.incomplete:
             raise _ScanUnavailable
-        if findings := _outside_allowance(ctx.root, address, secrets.api, judged.findings):
+        is_silent = any(sent.unanswered for sent in sends)
+        allow = Allowance(
+            ctx.root, secrets.api, address=address,
+            address_has=lambda tip: (not is_silent
+                                     and _address_has(repo, ctx, remote, address, tip)))
+        if findings := _outside_allowance(allow, judged.findings):
             return _refuse_findings(ctx, outcome, secrets.api, findings)
     except repo.Unanswered as exc:
         return _failure(outcome, "The push address didn't say which commits it has.",
@@ -154,7 +159,9 @@ def _watcher_tree(ctx, address, update) -> notestree.Tree | None:
     return None
 
 
-def _commits_to_scan(repo, ctx, remote, address, update) -> tuple[str, ...]:
+def _to_scan(repo, ctx, remote, address, update):
+    """Repo's `Outgoing` answer for the commits of `update` to scan. It has none when the
+    watcher made all it sends."""
     from . import watch
 
     tree = _watcher_tree(ctx, address, update)
@@ -167,11 +174,36 @@ def _commits_to_scan(repo, ctx, remote, address, update) -> tuple[str, ...]:
             pass
         else:
             if there.returncode == 0:
-                return ()
-    # A new ref has no old tip in the push negotiation. Cached tracking refs alone
-    # can't prove that this address still has the base of the watcher's tree.
-    sent = repo.outgoing(ctx.git, remote, (update,), url=address).commits
-    return () if own is not None and own.issuperset(sent) else sent
+                return repo.Outgoing(())
+    if own is None:
+        return repo.outgoing(ctx.git, remote, (update,), url=address)
+    # A new ref has no old tip in the push negotiation. Cached tracking refs alone can't
+    # prove that this address has the base of the watcher's tree, nor the default tip whose
+    # notes the watcher's scan allowed findings by. One question covers both.
+    tip = _default_tip(ctx.root)
+    asked = [update]
+    if tip:
+        asked.append(SimpleNamespace(local_sha=tip, remote_sha=update.remote_sha))
+    if own.issuperset(repo.outgoing(ctx.git, remote, asked, url=address).commits):
+        return repo.Outgoing(())
+    return repo.outgoing(ctx.git, remote, (update,), url=address)
+
+
+def _default_tip(clone) -> str | None:
+    """The commit the clone's tracking ref of origin's default branch names."""
+    from . import watch
+
+    ref = watch._default_ref(clone)
+    return watch._tip(clone, ref) if ref else None
+
+
+def _address_has(repo, ctx, remote, address, tip) -> bool:
+    """Whether the push address says it has every commit of `tip`. False when it can't say."""
+    asked = SimpleNamespace(local_sha=tip, remote_sha="")
+    try:
+        return not repo.outgoing(ctx.git, remote, (asked,), url=address).commits
+    except (repo.ReadError, OSError, TimeoutExpired):
+        return False
 
 
 def credential_matches(secrets, text, path) -> list:
@@ -192,14 +224,19 @@ def _hits(secrets, text, path):
 class Allowance:
     """Allow file text findings already in a note at origin's cached default tip.
 
-    Origin must have a single matching fetch and push address. When the gate supplies
-    the push address, it must match as well.
+    Origin must have a single matching fetch and push address. The gate also supplies the
+    push address, which must match, and `address_has`, which says whether that address has
+    a commit. An address without the whole cached tip gets no allowance, since the tip may
+    come from the address origin had before, or from a history that was rewritten since.
     """
 
-    def __init__(self, clone, secrets, *, address: str | None = None):
+    def __init__(self, clone, secrets, *, address: str | None = None, address_has=None):
         self.clone = clone
         self.secrets = secrets
         self.address = address
+        self._address_has = address_has
+        self._tip: str | None = None
+        self._tip_is_there: bool | None = None
         self._notes = None
         self._texts: dict[str, str] = {}
 
@@ -210,16 +247,15 @@ class Allowance:
         return ran.answer.text
 
     def _tip_notes(self) -> dict[str, str]:
-        from . import watch
-
         address = _one_address(self.clone)
         if address is None or self.address not in (None, address):
             return {}
-        ref = watch._default_ref(self.clone)
-        if ref is None:
+        self._tip = _default_tip(self.clone)
+        if self._tip is None:
             return {}
         notes = {}
-        for entry in self._read("ls-tree", "-rz", ref, "--", notesedits.NOTES_DIR).split("\0"):
+        for entry in self._read("ls-tree", "-rz", self._tip, "--",
+                                notesedits.NOTES_DIR).split("\0"):
             meta, _, path = entry.partition("\t")
             if meta.startswith("100") and path.startswith("notes/"):
                 notes[path] = meta.split()[2]
@@ -249,7 +285,17 @@ class Allowance:
                 wanted.pop((hit.rule, hit.fingerprint), None)
             if not wanted:
                 break
-        return [hit for hit, _ in matches if (hit.rule, hit.fingerprint) in wanted]
+        left = [hit for hit, _ in matches if (hit.rule, hit.fingerprint) in wanted]
+        if len(left) == len(matches) or self._tip_holds():
+            return left
+        return [hit for hit, _ in matches]
+
+    def _tip_holds(self) -> bool:
+        """Whether the push address has the cached tip, asked once, and only when a finding
+        would be allowed by it. The watcher's scan has no push address and asks nothing."""
+        if self._tip_is_there is None:
+            self._tip_is_there = self._address_has is None or self._address_has(self._tip)
+        return self._tip_is_there
 
     def _may_match(self, text, values) -> bool:
         if any(value and value in text for value in values):
@@ -263,8 +309,7 @@ class Allowance:
         return any(clean and clean in shown for clean in map(visible, values))
 
 
-def _outside_allowance(clone, address, secrets, findings) -> list:
-    allow = Allowance(clone, secrets, address=address)
+def _outside_allowance(allow, findings) -> list:
     return [finding for finding in findings
             if finding.kind != "file"
             or allow.remaining(finding.path, [(finding.hit, finding.matched)])]

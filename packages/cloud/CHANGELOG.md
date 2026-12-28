@@ -9,8 +9,9 @@
   notes with a credential in a new name and keeps saving other notes. Both scans can reuse
   a credential in note text when any note on the last fetched default branch already has
   the same finding and origin has a single matching fetch and push address. The gate
-  applies that allowance only to pushes to that address. This supersedes the earlier entry
-  on clone config. The watcher still saves from its own work tree.
+  applies that allowance only to pushes to that address, and only while the address has
+  every commit of that last fetched branch. This supersedes the earlier entry on clone
+  config. The watcher still saves from its own work tree.
 - In a cloud session, the notes watcher saves what the session writes whatever branch a
   notes clone is on, and what an agent commits by hand as well. It saves from a work tree
   of its own (`notes-trees/` in cloud's state folder) and changes nothing in the clone: no
