@@ -141,9 +141,9 @@ links = ["slots", "projects"]
 # grok reads --sandbox from GROK_SANDBOX too; taken out so a caller's value can't set the
 # sandbox_profile posture row past the posture check.
 env_remove = ["GROK_SANDBOX"]
-# A slot has nobody to answer Grok's question whether a new folder is trusted (asked once
-# a hook of the person's own, such as turns', is in Grok's hooks folder): a slot launch
-# trusts its folder for that launch alone, and nothing is written.
+# A plain launch trusts its folder for one run unless Grok's record holds a saved no
+# or cannot be read. ACP leaves the choice to the person. The launcher owns this
+# variable and takes it out of the environment on launches that leave trust to Grok.
 trust_env = { GROK_FOLDER_TRUST = "0" }
 
 [catalog.modes.interactive]

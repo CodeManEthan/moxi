@@ -1,6 +1,6 @@
 """comms' page's reads against their ceilings, over a full record.
 
-The record holds what the local backend keeps: 90 days of mail at 500 messages a day.
+The test record holds 90 days of mail at 500 messages a day.
 The books' `dropped` table is never trimmed, so it holds a row for each message of a
 year of mail, most of them for messages the record has since trimmed. Over that:
 

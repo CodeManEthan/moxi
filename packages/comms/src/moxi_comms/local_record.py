@@ -17,8 +17,8 @@ What is fixed here, and must not drift:
     `store/schema.py` makes them.
   * `max_content_length` 16,000 (`record.MAX_CONTENT_LENGTH`), the one cap on one
     message.
-  * `retain_days` 90 (config.toml's `[local] retain_days`, whose default this is),
-    `0` disables.
+  * `[local] retain_days` defaults to `0` and keeps every message. A positive number
+    of days lets the daemon trim older messages that nobody is waiting for.
   * No reply column: correlation rides the machine line's
     `re:` token, exactly as on the mock.
   * Ids from a PERSISTED counter, `meta('next_id')`, never `MAX(id)+1`.
@@ -77,8 +77,8 @@ from .store.schema import GRANT_POST_KINDS, ID_BASE, META_NEXT_ID
 
 log = logging.getLogger("comms.record")
 
-#: Days of message bodies kept; `0` disables the trim. One owner: the schema's default
-#: for `[local] retain_days` (settings.toml), read through `config`.
+#: Days of messages kept. `0` keeps every message. Read the schema's default for
+#: `[local] retain_days` through `config`.
 RETAIN_DAYS = LOCAL_RETAIN_DAYS
 
 BUSY_TIMEOUT_MS = 5_000

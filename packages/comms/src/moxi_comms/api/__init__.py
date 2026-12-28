@@ -1076,8 +1076,8 @@ def operator_words(message_id, *, timeout_s: float = READ_DEADLINE) -> OperatorW
     message = attributed(message_id, timeout_s=timeout_s)
     if message is None:
         return OperatorWords(found=False, senders=senders, why=(
-            f"comms holds no message {message_id}: check the id. A message older than "
-            "local.retain_days is gone."))
+            f"comms holds no message {message_id}: check the id. If local.retain_days "
+            "was set to a positive number, an older message may have been trimmed."))
     author = message["author"]
     name, attribution = author["name"], author["attribution"]
     tier = _words_rights.sent_tier(author, message["timestamp"])

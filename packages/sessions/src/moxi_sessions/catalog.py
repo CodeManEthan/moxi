@@ -179,7 +179,7 @@ from .errors import Unreadable
 from .find import Listed, Listing, sources
 from .read import last_turn_title, typed_title, window
 from .shape import (ANTIGRAVITY, CLAUDE, CODEX, COPILOT, GROK, HARNESSES, MUSE, OPENCODE,
-                    PI, UNKNOWN, Marker, Message, Request)
+                    PI, UNKNOWN, Malformed, Marker, Message, Request)
 from .view import TEXT_MAX, view_row
 from .writer import PERSON, opening, writer
 from .source import (ARCHIVE, CLOUD, LIVE, Source, claude_header, claude_named_head, codex_head,
@@ -534,12 +534,14 @@ def read_head(listed: Listed, imports: Any = None) -> Head | None:
 class Tail:
     """What a session's last turn says, `name` (the newest `custom` title marker),
     `model` and `activity`, each as in `Details`, read for a session whose `by_program`
-    was `program`."""
+    was `program`. `last_at` is the time on the last record, if it has one."""
 
     program: bool | None = None
     name: str | None = None
     model: str | None = None
     activity: Said | None = None
+    last_at: float | None = None
+    complete: bool = True
 
 
 def _spoken(record: Any) -> bool:
@@ -587,9 +589,12 @@ def read_tail(listed: Listed, *, program: bool | None = None) -> Tail | None:
         records = window(listed, turns=1).records
     except (Unreadable, OSError, ValueError):
         return None
+    last = records[-1] if records else None
     return Tail(program=program,
                 name=typed_title(records) if listed.source.harness == CLAUDE else None,
-                model=_model(records), activity=_activity(records, program=program))
+                model=_model(records), activity=_activity(records, program=program),
+                last_at=_time(last.time) if last is not None else None,
+                complete=not (isinstance(last, Malformed) and last.unterminated))
 
 
 # --- the bytes before a kept offset ----------------------------------------------------------

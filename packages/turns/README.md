@@ -1253,11 +1253,11 @@ haven't run yet gets the hook from the next `moxi install turns` after its first
 Setup then runs the hook as Grok would, on a call to a made-up tool, and fails the step
 when that doesn't end with 0.
 
-**Grok now asks about each new folder.** Once any hook of your own is in that folder,
-Grok's terminal asks once in each new folder "Do you trust the contents of this
-directory?"; `n` quits. If you had no hook before, this is new. Headless Grok doesn't
-ask. A slot launch trusts its folder for that launch alone (the launcher's
-`GROK_FOLDER_TRUST=0`), and nothing is written.
+**Grok asks about new folders when you run it by hand.** With the hook installed,
+typing `grok` in a new folder brings up "Do you trust the contents of this directory?"
+Press `n` to quit. Moxi's terminal, slot and headless launches trust new folders for
+one run without saving the decision. See “Grok's guards and folder trust” in the
+launcher README for saved decisions and ACP launches.
 
 **When the ping can't run.** If the ping is missing or fails (a broken or half-removed
 Moxi), the script decides by the record of the last guard table: while it says the removal
