@@ -49,9 +49,40 @@ Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
 
 [dependency-groups]
-# The copied fence fixture imports the launcher and memory packages; the workflow tests
-# load each workflow file with PyYAML's strict loader.
-dev = ["pytest", "moxi-launcher", "moxi-memory", "pyyaml>=6.0,<7"]
+# Every workspace package, so settling an install here imports each one's setup, and a
+# change to any package's setup picks moxi-dev. pytest runs the tests. The workflow
+# tests load each workflow file with PyYAML's strict loader.
+dev = [
+    "moxi",
+    "moxi-browsers",
+    "moxi-cache",
+    "moxi-cloud",
+    "moxi-comms",
+    "moxi-connector",
+    "moxi-directories",
+    "moxi-fleet",
+    "moxi-launcher",
+    "moxi-loadout",
+    "moxi-machines",
+    "moxi-memory",
+    "moxi-notes",
+    "moxi-projects",
+    "moxi-publishing",
+    "moxi-remote",
+    "moxi-repo",
+    "moxi-rounds",
+    "moxi-secrets",
+    "moxi-services",
+    "moxi-sessions",
+    "moxi-slots",
+    "moxi-statusline",
+    "moxi-tunnel",
+    "moxi-turns",
+    "moxi-ui",
+    "moxi-usage",
+    "pytest",
+    "pyyaml>=6.0,<7",
+]
 
 # Import names that differ from their distribution's name.
 [tool.moxi.imports]

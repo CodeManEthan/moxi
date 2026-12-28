@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The dev group names every workspace package. A change to any package's setup is
+  checked with that package installed, and settling an install from this environment
+  reaches each package's setup.
 - The identifier table's file is gone. Nothing read it.
 - The reading of the kernel's memory kill records, and the sorting of one into the
   run's own cap, a group's or the machine, moved into the core
