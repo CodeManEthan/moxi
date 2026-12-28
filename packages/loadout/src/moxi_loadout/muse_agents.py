@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable, Mapping
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from moxi_loadout import limits, takes
@@ -68,7 +69,7 @@ def keep(name: str, fields: Mapping, extra: Mapping, *,
 
     held = [tool for tool, group in names.items() if given.isdisjoint(group)]
     mcp_names = {n for entries in chosen.values() for n in entries if _MCP_TOOL.fullmatch(n)}
-    if "tools" in keys and not any(_MCP_TOOL.fullmatch(n) for n in given):
+    if "tools" in keys:
         held.extend(tool for tool in takes.MUSE_TOOLS if takes.MCP in tool.claude)
     others = list(source.others)
     if fields.get("permissionMode") and not any(x.startswith("permissionMode:") for x in others):
@@ -76,6 +77,7 @@ def keep(name: str, fields: Mapping, extra: Mapping, *,
     if fields.get("mcpServers"):
         others.append("mcpServers")
     beyond = limits.beyond("muse", source, held)
+    beyond.extend(name for name in sorted(given & mcp_names) if _mcp_refused(source, name))
     short = limits.shortfall("Muse", beyond, others)
     warnings = [short] if short else []
     if mcp_names:
@@ -87,6 +89,22 @@ def keep(name: str, fields: Mapping, extra: Mapping, *,
            **{key: extra[key] for key in ("model", "effort") if key in extra},
            **{key: value for key, value in keys.items() if key == "tools" or value}}
     return out, notes, ". ".join(warnings), "tools" not in keys or bool(given)
+
+
+def _mcp_refused(source: limits.Limits, name: str) -> bool:
+    """Whether the Claude source denies this MCP name or leaves it out of its allowlist."""
+    for entry in filter(limits.is_mcp, source.denied):
+        pattern = limits.tool_of(entry)[0].removesuffix("__")
+        if fnmatchcase(name, pattern) or ("*" not in pattern and name.startswith(f"{pattern}__")):
+            return True
+    if source.allowed is None:
+        return False
+    for entry in filter(limits.is_mcp, source.allowed):
+        pattern, whole = limits.tool_of(entry)
+        if whole and fnmatchcase(name, pattern):
+            return False
+    server, _, _ = name.rpartition("__")
+    return server.removeprefix("mcp__") not in limits.servers_allowed(source)
 
 
 def _names(tool: takes.Tool, shell: tuple[str, ...]) -> tuple[str, ...]:
