@@ -149,8 +149,17 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
-    assert set(stores) == {"launches", "runs", "skills", "handoffs", "usage-store",
-                           "queue-tick", "scratch-sweep", "watch"}
+    assert set(stores) == {
+        "handoffs",
+        "launches",
+        "memory-warning",
+        "queue-tick",
+        "runs",
+        "scratch-sweep",
+        "skills",
+        "usage-store",
+        "watch",
+    }
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],

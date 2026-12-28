@@ -42,6 +42,9 @@ in comms, no `watch.queue_stop_to` and no job that waits or runs with a notify n
 it names the settings that name one; `ok` otherwise, naming who is told. Without comms it
 is `ok` and says a stop shows only here and in the run lines.
 
+`memory.warning` reports whether the enabled memory warning can use comms. Without
+comms it warns that nobody will hear. The last reading is in `moxi launcher memory`.
+
 `queue.put-aside` is there only while the tick has put a job aside (a `held` job whose
 reason starts `put aside: `), and is a `warn` that lists each one's id and words with
 `moxi launcher queue release ID`. A launch log that can't be read is a `warn` too.
@@ -460,6 +463,8 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     if (aside_row := queue_aside_row()) is not None:
         yield aside_row
     yield queue_path_row()
+    if (memory_row := memory_warning_row()) is not None:
+        yield memory_row
     yield relaunch_fallback_row()
     scratch_ready = scan.done()
     if scratch_ready:
@@ -998,6 +1003,30 @@ def _rotation_commands() -> list[str]:
             continue
         harnesses.append(item.harness)
     return [catalog.load(harness).command or harness for harness in harnesses]
+
+
+def memory_warning_row() -> Row | None:
+    """Check delivery for the enabled memory warning."""
+    from moxi.config import ConfigError
+
+    from . import watch
+
+    try:
+        current = settings.unchecked()
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, "memory.warning", "warn", f"can't read memory warning settings: {exc}",
+                   problem="The launcher can't read the memory warning settings",
+                   fix_words="Check the launcher configuration",
+                   fix_command=["moxi", "config", "launcher", "check"])
+    if not current["memory_warning.enabled"]:
+        return None
+    if watch.comms_of() is None:
+        return Row(MODULE, "memory.warning", "warn",
+                   "comms is unavailable. The timer saves its readings and shortage updates for "
+                   "moxi launcher memory, and nobody will hear a warning.",
+                   problem="Nobody will hear memory warnings because comms is unavailable",
+                   fix_words="Install or update comms", fix_command=["moxi", "install", "comms"])
+    return Row(MODULE, "memory.warning", "ok", "memory warnings are enabled and comms is available")
 
 
 def queue_row() -> Row:

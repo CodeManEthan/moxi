@@ -28,6 +28,8 @@
   turns' guard hook can run.
 - Grok launches in a terminal, slot or headless trust a new folder for one run.
   Moxi leaves saved untrusted folders and unreadable trust records to Grok.
+- The launcher can warn a comms receiver when memory runs short or a session keeps growing.
+  The timer ships off. `moxi launcher memory` shows its last saved reading and shortage update.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.
