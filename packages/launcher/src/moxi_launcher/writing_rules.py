@@ -12,13 +12,16 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from moxi import files, modules, store as core_store
+from moxi import files, modules
 from moxi.paths import Layout, pi_path
 
-from . import listeners, skills, store
+if TYPE_CHECKING:
+    from . import skills
 
 NAME = "writing-rules"
+WRITING_SKILL_ENV = "MOXI_LAUNCHER_WRITING_SKILL"
 
 _READ_COMMANDS = frozenset({
     "bat", "cat", "gc", "get-content", "head", "less", "more", "nl", "sed", "tail", "type",
@@ -110,7 +113,7 @@ def _absolute(value, base: str | None = None) -> Path | None:
 
 
 def _stamp(env) -> tuple[Path, Path | None] | None:
-    raw = env.get(skills.WRITING_SKILL_ENV)
+    raw = env.get(WRITING_SKILL_ENV)
     if not raw:
         return None
     stamp = json.loads(raw)
@@ -168,6 +171,8 @@ def _read_paths(call, main: Path, pages, shell=()) -> tuple[Path, ...]:
     key = call.harness, call.tool
     hint = given.get(_SKILL_FIELDS.get(key, ""))
     if key in _SKILL_FIELDS and isinstance(hint, str):
+        from . import skills
+
         name = skills.front_matter_value(main, "name") or main.parent.name
         selected = skills.writing_main(hint, call.harness, call.cwd or "", call.env)
         if selected is not None:
@@ -267,7 +272,7 @@ def _mark_read(mark_dir: Path | None, paths: tuple[Path, ...]) -> None:
 
 def on_ready(event) -> None:
     """Forget the main agent's reads when turns reports a compaction."""
-    if event.source != "compact" or not event.env.get(skills.WRITING_SKILL_ENV):
+    if event.source != "compact" or not event.env.get(WRITING_SKILL_ENV):
         return
     mark_dir = _mark_dir(event.session_id, None, event.env)
     if mark_dir is None or not mark_dir.parent.parent.is_dir():
@@ -285,10 +290,14 @@ def on_ready(event) -> None:
 
 def on_for(env) -> bool:
     """The stamp opts in this session when sessions' path reader is available."""
-    return bool(env.get(skills.WRITING_SKILL_ENV)) and modules.available("sessions")
+    return bool(env.get(WRITING_SKILL_ENV)) and modules.available("sessions")
 
 
 def _given_main(call) -> bool:
+    from moxi import store as core_store
+
+    from . import listeners, skills, store
+
     request = call.env.get(listeners.REQUEST_ENV)
     if not request or not call.session_id or call.agent_id is not None:
         return False
@@ -312,6 +321,8 @@ def draft_pages(pages) -> tuple[skills.WritingPage, ...]:
 
 def uncovered_drafts(drafts_dir: Path | None, pages) -> tuple[str, ...]:
     """Existing drafts folders that this guard leaves free."""
+    from . import skills
+
     guarded = draft_pages(pages)
     uncovered = skills.uncovered_drafts(drafts_dir, guarded)
     if sys.platform == "darwin":
@@ -550,6 +561,8 @@ def judge(call):
     """Read the whole call before giving credit for any page it reads."""
     if not on_for(call.env):
         return None
+    from . import skills
+
     skill_dir, drafts_dir = _stamp(call.env)
     main = skill_dir / skills.SKILL_FILE
     pages, _invalid = skills.writing_pages(skill_dir)
