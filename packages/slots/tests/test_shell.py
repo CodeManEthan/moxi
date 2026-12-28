@@ -281,6 +281,26 @@ def test_start_and_run_job_write_the_plain_argv_with_the_figures_at_0(server, pl
     assert written == [["sh"], ["sh"]] and plans.calls == []
 
 
+def test_start_and_respawn_store_each_panes_scope(server, plans, systemd_run, monkeypatch):
+    from moxi_slots import registry, runs
+
+    cgroup = f"/user.slice/moxi.slice/moxi-sessions.slice/{UNIT}"
+    monkeypatch.setattr(runs, "planned_cgroup", lambda plan, env: cgroup)
+    slots.create([1])
+    figures(4608, 2560)
+    argv = ["sh", "-c", "exit 0"]
+    first = launch.start(1, argv, env=systemd_run, cwd="/", label="first")
+    first_scope = registry.read().rows[1].last.scope
+    assert first_scope.unit == UNIT and first_scope.cgroup == cgroup
+    assert (first_scope.max_mib, first_scope.swap_mib) == (4608, 2560)
+    wait_for(lambda: slots.show(1).state == "ended", what="the capped pane to end")
+    second = launch.respawn(1, argv, env=systemd_run, cwd="/", label="second")
+    second_scope = registry.read().rows[1].last.scope
+    assert first.pane_id == second.pane_id
+    assert second_scope.unit == UNIT and second_scope.cgroup == cgroup
+    assert second_scope.pid != first_scope.pid
+
+
 def test_a_cap_that_cant_be_made_refuses_before_any_pane(server, plans, systemd_run):
     slots.create([1])
     before = [p.pane_id for p in panes.read()]

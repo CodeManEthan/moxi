@@ -4,9 +4,9 @@ The kit (`moxi_dev.testing`) is a pytest plugin and imports pytest. A command th
 imported it would be a process with pytest loaded, which the core's units fence counts as
 a test and refuses the real supervisor. So the variables the kit reads, which `moxi-dev
 check`, `moxi-dev timed` and the pre-check set for the runs they start, the clear's
-rule for which `MOXI_` names it keeps, and where a run's durations journals lie, live
-here. The kit imports them from here and re-exports them, so `moxi_dev.testing.<name>`
-still names each. No module of moxi-dev but the kit imports pytest or the kit.
+rule for which `MOXI_` names it keeps, where a run's durations journals lie, and how
+`touches` globs match changed paths live here. The kit re-exports these names as
+`moxi_dev.testing.<name>`. No module of moxi-dev but the kit imports pytest or the kit.
 
 The sections each comment names ("Selection", "Timed tests", "The gauge", "Stacks", "The
 idle gate") are those of the kit's module doc.
@@ -15,6 +15,7 @@ idle gate") are those of the kit's module doc.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from moxi.files import LOCK_FD_ENV
@@ -117,9 +118,51 @@ def durations_journals(path: Path) -> list[Path]:
     return found
 
 
+@lru_cache(maxsize=256)
+def _glob_regex(glob: str) -> re.Pattern[str]:
+    out, i, n = [], 0, len(glob)
+    while i < n:
+        if glob.startswith("**/", i):
+            out.append("(?:[^/]*/)*")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        elif glob[i] == "[" and (end := glob.find("]", i + 2)) != -1:
+            body = glob[i + 1:end]
+            if body.startswith("!"):
+                body = "^" + body[1:]
+            out.append("[" + body.replace("\\", "\\\\") + "]")
+            i = end + 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return re.compile("".join(out))
+
+
+def touches_match(glob: str, path: str) -> bool:
+    """Whether a repository path matches a `touches` glob, both relative to the
+    repository's root with `/` between parts. `*` and `?` stay within one part, `[...]`
+    is a set of characters, and `**` is any number of parts (`a/**` is everything
+    under `a`). A glob that matches a directory the path is under matches the path."""
+    glob = glob.strip().strip("/")
+    if not glob:
+        return False
+    regex = _glob_regex(glob)
+    parts = path.strip("/").split("/")
+    return any(regex.fullmatch("/".join(parts[:end])) for end in range(len(parts), 0, -1))
+
+
 __all__ = ["CHANGED_ENV", "DURATIONS_ENV", "FINDING_ENV", "FINDING_NAME", "IDLE_ENV",
            "KEPT_LOCATOR", "KEPT_MOXI_ENV", "LEAVE_OUT_ENV", "PARENT_PID_ENV",
            "PART_ENV", "RUN_INPUT_ATTR", "SELECTION_ENV", "SHARD_ENV", "STACKS_AT_ENV", "STACKS_ENV",
            "TEST_PREFIX_ENV", "TIERS_ENV", "TIMED_ENV", "TIMED_JOB_ENV",
            "TIMED_LOCK_FD_ENV", "TIMED_LOCK_TOKEN_ENV", "TIMED_SLACK_ENV",
-           "durations_journal", "durations_journals", "is_kept_moxi_name"]
+           "durations_journal", "durations_journals", "is_kept_moxi_name",
+           "touches_match"]

@@ -83,6 +83,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 launcher = "moxi_launcher.module"
 
+# The launch settings offered when projects adds or changes a lead.
+[project.entry-points."moxi.projects"]
+launcher = "moxi_launcher.projects_link"
+
 # The ready recorder, the Codex seat listener, the handoff pointer and the line about a
 # session, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
@@ -126,6 +130,7 @@ launcher = "moxi_launcher.notices:hold_line"
 # command, one pass; and the watch's timer command, one pass.
 [project.scripts]
 moxi-launcher-job = "moxi_launcher.job:main"
+moxi-launcher-memory = "moxi_launcher.memory_warning:main"
 moxi-launcher-queue = "moxi_launcher.tick:main"
 moxi-launcher-scratch = "moxi_launcher.scratch:main"
 moxi-launcher-watch = "moxi_launcher.watch:main"

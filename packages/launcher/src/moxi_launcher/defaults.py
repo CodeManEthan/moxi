@@ -25,8 +25,8 @@ Each row carries the launcher's words for what its value meets: `refused` for wh
 refuses every launch (the key's own check, the place rule between two keys, a value whose
 `when` this machine can't meet), `warning` for what some launches refuse or leave out
 (`presets.defaults_problems`' warnings), and for what every launch leaves out of the
-table, a retired value or a `warn_at` that names no mark, in the launch's own words. Where
-a launch holds something else for some launches, the row's line says so.
+table, a retired value or a `warn_at` that names no mark, in the launch's own words. The
+row's own description says which launches leave a default relaunch out.
 
 A change. `set` reads the text as the row's type and checks it by the row's own check
 alone: `presets.defaults_problems` of that one key (its errors, a retired value and a
@@ -123,7 +123,7 @@ class Table:
         """Set (`value` as the command line spells it) or unset `row`; whether the file
         changed, and the launcher's lines: after a `set`, what the new value meets; after
         an `unset`, what every row the table still holds meets, since a clear can change
-        another row's lines (clearing `target = slot` brings back a relaunch's). Raises
+        another row's lines (clearing one of two place keys clears the other's refusal). Raises
         `ConfigError` for a refusal, keyed by `row`; a held lock and a file that is not
         TOML pass through from `edit_toml`."""
         avail = presets._avail(self.available)
@@ -187,7 +187,11 @@ def _group(row: catalog.Row) -> str:
 
 def _unmet(row: catalog.Row, value: object, avail) -> tuple[str, str] | None:
     """The `when` words of an `enum` value whose needs this machine can't meet (a module
-    absent, a condition failing), whatever the launch's target; None when it can."""
+    absent, a condition failing), whatever the launch's target; None when it can. A
+    `recycle_at_limit` of `relaunch` is taken even where slots don't run: a launch that
+    can't relaunch itself leaves the default out, and the warning is the table's own."""
+    if row.name == presets.RECYCLE_AT_LIMIT and value == "relaunch":
+        return None
     need = row.when.get(value) if isinstance(value, str) else None
     if need is None:
         return None
@@ -221,7 +225,7 @@ def _items(held: Mapping[str, object], avail) -> list[dict]:
         doc = _doc(rows)
         out.append({"name": name, "type": "string" if row.optional_value else row.type,
                     "default": row.default, "doc": doc,
-                    "line": " ".join([doc, *_held_elsewhere(name, held)]),
+                    "line": doc,
                     "label": row.label or name, "group": _group(row),
                     "values": offered_values(row, avail),
                     "items": "str" if row.type == "list" else None,
@@ -250,14 +254,6 @@ def _doc(rows: tuple[catalog.Row, ...]) -> str:
     names = _shown_names([row.harness for row in rows])
     return " ".join([shared, *(f"{name}: {_sentence(row.doc)}"
                                for name, row in zip(names, rows, strict=True))])
-
-
-def _held_elsewhere(name: str, held: Mapping[str, object]) -> list[str]:
-    """The launcher's words for a `[defaults]` value some launches hold something else in
-    place of: a relaunch a scratch launch holds off."""
-    if name == presets.RECYCLE_AT_LIMIT and held.get(name) == "relaunch":
-        return [_sentence(presets.SCRATCH_RECYCLE_OFF)]
-    return []
 
 
 def _lines(held: Mapping[str, object], avail,

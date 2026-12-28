@@ -33,6 +33,11 @@ def test_a_session_whose_event_carries_no_env_gets_nothing():
     assert start.answer(turns.SessionEvent("start", "claude", "s1", env={})) is None
 
 
+def test_the_row_is_silent_when_the_instructions_carry_the_text():
+    env = {api.LEAD_ENV: api.LEAD_IN_INSTRUCTIONS}
+    assert start.answer(event(env)) is None
+
+
 @pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
 def test_a_lead_gets_its_role_its_paths_and_its_tools_in_that_order(harness):
     got = start.answer(event({api.LEAD_ENV: "1"}, harness))
@@ -110,6 +115,12 @@ def test_the_launchs_setting_makes_a_lead_and_decides_over_env():
     assert start.preview(request(lead, lead_fleet=False)) is None
     assert start.preview(request(lead, lead_fleet="yes")) is None
     assert start.preview(turns.PreviewRequest("claude", "/work", None, {}, bare)) is None
+
+
+def test_the_preview_checks_the_instructions_stamp_before_the_setting():
+    env = {api.LEAD_ENV: api.LEAD_IN_INSTRUCTIONS}
+    assert start.preview(request(env)) is None
+    assert start.preview(request(env, lead_fleet=True)) is None
 
 
 def test_an_empty_env_is_no_lead_and_the_text_reads_this_processs_env():

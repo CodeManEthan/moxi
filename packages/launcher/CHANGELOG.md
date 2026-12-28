@@ -2,7 +2,45 @@
 
 ## Unreleased
 
+- Local launches with `writing_skill` ask agents to read the applicable rules before
+  saving new drafts, committing, or writing to code sites with `gh` or `glab`.
+- When you add a project with a lead or change its lead, Projects offers to save the
+  lead's context warning and self-restart settings in its seat. A terminal launch
+  that types the lead's name with `--identity` points you to `--seat`.
+- With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
+  fleet lead text with the seat's own instructions. The launcher warns if it has
+  no way to deliver the text.
+- Forks made by hand take the context warning and self-relaunch settings from
+  `[defaults]`. Home's Run again carries forward the options you left out and
+  reconsiders defaults the earlier launch couldn't use.
+- A `recycle_at_limit = relaunch` in `[defaults]` is left out of a launch whose session
+  can't relaunch itself, with one line, and the launch goes on. A queue run and a child
+  session leave it out and say nothing, in a slot too. A relaunch typed or set by a
+  preset is refused or warned as before. `presets check` gives no error for a preset
+  that leaves the row alone. Where slots don't run, `moxi config set` takes the value
+  with a warning. A `stop_at` from `[defaults]` is left out in the same launches, and a
+  queue run or a child session says nothing about that either.
+- A relaunched session gets its waiting handoff pointer again after a clear or resume.
+- A watch pass reads each keep-warm session at the time of that read, so a request made
+  while the pass runs is not a future stamp. An unread cache is recorded on the first
+  pass and told to the launch's directors and the operator on the next pass that still
+  can't read it, once per spell.
+- Recognize systemd-oomd records stamped up to five seconds after a launch ends.
+- Recognize a launch's own memory kill when the journal records it just after the launch ends.
+- `moxi doctor launcher` suggests a session memory limit and explains how it affects
+  the queue when the memory gate is on.
+- Show which launches and queue jobs ended at a memory limit, and list up to three
+  recent processes killed at a launch's own limit.
 - Start text and the start count show only the seat's own waiting handoff.
+- Approved agents can load a writing skill at startup with `writing_skill` in a preset
+  or `--writing-skill` on a local launch. Launches and previews report delivery limits
+  and drafts folders without a matching page.
+- Grok windows started without a comms name run outside Grok's shared leader so
+  turns' guard hook can run.
+- Grok launches in a terminal, slot or headless trust a new folder for one run.
+  Moxi leaves saved untrusted folders and unreadable trust records to Grok.
+- The launcher can warn a comms receiver when memory runs short or a session keeps growing.
+  The timer ships off. `moxi launcher memory` shows its last saved reading and shortage update.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.

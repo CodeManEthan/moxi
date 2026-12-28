@@ -132,7 +132,13 @@ def test_a_missing_token_is_refused_credential_and_leaves_the_doctors_record(tic
     record = doctor_records()[key]
     assert "where a program sends under it" in record["text"]
     assert f"pid {os.getpid()}" in record["text"]
-    assert record["fix"] == "moxi comms send-only renew ticker, run where ticker sends from"
+    assert record["problem"] == (
+        "A program could not send because it has no usable send-only token"
+    )
+    assert record["fix"] == (
+        "From the environment that sends under ticker, run moxi comms send-only renew ticker"
+    )
+    assert "fix_command" not in record
     TokenStore().write_secret(reserved.program_owner(),
                               reserved.program_secret_id("ticker"), kept)
     assert api.send_under("ticker", [TO], "x").outcome == "sent"

@@ -6,11 +6,10 @@ the session, kept at a turn's end from the handoff it wrote.
 
 A `start` row that answers when a session starts, resumes or is cleared (source
 `startup`, `resume` or `clear`), not at a compaction. A launched session keeps its claim
-across a `/clear` (`listeners.claim`), so a cleared seat is pointed to its own handoff. It
-answers nothing on a relaunch
-(`MOXI_LAUNCHER_RELAUNCH`, whose first turn carries the handoff), nothing in a headless
-launch, and nothing in a fork (`moxi launcher fork`), a short reader that marks no
-handoff picked.
+across a `/clear` (`listeners.claim`), so a cleared seat is pointed to its own handoff.
+On a relaunch with `MOXI_LAUNCHER_RELAUNCH`, the first turn carries the handoff, so the
+pointer is silent at `startup`. It is also silent in a headless launch or a fork
+(`moxi launcher fork`), a short reader that marks no handoff picked.
 
 - **A launch this endpoint holds** (`listeners.claim`): the key comes from the row. The
   handoff given to the launch itself was recorded when its row was written, so the
@@ -139,7 +138,7 @@ def answer(event) -> str | None:
     if event.event != "start" or getattr(event, "source", None) not in SOURCES:
         return None
     env = listeners.event_env(event)
-    if env.get(listeners.RELAUNCH_ENV):
+    if event.source == "startup" and env.get(listeners.RELAUNCH_ENV):
         return None
     conn = listeners.open_store()
     try:

@@ -12,18 +12,20 @@ state and the global text files a harness reads (`moxi_loadout.api`).
 ANNOUNCES = 1
 INTERFACES = frozenset({1})
 API = "moxi_loadout.api"
+CHOICES = "moxi_loadout.module:choices"
 #: The verb `moxi loadout`: install, status, add, remove, enable, disable, list, take,
 #: move-aside, global and push.
 CLI = "moxi_loadout.cli:main"
 SUMMARY = ('Your own skills, agents and settings, placed for each harness: Claude Code, '
            'Codex, Grok, OpenCode and Pi.')
+SHORT_SUMMARY = "your skills, agents and settings, per harness"
 OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",
-    "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
-            "commits and pushes the folder.",
-    "secrets": "With repo, moxi loadout push scans every line it would send, each "
-               "commit's author, committer, message and new file names included, and "
-               "refuses on a secret.",
+    "repo": "Reinstall your loadout when you commit to its folder. With secrets, "
+            "moxi loadout push commits and pushes the folder.",
+    "secrets": "Secret checks before pushing your loadout with repo. The scan covers "
+               "every line it would send, each commit's author, committer, message "
+               "and new file names included.",
     "turns": "Keep Pi MCP entries from shadowing servers a Moxi launch registers.",
     "ui": "The loadout page in the browser UI shell: items, states, the global file and "
           "installs.",
@@ -42,9 +44,8 @@ SETTINGS = "settings.toml"
 #: The module's whole loader over a config text: the schema, then the project folders.
 CONFIG_CHECK = "moxi_loadout.settings:check_text"
 #: On every install and upgrade: the example manifest into an empty folder, the opencode
-#: harness row, every module's own skill placements taken over, the global mode asked
-#: when the manifest has none (only at a terminal), and, with repo, the git hook pieces
-#: registered in the folder's work tree. It places nothing.
+#: harness row, every module's own skill placements taken over, and, with repo, the git
+#: hook pieces registered in the folder's work tree. The manifest sets the global mode.
 SETUP = "moxi_loadout.setup:setup"
 #: At `moxi uninstall loadout`, before anything is removed: everything loadout placed or
 #: wrote taken out (harness entries, the global part, placements, ignore files, the
@@ -91,3 +92,27 @@ STORES = {
     "push": {"root": "state", "path": "push.json", "kind": "file", "private": True,
              "retention": "keep", "rebuildable": True, "lazy": True},
 }
+
+
+def choices(env):
+    """Read the global file's mode and whether its source is ready."""
+    from moxi.choices import OFF, ON, Choice
+
+    from . import ledger, manifest
+
+    found = manifest.load()
+    if not found.exists and (problems := ledger.missing_manifest(found.path)):
+        raise manifest.ManifestError(None, problems)
+    mode = found.global_mode
+    if mode != "off":
+        return [Choice("loadout", ON, f"Global file mode is {mode}",
+                       "moxi loadout global remove")]
+    if not found.loadout_dir.is_dir():
+        return [Choice("loadout", OFF,
+                       f"Global file is off. Loadout folder {found.loadout_dir} is missing.",
+                       "", label=f"Restore the folder or add {found.global_file} to start")]
+    if not found.global_file.is_file() or found.global_file.is_symlink():
+        return [Choice("loadout", OFF, "Global file is off", "",
+                       label=f"Add the global file at {found.global_file} to start")]
+    return [Choice("loadout", OFF, "Global file is off",
+                   "moxi loadout global mode if-absent")]

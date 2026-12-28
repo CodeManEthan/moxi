@@ -42,6 +42,9 @@ in comms, no `watch.queue_stop_to` and no job that waits or runs with a notify n
 it names the settings that name one; `ok` otherwise, naming who is told. Without comms it
 is `ok` and says a stop shows only here and in the run lines.
 
+`memory.warning` reports whether the enabled memory warning can use comms. Without
+comms it warns that nobody will hear. The last reading is in `moxi launcher memory`.
+
 `queue.put-aside` is there only while the tick has put a job aside (a `held` job whose
 reason starts `put aside: `), and is a `warn` that lists each one's id and words with
 `moxi launcher queue release ID`. A launch log that can't be read is a `warn` too.
@@ -145,6 +148,7 @@ from typing import Any
 
 from moxi import harnesses as harness_table, modules, proc, units
 from moxi import times
+from moxi.config import ConfigError
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -153,6 +157,7 @@ from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
+from . import jobcap
 from . import joiner
 from . import keepwarm
 from . import live
@@ -438,6 +443,31 @@ def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
     return f"; your launch defaults do the same ({', '.join(same)})" if same else ""
 
 
+def memory_cap_row() -> Row:
+    name = "memory cap"
+    try:
+        reserve_mib = proc.cap_policy().reserve_mib
+        suggestion = proc.suggested_cap()
+        figures = jobcap.figures(jobcap.SESSION)
+    except (ConfigError, OSError, ValueError) as exc:
+        return Row(MODULE, name, "warn", f"Session memory limits could not be checked. {exc}")
+    gate = (" With the queue's memory gate on, each session also holds the part of its "
+            "limit it doesn't use, and queue jobs may wait for it." if reserve_mib > 0 else "")
+    if suggestion.max_mib is None:
+        return Row(MODULE, name, "off",
+                   f"No session memory limit can be made here ({suggestion.why}).{gate}")
+    suggested_words = (f"For this computer: {suggestion.max_mib} MiB, "
+                       f"and {suggestion.swap_max_mib} MiB of swap.{gate}")
+    if figures.on and figures.max_mib:
+        return Row(MODULE, name, "ok",
+                   f"Sessions have a configured memory limit of {figures.max_mib} MiB and "
+                   f"{figures.swap_mib} MiB of swap. {suggested_words}")
+    return Row(MODULE, name, "off", f"Sessions have no memory limit. {suggested_words}",
+               fix_words=f"Turn it on with `moxi config set {MODULE} {figures.max_key} "
+                         f"{suggestion.max_mib}`, then `moxi config set {MODULE} "
+                         f"{figures.swap_key} {suggestion.swap_max_mib}`")
+
+
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     """Every row the launcher adds to `moxi doctor`. The scratch scan runs beside the
     harnesses' help reads. `read` stands in for running the harness in tests."""
@@ -460,7 +490,10 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     if (aside_row := queue_aside_row()) is not None:
         yield aside_row
     yield queue_path_row()
+    if (memory_row := memory_warning_row()) is not None:
+        yield memory_row
     yield relaunch_fallback_row()
+    yield memory_cap_row()
     scratch_ready = scan.done()
     if scratch_ready:
         yield scan.result()
@@ -572,7 +605,7 @@ def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:
 
 def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
     """The `old-code` row of one live turns session, or None."""
-    from . import selfrecycle
+    from . import queue_store, selfrecycle
 
     try:
         info = session.info
@@ -599,10 +632,15 @@ def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
         if isinstance(packages, list) else []
     changed = f" ({' and '.join(names)} changed)" if names else ""
     who = f"{row.identity} (session {sid})" if row.identity else f"session {sid}"
+    # A queue run or a child session leaves a default relaunch out, so the row names
+    # that session's own preset. Any other session can take the default.
+    own = (bool(row.child_of or row.child)
+           or queue_store.of_request(conn, row.request_id) is not None)
+    where = "in its preset" if own else "in its preset or in [defaults]"
     return Row(MODULE, f"old-code.{sid}", "warn",
                f"{who} runs Moxi from before the update at {when}{changed}, and isn't "
                "asked to restart because its launch doesn't relaunch itself: set "
-               'recycle_at_limit = "relaunch" in its preset or in [defaults], which a '
+               f'recycle_at_limit = "relaunch" {where}, which a '
                "fresh launch takes",
                f"exit the session, then moxi launcher resume {sid}, which keeps the "
                "conversation")
@@ -993,6 +1031,30 @@ def _rotation_commands() -> list[str]:
             continue
         harnesses.append(item.harness)
     return [catalog.load(harness).command or harness for harness in harnesses]
+
+
+def memory_warning_row() -> Row | None:
+    """Check delivery for the enabled memory warning."""
+    from moxi.config import ConfigError
+
+    from . import watch
+
+    try:
+        current = settings.unchecked()
+    except (ConfigError, OSError) as exc:
+        return Row(MODULE, "memory.warning", "warn", f"can't read memory warning settings: {exc}",
+                   problem="The launcher can't read the memory warning settings",
+                   fix_words="Check the launcher configuration",
+                   fix_command=["moxi", "config", "launcher", "check"])
+    if not current["memory_warning.enabled"]:
+        return None
+    if watch.comms_of() is None:
+        return Row(MODULE, "memory.warning", "warn",
+                   "comms is unavailable. The timer saves its readings and shortage updates for "
+                   "moxi launcher memory, and nobody will hear a warning.",
+                   problem="Nobody will hear memory warnings because comms is unavailable",
+                   fix_words="Install or update comms", fix_command=["moxi", "install", "comms"])
+    return Row(MODULE, "memory.warning", "ok", "memory warnings are enabled and comms is available")
 
 
 def queue_row() -> Row:

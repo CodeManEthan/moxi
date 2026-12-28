@@ -1,5 +1,4 @@
-"""loadout's SETUP: the example manifest, the opencode row, adoption and the global mode
-question."""
+"""loadout's SETUP: the example manifest, the opencode row and adoption."""
 
 from __future__ import annotations
 
@@ -24,23 +23,10 @@ def example_text() -> str:
 
 
 class Terminal:
-    """A stdin that is a terminal; the answers come through `ask`."""
+    """A stdin that looks like a terminal."""
 
     def isatty(self) -> bool:
         return True
-
-
-def answers(*given):
-    left = list(given)
-    asked: list[str] = []
-
-    def ask(prompt: str) -> str:
-        asked.append(prompt)
-        if not left:
-            raise EOFError
-        return left.pop(0)
-
-    return ask, asked
 
 
 def quiet(line: str) -> None:
@@ -55,7 +41,7 @@ def test_setup_on_a_clean_machine(loadout_dir):
     assert (loadout_dir / "loadout.toml").read_text(encoding="utf-8") == example_text()
     assert sorted(os.listdir(loadout_dir)) == ["agents", "loadout.toml", "skills"]
     found = load(loadout_dir)
-    assert found.exists and found.mode is None and found.items == {}
+    assert found.exists and found.mode is None and found.global_mode == "off" and found.items == {}
     # The opencode row is in the core's table, and recorded as loadout's.
     from moxi import place
 
@@ -66,8 +52,7 @@ def test_setup_on_a_clean_machine(loadout_dir):
     assert str(rows["opencode"].agents) == os.path.join(opencode, "agents")
     record = harness_row.record_of(ledger.read())
     assert record["prior"] is False and record["written"]["name"] == "opencode"
-    # Nobody at the keyboard: the mode is not written, and the line says how to set it.
-    assert setup.NO_ANSWER in said
+    assert not any("global" in line for line in said)
 
 
 def test_setup_again_changes_nothing(loadout_dir):
@@ -80,7 +65,51 @@ def test_setup_again_changes_nothing(loadout_dir):
     assert setup.setup(say=said.append) == 0
     assert (loadout_dir / "loadout.toml").read_bytes() == manifest
     assert ledger.read()["entries"] == entries
-    assert said == [setup.NO_ANSWER]
+    assert said == []
+
+
+def test_the_list_reads_the_mode_and_its_commands_change_it(loadout_dir):
+    from moxi.choices import listed
+
+    from moxi_loadout import cli, harness
+
+    kit.configure(loadout_dir)
+    loadout_dir.rmdir()
+    [line] = listed(["loadout"])
+    assert line.state == "off" and "is missing" in line.words
+    assert not line.change and not loadout_dir.exists()
+
+    loadout_dir.mkdir()
+    path = kit.manifest(loadout_dir, "")
+    before = path.read_bytes()
+    [line] = listed(["loadout"])
+    assert line.state == "off" and not line.change and "global.md" in line.label
+    assert path.read_bytes() == before
+
+    (loadout_dir / "global.md").write_text("Be brief.\n", encoding="utf-8")
+    [line] = listed(["loadout"])
+    assert line.state == "off" and line.change == "moxi loadout global mode if-absent"
+    assert path.read_bytes() == before
+    assert cli.main(line.change.split()[2:]) == 0
+    [line] = listed(["loadout"])
+    assert line.state == "on" and "if-absent" in line.words
+    assert harness.global_file("claude").is_file()
+    assert line.change == "moxi loadout global remove"
+    assert cli.main(line.change.split()[2:]) == 0
+    assert not harness.global_file("claude").exists()
+    assert listed(["loadout"])[0].state == "off"
+
+
+def test_the_list_reports_a_manifest_it_cannot_read(loadout_dir):
+    from moxi.choices import read
+
+    kit.configure(loadout_dir)
+    path = kit.manifest(loadout_dir, "[global\n")
+    lines, problems = read(["loadout"])
+    assert not lines
+    [problem] = problems
+    assert "can't be read" in problem and str(path) in problem
+    assert path.read_text(encoding="utf-8") == "[global\n"
 
 
 def test_the_example_reads_with_every_item_uncommented():
@@ -126,53 +155,26 @@ def test_a_recorded_row_the_user_removed_is_added_again(loadout_dir):
                 if r["kind"] == harness_row.KIND]) == 1
 
 
-def test_the_question_at_a_terminal_writes_the_answer(loadout_dir, monkeypatch):
+def test_setup_at_a_terminal_leaves_the_global_mode_unset(loadout_dir, monkeypatch):
     kit.configure(loadout_dir)
     loadout_dir.rmdir()
+
+    def unexpected_question(prompt):
+        raise AssertionError(prompt)
+
     monkeypatch.setattr(sys, "stdin", Terminal())
-    ask, asked = answers("sometimes", "managed")
-    said: list[str] = []
-    assert setup.setup(say=said.append, ask=ask) == 0
-    assert asked[0] == setup.MODE_QUESTION and "'sometimes' is not a mode" in asked[1]
+    monkeypatch.setattr("builtins.input", unexpected_question)
+    assert setup.setup(say=quiet) == 0
     found = load(loadout_dir)
-    assert found.mode == "managed"
-    text = (loadout_dir / "loadout.toml").read_text(encoding="utf-8")
-    assert text.startswith(example_text().splitlines()[0])
-    assert f"loadout: write {loadout_dir / 'global.md'}, then run moxi loadout install" in said
-    # Asked once: the manifest now carries a mode.
-    ask, asked = answers("off")
-    assert setup.setup(say=quiet, ask=ask) == 0
-    assert asked == []
+    assert found.mode is None and found.global_mode == "off"
+    assert found.path.read_text(encoding="utf-8") == example_text()
 
 
-def test_an_empty_answer_is_off_and_written(loadout_dir, monkeypatch):
-    kit.configure(loadout_dir)
-    monkeypatch.setattr(sys, "stdin", Terminal())
-    ask, _ = answers("")
-    assert setup.setup(say=quiet, ask=ask) == 0
-    assert load(loadout_dir).mode == "off"
-
-
-def test_no_answer_at_a_terminal_writes_nothing(loadout_dir, monkeypatch):
-    kit.configure(loadout_dir)
-    loadout_dir.rmdir()
-    monkeypatch.setattr(sys, "stdin", Terminal())
-    ask, _ = answers()
-    said: list[str] = []
-    assert setup.setup(say=said.append, ask=ask) == 0
-    assert load(loadout_dir).mode is None
-    assert setup.NO_ANSWER in said
-
-
-def test_the_question_is_skipped_when_the_manifest_has_a_mode(loadout_dir, monkeypatch):
+def test_setup_keeps_the_mode_set_in_the_manifest(loadout_dir):
     kit.configure(loadout_dir)
     kit.manifest(loadout_dir, '[global]\nmode = "if-absent"\n')
     before = (loadout_dir / "loadout.toml").read_bytes()
-    monkeypatch.setattr(sys, "stdin", Terminal())
-    ask, asked = answers("managed")
-    said: list[str] = []
-    assert setup.setup(say=said.append, ask=ask) == 0
-    assert asked == [] and setup.NO_ANSWER not in said
+    assert setup.setup(say=quiet) == 0
     assert (loadout_dir / "loadout.toml").read_bytes() == before
 
 

@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from moxi import files, paths, units
+from moxi import files, paths, proc, units
 from moxi.doctor import Row
 from moxi.units import UnitState
 from moxi_slots import doctor, health, places, runs, server, shell, support, tmux
@@ -45,8 +45,41 @@ def test_the_rows_on_a_system_slots_runs_on(fake_tmux, monkeypatch):
     record("tmux", str(fake_tmux()))
     monkeypatch.setattr(units, "backend", lambda: None)
     names = [row.name for row in doctor.rows()]
-    assert names == ["system", "tmux", "server mode", "options", "socket", "launch files",
-                     "trampoline", "mismatches", "registry", "holds", "hooks"]
+    assert names == ["system", "memory cap", "tmux", "server mode", "options", "socket",
+                     "launch files", "trampoline", "mismatches", "registry", "holds", "hooks"]
+
+
+def test_native_windows_slots_gives_no_memory_limit_suggestion(monkeypatch):
+    monkeypatch.setattr(support, "system", lambda: support.WINDOWS)
+
+    def unsupported():
+        pytest.fail("slots cannot use the core job-object suggestion on native Windows")
+
+    monkeypatch.setattr(proc, "suggested_cap", unsupported)
+    row = doctor.memory_cap_row()
+    assert row.state == "off"
+    assert row.detail == "No slot memory limit can be made on native Windows."
+    assert row.fix is None
+
+
+def test_slots_doctor_explains_an_unavailable_memory_limit(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap",
+                        lambda: proc.SuggestedCap(None, None, 8192, "no systemd user manager"))
+    row = doctor.memory_cap_row()
+    assert row.state == "off"
+    assert row.detail == "No slot memory limit can be made here (no systemd user manager)."
+    assert row.fix is None
+
+
+def test_slots_doctor_shows_the_configured_memory_limit(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap", lambda: proc.SuggestedCap(5632, 3072, 32768))
+    record("memory.pane_max_mib", 4096)
+    record("memory.pane_swap_mib", 2048)
+    row = doctor.memory_cap_row()
+    assert row.state == "ok"
+    assert "4096 MiB and 2048 MiB" in row.detail
+    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert row.fix is None
 
 
 @POSIX

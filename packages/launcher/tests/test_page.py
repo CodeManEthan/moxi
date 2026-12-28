@@ -476,9 +476,10 @@ EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 
 #: The rows a launch on `acp` answers for apart from the harness's other targets, for a
 #: shipped harness whose `acp` mode links comms: the comms rows, and the start posture and
-#: instructions a plain launch carries there alone.
+#: instructions a plain launch carries there, including the writing skill.
 ACP_ROWS = ("comms_tools", "director", "headless_exit", "identity", "instructions",
-            "instructions_file", "posture", "scope", "steered_by", "takes_policy_directors")
+            "instructions_file", "posture", "scope", "steered_by", "takes_policy_directors",
+            "writing_skill")
 
 
 @pytest.mark.parametrize("links", [(), EVERY_LINK])

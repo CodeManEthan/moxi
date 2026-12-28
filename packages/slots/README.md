@@ -217,6 +217,17 @@ had in 10 s, or the server isn't answering yet.
 | `memory.pane_swap_mib` | 0 | in MiB. Above 0, every pane slots makes runs in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax; Linux with a systemd user manager only, and elsewhere a launch is refused, saying why. 0 runs panes as before |
 | `memory.pane_max_mib` | 0 | in MiB, that scope's MemoryMax: past it the kernel ends the pane's largest process. 0 sets none |
 
+`moxi doctor slots` suggests pane memory and swap limits on computers that can
+enforce them and explains how a capped session can affect the queue's memory gate.
+On native Windows it reports that slots cannot limit a pane.
+
+For a capped run, slots records the pane's scope, cgroup, start time and process ID.
+When the journal shows that the pane's own process reached its limit,
+`moxi slots show N` names `memory.pane_max_mib` and gives the limit the pane started with.
+A record for the pane's process at a group or machine limit, or a systemd-oomd record
+for the whole scope, gives that cause. A kill of another process in the pane leaves
+the ordinary end status.
+
 ## The Python API
 
 `moxi_slots.api`, which another module reaches through
