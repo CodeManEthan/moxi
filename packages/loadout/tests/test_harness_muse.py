@@ -72,6 +72,53 @@ def test_muse_uses_one_project_skill_location(project_skills, harnesses, relativ
         assert (target / place.MARK).is_file()
 
 
+@pytest.mark.parametrize("others", [(), ("claude",)])
+def test_muse_reads_codexs_configured_shared_project_dir(project_skills, others):
+    root, select = project_skills
+    shared = root / ".agents" / "skills" / "review"
+    codex = root / ".codex" / "skills" / "review"
+    config.set_value("moxi", "skills.form", "link", by="test")
+    config.set_value("loadout", "project_folders", {"codex": {"skills": ".agents/skills"}},
+                     by="test")
+    for include_muse in (False, True, False):
+        select("codex", *others, *(("muse",) if include_muse else ()))
+        installed = install.install()
+        assert installed.code == 0, installed.text()
+        for outcome in (installed, install.status()):
+            rows = _project_rows(outcome)
+            assert rows["codex"].state == "ok" and rows["codex"].target == str(shared)
+            if include_muse:
+                assert rows["muse"].state == "ok" and rows["muse"].target == str(shared)
+                assert rows["muse"].reason == f"muse reads this project skill at {shared}"
+        assert (shared / "SKILL.md").is_file()
+        assert not (shared / place.MARK).exists()
+        assert not codex.exists()
+        assert ledger.read()["placed"][place.target_key(shared)]["harness"] == "codex"
+        if others:
+            assert (root / ".claude" / "skills" / "review" / "SKILL.md").is_file()
+
+    config.unset("loadout", "project_folders", by="test")
+    assert install.install().code == 0
+    assert (shared / "SKILL.md").is_file() and (codex / "SKILL.md").is_file()
+    assert install.install().code == 0
+    assert not shared.exists() and (codex / "SKILL.md").is_file()
+
+
+def test_muse_and_codex_read_a_shared_project_dir_named_for_another_tool(project_skills):
+    root, select = project_skills
+    config.set_value("loadout", "project_folders", {"claude": {"skills": ".agents/skills"}},
+                     by="test")
+    select("claude", "codex", "muse")
+    shared = root / ".agents" / "skills" / "review"
+    installed = install.install()
+    assert installed.code == 0, installed.text()
+    for outcome in (installed, install.status()):
+        rows = _project_rows(outcome)
+        for harness_name in ("claude", "codex", "muse"):
+            assert rows[harness_name].state == "ok" and rows[harness_name].target == str(shared)
+    assert set(ledger.read()["placed"]) == {place.target_key(shared)}
+
+
 @pytest.mark.parametrize("toward_shared", [True, False])
 @pytest.mark.parametrize("obstacle", ["clear", "occupant", "cutoff", "scope", "lost-record",
                                       "update"])
@@ -136,9 +183,6 @@ def test_antigravity_keeps_one_shared_copy_for_all_three_project_skill_rows(
                         name="antigravity", presence_dirs=(), global_form=None))
     config.set_value("loadout", "project_folders", {
         "antigravity": {"skills": ".agents/skills"},
-        "codex": {"skills": ".codex/skills"},
-        "muse": {"skills": ".agents/skills"},
-        "pi": {"skills": ".pi/skills"},
     }, by="test")
     select("codex", "muse", "antigravity", "pi")
     target = root / ".agents" / "skills" / "review"

@@ -242,6 +242,8 @@ class Plan:
     #: The `project_folders` setting as `settings` reads it: per harness, `{skills,
     #: agents}`, each relative to a project's root.
     project_dirs: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: Harnesses with a project skill folder set by the user.
+    explicit_skill_dirs: frozenset[str] = frozenset()
     #: Project skill wants grouped by their physical project root and item name.
     project_skills: dict[tuple[Path, str], list[Want]] = field(default_factory=dict)
     #: The harnesses that aren't present, which get only the items that name them
@@ -364,15 +366,21 @@ def build(manifest: Manifest, machine, data: dict, *,
     Plans nothing yet (see `run`): a caller may write the generated files first. A harness
     in `absent` gets only the items that name it. `planned` gives the bytes the run will
     leave in a harness file that an agent's file depends on."""
-    from moxi import place
+    from moxi import config, place
+
+    from moxi_loadout.settings import PROJECT_DIRS
 
     rows, skipped = place.harnesses()
     # A harness the core's table has no folder for is loadout's own adapter row, and
     # its placements get an explicit destination (`harness.place_dir`).
     every = takes.names(rows)
     given = [h for h in every if h not in absent]
+    explicit = (machine.settings[PROJECT_DIRS]
+                if machine.settings.source(PROJECT_DIRS) != config.DEFAULT else {})
     plan = Plan(manifest, Path(machine.source), data, lines=list(skipped),
-                harnesses=every, table=rows, project_dirs=dict(machine.project_dirs), absent=absent,
+                harnesses=every, table=rows, project_dirs=dict(machine.project_dirs),
+                explicit_skill_dirs=frozenset(h for h, dirs in explicit.items() if "skills" in dirs),
+                absent=absent,
                 scope=scope, planned=planned or {})
     plan.lines += [r.line for r in manifest.refused]
     user_skills = set(manifest.user.names("skill"))
@@ -646,7 +654,7 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
 
     shared = root is not None and dest is not None \
         and dest.relative_to(root).parts[0] == ".agents"
-    form = "copy" if shared or (harness == "muse" and kind == "agent") else None
+    form = "copy" if kind == "agent" and (shared or harness == "muse") else None
     want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held, form=form,
                      root=Path(root) if held else None)
     if harness == "muse" and kind == "agent" and shared and _antigravity_present():
@@ -777,6 +785,9 @@ def _route_project_skills(plan: Plan) -> None:
         viable = [w for w in wants if w.item is not None]
         if not viable:
             continue
+        shared_key = place.target_key(shared)
+        named_shared = {w.harness for w in viable if w.harness in plan.explicit_skill_dirs
+                        and place.target_key(w.item.dest) == shared_key}
         later_copy = None
         native = {place.target_key(w.item.dest): w.item for w in viable
                   if w.harness in takes.MUSE_PROJECT_SKILL_DIRS}
@@ -787,12 +798,17 @@ def _route_project_skills(plan: Plan) -> None:
                 later_copy = path, source
                 break
         personal = _project_copy(plan, shared, name)
-        share = personal or any(w.harness == "antigravity" for w in viable) \
-            or (later_copy is None and any(w.harness == "muse" for w in viable))
+        has_native = later_copy is not None or bool(
+            named_shared.intersection(takes.MUSE_PROJECT_SKILL_DIRS))
+        copy_shared = any(w.harness == "antigravity" for w in viable) or (
+            not has_native and any(w.harness == "muse" for w in viable))
+        share = personal or bool(named_shared) or copy_shared
         carried = not share and _carried_shared_skill(plan, wants, shared)
         for want in viable:
             item = want.item
-            if carried and want.harness in takes.PROJECT_SHARED_SKILL_ALIASES:
+            automatic = want.harness not in plan.explicit_skill_dirs
+            alias = automatic and want.harness in takes.PROJECT_SHARED_SKILL_ALIASES
+            if carried and alias:
                 want.borrowed_skill = shared
                 want.carried = (replace(item, dest=shared),)
                 want.item = None
@@ -800,20 +816,18 @@ def _route_project_skills(plan: Plan) -> None:
                     want.inactive = borrowed.muse_skill_off(shared / "SKILL.md", root=root)
                 want.state, want.reason, want.code = _standing(want)
                 continue
-            use_shared = share and want.harness in takes.PROJECT_SHARED_SKILL_ALIASES
+            use_shared = (alias and share) or want.harness in named_shared
             if use_shared:
-                item = replace(item, dest=shared, form="copy")
+                item = replace(item, dest=shared, form="copy" if copy_shared else None)
                 if personal:
                     item = replace(item, source=shared, held=True, root=root)
-            elif want.harness == "muse":
+            elif automatic and want.harness == "muse":
                 dest, held = later_copy
                 item = replace(item, dest=dest, form=None)
                 if held:
                     item = replace(item, source=dest, held=True, root=root)
                 else:
                     item = replace(native[place.target_key(dest)], harness=want.harness)
-            elif item.dest == shared:
-                item = replace(item, dest=root / f".{want.harness}" / "skills" / name, form=None)
             if want.harness == "muse":
                 if personal and use_shared and not _project_copy(
                         plan, shared, name, description=True):
@@ -823,8 +837,9 @@ def _route_project_skills(plan: Plan) -> None:
                     want.item = None
                     continue
                 want.inactive = borrowed.muse_skill_off(item.dest / "SKILL.md", root=root)
-            if (use_shared and (want.harness == "codex" or personal)) \
-                    or (want.harness == "muse" and not use_shared):
+            reads_shared = use_shared and (personal or (alias and (
+                named_shared or want.harness == "codex")))
+            if reads_shared or (want.harness == "muse" and automatic and not use_shared):
                 want.borrowed_skill = item.dest
             want.item = item
 
@@ -877,6 +892,8 @@ def read_project_skill(plan: Plan, row: Row) -> Row:
         return row
     root = plan.roots.get(row.scope)
     if root is None:
+        return row
+    if row.harness in plan.explicit_skill_dirs:
         return row
     root = Path(root).resolve()
     shared = root / _SHARED_SKILLS / row.name
