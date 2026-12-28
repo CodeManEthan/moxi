@@ -1,5 +1,4 @@
-"""The lead_fleet row: off by default, refused without fleet, stamping fleet's variable
-on a launch, kept by a relaunch and a resume, and dropped by a fork."""
+"""A parsed fleet lead launch carries the lead's text once, on the channel it can use."""
 
 from __future__ import annotations
 
@@ -8,22 +7,43 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import catalog
+from launcher_fake_harness import Harness
+from moxi_launcher import api, catalog, presets, start_count, store
 from moxi_launcher.catalog import NeedsModule
-from moxi_launcher.compose import Context, claude, codex, common
 
 SID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
-LEAD = {"MOXI_FLEET_LEAD": "1"}
+LEAD_ENV = "MOXI_FLEET_LEAD"
+OWN = "Read the team's notes first."
 
 
-def everything(module: str) -> bool:
-    return True
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    Harness.on_path(tmp_path, monkeypatch)
+    monkeypatch.setattr(presets, "codex_host", lambda: "codex-host")
+    monkeypatch.setattr(presets, "opencode_host", lambda: "opencode-host")
+    monkeypatch.setattr(presets, "acp_host", lambda: "acp-host")
+    monkeypatch.setattr(presets, "acp_command", lambda harness, env=None: ("agent-acp",))
+    return tmp_path
 
 
-def ctx(**fields) -> Context:
-    base = {"request_id": "r2", "session_id": SID, "actor": "ann", "runs_dir": "/state/runs",
-            "moxi": "moxi"}
-    return Context(**{**base, **fields})
+@pytest.fixture
+def fleet():
+    return modules.load("fleet", interface=2).api
+
+
+def request_for(work, harness, *flags, lead=True):
+    words = ["--harness", harness, "--brief", "Go.", *flags]
+    if lead:
+        words.append("--lead-fleet")
+    parsed = catalog.parse(words, harness, off_posture=True)
+    return api.LaunchRequest(typed=parsed.values, extra=parsed.extra, cwd=str(work),
+                             session_id=SID if harness == "claude" else None,
+                             request_id="r1", actor="ann", from_cli=True, off_posture=True)
+
+
+def run_text(launch):
+    run_file = launch.instructions_file or launch.prompt_file
+    return run_file.text if run_file else ""
 
 
 def test_the_row_is_a_bool_off_by_default_needing_turns_and_fleet_and_dropped_by_a_fork():
@@ -32,44 +52,173 @@ def test_the_row_is_a_bool_off_by_default_needing_turns_and_fleet_and_dropped_by
     assert row.fork == "drop"
 
 
-def test_the_flag_sets_the_row_and_is_refused_without_fleet():
-    parsed = catalog.parse(["--lead-fleet"], "claude", available=everything)
-    assert parsed.values["lead_fleet"] is True
+def test_the_flag_is_refused_without_fleet():
+    available = lambda module: module != "fleet"  # noqa: E731 -- the parser's module lookup
     with pytest.raises(NeedsModule, match="fleet"):
-        catalog.parse(["--lead-fleet"], "claude",
-                      available=lambda module: module != "fleet")
-    assert "lead_fleet" not in catalog.offered("claude", lambda module: module != "fleet")
+        catalog.parse(["--lead-fleet"], "claude", available=available)
+    assert "lead_fleet" not in catalog.offered("claude", available)
 
 
-def test_on_it_stamps_fleets_variable_and_off_it_stamps_nothing():
-    assert common.option_stamps({"lead_fleet": True}) == {**LEAD, "MOXI_USAGE_CLI": "off"}
-    assert common.option_stamps({"lead_fleet": False}) == {"MOXI_USAGE_CLI": "off"}
-    assert common.option_stamps({}) == {"MOXI_USAGE_CLI": "off"}
+@pytest.mark.parametrize(("harness", "target", "mode"), [
+    ("claude", "terminal", "interactive"),
+    ("pi", "terminal", "interactive"),
+    ("opencode", "terminal", "host"),
+    ("copilot", "acp", "acp"),
+])
+def test_the_whole_lead_text_goes_between_identity_and_own_instructions(
+        rig, fleet, harness, target, mode):
+    instructions = rig / "seat.md"
+    instructions.write_text(OWN, encoding="utf-8")
+    request = request_for(rig, harness, "--target", target,
+                          "--instructions-file", str(instructions))
+    launch = api.preview(request)
+    assert launch.mode == mode
+    assert launch.values["lead_fleet"] is True
+    assert launch.env[LEAD_ENV] == fleet.LEAD_IN_INSTRUCTIONS
+
+    text = run_text(launch)
+    fleet_text = fleet.instructions()
+    assert text.count(fleet_text) == 1
+    before, after = text.split(fleet_text)
+    assert str(rig) in before
+    assert after.startswith(f"\n\n{OWN}")
+
+    turns = modules.load("turns", interface=start_count.TURNS_INTERFACE).api
+    preview = start_count.preview_request(turns, request, launch)
+    event = SimpleNamespace(env=preview.env)
+    from moxi_fleet import start
+
+    assert start.answer(event) is None
+    assert start.preview(preview) is None
+    event.env = {LEAD_ENV: "1"}
+    assert start.answer(event) == fleet.text(event.env)
+    [part] = start.preview(turns.PreviewRequest(harness, str(rig), env=event.env))
+    assert part.text == fleet.text(event.env)
 
 
-def test_a_replayed_row_for_a_fleet_removed_since_stamps_nothing(monkeypatch):
-    real = modules.load
-    monkeypatch.setattr(modules, "load", lambda name, **kw: (
-        SimpleNamespace(ok=False, api=None) if name == "fleet" else real(name, **kw)))
-    assert common.option_stamps({"lead_fleet": True}) == {"MOXI_USAGE_CLI": "off"}
+def test_codex_under_turns_host_keeps_the_start_row(rig, fleet, monkeypatch):
+    def unexpected(_env):
+        pytest.fail("a Codex host launch uses fleet's start row")
+
+    monkeypatch.setattr(fleet, "instructions", unexpected)
+    launch = api.preview(request_for(rig, "codex"))
+    assert launch.mode == "host"
+    assert launch.env[LEAD_ENV] == "1"
+    assert launch.launch_start.seat_text == ""
+    assert not [warning for warning in launch.warnings if "fleet" in warning]
 
 
-@pytest.mark.parametrize("fields", [{}, {"resume": True}, {"relaunched": True}],
-                         ids=["launch", "resume", "relaunch"])
-def test_a_launch_a_resume_and_a_relaunch_of_the_row_each_stamp_it(fields):
-    got = claude.compose({"harness": "claude", "cwd": "/work", "lead_fleet": True},
-                         ctx(**fields))
-    assert got.env["MOXI_FLEET_LEAD"] == "1"
-    # The recorded values keep the row, so the next replay stamps it again.
-    assert got.values["lead_fleet"] is True
+@pytest.mark.parametrize(("harness", "target", "mode"), [
+    ("codex", "headless", "exec"),
+    ("codex", "terminal", "interactive"),
+    ("opencode", "terminal", "interactive"),
+])
+def test_a_launch_with_no_channel_warns_and_keeps_the_start_stamp(
+        rig, harness, target, mode, monkeypatch):
+    monkeypatch.setattr(presets, "codex_host", lambda: None)
+    monkeypatch.setattr(presets, "opencode_host", lambda: None)
+    launch = api.preview(request_for(rig, harness, "--target", target))
+    assert launch.mode == mode
+    assert launch.env[LEAD_ENV] == "1"
+    assert launch.launch_start.seat_text == ""
+    [warning] = [warning for warning in launch.warnings if "fleet lead" in warning]
+    assert "moxi fleet show" in warning
 
 
-def test_a_codex_launch_stamps_it_too():
-    got = codex.compose({"harness": "codex", "cwd": "/work", "lead_fleet": True}, ctx())
-    assert got.env["MOXI_FLEET_LEAD"] == "1"
+@pytest.mark.parametrize("failure", ["raises", "empty", "blank", "older fleet"])
+def test_fleet_without_instructions_warns_and_falls_back(rig, fleet, failure, monkeypatch):
+    if failure == "older fleet":
+        load = modules.load
+
+        def older(name, *, interface=None):
+            if name == "fleet" and interface == 2:
+                return modules.Found(name="fleet", state=modules.BROKEN, interfaces={1})
+            return load(name, interface=interface)
+
+        monkeypatch.setattr(modules, "load", older)
+    else:
+        def instructions(_env):
+            if failure == "raises":
+                raise RuntimeError("fleet read failed")
+            return " " if failure == "blank" else ""
+
+        monkeypatch.setattr(fleet, "instructions", instructions)
+
+    launch = api.preview(request_for(rig, "claude", "--instructions", OWN))
+    assert launch.env[LEAD_ENV] == "1"
+    assert OWN in run_text(launch)
+    assert fleet.text() not in run_text(launch)
+    [warning] = [warning for warning in launch.warnings if "fleet" in warning]
+    assert "use fleet's start row" in warning
 
 
-def test_a_fork_drops_it():
-    got = catalog.forked("claude", {"harness": "claude", "cwd": "/work", "lead_fleet": True})
-    assert got["lead_fleet"] is False
-    assert "MOXI_FLEET_LEAD" not in common.option_stamps(got)
+def install_modules(monkeypatch, names):
+    installed, announced = modules.installed, modules.announced
+    entries = [modules.Entry(name, f"moxi-{name}", "1", f"moxi_{name}.module")
+               for name in names]
+    monkeypatch.setattr(modules, "installed", lambda: [*installed(), *entries])
+    monkeypatch.setattr(modules, "announced", lambda name: modules.Found(
+        name=name, state=modules.PRESENT, summary=f"Description of {name}.")
+        if name in names else announced(name))
+
+
+def test_relaunch_and_resume_read_new_modules(rig, fleet, monkeypatch):
+    request = request_for(rig, "claude")
+    original = api.preview(request)
+    assert "new-tool" not in run_text(original)
+    conn = store.connect()
+    try:
+        store.insert(conn, request_id="r1", by="ann", harness="claude", target="terminal",
+                     cwd=str(rig), values=original.values, argv=original.argv,
+                     env=original.env, posture="", session_id=SID)
+        row = store.get(conn, "r1")
+    finally:
+        conn.close()
+    install_modules(monkeypatch, ["new-tool"])
+    handoff = rig / "handoff.md"
+    handoff.write_text("Continue.", encoding="utf-8")
+    relaunch = api.preview(api.ReplayRequest(row, relaunch_of="r1", handoff=str(handoff)))
+    resume = api.preview(api.ReplayRequest(row, resume_of="r1", session_id=SID))
+    for launch in (relaunch, resume):
+        assert launch.env[LEAD_ENV] == fleet.LEAD_IN_INSTRUCTIONS
+        assert run_text(launch).count(fleet.instructions()) == 1
+        assert "- new-tool: Description of new-tool." in run_text(launch)
+
+
+def test_the_start_count_keeps_thirty_more_module_lines_whole_and_once(
+        rig, fleet, real_start_count, monkeypatch):
+    names = [f"sample-{i:02}" for i in range(30)]
+    install_modules(monkeypatch, names)
+    request = request_for(rig, "claude")
+    launch = api.preview(request)
+    text = run_text(launch)
+    assert text.count(fleet.instructions()) == 1
+    for name in names:
+        assert f"- {name}: Description of {name}." in text.splitlines()
+
+    cost, problem = api.start_count(request, launch).counted()
+    assert problem is None
+    [counted] = [row for row in cost.rows if row.name == "launcher" and row.route == "launch"]
+    assert not counted.is_cut
+    assert counted.chars == counted.uncut_chars == len(text)
+    assert not [row for row in cost.rows if row.name == "fleet" and row.chars]
+
+
+def test_switching_the_start_row_off_still_carries_the_instructions(rig, fleet):
+    request = request_for(rig, "claude", "--start-text-off", "fleet")
+    launch = api.preview(request)
+    assert launch.env[LEAD_ENV] == fleet.LEAD_IN_INSTRUCTIONS
+    assert fleet.instructions() in run_text(launch)
+
+
+def test_a_launch_without_the_row_and_a_fork_leave_out_fleet(rig):
+    ordinary = api.preview(request_for(rig, "claude", lead=False))
+    assert LEAD_ENV not in ordinary.env
+    lead = api.preview(request_for(rig, "claude"))
+    assert catalog.forked("claude", lead.values)["lead_fleet"] is False
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "grok", "muse"])
+def test_harnesses_that_do_not_offer_the_row_refuse_it(rig, harness):
+    with pytest.raises(NeedsModule, match="lead.fleet"):
+        request_for(rig, harness)
