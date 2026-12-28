@@ -1,0 +1,22 @@
+{
+  "tip": "71833d591dfecbde71010376efc9f825e42ca983",
+  "base": "e6a1353eda63115e5eb8fdd6fa227ad8ae4bb91f",
+  "command": "uv run --locked moxi-dev check --base e6a1353eda63115e5eb8fdd6fa227ad8ae4bb91f",
+  "exit": 1,
+  "packages": {
+    "comms": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/comms/tests/test_reconnect_mail.py::test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text[opencode]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "comms": 76
+  },
+  "duration_s": 1317,
+  "notes": "comms: 1 failed, 9020 passed, 76 skipped; the one failure passed its rerun alone (flaky). git 2.43.0 (git-core PPA blocked); check exit 1 is from that flaky failure only.",
+  "failure_text": {
+    "packages/comms/tests/test_reconnect_mail.py::test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text[opencode]": "    \n>       assert wait_until(lambda: \"LOW-HELD\" in (shown()[\"digest\"] or \"\"), LIVE_S), \\\n            \"explain shows the text that went in\"\nE       AssertionError: explain shows the text that went in\nE       assert False\nE        +  where False = wait_until(<function test_a_lower_message_in_after_a_higher_copy_reads_delivered_and_keeps_its_text.<locals>.<lambda> at 0x7f453e5e76a0>, 30.0)\n\ntests/test_reconnect_mail.py:1380: AssertionError"
+  }
+}
