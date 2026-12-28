@@ -300,20 +300,21 @@ def test_the_handoff_given_to_this_launch_counts_as_picked(held):
     assert shown is None and real_lines(launch_start(), handoff=str(given)) is None
 
 
-def test_more_handoffs_of_other_seats_than_are_shown(held):
-    write_handoff("lead", "2026-11-07")
-    for n in range(handoffs.OTHERS_SHOWN + 2):
-        write_handoff(f"seat{n}", f"2026-10-{10 + n}")
-    shown = note_text(preview_of(launch_start()), "waiting handoffs")
-    assert shown == real_lines(launch_start())
-    assert shown.splitlines()[-1] == "\u2026 and 2 more"
+def test_the_start_count_shows_only_the_seats_own_pointer(held):
+    date = "2026-11-07"
+    own = write_handoff("lead", date)
+    write_handoff("planner", date)
+    expected = handoffs.pointer(handoffs.Handoff(own, date, 1))
+    assert note_text(preview_of(launch_start()), "waiting handoffs") == expected
+    assert real_lines(launch_start()) == expected
 
 
-def test_a_launch_with_no_key_sees_every_waiting_handoff_as_another_seats(held):
-    write_handoff("lead", "2026-11-07")
-    keyless = launch_start(preset_kind=None, preset_name=None)
-    shown = note_text(preview_of(keyless), "waiting handoffs")
-    assert shown == real_lines(keyless) and shown.startswith("Another seat's handoff:")
+@pytest.mark.parametrize("start", [launch_start(), launch_start(preset_kind=None,
+                                                               preset_name=None)])
+def test_the_start_count_leaves_out_handoffs_waiting_for_other_seats(held, start):
+    write_handoff("planner", "2026-11-07")
+    assert note_text(preview_of(start), "waiting handoffs") is None
+    assert real_lines(start) is None
 
 
 @pytest.mark.parametrize("how", ["headless", "fork", "relaunch"])
@@ -332,7 +333,7 @@ def test_a_bad_key_is_not_logged_again(held, caplog):
     write_handoff("lead", "2026-11-07")
     caplog.set_level("DEBUG")
     parts = preview_of(launch_start(identity="no good"))
-    assert note_text(parts, "waiting handoffs").startswith("Another seat's handoff:")
+    assert note_text(parts, "waiting handoffs") is None
     assert not [r for r in caplog.records if r.name.startswith("moxi.launcher")]
 
 

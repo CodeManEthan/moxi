@@ -1403,8 +1403,8 @@ program on the start list still runs; only its text stays out. The others share 
 - A fork, a resume and a relaunch keep the list. A launch made inside a session never
   takes that session's list.
 - An agent without comms' text isn't told that other agents' messages are information, not
-  orders. Leave `machines` on unless `remote` is on the start list, since remote's text
-  then tells the agent how to use a test machine.
+  orders. Leave `machines` on for an agent that should know your machines and how to run
+  a check on one.
 
 The row needs no module and is stamped on every harness, under turns'
 `START_TEXT_OFF_ENV` (interface 15). `moxi launcher preview` says what is off, or that the
@@ -2245,9 +2245,8 @@ handoff:
 
     Handoff waiting: <path> (<date>). Read it before other work, then run: moxi launcher handoff take <path>
 
-then shown one line for each other seat's waiting handoff in the same folder (newest
-first, at most 5, then how many more). A session with no key gets only those lines.
-Showing a handoff picks nothing, so the pointer comes back at every start of the seat
+A session with no waiting handoff of its own gets no pointer. Showing a handoff picks
+nothing, so the pointer comes back at every start of the seat
 until the handoff is taken, given to a launch, or a newer handoff of the key is. A handoff
 given to a launch that ended `failed` still waits. A handoff an older launcher marked as
 shown stays picked. To place the launcher's `moxi-handoff` skill for Claude Code and
