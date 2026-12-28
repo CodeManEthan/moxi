@@ -1,0 +1,19 @@
+{
+  "tip": "83f5b04e27289a79309dfeb233b3589efe57f0b4",
+  "base": "2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "command": "uv run --locked moxi-dev check --base \"2dbba37c86cf6ade5350fac62686fef6db8a4c91\"",
+  "exit": 0,
+  "packages": {
+    "moxi": "passed",
+    "moxi-dev": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 254,
+    "moxi-dev": 17
+  },
+  "duration_s": 524,
+  "notes": "All static steps and both suites passed (moxi 8026 passed, moxi-dev 3233 passed). git 2.43.0 here (git-core PPA blocked), so repo's git-dependent tests may have skipped; Chromium linked from /opt/pw-browsers (1243 as 1248)."
+}
