@@ -261,15 +261,15 @@ def test_a_settings_file_that_does_not_parse_is_not_asked_about(spawned, setting
     assert "auto memory" not in said.lower()
 
 
-def test_an_update_asks_nothing_and_changes_nothing(spawned, settings_file, person):
-    from moxi import _settle, modules
-
+def test_an_update_asks_nothing_and_changes_nothing(spawned, settings_file, person,
+                                                    monkeypatch):
     write_settings(settings_file, {"autoMemoryEnabled": True, "theme": "dark"})
     before = bytes_of(settings_file)
     shown = person("n")
     assert run()[0] == 0 and shown == [QUESTION]
-    _settle.record_setup("memory", "0.1.2")      # as the install does once setup returned 0
-    assert modules.setup_ran("memory")
+    # The install records a setup that returned 0; `test_install_question.py` goes through
+    # a real one.
+    monkeypatch.setattr("moxi.modules.setup_ran", lambda module: module == "memory")
     shown = person("y")
     code, said = run()
     assert code == 0 and shown == []

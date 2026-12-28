@@ -956,7 +956,7 @@ def _auto_memory(args, out, prog: str) -> int:
               f"{exc.strerror or exc}", file=sys.stderr)
         return codes.ERROR
     key = setup.AUTO_MEMORY_KEY
-    if on and os.environ.get(setup.AUTO_MEMORY_ENV):
+    if on and setup.off_by_variable(os.environ):
         file = (f"{key} is true in {written}" if changed else
                 f"{written} doesn't turn it off, and nothing was changed")
         print(f"Claude Code's auto memory stays off while {setup.AUTO_MEMORY_ENV} is set in "

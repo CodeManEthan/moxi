@@ -257,9 +257,15 @@ def _load(path: str) -> dict | None:
     return parsed
 
 
+def off_by_variable(env: Mapping[str, str]) -> bool:
+    """Whether `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set in `env`, which keeps Claude
+    Code's auto memory off whatever its settings file says."""
+    return bool(env.get(AUTO_MEMORY_ENV))
+
+
 def auto_memory_on(env: Mapping[str, str], data: dict | None) -> bool:
     """Whether Claude Code's auto memory is on for these settings and this environment."""
-    if env.get(AUTO_MEMORY_ENV):
+    if off_by_variable(env):
         return False
     return not (data is not None and data.get(AUTO_MEMORY_KEY) is False)
 
@@ -513,5 +519,6 @@ __all__ = ["AUTO_MEMORY_DISABLE_LINE", "AUTO_MEMORY_ENABLE_LINE", "AUTO_MEMORY_E
            "SETUP_LINE",
            "STATUS_LINE", "TIMER_LINE", "TURNED_OFF", "TURNS_CODEX_CLIENT", "UNSET_IMPORT_LINE",
            "Unreadable", "auto_memory", "auto_memory_on", "first_ingest",
-           "imported_lines", "retention_lines", "roots", "set_auto_memory", "settle", "setup",
+           "imported_lines", "off_by_variable", "retention_lines", "roots", "set_auto_memory",
+           "settle", "setup",
            "teardown", "timer_lines", "write_auto_memory"]
