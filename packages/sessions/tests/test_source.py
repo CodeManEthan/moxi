@@ -13,11 +13,12 @@ from moxi_dev.testing import toml_string
 from conftest import write_config
 from moxi_sessions.opencode import Snapshot
 from moxi_sessions.shape import UNKNOWN
+from moxi_sessions import retention
 from moxi_sessions.source import (
-    HEAD_LINES, Header, Source, claude_head_name, claude_header, claude_named_head,
-    codex_head, codex_header,
+    ARCHIVE, HEAD_LINES, LIVE, Header, Source, claude_head_name, claude_header,
+    claude_named_head, codex_head, codex_header,
     codex_root, file_header, opencode_header, opencode_root, root,
-    root_origin, sidecar_labels, unpack)
+    root_origin, roots, sidecar_labels, unpack)
 from moxi_sessions.testing import ClaudeTranscript, CodexRollout, OpenCodeDb
 from moxi_sessions.testing.claude import START
 from moxi_sessions.testing.codex import write_imports
@@ -288,3 +289,106 @@ def test_a_configured_root_wins_and_says_where_it_came_from(own_config, tmp_path
     assert origin.configured and origin.path == tmp_path / "rollouts"
     assert root("codex") == tmp_path / "rollouts"
     assert origin.as_dict()["source"] == "config"
+
+
+# --- the default folder beside the one the shell names -----------------------------------
+
+#: A harness, its home variable, its default folder and its root under a folder.
+DEFAULTS = [("claude", "CLAUDE_CONFIG_DIR", ".claude", "projects"),
+            ("codex", "CODEX_HOME", ".codex", "sessions")]
+
+
+@pytest.fixture
+def shell_home(tmp_path, monkeypatch, own_config):
+    """A home of the test's own, no harness variable set, and sessions' config empty."""
+    from moxi_sessions import archives
+
+    home = tmp_path / "shell-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    archives.forget()
+    yield home
+    archives.forget()
+
+
+def kinds(harness: str) -> list[tuple[Path, str]]:
+    return [(found.path, found.held_in) for found in roots(harness)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_the_live_folders_are_the_same_with_the_variable_set_and_unset(
+        shell_home, monkeypatch, harness, variable, default, part):
+    from moxi import config as core_config
+
+    default_root = shell_home / default / part
+    default_root.mkdir(parents=True)
+    listed = shell_home / "listed-account"
+    core_config.set_value("moxi", "accounts", [
+        {"id": "listed", "harness": harness, "name": "Listed", "home": str(listed),
+         "default": True}], by="test")
+    unset = kinds(harness)
+    assert unset == [(default_root, LIVE), (listed / part, LIVE)]
+    monkeypatch.setenv(variable, str(listed))
+    assert kinds(harness) == [(listed / part, LIVE), (default_root, LIVE)]
+    elsewhere = shell_home / "named-by-the-shell-alone"
+    monkeypatch.setenv(variable, str(elsewhere))
+    assert kinds(harness) == [(elsewhere / part, LIVE), (listed / part, LIVE),
+                              (default_root, LIVE)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_the_default_folder_named_as_an_archive_stays_live_with_the_variable_set(
+        shell_home, own_config, monkeypatch, harness, variable, default, part):
+    default_root = shell_home / default / part
+    default_root.mkdir(parents=True)
+    drive = shell_home / "drive" / part
+    write_config(own_config, f"[{harness}]\narchives = "
+                             f"[{toml_string(drive)}, {toml_string(default_root)}]\n")
+    unset = kinds(harness)
+    assert unset == [(default_root, LIVE), (drive, ARCHIVE)]
+    other = shell_home / "other-account"
+    monkeypatch.setenv(variable, str(other))
+    assert kinds(harness) == [(other / part, LIVE), (default_root, LIVE), (drive, ARCHIVE)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_a_root_the_config_names_adds_no_default_folder(
+        shell_home, own_config, monkeypatch, harness, variable, default, part):
+    (shell_home / default / part).mkdir(parents=True)
+    named = shell_home / "named" / part
+    write_config(own_config, f"[{harness}]\n{part} = {toml_string(named)}\n")
+    monkeypatch.setenv(variable, str(shell_home / "other-account"))
+    assert kinds(harness) == [(named, LIVE)]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_a_default_folder_that_does_not_exist_is_no_root_beside_the_variables(
+        shell_home, monkeypatch, harness, variable, default, part):
+    other = shell_home / "other-account"
+    monkeypatch.setenv(variable, str(other))
+    assert kinds(harness) == [(other / part, LIVE)]
+    env = {"HOME": str(shell_home), "USERPROFILE": str(shell_home), variable: str(other)}
+    assert [found for found, _ in retention.account_envs(harness, env)] == [other]
+
+
+@pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
+def test_retention_reads_the_default_folder_beside_the_one_the_variable_names(
+        shell_home, own_config, harness, variable, default, part):
+    env = {"HOME": str(shell_home), "USERPROFILE": str(shell_home)}
+    other = shell_home / "other-account"
+    other.mkdir()
+    assert [found for found, _ in retention.account_envs(harness, env)] == [
+        shell_home / default]
+    named = {**env, variable: str(other)}
+    (shell_home / default).mkdir()
+    found = retention.account_envs(harness, named)
+    assert [config_dir for config_dir, _ in found] == [other, shell_home / default]
+    assert variable not in found[1][1] and found[0][1][variable] == str(other)
+    answers = [item for item in retention.retention(named) if item.harness == harness]
+    assert len(answers) == 2 and not answers[1].warn
+    assert f"({shell_home / default})" in answers[1].brief
+    write_config(own_config, f"[{harness}]\n{part} = {toml_string(shell_home / 'named')}\n")
+    assert [config_dir for config_dir, _ in retention.account_envs(harness, named)] == [other]
