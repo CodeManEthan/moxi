@@ -760,7 +760,7 @@ folders too but on Windows, which keeps no read-only bit on a folder.
 
 | row | ok | otherwise |
 |---|---|---|
-| `root` | the notes folder, a git work tree's top | `off` for a folder notes leaves alone; `warn` when missing before setup; `fail` when missing after setup or when Git registrations can't be read |
+| `root` | the notes folder, a git work tree's top | `off` for a folder notes leaves alone; `warn` when missing before setup, when it is no git repo, or when it is inside one below its top (snapshots and gates off); `fail` when missing after setup or when Git registrations can't be read |
 | `snapshot` | a trigger is on, and the saved spec equals notes' config | `off` with `snapshot.session_end` and the timer both off; `warn` when the saved spec differs or none is saved |
 | `gates` | both gates registered and enabled in the notes repo | `fail` when either is missing or disabled |
 | `filter` | under redact: the driver, its attribute and its interpreter in place, not required | `fail` when one is missing under redact; `warn` for `required = true`, a driver written for another interpreter, or leftovers under leave-out |
@@ -768,8 +768,10 @@ folders too but on Windows, which keeps no read-only bit on a folder.
 | `topics` | with projects: every topic's folder exists and holds no `.git` | `warn` for a missing folder or a `.git` in one; `off` without projects |
 | `exports` | every export row keeps its rules and its clone is on `origin`'s default branch; each row's last push and last landing | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"), while a row has waiting items from cloud sessions or its last landing failed, and when `export.auto_land` is on, `snapshot.timer` off and a row has pushed; `off` with no rows |
 
-When the folder is missing and setup has never run, run `moxi install notes`. If setup
-has run, make the folder again or set another root, then run `moxi notes setup`.
+The fix for each setup row is `moxi notes setup`. When the folder is missing and
+setup has never run, run `moxi install notes`. If setup has run, make the folder
+again or set another root, then run `moxi notes setup`, which also fixes a folder
+that is no git repo, or that is inside one below its top.
 
 ## Settings
 
