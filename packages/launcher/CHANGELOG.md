@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
+  fleet lead text with the seat's own instructions. The launcher warns if it has
+  no way to deliver the text.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.

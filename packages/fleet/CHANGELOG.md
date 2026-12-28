@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fleet offers the full lead text to the launcher on interface 2. The start row
+  and its preview stay silent when the launcher's instructions carry the text.
 - fleet answers turns' start count (the group `moxi.turns.start_previews`, turns'
   interface 16): `moxi_fleet.start.preview` gives the lead's start text, built as the
   start row builds it, for a launch whose `lead_fleet` setting is true or, without that
