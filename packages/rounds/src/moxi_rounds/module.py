@@ -65,7 +65,8 @@ OPTIONAL = {
                 "queue was not read.",
 }
 GATED = {}
-#: The install's question: whether to turn on the watched-paths guard.
+#: The install's choice: the watched-paths guard's switch, which the install settles, off
+#: by default, and lists, asking nothing.
 QUESTIONS = {
     "watched_paths_guard.enabled": "the watched-paths guard (one line after an agent "
                                    "writes a file a project's watched_paths name, with "

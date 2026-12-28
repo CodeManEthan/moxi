@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The guard's docs say the install settles the watched-paths switch, off by default, and
+  lists it, asking nothing.
 - Rounds can be pinned on Home's left side. The `round-pin` component, the kind of pin
   `round` keyed by `<project>/<slug>`, offers the shell's finder the open rounds, then
   the closed ones, and draws a pinned round's row: its step and that step's state as the
