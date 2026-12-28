@@ -129,9 +129,11 @@ and `moxi loadout status` says what has drifted.
    If you pasted an older copy of the shared text into your own `CLAUDE.md`,
    remove it or turn off Grok's reading of Claude's instructions, because Loadout
    can't recognize that copy and Grok reads it alongside the current text.
-   Muse reads its own `AGENTS.md` first, even if that file is empty. Adding the file
-   can replace the personal instructions Muse previously read from Claude Code or
-   Codex. Muse counts your text, Loadout's text and the markers after escaping, in
+   Muse reads its own `AGENTS.md` first, even if that file is empty. Before adding it,
+   Loadout warns if Muse will stop reading your text in the first file it finds among
+   Muse's `CLAUDE.md`, `~/.claude/CLAUDE.md` and Codex's `AGENTS.md` (including
+   `CODEX_HOME`), skipping the last two if `context.foreign_personal_rules` is false.
+   Muse counts your text, Loadout's text and the markers after escaping, in
    UTF-8 bytes. The usable budget for the global file is 31,727 bytes in an untrusted
    folder and 65,263 in a trusted one. A project's `AGENTS.md` comes second and shares
    the trusted folder's budget. Muse leaves `@` imports as text.

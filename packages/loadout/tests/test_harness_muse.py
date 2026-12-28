@@ -372,18 +372,68 @@ def test_muse_global_empty_text_does_not_shadow_the_fallback(loadout, mode):
 
 
 @pytest.mark.parametrize("mode", ["managed", "if-absent"])
-@pytest.mark.parametrize("own", [None, "AGENTS.md", "CLAUDE.md", "switch"])
-def test_muse_warns_when_new_global_text_replaces_a_read_claude_fallback(loadout, mode, own):
-    _settings({"context": {"foreign_personal_rules": False}} if own == "switch" else {})
+@pytest.mark.parametrize(("own", "claude", "foreign", "expected"), [
+    (None, "mine", True, "claude"),
+    (None, None, True, "codex"),
+    ("CLAUDE.md", "mine", True, "muse"),
+    ("CLAUDE.md", "mine", False, "muse"),
+    ("AGENTS.md", "mine", True, None),
+    ("empty", "mine", True, None),
+    (None, "", True, None),
+    (None, "mine", False, None),
+    (None, None, False, None),
+])
+def test_muse_warns_only_about_the_first_global_fallback(
+        loadout, monkeypatch, tmp_path, mode, own, claude, foreign, expected):
+    _settings({"context": {"foreign_personal_rules": foreign}})
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "alternate-codex"))
     target = _global(loadout, mode, "Shared\n")
-    claude = paths.home() / ".claude" / "CLAUDE.md"
-    claude.parent.mkdir(parents=True, exist_ok=True)
-    claude.write_bytes(b"My instructions\n")
-    if own and own.endswith(".md"):
-        target.with_name(own).touch()
+    files = {"muse": target.with_name("CLAUDE.md"),
+             "claude": paths.home() / ".claude" / "CLAUDE.md",
+             "codex": harness.global_file("codex")}
+    files["codex"].parent.mkdir(parents=True, exist_ok=True)
+    files["codex"].write_text("My Codex instructions\n", encoding="utf-8")
+    if claude is not None:
+        files["claude"].parent.mkdir(parents=True, exist_ok=True)
+        files["claude"].write_text(claude, encoding="utf-8")
+    if own == "CLAUDE.md":
+        files["muse"].write_text("My Muse instructions\n", encoding="utf-8")
+    elif own == "empty":
+        files["muse"].touch()
+    elif own == "AGENTS.md":
+        target.touch()
+    before, applied = install.status(), install.install()
+    for result in (before, applied, install.status(), install.install()):
+        warnings = [line for level, line in result.global_lines
+                    if level == "warn" and "Muse stops reading" in line]
+        if expected is not None and (result is before or result is applied):
+            assert len(warnings) == 1
+            assert str(files[expected]) in warnings[0]
+            assert all(str(file) not in warnings[0] for name, file in files.items()
+                       if name != expected)
+        else:
+            assert warnings == []
+
+
+@pytest.mark.parametrize("source", ["claude", "codex"])
+@pytest.mark.parametrize("personal", [False, True])
+def test_muse_global_warning_ignores_only_managed_text(loadout, monkeypatch, source, personal):
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    _global(loadout, "managed", "Shared\n")
+    assert install.install().code == 0
+    files = {name: harness.global_file(name) for name in ("claude", "codex")}
+    fallback = files[source]
+    if source == "codex":
+        files["claude"].unlink()
+    if personal:
+        with fallback.open("a", encoding="utf-8") as fh:
+            fh.write("\nMy instructions\n")
+    _settings({})
     for result in (install.status(), install.install()):
-        assert any("Muse stops reading" in line and str(claude) in line
-                   for _, line in result.global_lines) == (own is None)
+        warnings = [line for _, line in result.global_lines if "Muse stops reading" in line]
+        assert len(warnings) == int(personal)
+        if personal:
+            assert str(fallback) in warnings[0]
 
 
 @pytest.mark.parametrize("size_bytes, limits", [

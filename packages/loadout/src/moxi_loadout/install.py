@@ -208,7 +208,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
         sourced = [(_muse_global_row(r, plan.manifest.global_file), src) for r, src in sourced]
         if any(r.harness == "muse" and r.kind == "global"
                and r.state == "missing" for r, _ in sourced):
-            if fallback := _muse_claude_fallback(plan.ledger):
+            if fallback := _muse_personal_fallback(plan.ledger):
                 line = _muse_global_warning(fallback)
                 run.global_lines.append(("warn", line))
                 run.lines.append(line)
@@ -410,29 +410,41 @@ def _muse_global_row(row: Row, source: Path | None) -> Row:
         if reason else row
 
 
-def _muse_claude_fallback(data: dict) -> Path | None:
-    """Claude's personal text that Muse reads until it has a global file of its own."""
+def _muse_personal_fallback(data: dict) -> Path | None:
+    """The first file Muse reads without AGENTS.md, if it holds personal text."""
     from moxi import place
 
     target = hz.global_file("muse")
-    if target.exists() or target.with_name("CLAUDE.md").exists():
+    if target.exists():
         return None
-    claude = borrowed.source_file("muse", "global")
-    if claude is None or any(str(p.path) == place.target_key(claude) and p.state != "modified"
-                             for p in place.status(planner.OWNER)):
+    candidates = [target.with_name("CLAUDE.md")]
+    candidates.extend(hz.global_file("codex") if rule.owner == "codex"
+                      else hz._home(None) / rule.path.removeprefix("~/")
+                      for rule in borrowed.sources("muse", "global"))
+    fallback = next((path for path in candidates if path.is_file()), None)
+    if fallback is None:
+        return None
+    key = place.target_key(fallback)
+    if any(str(p.path) == key and p.state != "modified" for p in place.status(planner.OWNER)):
         return None
     try:
-        text = globalfile.read(claude)
+        text = globalfile.read(fallback)
     except (OSError, UnicodeDecodeError):
         return None
-    managed = {r.get("written") for r in data.get("entries", ())
-               if r.get("file") == str(claude) and r.get("kind") == "global-line"
-               and not r.get("prior")}
-    return claude if any(line.strip() and line not in managed for line in text.splitlines()) else None
+    lines = set()
+    for record in data.get("entries", ()):
+        if record.get("file") != str(fallback) or record.get("prior"):
+            continue
+        written = record.get("written")
+        if record.get("kind") == "global-line":
+            lines.add(written)
+        elif record.get("kind") == "global-block" and isinstance(written, str):
+            text = text.replace(written.replace("\r\n", "\n"), "", 1)
+    return fallback if any(line.strip() and line not in lines for line in text.splitlines()) else None
 
 
-def _muse_global_warning(claude: Path) -> str:
-    return f"Muse stops reading your text in {claude} once {hz.global_file('muse')} is in place"
+def _muse_global_warning(fallback: Path) -> str:
+    return f"Muse stops reading your text in {fallback} once {hz.global_file('muse')} is in place"
 
 
 def _check_placed(plan: planner.Plan, git: ignores.Git) -> list[str]:
@@ -705,7 +717,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     ran: list[entries.Run] = []
     # Asked once, before anything is written: what the run writes shows no harness.
     absent = _absent(data)
-    muse_fallback = (_muse_claude_fallback(data) if "muse" not in absent
+    muse_fallback = (_muse_personal_fallback(data) if "muse" not in absent
                      and found.global_mode != "off" and scope.covers(USER, "global", "global")
                      else None)
 
