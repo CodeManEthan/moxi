@@ -91,8 +91,9 @@ pass still writes its record, then exits non-zero, so its own run line reads as 
 **An unread keep-warm cache.** Every pass also reads the newest session of each live
 launch keep-warm is on for, at the time of that read. A request stamped after the pass
 began, and not after the read, is not a future stamp; a clock that stepped back still
-is. An unknown read, or cache's API not loading, opens and tells the unread spell that
-`keepwarm.unread` keeps in the launch log. A successful read closes the spell. A Codex
+is. An unknown read, or cache's API not loading, records an unread spell. The first
+pass of a spell tells nobody; a later pass that still can't read the session tells it
+once, through `keepwarm.unread`. A successful read closes the spell. A Codex
 session is read with a read-only drift store, as the keep-warm ask reads it, so a model
 on a measured row reads warm or cold here too. A plain harness and a launch keep-warm is
 off for are not read. A dry run says the tells the fault would make
@@ -1848,10 +1849,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "cold with work out, whether keep-warm can't read a session's "
                     "cache, whether a launch runs on a model usage can't price, and "
                     "whether a launch's session is 10 points past this machine's safety "
-                    "limit on context, and tell each once. The last three are told with "
-                    "watch.enabled on or off. With usage's prices.fetch_unknown on, "
-                    "usage then fetches the price table for a model it can't price, at "
-                    "most once a day.")
+                    "limit on context, and tell each once. An unread keep-warm cache is "
+                    "recorded on its first pass and told on the next pass of that spell. "
+                    "The last three are told with watch.enabled on or off. With usage's "
+                    "prices.fetch_unknown on, usage then fetches the price table for a "
+                    "model it can't price, at most once a day.")
     parser.add_argument("--dry-run", action="store_true",
                         help="read and print what would be told; write and send nothing")
     args = parser.parse_args(argv)

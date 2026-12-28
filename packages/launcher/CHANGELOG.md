@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A watch pass reads each keep-warm session at the time of that read, so a request made
+  while the pass runs is not a future stamp. An unread cache is recorded on the first
+  pass and told to the launch's directors and the operator on the next pass that still
+  can't read it, once per spell.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits
