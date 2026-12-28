@@ -25,7 +25,6 @@
   saved agent's side sheet shows the same part under its Preset group, in place of the
   Start texts left out row, and follows the tool set there. Options and a child
   preset's sheet keep that row.
-  estimate. Saving the agent keeps your switch choices even while the count runs.
 - The doctor's scratch scan starts alongside the harness help checks. When it
   misses its deadline, the other rows still come and the scratch row asks you to retry.
 
