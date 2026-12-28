@@ -1,0 +1,24 @@
+{
+  "tip": "3983a1bda02ff9a742cb8e1e80c935e3bcb2e99a",
+  "base": "3de65cce48cae60957fc2f49d0b3d6e9dae910fc",
+  "command": "uv run --locked moxi-dev check --base 3de65cce48cae60957fc2f49d0b3d6e9dae910fc",
+  "exit": 1,
+  "packages": {
+    "sessions": "passed",
+    "memory": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/memory/tests/test_old_sessions.py::test_an_unfinished_walk_pauses_turn_walks_for_an_hour[3300-3600-2]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37,
+    "memory": 9
+  },
+  "duration_s": 1046,
+  "failure_text": {
+    "packages/memory/tests/test_old_sessions.py::test_an_unfinished_walk_pauses_turn_walks_for_an_hour[3300-3600-2]": "        ticks = time.monotonic()\n        monkeypatch.setattr(ingest, \"time\",\n                            SimpleNamespace(time=lambda: now, monotonic=lambda: ticks))\n        run()\n        assert first_read() == \"0\"\n        now += wall_elapsed_s\n        ticks += elapsed_s\n        turn = Chat(\"claude\", moment_past + 60).say(\"turnword\")\n        run(\"turn\", \"claude\", turn.sid)\n>       assert len(root_offline) == tries\nE       AssertionError: assert 1 == 2\nE        +  where 1 = len(['codex'])\n\ntests/test_old_sessions.py:574: AssertionError"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248 for Playwright. Check exit 1 came only from one memory test that passed its rerun alone (flaky); memory not capped (no systemd user manager)."
+}
