@@ -88,7 +88,14 @@ package name stops it there, before any step runs. Then, in order:
    static steps' allow files `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`,
    and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's generated
    `build-stamp.txt` picks nothing. Any other root path, the web toolchain's other files
-   and a root file added later among them, picks every package. No dependent is added.
+   and a root file added later among them, picks every package.
+
+   The default scoped check also picks test files of dependents whose suites are outside
+   the pick above. It reads the files and their test helpers for imports, distribution
+   names, and `touches` marks that match the change (`moxi_dev.readers`). The core and
+   moxi-dev add no files. The finder leaves out `conftest.py` and browser test files.
+   A read the source does not show stays with the merge queue's wider check, along with
+   the core's dependents and other packages' browser tests.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but `CHECK_TABLE`, a file no step reads,
@@ -238,14 +245,20 @@ package name stops it there, before any step runs. Then, in order:
    check sweeps what earlier runs left in memory or in the short roots
    (`moxi_dev.temp.sweep`) at its start, after each suite's pytest returns and at its
    end, and prints a line for each sweep that removed something.
+
+   After the touched suites, each dependent package's added files run in one session
+   with the same workers and bound. The check prints each file and why it ran. The
+   sessions run even when the touched suites stand on earlier passes.
 8. Read each suite's durations (the kit writes them), keep the commit's record and find
-   the newest record on `main` to compare with (`moxi_dev.durations`).
+   the newest record on `main` to compare with (`moxi_dev.durations`). Sessions of added
+   files earn no package pass and contribute no commit durations.
 9. Print one summary line, the last line of the output: the commit, the packages (with a
    list, then `skipped <package>@<commit>` for each package that stood, or `skipped
    none`), the lock, tag, reference, name, Ruff, release, pronoun, machine-text,
    shown-time, read, stamp, web, sync, starts and lint results, each package's tests and
    seconds (and `without its browser tests` where
-   Chromium couldn't start), `timed held <n>` with the number of timed tests the suites
+   Chromium couldn't start), the added sessions' results and seconds under `readers:`
+   when any ran, `timed held <n>` with the number of timed tests the suites
    held back (`timed none` when they held none, `timed not run` when the suites never
    ran), the tests' own seconds with the slowest 5 %'s share of them and the delta
    against main, where the tests kept their temp (`temp disk`, with the reason when the
@@ -303,12 +316,14 @@ with one line naming the packages, the sync, the lint and the exit code: 1 when 
 or a package's lint failed, 2 when the workspace can't be read or a PATH is in no
 package. It runs no lock check, static step, stamp or test.
 
-`--pick` reads the workspace and the changed paths as step 3 does, with the same
-`--with-dependents` the check takes, so it names exactly the packages that check runs. It
-prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders
-under `packages/` in the workspace's order, and runs no step: a workflow reads it to run
-only the picked packages' jobs. It exits 0, or 2 with the reason on stderr and nothing
-on stdout when the workspace or the base can't be read.
+`--pick` reads the workspace and the changed paths as step 3 does. It prints one JSON
+line and runs no check steps. `packages` gives the picked packages' folders under
+`packages/` in workspace order, the list the workflows use for their jobs.
+`readers` gives the added files, each with its `package`, package-relative `file`, and
+`reads` listing the touched `package` and the kind of read (`via`). With
+`--with-dependents`, `readers` is empty and `packages` holds the wider pick. It exits 0,
+or 2 with the reason on stderr and nothing on stdout when the workspace or the base
+can't be read.
 
 `--ignore PATH`, which may be given more than once, goes with `--pick` alone (with any
 other mode it is a usage error). Each changed path equal to a PATH, as git names it from
@@ -1206,8 +1221,9 @@ def check(root: Path, *, full: bool = False, base: str | None = None,
           plan: Plan | None = None, probe: Probe | None = None,
           sweep: Sweep | None = None) -> Result:
     """Run the check's steps on the workspace at `root`; the result holds the exit code.
-    Without `full` it runs the packages the change touches, with `with_dependents` those
-    and every package that depends on one (`pick`). With `static`, run only the
+    The default scoped check runs the touched suites and the dependent files that read
+    them. With `with_dependents` it runs the touched suites and their dependents' suites
+    (`pick`). With `static`, run only the
     whole-tree static steps (`_Steps.static`), which start no test, so it chooses no temp
     and sweeps nothing. `target` names the tip the change lands on, where that isn't
     `base`'s. `named` checks exactly those packages (`--package`), `left_out`

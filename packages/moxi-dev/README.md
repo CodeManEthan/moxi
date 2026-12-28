@@ -9,8 +9,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
-  packages whose tests read it, and one no table lists touches every package; no
-  dependent is added. `--with-dependents` picks as CI does: the touched packages, every
+  packages whose tests read it, and one no table lists touches every package. The
+  default scoped check also runs test files in dependents that read the touched
+  packages. `--with-dependents` picks as CI does: the touched packages, every
   package that depends on one (through a dependency group, only the package that
   declares it), and every package when the lock or another root file
   changes. Outside `--full`, the lock and the static steps run first, and a failed static
@@ -21,7 +22,7 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   with that finding (see "The tag check" below); `--static` runs only the
   whole-tree static steps (see "The code checks" below); `--only lint` runs only the
   packages' import rules (see "The code checks" below); `--pick` prints the packages
-  the change picks and runs nothing (see below); `--package NAME` checks exactly the
+  and added files and runs nothing (see below); `--package NAME` checks exactly the
   named packages and `--leave-out NAME` every package but them; with
   `--with-dependents`, `--package NAME` runs one package from that wider pick (see
   below). It runs no `timed` test, in any
@@ -314,11 +315,24 @@ nothing that needs the network, so it suits a gate run before a push. On a large
 repository it takes minutes, more on a slow or busy machine; its summary line gives the
 total.
 
+In the default scoped check, a dependent's test file is added when the file or one of
+its test helpers imports a touched package, names its distribution, or contains a
+`touches` glob that matches a changed path. After the touched suites, the check runs the
+added files in one session per package. It prints why each file ran, and its summary
+shows the sessions under `readers:`. These sessions earn no whole-package pass or
+commit duration record.
+
+The merge queue's wider check covers dependents of the core, browser tests in other
+packages, and reads the test source does not show. The reader scan also leaves out
+moxi-dev as a source of added files and ignores reads in `conftest.py`.
+
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
-workspace and the changed paths as the check does, picks the packages the same way the
-check with the same flags does (the touched packages, or with `--with-dependents` those
-and their dependents), prints one line, the JSON object `{"packages": [...]}` with the picked packages' folders under `packages/` in the
-workspace's order, and runs no step. It exits 0, or 2 with the reason on stderr and
+workspace and the changed paths as the check does. It prints one JSON line and runs
+no check steps. `packages` lists the picked folders under `packages/` in workspace order.
+`readers` lists added files with their `package` and package-relative `file`. Each
+`reads` entry names the touched `package` and how the file reads it under `via`
+(`import`, `distribution`, or `touches`). With `--with-dependents`, `packages` includes
+the dependents and `readers` is empty. It exits 0, or 2 with the reason on stderr and
 nothing on stdout when the workspace or the base can't be read. The repository's
 `queue.yml` workflow reads it, with `--with-dependents`, to check a merge queue's
 candidate: its browser jobs run only for the picked packages. Its `check.yml` reads it
@@ -330,8 +344,7 @@ usage error with any other mode. Each changed path equal to a PATH, as git names
 the root (no glob, no folder prefix), is dropped before the touch and dependents rules
 run, so a bookkeeping file such as `uv.lock` or `.residue-allow` stops picking every
 package. The JSON then gains `"ignored"`, the changed paths it dropped, sorted (`[]` when
-no PATH was among them). Without `--ignore` the line is exactly as above, so CI's pick
-is unchanged.
+no PATH was among them).
 
 `moxi-dev check --package NAME` checks exactly the packages named, and `--leave-out
 NAME` every package the check would otherwise take but them; each is given once for
