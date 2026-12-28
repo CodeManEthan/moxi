@@ -1048,6 +1048,37 @@ def test_the_gate_is_replaced_or_repaired_but_stays_disabled(tmp_path, clock, mo
                for line in watch.report() if line.warns)
 
 
+@pytest.mark.parametrize("call", ["status", "indexed_at"])
+def test_a_clone_whose_git_hangs_in_the_hook_registration_stops_no_other(
+        tmp_path, clock, monkeypatch, said, call):
+    made = [export(tmp_path, name) for name in ("api", "web")]
+    clones = [clone for _, clone in made]
+    passes(clones[0])
+    repo = modules.load("repo", interface=1).api
+    real, hung = getattr(repo, call), []
+
+    def hang(path):
+        if str(clones[0]) in str(path):
+            hung.append(path)
+            raise subprocess.TimeoutExpired(["git", "config"], 30.0)
+        return real(path)
+
+    monkeypatch.setattr(repo, call, hang)
+    if call == "indexed_at":
+        remove_clone(clones[0])
+    left = made[1:] if call == "indexed_at" else made
+    for _, clone in left:
+        write(clone, "one.md")
+    clock.at += 61
+    passes(clones[1])
+    assert hung
+    for bare, _ in left:
+        assert "notes/one.md" in on_remote(bare)
+    if call == "status":
+        assert any(line.startswith(f"{clones[0]}: the notes push gate couldn't be registered or "
+                                   "checked (Git took longer than 30 s)") for line in said()[1])
+
+
 def test_the_watcher_saves_on_older_repo_and_warns(tmp_path, monkeypatch):
     bare, clone = export(tmp_path)
     load = modules.load

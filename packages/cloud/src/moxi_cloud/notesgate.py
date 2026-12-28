@@ -74,8 +74,9 @@ def registration(path: str, repo) -> tuple[list[str], str | None]:
             lines.append("Origin needs one matching fetch and push address to reuse a "
                          "credential already in its notes. Check git remote -v.")
         return lines, common_dir
-    except (repo.Failure, OSError) as exc:
-        return [f"the notes push gate couldn't be registered or checked ({exc}). "
+    except (repo.Failure, OSError, TimeoutExpired) as exc:
+        why = f"Git took longer than {exc.timeout:g} s" if isinstance(exc, TimeoutExpired) else exc
+        return [f"the notes push gate couldn't be registered or checked ({why}). "
                 "Run moxi doctor cloud after fixing the problem."], common_dir
 
 
@@ -90,7 +91,7 @@ def forget_gone(common_dir: str | None, repo) -> None:
         try:
             if repo.indexed_at(common_dir):
                 repo.remove(common_dir)
-        except (repo.Failure, OSError):
+        except (repo.Failure, OSError, TimeoutExpired):
             pass
 
 
