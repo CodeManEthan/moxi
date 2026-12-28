@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- `moxi-dev check` also runs dependent test files that read a touched package. The
-  check prints why each file ran, and `--pick` lists them under `readers`. The merge
-  queue's wider check covers the core's dependents, other packages' browser tests, and
-  reads that the test source does not show.
+- `moxi-dev check` also runs dependent test files that read a touched package. It
+  follows the names each test imports from its helpers and the code that runs when
+  those helpers load. The check prints why each file ran, and `--pick` lists them
+  under `readers`. The merge queue's wider check covers the core's dependents,
+  tests of the core and moxi-dev, other packages' browser tests, and reads that the
+  test source does not show.
 - `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
   which runs named test files at one commit on GitHub's Windows or macOS and which
   moxi-dev's tests hold.

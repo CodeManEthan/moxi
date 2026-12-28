@@ -91,11 +91,11 @@ package name stops it there, before any step runs. Then, in order:
    and a root file added later among them, picks every package.
 
    The default scoped check also picks test files of dependents whose suites are outside
-   the pick above. It reads the files and their test helpers for imports, distribution
-   names, and `touches` marks that match the change (`moxi_dev.readers`). The core and
-   moxi-dev add no files. The finder leaves out `conftest.py` and browser test files.
-   A read the source does not show stays with the merge queue's wider check, along with
-   the core's dependents and other packages' browser tests.
+   the pick above. It looks for imports, distribution names and matching `touches`
+   marks (`moxi_dev.readers`). From a test helper it follows the imported names
+   and the code that runs on import. The finder skips `conftest.py`. The merge queue's
+   wider check covers the core's dependents, the tests of the core and moxi-dev,
+   other packages' browser tests, and reads the source does not show.
 
    With `--with-dependents` the pick is wider, as CI runs it. A path under
    `packages/moxi-dev/` picks every package, but `CHECK_TABLE`, a file no step reads,

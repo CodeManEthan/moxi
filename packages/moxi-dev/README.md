@@ -315,16 +315,17 @@ nothing that needs the network, so it suits a gate run before a push. On a large
 repository it takes minutes, more on a slow or busy machine; its summary line gives the
 total.
 
-In the default scoped check, a dependent's test file is added when the file or one of
-its test helpers imports a touched package, names its distribution, or contains a
-`touches` glob that matches a changed path. After the touched suites, the check runs the
-added files in one session per package. It prints why each file ran, and its summary
-shows the sessions under `readers:`. These sessions earn no whole-package pass or
-commit duration record.
+In the default scoped check, a dependent's test file is added when it imports a
+touched package, names its distribution, or has a `touches` glob that matches a
+changed path. The check follows imported names into test helpers, along with the code
+that runs when each helper loads. It ignores reads in `conftest.py`. After the touched
+suites, the check prints why each file was added and runs the files in one session per
+package. The summary shows those sessions under `readers:`. These sessions earn
+no whole-package pass or commit duration record.
 
-The merge queue's wider check covers dependents of the core, browser tests in other
-packages, and reads the test source does not show. The reader scan also leaves out
-moxi-dev as a source of added files and ignores reads in `conftest.py`.
+The merge queue's wider check covers the core's dependents, tests of the core and
+moxi-dev, browser tests in other packages, and reads the test source does not show.
+A change to moxi-dev itself adds no reader files.
 
 `moxi-dev check --pick [--with-dependents] [--base REV] [--ignore PATH]` reads the
 workspace and the changed paths as the check does. It prints one JSON line and runs

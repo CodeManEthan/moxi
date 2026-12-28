@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -12,7 +13,9 @@ from pathlib import Path
 from . import check, listing, reads
 from .kit_names import touches_match
 
-_DIST_WORD = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+_DIST_WORD = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?")
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_DEFINITIONS = (*_FUNCTIONS, ast.ClassDef)
 
 
 @dataclass(frozen=True, order=True)
@@ -31,12 +34,13 @@ class File:
 def pick(root: Path, packages: Sequence[check.Package], touched: Sequence[check.Package],
          changed: Sequence[str]) -> tuple[File, ...]:
     """The test files outside the touched suites, each with the reads that picked it."""
-    seeds = [package for package in touched if package.dist not in {"moxi", check.CHECK_DIST}]
+    excluded = {"moxi", check.CHECK_DIST}
+    seeds = [package for package in touched if package.dist not in excluded]
     if not seeds:
         return ()
     reached = check.dependent_dists(packages, {package.dist for package in seeds})
     running = {package.dist for package in touched}
-    others = [package for package in packages if package.dist in reached - running]
+    others = [package for package in packages if package.dist in reached - running - excluded]
     if not others:
         return ()
     members = reads._members(root, seeds)
@@ -66,7 +70,8 @@ def pick(root: Path, packages: Sequence[check.Package], touched: Sequence[check.
         files = [path for path in listing._python_files(tests_dir) if path.name != "conftest.py"]
         texts = {}
         imports = {}
-        reasons: dict[Path, set[Reason]] = {}
+        trees = {}
+        reasons = {}
         for path in files:
             try:
                 data = path.read_bytes()
@@ -78,36 +83,194 @@ def pick(root: Path, packages: Sequence[check.Package], touched: Sequence[check.
                 continue
             source = reads._Reader(tree, members, has_file=b"__file__" in data, file=path,
                                    where=path.relative_to(root).as_posix())
+            trees[path] = tree
             imports[path] = tuple(listing._imports(tree, source.nodes))
-            why = _named_reads(source, imports[path], dists)
-            for call in source.calls:
-                dotted = listing._dotted(call.func) or ""
-                head, dot, rest = dotted.partition(".")
-                if source.bound.get(head, head) + dot + rest == "pytest.mark.touches":
-                    for arg in call.args:
-                        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                            why.update(Reason(member, "touches") for member in glob_reads(arg.value))
-            if why:
-                reasons[path] = why
+            if sites := _read_sites(source, dists, glob_reads):
+                reasons[path] = sites
         reachable = listing._reading_files(package.path, files, set(reasons),
                                            texts=texts, imports=imports)
+        modules = _Modules(package.path, set(reachable), texts, trees, reasons)
         for path in files:
             if (path in reachable and listing._is_test_file(path)
                     and not check._BROWSER_MARK.search(texts[path])):
-                why = tuple(sorted({reason for site in reachable[path] for reason in reasons[site]}))
-                found.append(File(package.dir, path.relative_to(package.path).as_posix(), why))
+                if why := modules.reads(path):
+                    found.append(File(package.dir, path.relative_to(package.path).as_posix(), why))
     return tuple(found)
 
 
-def _named_reads(source: reads._Reader,
-                 imports: Sequence[tuple[int, str, tuple[str, ...]]],
-                 dists: Mapping[str, str]) -> set[Reason]:
-    """Direct imports, forms found by the read step, and distribution names in strings."""
-    found = {Reason(member, "import") for level, name, _ in imports
-             if not level and (member := source.members.of_import(name)) is not None}
-    found.update(Reason(member, "import") for member, _, mark in source.reads()
-                 if member is not None and mark != reads.TOUCHES)
-    found.update(Reason(dists[dist], "distribution") for text in source.texts
-                 for word in _DIST_WORD.findall(text.value)
-                 if (dist := check.normalize(word)) in dists)
+def _read_sites(source: reads._Reader, dists: Mapping[str, str],
+                glob_reads: Callable[[str], frozenset[str]]) -> dict[ast.AST, set[Reason]]:
+    """Keep each reason on its syntax node so a helper can contribute only part of it."""
+    found = defaultdict(set)
+    for node in source.nodes.imports:
+        names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                 else [node.module] if not node.level and node.module else [])
+        for name in names:
+            if (member := source.members.of_import(name)) is not None:
+                found[node].add(Reason(member, "import"))
+    for node, member, mark in source.sites():
+        if member is not None and mark != reads.TOUCHES:
+            found[node].add(Reason(member, "import"))
+    for node in source.texts:
+        for word in _DIST_WORD.findall(node.value):
+            if (dist := check.normalize(word)) in dists:
+                found[node].add(Reason(dists[dist], "distribution"))
+    for call in source.calls:
+        dotted = listing._dotted(call.func) or ""
+        head, dot, rest = dotted.partition(".")
+        if source.bound.get(head, head) + dot + rest == "pytest.mark.touches":
+            for arg in call.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    for member in glob_reads(arg.value):
+                        found[call].add(Reason(member, "touches"))
     return found
+
+
+# None takes a module whole. The empty name takes only code that runs on import.
+_Use = tuple[Path, str | None]
+
+
+def _eager_nodes(tree: ast.AST, *, enter_classes: bool = True) -> Iterator[ast.AST]:
+    yield tree
+    for field, value in ast.iter_fields(tree):
+        if field == "body" and (isinstance(tree, _FUNCTIONS)
+                                or (not enter_classes and isinstance(tree, ast.ClassDef))):
+            continue
+        if isinstance(value, ast.AST):
+            yield from _eager_nodes(value, enter_classes=enter_classes)
+        elif isinstance(value, list):
+            for node in value:
+                if isinstance(node, ast.AST):
+                    yield from _eager_nodes(node, enter_classes=enter_classes)
+
+
+def _used_names(nodes: Iterable[ast.AST], *, follow_fixtures: bool) -> set[str | None]:
+    names = set()
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            names.add(node.id)
+        elif follow_fixtures and isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, ast.Call):
+            dotted = listing._dotted(node.func) or ""
+            last = dotted.rpartition(".")[2]
+            if last == "getfixturevalue" or (follow_fixtures and last == "usefixtures"):
+                for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+                    names.add(arg.value if isinstance(arg, ast.Constant)
+                              and isinstance(arg.value, str) else None)
+            elif dotted in {"eval", "exec", "globals"}:
+                names.add(None)
+    return names
+
+
+class _Modules:
+    def __init__(self, package: Path, known: set[Path], texts: Mapping[Path, bytes],
+                 trees: dict[Path, ast.Module], reasons: Mapping[Path, Mapping[ast.AST, set[Reason]]]
+                 ) -> None:
+        self.package = package
+        self.known = known
+        self.texts = texts
+        self.trees = trees
+        self.reasons = reasons
+        self.slices: dict[_Use, tuple[set[Reason], set[_Use]]] = {}
+        self.bindings: dict[Path, dict[str, list[ast.AST]]] = {}
+
+    def reads(self, path: Path) -> tuple[Reason, ...]:
+        pending: list[_Use] = [(path, None)]
+        seen: set[_Use] = set()
+        found: set[Reason] = set()
+        while pending:
+            use = pending.pop()
+            if use in seen:
+                continue
+            seen.add(use)
+            if use not in self.slices:
+                self.slices[use] = self._slice(*use)
+            reasons, more = self.slices[use]
+            found.update(reasons)
+            pending.extend(more - seen)
+        return tuple(sorted(found))
+
+    def _slice(self, path: Path, name: str | None) -> tuple[set[Reason], set[_Use]]:
+        try:
+            if path not in self.trees:
+                self.trees[path] = ast.parse(self.texts[path], filename=str(path))
+        except (SyntaxError, ValueError):
+            return set(), set()
+        tree = self.trees[path]
+        if path not in self.bindings:
+            self.bindings[path] = _bindings(tree)
+        bindings = self.bindings[path]
+        if name is None:
+            return self._scan(path, list(ast.walk(tree)), whole=True)
+        if not name:
+            return self._scan(path, list(_eager_nodes(tree)), eager=True)
+        if name not in bindings:
+            return set(), {(path, None)}
+        found: set[Reason] = set()
+        more: set[_Use] = {(path, "")}
+        for node in bindings[name]:
+            if isinstance(node, ast.ImportFrom):
+                used = [alias.name for alias in node.names if (alias.asname or alias.name) == name]
+                more.update(self._from(path, node, used))
+            elif isinstance(node, _DEFINITIONS):
+                why, used = self._scan(path, list(ast.walk(node)))
+                found.update(why)
+                more.update(used)
+        return found, more
+
+    def _scan(self, path: Path, nodes: Sequence[ast.AST], *,
+              eager: bool = False, whole: bool = False) -> tuple[set[Reason], set[_Use]]:
+        sites = self.reasons.get(path, {})
+        found = {reason for node in nodes for reason in sites.get(node, ())}
+        more: set[_Use] = set()
+        for node in nodes:
+            if isinstance(node, ast.ImportFrom):
+                more.update(self._from(path, node, [alias.name for alias in node.names],
+                                       eager=eager))
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    more.update(self._whole(path, alias.name))
+            elif isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == reads.PLUGINS
+                    for target in node.targets):
+                for name in listing._strings(node.value):
+                    more.update(self._whole(path, name))
+        if not whole:
+            for name in _used_names(nodes, follow_fixtures=not eager):
+                if name is None or name in self.bindings[path]:
+                    more.add((path, name))
+        return found, more
+
+    def _whole(self, path: Path, name: str) -> Iterator[_Use]:
+        for target in listing._resolve(self.package, path, 0, name, (), self.known):
+            yield target, None
+
+    def _from(self, path: Path, node: ast.ImportFrom, names: Sequence[str], *,
+              eager: bool = False) -> Iterator[_Use]:
+        module = node.module or ""
+        target_files = set(listing._resolve(self.package, path, node.level, module, (), self.known))
+        if "*" in names:
+            for target in target_files:
+                yield target, None
+            return
+        for name in names:
+            children = set(listing._resolve(self.package, path, node.level, module, (name,),
+                                            self.known)) - target_files
+            for target in children:
+                yield target, None
+            for target in target_files:
+                yield target, "" if eager or children else name
+
+
+def _bindings(tree: ast.Module) -> dict[str, list[ast.AST]]:
+    bound = defaultdict(list)
+    for node in _eager_nodes(tree, enter_classes=False):
+        if isinstance(node, _DEFINITIONS):
+            bound[node.name].append(node)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for alias in node.names:
+                bound[alias.asname or alias.name.partition(".")[0]].append(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound[node.id].append(node)
+    return bound

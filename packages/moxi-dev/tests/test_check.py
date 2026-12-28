@@ -336,6 +336,106 @@ def test_core_and_check_add_no_readers_even_beside_a_package(reader_repo, monkey
     assert [one["file"] for one in shown["readers"]] == ["tests/test_dev_edge.py"]
 
 
+def test_core_and_check_are_not_readers(repo, monkeypatch, capsys):
+    for package in ("moxi", "moxi-dev"):
+        project = repo / "packages" / package / "pyproject.toml"
+        project.write_text(project.read_text().replace('"pytest"', '"moxi-sessions", "pytest"'))
+        (project.parent / "tests/test_it.py").write_text(
+            'import moxi_sessions\nrequirement = "moxi-sessions>=1"\n')
+    module_dir = repo / "packages/sessions/src/moxi_sessions"
+    module_dir.mkdir(parents=True)
+    (module_dir / "__init__.py").touch()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "Set up reader packages")
+    git(repo, "branch", "-f", "main", "HEAD")
+    commit_file(repo, "packages/sessions/src/moxi_sessions/x.py")
+    monkeypatch.chdir(repo)
+    assert _pick_line(capsys) == {"packages": ["sessions"], "readers": []}
+
+
+@pytest.mark.parametrize(("source", "added"), [
+    ("from test_helper import fake\n", False),
+    ("from test_helper import unrelated as fake\n", True),
+    ("import test_helper\n", True),
+    ("from test_helper import *\n", True),
+    ("pytest_plugins = ['test_helper']\n", True),
+    ("from test_helper import chosen\n", True),
+    ("from test_helper import caller\n", True),
+    ("from test_helper import bridged\n", True),
+    ("from test_helper import injected\n", True),
+    ("from test_helper import marked\n", True),
+    ("from test_helper import requested\n", True),
+    ("from test_helper import indirect\n", True),
+    ("from test_helper import unknown\n", True),
+])
+def test_a_reader_takes_only_the_names_it_uses(reader_repo, source, *, added):
+    tests_dir = reader_repo / "packages/cache/tests"
+    (tests_dir / "test_helper.py").write_text(
+        'from third import selected as bridged\n'
+        'import pytest\n'
+        'def fake(): return 1\n'
+        'def unrelated(): import moxi_sessions\n'
+        'def chosen(): import moxi_sessions\n'
+        'def caller(): return chosen()\n'
+        'def injected(chosen): return chosen\n'
+        '@pytest.mark.usefixtures("chosen")\n'
+        'def marked(): pass\n'
+        'def requested(request): return request.getfixturevalue("chosen")\n'
+        'def indirect(name): return globals()[name]()\n')
+    (tests_dir / "third.py").write_text("def selected(): import moxi_sessions\n")
+    (tests_dir / "test_borrow.py").write_text(source)
+    members = check.load_workspace(reader_repo)
+    path = "packages/sessions/src/moxi_sessions/x.py"
+    touched = check.pick(members, [path], with_dependents=False)
+    expected = readers.File("cache", "tests/test_borrow.py", (readers.Reason("sessions", "import"),))
+    assert (expected in readers.pick(reader_repo, members, touched, [path])) is added
+
+
+@pytest.mark.parametrize("read", [
+    "import moxi_sessions",
+    "@load()\ndef other(): pass",
+    "def other(value=load()): pass",
+    "value = load()",
+])
+def test_a_reader_takes_the_statements_that_run_when_a_helper_is_imported(reader_repo, read):
+    tests_dir = reader_repo / "packages/cache/tests"
+    (tests_dir / "test_borrow.py").write_text("from helper import fake\n")
+    (tests_dir / "helper.py").write_text(
+        f"from third import load\ndef fake(): pass\n{read}\n")
+    (tests_dir / "third.py").write_text("def load(): import moxi_sessions\n")
+    members = check.load_workspace(reader_repo)
+    path = "packages/sessions/src/moxi_sessions/x.py"
+    touched = check.pick(members, [path], with_dependents=False)
+    assert readers.File("cache", "tests/test_borrow.py", (readers.Reason("sessions", "import"),)
+                        ) in readers.pick(reader_repo, members, touched, [path])
+
+
+@pytest.mark.parametrize(("source", "ways"), [
+    ('def test_it(): pytest.importorskip("moxi_sessions.x")\n', ("import",)),
+    ('def test_it(): importlib.import_module("moxi_sessions.x")\n', ("import",)),
+    ('def test_it(): importlib.util.find_spec("moxi_sessions.x")\n', ("import",)),
+    ('prefix = "MOXI_SESSIONS_"  # moxi_sessions environment variables\n', ()),
+])
+def test_a_reader_names_the_package_or_distribution(reader_repo, source, ways):
+    path = "packages/sessions/src/moxi_sessions/x.py"
+    (reader_repo / "packages/cache/tests/test_names_it.py").write_text(source)
+    members = check.load_workspace(reader_repo)
+    touched = check.pick(members, [path], with_dependents=False)
+    picked = readers.pick(reader_repo, members, touched, [path])
+    assert [read.via for one in picked if one.file == "tests/test_names_it.py"
+            for read in one.reads] == list(ways)
+
+
+def test_the_real_launcher_change_keeps_readers_of_launcher_only():
+    members = check.load_workspace(REPO)
+    path = "packages/launcher/src/moxi_launcher/api.py"
+    touched = check.pick(members, [path], with_dependents=False)
+    added = readers.pick(REPO, members, touched, [path])
+    rounds_files = {one.file for one in added if one.package == "rounds"}
+    assert "tests/test_self_start.py" in rounds_files
+    assert "tests/test_precheck_owed.py" not in rounds_files
+
+
 @pytest.mark.parametrize("separator", ["/", "\\"])
 def test_the_real_notes_doctor_change_picks_the_turns_install_file(separator):
     members = check.load_workspace(REPO)
