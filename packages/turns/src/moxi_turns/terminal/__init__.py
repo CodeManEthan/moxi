@@ -23,7 +23,8 @@ def rows() -> Iterator:
             MODULE, "terminal-leader", "warn",
             f"a {left.record.harness} leader (pid {left.leader_pid}) on {left.socket} was "
             f"left by a terminal host that is gone (pid {left.record.pid})",
-            f"the next start of a terminal host ({PROG}), in any folder, ends it")
+            problem="An agent's process is still running after its terminal host ended",
+            fix_words=f"The next start of a terminal host ({PROG}), in any folder, ends it")
 
 
 __all__ = ["rows"]
