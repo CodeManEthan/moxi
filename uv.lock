@@ -32,6 +32,7 @@ members = [
     "moxi-sessions",
     "moxi-slots",
     "moxi-statusline",
+    "moxi-tracker",
     "moxi-tunnel",
     "moxi-turns",
     "moxi-ui",
@@ -2034,6 +2035,29 @@ dev = [
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "moxi-usage", editable = "packages/usage" },
     { name = "playwright", specifier = ">=1.56,<2" },
+    { name = "pytest" },
+]
+
+[[package]]
+name = "moxi-tracker"
+version = "0.1.0"
+source = { editable = "packages/tracker" }
+dependencies = [
+    { name = "moxi" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "moxi-dev" },
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "moxi-dev", editable = "packages/moxi-dev" },
     { name = "pytest" },
 ]
 
