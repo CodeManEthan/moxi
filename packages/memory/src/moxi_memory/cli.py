@@ -9,6 +9,7 @@ and see the index.
     moxi memory ingest [--all]
     moxi memory reindex [--relabel]
     moxi memory old-sessions enable | disable [--remove] | remove [--yes]
+    moxi memory auto-memory enable | disable
     moxi memory status [--json]
     moxi memory export [--root DIR] [--to DIR] [--no-push]
     moxi memory import DIR
@@ -80,6 +81,16 @@ an export, and where memory was never set up, each sets the switch, starts nothi
 says why. Both exit 0 once the switch is set, and `enable` exits 1 when the read couldn't
 be started. `remove` and `disable --remove` exit 1 when they start nothing they were asked
 for, but 0 on a no and where there is nothing to take out.
+
+`auto-memory disable` sets `autoMemoryEnabled` to false in Claude Code's user settings
+file, which turns Claude Code's own memory off, and `enable` sets it to true
+(`moxi_memory.setup`). The typed command is the yes: neither asks. Each changes that one
+key and keeps the file's mode, a link and every other key's value; `disable` makes the
+file where only Claude Code's folder exists. A file that says so already is left as it
+is, and the command says so. `enable` adds that auto memory stays off while
+`CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set in the environment. Both exit 0, or 1 with the
+reason and nothing changed: where Claude Code isn't here (neither the file nor its folder
+exists, and none is made), and where the file can't be parsed or written.
 
 `export` writes one project's past sessions, redacted again, to the project's export
 folder (`moxi_memory.export`), then commits and pushes it through repo's committer
@@ -923,6 +934,45 @@ def _old_sessions(args, out, prog: str) -> int:
     return _OLD_SESSIONS_VERBS[args.old_sessions_verb](args, out, prog)
 
 
+def _auto_memory(args, out, prog: str) -> int:
+    """`auto-memory enable` and `disable`: Claude Code's own memory, turned on or off in
+    its settings file."""
+    import os
+
+    from . import setup
+
+    on = args.auto_memory_verb == "enable"
+    said = f"{prog} auto-memory {args.auto_memory_verb}"
+    try:
+        written, changed = setup.set_auto_memory(os.environ, on=on)
+    except setup.NoClaudeCode as exc:
+        print(f"{said}: nothing was changed. Claude Code isn't here: {exc}", file=sys.stderr)
+        return codes.ERROR
+    except setup.Unreadable as exc:
+        print(f"{said}: nothing was changed. {exc}", file=sys.stderr)
+        return codes.ERROR
+    except OSError as exc:
+        print(f"{said}: nothing was changed. Claude Code's settings file can't be written: "
+              f"{exc.strerror or exc}", file=sys.stderr)
+        return codes.ERROR
+    key = setup.AUTO_MEMORY_KEY
+    if on and setup.off_by_variable(os.environ):
+        file = (f"{key} is true in {written}" if changed else
+                f"{written} doesn't turn it off, and nothing was changed")
+        print(f"Claude Code's auto memory stays off while {setup.AUTO_MEMORY_ENV} is set in "
+              f"this environment: {file}.", file=out)
+    elif changed:
+        print(f"Claude Code's auto memory is {'on' if on else 'off'}: {key} is "
+              f"{'true' if on else 'false'} in {written}.", file=out)
+    elif on:
+        print(f"Claude Code's auto memory is on already: {written} doesn't turn it off. "
+              "Nothing was changed.", file=out)
+    else:
+        print(f"Claude Code's auto memory is off already: {key} is false in {written}. "
+              "Nothing was changed.", file=out)
+    return codes.OK
+
+
 def _redact_behind() -> tuple[int, int] | None:
     """The index's redact version and the installed secrets', when the index's is lower;
     None when it isn't, or there is no index to read."""
@@ -1294,6 +1344,7 @@ _SNAPSHOT_VERBS = {
 
 
 _VERBS = {
+    "auto-memory": _auto_memory,
     "export": _export,
     "import": _import,
     "ingest": _ingest,
@@ -1418,6 +1469,21 @@ def _parser(prog: str) -> argparse.ArgumentParser:
                     "exports stay as they are.")
     p.add_argument("--yes", action="store_true",
                    help="don't ask first; needed where no person is at a terminal")
+
+    p = verbs.add_parser("auto-memory", help="turn Claude Code's own memory off, or back "
+                                             "on",
+                         description="Claude Code keeps a memory of its own, and Moxi "
+                                     "isn't meant to run beside a second one. This sets "
+                                     "autoMemoryEnabled in Claude Code's user settings "
+                                     "file and changes nothing else there.")
+    auto_memory_verbs = p.add_subparsers(dest="auto_memory_verb", metavar="VERB")
+    auto_memory_verbs.required = True
+    auto_memory_verbs.add_parser(
+        "disable", help="turn Claude Code's auto memory off",
+        description="Set autoMemoryEnabled to false in Claude Code's user settings file.")
+    auto_memory_verbs.add_parser(
+        "enable", help="turn Claude Code's auto memory back on",
+        description="Set autoMemoryEnabled to true in Claude Code's user settings file.")
 
     p = verbs.add_parser("status", help="print the index's state",
                          description="Print the index's rows and reads, the backlog, "

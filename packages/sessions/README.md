@@ -698,7 +698,8 @@ With no configured account rows, sessions keeps the one-root default.
 
 ## Cowork
 
-When `cowork.enabled` is true (default `false`; `moxi install sessions` asks), sessions
+When `cowork.enabled` is true (default `false`; `moxi install sessions` leaves it off
+and lists it, and `moxi config set sessions cowork.enabled true` turns it on), sessions
 also reads Claude Desktop's local Cowork sessions under each existing Desktop data
 folder's `local-agent-mode-sessions` directory:
 
@@ -924,8 +925,8 @@ A cloud Claude Code session (one started at claude.ai/code, by `claude --cloud`,
 Moxi's cloud module) keeps its transcript in the cloud, not on this machine. With
 `cloud.enabled` on, sessions pulls each such transcript it knows of into a store of its
 own, lists and reads it like a local Claude Code transcript marked `cloud`, and memory
-indexes it with the rest. Off by default; `moxi install sessions` asks, and this turns it
-on:
+indexes it with the rest. Off by default: `moxi install sessions` leaves it off without
+asking and lists it, and this turns it on:
 
     moxi config set sessions cloud.enabled true
 
@@ -1274,7 +1275,7 @@ source files are only read.
 
 With turns installed (the `turns` extra), sessions offers turns a guard,
 `sessions.transcript-read`, that keeps agents out of harness transcripts. It is off until
-you turn it on, with `guard.transcript_read` (the install asks) or by adding
+you turn it on, with `guard.transcript_read` (an install leaves it off and lists it) or by adding
 `sessions.transcript-read` to turns' `guards.run`:
 
     moxi config set sessions guard.transcript_read true
