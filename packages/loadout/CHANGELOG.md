@@ -4,6 +4,8 @@
 
 - Doctor warnings and failures say what is wrong in one sentence, and separate
   the instructions from the command. The module has a short summary.
+- Loadout installs without asking about the global file. The file starts off unless
+  your manifest sets a mode. The install list shows how to change it.
 - On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
   show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.
@@ -17,7 +19,7 @@
   explains which instructions Grok reads. Imports in prose and Claude files
   saved with a UTF-8 byte order mark are recognized.
 - Loadout reports temporary file errors when it prepares a change to Grok's settings.
-- The module description, example manifest and setup prompt now include Grok.
+- The module description and example manifest now include Grok.
 - The page checks whether Grok would read the same Claude files as in your terminal
   before it applies a change.
 - `moxi loadout add --harness` now handles Grok and Pi. An item previously added
