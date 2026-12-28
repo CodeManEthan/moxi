@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The module catalogue lists Tracker as unreleased.
 - Doctor explains memory cap, memory gate and registered Python environment problems
   in plain language, with commands shown separately where they can run on their own.
   New records of failed service or socket restarts carry their own explanation.
