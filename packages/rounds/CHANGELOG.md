@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A project's check table takes `memory_high_mib` and `memory_max_mib`, the memory
+  figures of the scope its tests run in, and fills `{memory_high_mib}` and
+  `{memory_max_mib}` in its command lines with them, as `{workers}` is filled. Written as
+  keys, a change of them leaves every recorded check counting.
 - The refusal for a comms message that isn't held says an older message may have been
   trimmed only where `local.retain_days` was set to a positive number.
 - The guard's docs say the install settles the watched-paths switch, off by default, and
