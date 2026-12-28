@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Muse keeps reading a project-owned skill in `.claude/skills` on later installs,
+  including after you switch the skill from Claude to Muse.
 - If you use Muse, the next `moxi loadout install` places your skills, agents,
   global instructions and MCP servers for it. The Loadout page and `status`
   show what Muse reads and which agent limits only hold in part. Use

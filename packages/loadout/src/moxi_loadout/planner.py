@@ -826,7 +826,7 @@ def _route_project_skills(plan: Plan) -> None:
                 dest, held = later_copy
                 item = replace(item, dest=dest, form=None)
                 if held:
-                    item = replace(item, source=dest, held=True, root=root)
+                    item = replace(item, source=dest, held=True, root=root, form="copy")
                 else:
                     item = replace(native[place.target_key(dest)], harness=want.harness)
             if want.harness == "muse":
@@ -877,9 +877,14 @@ def _project_copy(plan: Plan, path: Path, name: str, *, description: bool = Fals
     from moxi import place
 
     if not path.is_dir() or path.is_symlink() or path.is_junction() \
-            or place.target_key(path) in plan.ledger["placed"] \
             or _copied_by_loadout(plan, path):
         return False
+    key = place.target_key(path)
+    record = plan.ledger["placed"].get(key)
+    if record is not None:
+        item = ledger.item_of(record)
+        if item is None or not item.held or place.target_key(item.source) != key:
+            return False
     fields = _skill_fields(path)
     return fields.get("name") == name and (
         not description or borrowed.skill_has_description(fields))
@@ -1270,13 +1275,13 @@ def placed_row(want: Want) -> Row:
     return row(want, *_standing(want))
 
 
-def holds_shared_skill(step) -> bool:
-    """Whether a keep step points to the project's own skill in its shared folder."""
+def holds_project_skill(step) -> bool:
+    """Whether a keep step reads a project skill in place for Muse or from the shared folder."""
     from moxi.place import HELD_IN_PLACE
 
     item = step.item
     return (item.kind == "skill" and step.reason == HELD_IN_PLACE and item.root is not None
-            and item.dest == item.root / _SHARED_SKILLS / item.name)
+            and (item.harness == "muse" or item.dest == item.root / _SHARED_SKILLS / item.name))
 
 
 def places(want: Want, *, forced: bool = False) -> bool:
@@ -1372,4 +1377,4 @@ def exit_code(codes: Iterable[int]) -> int:
 __all__ = ["OWNER", "STATES", "FINE", "CAUSES", "Resolution", "resolve_key", "Want", "Row", "Plan",
            "Scope", "build", "run", "state_of", "row", "placed_row", "removal_row", "rows", "sourced_rows",
            "exit_code",
-           "holds_shared_skill", "places", "replaceable", "target_of", "placed_states", "edited"]
+           "holds_project_skill", "places", "replaceable", "target_of", "placed_states", "edited"]

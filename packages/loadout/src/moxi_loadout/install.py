@@ -776,7 +776,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         if want.state is not None or step is None:
             rows.append(planner.row(want))
             continue
-        if planner.holds_shared_skill(step):
+        if planner.holds_project_skill(step):
             # The plan knows the skill stands here. Applying this keep would claim it.
             rows.append(planner.row(want))
             continue

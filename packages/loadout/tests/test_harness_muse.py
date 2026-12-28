@@ -280,69 +280,106 @@ def test_project_muse_agents_are_copies_and_warn_when_antigravity_is_present(loa
     assert target.is_file() and not target.is_symlink()
 
 
-@pytest.mark.parametrize("harnesses", [
-    ("codex",), ("muse",), ("codex", "muse"), ("claude", "codex", "muse"),
-    ("codex", "muse", "pi"),
+@pytest.mark.parametrize(("source_dir", "harnesses", "previous"), [
+    (".agents", ("codex",), ()),
+    (".agents", ("muse",), ()),
+    (".agents", ("codex", "muse"), ()),
+    (".agents", ("claude", "codex", "muse"), ()),
+    (".agents", ("codex", "muse", "pi"), ()),
+    (".claude", ("muse",), ()),
+    (".claude", ("muse",), ("claude",)),
+    (".claude", ("muse",), ("claude", "muse")),
+    (".claude", ("codex", "muse"), ()),
 ])
-def test_project_held_shared_skill_survives_disable_remove_and_uninstall(
-        project_skills, loadout, harnesses):
+def test_project_held_skill_survives_disable_remove_and_uninstall(
+        project_skills, loadout, source_dir, harnesses, previous):
     root, select = project_skills
-    select(*harnesses)
-    held = kit.skill(root / ".agents" / "skills", "review") / "SKILL.md"
+    held = kit.skill(root / source_dir / "skills", "review") / "SKILL.md"
     # The project's held copy is the source, without a same-named file in loadout.
     (loadout / "skills" / "review" / "SKILL.md").unlink()
     (loadout / "skills" / "review").rmdir()
     key = place.target_key(held.parent)
+    codex = root / ".codex" / "skills" / "review"
+    codex_placement = source_dir == ".claude" and "codex" in harnesses
+    target = codex if codex_placement else held.parent
 
     # On Windows the placer's link probe for a separate placement touches its parent.
-    probed_dirs = {root / f".{name}" / "skills" for name in harnesses if name in {"claude", "pi"}}
+    probed_dirs = {root / f".{name}" / "skills" for name in harnesses
+                   if name in {"claude", "pi"} or (name == "codex" and codex_placement)}
     if os.name != "nt":
         probed_dirs.clear()
 
     def snapshot(project_dir):
         return {p.relative_to(project_dir): (
             None if p in probed_dirs else p.lstat().st_mtime_ns,
-            os.readlink(p) if p.is_symlink()
+            os.readlink(p) if p.is_symlink() or p.is_junction()
             else p.read_bytes() if p.is_file() else None,
         ) for p in project_dir.rglob("*")}
 
     def check(out, *, before=False):
-        if not before:
+        if not before or (source_dir == ".claude" and not codex_placement):
             assert out.code == 0, out.text()
+        assert all(place.target_key(s.path) != key for s in out.strays)
+        if before and codex_placement:
+            expected_state, reason = "missing", ""
+        else:
+            expected_state, reason = "ok", f"reads this project skill at {target}"
         rows = _project_rows(out)
         for name in set(harnesses) & {"codex", "muse"}:
             row = rows[name]
-            assert row.state == "ok" and row.target == str(held.parent)
-            assert row.reason == f"{name} reads this project skill at {held.parent}"
+            assert row.state == expected_state and row.target == str(target)
+            direct = codex_placement and name == "codex"
+            assert row.reason == (f"{name} {reason}" if reason and not direct else "")
 
     original = snapshot(held.parent.parent)
+    original_record = None
+    if previous:
+        select(*previous)
+        seeded = install.install()
+        assert seeded.code == 0, seeded.text()
+        claude = _project_rows(seeded)["claude"]
+        assert (claude.state, claude.target, claude.reason) == ("ok", str(held.parent), "")
+        original_record = ledger.read()["placed"][key]
+        assert original_record["harness"] == "claude"
+        assert place.status("loadout")[0].form == place.IN_PLACE
+        assert snapshot(held.parent.parent) == original
+    select(*harnesses)
     check(install.status(), before=True)
     for repeat in range(3):
         check(install.install())
-        status = install.status()
-        check(status)
-        assert all(place.target_key(s.path) != key for s in status.strays)
-        assert key not in ledger.read()["placed"]
-        assert key not in place.placed_targets()
-        assert not (root / ".codex" / "skills").exists()
+        check(install.status())
+        assert ledger.read()["placed"].get(key) == original_record
+        assert (key in place.placed_targets()) == bool(previous)
+        if source_dir == ".claude":
+            assert not (root / ".agents" / "skills").exists()
+        if codex_placement:
+            assert codex.resolve() == held.parent
+            assert ledger.read()["placed"][place.target_key(codex)]["place"]["source"] == str(
+                held.parent)
+        else:
+            assert not codex.parent.exists()
         assert snapshot(held.parent.parent) == original
         if repeat == 0:
             first = snapshot(root)
         else:
             assert snapshot(root) == first
 
-    disabled = "codex" if "codex" in harnesses else "muse"
+    disabled = "codex" if source_dir == ".agents" and "codex" in harnesses else "muse"
     writes.disable(f"skill:review@{disabled}", project=str(root))
     off = _project_rows(install.install())[disabled]
-    assert off.state == "off" and str(held) in off.reason
+    assert off.state == "off" and str(target / "SKILL.md") in off.reason
     assert snapshot(held.parent.parent) == original
     writes.remove("skill", "review", project=str(root))
     assert install.install(Scope(item=("skill", "review"))).code == 0
     assert snapshot(held.parent.parent) == original
+    assert key not in ledger.read()["placed"]
+    assert key not in place.placed_targets()
     select(*harnesses)
     assert install.install().code == 0
     assert teardown.teardown(say=lambda _: None) == 0
     assert snapshot(held.parent.parent) == original
+    assert key not in ledger.read()["placed"]
+    assert key not in place.placed_targets()
     assert not (root / ".pi" / "skills" / "review").exists()
 
 
