@@ -469,6 +469,7 @@ def test_a_workflow_publishings_tests_read_picks_publishing(dev_repo, path):
 
 @pytest.mark.parametrize("path", [".github/workflows/check.yml",
                                   ".github/workflows/ci.yml",
+                                  ".github/workflows/files.yml",
                                   ".github/workflows/queue.yml"])
 def test_a_workflow_the_checks_tests_read_picks_the_check_alone(dev_repo, path):
     commit_file(dev_repo, path)

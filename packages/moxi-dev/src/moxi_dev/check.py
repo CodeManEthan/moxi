@@ -82,8 +82,8 @@ package name stops it there, before any step runs. Then, in order:
    folder `packages/moxi-dev/` included, and one under `packages/` outside every member
    touches nothing. A root path touches the packages whose tests read it. `README.md`
    touches `memory`, publishing's two workflow files `publishing`, and `ci.yml`,
-   `check.yml` and `queue.yml` `moxi-dev` (`READ_BY`); the other workflows (`.github/`),
-   `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
+   `check.yml`, `queue.yml` and `files.yml` `moxi-dev` (`READ_BY`); the other workflows
+   (`.github/`), `docs/` and `CONTRIBUTING.md` touch nothing (`PICKS_NOTHING`); the root
    `pyproject.toml` touches `moxi` and `moxi-dev`, the license, the git files and the
    static steps' allow files `moxi-dev`, `tools/web/client.d.ts` `ui` and `moxi-dev`,
    and the lock and `SECURITY.md` nothing (`ROOT_READERS`). A page's generated
@@ -566,12 +566,14 @@ PICKS_NOTHING = frozenset({".github", "docs", "CONTRIBUTING.md", "README.md"})
 # Root paths a package's tests read, each with that package's folder in `packages/`: a
 # change to one picks the package. memory's contract test reads the package table in the
 # root README; publishing's tests hold its workflow files equal to its templates; the
-# check's own tests hold the full check's workflow, a branch tip's and the merge queue's.
+# check's own tests hold the full check's workflow, a branch tip's, the merge queue's and
+# the one that runs named test files.
 READ_BY = {"README.md": "memory",
            ".github/workflows/publishing.yml": "publishing",
            ".github/workflows/release.yml": "publishing",
            ".github/workflows/check.yml": "moxi-dev",
            ".github/workflows/ci.yml": "moxi-dev",
+           ".github/workflows/files.yml": "moxi-dev",
            ".github/workflows/queue.yml": "moxi-dev"}
 
 # Root files the touched pick reads more narrowly than every package, each with the

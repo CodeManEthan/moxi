@@ -1,8 +1,9 @@
 """The repository's three check workflows: ci.yml, the check of every push but one to a
 `ci/` branch other than `ci/main`; queue.yml, the check of a merge queue's candidate on a
 `ci/queue-` branch; and check.yml, the scoped check of a branch's tip pushed to any other
-`ci/` branch but `ci/main`; and the table of ci.yml's and queue.yml's shared pick,
-`tools/ci/pick.py`, which maps packages to jobs.
+`ci/` branch but `ci/main`; the table of ci.yml's and queue.yml's shared pick,
+`tools/ci/pick.py`, which maps packages to jobs; and files.yml, which runs the test files
+a request names on a `ci-full/files-` branch.
 
 The tests read the files as text, a job by its two-space key under `jobs:`. A text
 reader passes a file no YAML parser loads, so one row loads every workflow file with
@@ -17,6 +18,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -63,6 +65,19 @@ def load_pick():
 
 
 PICK = load_pick() if (REPO / "tools" / "ci" / "pick.py").is_file() else None
+
+
+def load_files():
+    """The program of files.yml, `tools/ci/files.py`, as a module."""
+    program = REPO / "tools" / "ci" / "files.py"
+    spec = importlib.util.spec_from_file_location("moxi_ci_files", program)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("moxi_ci_files", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+FILES = load_files() if (REPO / "tools" / "ci" / "files.py").is_file() else None
 
 #: Each per-package Windows and macOS job, the same in both workflows, with the pick's
 #: output its matrix reads.
@@ -1560,6 +1575,134 @@ def test_a_candidate_s_run_does_not_let_main_move(monkeypatch):
     assert _main_ci(monkeypatch, [*names, "linux"]) == []
 
 
+# --- named test files on one system ------------------------------------------------------
+
+def test_files_runs_only_on_its_own_branches_and_may_only_read():
+    assert on_push("files.yml") == '  push:\n    branches: ["ci-full/files-*"]\n'
+    assert FILES.BRANCH_PREFIX == "ci-full/files-"
+    loaded = yaml.safe_load(text("files.yml"))
+    # YAML 1.1 reads the key `on` as true.
+    assert loaded[True] == {"push": {"branches": ["ci-full/files-*"]}}
+    assert loaded["permissions"] == {"contents": "read"}
+    assert "secrets." not in text("files.yml") and "github.token" not in text("files.yml")
+    assert not any("permissions" in job or "continue-on-error" in job
+                   for job in loaded["jobs"].values())
+
+
+def test_files_has_two_jobs_and_none_is_named_linux():
+    found = jobs("files.yml")
+    assert set(found) == {"rows", "files"}
+    for key, block in found.items():
+        assert "    if: ${{ !github.event.deleted }}" in block.splitlines()
+        for leg in legs(block):
+            assert "linux" not in shown_name(key, block, leg)
+
+
+def test_files_uses_only_actions_the_check_workflows_use_at_the_same_pins():
+    def used(name: str) -> set[str]:
+        return {step["uses"] for job in yaml.safe_load(text(name))["jobs"].values()
+                for step in job["steps"] if "uses" in step}
+
+    found = used("files.yml")
+    assert found and found <= used("ci.yml")
+    assert all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", one) for one in found)
+    for line in re.findall(r"^.*uses: .*$", text("files.yml"), re.MULTILINE):
+        assert line in text("ci.yml").splitlines(), line
+
+
+def test_files_sets_a_job_up_as_other_does():
+    ours, others = steps(jobs("files.yml")["files"]), steps(jobs("ci.yml")["other"])
+    sync = others.index("      - run: uv sync --locked")
+    # uv, Node, tmux and the short temp folder, in other's order, between the checkout of
+    # the tested commit and the program.
+    assert ours[2:-2] == others[1:sync]
+    assert ours[0] == others[0]
+    assert any(map(sets_node_up, ours[2:-2]))
+    slack = re.compile(r'^  MOXI_TEST_TIMED_SLACK: .*$', re.MULTILINE)
+    assert slack.findall(text("files.yml")) == slack.findall(text("ci.yml")) != []
+
+
+def test_files_runs_the_program_and_the_request_from_outside_the_tested_tree():
+    job = yaml.safe_load(text("files.yml"))["jobs"]["files"]
+    keep, run, upload = job["steps"][1], job["steps"][-2], job["steps"][-1]
+    assert keep["run"].splitlines() == [
+        f'cp {FILES.PROGRAM_PATH} {FILES.REQUEST_PATH} "$RUNNER_TEMP/"',
+        "git rm -rfq .", 'git checkout --force --detach "HEAD^"']
+    assert keep["shell"] == run["shell"] == "bash"
+    assert run["env"] == {"JOB": "${{ matrix.name }}"}
+    argv = shlex.split(run["run"])
+    program = argv.index("$RUNNER_TEMP/files.py")
+    given = FILES.parser().parse_args(argv[program + 1:])
+    assert (given.verb, given.job) == ("run", "$JOB")
+    assert given.request.as_posix() == "$RUNNER_TEMP/request.json"
+    assert given.to.as_posix() == "$RUNNER_TEMP/kept"
+    # What it keeps goes up whatever happened, under the name `result` fetches.
+    assert upload["if"] == "always()"
+    assert upload["with"]["path"] == "${{ runner.temp }}/kept"
+    assert upload["with"]["name"] == FILES.kept_name("${{ matrix.name }}")
+
+
+def test_no_shell_line_of_files_reads_an_expression():
+    for job in yaml.safe_load(text("files.yml"))["jobs"].values():
+        for step in job["steps"]:
+            assert "${{" not in step.get("run", "")
+
+
+def test_files_reads_the_rows_the_program_gives():
+    block = jobs("files.yml")["files"]
+    assert FILES_INCLUDE in block.splitlines()
+    assert "    timeout-minutes: ${{ matrix.limit }}" in block.splitlines()
+    assert [(shown_name("files", block, leg), leg) for leg in legs(block)] == [
+        (FILES.shown_name("windows"),
+         {"name": "windows", "os": "windows-latest", "limit": 55}),
+        (FILES.shown_name("macos"), {"name": "macos", "os": MAC_RUNNER, "limit": 55})]
+    rows = yaml.safe_load(text("files.yml"))["jobs"]["rows"]
+    assert rows["outputs"] == {"jobs": "${{ steps.rows.outputs.jobs }}"}
+    assert rows["steps"][-1]["id"] == "rows"
+    assert rows["steps"][-1]["run"].endswith(f"python {FILES.PROGRAM_PATH} rows")
+
+
+def test_a_request_commit_takes_the_program_and_the_workflow_from_here():
+    assert FILES.program_root() == REPO
+    assert (REPO / FILES.WORKFLOW_PATH) == WORKFLOWS / "files.yml"
+    assert (REPO / FILES.WORKFLOW_PATH).is_file() and (REPO / FILES.PROGRAM_PATH).is_file()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None or sys.platform == "win32",
+                    reason="needs bash with this system's paths")
+def test_the_tested_commit_is_checked_out_as_its_own_attributes_say(tmp_path):
+    # The program is the same file in both commits, and only the tested one says it is
+    # checked out with LF. Its own checkout has to win.
+    root, kept_dir = tmp_path / "repo", tmp_path / "kept"
+    (root / "tools/ci").mkdir(parents=True)
+    kept_dir.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c",
+                        "user.email=test@example.com", *args], check=True,
+                       capture_output=True)
+
+    git("init", "-q")
+    git("config", "core.autocrlf", "true")
+    (root / ".gitattributes").write_text("*.py text eol=lf\n", encoding="utf-8")
+    (root / "tools/ci/files.py").write_bytes(b"X = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "the tested commit")
+    git("rm", "-q", ".gitattributes")
+    (root / "request.json").write_bytes(b"{}\n")
+    git("add", ".")
+    git("commit", "-qm", "the request")
+    (root / "tools/ci/files.py").unlink()
+    git("checkout", "--", ".")
+    assert (root / "tools/ci/files.py").read_bytes() == b"X = 1\r\n"
+    keep = yaml.safe_load(text("files.yml"))["jobs"]["files"]["steps"][1]["run"]
+    subprocess.run(["bash", "-e", "-c", keep], cwd=root, check=True, capture_output=True,
+                   env={**os.environ, "RUNNER_TEMP": str(kept_dir)})
+    assert (root / "tools/ci/files.py").read_bytes() == b"X = 1\n"
+    assert not (root / "request.json").exists() and (root / ".gitattributes").is_file()
+    assert sorted(one.name for one in kept_dir.iterdir()) == ["files.py", "request.json"]
+
+
 # --- the Windows and macOS package groups and rounds legs ---------------------------------
 
 def steps(block: str) -> list[str]:
@@ -1994,6 +2137,7 @@ RUNNERS = {
         "web": {("ubuntu-latest",), ("windows-latest",), (MAC_RUNNER,)},
     }.items()
 }
+RUNNERS["files.yml", "files"] = {("windows-latest",), (MAC_RUNNER,)}
 
 
 def workflow_names() -> list[str]:
@@ -2064,9 +2208,23 @@ PICKED_INCLUDE = re.compile(r"^        include: \$\{\{ fromJSON\(needs\.pick\.ou
                             r"(\w+)\) \}\}$", re.MULTILINE)
 
 
+#: The matrix `include` of files.yml, the rows its program gives.
+FILES_INCLUDE = "        include: ${{ fromJSON(needs.rows.outputs.jobs) }}"
+
+
+def files_rows() -> list[dict[str, object]]:
+    """The rows files.yml's program gives a request of one job for each system."""
+    return [row for system in FILES.SYSTEMS for row in FILES.rows(FILES.Request(
+        name="words", commit="0" * 40, system=system, data={},
+        jobs=(FILES.Job(name=system, limit_minutes=40, steps=()),)))]
+
+
 def include_rows(block: str) -> list[dict[str, object]]:
     """A matrix's `include` rows: the pick's rows for its output as a whole run gives
-    them, every package picked, when the pick gives them, else its plain rows."""
+    them, every package picked, when the pick gives them, files.yml's as its program
+    gives them, else its plain rows."""
+    if FILES_INCLUDE in block.splitlines():
+        return files_rows()
     output = PICKED_INCLUDE.search(block)
     if output is None:
         return matrix_include(block)
