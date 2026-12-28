@@ -2,10 +2,10 @@
 
 One shell holds three Claude Code sessions: one a live launch, one an ended launch, and
 one started by hand. The launched rows carry ui's pin. The hand-started row does not.
-Hovering a launched row shows Pin, and the row does not grow or shift. P on the ended
-row's focus pins it: the shell's pins hold it, and Home's left side shows it. The list asks
-launcher once for the past sessions that hold a session, not once per row. The render
-mark reads the page at the clip-check widths, and with `--ui-shots` shoots it.
+Hover and keyboard focus reveal Pin without moving or resizing the row or its cells.
+P on the focused ended row pins it: the shell's pins hold it, and Home's left side shows
+it. The list asks launcher once for the past sessions that hold a session, not once per
+row. The render mark reads the page at the clip-check widths, and with `--ui-shots` shoots it.
 """
 
 from __future__ import annotations
@@ -103,22 +103,6 @@ def test_a_launched_row_pins_and_a_hand_started_row_does_not(pin_shell, ui_conte
     assert sum(1 for url in reads if _bulk(url)) == 1, reads
     assert all("session" not in parse_qs(urlparse(url).query) for url in reads), reads
 
-    pin = live.locator("moxi-ui-pin")
-    button = pin.get_by_role("button", name=f"Pin {LIVE}")
-    expect(button).to_have_css("opacity", "0")
-    # Launcher's state lands in the Harness cell after the row. Measure once it has.
-    expect(live.locator(".c-harness")).to_contain_text("ok")
-    before = live.bounding_box()
-    project_before = live.locator(".c-project").bounding_box()
-    assert before is not None and project_before is not None
-    live.hover()
-    expect(button).to_have_css("opacity", "1")
-    after = live.bounding_box()
-    project_after = live.locator(".c-project").bounding_box()
-    assert after is not None and project_after is not None
-    assert after["height"] == before["height"]
-    assert project_after["x"] == project_before["x"]
-
     # P is the shell's, on a focused <moxi-ui-row>. The list handles no key of its own.
     kept.get_by_role("button", name="Open").focus()
     page.keyboard.press("p")
@@ -133,6 +117,48 @@ def test_a_launched_row_pins_and_a_hand_started_row_does_not(pin_shell, ui_conte
     expect(side.locator(".moxi-pinned-row").filter(
         has=page.locator(f'[key="claude/{sid(2)}"]'))).to_be_visible()
     ui_render(page, module="sessions", route="#pins")
+
+
+def _row_boxes(launched_row):
+    """Measure the row and all its cells together, including the chevron cell."""
+    return launched_row.evaluate("""row => {
+      const cells = [...row.querySelectorAll(':scope > [role="cell"]'),
+                     row.shadowRoot.querySelector(".chev")];
+      return Object.fromEntries([
+        ["row", row.getBoundingClientRect().toJSON()],
+        ...cells.map(cell => [cell.className, cell.getBoundingClientRect().toJSON()]),
+      ]);
+    }""")
+
+
+@pytest.mark.parametrize("width_px", [1440, 390])
+def test_revealing_pin_keeps_the_row_and_cells_in_place(pin_shell, ui_contexts, width_px):
+    page = ui_contexts(pin_shell, viewport={"width": width_px, "height": 900}).pages[0]
+    page.add_init_script(_PANELS)
+    view = open_list(page)
+    live = row(view, "claude", sid(1))
+    button = live.get_by_role("button", name=f"Pin {LIVE}")
+    # Launcher's state lands in the Harness cell after the row. Measure once it has.
+    expect(live.locator(".c-harness")).to_contain_text("ok")
+    button.scroll_into_view_if_needed()
+    expect(button).to_have_css("opacity", "0")
+    before = _row_boxes(live)
+
+    live.hover()
+    expect(button).to_have_css("opacity", "1")
+    button.hover()
+    assert _row_boxes(live) == before, "Pin hover changed the row layout"
+
+    page.mouse.move(0, 0)
+    expect(button).to_have_css("opacity", "0")
+    view.get_by_label("Find a session").focus()
+    for _ in range(12):
+        page.keyboard.press("Tab")
+        if button.evaluate("button => button.matches(':focus-visible')"):
+            break
+    expect(button).to_be_focused()
+    expect(button).to_have_css("opacity", "1")
+    assert _row_boxes(live) == before, "Keyboard focus on Pin changed the row layout"
 
 
 @pytest.fixture
