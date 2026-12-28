@@ -1,4 +1,4 @@
-"""The questions an add puts (contribution interface 3): the contract's shape, the CLI's
+"""The questions an add or set puts (contribution interface 3): the contract's shape, the CLI's
 ask on a terminal, the lines printed without one, presets, and a failing answer."""
 
 from __future__ import annotations
@@ -165,6 +165,63 @@ def test_json_with_no_questions_is_the_project_alone(capsys, site, tmp_path):
     assert set(json.loads(out)) == set(api.get("web").as_dict())
 
 
+# --- questions on set ------------------------------------------------------------------
+
+def test_a_terminal_set_asks_opted_in_questions_for_the_written_row(
+        site, monkeypatch, capsys, tmp_path):
+    opted = site.contribution("settings", "ASKS_ON_SET = True\n" + ASKS.format(
+        preset={}, fail=None))
+    add_only = asks(site)
+    acts.add("web", root=str(tmp_path), lead="original")
+    link(add_only).SEEN.clear()
+
+    code, out, err = run_tty(monkeypatch, capsys, "\n\n", "set", "WEB", "--lead", "next",
+                             "--root", str(tmp_path))
+
+    assert code == 0, err
+    assert "settings: Keep it clean? [yes/no] (yes)" in out
+    assert "fake:" not in out
+    assert "note: settings: clean set to yes" in err
+    assert link(add_only).SEEN == []
+    assert link(opted).SEEN[-1] == {
+        "key": "web", "root": str(tmp_path), "kind": "project", "lead": "next",
+        "notes_root": None, "mint": None, "changed": ["lead"],
+    }
+    assert link(opted).ANSWERS == [("web", "clean", "yes"), ("web", "push", "no")]
+    assert api.get("web").lead == "next"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_set_without_a_terminal_or_with_json_does_not_read_input(
+        site, monkeypatch, capsys, tmp_path, *, as_json):
+    opted = site.contribution("settings", "ASKS_ON_SET = True\n" + ASKS.format(
+        preset={}, fail=None))
+    acts.add("web", root=str(tmp_path))
+
+    class Unreadable(Tty):
+        def readline(self, size=-1):
+            pytest.fail("set waited for input")
+
+    monkeypatch.setattr(sys, "stdin", Unreadable())
+    if as_json:
+        stdout = Tty()
+        monkeypatch.setattr(sys, "stdout", stdout)
+        code = cli.main(["set", "web", "--lead", "next", "--json"])
+        err = capsys.readouterr().err
+        assert json.loads(stdout.getvalue())["asked"] == [
+            "settings asks: Keep it clean? (suggested: yes); to set it later: "
+            f"fake clean enable {tmp_path}",
+            "settings asks: Guard pushes? (suggested: no); to set it later: fake push enable",
+        ]
+    else:
+        code, out, err = run_pipe(capsys, "set", "web", "--lead", "next")
+        assert "settings: Keep it clean?" not in out
+    assert code == 0, err
+    assert err.count("not asked: settings asks:") == 2
+    assert link(opted).ANSWERS == []
+    assert api.get("web").lead == "next"
+
+
 # --- presets ---------------------------------------------------------------------------
 
 def test_a_preset_is_acted_on_without_a_question_with_or_without_a_terminal(
@@ -246,8 +303,9 @@ def test_questions_see_the_row_as_written_and_the_mint(site, tmp_path):
      "it offers answer without questions"),
     ("INTERFACE = 3\nquestions = 1\ndef answer(project, key, value):\n    return None\n",
      "its questions is not callable"),
+    ("INTERFACE = 3\nASKS_ON_SET = 'true'\n", "its ASKS_ON_SET is not a bool"),
 ])
-def test_an_entry_offering_one_half_or_no_callable_wont_load(site, source, reason):
+def test_an_entry_with_invalid_question_offerings_wont_load(site, source, reason):
     site.contribution("bad", source)
     found = contributions.load()
     assert [m for m, _r in found.unloadable] == ["bad"]
