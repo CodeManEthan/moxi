@@ -756,8 +756,9 @@ def test_with_nobody_to_tell_moxi_doctor_has_a_row(rig, terminal, told, author, 
     assert [r.state for r in rows] == ["warn"] and mid in rows[0].detail
     assert rows[0].problem == ("A message sent into a terminal has not shown there, "
                                "and nobody was told of it")
-    assert rows[0].fix_words == (f"Run moxi comms unseen --send-again {mid} "
-                                 f"{RECIPIENT} --as NAME, or use --let-go")
+    assert rows[0].fix_words == (f"To resend, run moxi comms unseen --send-again {mid} "
+                                 f"{RECIPIENT} --as NAME, or end the message with "
+                                 f"moxi comms unseen --let-go {mid} {RECIPIENT} --as NAME")
     assert rows[0].fix_command is None
 
 

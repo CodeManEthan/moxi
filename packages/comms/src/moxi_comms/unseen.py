@@ -665,9 +665,10 @@ def doctor_rows(env=None) -> list:
                            "notice of it is known to have reached anyone",
                            problem="A message sent into a terminal has not shown "
                                    "there, and nobody was told of it",
-                           fix_words=f"Run moxi comms unseen --send-again "
+                           fix_words=f"To resend, run moxi comms unseen --send-again "
                                      f"{hand.message_id} {hand.name} --as NAME, "
-                                     f"or use --let-go"))
+                                     "or end the message with moxi comms unseen --let-go "
+                                     f"{hand.message_id} {hand.name} --as NAME"))
     return out
 
 

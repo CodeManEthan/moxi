@@ -763,7 +763,10 @@ def test_the_endpoint_rows_follow_the_daemons_answer(monkeypatch):
     assert own.state == "warn" and "another local user could take the port" in own.detail
     assert own.problem == ("Comms' tools serve on a port no supervisor holds, so "
                            "another local user could take it")
-    assert own.fix is None and own.fix_words is None and own.fix_command is None
+    assert own.fix_words == ("Install Comms' socket unit. If the daemon still runs "
+                             "outside its service, stop it and start it through the service")
+    assert own.fix_command == "moxi install comms"
+    assert own.fix == f"{own.fix_words}. Run: {own.fix_command}"
     assert checks.endpoint_row({"served": False, "why": "disabled"}, off).state == "off"
     failed = checks.endpoint_row({"served": False, "why": "failed",
                                   "detail": "the endpoint didn't start: x\ny"}, on)

@@ -1797,10 +1797,10 @@ DOCTOR_WINDOW_S = 24 * 3600.0
 #: The words for a `told` row's waiting sends, by the newest outcome; `{module}` is
 #: the record's module.
 WAITING_FIXES = {
-    "cache-unread": "Comms can't read the recipient's cache: see moxi doctor's cache rows",
-    NAME_RESERVED: "{module} tries again from outside a session, since it sent from "
-                   "inside one",
-    "no-try": "{module} stopped before its first try, and its next call resumes it",
+    "cache-unread": "Check the cache rows in the doctor report for the recipient's "
+                    "cache error",
+    NAME_RESERVED: "Run {module} outside an agent session so it can retry",
+    "no-try": "Wait for {module}'s next call to resume sending",
 }
 
 
@@ -1829,6 +1829,7 @@ def doctor_rows(env=None, *, restart=None) -> list:
 
 def _module_row(module: str, path: Path, env, restart):
     from moxi.doctor import Row
+    from moxi.terminal import pasted_line
 
     from .release import MODULE as COMMS
 
@@ -1868,7 +1869,9 @@ def _module_row(module: str, path: Path, env, restart):
                 ended.append((at, *detail, sender))
         if all_sent and now - fold.first < DOCTOR_WINDOW_S:
             posted += 1
-    details, fixes = [], []
+    problems, details, fixes = [], [], []
+    if waiting:
+        problems.append("messages are waiting")
     for reason, (count, since) in sorted(waiting.items()):
         details.append(f"{count} send(s) waiting since {_at_words(since)} ({reason})")
         if reason == "offline":
@@ -1879,10 +1882,12 @@ def _module_row(module: str, path: Path, env, restart):
         if fix and fix not in fixes:
             fixes.append(fix)
     if lapsed:
+        problems.append("the module let sends pass their deadline")
         details.append(f"{module} has not tried again since {_at_words(max(lapsed))}; "
                        f"{len(lapsed)} send(s) unsent")
         fixes.append((f"Check that {module}'s timer or service runs", None))
     if ended:
+        problems.append("sends ended with no post recorded")
         ended.sort()
         by_state = _counts(each[1] for each in ended)
         by_code = _counts(each[2] for each in ended if each[2])
@@ -1892,20 +1897,31 @@ def _module_row(module: str, path: Path, env, restart):
             said += f"; codes: {by_code}"
         details.append(f"{said}; newest: {newest[3] or newest[1]}")
         for _at, _state, code, _why, sender in ended:
-            fix = (("Renew the sender's token",
+            fix = ((f"Renew the token for {sender}",
                     ["moxi", "comms", "reserved", "renew", sender])
-                   if code == "credential" else
-                   ("Reinstall the module that names it", None)
-                   if code == "not-reserved" else None)
+                   if code == "credential" and sender else
+                   (f"Check the reservation for {sender} and reinstall {module} "
+                    "if the reservation is missing", None)
+                   if code == "not-reserved" and sender else None)
             if fix and fix not in fixes:
                 fixes.append(fix)
     if details:
-        words = "; ".join(each[0] for each in fixes) or None
-        command = fixes[0][1] if len(fixes) == 1 else None
+        problem = problems[0]
+        if len(problems) > 1:
+            problem = f"{', '.join(problems[:-1])} and {problems[-1]}"
+        command = None
+        steps = []
+        for words, argv in fixes:
+            if argv is not None:
+                if command is None:
+                    command = argv
+                else:
+                    words = f"{words} by running {pasted_line(argv)}"
+            steps.append(words)
         return Row(COMMS, name, "warn", "; ".join(details),
-                   problem="Messages told through Comms are waiting or ended "
-                           "without being sent",
-                   fix_words=words, fix_command=command)
+                   problem=problem.capitalize(),
+                   fix_words=". ".join(steps) or "Review the send details",
+                   fix_command=command)
     if posted:
         return Row(COMMS, name, "ok", f"{posted} told in 24 h, all posted")
     return Row(COMMS, name, "ok", "nothing told in 24 h")
@@ -1960,12 +1976,6 @@ def _counts(values) -> str:
 
 def _at_words(when: float) -> str:
     return _when(datetime.fromtimestamp(when, UTC))
-
-
-def _restart() -> str:
-    from . import checks
-
-    return checks.restart()
 
 
 def _restart_parts(restart) -> tuple[str, list[str] | None]:

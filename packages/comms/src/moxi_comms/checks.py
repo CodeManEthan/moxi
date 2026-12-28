@@ -59,7 +59,7 @@ def doctor_rows(env=None) -> list:
 def ring_account_rows(env=None) -> list:
     """`[connector] account`: no row when it is empty (the ring runs as the default Claude
     account), `ok` when the core lists it as a Claude account, and `fail` when it names
-    none, since no ring runs then (`ring.ring_env`)."""
+    none or the list can't be read, since no ring runs then (`ring.ring_env`)."""
     from moxi.doctor import Row
 
     from . import config, ring
@@ -71,14 +71,17 @@ def ring_account_rows(env=None) -> list:
     if not account:
         return []
     _child, why = ring.ring_env(account, env)
-    if why is not None:
-        return [Row(MODULE, "ring account", "fail", f"{why}, so no ring runs",
-                    problem="The Claude account named for rings is not one the core "
-                            "lists, so no ring runs",
-                    fix_words="Use moxi config set comms connector.account with a "
-                              "Claude account's id from moxi config moxi, or set it "
-                              "empty for the default")]
-    return [Row(MODULE, "ring account", "ok", f"{account}, a listed Claude account")]
+    if why is None:
+        return [Row(MODULE, "ring account", "ok", f"{account}, a listed Claude account")]
+    if "; the core's accounts list can't be read (" in why:
+        problem = "Comms could not read Moxi's Claude accounts, so no ring runs"
+        words = "Use the error in the details to fix Moxi's accounts settings"
+    else:
+        problem = "The Claude account named for rings is not one the core lists, so no ring runs"
+        words = ("Use moxi config set comms connector.account with a Claude account's "
+                 "id from moxi config moxi, or set it empty for the default")
+    return [Row(MODULE, "ring account", "fail", f"{why}, so no ring runs",
+                problem=problem, fix_words=words)]
 
 
 def queue_owner_rows(env=None) -> list:
@@ -90,9 +93,12 @@ def queue_owner_rows(env=None) -> list:
     try:
         owner = config.load(env).policy.queue_owner
     except config.ConfigError as exc:
+        problem = ("Comms' queue owner setting is invalid" if exc.key == "policy.queue_owner"
+                   else "Comms could not load its configuration")
+        words = (f"For {exc.key}, {exc.fix}" if exc.key
+                 else exc.fix[:1].upper() + exc.fix[1:])
         return [Row(MODULE, "queue owner", "fail", f"the setting is invalid: {exc}",
-                    problem="Comms' queue owner setting is invalid",
-                    fix_words="Correct policy.queue_owner in comms' config")]
+                    exc.fix, problem=problem, fix_words=words)]
     if not owner:
         return [Row(MODULE, "queue owner", "off",
                     "policy.queue_owner is empty, so queue notices have no owner copy",
@@ -140,8 +146,8 @@ def adapter_rows(*, env=None, proc=None) -> list:
 
 
 def seat_mark_rows(*, env=None, ask: Ask | None = None) -> list:
-    """A `seat name: <identity>` warn row for each binding of a seat's name whose bind
-    showed no launch of that seat (the `agents` answer's `seat_mark`), with its reason.
+    """A `seat name: <identity>` warn row for each binding of a seat's name whose launch
+    could not be confirmed (the `agents` answer's `seat_mark`), with its reason.
     No row when the daemon doesn't answer; `ask` stands in for its `agents` answer."""
     from moxi.doctor import Row
 
@@ -153,12 +159,17 @@ def seat_mark_rows(*, env=None, ask: Ask | None = None) -> list:
         mark = name_holders.mark_of(b.get("seat_mark")) if isinstance(b, Mapping) else None
         if mark is None or not b.get("qualified"):
             continue
+        if mark.reason == name_holders.LOG_UNREAD:
+            problem = "Comms could not read the launch log to verify a seat's binding"
+            words = "Run the launcher doctor checks to investigate the unreadable launch log"
+            command = ["moxi", "doctor", "launcher"]
+        else:
+            problem = "A seat's name is bound with no launch of that seat behind it"
+            words = f"Once that session has ended, run moxi launcher run --seat {mark.seat}"
+            command = None
         rows.append(Row(MODULE, f"seat name: {b['qualified']}", "warn",
                         f"bound, {mark.text}",
-                        problem="A seat's name is bound with no launch of that seat "
-                                "behind it",
-                        fix_words=f"Once that session has ended, run moxi launcher "
-                                  f"run --seat {mark.seat}"))
+                        problem=problem, fix_words=words, fix_command=command))
     return rows
 
 
@@ -297,7 +308,10 @@ def endpoint_row(answer: Mapping, configured=None):
                    "supervisor holds: another local user could take the port while the "
                    "daemon is down",
                    problem="Comms' tools serve on a port no supervisor holds, so "
-                           "another local user could take it")
+                           "another local user could take it",
+                   fix_words="Install Comms' socket unit. If the daemon still runs "
+                             "outside its service, stop it and start it through the service",
+                   fix_command=["moxi", "install", "comms"])
     why = answer.get("why")
     if why == "disabled":
         if configured is not None and not getattr(configured, "enabled", True):

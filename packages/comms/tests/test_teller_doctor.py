@@ -31,13 +31,13 @@ def answer(word):
     return fake
 
 
-def tell(monkeypatch, word, key, **kw):
+def tell(monkeypatch, word, key, *, sender="usage", **kw):
     monkeypatch.setattr(teller, "_send_as", answer(word))
-    return teller.tell(MODULE, "usage", key, "lead", "hi", **kw)
+    return teller.tell(MODULE, sender, key, "lead", "hi", **kw)
 
 
-def row(module=MODULE):
-    found = [r for r in teller.doctor_rows(restart=lambda: "restart comms' daemon")
+def row(module=MODULE, *, restart=lambda: "restart comms' daemon"):
+    found = [r for r in teller.doctor_rows(restart=restart)
              if r.name == f"told: {module}"]
     assert len(found) == 1
     return found[0]
@@ -64,11 +64,10 @@ def test_a_send_waiting_on_comms_says_why_and_how_to_fix_it(clock, monkeypatch):
     assert "1 send(s) waiting since" in found.detail
     for reason in ("(offline)", "(cache-unread)", "(name-reserved)"):
         assert reason in found.detail
-    assert found.problem == ("Messages told through Comms are waiting or ended "
-                             "without being sent")
+    assert found.problem == "Messages are waiting"
     assert found.fix_words == (
-        "Comms can't read the recipient's cache: see moxi doctor's cache rows; "
-        "usage tries again from outside a session, since it sent from inside one; "
+        "Check the cache rows in the doctor report for the recipient's cache error. "
+        "Run usage outside an agent session so it can retry. "
         "Restart comms' daemon")
     assert found.fix == found.fix_words
     assert found.fix_command is None
@@ -83,10 +82,8 @@ def test_a_tell_stopped_before_its_first_try_waits_for_its_next_call(clock):
     clock.advance(teller.SENDING_S + 1)
     found = row()
     assert found.state == "warn" and "(no-try)" in found.detail
-    assert found.problem == ("Messages told through Comms are waiting or ended "
-                             "without being sent")
-    assert found.fix_words == ("usage stopped before its first try, and its next "
-                               "call resumes it")
+    assert found.problem == "Messages are waiting"
+    assert found.fix_words == "Wait for usage's next call to resume sending"
     assert found.fix_command is None
 
 
@@ -96,8 +93,7 @@ def test_a_send_past_its_bound_no_call_ended_is_lapsed(clock, monkeypatch):
     found = row()
     assert found.state == "warn"
     assert "usage has not tried again since" in found.detail
-    assert found.problem == ("Messages told through Comms are waiting or ended "
-                             "without being sent")
+    assert found.problem == "The module let sends pass their deadline"
     assert found.fix == "Check that usage's timer or service runs" == found.fix_words
     assert found.fix_command is None
 
@@ -110,11 +106,11 @@ def test_sends_ended_without_a_post_are_counted_with_their_fix(clock, monkeypatc
     assert found.state == "warn"
     assert "3 ended without a post in 24 h: 2 refused, 1 unsent" in found.detail
     assert "codes: 1 credential, 1 not-reserved, 1 offline" in found.detail
-    assert found.problem == ("Messages told through Comms are waiting or ended "
-                             "without being sent")
-    assert found.fix_words == "Renew the sender's token; Reinstall the module that names it"
-    assert found.fix == found.fix_words
-    assert found.fix_command is None
+    assert found.problem == "Sends ended with no post recorded"
+    assert found.fix_words == ("Renew the token for usage. Check the reservation for "
+                               "usage and reinstall usage if the reservation is missing")
+    assert found.fix_command == "moxi comms reserved renew usage"
+    assert found.fix == f"{found.fix_words}. Run: {found.fix_command}"
     clock.advance(25 * 3600)
     assert row().state == "ok"
 
@@ -123,9 +119,42 @@ def test_a_credential_end_alone_gives_its_renew_command(clock, monkeypatch):
     tell(monkeypatch, "refused:credential", ("a",))
     found = row()
     assert found.state == "warn"
-    assert found.fix_words == "Renew the sender's token"
+    assert found.fix_words == "Renew the token for usage"
     assert found.fix_command == "moxi comms reserved renew usage"
-    assert found.fix == "Renew the sender's token. Run: moxi comms reserved renew usage"
+    assert found.fix == "Renew the token for usage. Run: moxi comms reserved renew usage"
+
+
+def test_two_credential_ends_keep_both_sender_commands(clock, monkeypatch):
+    tell(monkeypatch, "refused:credential", ("a",), sender="meter")
+    tell(monkeypatch, "refused:credential", ("b",), sender="usage")
+    found = row()
+    assert found.fix_command == "moxi comms reserved renew meter"
+    assert found.fix_words == ("Renew the token for meter. Renew the token for usage "
+                               "by running moxi comms reserved renew usage")
+
+
+def test_waiting_lapsed_and_ended_sends_keep_their_problem_and_commands(clock, monkeypatch):
+    monkeypatch.setattr(checks, "restart_parts", lambda: (
+        "Restart Comms' delivery daemon", ["moxi", "services", "restart", "comms/daemon"]))
+    tell(monkeypatch, "offline", ("a",))
+    clock.advance(3601)
+    tell(monkeypatch, "offline", ("b",))
+    tell(monkeypatch, "refused:credential", ("c",))
+    found = row(restart=None)
+    assert found.problem == ("Messages are waiting, the module let sends pass their "
+                             "deadline and sends ended with no post recorded")
+    assert found.fix_command == "moxi services restart comms/daemon"
+    assert found.fix_words == ("Restart Comms' delivery daemon. Check that usage's "
+                               "timer or service runs. Renew the token for usage by "
+                               "running moxi comms reserved renew usage")
+
+
+def test_an_ended_send_without_specific_remedy_points_to_the_details(clock, monkeypatch):
+    tell(monkeypatch, "refused:other", ("a",))
+    found = row()
+    assert found.state == "warn"
+    assert found.fix_words == "Review the send details"
+    assert found.fix_command is None
 
 
 def test_a_record_that_cannot_be_read_fails(clock):
