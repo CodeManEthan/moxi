@@ -1,0 +1,26 @@
+{
+  "tip": "db6f1b783b071b0adc9d76577577deeed497cb4a",
+  "base": "2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "command": "uv run --locked moxi-dev check --base 2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "exit": 1,
+  "packages": {
+    "turns": "failed",
+    "launcher": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [
+    "packages/turns/tests/test_doctor.py::test_the_announcement_declares_the_doctor_budget_and_store"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "launcher": 9,
+    "services": 1
+  },
+  "duration_s": 2382,
+  "notes": "All static steps passed; turns test_doctor fails (INTERFACES has extra 19) and failed again on rerun alone. git 2.43.0 (PPA blocked); browser tests ran with preinstalled Chromium 1243 linked as 1248.",
+  "failure_text": {
+    "packages/turns/tests/test_doctor.py::test_the_announcement_declares_the_doctor_budget_and_store": ">       assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,\n                                             17, 18})\nE       assert frozenset({2,...5, 6, 7, ...}) == frozenset({2,...5, 6, 7, ...})\nE         \nE         Extra items in the left set:\nE         19\nE         Use -v to get more diff\n\ntests/test_doctor.py:354: AssertionError"
+  }
+}
