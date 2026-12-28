@@ -204,6 +204,8 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     if scope.covers(USER, "global", "global"):
         sourced = _grok_global_row(plan, sourced)
+    blocks = planner.muse_agent_blocks(plan)
+    sourced = [(_muse_agent_row(r, blocks), src) for r, src in sourced]
     rows = _borrowed_off(plan, [r for r, _ in sourced])
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
@@ -221,6 +223,14 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                               if _stray_shown(scope, s)],
                       codex_skills=codex_skills.find() if _user_shown(scope) else [])
     return Status(plan, run, outcome, [src for _, src in sourced])
+
+
+def _muse_agent_row(r: Row, blocks: dict[tuple[str, str], str]) -> Row:
+    if r.harness == "muse" and r.kind == "agent" and r.state not in ("blocked", "off"):
+        if reason := blocks.get((r.scope, r.name)):
+            return replace(r, state="blocked", reason=reason, code=REFUSED,
+                           replaceable=False, mendable=False)
+    return r
 
 
 def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
@@ -784,6 +794,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
+    blocks = planner.muse_agent_blocks(plan)
+    rows = [_muse_agent_row(r, blocks) for r in rows]
     rows = _borrowed_off(plan, rows)
     for name, res in plan.refused.items():
         if scope.sections() is not None and name not in scope.sections():

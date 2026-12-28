@@ -240,6 +240,35 @@ GROK_TOOLS = (
     Tool(("use_tool",), (MCP,), "use_tool", (MCP,), allowed_by="use_tool"),
 )
 
+#: The shell tools Muse's agent file accepts on each system.
+MUSE_SHELL = {
+    "posix": ("bash", "bash_input", "monitor"),
+    "win32": ("powershell", "powershell_input", "monitor"),
+}
+_MUSE_SHELL_NAMES = tuple(dict.fromkeys(MUSE_SHELL["posix"] + MUSE_SHELL["win32"]))
+
+#: Muse's child tools. The shell names are selected for the system at conversion time.
+MUSE_TOOLS = (
+    Tool(("add_memory",), allowed_by="add_memory"),
+    Tool(_MUSE_SHELL_NAMES, ("Bash",), allowed_by="bash"),
+    Tool(_MUSE_SHELL_NAMES, ("BashOutput", "KillShell", "Monitor"), part=True, allowed_by="bash"),
+    Tool(("edit_file",), ("Edit",), allowed_by="edit_file"),
+    Tool(("edit_memory",), allowed_by="edit_memory"),
+    Tool(("mcp__<server>__<tool>",), (MCP,)),
+    Tool(("read_file",), ("Read",), allowed_by="read_file"),
+    Tool(("read_memory",), allowed_by="read_memory"),
+    Tool(("read_skill",), ("Skill",), allowed_by="read_skill"),
+    Tool(("search",), ("Glob", "Grep"), allowed_by="search"),
+    Tool(("subagent_cancel",), ("TaskStop",)),
+    Tool(("subagent_read_result", "subagent_status", "subagent_wait"), ("TaskOutput",)),
+    Tool(("subagent_send_message",), ("SendMessage",)),
+    Tool(("subagent_spawn",), ("Agent",)),
+    Tool(("web_fetch",), ("WebFetch",), allowed_by="web_fetch"),
+    Tool(("web_search",), ("WebSearch",), allowed_by="web_search"),
+    Tool(("work_status",)),
+    Tool(("write_file",), ("Write",), allowed_by="write_file"),
+)
+
 #: Claude tool names that Grok 1.0.116 accepted in raw agent files without lifting
 #: the allowlist, in headless turns on Linux and macOS. Named agents and MCP tools
 #: can also appear in the list. NotebookEdit broadens the allowed edit.
@@ -494,14 +523,16 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           tools=GROK_TOOLS,
           borrows=_GROK_BORROWS),
     Takes("muse", "settings.json", "AGENTS.md",
-          agent=Kind(None, "loadout doesn't place agents for Muse yet"),
+          agent=Kind("muse-markdown", own_keys=()),
           hook=Kind(None, "loadout doesn't place hooks for Muse yet"),
           permissions=Kind(None, "Muse has no permission rules that hold in every project"),
           mcp=Kind(None, "loadout doesn't place MCP servers for Muse yet"),
           global_form="",
           place_dirs={"agent": "agents", "skill": "skills"},
+          scan_strays=True,
           presence_dirs=(".",),
           hide_absent_forms=True,
+          tools=MUSE_TOOLS,
           borrows=_MUSE_BORROWS),
 )}
 

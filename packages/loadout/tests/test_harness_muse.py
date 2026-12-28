@@ -117,3 +117,150 @@ def test_muse_names_only_the_selected_borrowed_skill(loadout, monkeypatch, tmp_p
     assert borrowed.sources("muse", "global")
     _settings({"context": {"foreign_personal_rules": False}})
     assert not borrowed.sources("muse", "global")
+
+
+def _agent(loadout, name="review", fields="", extra=""):
+    kit.manifest(loadout, f'[user]\nagents = ["{name}"]\n'
+                          f'[agent.{name}]\nharnesses = ["muse"]\n{extra}')
+    kit.agent(loadout / "agents" / f"{name}.md", name, fields)
+    return harness.home("muse") / "agents" / f"{name}.md"
+
+
+def test_muse_agent_copies_only_its_keys_and_names_lost_limits(loadout):
+    from moxi import config
+    from moxi_loadout import convert
+
+    config.set_value("moxi", "skills.form", "link", by="test")
+    target = _agent(loadout, fields="model: opus\neffort: high\ncolor: green\n"
+                                   "permissionMode: plan\nisolation: worktree\n"
+                                   "mcpServers: [local]\nhooks: {Stop: []}\n"
+                                   "tools: [Read, WebFetch, Bash(git:*), mcp__local__ping]\n",
+                    extra='[agent.review.muse]\neffort = "low"\n')
+    result = install.install()
+    row = _rows(result)["agent", "review"]
+    assert row.state == "partly"
+    for word in ("Agent", "work_status", "permissionMode", "isolation", "mcpServers", "hooks"):
+        assert word in row.reason
+    assert "left out mcp__local__ping" in "\n".join(result.notes)
+    assert "requires web_search" in "\n".join(result.notes)
+    assert not target.is_symlink()
+    fields, body = convert.read(target)
+    assert fields == {"name": "review", "description": "An agent.", "effort": "low",
+                      "tools": ["read_file"]}
+    assert body == "You help.\n"
+    assert _rows(install.status())["agent", "review"].state == "partly"
+
+
+@pytest.mark.parametrize(("platform", "shell", "other"), [
+    ("linux", "bash", "powershell"),
+    ("darwin", "bash", "powershell"),
+    ("win32", "powershell", "bash"),
+])
+def test_muse_agent_shell_group_and_mcp_denial(platform, shell, other):
+    from moxi_loadout import muse_agents
+
+    group = [shell, f"{shell}_input", "monitor"]
+    base = {"description": "An agent."}
+    allowed, _, _, _ = muse_agents.keep("review", {**base, "tools": "Bash"}, {},
+                                        platform=platform)
+    assert allowed["tools"] == group
+    denied, notes, _, _ = muse_agents.keep(
+        "review", {**base, "disallowedTools": "Bash(git:*)"}, {}, platform=platform)
+    assert denied["disallowedTools"] == group
+    assert "denied all of Bash for Bash(git:*)" in notes
+    no_servers, notes, reason, _ = muse_agents.keep(
+        "review", {**base, "disallowedTools": "mcp__local__ping"}, {}, platform=platform)
+    assert len(no_servers["tools"]) == 13
+    assert not any(n.startswith("mcp__") for n in no_servers["tools"])
+    assert "all MCP tools" in notes[0] and not reason
+    with pytest.raises(muse_agents.Invalid, match=f"Use {shell}"):
+        muse_agents.keep("review", base, {"disallowedTools": [other]}, platform=platform)
+
+
+@pytest.mark.parametrize(("name", "fields", "extra", "reason"), [
+    ("review1", "", "", "lowercase letters"),
+    ("review", "description: ''\n", "", "nonempty description"),
+    ("review", "", 'color = "blue"', "key color"),
+    ("review", "", 'effort = "auto"', "effort 'auto'"),
+    ("review", "", 'tools = ["subagent_spawn"]', "'subagent_spawn'"),
+    ("review", "", 'disallowedTools = ["work_status"]', "'work_status'"),
+    ("review", "", 'disallowedTools = ["mcp__some-server__ping"]', "'mcp__some-server__ping'"),
+    ("review", "", 'tools = ["mcp__server__*"]', "'mcp__server__*'"),
+])
+def test_muse_blocks_invalid_agent_before_writing(loadout, name, fields, extra, reason):
+    table = f"[agent.{name}.muse]\n{extra}\n" if extra else ""
+    target = _agent(loadout, name, fields, table)
+    row = _rows(install.install())["agent", name]
+    assert row.state == "blocked" and reason in row.reason
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("tools", ["[]", "[WebFetch]", "[mcp__server__ping]"])
+def test_muse_skips_agents_with_no_usable_tool_left(loadout, tools):
+    target = _agent(loadout, fields=f"tools: {tools}\n")
+    outcome = install.install()
+    assert _rows(outcome)["agent", "review"].state == "off"
+    assert not target.exists()
+
+
+def test_muse_mcp_tool_override_is_partly_and_lists_are_unique(loadout):
+    from moxi_loadout import convert
+
+    target = _agent(loadout, extra='[agent.review.muse]\n'
+                                   'tools = ["read_file", "mcp__two_b__ping", "read_file"]\n'
+                                   'disallowedTools = ["web_search"]\n')
+    row = _rows(install.install())["agent", "review"]
+    assert row.state == "partly" and "only when" in row.reason
+    fields, _ = convert.read(target)
+    assert fields["tools"] == ["read_file", "mcp__two_b__ping"]
+    assert fields["disallowedTools"] == ["web_search"]
+
+
+@pytest.mark.parametrize("case", ["nested", "agents", "muse", "config"])
+def test_muse_checks_links_at_the_depths_that_affect_agent_discovery(loadout, tmp_path, case):
+    from test_linked_accounts import link_dir
+
+    target = _agent(loadout)
+    muse_dir = harness.home("muse")
+    agents_dir = target.parent
+    link = {"nested": agents_dir / ".hidden" / "notes", "agents": agents_dir,
+            "muse": muse_dir, "config": muse_dir.parent}[case]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    link_dir(link, elsewhere)
+    for result in (install.status(), install.install()):
+        row = _rows(result)["agent", "review"]
+        if case == "config":
+            assert row.state in ("missing", "ok")
+        else:
+            assert row.state == "blocked" and str(link) in row.reason
+            assert not target.exists()
+
+
+def test_take_refuses_muse_agents(loadout):
+    from moxi_loadout import strays
+
+    target = kit.agent(harness.home("muse") / "agents" / "review.md", "review")
+    kit.manifest(loadout, "[user]\n")
+    status = install.status()
+    stray = next(s for s in status.strays if s.path == str(target))
+    assert stray.harness == "muse"
+    assert strays.not_taken(stray)
+
+
+def test_muse_replaces_an_old_loadout_link(loadout, tmp_path):
+    from moxi import place
+
+    target = _agent(loadout)
+    old = kit.agent(tmp_path / "old" / "review.md", "review")
+    item = place.Item(old, "muse", "review.md", "agent", dest=target)
+    steps = place.plan("loadout", [item], form="link")
+    assert place.apply(steps)
+    if steps[0].form != "link":
+        pytest.skip("this account cannot make a file symlink")
+    assert target.is_symlink()
+    assert _rows(install.status())["agent", "review"].state == "blocked"
+    assert _rows(install.install())["agent", "review"].state == "ok"
+    assert target.is_file() and not target.is_symlink()
+    assert old.read_text(encoding="utf-8").endswith("You help.\n")

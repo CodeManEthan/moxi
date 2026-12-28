@@ -66,7 +66,7 @@ from pathlib import Path
 
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import convert, ledger, takes
+from moxi_loadout import convert, ledger, muse_agents, takes
 from moxi_loadout.manifest import USER, Manifest, Section, is_module_skill
 
 OWNER = "loadout"
@@ -341,6 +341,15 @@ def build(manifest: Manifest, machine, data: dict, *,
                 for harness in (given if harnesses is None else harnesses):
                     plan.wants.append(_want(plan, machine, section, root, kind, name,
                                             harness, user_skills))
+    for (agents_dir, user), wants in muse_agent_dirs(plan).items():
+        reason = _muse_agent_link(agents_dir, user=user, replace_own=True)
+        if not reason:
+            continue
+        for want in wants:
+            filename = want.item.dest.name
+            want.generated = want.item = None
+            _carry(plan, want, "blocked", reason, REFUSED, filename=filename,
+                   root=plan.roots.get(want.scope), machine=machine)
     plan.wants += _global_wants(plan, manifest, given)
     return plan
 
@@ -568,9 +577,50 @@ def _want(plan: Plan, machine, section: Section, root, kind, name, harness,
                           filename=filename, root=root, machine=machine)
     from moxi.place import Item
 
-    want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held,
+    form = "copy" if harness == "muse" and kind == "agent" else None
+    want.item = Item(Path(source), harness, filename, kind, dest=dest, held=held, form=form,
                      root=Path(root) if held else None)
     return want
+
+
+def muse_agent_dirs(plan: Plan) -> dict[tuple[Path, bool], list[Want]]:
+    """Directories with a Muse agent want, with user scope distinguished from projects."""
+    out: dict[tuple[Path, bool], list[Want]] = {}
+    for want in plan.wants:
+        if want.harness == "muse" and want.kind == "agent" and want.item is not None:
+            out.setdefault((want.item.dest.parent, want.section.is_user), []).append(want)
+    return out
+
+
+def _muse_agent_link(agents_dir: Path, *, user: bool, replace_own: bool = False) -> str:
+    """Why Muse drops the agents directory. A proven Loadout link can be replaced."""
+    from moxi import place
+
+    from moxi_loadout import harness
+
+    home = harness.home("muse") if user else None
+    ours = None
+    try:
+        for link in muse_agents.links(agents_dir, home=home):
+            if replace_own and link.parent == agents_dir:
+                if ours is None:
+                    ours = {place.target_key(p.path) for p in place.status(OWNER)
+                            if p.harness == "muse" and p.kind == "agent"
+                            and p.form == "link" and p.state in ("ok", "stale")}
+                if place.target_key(link) in ours:
+                    continue
+            return f"Muse skips every agent in {agents_dir} while {link} is a link"
+    except OSError as exc:
+        return f"Can't check {agents_dir} for links: {_why(exc)}"
+    return ""
+
+
+def muse_agent_blocks(plan: Plan) -> dict[tuple[str, str], str]:
+    """The reason for each Muse agent that is unreadable where it stands."""
+    return {(want.scope, want.name): reason
+            for (agents_dir, user), wants in muse_agent_dirs(plan).items()
+            if (reason := _muse_agent_link(agents_dir, user=user))
+            for want in wants}
 
 
 def _module_want(plan: Plan, want: Want, user_skills) -> Want:
@@ -743,6 +793,8 @@ def _generate(plan: Plan, want: Want, root, name, source, fields, body):
     extra = plan.manifest.item("agent", name).get(harness)
     there = () if harness != "opencode" else (_added(plan, root),)
     made = convert.converter(harness)(name, fields, body, extra, *there)
+    if made.notes:
+        want.notes = (f"{harness} agent {name}: " + "; ".join(made.notes),)
     if made.off:
         want.state, want.reason = "off", made.off
         return source, ""
@@ -751,8 +803,6 @@ def _generate(plan: Plan, want: Want, root, name, source, fields, body):
         return source, ""
     path = _generated(plan, want, root, name, source, made.text)
     want.partly, want.mendable = made.partly, made.mendable
-    if made.notes:
-        want.notes = (f"{harness} agent {name}: " + "; ".join(made.notes),)
     return path, path.name
 
 
