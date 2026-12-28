@@ -232,10 +232,16 @@ def read_endpoint_file(root: Path | None = None) -> dict | None:
     """`endpoint.json` beside the runner in `root` (default the placed copy), or None."""
     root = placed_root() if root is None else root
     try:
-        data = json.loads((plugin_dir(RUNNER, root) / ENDPOINT_FILE).read_text("utf-8"))
+        return _load_endpoint_file(root)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+
+
+def _load_endpoint_file(root: Path) -> dict:
+    data = json.loads((plugin_dir(RUNNER, root) / ENDPOINT_FILE).read_text("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("the endpoint file must hold a JSON object")
+    return data
 
 
 # -- the placed copy ---------------------------------------------------------------------
@@ -636,7 +642,7 @@ def rows(*, read_entry=None, read_version=None) -> list:
     try:
         state, detail = placed_copy()
     except Exception as exc:  # noqa: BLE001 - a doctor reports, it does not raise
-        state, detail = "behind", f"the placed copy could not be read: {exc}"
+        state, detail = "unreadable", f"the placed copy could not be read: {exc}"
     root = placed_root() if state == "current" else claude_root()
     where = "the placed copy" if state == "current" else "the package"
     for plugin in (RUNNER, GATE):
@@ -647,27 +653,57 @@ def rows(*, read_entry=None, read_version=None) -> list:
             out.append(Row(MODULE, f"claude plugin {plugin}", "ok",
                            f"version {manifest.get('version', '?')} at {plugin_root_dir}"))
         except (OSError, ValueError) as exc:
-            out.append(Row(MODULE, f"claude plugin {plugin}", "fail",
-                           f"missing from {where} at {plugin_root_dir}: {exc}",
-                           "reinstall turns" if state != "current"
-                           else "moxi install turns"))
-    out.append(Row(MODULE, PLACED_ROW, {"none": "off", "current": "ok"}.get(state, "warn"),
-                   detail, "moxi install turns" if state == "behind" else None))
-    written = read_endpoint_file()
+            if state == "current":
+                out.append(Row(MODULE, f"claude plugin {plugin}", "fail",
+                               f"missing from {where} at {plugin_root_dir}: {exc}",
+                               problem="A Claude Code plugin turns needs is missing",
+                               fix_words="Reinstall turns",
+                               fix_command=["moxi", "install", "turns"]))
+            else:
+                out.append(Row(MODULE, f"claude plugin {plugin}", "fail",
+                               f"missing from {where} at {plugin_root_dir}: {exc}",
+                               problem="A Claude Code plugin turns needs is missing",
+                               fix_words="Reinstall turns"))
+    if state in ("behind", "unreadable"):
+        problem = ("Moxi could not read the placed copy of turns' plugins"
+                   if state == "unreadable" else
+                   "The placed copy of turns' plugins does not match this version of turns")
+        out.append(Row(MODULE, PLACED_ROW, "warn", detail,
+                       problem=problem, fix_words="Reinstall turns",
+                       fix_command=["moxi", "install", "turns"]))
+    else:
+        out.append(Row(MODULE, PLACED_ROW, {"none": "off", "current": "ok"}.get(state, "warn"),
+                       detail, problem="The placed copy of turns' plugins is not marked as "
+                       "belonging to this Moxi installation"))
+    written = None
+    endpoint_root = placed_root()
+    try:
+        written = _load_endpoint_file(endpoint_root)
+    except FileNotFoundError:
+        problem = "Turns' endpoint file for Claude Code is missing"
+    except (OSError, ValueError):
+        problem = "Turns could not read its endpoint file for Claude Code"
+    else:
+        command = written.get("command")
+        problem = ("Turns' endpoint file for Claude Code names the wrong command"
+                   if isinstance(command, str) and command else
+                   "Turns' endpoint file for Claude Code names no command")
     try:
         want = str(endpoint_command())
     except SetupError as exc:
         want = None
-        out.append(Row(MODULE, ENDPOINT_ROW, "fail", f"no endpoint command: {exc}"))
+        out.append(Row(MODULE, ENDPOINT_ROW, "fail", f"no endpoint command: {exc}",
+                       problem="Turns found no command that starts its Claude Code endpoint"))
     if want is not None:
         if written is not None and written.get("command") == want:
             out.append(Row(MODULE, ENDPOINT_ROW, "ok", f"names {want}"))
         else:
-            problem = ("missing" if written is None else
-                       f"names {written.get('command')!r}, but the config and this "
-                       f"environment give {want!r}")
+            detail = ("missing" if written is None else
+                      f"names {written.get('command')!r}, but the config and this "
+                      f"environment give {want!r}")
             try:
-                out.append(_endpoint_file_row(Row, MODULE, problem, read_entry=read_entry))
+                out.append(_endpoint_file_row(Row, MODULE, detail, problem=problem,
+                                              read_entry=read_entry))
             except _Late:
                 out.append(_late_row(ENDPOINT_ROW))
                 late_entry = True
@@ -689,7 +725,9 @@ def _windows_rows(row_type, module) -> list:
     """The row Windows alone shows: `claude session socket` fails with the reason a trial
     listen gave (`socket_problem`), and is left out when it listened."""
     problem = socket_problem()
-    return [] if problem is None else [row_type(module, SOCKET_ROW, "fail", problem)]
+    return [] if problem is None else [
+        row_type(module, SOCKET_ROW, "fail", problem,
+                 problem="Turns cannot open the socket its Claude Code sessions need")]
 
 
 def socket_problem() -> str | None:
@@ -911,7 +949,8 @@ def _installed_runner_rows(row_type, module, *, read_entry=None) -> list:
     if not isinstance(where, str) or not where:
         return [row_type(module, name, "warn",
                     f"Claude Code names no folder for {RUNNER}@{MARKETPLACE}, so its leg "
-                    "cannot be read")]
+                    "cannot be read",
+                    problem="Claude Code names no folder for turns' runner plugin")]
     try:
         found = _LEG_LINE.search((Path(where) / "hooks" / "register.ts").read_text("utf-8"))
     except (OSError, UnicodeError) as exc:
@@ -919,7 +958,9 @@ def _installed_runner_rows(row_type, module, *, read_entry=None) -> list:
     else:
         why = "names no leg"
     if found is None:
-        return [row_type(module, name, "warn", f"the runner at {where} {why}")]
+        return [row_type(module, name, "warn", f"the runner at {where} {why}",
+                    problem="The protocol version of turns' runner plugin in Claude Code "
+                    "could not be read")]
     have = int(found.group(1))
     if have == LEG:
         return [row_type(module, name, "ok",
@@ -928,10 +969,12 @@ def _installed_runner_rows(row_type, module, *, read_entry=None) -> list:
     return [row_type(module, name, "fail",
                 f"version {entry.get('version', '?')} at {where} speaks leg {have}, the "
                 f"endpoint leg {LEG}: every session it loads in runs without turns",
-                "moxi install turns")]
+                problem="Turns' runner plugin in Claude Code does not match, so its "
+                "sessions run without turns",
+                fix_words="Reinstall turns", fix_command=["moxi", "install", "turns"])]
 
 
-def _endpoint_file_row(row_type, module, problem: str, *, read_entry=None):
+def _endpoint_file_row(row_type, module, detail: str, *, problem: str, read_entry=None):
     if read_entry is None:
         installed = _user_scope_runner()
     else:
@@ -939,15 +982,18 @@ def _endpoint_file_row(row_type, module, problem: str, *, read_entry=None):
         installed = None if entry is None else bool(entry)
     if installed:
         return row_type(module, ENDPOINT_ROW, "fail",
-                   f"{problem}: {RUNNER}@{MARKETPLACE} is installed at user scope, so "
+                   f"{detail}: {RUNNER}@{MARKETPLACE} is installed at user scope, so "
                    "every session it loads in runs without turns until the file is "
-                   "rewritten", "moxi install turns")
+                   "rewritten", problem=problem,
+                   fix_words="Reinstall turns", fix_command=["moxi", "install", "turns"])
     why = ("no user-scope install of the runner reads it" if installed is False else
            "only a user-scope install of the runner reads it, and `claude plugin list` "
            "could not say whether there is one")
     return row_type(module, ENDPOINT_ROW, "warn",
-               f"{problem}; {why}. A launch through launch_additions names its endpoint "
-               f"in {ENDPOINT_ENV} and needs no file", "moxi install turns")
+               f"{detail}; {why}. A launch through launch_additions names its endpoint "
+               f"in {ENDPOINT_ENV} and needs no file",
+               problem=problem,
+               fix_words="Reinstall turns", fix_command=["moxi", "install", "turns"])
 
 
 def _version_row(row_type, module, *, read_version=None):
@@ -957,13 +1003,15 @@ def _version_row(row_type, module, *, read_version=None):
     try:
         done = _run([claude, "--version"]) if read_version is None else read_version()
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return row_type(module, "claude code", "fail", f"`claude --version` failed: {exc}")
+        return row_type(module, "claude code", "fail", f"`claude --version` failed: {exc}",
+                        problem="The Claude Code version could not be read")
     version = (done.stdout.split() or ["?"])[0]
     if version in PASSED_VERSIONS:
         return row_type(module, "claude code", "ok", f"{version}, which the probes passed")
     return row_type(module, "claude code", "warn",
                f"{version}, which the probes have not seen (passed: "
-               f"{', '.join(PASSED_VERSIONS)})")
+               f"{', '.join(PASSED_VERSIONS)})",
+               problem="This Claude Code version has not been tested with turns")
 
 
 __all__ = ["MARKETPLACE", "RUNNER", "GATE", "ENDPOINT_FILE", "ENDPOINT_SCRIPT",

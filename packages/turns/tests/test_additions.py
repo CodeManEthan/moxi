@@ -280,6 +280,8 @@ def test_codex_rules_skip_the_contribution_with_a_note_and_a_doctor_row(group):
     assert adds("claude").argv[-1] == "--allowedTools=Bash(git diff:*)"
     row = {r.name: r for r in additions.rows()}["additions mymod"]
     assert row.state == "warn" and "codex:" in row.detail and "adds to claude" in row.detail
+    assert row.problem == "A module's launch additions are skipped on a harness"
+    assert row.fix is None
 
 
 # -- MCP servers -----------------------------------------------------------------------
@@ -403,8 +405,29 @@ def test_the_doctor_warns_for_a_codex_config_with_the_legacy_arrays(
     assert row.state == "warn"
     assert row.detail == (f"codex: the user's Codex config.toml sets {keys}, which the "
                           "token server's filters replace in a session that carries it")
-    assert row.fix.endswith("write Codex's shell_environment_policy exclude and "
-                            "include_only as filters")
+    assert row.problem == "A Codex launch with an MCP token replaces the configured environment lists"
+    assert row.fix_words == ("Write Codex's shell_environment_policy exclude and "
+                             "include_only as filters")
+    assert row.fix_command is None
+
+
+def test_the_doctor_names_both_an_omitted_server_and_replaced_codex_lists(
+        group, monkeypatch, tmp_path):
+    (tmp_path / "config.toml").write_text('[shell_environment_policy]\nexclude = ["A"]\n')
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv(TOKEN_ENV, SECRET)
+    monkeypatch.setattr(additions, "OPENCODE_SUBSTITUTES_ENV", False)
+    group["entries"] = [Entry("comms", serves())]
+    row = {r.name: r for r in additions.rows()}["additions comms: mcp_servers"]
+    assert row.state == "warn"
+    assert "opencode: MCP server 'comms' left out" in row.detail
+    assert "codex: the user's Codex config.toml sets" in row.detail
+    assert row.problem == ("Some launches omit an MCP server and a Codex launch replaces "
+                           "the configured environment lists")
+    assert row.fix_words == ("Correct a bad name or URL in comms; a launch through comms can "
+                             "supply the token variable; write Codex's shell_environment_policy "
+                             "exclude and include_only as filters")
+    assert row.fix_command is None
 
 
 @pytest.mark.parametrize("text", [
@@ -665,7 +688,10 @@ def test_the_doctor_shows_a_server_left_out_and_none_when_all_go_in(group, monke
     assert row.state == "warn" and row.module == "turns"
     assert row.detail == ("claude, codex, opencode, pi: MCP server 'comms' left out: "
                           "MOXI_COMMS_MCP_TOKEN is not in the launch's environment")
-    assert row.fix
+    assert row.problem == "An MCP server that a module offers is left out of some launches"
+    assert row.fix_words == ("Correct a bad name or URL in comms; a launch through comms can "
+                             "supply the token variable")
+    assert row.fix_command is None
     monkeypatch.setenv(TOKEN_ENV, SECRET)
     rows = {r.name: r for r in additions.rows()}
     assert "additions comms: mcp_servers" not in rows

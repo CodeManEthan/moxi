@@ -51,7 +51,7 @@ def test_the_listener_names_the_stamped_comms_in_a_claude_sessions_layer_one(rig
     assert "Run every comms verb with /x/bin/moxi comms" in text
     block, line, roster = text.split("\n\n", 2)
     assert (block, line) == (CONTEXT_BLOCK, LINE), "the block, then the path line"
-    assert roster.startswith(shim_roster.LABEL) and "planner@proj-a" in roster
+    assert roster == "You can write to: planner@proj-a"
 
 
 @pytest.mark.parametrize(("path_class", "reason"), [

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Give sessions one start text about the machines. It lists each machine's system and
+  points to `moxi machines list` for ssh commands. The paragraph explains how to run
+  checks with `moxi remote run` when available, or how to connect over ssh. Remote no
+  longer gives its own start text. A preset with `machines` in `start_text_off` now
+  leaves out all start text about the machines.
 - Name Windows in the machines start line and preview without starting a shell.
 - Answer turns' start count: `moxi_machines.start:preview`, in the group
   `moxi.turns.start_previews`, gives the start line the session's start would get, with a

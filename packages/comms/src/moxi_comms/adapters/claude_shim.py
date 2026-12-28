@@ -1057,9 +1057,9 @@ class ClaudeShim:
 
         This loop also owns the FIRST bind of a session launched while the daemon was
         down. What it does with a refusal turns on what the refusal names. A NAME
-        refusal splits on whether this shim has EVER held the name: held it, and a
-        successor has it, so stop; never held it, so wait. Anything else is retried on the
-        backoff and said once.
+        refusal for a name this shim has held stops it when a successor now holds it.
+        A binding of its own claim is tried again for up to two minutes. A shim that
+        has never held the name waits. Other refusals use the backoff and are said once.
 
         It ends only on `stop()` or the has-held stop, and records which.
         Any other exception is logged with its traceback, said once, and the loop
@@ -1067,11 +1067,12 @@ class ClaudeShim:
         offline with nothing in its status to say so.
         """
         delays = self._backoff or backoff_delays()
+        own_claim_retry = binding.OwnClaimRetry()
         try:
             while not self._stop.is_set():
                 try:
                     if (self.offline and self.claims.may_register()
-                            and self._attempt_held(delays) == "fresh"):
+                            and self._attempt_held(delays, own_claim_retry) == "fresh"):
                         delays = self._backoff or backoff_delays()
                     if self.ended_because is not None:
                         return                              # the has-held stop
@@ -1093,7 +1094,7 @@ class ClaudeShim:
             if self.ended_because is None and self._stop.is_set():
                 self.ended_because = "stopped"
 
-    def _attempt_held(self, delays) -> str | None:
+    def _attempt_held(self, delays, own_claim_retry: binding.OwnClaimRetry) -> str | None:
         """One attempt, under the claim's one-register-at-a-time lock; the launch's
         first register holding it skips this turn."""
         if not self.claims.register_lock.acquire(blocking=False):
@@ -1102,11 +1103,11 @@ class ClaudeShim:
         try:
             if not self.claims.may_register():
                 return None
-            return self._attempt(delays)
+            return self._attempt(delays, own_claim_retry)
         finally:
             self.claims.register_lock.release()
 
-    def _attempt(self, delays) -> str | None:
+    def _attempt(self, delays, own_claim_retry: binding.OwnClaimRetry) -> str | None:
         """One bind attempt from the supervisor. "fresh" when the backoff re-seeds (a
         bind), None otherwise; the has-held stop records `ended_because`."""
         try:
@@ -1117,6 +1118,7 @@ class ClaudeShim:
                 if not self._stop.is_set():
                     self._stop.wait(next(delays))
                 return None
+            own_claim_retry.reset()
             self._report("online", ONLINE_MESSAGE)
             return "fresh"
         except (DaemonOffline, DaemonTimeout):
@@ -1133,14 +1135,22 @@ class ClaudeShim:
                 self._stop.wait(next(delays))
                 return None
             kind = self.refusal_kind(exc)
+            retry = own_claim_retry.on_refused(exc, ever_held=self.ever_bound)
             if kind == NAME_REFUSAL and self.ever_bound:
-                # Held it, and a successor now holds it. Stop competing: this process
-                # stays alive and serves the session offline.
-                log.warning("this session's name was claimed by another holder (%s); "
-                            "no longer retrying", exc)
-                self.ended_because = f"name held by another session: {exc}"
+                if retry == binding.RETRY_OWN_CLAIM:
+                    self._stop.wait(next(delays))
+                    return None
+                if retry == binding.OWN_CLAIM_EXPIRED:
+                    log.warning("%s", binding.OWN_CLAIM_STILL_HELD)
+                    self.ended_because = binding.OWN_CLAIM_STILL_HELD
+                    status = binding.OWN_CLAIM_STILL_HELD
+                else:
+                    log.warning("this session's name was claimed by another holder (%s); "
+                                "no longer retrying", exc)
+                    self.ended_because = f"name held by another session: {exc}"
+                    status = REFUSED_TERMINAL
                 self.claims.name_refused((exc.data.get("holder") or {}).get("qualified"))
-                self._report("refused", REFUSED_TERMINAL)
+                self._report("refused", status)
                 return None
             if kind == NAME_REFUSAL:
                 # Never held it. The holder is legitimate and holders release by closing

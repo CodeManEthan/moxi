@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 from collections.abc import Mapping
+from urllib.parse import urlencode
 
 import pytest
 
@@ -234,7 +235,8 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
     assert {k for k, v in marks.items() if v == "redact"} == {
         "/api/kinds broken[].reason", "/api/add notes[]", "/api/add warnings[]",
         "/api/add asked[]", "/api/questions questions[].text",
-        "/api/questions questions[].later", "/api/set notes[]", "/api/where note",
+        "/api/questions questions[].later", "/api/set asked[]", "/api/set notes[]",
+        "/api/set warnings[]", "/api/where note",
         "/api/remove-check refusals[].sentence", "/api/remove-check refusals[].fix",
         "/api/remove-status reason", "/api/remove-status fix",
         "/api/remove-status sentences[]", "/api/remove reason", "/api/remove fix",
@@ -1553,7 +1555,7 @@ def test_the_page_states_its_group_and_order_among_the_pages():
     assert (page_decl["group"], page_decl["order"]) == ("daily", 60)
 
 
-# --- the questions an add puts ------------------------------------------------------------
+# --- the questions an add or set puts -----------------------------------------------------
 
 ASKS = """
 INTERFACE = 3
@@ -1578,6 +1580,31 @@ def answer(project, key, value):
 """
 
 
+SET_ASKS = """
+from moxi_projects import api
+
+INTERFACE = 3
+ASKS_ON_SET = True
+SEEN = []
+
+def questions(fields):
+    SEEN.append(fields)
+    if "changed" in fields and "lead" not in fields["changed"]:
+        return []
+    return [
+        {"key": "setup", "text": "Set up the lead?", "suggested": "yes",
+         "choices": ["yes", "no"], "later": "fake lead set"},
+    ]
+
+def answer(project, key, value):
+    if api.get(project.key).lead != project.lead:
+        raise RuntimeError("the lead was not committed")
+    if value == "no":
+        raise RuntimeError("setup failed")
+    return f"set up {project.lead}"
+"""
+
+
 def test_questions_lists_what_an_add_at_the_path_would_put(site, tmp_path):
     site.contribution("fake", ASKS)
     body = read("/api/questions", f"path={tmp_path}")
@@ -1597,6 +1624,93 @@ def test_questions_lists_what_an_add_at_the_path_would_put(site, tmp_path):
 def test_questions_for_a_path_the_server_cant_take_are_none(site):
     site.contribution("fake", ASKS)
     assert read("/api/questions", "path=relative/web") == {"questions": []}
+
+
+def test_question_reads_pass_the_typed_key_and_lead_and_only_opted_in_links_on_set(site, tmp_path):
+    normal = site.contribution("fake", ASKS)
+    opted = site.contribution("settings", SET_ASKS)
+    query = {"path": str(tmp_path), "key": "web", "lead": "draft-"}
+    preview = read("/api/questions", urlencode(query))
+    assert {q["module"] for q in preview["questions"]} == {"settings", "fake"}
+    assert sys.modules[normal].SEEN == [{
+        "key": "web", "root": str(tmp_path), "kind": "project", "lead": "draft-",
+        "notes_root": None, "mint": None,
+    }]
+
+    preview = read("/api/questions", urlencode({**query, "changed": "lead,root"}))
+    assert [q["module"] for q in preview["questions"]] == ["settings"]
+    assert len(sys.modules[normal].SEEN) == 1
+    assert sys.modules[opted].SEEN[-1] == {
+        **sys.modules[normal].SEEN[0], "changed": ["lead", "root"],
+    }
+    assert read("/api/questions", urlencode({**query, "changed": ""})) == {"questions": []}
+    assert sys.modules[opted].SEEN[-1]["changed"] == []
+
+
+def test_set_answers_only_opted_in_questions_and_keeps_the_row_on_failure(site, tmp_path):
+    normal = site.contribution("fake", ASKS)
+    opted = site.contribution("settings", SET_ASKS)
+    store.write(lambda conn: store.insert(conn, key="web", root=str(tmp_path)))
+
+    first = done("/api/set", {"key": "web", "lead": "first"})
+    assert first["asked"] == [
+        "settings asks: Set up the lead? (suggested: yes); to set it later: fake lead set",
+    ]
+    assert first["notes"] == first["warnings"] == []
+
+    body = done("/api/set", {"key": "web", "lead": "second", "root": str(tmp_path),
+                             "answers": ["settings.setup=yes", "fake.clean=yes"]})
+    assert body["project"]["lead"] == "second"
+    assert body["notes"] == ["settings: set up second"]
+    assert body["asked"] == body["warnings"] == []
+    assert sys.modules[opted].SEEN[-1]["changed"] == ["lead"]
+    assert sys.modules[normal].SEEN == sys.modules[normal].ANSWERS == []
+
+    unchanged = done("/api/set", {"key": "web", "lead": "second", "answers": ["settings.setup=no"]})
+    assert sys.modules[opted].SEEN[-1]["changed"] == []
+    assert unchanged["asked"] == unchanged["notes"] == unchanged["warnings"] == []
+
+    failed = done("/api/set", {"key": "web", "lead": "third", "answers": ["settings.setup=no"]})
+    assert failed["warnings"] == [
+        "settings's answer to 'setup' failed (RuntimeError: setup failed), "
+        "so the project is updated without it; to set it: fake lead set",
+    ]
+    assert failed["project"]["lead"] == api.get("web").lead == "third"
+
+
+def test_an_answer_out_of_shape_is_refused_before_the_set(site, tmp_path):
+    site.contribution("settings", SET_ASKS)
+    store.write(lambda conn: store.insert(conn, key="web", root=str(tmp_path), lead="first"))
+    said = refused(post("/api/set", {"key": "web", "lead": "second", "answers": ["setup=yes"]}))
+    assert "is not module.key=value" in said
+    assert api.get("web").lead == "first"
+
+
+def test_publishing_questions_are_previewed_and_answered_at_add_only(site, tmp_path, monkeypatch):
+    publishing = pytest.importorskip("moxi_publishing.projects_link")
+    monkeypatch.setattr(publishing, "_settings", lambda: ("ask", "ask", []))
+    site.distribution("moxi-publishing", {"moxi.projects": {
+        "publishing": "moxi_publishing.projects_link",
+    }})
+    (tmp_path / ".git").mkdir()
+    query = {"path": str(tmp_path), "key": "web", "lead": "first"}
+
+    preview = read("/api/questions", urlencode(query))["questions"]
+    assert [(q["module"], q["key"], q["suggested"], q["after"]) for q in preview] == [
+        ("publishing", "clean_history", "yes", None),
+        ("publishing", "push_approval", "no", None),
+        ("publishing", "approval_branches", None, ["push_approval", "yes"]),
+    ]
+    answers = ["publishing.clean_history=no", "publishing.push_approval=no"]
+    added = done("/api/add", {"key": "web", "root": str(tmp_path), "lead": "first",
+                              "answers": answers})
+    assert added["notes"] == ["publishing: clean history left off"]
+    assert added["asked"] == added["warnings"] == []
+
+    query.update(lead="next", changed="lead")
+    assert read("/api/questions", urlencode(query)) == {"questions": []}
+    written = done("/api/set", {"key": "web", "lead": "next", "answers": answers})
+    assert written["notes"] == written["asked"] == written["warnings"] == []
 
 
 def test_the_add_acts_on_the_answers_sent_and_names_those_not_sent(site, tmp_path):
