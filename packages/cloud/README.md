@@ -483,6 +483,7 @@ or hooks directory, depending on the Git version.
 - **What isn't saved:** these stay in the session:
   - a note with a credential finding in its text or new name, subject to the file text
     allowance below;
+  - a file over 10 MB (10,485,760 bytes), until it is smaller;
   - a new note that git ignores, by a line in `.gitignore` for one. A note that was saved
     before such a line was added is still saved when it changes;
   - a link or a nested repository under `notes/`;

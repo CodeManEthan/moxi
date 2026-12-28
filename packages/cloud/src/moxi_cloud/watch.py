@@ -634,7 +634,7 @@ def _run_committer(info: dict, tree: notestree.Tree, *, commit: bool, push: bool
             message=lambda changes: (f"notes: {len(changes)} paths from cloud "
                                      f"session {tree.branch_id}"),
             prepare="moxi_cloud.watch:prepare", push="origin" if push else None,
-            push_backoff_s=push_retry_s, max_bytes=None)
+            push_backoff_s=push_retry_s)
         result = repo_api.commit(spec, wait_s=5)
     except Exception as exc:  # noqa: BLE001 -- the row says why, and a later pass retries
         info["reason"] = f"the commit failed: {exc}"

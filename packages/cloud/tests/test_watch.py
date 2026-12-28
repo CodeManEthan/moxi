@@ -858,6 +858,31 @@ def test_the_watcher_allows_a_known_credential_on_a_repo_without_the_batch_read(
     assert remote_text(bare, "quoted.md") == text.strip()
 
 
+def test_a_note_over_the_size_cap_is_held_alone(tmp_path, clock, said):
+    bare, clone = export(tmp_path)
+    write(clone, "big.md", "plain words\n" * 1_000_000)
+    write(clone, "small.md")
+    info = row(passes(clone), clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/small.md"}
+    assert "push_error" not in info
+    _, lines = said()
+    assert f"{clone}: notes/big.md is held, not saved (over 10485760 bytes)" in lines
+    write(clone, "big.md", "shorter\n")
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/big.md", "notes/small.md"}
+
+
+def test_the_gate_checks_a_file_of_any_size(tmp_path):
+    bare, clone = export(tmp_path)
+    passes(clone)
+    write(clone, "big.md", "plain words\n" * 1_000_000 + token())
+    commit(clone)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert b"notes/big.md:1000001 credentials/github-pat" in refused.value.stderr
+    assert not git("branch", "--list", "agent", cwd=bare)
+
+
 def test_the_watcher_names_held_notes_by_number_and_explains_pending_deletions(
         tmp_path, clock, said):
     bare, clone = export(tmp_path, more=("b.md",))
