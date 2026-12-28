@@ -991,10 +991,15 @@ the page instead, for an agent to look at: at 390, 1280, 1440 and 1920 px
 1920 and 1080 from there, with the page's clock fixed so times draw the same in every shot;
 with the shell's band of pages shown, hidden and shown again; top down in at most three
 viewport-high tiles; and again in the dark colour scheme at 1280 px
-(`--ui-shot-dark-widths`, empty for none), band shown and hidden. Shots with equal bytes
-are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`, its stem the
-page's name with each run of characters outside `[A-Za-z0-9._-]` made `_`, cut to 60
-characters, and given a 6-hex hash when either changed it. Beside the shots it writes the
+(`--ui-shot-dark-widths`, empty for none), band shown and hidden. The kit waits for the
+page to settle before each take and keeps a shot once two consecutive takes have
+identical PNG bytes. The kit disables partial raster in Chromium so two takes of a still
+page produce the same picture. If four takes produce no matching pair, the test fails
+with the page, width, band and colour scheme and publishes no pictures of that page.
+Shots with equal bytes are kept once. A file is named `<stem>-<width>-<band>[-dark][-t<n>].png`.
+The stem comes from the page's name. The kit replaces runs of characters outside
+`[A-Za-z0-9._-]` with `_`, cuts the stem to 60 characters and adds a six-digit hex hash
+when either step changes the name. Beside the shots it writes the
 page's record, `<stem>.json`: its shots, and what the clipped-text check found at each,
 kept rather than failing the test. `--ui-shot-pages` names the pages to shoot; a render
 test of another page is skipped. Shots are taken under pytest's temp root and moved into
@@ -1049,8 +1054,8 @@ A page module whose UI is optional:
 
 `moxi ui shots` takes the screenshots `moxi rounds render` asks for, for a project with no
 shot runner of its own, and writes the set and its `index.json` as the rounds README's
-"The render index" describes. It needs no code of the project's: everything it knows
-comes from its command line. Install the `testing` extra and a browser first:
+"The render index" describes. It takes each shot once and gets everything it needs from
+its command line. Install the `testing` extra and a browser first:
 
 ```sh
 pip install "moxi-ui[testing]"
