@@ -103,8 +103,8 @@ def _mcp_refused(source: limits.Limits, name: str) -> bool:
         pattern, whole = limits.tool_of(entry)
         if whole and fnmatchcase(name, pattern):
             return False
-    server, _, _ = name.rpartition("__")
-    return server.removeprefix("mcp__") not in limits.servers_allowed(source)
+    return not any(name.startswith(f"mcp__{server}__")
+                   for server in limits.servers_allowed(source))
 
 
 def _names(tool: takes.Tool, shell: tuple[str, ...]) -> tuple[str, ...]:

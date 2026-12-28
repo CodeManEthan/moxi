@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Muse recognizes allowed MCP tools with double underscores in their names.
 - On Windows, Loadout can recover its project skill junctions in `.agents/skills`
   if its record of the junction is lost.
 - Muse keeps reading a project-owned skill in `.claude/skills` on later installs,

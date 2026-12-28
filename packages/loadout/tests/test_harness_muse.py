@@ -705,32 +705,34 @@ def test_muse_skips_agents_with_no_usable_tool_left(loadout, tools):
     assert not target.exists()
 
 
-@pytest.mark.parametrize(("source", "exceeds_source"), [
-    ("", False),
-    ("tools: [Read]\n", True),
-    ("tools: [Read, mcp__two_b__ping]\n", False),
-    ("tools: [Read, mcp__two_b]\n", False),
-    ("tools: [Read, mcp__two_b__*]\n", False),
-    ("tools: [Read, mcp__*]\n", False),
-    ("tools: [Read, mcp__two_b__pong]\n", True),
-    ("disallowedTools: [mcp__two_b__ping]\n", True),
-    ("disallowedTools: [mcp__two_b]\n", True),
-    ("disallowedTools: [mcp__two_b__pong]\n", False),
+@pytest.mark.parametrize(("source", "tool", "exceeds_source"), [
+    ("", "ping", False),
+    ("tools: [Read]\n", "ping", True),
+    ("tools: [Read, mcp__two_b__ping]\n", "ping", False),
+    ("tools: [Read, mcp__two_b]\n", "ping", False),
+    ("tools: [Read, mcp__two_b]\n", "get__all", False),
+    ("tools: [Read, mcp__two_b__*]\n", "ping", False),
+    ("tools: [Read, mcp__*]\n", "ping", False),
+    ("tools: [Read, mcp__two_b__pong]\n", "ping", True),
+    ("disallowedTools: [mcp__two_b__ping]\n", "ping", True),
+    ("disallowedTools: [mcp__two_b]\n", "ping", True),
+    ("disallowedTools: [mcp__two_b__pong]\n", "ping", False),
 ])
-def test_muse_mcp_tool_override_is_partly_and_lists_are_unique(loadout, source, exceeds_source):
+def test_muse_mcp_tool_override_is_partly_and_lists_are_unique(loadout, source, tool, exceeds_source):
     from moxi_loadout import convert
 
+    name = f"mcp__two_b__{tool}"
     target = _agent(loadout, fields=source, extra='[agent.review.muse]\n'
-                    'tools = ["read_file", "mcp__two_b__ping", "read_file"]\n'
+                    f'tools = ["read_file", "{name}", "read_file"]\n'
                     'disallowedTools = ["web_search"]\n')
     row = _rows(install.install())["agent", "review"]
     assert row.state == "partly" and "only when" in row.reason
     shortfall = row.reason.partition("The agent starts only when")[0]
     assert "MCP tools" not in shortfall
-    assert ("mcp__two_b__ping" in shortfall) == exceeds_source
+    assert (name in shortfall) == exceeds_source
     assert "mcp__two_b__pong" not in shortfall
     fields, _ = convert.read(target)
-    assert fields["tools"] == ["read_file", "mcp__two_b__ping"]
+    assert fields["tools"] == ["read_file", name]
     assert fields["disallowedTools"] == ["web_search"]
 
 
