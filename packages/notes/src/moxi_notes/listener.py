@@ -17,8 +17,8 @@ one `text` part through the start list. A folder that isn't there yet gets the n
 directory it will have: the resolver works on the path, and its look for the repository's
 top goes up past the folders that aren't there. It starts nothing and writes nothing.
 
-`fire(event)` runs at every `turn` and `gone`. It does nothing while `snapshot.session_end` is
-off or the notes root holds no `.git`. A `turn` is skipped when another `turn` started a
+`fire(event)` runs at every `turn` and `gone`. It requires `snapshot.session_end` and an
+agreed notes root. A `turn` is skipped when another `turn` started a
 pass less than a minute ago (the runtime file `fired` keeps the time); a `gone` is never
 skipped, since it is the last chance to see the session's edits. Then it starts
 `moxi-notes-snapshot --settle` detached and returns: no turn and no session end waits on a
@@ -106,11 +106,16 @@ def fire(event) -> None:
     import time
 
     from . import settings
+    from .spec import AgreementUnreadable, agreed
 
     places = settings.read()
     if not places.settings["snapshot.session_end"]:
         return None
-    if not os.path.lexists(places.root / ".git"):
+    try:
+        looks_after_root = agreed(places.root)
+    except AgreementUnreadable:
+        return None
+    if not looks_after_root:
         return None
     if getattr(event, "event", None) == "turn":
         from moxi import files, paths

@@ -6,18 +6,14 @@
 //   its build's current step under it, with its stage's steps as tabs. `Show its round`
 //   opens that round in place.
 // - The rounds: one sentence, Expand all, Collapse all and the project picker, then a row
-//   of boxes for each round with a build left. A row opens in place; until the path is
-//   drawn, the open part is today's lines of the round. Rounds with nothing left share
-//   two lines under the rows. The closed rounds stay one fold.
+//   of boxes for each round with a build left. Its dependency path opens in place.
+//   Rounds with nothing left share two lines. The closed rounds stay in one fold.
 // - The foot: when it was read, the parked questions, and what an address named that is
 //   no longer open.
 //
-// A marker opens its step's record in a popover; one that waits on the operator opens
-// the operator's items there. One thing is open at a time and the page writes it into its address, in place of
-// the entry it is on, so Back leaves the page. Every word and every rule of what to draw
-// comes from `model.ts`, and goes into the page as text. At 720 px and under the rows
-// stay, read only, the desk line grid is not drawn in the row, and a round's card opens
-// as a sheet.
+// A build's caret opens its record in a popover. The page replaces its address with the
+// open record's address, so Back leaves the page. At 720 px and under, the path becomes
+// a list and the records open as read-only sheets.
 //
 // At the desk the operator acts from an item's popover: an answer goes into the tray,
 // `Your answers` (`tray.ts`), kept in the browser's storage, and `Send` posts the tray to
@@ -46,19 +42,17 @@ import { api, duration, installed, navigate, setAddress, subscribe, times } from
 import type { PopoverClose, PopoverElement } from "/m/ui/client.js";
 
 import { failureWhy, Feed, parseBoard, readRecord } from "./feed.ts";
-import { attributes, BoardFit, LINE_STYLES, roundLines, smallRail } from "./lines.ts";
-import type { LineHost } from "./lines.ts";
+import { attributes, smallRail } from "./lines.ts";
 import type { Board, Cell, Doing, Line, Recent, RecordRead, RecordValue, Round } from "./feed.ts";
 import {
-  addressRoute, arrange, AT_DESK, CANT_READ, cardView, cellAt, CLOSED_FOLD,
-  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, foldKey, footWords, holdLines, holdOf, isManyProjects, isOpenNow,
-  itemAddress, itemMarker, itemsOf, itemView, KEY_CODES, KEY_CODES_FOOT, KEY_CODES_HEAD, KEY_COLUMNS,
-  KEY_HERE, KEY_STATES, KEY_TITLE, KEY_USUAL,
+  addressRoute, arrange, AT_DESK, CANT_READ, cardView, CLOSED_FOLD,
+  closedFoldText, closedWords, EMPTY_HEAD, EMPTY_TEXT, footWords, holdLines, holdOf, isOpenNow,
+  itemAddress, itemsOf, itemView,
   markAttributes, markKey, noLongerOpen,
   parseAddress, parseMarkKey, PASSAGE_LINES, PHONE_PX, POP_WIDE, POP_WIDTH,
   popoverWidth,
-  lineMotion, lineWorker, READ_PASSAGE, READING, READING_AFTER_MS, readingWords, recentMotion, recordQuery, roundSession, rulingQuery,
-  sheetMarks, sheetQuestions, SHOW_LINE, usualAll,
+  lineWorker, READ_PASSAGE, READING, READING_AFTER_MS, readingWords, recentMotion, recordQuery, roundSession, rulingQuery,
+  sheetQuestions, SHOW_LINE,
   slugOf, stateWords, stepCell, stepHead, stepName, stepSections, STRIP_CAPTION, STRIP_EMPTY, STRIP_HEAD, stripCard, stripKey,
   stripStep, stripTabs, walkFoot,
   walkStep, liveMotion, sessionRoute, sessionWords, switchesOf, dropLines, dropReceipt, hasOpenBuild, leadFromProject, leadOf, PARKED_HEAD, parkedGroups, parkedWords, parkingWords,
@@ -79,6 +73,8 @@ import { boardForProject, boxesOf, keepOrder, walkClosedWords, walkItems } from 
 import { NOW_STYLES, nowView } from "./now.ts";
 import type { NowHands } from "./now.ts";
 import type { Ask } from "./now-model.ts";
+import { PATH_STYLES, roundPath } from "./path.ts";
+import { roundSteps } from "./path-model.ts";
 import { sendDrafts } from "./answers-model.ts";
 import type { TrayHost } from "./tray-view.ts";
 
@@ -91,7 +87,7 @@ const DONE: Cell = { state: "done", word: null, count: null, settled: true, here
                      who: null };
 
 /** Where an open record hangs, including the button used on a Right now card. */
-type Anchor = { kind: "board" } | { kind: "marker"; round: string; key: string; line: number }
+type Anchor = { kind: "board" }
   | { kind: "strip"; card: string } | { kind: "parked"; key: string }
   | { kind: "now"; key: string; control: "open" | "job" };
 
@@ -138,9 +134,9 @@ function browserStore(): Store | null {
 export class RoundsPage extends LitElement {
   static properties = { route: { type: String } };
 
-  static styles = [LINE_STYLES, NOW_STYLES, BOX_STYLES, css`
+  static styles = [NOW_STYLES, BOX_STYLES, PATH_STYLES, css`
     :host { display: block; font: var(--moxi-font-size, 13px) var(--moxi-font-sans); color: var(--moxi-text);
-            --moxi-rail-cell: 56px; --moxi-rail-label: 132px; position: relative; overflow-anchor: none; }
+            --moxi-rail-cell: 56px; position: relative; overflow-anchor: none; }
     button { font: inherit; color: inherit; }
     .link { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; color: var(--moxi-accent); }
     .link:hover { text-decoration: underline; }
@@ -190,17 +186,19 @@ export class RoundsPage extends LitElement {
     .chip { background: none; border: 0; border-radius: 6px; padding: 4px 8px; cursor: pointer; color: var(--moxi-text-dim); }
     .chip[aria-pressed="true"] { background: var(--moxi-bg-sunken); color: var(--moxi-text); }
     .head .grow { flex: 1; }
-    select, .keybtn { font: inherit; color: inherit; background: var(--moxi-bg-raised);
+    select { font: inherit; color: inherit; background: var(--moxi-bg-raised);
                       border: 1px solid var(--moxi-border); border-radius: 6px; padding: 4px 8px; }
-    .keybtn { cursor: pointer; }
 
     .group { font-weight: 600; margin: 18px 0 4px; }
     .group .dim { font-weight: 400; margin-left: 6px; }
-    .line.unreadable { height: auto; min-height: var(--board-line); padding: 6px 0; box-sizing: border-box; }
-    /* An unreadable round's reason runs from the stage column, sizes no column, and wraps
-       inside the board's shown width, however far the board scrolls. */
-    .unreadable .phrase { grid-column: 2 / -1; white-space: normal; contain: inline-size; box-sizing: border-box;
-                          max-width: var(--board-room, none); padding-right: 4px; }
+    .board > .inner { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .board > .inner > * { grid-column: 1 / -1; }
+    .roundrecords { display: flex; flex-wrap: wrap; gap: 6px 12px; list-style: none; margin: 0; padding: 0; }
+    .sheet moxi-ui-rail.tabs { box-sizing: border-box; max-width: 100%; overflow-x: auto;
+                              padding-inline: 8px; margin-block-end: 8px; }
+    .closed { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 4px 0; }
+    .closed moxi-ui-rail { max-width: 100%; }
+    .phone .closed moxi-ui-rail { display: none; }
     .closed .name { color: var(--moxi-text-dim); }
     .closedfold { margin-top: 18px; }
     .closedfold .foldin { grid-column: 1 / -1; }
@@ -236,12 +234,7 @@ export class RoundsPage extends LitElement {
     .pfoot .answer { flex-basis: 100%; }
     .walkbtn { background: none; border: 1px solid var(--moxi-border); border-radius: 4px; cursor: pointer;
                padding: 0 6px; }
-    .key-row { display: flex; gap: 10px; align-items: center; }
-    .key-row moxi-ui-rail { --moxi-rail-cell: 32px; }
-    .key-code { display: grid; grid-template-columns: 120px 1fr; gap: 10px; margin: 2px 0; }
-    .key-code .code { font-weight: 600; white-space: nowrap; }
 
-    .sheet .usual { display: block; font-size: 12px; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
     .phone .recent { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; padding: 6px 2px; }
     .phone .recent .strong { overflow-wrap: anywhere; }
     .phone .recent .on { color: var(--moxi-text-dim); overflow-wrap: anywhere; }
@@ -328,7 +321,7 @@ export class RoundsPage extends LitElement {
   #phone = false;
   #media: MediaQueryList | null = null;
   #timers: number[] = [];
-  /** Whether the popover just opened, so its marker may be scrolled into room once. */
+  /** Whether the popover just opened, so its anchor may be scrolled into room once. */
   #reveal = false;
   #tray: Tray = new Tray(null, "");
   #untray: (() => void) | null = null;
@@ -349,7 +342,6 @@ export class RoundsPage extends LitElement {
   /** Watches the board, to keep `--board-room` on its shown width. */
   #room: ResizeObserver | null = null;
   #roomOf: Element | null = null;
-  #fit = new BoardFit();
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -389,7 +381,6 @@ export class RoundsPage extends LitElement {
     this.#room?.disconnect();
     this.#room = null;
     this.#roomOf = null;
-    this.#fit.stop();
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -406,7 +397,6 @@ export class RoundsPage extends LitElement {
     this.#restorePin();
     this.#revealOpen();
     this.#place();
-    this.#fit.watch((this.renderRoot as ShadowRoot).querySelector<HTMLElement>(".board"));
     this.#watchRoom();
   }
 
@@ -614,10 +604,7 @@ export class RoundsPage extends LitElement {
 
   /** The open round an address is on, if any. */
   #roundOf(address: Address, value: Board): Round | null {
-    const name = address.kind === "round" || address.kind === "card" || address.kind === "step" || address.kind === "switch"
-      ? address.round
-      : address.kind === "walk" ? address.item?.holder ?? null
-      : address.kind === "key" ? null : address.holder;
+    const name = address.kind === "round" ? address.round : this.#hungRound(address);
     return value.rounds.find((one) => one.name === name) ?? null;
   }
 
@@ -739,7 +726,7 @@ export class RoundsPage extends LitElement {
     this.requestUpdate();
   }
 
-  /** The round a card, a step or an item belongs to. A round address and the key name none. */
+  /** The round a card, a step or an item belongs to. A round address names none. */
   #hungRound(address: Address): string | null {
     if (address.kind === "round" || address.kind === "key") return null;
     if (address.kind === "walk") return address.item?.holder ?? null;
@@ -747,10 +734,9 @@ export class RoundsPage extends LitElement {
     return address.holder;
   }
 
-  /** The open round a card or record hangs from, so closing it returns there. A walk,
-   * the key and the round itself do not: Escape from those leaves the page's address. */
+  /** The open round a card or record hangs from, so closing it returns there. */
   #roundBehind(address: Address, value: Board): string | null {
-    if (address.kind === "walk" || address.kind === "key" || address.kind === "round") return null;
+    if (address.kind === "walk" || address.kind === "round") return null;
     const name = this.#hungRound(address);
     if (!name || !this.#openNames.has(name) || !value.rounds.some((one) => one.name === name)) return null;
     return name;
@@ -786,6 +772,11 @@ export class RoundsPage extends LitElement {
 
   #onKey = (event: KeyboardEvent): void => {
     if (this.#address === null || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (this.#phone && event.key === "Escape" && this.renderRoot.querySelector(".sheet")) {
+      event.preventDefault();
+      this.#close();
+      return;
+    }
     const target = event.composedPath()[0] as HTMLElement | undefined;
     if (target && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
     if (this.#answering() && this.#onAnswerKey(event, target)) return;
@@ -796,7 +787,7 @@ export class RoundsPage extends LitElement {
   };
 
   /** Escape closes the drop's confirm when it is open, else the popover; a press outside
-   * the popover leaves it open, since another marker's press opens that one in its place. */
+   * the popover leaves it open, since another control's press opens that one in its place. */
   #onPopClose(event: CustomEvent<PopoverClose>): void {
     if (event.detail?.reason !== "escape") return;
     if (this.#drop !== null) {
@@ -829,26 +820,6 @@ export class RoundsPage extends LitElement {
     return arrange(value, this.#held).flatMap((view) => view.rounds.map((one) => one.name));
   }
 
-  #onMark(event: Event, round: Round): void {
-    const key = (event as CustomEvent<{ key: string | null }>).detail?.key;
-    if (!key) return;
-    const { column, stage } = parseMarkKey(key);
-    // In the first rows, the marker is read on what is read so far.
-    const value = this.#feed!.value ?? parseBoard(this.#feed!.soFar);
-    if (value === null) return;
-    const at = Number((event.target as HTMLElement).dataset.line ?? 0);
-    const line = round.lines[at];
-    const cell = line ? cellAt(line, value.columns, column) : null;
-    if (cell?.state === "yours" && stage === null) {
-      const items = itemsOf(value).filter((one) => one.round === round.name && itemMarker(one)?.key === key);
-      if (items.length) {
-        this.#toggle(itemAddress(items[0]), { anchor: { kind: "marker", round: round.name, key, line: at }, sequence: items });
-        return;
-      }
-    }
-    this.#toggle({ kind: "step", round: round.name, column, stage });
-  }
-
   #toggle(address: Address, options: { anchor?: Anchor; sequence?: Item[] } = {}): void {
     if (this.#address && this.#anchor.kind === (options.anchor?.kind ?? "board")
         && addressRoute(this.#address) === addressRoute(address)) this.#close();
@@ -863,54 +834,38 @@ export class RoundsPage extends LitElement {
     const esc = (text: string) => CSS.escape(text);
     if (origin.kind === "strip") return root.querySelector(`[data-card="${CSS.escape(origin.card)}"]`);
     if (origin.kind === "parked") return root.querySelector(`[data-parked="${CSS.escape(origin.key)}"]`);
-    if (origin.kind === "marker") {
-      return root.querySelector(`moxi-ui-rail[data-round="${esc(origin.round)}"][data-line="${origin.line}"] `
-                                + `moxi-ui-mark[key="${esc(origin.key)}"]`);
-    }
     if (origin.kind === "now") {
       const card = root.querySelector(`[data-now="${CSS.escape(origin.key)}"]`);
       if (card) return card.querySelector(origin.control === "job" ? "[data-also-job]" : "button.btn") ?? card;
     }
     const value = this.#feed?.value;
     if (!value) return null;
-    if (address.kind === "key") return root.querySelector(".keybtn");
-    if (address.kind === "round") return root.querySelector(`[data-round-row="${esc(address.round)}"] .rowbtn`);
-    if (address.kind === "card") {
-      return root.querySelector(`[data-card-for="${esc(address.round)}"]`)
-        ?? root.querySelector(`[data-name="${esc(address.round)}"]`);
-    }
+    const row = (name: string) => root.querySelector(`[data-round-row="${esc(name)}"]`);
+    const door = (name: string) => row(name)?.querySelector("[data-card-for]")
+      ?? root.querySelector(`[data-name="${esc(name)}"]`);
+    if (address.kind === "round") return row(address.round)?.querySelector(".rowbtn") ?? null;
+    if (address.kind === "card") return door(address.round);
     if (address.kind === "switch") {
-      // Opened from its address alone: the round's name, else its card in the list.
-      return root.querySelector(`[data-name="${esc(address.round)}"]`)
+      return door(address.round)
         ?? root.querySelector(`[data-now="${esc(`ask:switch:${address.round}:${address.switch}`)}"]`)
         ?? root.querySelector(".nowasks");
     }
-    if (address.kind === "ruling") {
-      // A ruling is no marker: its view hangs from its round's name, else the list of asks.
-      return root.querySelector(`[data-name="${esc(address.holder)}"]`) ?? root.querySelector(".nowasks");
+    if (address.kind === "ruling") return door(address.holder) ?? root.querySelector(".nowasks");
+    if (address.kind === "step") {
+      const openRow = row(address.round);
+      if (address.stage) {
+        const record = openRow?.querySelector(`[data-path-stage="${esc(address.stage)}"] .path-record`);
+        const recent = value.recent.find((one) => one.round === address.round && one.stage === address.stage);
+        if (record) return record;
+        if (recent) return root.querySelector(`[data-card="${esc(stripKey(recent))}"]`) ?? door(address.round);
+      }
+      return (address.column === "design" ? openRow?.querySelector("[data-path-design]") : null)
+        ?? door(address.round);
     }
-    const item = address.kind === "walk" ? address.item : address.kind === "step" ? null : address;
-    if (item) {
-      const card = root.querySelector(`[data-now="${esc(`ask:${item.kind}:${item.holder}:${item.id}`)}"]`);
-      if (card) return card.querySelector("button.btn") ?? card;
-      const found = this.#sequence.find((one) => one.kind === item.kind && one.holder === item.holder && one.id === item.id)
-        ?? itemsOf(value).find((one) => one.kind === item.kind && one.holder === item.holder && one.id === item.id);
-      const marker = found ? itemMarker(found) : null;
-      if (!marker) return root.querySelector(".nowasks");
-      // A round whose flow has no such step hangs the popover under its line, from the
-      // round's name.
-      return root.querySelector(`moxi-ui-rail[data-round="${esc(marker.round)}"][data-line="0"] `
-                                + `moxi-ui-mark[key="${esc(marker.key)}"]`)
-        ?? root.querySelector(`.line [data-name="${esc(marker.round)}"]`);
-    }
-    if (address.kind !== "step") return null;
-    const round = value.rounds.find((one) => one.name === address.round);
-    if (!round) return null;
-    const column = value.columns.find((one) => one.id === address.column);
-    const at = round.lines.findIndex((line) => column?.part !== "stage" ? line.kind === "round" : line.stage === address.stage);
-    const key = markKey(address.column, column?.part === "stage" ? address.stage : null);
-    return root.querySelector(`moxi-ui-rail[data-round="${esc(round.name)}"][data-line="${Math.max(at, 0)}"] `
-                              + `moxi-ui-mark[key="${esc(key)}"]`);
+    const item = this.#itemOf(address);
+    if (!item) return root.querySelector(".nowasks");
+    const card = root.querySelector(`[data-now="${esc(`ask:${item.kind}:${item.holder}:${item.id}`)}"]`);
+    return card?.querySelector("button.btn") ?? card ?? door(item.holder) ?? root.querySelector(".nowasks");
   }
 
   /** Hangs the open popover from its anchor, and scrolls its anchor into room once its
@@ -920,11 +875,11 @@ export class RoundsPage extends LitElement {
     const pop = root.querySelector<PopoverElement>("moxi-ui-popover.pop");
     if (pop && this.#address) {
       const anchor = this.#anchorOf(this.#address);
-      const row = anchor?.closest(".line, .nowcard, .nowasks, .card, .head, .parkedrow, .roundrow") ?? null;
+      const row = anchor?.closest(".path-node, .doorhead, .line, .nowcard, .nowasks, .card, .head, .parkedrow, .roundrow") ?? null;
       pop.anchor = anchor;
       pop.line = row;
       if (this.#reveal && anchor && row && this.#record?.read !== null) {
-        // Once the record is in and the popover has its height: scroll a marker or a card
+        // Once the record is in and the popover has its height: scroll a path box or a card
         // near the window's foot up, so the popover opens under it rather than beside it.
         this.#reveal = false;
         pop.reveal();
@@ -1167,7 +1122,7 @@ export class RoundsPage extends LitElement {
   /** Whether `name` holds the open card, step or item, so closing the row would drop its anchor. */
   #hangsFrom(name: string): boolean {
     const address = this.#address;
-    if (!address || address.kind === "round" || address.kind === "key") return false;
+    if (!address || address.kind === "round") return false;
     return this.#hungRound(address) === name;
   }
 
@@ -1213,7 +1168,6 @@ export class RoundsPage extends LitElement {
       showDone: this.#showDone,
       project: this.#project,
       projects: [...new Set(value.rounds.map((one) => one.project))].sort(),
-      keyOpen: this.#address?.kind === "key",
       onToggle: (name) => this.#toggleRound(name),
       onExpand: () => {
         if (reading) this.#expandWhenRead = { project: this.#project, closed: new Set() };
@@ -1225,7 +1179,6 @@ export class RoundsPage extends LitElement {
         this.#project = project;
         this.requestUpdate();
       },
-      onKey: () => this.#toggle({ kind: "key" }),
       onOpenName: (name) => {
         this.#openNames.add(name);
         this.requestUpdate();
@@ -1242,61 +1195,21 @@ export class RoundsPage extends LitElement {
       onSession: (route) => navigate("sessions", route),
       body: (name) => {
         const round = value.rounds.find((one) => one.name === name);
-        return round ? roundLines(round, value.columns, this.#lineHost(isManyProjects(value))) : nothing;
+        return round ? roundPath(round, value, {
+          times, lengths: this.#lengths(), hasSessions: installed("sessions"),
+          onSession: (route) => navigate("sessions", route),
+          onRecord: (column, stage) => this.#toggle({ kind: "step", round: name, column, stage }),
+        }) : nothing;
       },
       closed: this.#closedFold(value),
     };
     return roundsSection(view, hands);
   }
 
-  /** The board's side of its lines: a mark or a name opens its popover, and a fold is
-   * the page's. */
-  #lineHost(many: boolean): LineHost {
-    return {
-      unfolded: this.#unfolded, many, now: this.#feed?.now() ?? null, duration, hasSessions: installed("sessions"),
-      usual: this.#feed?.value?.usual ?? {},
-      flip: (key) => this.#flip(key),
-      isOpenLine: (round, line) => this.#isOpenLine(round, line),
-      openKey: (round, line) => this.#openKey(round, line),
-      onMark: (event, round) => this.#onMark(event, round),
-      isCardOpen: (round) => (this.#address?.kind === "card" || this.#address?.kind === "switch")
-        && this.#address.round === round.name,
-      onCard: (round) => this.#toggle({ kind: "card", round: round.name }),
-      onSession: (route) => navigate("sessions", route),
-      roundSession: (round) => installed("sessions") ? roundSession(round, this.#roster) : null,
-      motion: (line) => installed("turns") ? lineMotion(line, this.#feed?.value?.columns ?? [], this.#sessions) : null,
-    };
-  }
-
   #flip(key: string): void {
     if (this.#unfolded.has(key)) this.#unfolded.delete(key);
     else this.#unfolded.add(key);
     this.requestUpdate();
-  }
-
-  #isOpenLine(round: Round, line: Line): boolean {
-    const address = this.#address;
-    if (address === null || this.#anchor.kind !== "board") return false;
-    if (address.kind === "step" && address.round === round.name) {
-      const column = this.#feed?.value?.columns.find((one) => one.id === address.column);
-      return column?.part === "stage" ? round.lines.find((one) => one.stage === address.stage) === line
-                                      : line.kind === "round";
-    }
-    const item = address.kind === "walk" ? address.item : "id" in address ? address : null;
-    return item !== null && item.holder === round.name && line.kind === "round";
-  }
-
-  /** The key of the mark on this line whose popover is open, if any. */
-  #openKey(round: Round, line: Line): string | null {
-    const address = this.#address;
-    if (address === null || this.#anchor.kind !== "board" || !this.#isOpenLine(round, line)) return null;
-    if (address.kind === "step") {
-      const column = this.#feed?.value?.columns.find((one) => one.id === address.column);
-      return markKey(address.column, column?.part === "stage" ? address.stage : null);
-    }
-    const item = address.kind === "walk" ? address.item
-      : "id" in address && address.kind !== "ruling" ? address : null;
-    return item ? itemMarker({ kind: item.kind, round: round.name })?.key ?? null : null;
   }
 
   #closedFold(value: Board): TemplateResult | typeof nothing {
@@ -1351,17 +1264,8 @@ export class RoundsPage extends LitElement {
     const ctx = this.#ctx(value);
     const read = this.#record?.read ?? null;
     const failed = read?.kind === "failed" ? html`<p class="dim">${read.failure.why}</p>` : nothing;
-    const loading = read === null && address.kind !== "key" ? html`<p class="dim">${READING}</p>` : nothing;
-    if (address.kind === "key") {
-      head = { title: KEY_TITLE, sub: "", cell: null };
-      body = html`${KEY_STATES.map((one) => html`<div class="key-row"><moxi-ui-rail><moxi-ui-mark
-        ${attributes({ state: one.state, quiet: "", label: stateWords({ ...DONE, state: one.state }) })}></moxi-ui-mark></moxi-ui-rail>
-        <span>${one.words}</span></div>`)}<p>${KEY_HERE}</p><p class="dim">${KEY_COLUMNS}</p>
-        <p class="dim">${KEY_USUAL}</p>
-        <div class="sec keycodes"><h3>${KEY_CODES_HEAD}</h3>${KEY_CODES.map((one) => html`<div class="key-code">
-          <span class="code">${one.code}</span><span>${one.words}</span></div>`)}
-          <p class="dim">${KEY_CODES_FOOT}</p></div>`;
-    } else if (read?.kind === "record" && (address.kind === "step")) {
+    const loading = read === null ? html`<p class="dim">${READING}</p>` : nothing;
+    if (read?.kind === "record" && address.kind === "step") {
       const cell = this.#cellFor(address, value);
       const top = stepHead(read.record, cell);
       head = { ...top, cell };
@@ -1371,7 +1275,7 @@ export class RoundsPage extends LitElement {
       const droppable = round && hasOpenBuild(round, value.columns, address.stage) && this.#drop === null;
       if (this.#anchor.kind === "strip" || droppable) {
         foot = html`${this.#anchor.kind === "strip" ? html`<button type="button" class="walkbtn"
-            @click=${() => this.#showLine(address)}>${SHOW_LINE}</button>` : nothing}
+            @click=${() => this.#showRound(address)}>${SHOW_LINE}</button>` : nothing}
           ${droppable ? html`<button type="button" class="btn" @click=${() => void this.#openDrop(address.round, address.stage!)}>
             Drop this build…</button>` : nothing}`;
       }
@@ -1379,6 +1283,7 @@ export class RoundsPage extends LitElement {
       const card = cardView(read.record, ctx);
       head = { title: card.title, sub: card.sub, cell: null };
       body = html`${card.sections.map((one) => this.#section(one))}
+        ${this.#roundRecords(value, address.round)}
         ${this.#switches(value, address.round, address.kind === "switch" ? address.switch : null)}`;
     } else if (read?.kind === "record") {
       const view = itemView(read.record, ctx);
@@ -1433,14 +1338,12 @@ export class RoundsPage extends LitElement {
   }
 
   /** `Show its round`: opens that round in place. A closed round unfolds its name. */
-  #showLine(address: Extract<Address, { kind: "step" }>): void {
+  #showRound(address: Extract<Address, { kind: "step" }>): void {
     const value = this.#feed?.value;
     if (!value) return;
     const round = value.rounds.find((one) => one.name === address.round);
     if (round) {
       if (this.#project && round.project !== this.#project) this.#project = null;
-      const line = round.lines.find((one) => one.stage === address.stage);
-      if (line?.fold) this.#unfolded.add(foldKey(round.name, line.fold));
       this.#openNames.add(round.name);
       this.#address = { kind: "round", round: round.name };
       this.#anchor = { kind: "board" };
@@ -1471,6 +1374,16 @@ export class RoundsPage extends LitElement {
       }}>${READ_PASSAGE}</button>`}</div>`;
   }
 
+  #roundRecords(value: Board, name: string): TemplateResult | typeof nothing {
+    const round = value.rounds.find((one) => one.name === name);
+    const steps = round ? roundSteps(round, value.columns) : [];
+    if (!steps.length) return nothing;
+    return html`<div class="sec"><h3>Round records</h3><ul class="roundrecords">
+      ${steps.map((column) => html`<li><button type="button" class="linkish"
+        @click=${() => this.#open({ kind: "step", round: name, column: column.id, stage: null })}>
+        ${column.label}</button></li>`)}</ul></div>`;
+  }
+
   /** The round's switches that wait on the operator, in its card; the one a `switch/`
    * address names is marked. */
   #switches(value: Board, round: string, marked: string | null): TemplateResult | typeof nothing {
@@ -1497,7 +1410,7 @@ export class RoundsPage extends LitElement {
 
   #piece(piece: Piece): TemplateResult {
     const classes = `${piece.mono ? "mono" : ""} ${piece.tone ? `t-${piece.tone}` : ""} ${piece.keepsBreaks ? "keeps" : ""}`;
-    if (piece.open) {
+    if (piece.open && piece.open.kind !== "key") {
       const to = piece.open;
       // A ruling opened from a card hangs where the card did.
       const anchor = to.kind === "ruling" ? this.#anchor : undefined;
@@ -1870,6 +1783,18 @@ export class RoundsPage extends LitElement {
 
   #phoneSheet(value: Board): TemplateResult | typeof nothing {
     const address = this.#address;
+    if (address?.kind === "step") {
+      const cell = this.#cellFor(address, value);
+      const read = this.#record?.read;
+      const tabs = this.#tabs(address, value);
+      if (read?.kind === "record") {
+        const head = stepHead(read.record, cell);
+        return this.#sheet(head.title, html`<p class="dim">${head.sub}</p>${tabs}
+          ${stepSections(read.record, this.#ctx(value), cell).map((one) => this.#section(one))}`);
+      }
+      return this.#sheet(stepName(address.column, address.stage), html`${tabs}
+        <p class="dim">${read?.kind === "failed" ? read.failure.why : READING}</p>`);
+    }
     if (address?.kind === "wait") {
       const read = this.#record?.read;
       if (read?.kind !== "record") {
@@ -1890,7 +1815,7 @@ export class RoundsPage extends LitElement {
   #sheet(title: string, body: TemplateResult): TemplateResult {
     return html`<div class="sheet" role="dialog" aria-label=${title}>
       <button type="button" class="x" aria-label="Close"
-        @click=${() => this.#close({ focus: this.#anchor.kind === "now" })}>×</button>
+        @click=${() => this.#close()}>×</button>
       <div class="strong sheetslug">${title}</div>
       ${body}
     </div>`;
@@ -1900,10 +1825,7 @@ export class RoundsPage extends LitElement {
     const questions = sheetQuestions(value, round.name);
     return this.#sheet(round.slug, html`<div class="dim">${round.project}</div>
       ${round.description ? html`<p>${round.description}</p>` : nothing}
-      <moxi-ui-rail vertical>${sheetMarks(round, value.columns, this.#lengths(), this.#sessions).map((mark) => html`<moxi-ui-mark
-        ${attributes(mark.attributes)}></moxi-ui-mark>`)}</moxi-ui-rail>
-      ${usualAll(round, value.usual, value.columns, this.#lengths()).map((one) => html`<p class="usual"
-        title=${one.title || nothing}>${one.text}</p>`)}
+      ${this.#roundRecords(value, round.name)}
       ${questions.length ? html`${questions.map((one) => html`<p>${one}</p>`)}<p class="dim">${AT_DESK}</p>` : nothing}
       ${holdLines(round.on_hold).map((line) => html`<p class="onhold" data-on-hold=${round.name}>${line}</p>`)}
       ${(round.stalls ?? []).map((stall) => html`<p class="stall" data-stall=${`${stall.scope}:${stall.step}`}>

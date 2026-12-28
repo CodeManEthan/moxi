@@ -34,6 +34,10 @@ import shutil
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from moxi.proc import CapPlan
 
 from .errors import PaneCapError
 from .places import MODULE
@@ -165,6 +169,13 @@ def pane_argv(argv: Sequence[str], env: Mapping[str, str], *,
     or None; it is asked only when the core's `memory_cap.required` is on and the pane
     figures are 0. Raises `PaneCapError`, naming why and the setting that fixes it, where
     the cap is on and can't be made, or is required and absent."""
+    return _pane_command(argv, env, above=above, read_env=read_env)[0]
+
+
+def _pane_command(argv: Sequence[str], env: Mapping[str, str], *,
+                  above: Callable[[], object], read_env: Mapping[str, str] | None = None
+                  ) -> tuple[list[str], CapPlan | None]:
+    """The pane command and the cap plan it uses, if any."""
     from moxi.proc import cap_plan, capped_argv
 
     cap = pane_cap(read_env)
@@ -174,7 +185,7 @@ def pane_argv(argv: Sequence[str], env: Mapping[str, str], *,
             raise PaneCapError(f"{REQUIRED}, and slots' pane cap is off with no cap above "
                                f"where the pane runs: set {SWAP_KEY} and {MAX_KEY} "
                                f"(moxi config set {MODULE} {SWAP_KEY} <MiB>)")
-        return list(argv)
+        return list(argv), None
     if required and cap.max_mib is None:
         raise PaneCapError(f"{REQUIRED}, and a pane scope with no MemoryMax can't end what "
                            f"runs in it: set {MAX_KEY} (moxi config set {MODULE} {MAX_KEY} "
@@ -191,7 +202,7 @@ def pane_argv(argv: Sequence[str], env: Mapping[str, str], *,
     found = shutil.which(out[0], path=env.get("PATH"))
     if found is not None:
         out[0] = found
-    return out
+    return out, plan
 
 
 #: Where the kernel's cgroup tree is mounted, and a process's own cgroup file; tests
@@ -232,12 +243,18 @@ def launch_argv(argv: Sequence[str], env: Mapping[str, str], cwd: str, *,
     `server_pid` (`server_cap` says what caps its panes). An `argv[0]` that names no
     program on the launch's PATH (or, holding a `/`, from `cwd`) is left alone: nothing
     runs either way, and the trampoline says why. Raises `PaneCapError`."""
+    return launch_command(argv, env, cwd, server_pid=server_pid)[0]
+
+
+def launch_command(argv: Sequence[str], env: Mapping[str, str], cwd: str, *,
+                   server_pid: int | None) -> tuple[list[str], CapPlan | None]:
+    """The launch's argv and the plan for its pane scope, if any."""
     from .trampoline import resolve
 
     program = argv[0]
     if resolve(os.path.join(cwd, program) if "/" in program else program, env) is None:
-        return list(argv)
-    return pane_argv(argv, env, above=lambda: server_cap(server_pid))
+        return list(argv), None
+    return _pane_command(argv, env, above=lambda: server_cap(server_pid))
 
 
 # -- server.conf's default-command -----------------------------------------------------

@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { duration } from "../../../ui/web/src/times.ts";
-
 import {
-  branchPoint, CHILD, FAILED, handOffs, hasDesignLane, HELD, IN_FLIGHT, isActive, LANDED, needWords, NEXT,
-  splitRound, startedTogether, summary, waitWords, WAITS,
+  CHILD, FAILED, HELD, IN_FLIGHT, isActive, LANDED, needWords, NEXT,
+  splitRound, waitWords, WAITS,
 } from "../src/row-model.ts";
 
 const COLUMNS = [
@@ -15,8 +13,6 @@ const COLUMNS = [
   { id: "check", label: "check", part: "stage" }, { id: "finish", label: "finish", part: "stage" },
   { id: "ratify", label: "ratify", part: "end" }, { id: "close", label: "close", part: "end" },
 ];
-const NOW_ISO = "2026-12-08T12:00:00Z";
-const LENGTHS = { now: Date.parse(NOW_ISO) / 1000, duration };
 
 const cell = (state, more = {}) => ({ state, word: null, count: null, settled: state === "done" || state === "none",
                                       here: false, step_state: null, by: null, who: null, ...more });
@@ -64,21 +60,17 @@ test("a round splits into its design, its builds by id and its close", () => {
   assert.deepEqual([...made.close.keys()], ["ratify", "close"]);
   assert.equal(build(made, "B2").here.column, "build");
   assert.deepEqual([...build(made, "B2").cells.keys()], ["commission", "build"]);
-  assert.equal(hasDesignLane(made), true);
 });
 
-test("a fix round has no design lane and its builds come from the round's start", () => {
+test("a fix round has no design step", () => {
   const made = round([line("round", "B1", { commission: cell("owed") })], { flow: "fix", version: null, versions: [] });
-  const split = splitRound(made, COLUMNS);
-  assert.equal(hasDesignLane(split), false);
-  assert.deepEqual(branchPoint(build(split, "B1"), split, made), { kind: "start", at: "2026-12-01T10:00:00Z" });
-  assert.deepEqual(summary(made, split, LENGTHS), ["1 next", "open 7d 2h"]);
+  assert.equal(splitRound(made, COLUMNS).design.size, 0);
 });
 
-test("a small round's design lane has no verify cell", () => {
+test("a small round has a design cell and no verify cell", () => {
   const split = splitRound(round([line("round", "B1", { design: done("2026-12-01T11:00:00Z"),
                                                          commission: cell("owed") })], { flow: "small" }), COLUMNS);
-  assert.equal(hasDesignLane(split), true);
+  assert.equal(split.design.has("design"), true);
   assert.equal(split.design.has("verify-design"), false);
 });
 
@@ -154,83 +146,4 @@ test("a build's needs are worded with how each reads", () => {
                                                  { need: "moxi/home-presets:B9", state: "gone" }] });
   assert.deepEqual(needWords(made), ["needs moxi/home-presets B7", "needed moxi/home-presets B8, landed",
                                      "needs moxi/home-presets B9, which will not finish"]);
-});
-
-// -- the branch point ---------------------------------------------------------------------
-
-test("a build comes from the last unfinished build of its after that no other of them waits for", () => {
-  const made = round([
-    line("round", "B1", { ...DESIGN, ...landed("2026-12-02T12:00:00Z") }),
-    line("build", "B2", { commission: done("2026-12-03T12:00:00Z") }),
-    line("stage", "B3", { commission: cell("waiting") }, { after: ["B2"], waits: [wait("after", "B2")] }),
-    line("stage", "B4", { commission: cell("waiting") }, { after: ["B1", "B3", "B2"] }),
-    line("stage", "B5", { commission: cell("waiting") }, { after: ["B2", "B3"] }),
-  ]);
-  const split = splitRound(made, COLUMNS);
-  assert.deepEqual(branchPoint(build(split, "B4"), split, made), { kind: "build", id: "B3" });
-  assert.deepEqual(branchPoint(build(split, "B3"), split, made), { kind: "build", id: "B2" });
-});
-
-test("a build whose after is all landed comes from the one that landed last", () => {
-  const made = round([
-    line("round", "B1", { ...DESIGN, ...landed("2026-12-04T12:00:00Z") }),
-    line("stage", "B2", landed("2026-12-03T12:00:00Z")),
-    line("stage", "B3", { commission: cell("owed") }, { after: ["B1", "B2"] }),
-  ]);
-  const split = splitRound(made, COLUMNS);
-  assert.deepEqual(branchPoint(build(split, "B3"), split, made), { kind: "build", id: "B1" });
-});
-
-test("a build with no after comes from the version frozen by its commission, or the current one", () => {
-  const made = round([
-    line("round", "B1", { ...DESIGN, commission: done("2026-12-02T12:00:00Z") }),
-    line("stage", "B2", { commission: cell("owed") }),
-    line("stage", "B3", { commission: done("2026-12-01T10:30:00Z") }),
-  ]);
-  const split = splitRound(made, COLUMNS);
-  assert.deepEqual(branchPoint(build(split, "B1"), split, made), { kind: "version", n: 2 });
-  assert.deepEqual(branchPoint(build(split, "B2"), split, made), { kind: "version", n: 3 });
-  assert.deepEqual(branchPoint(build(split, "B3"), split, made), { kind: "start", at: "2026-12-01T10:00:00Z" });
-});
-
-// -- started together and hand-offs -------------------------------------------------------
-
-test("builds commissioned within 20 minutes of the one before them started together", () => {
-  const made = round([
-    line("round", "B1", { ...DESIGN, commission: done("2026-12-03T12:00:00Z") }),
-    line("build", "B2", { commission: done("2026-12-03T12:15:00Z") }),
-    line("build", "B3", { commission: done("2026-12-03T12:34:00Z") }),
-    line("build", "B4", { commission: done("2026-12-03T12:55:00Z") }),
-    line("stage", "B5", { commission: cell("owed") }),
-  ]);
-  const split = splitRound(made, COLUMNS);
-  assert.deepEqual(startedTogether(split).map((group) => group.map((one) => one.id)), [["B1", "B2", "B3"]]);
-  assert.deepEqual([...handOffs(split, made).entries()], [[3, ["B1", "B2", "B3", "B4"]]]);
-});
-
-test("each version that handed builds off names them", () => {
-  const made = round([
-    line("round", "B1", { ...DESIGN, ...landed("2026-12-01T13:00:00Z") }),
-    line("build", "B2", { commission: done("2026-12-03T13:00:00Z") }),
-    line("stage", "B3", { commission: cell("owed") }),
-  ]);
-  assert.deepEqual([...handOffs(splitRound(made, COLUMNS), made).entries()], [[1, ["B1"]], [3, ["B2"]]]);
-});
-
-// -- the header's summary -----------------------------------------------------------------
-
-test("the summary counts every build under its one status, in the table's order", () => {
-  const made = round([
-    line("round", "B1", { ...DESIGN, ...landed("2026-12-01T13:00:00Z") }),
-    line("build", "B2", { commission: done("2026-12-02T12:00:00Z"), check: cell("failed") }),
-    line("build", "B3", { commission: done("2026-12-02T12:00:00Z") }),
-    line("stage", "B4", { commission: cell("child") }, { round: "moxi/a-child" }),
-    line("stage", "B5", { commission: cell("owed") }),
-    line("stage", "B6", { commission: cell("waiting") }, { waits: [wait("after", "B3")] }),
-    line("stage", "B7", { commission: cell("waiting") }, { waits: [wait("question", "Q5")] }),
-    line("stage", "B8", landed("2026-12-01T14:00:00Z")),
-  ]);
-  assert.deepEqual(summary(made, splitRound(made, COLUMNS), LENGTHS), [
-    `design v${made.version}`, "1 building", "1 failed", "2 landed", "1 next", "1 waiting", "1 held", "1 in child rounds",
-    "open 7d 2h"]);
 });

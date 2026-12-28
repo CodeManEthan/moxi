@@ -417,7 +417,7 @@ def test_anything_else_is_shipped_text(path):
 @pytest.mark.parametrize("path", [
     ".github/workflows/ci.yml", "packages/moxi/src/moxi/_vendor/lib/x.py",
     "packages/a/src/moxi_a/web/page.js", "uv.lock", "package-lock.json",
-    "packages/a/web/package-lock.json", "packages/moxi-dev/renames.tsv", ".residue-allow",
+    "packages/a/web/package-lock.json", ".residue-allow",
     ".refs-allow", ".secrets-allow", ".public-paths", "LICENSE", "packages/a/LICENSE",
     "packages/a/src/moxi_a/data/LICENSE-lib",
 ])
@@ -579,7 +579,7 @@ def test_scan_reads_the_tree_and_leaves_the_skipped_files(repo, names):
     user_dir = "/home/bob\n"
     for rel in (".github/workflows/ci.yml", "packages/moxi/src/moxi/_vendor/lib.py",
                 "packages/a/src/moxi_a/web/page.js", "uv.lock", "package-lock.json",
-                "packages/moxi-dev/renames.tsv", ".residue-allow", ".refs-allow",
+                ".residue-allow", ".refs-allow",
                 ".secrets-allow", ".public-paths", "LICENSE", "ignored/README.md"):
         write(repo, rel, user_dir + "ann\n")
     write(repo, "packages/a/CHANGELOG.md", user_dir)

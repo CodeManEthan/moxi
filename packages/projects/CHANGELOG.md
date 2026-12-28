@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Show link questions for the typed lead in Home's Add project form and send the
+  answers when you add the project.
+
+- Preview questions for the typed lead in the Projects Add and Edit panels. Show any
+  unseen questions before the form writes, and keep Edit open when the save has a
+  warning, note or unasked question.
+
 - Let project links opt into questions after a set. The page can preview questions
   with a project key, a lead and the fields that would change, and send answers on set.
 

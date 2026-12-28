@@ -86,7 +86,7 @@ backend = "local"                     # local or mock
 
 [local]
 record      = "/path/to/comms.db"     # empty: STATE/comms/comms.db
-retain_days = 90                      # days of message bodies kept; 0 keeps them all
+retain_days = 0                       # keep every message
 
 [threads]
 reply_cap = 8                         # replies an open thread takes before it closes
@@ -115,7 +115,7 @@ person_answers = "require"            # require or off
 |---|---|---|---|
 | `backend` | `local` | `MOXI_COMMS_BACKEND` | which record backend every comms process on this box uses: `local` (a SQLite record) or `mock` (a JSON test double) |
 | `[local] record` | `STATE/comms/comms.db` | `MOXI_COMMS_LOCAL_RECORD` | where comms' store lives |
-| `[local] retain_days` | `90` | `MOXI_COMMS_LOCAL_RETAIN_DAYS` | the daemon trims older message bodies at start and once a day; `0` turns trimming off |
+| `[local] retain_days` | `0` | `MOXI_COMMS_LOCAL_RETAIN_DAYS` | `0` keeps every message. Set a positive number of days to trim older messages at daemon start and once a day. Messages with a queue row stay until handled. |
 | `[threads] reply_cap` | `8` | | how many replies a thread opened with `moxi comms send --posture open` takes before it closes, unless its opener set its own with `--cap N` or `--no-cap`. A whole number, 1 or more. The send verb reads it at each reply. |
 | `[credentials] chain` | `["env", "keychain", "store"]` | | the order the credential chain tries. The steps are `env`, `keychain` (the user's keychain through `keyring`; it runs from the account's default comms home or the moved home named by `[credentials] keychain_home`, and a box with no usable backend misses here) and `store`; anything else, or an empty list, is refused. A write goes to the keychain when it is available, else the store. A file that still has the old `[secrets]` table is refused. |
 | `[credentials] keychain_home` | `""` | | a moved comms home that may use the keychain: its state directory, as the credentials row of `moxi comms doctor` prints it. Empty means only the account's default home uses the keychain. Keychain entries carry no home in their key, so the opted-in home shares entries with the account's default home; use `[credentials] keychain_home` only when that home is the comms home in use. |

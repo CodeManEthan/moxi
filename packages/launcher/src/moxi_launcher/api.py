@@ -116,10 +116,12 @@ replay keeps its row's name.
 `defaults`, `preset`, `typed`, `left-out`, and `last` for a typed row the request
 names in `filled`: a value the caller filled in from an earlier launch), and `filled`,
 those rows' names. A row the request leaves out that the launch's harness doesn't offer
-is there as `left-out` too. From them the request can be told from what its preset and
-the defaults gave. A launch that drew its comms name from its preset's name sequence also
-records the sequence's key (`NAME_SEQUENCE`). A replay takes none of them, and records
-none.
+is there as `left-out` too. When any source is `left-out`, the values also keep
+`requested_left_out`, the names of the left-out rows the request named. From these
+fields the request can be told from what its
+preset, the defaults and the resolver gave. A launch that drew its comms name from its
+preset's name sequence also records the sequence's key (`NAME_SEQUENCE`). A replay
+takes and records none of these fields.
 
 **A launch's lead** (`lead.find`) is found once for each launch or `preview` with a comms
 name, after its rows are resolved: the agent that counts as its lead where it declares no
@@ -345,6 +347,7 @@ from . import recycle
 from . import scratch
 from . import seat_names
 from . import signin as signin_mod
+from . import skills
 from . import slots
 from . import start_count as start_count_mod
 from . import store
@@ -1177,7 +1180,7 @@ def preview_resolution(request, *, env: Mapping[str, str] | None = None,
     begun = start_preview.launch_start(composition, resolved,
                                        is_fork=bool(_fork_of(request)))
     composed = dataclasses.replace(
-        composition, start_plan=start, launch_start=begun,
+        composition, start_plan=composition.start_plan or start, launch_start=begun,
         warnings=_warnings(resolved, composition) + seat)
     version = launch_resolution.version(unnamed, composed) if preset_book is not None else None
     return composed, version
@@ -1509,6 +1512,8 @@ _REUSE_JOB_ROWS = frozenset({
 _REUSE_OWN_ROWS = frozenset({
     "target", "slot", "session_id", "resume", "append_system_prompt_file", "plugin_dir",
 })
+#: The stored names of the left-out rows the launch request named.
+REQUESTED_LEFT_OUT = "requested_left_out"
 STABLE_PREFIX = "stable_prefix"
 #: The key a launch's values keep the stamps its request gave under.
 STAMPS = "stamps"
@@ -1699,8 +1704,9 @@ PASSED_WORDS_UNJUDGED = "passed-words-unjudged"
 #: launch's lead (`lead.LEAD`), which goes back on its own field (`Replayed.lead`) and a
 #: fork never takes. The unit belongs to the original launch alone.
 _NOT_REPLAYED = ("mode", "not_applied", "off_posture", "needs_guards",
-                 presets.MODE_FROM_DEFAULTS, "sources", "filled", "stamps", presets.INBOX,
-                 "round_step", NAME_SEQUENCE, own_key.RECORD, lead_mod.LEAD, store.RUN_UNIT)
+                 presets.MODE_FROM_DEFAULTS, "sources", "filled", REQUESTED_LEFT_OUT,
+                 "stamps", presets.INBOX, "round_step", NAME_SEQUENCE, own_key.RECORD,
+                 lead_mod.LEAD, store.RUN_UNIT, skills.WRITING_GIVEN)
 #: What a child's fork does not take from the stored values besides: the children the
 #: session's launch turned on, so a child never fires its parent's children; it takes
 #: the ones its own child preset turns on (`ChildMark.children`) in their place. A fork
@@ -1712,7 +1718,7 @@ def _recorded(request, resolved, values: Mapping[str, object], *,
               lead: str | None = None) -> Mapping[str, object]:
     """The values a launch's row records: `values` as they are for a replay, the stored
     model put back over a model pin it applied; for a fresh launch, with `sources` and
-    `filled` (see the module's text). Each records the launch's `lead` (`lead.find`)
+    `filled` and `requested_left_out`. Each records the launch's `lead` (`lead.find`)
     under `lead.LEAD`, and no such key without one."""
     stamps = dict(getattr(request, "stamps", None) or {})
     if lead:
@@ -1740,9 +1746,11 @@ def _recorded(request, resolved, values: Mapping[str, object], *,
     elif getattr(getattr(request, "child", None), "children", None):
         values = {**values, "children": [dict(c) for c in request.child.children]}
     sources = dict(resolved.sources)
-    for name in getattr(request, "left_out", None) or ():
-        if not str(name).startswith(presets.CHILD_PREFIX):
-            sources.setdefault(str(name), presets.LEFT_OUT)
+    requested_left_out = dict.fromkeys(
+        str(name) for name in getattr(request, "left_out", None) or ()
+        if not str(name).startswith(presets.CHILD_PREFIX))
+    for name in requested_left_out:
+        sources.setdefault(name, presets.LEFT_OUT)
     filled = [str(name) for name in dict.fromkeys(getattr(request, "filled", None) or ())
               if sources.get(str(name)) == presets.TYPED]
     for name in filled:
@@ -1765,6 +1773,9 @@ def _recorded(request, resolved, values: Mapping[str, object], *,
     name_sequence = getattr(resolved, "name_sequence", None)
     if name_sequence:
         kept[NAME_SEQUENCE] = str(name_sequence)
+    if presets.LEFT_OUT in sources.values():
+        kept[REQUESTED_LEFT_OUT] = [name for name in requested_left_out
+                                    if sources[name] == presets.LEFT_OUT]
     return {**values, "sources": sources, "filled": filled, **kept}
 
 
@@ -1895,9 +1906,10 @@ def child_comms_name(row: store.LaunchRow,
 def _forked(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Replayed:
     """A fork's resolved values: the row's by each row's `fork` class, in the request's
     target and slot, its model the request's `model_pin` when the row names none, with no
-    preset, start posture, brief or handoff. A fork made by hand takes a comms name of
-    its own (`_fork_name`), checked as any launch's is, so the children it keeps start as
-    in any session; a fork comms' wrapper can't run here takes none, with a warning.
+    preset or start posture. A fork made by hand takes its warning and relaunch settings
+    from `[defaults]`. Its own comms name (`_fork_name`) is checked as any launch's is, so
+    the children it keeps start as in any session. A fork comms' wrapper can't run here
+    takes no comms name and gives a warning.
     A child fork (`request.child`) takes no comms name unless a child of its own reports
     to it, its child preset's rows over those, its session name, and the request's
     `brief` as its first turn, and takes none of the row's children, which a fork made
@@ -1945,6 +1957,9 @@ def _forked(request: ReplayRequest, env: Mapping[str, str] | None = None) -> Rep
         values["model"] = model_pin
     identity_, scope = _fork_name(request)
     warnings: list[str] = []
+    if request.child is None:
+        warnings += presets.apply_fork_defaults(
+            row.harness, values, cwd=row.cwd, target=target, warn_at=request.warn_at, env=env)
     try:
         mode, turns, more = presets.mode_of(row.harness, target, identity=identity_)
     except presets.NotYet as exc:

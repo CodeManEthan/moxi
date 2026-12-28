@@ -120,6 +120,7 @@ def test_its_doctor_target_answers_with_rows(found, monkeypatch):
                                                        ("queue", "off"),
                                                        ("queue.path", "off"),
                                                        ("relaunch.fallback", "ok"),
+                                                       ("memory cap", "off"),
                                                        ("scratch", "ok"),
                                                        ("usage.store", "off")]
 
@@ -130,6 +131,7 @@ def test_session_env_names_the_exact_stamps_not_the_prefix(found):
                                      "MOXI_LAUNCHER_KEEP_WARM",
                                      "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY",
                                      "MOXI_LAUNCHER_SCRATCH",
+                                     "MOXI_LAUNCHER_WRITING_SKILL",
                                      "MOXI_USAGE_ACCOUNT", "MOXI_USAGE_CLI",
                                      "MOXI_USAGE_CROSSING_AT", "MOXI_USAGE_WARN_AT",
                                      "MOXI_USAGE_SAFETY_AT",
@@ -148,8 +150,17 @@ def test_the_stamps_it_reads_are_declared_internal(found):
 
 def test_its_stores_are_the_launch_log_runs_and_handoffs(found):
     stores = found.stores
-    assert set(stores) == {"launches", "runs", "skills", "handoffs", "usage-store",
-                           "queue-tick", "scratch-sweep", "watch"}
+    assert set(stores) == {
+        "handoffs",
+        "launches",
+        "memory-warning",
+        "queue-tick",
+        "runs",
+        "scratch-sweep",
+        "skills",
+        "usage-store",
+        "watch",
+    }
     assert (stores["launches"]["root"], stores["launches"]["path"],
             stores["launches"]["kind"]) == ("state", "launcher.db", "sqlite")
     assert (stores["runs"]["root"], stores["runs"]["path"],

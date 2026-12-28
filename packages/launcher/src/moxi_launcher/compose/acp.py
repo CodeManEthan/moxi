@@ -218,7 +218,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         agent_role=common.agent_role(str(values.get("agent") or ""),
                                      found=ctx.role_found),
         keep_warm=values.get("keep_warm") == "on")
-    seat = common.seat_text(block, ctx.instructions)
+    seat = common.seat_text(block, ctx.instructions, writing=ctx.writing_rules)
     if posture:
         seat = f"{seat}\n\nstart posture: {posture}" if seat else f"start posture: {posture}"
     instructions_file = PromptFile(
@@ -279,6 +279,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         else KEPT_ENV.get(harness, frozenset())
     unset = tuple(name for name in cat.env_remove
                   if name not in env and name not in kept_env and name != ctx.own_key)
+    unset += tuple(cat.trust_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,

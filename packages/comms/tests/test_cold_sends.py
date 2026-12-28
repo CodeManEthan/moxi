@@ -826,6 +826,7 @@ def test_an_ended_agent_n_loses_its_held_mail(rig):
 def test_the_trim_keeps_held_mail_past_retention(rig):
     if rig.backend != "local":
         pytest.skip("only the local record trims")
+    rig.record.retain_days = 90
     mid = next_turn(rig)
     assert wait_until(lambda: mid in held_of(rig, REVIEWER_Q))
     # Stopped before `ancient` is posted: a live daemon would route it to the unbound
@@ -886,6 +887,7 @@ def test_the_trim_waits_for_the_queue_load(rig, monkeypatch, reboot):
     a load that raises stops the start."""
     if rig.backend != "local":
         pytest.skip("only the local record trims")
+    rig.record.retain_days = 90
     mid = next_turn(rig)
     assert wait_until(lambda: (mid, REVIEWER_Q) in record_rows(rig.record))
     # Stopped before `ancient` is posted: a live daemon would route it to the unbound

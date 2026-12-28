@@ -5484,7 +5484,10 @@ def main(argv=None) -> int:  # pragma: no cover - exercised by the CLI smoke run
         log.error("comms.db can't be opened, so the daemon doesn't start: %s", exc)
         with contextlib.suppress(Exception):
             moxi_doctor.record(MODULE, f"the daemon didn't start: {exc}", key=STORE_RECORD,
-                               fix="moxi comms migrate --dry-run")
+                               problem="The Comms delivery daemon did not start because it "
+                                       "could not open its store",
+                               fix_words="Check what the store upgrade would do",
+                               fix_command=["moxi", "comms", "migrate", "--dry-run"])
         raise SystemExit(f"moxi-comms-daemon: {exc}") from None
     with contextlib.suppress(Exception):
         moxi_doctor.clear(MODULE, STORE_RECORD)

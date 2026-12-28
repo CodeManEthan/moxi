@@ -868,7 +868,8 @@ def test_placing_twice_changes_nothing_and_leaves_other_files(tmp_path):
     stamps = {p: p.stat().st_mtime_ns for p in (base / "hooks").iterdir()}
     second = grok_user.place(env, ping="/p/ping")
     assert first.startswith("placed") and second.startswith("turns' Grok guards hook is in")
-    assert grok_user.TRUST_LINE in first and grok_user.TRUST_LINE in second
+    notice = "When you run grok by hand, it asks once in each new folder whether you trust it"
+    assert first.endswith(notice) and second.endswith(notice)
     assert {p: p.stat().st_mtime_ns for p in (base / "hooks").iterdir()} == stamps
     after = files_of(base)
     assert {k: v for k, v in after.items()

@@ -4,9 +4,10 @@
 `lead_fleet` row stamps it, or a person sets it by hand on a launch. `is_lead(env)` says
 whether an environment carries it. `parts(env)` and `text(env)` are what a fleet lead
 started here reads at its start: the role and the task paths for the modules installed,
-then the tool list. They are the same on every harness.
+then the tool list. They are the same on every harness. `instructions(env)` gives
+the launcher that text with a heading that dates the tool list to the launch.
 
-Nothing of fleet beyond this file is imported until `parts` or `text` is called.
+Nothing of fleet beyond this file is imported until the text or its parts are read.
 """
 
 from __future__ import annotations
@@ -14,8 +15,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-#: Set to 1 in a session's environment, it makes the session the fleet lead.
+#: Set in a session's environment, it makes the session the fleet lead.
 LEAD_ENV = "MOXI_FLEET_LEAD"
+#: Set by a launcher that carries the lead's text in the launch's instructions.
+LEAD_IN_INSTRUCTIONS = "instructions"
 #: Values of `LEAD_ENV` that leave a session an ordinary one.
 NOT_LEAD = ("", "0")
 
@@ -56,4 +59,27 @@ def text(env: Mapping[str, str] | None = None) -> str:
     return parts(env).text()
 
 
-__all__ = ["LEAD_ENV", "NOT_LEAD", "Parts", "is_lead", "parts", "text"]
+def instructions(env: Mapping[str, str] | None = None) -> str:
+    """The fleet lead's text for the launch's instructions, read at composition."""
+    from . import belt
+
+    lead = parts(env)
+    tools = lead.tools.replace(
+        belt.HEADER,
+        "Moxi here as of this launch (`moxi fleet show` gives the current list, "
+        "`moxi help <module>` lists a module's verbs):",
+        1,
+    )
+    return Parts(lead.role, tools).text()
+
+
+__all__ = [
+    "LEAD_ENV",
+    "LEAD_IN_INSTRUCTIONS",
+    "NOT_LEAD",
+    "Parts",
+    "instructions",
+    "is_lead",
+    "parts",
+    "text",
+]

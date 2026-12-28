@@ -88,6 +88,8 @@ runs.
 
 `touched_files(call)` reads which files a write call touches, each a `TouchedFile`, so
 a judge that asks where a call writes need not parse a Codex patch itself.
+`read_only_command(name, args)` says whether a command only reads the paths it
+names. `connected_tool(call)` reads the MCP server and tool name from a call.
 `moxi_turns.guards.shell` reads a shell call's command text the same way for every
 judge (`read_shell`, `command_word_index`, `shell_scripts`), so a judge that asks what a
 command runs need not split shell text itself. `moxi_turns.guards.paths` reads the paths
@@ -423,6 +425,150 @@ def touched_files(call: object) -> tuple[TouchedFile, ...]:
         return (TouchedFile(path, "write", text),)
     except Exception:  # noqa: BLE001 - a reader for guards, which must never break on one
         return ()
+
+
+_READ_ONLY_COMMANDS = frozenset({
+    "basename",
+    "bat",
+    "cat",
+    "cd",
+    "chdir",
+    "cmp",
+    "cut",
+    "diff",
+    "dir",
+    "dirname",
+    "du",
+    "echo",
+    "egrep",
+    "eza",
+    "fd",
+    "fgrep",
+    "file",
+    "findstr",
+    "gc",
+    "gci",
+    "get-childitem",
+    "get-content",
+    "get-item",
+    "gi",
+    "grep",
+    "head",
+    "hexdump",
+    "jq",
+    "less",
+    "ls",
+    "md5sum",
+    "more",
+    "nl",
+    "od",
+    "popd",
+    "printf",
+    "push-location",
+    "pushd",
+    "pwd",
+    "readlink",
+    "realpath",
+    "resolve-path",
+    "rg",
+    "select-string",
+    "set-location",
+    "sha1sum",
+    "sha256sum",
+    "sha512sum",
+    "shasum",
+    "sl",
+    "sls",
+    "stat",
+    "strings",
+    "tac",
+    "tail",
+    "test",
+    "test-path",
+    "tree",
+    "type",
+    "wc",
+    "where",
+    "which",
+    "write-host",
+    "write-output",
+    "xxd",
+})
+_FIND_WRITES = frozenset({
+    "-delete",
+    "-exec",
+    "-execdir",
+    "-fls",
+    "-fprint",
+    "-fprint0",
+    "-fprintf",
+    "-ok",
+    "-okdir",
+})
+_GIT_READS = frozenset({
+    "add",
+    "blame",
+    "commit",
+    "describe",
+    "diff",
+    "grep",
+    "log",
+    "ls-files",
+    "rev-parse",
+    "shortlog",
+    "show",
+    "status",
+})
+
+
+def read_only_command(name: str, args: Iterable[str] = ()) -> bool:
+    """Whether a shell command only reads the paths it names, apart from redirects.
+
+    `name` is the command word. The reader looks at the options of `sed` and `find`
+    and at the subcommand of `git`. The caller checks shell redirects separately.
+    """
+    name = name.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    if name in _READ_ONLY_COMMANDS:
+        return True
+    if name == "sed":
+        return not any(arg.startswith(("-i", "--in-place")) for arg in args)
+    if name == "find":
+        return _FIND_WRITES.isdisjoint(args)
+    if name == "git":
+        subcommand = next((arg for arg in args if not arg.startswith("-")), "")
+        return subcommand in _GIT_READS
+    return False
+
+
+def connected_tool(call: ToolCall) -> tuple[str, str] | None:
+    """An MCP call's (server, tool), or None for a call with no identifiable server.
+
+    Antigravity carries the names in separate fields. Grok gives the compound name
+    as the hook's tool or in its `use_tool` input. Hooks can use the `mcp__` prefix.
+    A browser navigation tool may carry just the server prefix before its known name.
+    """
+    name = call.tool
+    if (call.harness, name) == ("antigravity", "call_mcp_tool"):
+        server, tool = call.input.get("ServerName"), call.input.get("ToolName")
+        if isinstance(server, str) and server and isinstance(tool, str) and tool:
+            return server, tool
+        return None
+    if call.harness == "grok" and "tool_name" in call.input:
+        name = call.input["tool_name"]
+    if not isinstance(name, str):
+        return None
+    if name.startswith("mcp__"):
+        name = name.removeprefix("mcp__")
+        server, _, tool = name.partition("__")
+        return (server, tool) if server and tool else None
+    if call.harness == "grok":
+        server, _, tool = name.partition("__")
+        if server and tool:
+            return server, tool
+    for tool in ("browser_navigate", "browser_tabs"):
+        if name.endswith(tool) and (server := name[:-len(tool)].rstrip("_")):
+            return server, tool
+    return None
 
 
 def _pi_edit_text(tool_input: Mapping) -> str | None:
@@ -1259,6 +1405,7 @@ __all__ = ["GROUP", "ON_KEY", "MAX_WAIT_KEY", "HARNESSES", "WHO", "WANTS", "ON_E
            "Allow", "Deny", "Guard", "Found", "On", "Problem", "Loaded", "SwitchReader",
            "SessionsReader", "regex_problem", "compile_match", "is_file_entry", "load",
            "read_switch", "read_sessions", "TOUCH_KINDS", "TouchedFile", "touched_files",
+           "connected_tool", "read_only_command",
            "judge_of", "setting_keys", "is_log_only", "loads_first",
            "REMOVAL_MATCH", "KILL_MATCH", "NO_NESTED_AGENTS_DENY", "GUARDS",
            "LISTENERS", "SETTING_KEYS"]

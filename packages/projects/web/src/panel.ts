@@ -8,17 +8,12 @@
 // nothing is there yet, with the box that makes it (hidden for a kind whose mint is
 // `refuse`), and how the path stands to a project that holds it. Only the answer for what
 // the field holds now is drawn. `Name` fills from the folder's last part until the user
-// types in it, and says when a project already has the name. Once the folder has been
-// read, and again when the kind or the create box changes, it reads `/api/questions` and
-// shows each question other modules put to the add as a field under `Name`, a menu of its
-// choices or a text field, set to its suggestion; a question a module's setting answers
-// is not shown, and one put only after another's answer shows while that answer is held.
-// `More` folds `Kind`, `Lead` and,
-// while notes is installed, `Notes folder`, with their values on its line. `Add project`
-// sends `/api/add` with the paths as typed, `~` included, and the answers the question
-// fields hold; until the folder has been read, a name it would fill is not sent. What the answer came to shows under the button: the
-// project added, its notes, warnings and any question not put, and the form empty again; a refusal's text, with
-// the values kept; or, with no answer, that it may have been added. While `/api/where`
+// types in it, and says when a project already has the name. Lead, name, folder, kind
+// and create changes refresh the preview. Questions appear below More with their
+// suggestions. A press before the questions are shown focuses the first field. The
+// add sends the paths as typed and the answers shown. The result below the button gives
+// the project, notes, warnings and unasked questions, a refusal, or that the project may
+// have been added. A refusal keeps the form. While `/api/where`
 // says a change would be refused, its `note` shows dim above the button; it is read when
 // the panel opens.
 //
@@ -26,7 +21,9 @@
 // name with `Take off`, then `Add an agent by name`), then the name as plain text, which
 // can't be changed. `Save` sends only what changed from the project as stored, in an
 // order that can't trip the rule that a lead never also works there: the names taken
-// off, then `/api/set` with the fields, then the names added. It stops at the first
+// off, then `/api/set` with the fields and answers, then the names added. A lead change
+// previews questions before any of those requests. A warning, note or unasked question
+// keeps Edit open. The save stops at the first
 // refusal and says what was saved before it; a save that stopped sends only the rest next
 // time. With no answer, it says the project may have been saved. When the project changes
 // elsewhere, a form the user hasn't changed starts again from it; one the user has
@@ -40,18 +37,17 @@ import { css, html, LitElement, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { api, readLater } from "/m/ui/client.js";
 
-import { CHANGED, parseAdded, parseOne, parseWhere, parseWritten } from "./feed.ts";
-import { parseQuestions } from "./feed.ts";
-import type { Kinds, Listing, Project, Question } from "./feed.ts";
+import { CHANGED, parseAdded, parseOne, parseWhere } from "./feed.ts";
+import type { Kinds, Listing, Question } from "./feed.ts";
 import {
-  addedSaid, addPanel, addPanelBody, agentAdded, alsoHere, answerNow, answerOf, answersSent, CHANGED_SINCE,
+  addedSaid, addPanel, addPanelBody, agentAdded, alsoHere, answerNow, CHANGED_SINCE,
   createOffered, editPanel, editReread, editTouched, filled, FOLDER_WAIT_MS, folderRoute, folderSays, MAY_BE_SAVED,
-  moreLine, NAME_FILLED, NAME_STAYS, NAME_TAKEN, named, nameTaken, parseAtPath, partlySaved, questionId,
-  questionsRoute, saveSteps, shownQuestions, takenOff,
+  moreLine, NAME_FILLED, NAME_STAYS, NAME_TAKEN, named, nameTaken, parseAtPath, partlySaved, questionId, QuestionPreview,
+  questionsRoute, saveSteps, setChanges, takenOff,
 } from "./panel-model.ts";
 import type { AddPanel, Asked, EditPanel, PanelSaid } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
-import { actedOf, brokenLines, kindChoices, startKind } from "./views.ts";
+import { actedOf, brokenLines, kindChoices, notAskedLine, startKind, warningLine } from "./views.ts";
 import { kindName } from "./words.ts";
 
 const TAG = "moxi-projects-panel";
@@ -143,12 +139,8 @@ export class ProjectsPanel extends LitElement {
   #waiting: string | null = null;
   /** Cancels the folder's read waiting to be sent. */
   #cancelFolder = (): void => {};
-  /** The questions an add would put, with the route they were read for. */
-  #questions: { route: string; list: Question[] } | null = null;
-  /** What the user picked or typed for each question, by `module.key`. */
-  #answers: Record<string, string> = {};
-  /** Cancels the questions' read waiting to be sent. */
-  #cancelQuestions = (): void => {};
+  #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
+  #reviewing = false;
   #note: string | null = null;
   #sending = false;
   #said: PanelSaid | null = null;
@@ -169,7 +161,7 @@ export class ProjectsPanel extends LitElement {
     super.disconnectedCallback();
     this.#connected += 1;
     this.#cancelFolder();
-    this.#cancelQuestions();
+    this.#preview.change(null);
   }
 
   protected firstUpdated(): void {
@@ -196,6 +188,11 @@ export class ProjectsPanel extends LitElement {
           : editReread(this.#edit, project, this.#facts());
       }
     }
+    this.#preview.change(this.#questionsRoute());
+  }
+
+  protected updated(): void {
+    this.#preview.rendered();
   }
 
   #home(): string | null {
@@ -240,50 +237,45 @@ export class ProjectsPanel extends LitElement {
     if (read !== null) {
       this.#asked = { typed, answer: read };
       this.#form = filled(this.#form, read);
-      this.#readQuestions();
     }
     this.requestUpdate();
   }
 
-  /** The route of the questions an add of the form as it stands would put, or null. */
   #questionsRoute(): string | null {
+    if (this.ask.mode === "edit") {
+      const form = this.#edit;
+      if (form === null) return null;
+      const body = setChanges(form, this.#facts())?.body;
+      if (body === undefined || !("lead" in body || "no_lead" in body)) return null;
+      const changed = Object.keys(body).filter((key) => key !== "key").map((key) => key.replace(/^no_/, "")).sort();
+      return questionsRoute({ folder: String(body.root ?? form.base.root), name: form.base.key,
+                              kind: String(body.kind ?? form.base.kind), lead: form.lead, changed });
+    }
     const form = this.#form;
     const canCreate = createOffered(answerNow(this.#asked, form.folder), this.kinds, form.kind) !== null;
     return questionsRoute(form, { canCreate });
   }
 
-  /** The questions read for the form as it stands; none while they are being read. */
-  #questionsNow(): Question[] {
-    const read = this.#questions;
-    return read !== null && read.route === this.#questionsRoute() ? read.list : [];
-  }
-
-  /** Reads the questions for the form as it stands, unless they are read already. The
-   * page root counts the read as out, so a press waits for the fields it draws. */
-  #readQuestions(): void {
-    this.#cancelQuestions();
-    const route = this.#questionsRoute();
-    if (route === null || this.#questions?.route === route) return;
-    this.#cancelQuestions = readLater(() => this.#askQuestions(route), 0);
-  }
-
-  async #askQuestions(route: string): Promise<void> {
-    const mine = this.#connected;
-    let answer;
+  /** A press shows unseen questions before any write, including any removals in Edit. */
+  async #review(route: string | null): Promise<string[] | null> {
+    this.#reviewing = true;
     try {
-      answer = await api("projects", route);
-    } catch {
-      answer = { status: 0, data: null };
+      const press = await this.#preview.press(route);
+      if (press.action === "show") {
+        await this.updateComplete;
+        if (route === this.#questionsRoute()) {
+          this.renderRoot.querySelector<HTMLElement>("[data-question]")?.focus();
+        }
+      }
+      return press.action === "send" ? press.answers : null;
+    } finally {
+      this.#reviewing = false;
     }
-    if (mine !== this.#connected || this.#questionsRoute() !== route) return;
-    const list = answer.status === 200 ? parseQuestions(answer.data) : null;
-    if (list !== null) this.#questions = { route, list };
-    this.requestUpdate();
   }
 
   #answered(id: string) {
     return (event: Event): void => {
-      this.#answers = { ...this.#answers, [id]: (event.target as HTMLInputElement | HTMLSelectElement).value };
+      this.#preview.pick(id, (event.target as HTMLInputElement | HTMLSelectElement).value);
       this.#said = null;
       this.requestUpdate();
     };
@@ -303,7 +295,6 @@ export class ProjectsPanel extends LitElement {
     return (event: Event): void => {
       this.#form = { ...this.#form, [name]: (event.target as HTMLInputElement | HTMLSelectElement).value };
       this.#said = null;
-      if (name === "kind") this.#readQuestions();
       this.requestUpdate();
     };
   }
@@ -324,17 +315,19 @@ export class ProjectsPanel extends LitElement {
 
   #tick = (event: Event): void => {
     this.#form = { ...this.#form, create: (event.target as HTMLInputElement).checked };
-    this.#readQuestions();
     this.requestUpdate();
   };
 
   #submit = async (event: Event): Promise<void> => {
     event.preventDefault();
-    if (this.#sending || !this.#ready()) return;
+    if (this.#sending || this.#reviewing || !this.#ready()) return;
+    const route = this.#questionsRoute();
+    const answers = await this.#review(route);
+    if (answers === null || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     const form = this.#form;
     const canCreate = createOffered(answerNow(this.#asked, form.folder), this.kinds, form.kind) !== null;
     const body = addPanelBody(form, { notesInstalled: this.listing?.notes_installed ?? false, canCreate,
-                                      answers: answersSent(this.#questionsNow(), this.#answers) });
+                                      answers });
     this.#sending = true;
     this.#said = null;
     this.requestUpdate();
@@ -345,8 +338,7 @@ export class ProjectsPanel extends LitElement {
       if (acted.outcome === "done") {
         this.#form = { ...addPanel(), kind: this.#form.kind };
         this.#asked = null;
-        this.#questions = null;
-        this.#answers = {};
+        this.#preview.change(null);
         this.#more = false;
       }
       if (acted.outcome !== "refused") document.dispatchEvent(new Event(CHANGED));
@@ -391,12 +383,12 @@ export class ProjectsPanel extends LitElement {
         <label class="f" for="p-name">Name</label><input id="p-name" type="text" name="name" autocomplete="off"
           spellcheck="false" ?disabled=${busy} .value=${live(form.name)} @input=${this.#nameTyped}>
         ${nameLine !== "" ? html`<p class="hint" data-line="name">${nameLine}</p>` : nothing}
-        ${shownQuestions(this.#questionsNow(), this.#answers).map((q) => this.#questionField(q, busy))}
         <button type="button" class="fold" data-action="more" aria-expanded=${this.#more ? "true" : "false"}
           @click=${() => { this.#more = !this.#more; this.requestUpdate(); }}><span><span class="ar">${
           this.#more ? "▾" : "▸"}</span>More</span><span class="d" data-line="more">${moreLine(form, { notesInstalled })}</span></button>
         ${this.#more ? this.#moreFields(form, kinds, notesInstalled, busy) : nothing}
         ${this.#note !== null ? html`<p class="hint note" data-line="note">${this.#note}</p>` : nothing}
+        ${this.#preview.fields.map((q) => this.#questionField(q, busy))}
         <div class="pbtns">
           <button type="button" class="lnk" data-action="cancel" @click=${() => this.#close()}>Cancel</button>
           <button type="submit" class="btn" data-action="add-project" ?disabled=${busy || !this.#ready()}>Add project</button>
@@ -411,7 +403,7 @@ export class ProjectsPanel extends LitElement {
    * held), or a text field. */
   #questionField(q: Question, busy: boolean) {
     const id = questionId(q);
-    const value = answerOf(q, this.#answers);
+    const value = this.#preview.answer(q);
     const fieldId = `p-q-${id.replace(/[^A-Za-z0-9_-]/g, "-")}`;
     if (q.choices.length > 0) {
       return html`<label class="f" for=${fieldId}>${q.text}</label><span class="sel"><select id=${fieldId} name=${id}
@@ -465,7 +457,10 @@ export class ProjectsPanel extends LitElement {
 
   #save = async (event: Event): Promise<void> => {
     event.preventDefault();
-    if (this.#sending || this.#edit === null) return;
+    if (this.#sending || this.#reviewing || this.#edit === null) return;
+    const route = this.#questionsRoute();
+    const answers = await this.#review(route);
+    if (answers === null || !this.isConnected || route !== this.#questionsRoute() || this.#edit === null) return;
     this.#edit = agentAdded(this.#edit);
     const steps = saveSteps(this.#edit, this.#facts());
     if (steps.length === 0) return;
@@ -473,13 +468,19 @@ export class ProjectsPanel extends LitElement {
     this.#said = null;
     this.requestUpdate();
     const saved: string[] = [];
+    const notices: string[] = [];
     let stopped = false;
     try {
       for (const step of steps) {
-        const answer = await api("projects", step.route, step.body);
-        const acted = actedOf<{ project: Project }>(answer.status, answer.data,
-                                                    step.route === "api/set" ? parseWritten : parseOne);
+        const isSet = step.route === "api/set";
+        const body = isSet && answers.length > 0 ? { ...step.body, answers } : step.body;
+        const answer = await api("projects", step.route, body);
+        const written = isSet ? parseAdded(answer.data) : null;
+        const acted = actedOf(answer.status, answer.data, isSet ? () => written : parseOne);
         if (acted.outcome === "done") {
+          if (written !== null) {
+            notices.push(...written.notes, ...written.warnings.map(warningLine), ...written.asked.map(notAskedLine));
+          }
           // What is stored now is what the rest is told apart from.
           if (this.#edit !== null) this.#edit = { ...this.#edit, base: acted.value.project, stale: false };
           saved.push(...step.parts);
@@ -487,14 +488,15 @@ export class ProjectsPanel extends LitElement {
         }
         stopped = true;
         this.#said = acted.outcome === "refused"
-          ? { outcome: "refused", lines: [partlySaved(saved, acted.text)] }
-          : { outcome: "unknown", lines: [MAY_BE_SAVED] };
+          ? { outcome: "refused", lines: [partlySaved(saved, acted.text), ...notices] }
+          : { outcome: "unknown", lines: [MAY_BE_SAVED, ...notices] };
         if (acted.outcome === "unknown" || saved.length > 0) document.dispatchEvent(new Event(CHANGED));
         break;
       }
       if (!stopped) {
         document.dispatchEvent(new Event(CHANGED));
-        this.#close();
+        if (notices.length > 0) this.#said = { outcome: "done", lines: notices };
+        else this.#close();
       }
     } finally {
       this.#sending = false;
@@ -536,6 +538,7 @@ export class ProjectsPanel extends LitElement {
         <p class="hint" data-line="name">${NAME_STAYS}</p>
         ${form.stale ? html`<p class="hint note" data-line="stale" role="status">${CHANGED_SINCE}</p>` : nothing}
         ${this.#note !== null ? html`<p class="hint note" data-line="note">${this.#note}</p>` : nothing}
+        ${this.#preview.fields.map((q) => this.#questionField(q, busy))}
         <div class="pbtns">
           <button type="button" class="lnk" data-action="cancel" @click=${() => this.#close()}>Cancel</button>
           <button type="submit" class="btn" data-action="save" ?disabled=${busy || !editTouched(form, facts)}>Save</button>

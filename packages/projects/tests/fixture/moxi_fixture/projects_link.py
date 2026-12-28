@@ -1,12 +1,15 @@
 """The fixture's link with projects: while a file named `hold` is in the fixture's state
-directory, it refuses to remove any project; while one named `asks` is there, an add puts
-two questions, and each answer is kept as a line of `answers.jsonl` beside it."""
+directory, it refuses to remove any project. While `asks` is there, an add asks about
+the folder, and an add or change of lead asks about the lead's launch settings. Each
+answer is kept as a line of `answers.jsonl` beside it."""
 
 import json
+from pathlib import Path
 
 from moxi.paths import Layout
 
 INTERFACE = 3
+ASKS_ON_SET = True
 
 
 def _state():
@@ -19,10 +22,30 @@ def refuse_remove(project):
     return None
 
 
+def prepare(fields):
+    if fields["key"] == "default-fern" and (_state() / "asks").exists():
+        return {"root": str(Path.home() / "code" / "default-fern")}
+    return None
+
+
 def questions(fields):
     if not (_state() / "asks").exists():
         return None
+    lead = fields.get("lead")
+    lead_questions = [
+        {"key": "start", "text": f"Set up how {lead} starts?", "choices": ["yes", "no"],
+         "suggested": "yes", "later": "moxi fixture start NAME"},
+        {"key": "warning", "text": f"When should {lead} be warned about context?",
+         "choices": ["20%", "30%", "40%"], "suggested": "30%", "after": ["start", "yes"],
+         "later": "moxi fixture warning NAME"},
+        {"key": "relaunch", "text": f"May {lead} write a handoff and relaunch?",
+         "choices": ["yes", "no"], "suggested": "yes", "after": ["start", "yes"],
+         "later": "moxi fixture relaunch NAME"},
+    ] if lead else []
+    if "changed" in fields:
+        return lead_questions if "lead" in fields["changed"] else []
     return [
+        *lead_questions,
         {"key": "tidy", "text": "Keep this folder tidy?", "choices": ["yes", "no"],
          "suggested": "yes", "later": "moxi fixture tidy " + fields["root"]},
         {"key": "where", "text": "Which shelf?", "after": ["tidy", "yes"],

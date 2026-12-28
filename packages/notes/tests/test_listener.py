@@ -299,7 +299,11 @@ def test_the_listener_imports_without_turns():
 
 @pytest.fixture
 def notes_repo():
-    return repo(home() / "notes", commit=True)
+    from moxi_notes import spec
+
+    root = repo(home() / "notes", commit=True)
+    spec.ensure_saved(spec.build())
+    return root
 
 
 @pytest.fixture
@@ -350,12 +354,19 @@ def test_gone_is_never_debounced(notes_repo, spawned):
     assert len(spawned) == 3
 
 
-def test_nothing_fires_with_auto_off_or_without_a_git_repo(spawned):
+def test_nothing_fires_without_agreement(spawned):
     root = home() / "notes"
     root.mkdir()
     listener.fire(gone())
     assert spawned == []
     repo(root)
+    listener.fire(gone())
+    listener.fire(turn())
+    assert spawned == []
+    assert not fired().exists()
+
+
+def test_nothing_fires_with_auto_off(notes_repo, spawned):
     configure(snapshot__session_end=False)
     listener.fire(gone())
     listener.fire(turn())

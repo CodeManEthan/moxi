@@ -86,8 +86,12 @@ sets it later. The JSON carries those lines in `asked`. Projects acts on a quest
 with a preset in either case (`answered` in JSON). A failed answer leaves the project
 row as written and gives a warning with the command to run.
 
-The Projects page's Add panel shows the same questions as fields under `Name`, each set
-to its suggestion, once the folder has been read, and sends the answers with the add.
+The Add panel shows questions below its other fields. Edit also asks when you change
+the lead. If you press Enter or the submit button before the
+questions appear, the form shows them and focuses the first one. Review the answers
+and submit again to send them. When the preview can't be read, the result lists any
+questions left unasked. Edit stays open if the save has a warning, note or unasked
+question.
 
 A module asks through projects' contribution interface 3. `questions(fields)` gives
 the questions for the row, and `answer(project, key, value)` acts on each answer outside
@@ -249,6 +253,11 @@ would run in a terminal, and refuses where that command refuses, before it makes
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
+- **Home's Add project form.** Questions from installed links appear below `More settings`
+  for the folder, name, kind and lead you've entered. If you press Enter or `Add project`
+  before the questions appear, the form shows them and focuses the first. Press again to
+  send your answers. If the preview fails or the kind supplies the folder during the add,
+  the form can add the project and lists any unasked questions afterward.
 - **Browse.** Home's add form has `Browse` beside its folder field. It opens a panel
   inside the same dialog, listing the folders in your home folder: folders alone, never a
   file, with hidden ones left out (a name starting with `.`, and on Windows one marked

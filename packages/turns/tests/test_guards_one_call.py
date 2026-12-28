@@ -225,7 +225,8 @@ PLAIN_CALL = {
             "harnesses modules names owned paths proc",
     "moxi_browsers": "engines guard guards lock module places records stores urls",
     "moxi_cloud": "guards module settings triggers",
-    "moxi_launcher": "declare_guard guards queue_foreground scope_leave starters wake",
+    "moxi_launcher": "declare_guard guards queue_foreground scope_leave starters wake "
+                     "writing_rules",
     "moxi_memory": "guards snapshot_guard",
     "moxi_notes": "guards homeguard",
     "moxi_rounds": "errors events flows folders guards log paths places settings watching",

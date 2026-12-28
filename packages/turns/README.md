@@ -930,6 +930,14 @@ its `edits`' `newText`, joined by a newline; a Codex `apply_patch` gives one per
 and an update with `*** Move to:` gives `moved-from` and `moved-to`. The path is as the
 call names it, not joined with its working directory, and any other call gives none.
 
+A judge that needs to know what a shell command does can call
+`read_only_command(name, args)`. It says whether the command only reads the paths it
+names. Check shell redirects separately. This reader leaves the session tool list's
+short list of allowed commands in place.
+
+`connected_tool(call)` gives the MCP server and tool name as a pair. It returns
+`None` when the call carries no identifiable server and tool.
+
 A judge that reads a shell command reads it with `read_shell(text, dialect="sh")`
 (`"powershell"` and `"cmd"` too), which gives its commands, words, redirects and
 substitutions as the shell would read them and runs nothing (a word's `fields` are the
@@ -1245,11 +1253,11 @@ haven't run yet gets the hook from the next `moxi install turns` after its first
 Setup then runs the hook as Grok would, on a call to a made-up tool, and fails the step
 when that doesn't end with 0.
 
-**Grok now asks about each new folder.** Once any hook of your own is in that folder,
-Grok's terminal asks once in each new folder "Do you trust the contents of this
-directory?"; `n` quits. If you had no hook before, this is new. Headless Grok doesn't
-ask. A slot launch trusts its folder for that launch alone (the launcher's
-`GROK_FOLDER_TRUST=0`), and nothing is written.
+**Grok asks about new folders when you run it by hand.** With the hook installed,
+typing `grok` in a new folder brings up "Do you trust the contents of this directory?"
+Press `n` to quit. Moxi's terminal, slot and headless launches trust new folders for
+one run without saving the decision. See “Grok's guards and folder trust” in the
+launcher README for saved decisions and ACP launches.
 
 **When the ping can't run.** If the ping is missing or fails (a broken or half-removed
 Moxi), the script decides by the record of the last guard table: while it says the removal

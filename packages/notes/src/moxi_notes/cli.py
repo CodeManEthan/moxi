@@ -326,9 +326,11 @@ def _scan(args, out) -> int:
 
 
 def _setup(args, out) -> int:
+    from moxi import terminal
+
     from .setup import setup
 
-    return setup(out=out)
+    return setup(ask=input if terminal.person() else None, out=out)
 
 
 def _validate(args, out) -> int:

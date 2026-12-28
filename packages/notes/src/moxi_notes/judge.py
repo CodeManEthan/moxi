@@ -61,6 +61,10 @@ def of_hit(hit, *, matched: str = "") -> Finding:
     return Finding(f"{hit.set}/{hit.rule}", hit.line, matched=matched)
 
 
+def _matched(text: str, hit) -> str:
+    return text[hit.start:hit.end] if hit.rule != "unscanned" else ""
+
+
 def words(findings) -> str:
     """One file's findings in a few words: the first, and how many more."""
     findings = list(findings)
@@ -138,13 +142,18 @@ def scan(text: str, path: str, allow, sets=SETS, *, keep_matches=False) -> list[
     Raises `moxi_secrets.SetUnavailable`."""
     import moxi_secrets
 
-    found = []
-    for hit in moxi_secrets.scan(text, sets, path=path, allow=allow):
-        matched = ""
-        if keep_matches and hit.rule != "unscanned":
-            matched = text[hit.start:hit.end]
-        found.append(of_hit(hit, matched=matched))
-    return found
+    return [of_hit(hit, matched=_matched(text, hit) if keep_matches else "")
+            for hit in moxi_secrets.scan(text, sets, path=path, allow=allow)]
+
+
+def push_matches(text: str, path: str, allow, sets):
+    """Adapt notes' secrets scan to repo's push reader."""
+    import moxi_secrets
+    from moxi_repo.api import ScanMatch
+
+    hits = moxi_secrets.scan(text, sets, path=path, allow=allow)
+    return ([ScanMatch(hit, hit.line, matched=_matched(text, hit)) for hit in hits],
+            any(hit.rule == "unscanned" for hit in hits))
 
 
 def judge(entries, git, *, cap: int, allow, sets=SETS, keep_matches=False
@@ -181,4 +190,4 @@ def scan_names(text: str, allow, sets=SETS) -> list[Finding]:
 
 __all__ = ["SETS", "PUBLIC", "PRIVATE", "TOO_LARGE", "Finding", "too_large", "words",
            "config", "configured_sets", "max_bytes", "allowlist", "private_place_ok",
-           "common_dir", "scan", "judge", "scan_names"]
+           "common_dir", "push_matches", "scan", "judge", "scan_names"]

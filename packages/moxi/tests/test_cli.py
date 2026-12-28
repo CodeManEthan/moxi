@@ -292,7 +292,7 @@ def test_modules_json_describes_each_module(site, capsys):
     assert comms == {
         "name": "comms", "distribution": "moxi-comms", "version": "0.2.0",
         "state": "present", "reason": "", "summary": "Messages between sessions.",
-        "short_summary": "", "shown_on": {},
+        "short_summary": "", "start_line": "", "shown_on": {},
         "cli": "moxi_comms.cli:main", "setup": "moxi_comms.cli:main",
         "shortcut": False, "requires": ["turns"],
         "target": "moxi_comms.module", "package": "moxi_comms", "announces": 1,
@@ -327,20 +327,24 @@ def test_modules_json_gives_the_core_s_short_summary_at_the_top(site, capsys):
     assert set(info) == {"moxi", "python", "prefix", "short_summary", "modules"}
 
 
-def test_modules_json_gives_each_module_s_short_summary_and_shown_on(site, capsys):
+def test_modules_json_gives_each_module_s_text_fields(site, capsys):
     site.module("notes", SHORT_SUMMARY="'where each session keeps its notes'",
+                START_LINE="'Find what this project decided.'",
                 SHOWN_ON="{'repo': 'its snapshot shows'}")
     site.module("turns")
     info = json.loads(run(capsys, "modules", "--json")[1])
     rows = {m["name"]: m for m in info["modules"]}
     assert rows["notes"]["short_summary"] == "where each session keeps its notes"
+    assert rows["notes"]["start_line"] == "Find what this project decided."
     assert rows["notes"]["shown_on"] == {"repo": "its snapshot shows"}
     assert rows["turns"]["short_summary"] == "" and rows["turns"]["shown_on"] == {}
+    assert rows["turns"]["start_line"] == ""
 
 
 def test_modules_text_lists_state_shortcut_and_extras(site, capsys):
     site.write("moxi_comms/cli.py", CLI_SOURCE)
     site.module("comms", CLI="'moxi_comms.cli:main'", SUMMARY="'Messages.'",
+                START_LINE="'Send a message to another agent.'",
                 extras={"cache": ["moxi-cache"]}, OPTIONAL="{'cache': 'Holds a send.'}")
     site.module("broken", API="'not a name'")
     site.module("quiet", drop=("SUMMARY",))
@@ -348,6 +352,7 @@ def test_modules_text_lists_state_shortcut_and_extras(site, capsys):
     assert code == 0
     assert "comms  moxi-comms 0.1.0  present  shortcut off" in out
     assert "    Messages." in out
+    assert "Send a message to another agent." not in out
     assert ("    [cache] not installed: Holds a send.  (moxi install comms --with cache)"
             in out)
     assert "broken  moxi-broken 0.1.0  broken" in out

@@ -84,10 +84,11 @@ other end with no outcome: the launch log, cache's API or turns that could not b
 not read whole with no case found (`unreadable`), cache's `unknown`, or a refusal from
 finding the session. **A repeated `blocked` updates one run** (`store.end_blocked`).
 
-An unknown cache read or cache API that will not load opens an unread spell in the launch
-log and tells the launch's directors and the operator once, with cache's code and reason.
-A successful cache read closes the spell, so a later unread spell is told again. No run
-is written, and no nudge is made without a clock.
+An unknown cache read or cache API that will not load records an unread spell in the
+launch log and tells nobody. The next read that still can't read that session tells the
+launch's directors and the operator once, with cache's code and reason. A successful
+cache read closes the spell, so a later unread spell starts again. No run is written,
+and no nudge is made without a clock.
 
 **By hand.** `moxi launcher keep-warm --session ID` makes the same ask of one session, now.
 With `--dry-run` it takes the ask's reads and stops before its first write: it ends as a
@@ -296,12 +297,14 @@ def _ask(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any, 
 def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
            word: str | None, code: str | None, reason: str | None, *, comms: Any,
            settings: Mapping[str, Any], dry_run: bool = False) -> None:
-    """Keep one unread-cache spell for ``session_id`` and tell its first fault.
+    """Keep one unread-cache spell for ``session_id``.
 
-    ``word`` is None for a successful cache read, which closes an open spell. The spell is
-    read again under the write lock before it is opened or closed, so an ask and a watch
-    pass at once keep one spell and tell it under one key. A dry run writes and tells
-    nothing (`unread_tells` reads what would be told).
+    The first unread pass records the spell and tells nobody. A later unread pass of that
+    spell tells the launch's directors and the operator once. ``word`` is None for a
+    successful cache read, which closes an open spell. The spell is read again under the
+    write lock before it is opened or closed, so an ask and a watch pass at once keep one
+    spell and tell it under one key. A dry run writes and tells nothing (`unread_tells`
+    reads what would be told).
     """
     from . import notices
 
@@ -309,6 +312,7 @@ def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
         return
     spell = _unread_spell(conn, row, session_id)
     event_id = None if spell is None else spell.id
+    opened = False
     if (word is None) != (spell is None):
         with store.writing(conn):
             spell = _unread_spell(conn, row, session_id)
@@ -321,7 +325,8 @@ def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
                     conn, "keep-warm-unread",
                     {"word": word, "code": code or word, "reason": reason or word},
                     request_id=row.request_id, session_id=session_id)
-    if word is None:
+                opened = True
+    if word is None or opened:
         return
     api = _notice_comms(comms)
     if api is None:
@@ -351,9 +356,9 @@ def unread(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
 
 @dataclass(frozen=True)
 class UnreadTell:
-    """One tell `unread` would make: its key (with no spell event's id while no spell is
-    open), the names it goes to (none for the operator's), its text, and whether comms is
-    there to take it."""
+    """One tell `unread` would make for an open spell: its key, with the spell event's id,
+    the names it goes to (none for the operator's), its text, and whether comms is there
+    to take it."""
 
     key: tuple[str, ...]
     to: tuple[str, ...]
@@ -364,18 +369,21 @@ class UnreadTell:
 def unread_tells(conn: sqlite3.Connection, row: store.LaunchRow, session_id: str,
                  word: str, code: str | None, reason: str | None, *, comms: Any,
                  settings: Mapping[str, Any]) -> tuple[UnreadTell, ...]:
-    """The tells `unread` would make now for a fault: the directors', when there are any,
+    """The tells `unread` would make now for a fault. Empty on the first unread of a
+    spell, which tells nobody. Once a spell is open: the directors', when there are any,
     then the operator's. One comms' teller already holds for the open spell is left out.
     Writes and sends nothing."""
     api = _notice_comms(comms)
     spell = _unread_spell(conn, row, session_id)
-    key = _unread_key(row, session_id, None if spell is None else spell.id)
+    if spell is None:
+        return ()
+    key = _unread_key(row, session_id, spell.id)
     body = _unread_text(row, session_id, word, code, reason)
     recipients = tuple(unread_recipients(row, api, settings))
     tells = [UnreadTell(key + OPERATOR_KEY, (), body, api is not None)]
     if recipients:
         tells.insert(0, UnreadTell(key, recipients, body, api is not None))
-    if spell is None or api is None:
+    if api is None:
         return tuple(tells)
     return tuple(each for each in tells if not _told_before(api, each.key))
 

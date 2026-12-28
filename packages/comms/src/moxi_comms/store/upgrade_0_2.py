@@ -805,24 +805,41 @@ def doctor_rows(env=None) -> list:
     if _open.zero_two_files(env):
         try:
             dry_run(env=env)
+        except DaemonLive as exc:
+            rows.append(Row(MODULE, "store", "fail", str(exc),
+                            problem="The old Comms delivery daemon is still using the files "
+                                    "that need to move",
+                            fix_words="Wait for the old daemon to stop, then check what the upgrade would do",
+                            fix_command=["moxi", "comms", "migrate", "--dry-run"]))
         except StoreRefused as exc:
             rows.append(Row(MODULE, "store", "fail", str(exc),
-                            "moxi comms migrate --dry-run"))
+                            problem="The Comms store upgrade cannot proceed",
+                            fix_words="Check what is blocking the store upgrade",
+                            fix_command=["moxi", "comms", "migrate", "--dry-run"]))
         except (sqlite3.Error, OSError, ValueError) as exc:
             rows.append(Row(MODULE, "store", "fail",
                             f"comms' 0.2 files can't be read: {exc}",
-                            "moxi comms migrate --dry-run"))
+                            problem="Comms could not read the files it needs to upgrade the store",
+                            fix_words="Check the old files without moving them",
+                            fix_command=["moxi", "comms", "migrate", "--dry-run"]))
         else:
             rows.append(Row(MODULE, "store", "warn",
                             "comms' 0.2 files aren't moved yet; they move at the "
-                            "daemon's next start", "moxi comms migrate"))
+                            "daemon's next start",
+                            problem="The Comms store upgrade is waiting for the old files to move",
+                            fix_words="Move the old files now",
+                            fix_command=["moxi", "comms", "migrate"]))
     left = leftovers(env)
     if left:
         rows.append(Row(MODULE, "store", "warn",
                         "comms 0.2's moved files are still here: "
                         + ", ".join(str(p) for p in left),
-                        "remove them once you no longer need them"))
-    rows.extend(Row(MODULE, "store", "warn", line) for line in waiting_fenced(env))
+                        problem="Copies of the old Comms files are still on disk",
+                        fix_words="Remove the listed files once you no longer need them"))
+    rows.extend(Row(MODULE, "store", "warn", line,
+                    problem="Mail is waiting for a session that started before the upgrade",
+                    fix_words="Relaunch that session to receive its mail")
+                for line in waiting_fenced(env))
     if not _open.zero_two_files(env):
         rows.extend(_replay_rows(env))
     return rows
@@ -833,6 +850,7 @@ def _replay_rows(env) -> list:
     them, and nothing is left to move. A config that can't be read gives none; the
     settings row shows it."""
     from moxi.doctor import Row
+    from moxi.terminal import pasted_line
 
     from ..config import ConfigError, load
     from ..release import MODULE
@@ -845,12 +863,20 @@ def _replay_rows(env) -> list:
     if not keys:
         return []
     one = len(keys) == 1
+    if one:
+        problem = "A replay setting is left over from the Comms store upgrade"
+        fix_words = "Remove the unused replay setting"
+    else:
+        problem = "Replay settings are left over from the Comms store upgrade"
+        second = pasted_line(["moxi", "config", "unset", "comms", keys[1]])
+        fix_words = f"Remove the unused replay message limit, then remove the time limit with {second}"
     return [Row(MODULE, "setting replay", "warn",
                 f"{' and '.join(keys)} {'is' if one else 'are'} set, and comms no longer "
                 f"uses {'it' if one else 'them'}: {'it' if one else 'they'} bounded "
                 "catch-up only when comms 0.2's files moved; remove "
                 f"{'it' if one else 'them'}",
-                "; ".join(f"moxi config unset comms {k}" for k in keys))]
+                problem=problem, fix_words=fix_words,
+                fix_command=["moxi", "config", "unset", "comms", keys[0]])]
 
 
 def waiting_fenced(env=None) -> list[str]:

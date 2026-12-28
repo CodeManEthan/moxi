@@ -126,6 +126,7 @@ launcher = "moxi_launcher.notices:hold_line"
 # command, one pass; and the watch's timer command, one pass.
 [project.scripts]
 moxi-launcher-job = "moxi_launcher.job:main"
+moxi-launcher-memory = "moxi_launcher.memory_warning:main"
 moxi-launcher-queue = "moxi_launcher.tick:main"
 moxi-launcher-scratch = "moxi_launcher.scratch:main"
 moxi-launcher-watch = "moxi_launcher.watch:main"

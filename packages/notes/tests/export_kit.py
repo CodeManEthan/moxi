@@ -86,7 +86,10 @@ def row(name: str):
 def world(tmp_path: Path, files: dict[str, str] | None = None) -> tuple[Path, Path, Path]:
     """The notes repo with `work/api`'s files committed, an origin and clone for row
     `api`, and the row. Returns (notes root, origin, clone)."""
+    from moxi_notes import spec
+
     root = notes_repo()
+    spec.ensure_saved(spec.build())
     for name, text in (files or {"work/api/plan.md": "the plan\n"}).items():
         write(root, name, text)
     commit_notes(root)

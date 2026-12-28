@@ -22,6 +22,7 @@ import { liveOpened, liveRow, pairsOf, unreadRow } from "./live.ts";
 import type { LiveOpened, LiveRead, LiveSession } from "./live.ts";
 import { clockFact, clockLine, clockOf, launchedLine } from "./clocks.ts";
 import type { CacheLine, Clocks } from "./clocks.ts";
+import { pinFor, pinKey, runningPins } from "./pin.ts";
 import type { Times } from "/m/ui/client.js";
 
 // -- days and times -------------------------------------------------------------------------
@@ -320,8 +321,8 @@ export interface ListState {
   opened: string[];
 }
 
-/** A row's key: its harness and its session id. */
-export const keyOf = (row: { harness: string; session: string }): string => `${row.harness}/${row.session}`;
+/** A row's key: the same string as the launcher's session pin (`pinKey`). */
+export const keyOf = (row: { harness: string; session: string }): string => pinKey(row.harness, row.session);
 
 const kindOf = (group: string): "main" | null =>
   group === "found" || group === "typed" || group === "earlier" ? null : "main";
@@ -721,6 +722,9 @@ export interface RowView {
   /** A stored cloud copy's claude.ai/code link, which the opened row links as `Open in
    * Claude`. */
   link?: string;
+  /** The launcher's session pin key when a launch holds the session. Absent on a row
+   * started by hand, and when the launcher is not installed, so the view places no control. */
+  pin?: string;
 }
 
 /** A stored row's State words: the list can't tell an ended session from one started
@@ -1111,6 +1115,7 @@ export type HeldOf = (session: string) => string | null;
  *
  * Its cache fact and the opened row's `Cache` line are launcher's; where launcher gives the
  * launch no cache, they are what cache's record for its session says (`cache`), if any.
+ * A launch whose session id is known carries the launcher's pin key; one without has no pin.
  */
 export function runningRowView(entry: RunningEntry, state: ListState,
                                { times, turnsPart = null, cache = null, held = null }:
@@ -1172,6 +1177,8 @@ export function runningRowView(entry: RunningEntry, state: ListState,
     open,
     on: state.today,
     cache: launchedLine(entry, when) ?? (clock !== null && cache !== null ? clockLine(clock, cache.now, when) : null),
+    ...(entry.session_id !== null && entry.session_id !== ""
+      ? { pin: pinKey(entry.harness, entry.session_id) } : {}),
     request: entry.request_id,
     leadMore,
     working,
@@ -1236,7 +1243,8 @@ export function runningGroup(state: ListState, read: RunningRead | null,
 
 function groupView(group: GroupState, state: ListState, times: Times, taken: Set<string>,
                    cache: CacheRead | null, held: HeldOf | null,
-                   asks: ReadonlyMap<string, WaitingAsk> | null): GroupView | null {
+                   asks: ReadonlyMap<string, WaitingAsk> | null,
+                   pins: { launcher: boolean; running: ReadonlySet<string>; launched: ReadonlySet<string> }): GroupView | null {
   const today = state.today;
   const label = groupLabel(group.key, today, times);
   if (group.key === "earlier") {
@@ -1259,7 +1267,9 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
     const drawn = withClock(rowView(row, on, today, state.opened.includes(keyOf(row)), times, state.query.find),
                             clocks, today, times);
     const mail = held !== null ? held(row.session) : null;
-    return withAsk(mail !== null ? { ...drawn, note: mail } : drawn, askOf(row), when);
+    const withMail = mail !== null ? { ...drawn, note: mail } : drawn;
+    const pin = pinFor(row, pins);
+    return withAsk(pin !== null ? { ...withMail, pin } : withMail, askOf(row), when);
   };
   // A session the running group holds is drawn there only. It still counts as shown here,
   // so `N more` stays the group's count less the rows read.
@@ -1305,15 +1315,24 @@ function groupView(group: GroupState, state: ListState, times: Times, taken: Set
  * The first time group with a heading carries the note that its rows are not running in Moxi
  * (`ended, or started outside Moxi`). The summary counts the running rows, those working,
  * and the list.
+ *
+ * With the launcher installed, a running launch whose session id is known carries its pin
+ * key, and `launched` is the set of pin keys a past launch holds: a stored row in either
+ * set carries the key, and any other stored row carries none.
  */
 export function listView(state: ListState, { times, launcher = false, running = null,
-                                            readsTurns = false, turnsRead = null, cache = null, held = null, asks = null }:
+                                            readsTurns = false, turnsRead = null, cache = null, held = null, asks = null,
+                                            launched = null }:
   { times: Times; launcher?: boolean; running?: RunningRead | null; readsTurns?: boolean;
     turnsRead?: LiveRead | null; cache?: CacheRead | null; held?: HeldOf | null;
-    asks?: ReadonlyMap<string, WaitingAsk> | null }): ListView {
+    asks?: ReadonlyMap<string, WaitingAsk> | null; launched?: ReadonlySet<string> | null }): ListView {
   const shown = runningGroup(state, launcher ? running : null,
                              { times, turnsRead: readsTurns ? turnsRead : null, cache, held, asks });
-  const groups = state.groups.map((group) => groupView(group, state, times, shown.taken, cache, held, asks))
+  const pins = {
+    launcher, running: launcher ? runningPins(running?.value?.sessions ?? []) : new Set<string>(),
+    launched: launcher && launched !== null ? launched : new Set<string>(),
+  };
+  const groups = state.groups.map((group) => groupView(group, state, times, shown.taken, cache, held, asks, pins))
     .filter((group): group is GroupView => group !== null);
   const first = groups.findIndex((group) => group.label !== null && group.key !== "typed");
   if (first >= 0) groups[first] = { ...groups[first], note: NOT_RUNNING_NOTE };
