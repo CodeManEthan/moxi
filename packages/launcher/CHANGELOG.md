@@ -33,6 +33,8 @@
   the queue when the memory gate is on.
 - Show which launches and queue jobs ended at a memory limit, and list up to three
   recent processes killed at a launch's own limit.
+- The `moxi-handoff` skill tells agents to register background programs with Moxi
+  services if they should keep running after a relaunch.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits

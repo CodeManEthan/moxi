@@ -54,8 +54,9 @@ def test_the_skill_states_the_recycle_steps():
     assert "End your turn" in section
     assert "start nothing new" in section and "`no-self-recycle`" in section
     assert "`relaunched`" in section and "read the handoff" in section
-    assert section.index("Stop your background shells") < section.index(
-        "moxi launcher relaunch --self")
+    stop_shells = ("Stop your background shells. "
+                   "One that should keep running is registered with moxi services first.")
+    assert section.index(stop_shells) < section.index("moxi launcher relaunch --self")
 
 
 def test_the_skill_gives_both_reasons_to_recycle_with_the_same_steps():

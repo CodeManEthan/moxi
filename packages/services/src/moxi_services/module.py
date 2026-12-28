@@ -44,7 +44,8 @@ OPTIONAL = {
              "while prompt_approval.enabled is on, a prompt typed to the asking Claude "
              "session that says approve and the request's code approves it; without "
              "turns nothing refuses such a command, and only the terminal and comms "
-             "approve.",
+             "approve. The background-shell guard tells a Claude Code session to "
+             "register a program that should keep running after the session ends.",
     "ui": "The services page in the browser UI shell: every row with its verdict, start, "
           "stop, restart, run, enable, disable, add and remove, and a count of the rows "
           "by verdict on the shell's home.",
@@ -80,6 +81,9 @@ UNITS_FROM = "moxi_services.units:declared"
 STORES = {
     "alerts": {"root": "state", "path": "alerts.json", "kind": "file", "private": True,
                "retention": "keep", "rebuildable": True, "lazy": True},
+    "background-shell-marks": {"root": "state", "path": "background-shell-marks",
+                               "kind": "dir", "private": True, "retention": "keep",
+                               "rebuildable": True, "lazy": True},
     "registry": {"root": "data", "path": "services.db", "kind": "sqlite",
                  "private": True, "retention": "keep", "rebuildable": False,
                  "lazy": True},
