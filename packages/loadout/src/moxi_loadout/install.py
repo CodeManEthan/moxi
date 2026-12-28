@@ -72,8 +72,9 @@ from pathlib import Path
 from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import (adoption, borrowed, codex_skills, displaced, entries, grok_global, homes,
-                          ignores, ledger, planner, presence, repo_link, stores, takes)
+from moxi_loadout import (adoption, borrowed, codex_skills, displaced, entries, globalfile,
+                          grok_global, homes, ignores, ledger, planner, presence, repo_link,
+                          stores, takes)
 from moxi_loadout import harness as hz
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
@@ -204,6 +205,13 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     if scope.covers(USER, "global", "global"):
         sourced = _grok_global_row(plan, sourced)
+        sourced = [(_muse_global_row(r, plan.manifest.global_file), src) for r, src in sourced]
+        if any(r.harness == "muse" and r.kind == "global"
+               and r.state == "missing" for r, _ in sourced):
+            if fallback := _muse_claude_fallback(plan.ledger):
+                line = _muse_global_warning(fallback)
+                run.global_lines.append(("warn", line))
+                run.lines.append(line)
     blocks = planner.muse_agent_blocks(plan)
     sourced = [(_muse_agent_row(r, blocks), src) for r, src in sourced]
     rows = _borrowed_off(plan, [r for r, _ in sourced])
@@ -380,6 +388,53 @@ def opencode_reads_claude(plan: planner.Plan, run: entries.Run, *,
              "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1 for OpenCode")]
 
 
+def _muse_global_row(row: Row, source: Path | None) -> Row:
+    """Describe limits of the installed Muse global file."""
+    if row.harness != "muse" or row.kind != "global" or row.state != "ok" or source is None:
+        return row
+    try:
+        text = Path(row.target).read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return row
+    except (OSError, UnicodeDecodeError):
+        return replace(row, state="partly", reason=f"Loadout can't read {row.target} as UTF-8")
+    reasons = [globalfile.muse_trim(text)]
+    for path in globalfile.reads(source, "muse") if not row.reason else ():
+        try:
+            if grok_global.has_import(globalfile.read(path), path.parent):
+                reasons.append(f"Muse leaves @ imports in {path.name} as text")
+        except (OSError, UnicodeDecodeError):
+            continue
+    reason = ". ".join(filter(None, reasons))
+    return replace(row, state="partly", reason=". ".join(filter(None, (row.reason, reason)))) \
+        if reason else row
+
+
+def _muse_claude_fallback(data: dict) -> Path | None:
+    """Claude's personal text that Muse reads until it has a global file of its own."""
+    from moxi import place
+
+    target = hz.global_file("muse")
+    if target.exists() or target.with_name("CLAUDE.md").exists():
+        return None
+    claude = borrowed.source_file("muse", "global")
+    if claude is None or any(str(p.path) == place.target_key(claude) and p.state != "modified"
+                             for p in place.status(planner.OWNER)):
+        return None
+    try:
+        text = globalfile.read(claude)
+    except (OSError, UnicodeDecodeError):
+        return None
+    managed = {r.get("written") for r in data.get("entries", ())
+               if r.get("file") == str(claude) and r.get("kind") == "global-line"
+               and not r.get("prior")}
+    return claude if any(line.strip() and line not in managed for line in text.splitlines()) else None
+
+
+def _muse_global_warning(claude: Path) -> str:
+    return f"Muse stops reading your text in {claude} once {hz.global_file('muse')} is in place"
+
+
 def _check_placed(plan: planner.Plan, git: ignores.Git) -> list[str]:
     """The would-commit check over every target the plan places or keeps, for `status`:
     a target git would commit reads `would-commit`; so does a placement already made
@@ -501,6 +556,7 @@ def global_preview_of(plan: planner.Plan, run: entries.Run) -> dict:
             row = planner.row(w)
             if w.harness == "grok":
                 row = _grok_global_row(plan, [(row, ("want", w))])[0][0]
+            row = _muse_global_row(row, shared)
             state, reason = row.state, row.reason
             step = w.step
             left = step is not None and step.action == "refuse" \
@@ -649,6 +705,9 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     ran: list[entries.Run] = []
     # Asked once, before anything is written: what the run writes shows no harness.
     absent = _absent(data)
+    muse_fallback = (_muse_claude_fallback(data) if "muse" not in absent
+                     and found.global_mode != "off" and scope.covers(USER, "global", "global")
+                     else None)
 
     def harness_entries() -> None:
         run = entries.plan(found, machine.source, data, claims=claims, scope=scope,
@@ -786,6 +845,13 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     rows += written
     if scope.covers(USER, "global", "global"):
         rows = [r for r, _ in _grok_global_row(plan, [(r, ("applied", None)) for r in rows])]
+        if found.global_mode != "off":
+            rows = [_muse_global_row(r, found.global_file) for r in rows]
+        if muse_fallback and any(r.harness == "muse" and r.kind == "global"
+                                 and r.state in ("ok", "partly") for r in rows):
+            line = _muse_global_warning(muse_fallback)
+            said.append(("warn", line))
+            lines.append(line)
     rows += [r for r in _ignore_rows(data) if _shown(scope, r)]
     unclaimed = [c for c in claims if not claims[c]]
     for text in unclaimed:

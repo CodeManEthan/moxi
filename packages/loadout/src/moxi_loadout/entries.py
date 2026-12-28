@@ -537,7 +537,10 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
         else:
             # The others read no imports: one block of the assembled text in their own
             # `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
-            block = globalfile.block(files, globalfile.assemble(texts))
+            assembled = globalfile.assemble(texts)
+            if h == "muse" and not assembled:
+                continue
+            block = globalfile.block(files, assembled)
             out.append(Entry("global:global", h, target, "global-block", ["block"], block))
     return out
 
@@ -661,9 +664,7 @@ def _set(doc, kind: str, key: list, value) -> None:
         value = value.replace("\r\n", "\n").replace("\n", nl)
         found = _block(doc.data)
         if found is None:
-            sep = "" if not doc.data or doc.data.endswith(nl * 2) else (
-                nl if doc.data.endswith(nl) else nl * 2)
-            doc.data = doc.data + sep + value + nl
+            doc.data = doc.data + _block_separator(doc.data) + value + nl
         else:
             doc.data = doc.data[:found[0]] + value + doc.data[found[1]:]
         return
@@ -686,7 +687,14 @@ def _container(doc, path: list, last: type):
     return node
 
 
-def _delete(doc, kind: str, key: list) -> None:
+def _block_separator(text: str) -> str:
+    nl = _newline(text)
+    if not text or text.endswith(nl * 2):
+        return ""
+    return nl if text.endswith(nl) else nl * 2
+
+
+def _delete(doc, kind: str, key: list, *, separator: str | None = None) -> None:
     if kind == "global-block":
         found = _block(doc.data)
         if found is not None:
@@ -695,9 +703,13 @@ def _delete(doc, kind: str, key: list) -> None:
             if doc.data.startswith(nl, end):
                 end += len(nl)
             head = doc.data[:start]
-            while head.endswith(nl):
-                head = head[:-len(nl)]
-            doc.data = head + (nl if head.strip() else "") + doc.data[end:]
+            if separator is None:
+                while head.endswith(nl):
+                    head = head[:-len(nl)]
+                head += nl if head.strip() else ""
+            elif separator:
+                head = head.removesuffix(nl * separator.count("\n"))
+            doc.data = head + doc.data[end:]
         return
     if kind == "rules":
         doc.data = ""
@@ -1744,6 +1756,9 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             (a.entry.kind if a.entry else a.record.get("kind")) in ("global-block", "rules",
                                                                     "global-line")
             for a in actions)
+        if harness == "muse":
+            empty = empty and not doc.data and any(
+                a.record and a.record.get("created_file") for a in actions)
         copy = None
         if any(a.over for a in actions):
             def copy(path, now, harness=harness):
@@ -1859,7 +1874,9 @@ def _edit(doc, a: Action) -> None:
             _prune(doc, ["hooks", key[0]])
         return
     if a.op == "remove":
-        _delete(doc, kind, key)
+        separator = r.get("separator", "") if (
+            kind == "global-block" and r.get("harness") == "muse") else None
+        _delete(doc, kind, key, separator=separator)
     else:
         _set(doc, kind, key, e.value)
     if a.drops is not None:
@@ -1984,6 +2001,13 @@ def _record(run: Run, data: dict, scope) -> None:
                "prior": bool(a.prior) if a.op == "ok" or a.keeps_prior else False}
         if e.kind == "mcp":
             rec["sent"] = e.sent
+        if e.harness == "muse" and e.kind == "global-block":
+            doc = run.docs[e.file]
+            if doc.raw is None or (r and r.get("created_file")):
+                rec["created_file"] = True
+            before = (doc.raw or b"").decode("utf-8", "surrogateescape")
+            rec["separator"] = (_block_separator(before) if _block(before) is None
+                                else (r or {}).get("separator", ""))
         out.append(rec)
     # A dropped item's record of an entry another item still wants goes once that item
     # holds a record of it, so the entry is never left with none (the next run would
@@ -2054,7 +2078,10 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
             shown[f] = (now, now)
         else:
             try:
-                shown[f] = (now, b"" if d.kind == "text" and d.empty else d.dumps())
+                removes_empty = d.kind == "text" and d.empty and any(
+                    (a.entry.harness if a.entry else a.record.get("harness")) != "muse"
+                    for a in by_file.get(f, ()))
+                shown[f] = (now, b"" if removes_empty else d.dumps())
             except hz.Refused:   # `apply` leaves the file as it stands
                 shown[f] = (now, now)
     return shown

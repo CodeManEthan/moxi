@@ -9,7 +9,8 @@ import pytest
 
 from moxi import paths
 
-from moxi_loadout import borrowed, harness, install
+from moxi_loadout import borrowed, globalfile, harness, install
+from moxi_loadout.planner import Scope
 
 
 @pytest.fixture
@@ -29,6 +30,75 @@ def _settings(data):
 
 def _rows(outcome):
     return {(r.kind, r.name): r for r in outcome.rows if r.harness == "muse"}
+
+
+def _global(loadout, mode, text):
+    kit.manifest(loadout, f'[global]\nmode = "{mode}"\n')
+    (loadout / "global.md").write_bytes(text.encode("utf-8"))
+    return harness.global_file("muse")
+
+
+@pytest.mark.parametrize("before", [None, b"", b"Mine", b"Mine\r\n", b"Mine\n\n"])
+def test_muse_removes_only_its_block_and_the_empty_file_it_created(loadout, before):
+    _settings({})
+    target = _global(loadout, "managed", "Shared\n")
+    if before is not None:
+        target.write_bytes(before)
+    assert _rows(install.install())["global", "global"].state == "ok"
+    (loadout / "global.md").write_bytes(b"Shared again\n")
+    assert _rows(install.install())["global", "global"].state == "ok"
+    assert b"Shared again" in target.read_bytes()
+    _global(loadout, "off", "")
+    install.install(Scope(item=("global", "global")))
+    if before is None:
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["managed", "if-absent"])
+def test_muse_global_empty_text_does_not_shadow_the_fallback(loadout, mode):
+    _settings({})
+    target = _global(loadout, mode, " \n")
+    install.install()
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("mode", ["managed", "if-absent"])
+@pytest.mark.parametrize("own", [None, "AGENTS.md", "CLAUDE.md", "switch"])
+def test_muse_warns_when_new_global_text_replaces_a_read_claude_fallback(loadout, mode, own):
+    _settings({"context": {"foreign_personal_rules": False}} if own == "switch" else {})
+    target = _global(loadout, mode, "Shared\n")
+    claude = paths.home() / ".claude" / "CLAUDE.md"
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    claude.write_bytes(b"My instructions\n")
+    if own and own.endswith(".md"):
+        target.with_name(own).touch()
+    for result in (install.status(), install.install()):
+        assert any("Muse stops reading" in line and str(claude) in line
+                   for _, line in result.global_lines) == (own is None)
+
+
+@pytest.mark.parametrize("size_bytes, limits", [
+    (31_727, ()), (31_728, ("31,727",)), (65_264, ("31,727", "65,263")),
+])
+def test_muse_counts_the_escaped_managed_file_including_its_markers(loadout, size_bytes, limits):
+    _settings({})
+    target = _global(loadout, "managed", "Shared")
+    original = "Own é<&>\"'\n\n"
+    target.write_bytes(original.encode("utf-8"))
+    block = globalfile.block([loadout / "global.md"], "Shared") + "\n"
+    # The original text adds 20 escaped bytes and the marker brackets add 12.
+    path_extra = sum(str(loadout).count(char) * extra
+                     for char, extra in (("&", 4), ("<", 3), (">", 3), ('"', 5), ("'", 5)))
+    overhead = len((original + block).encode("utf-8")) + 32 + path_extra
+    (loadout / "global.md").write_bytes(b"Shared" + b"a" * (size_bytes - overhead))
+    for result in (install.install(), install.status()):
+        row = _rows(result)["global", "global"]
+        assert row.state == ("partly" if limits else "ok"), row.reason
+        if limits:
+            assert f"{size_bytes:,} bytes after escaping" in row.reason
+            assert all(limit in row.reason for limit in limits)
 
 
 def test_muse_is_present_only_with_files_it_uses_or_already_has(loadout):

@@ -409,17 +409,24 @@ def _global_wants(plan: Plan, manifest: Manifest, every) -> list[Want]:
             want.carried = _global_items(plan, h, None, dest)
             continue
         part = in_use.get(h)
-        if (h in occupied and not want.edited_placement) or part is None:
+        if (h in occupied and not want.edited_placement) or (part is None and h != "muse"):
             want.item = Item(source, h, dest.name, "agent", dest=dest)
             continue
         try:
-            text = globalfile.assemble([globalfile.read(source), globalfile.read(part)])
+            files = [source, part] if part is not None else [source]
+            text = globalfile.assemble(globalfile.read(file) for file in files)
         except (OSError, UnicodeDecodeError) as exc:
             want.state, want.code = "bad-source", ERROR
-            want.reason = f"{part} or {source} can't be read ({exc})"
+            want.reason = f"{globalfile.named(files)} can't be read ({exc})"
             want.carried = _global_items(plan, h, None, dest)
             continue
-        data = globalfile.generated_bytes([source, part], text)
+        if h == "muse" and not text:
+            out.pop()
+            continue
+        if part is None:
+            want.item = Item(source, h, dest.name, "agent", dest=dest)
+            continue
+        data = globalfile.generated_bytes(files, text)
         try:
             now = gen.read_bytes()
         except OSError:
