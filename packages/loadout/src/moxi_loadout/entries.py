@@ -96,7 +96,7 @@ import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from moxi import place
+from moxi import paths, place
 from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import borrowed, globalfile, grok_config
@@ -1610,6 +1610,80 @@ def _with_borrowed(run: Run, r: Row) -> Row:
             return replace(r, reason=f"{r.reason}, but {r.harness} runs the copy in "
                                      f"{borrows.owner}'s {file.name} by itself")
     return r
+
+
+def borrowed_reasons(r: Row, records: list) -> list[str]:
+    """Which of an off item's Claude entries are on disk and read directly by Grok."""
+    config = borrowed.read_config(r.harness)
+    if config is None:
+        return []
+    home = paths.home()
+    item = f"{r.kind}:{r.name}"
+    entry_kind = "permission" if r.kind == "permissions" else "mcp"
+    reasons = []
+    for rule in borrowed.sources(r.harness, r.kind):
+        if rule.owner != "claude":
+            continue
+        file = home / rule.path.removeprefix("~/")
+        held = [rec for rec in records if rec.get("item") == item
+                and rec.get("kind") == entry_kind and rec.get("harness") == rule.owner
+                and not rec.get("prior")
+                and rec.get("file") and place.target_key(rec["file"]) == place.target_key(file)]
+        if not held:
+            continue
+        try:
+            doc = read_file(file, entry_kind)
+        except hz.Refused:
+            continue
+        if r.kind == "permissions":
+            reason = _borrowed_permissions(doc, held, config, rule)
+        else:
+            reason = _borrowed_server(doc, held, config, r.name, rule)
+        if reason:
+            reasons.append(reason)
+    return reasons
+
+
+def _borrowed_permissions(doc, held: list, config: dict, rule: takes.Borrows) -> str:
+    permission = doc.data.get("permissions")
+    if not isinstance(permission, dict):
+        return ""
+    reads = set()
+    reads_allow = not borrowed.is_imported(config) and not grok_config.spoiler(permission)
+    for rec in held:
+        key = rec.get("key", [])
+        if rec.get("kind") != "permission" or len(key) != 3 or key[0] != "permissions":
+            continue
+        decision, value = key[1:]
+        current = permission.get(decision)
+        if (decision in grok_config.STRICT_LISTS or decision == "allow" and reads_allow) \
+                and isinstance(current, list) and value in current \
+                and isinstance(value, str) and grok_config.knows(value):
+            reads.add(decision)
+    if not reads:
+        return ""
+    decisions = " and ".join(sorted(reads))
+    reason = f"Grok still reads Claude's {decisions} rules for this item in {doc.path}."
+    if reads.intersection(grok_config.STRICT_LISTS):
+        reason += " Grok has no switch for Claude's deny or ask rules."
+    if "allow" in reads:
+        reason += f" To stop borrowing allow rules, {borrowed.switch(rule)}."
+    return reason
+
+
+def _borrowed_server(doc, held: list, config: dict, name: str, rule: takes.Borrows) -> str:
+    native = config.get("mcp_servers", {})
+    if grok_config.server_name_problem(name) or isinstance(native, dict) and name in native:
+        return ""
+    key = ["mcpServers", name]
+    found = _get(doc, "mcp", key)
+    if not isinstance(found, dict) or found.get("enabled") is False or not any(
+        rec.get("kind") == "mcp" and rec.get("key") == key and rec.get("written") == found
+        for rec in held
+    ):
+        return ""
+    return (f"Grok still reads Claude's MCP server in {doc.path}. "
+            f"To stop borrowing, {borrowed.switch(rule)}.")
 
 
 def covers(scope, a: Action) -> bool:
