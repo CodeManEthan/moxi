@@ -31,10 +31,9 @@ from playwright.sync_api import expect
 from test_browser_list import ZONE, changed_at, clock_words, env_of, in_zone, sid, tid
 from test_browser_thread import DESK, PANEL, PHONE, SMALL, Stubs
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="sessions' page is checked in a browser on Linux; the "
-                                        "Windows and macOS runs are owed")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"),
+                                reason="Windows and macOS runs of the surrounding activity tests are owed")
 
 NAME = "builder-1@atlas"
 #: The times of the seeded records the stubs place their items among, by what they are,
@@ -163,6 +162,39 @@ def bound(stubs: Activity) -> None:
     }
 
 
+def words_mail(page: Any) -> None:
+    stubs = Activity(page)
+    stubs.spans = [{"qualified": NAME, "from": T["ask"] - 60, "until": None}]
+    stubs.messages = [
+        message(1, T["ask"] + 5, "you@desk", [NAME], "I have a question about the order.",
+                author_tier="operator", said=["Yes, B first."], asked="Which lands first, A or B?"),
+        message(2, T["reply"] + 5, "lead@atlas", [NAME], "B first.", said=None, asked=None),
+        message(3, T["refused"] + 5, NAME, ["operator"], "", said=["Please send the draft."], asked=None),
+        message(4, T["thanks"] - 1, "lead@atlas", [NAME], "The draft is ready.", said=None, asked=None),
+    ]
+    page.add_init_script("""localStorage.setItem("moxi-sessions-levels",
+                                                '{"mail":"shown","hook":"hidden","bg":"hidden"}')""")
+
+
+@pytest.fixture
+def open_mail_in_shots() -> list:
+    return []
+
+
+@pytest.fixture
+def ui_contexts(ui_contexts, open_mail_in_shots):
+    """Set up mail in each of the fresh contexts the render fixture opens."""
+    def open_context(*args, **kwargs):
+        if open_mail_in_shots:
+            kwargs = {"service_workers": "block", **kwargs}
+        context = ui_contexts(*args, **kwargs)
+        for prepare in open_mail_in_shots:
+            prepare(context.pages[0])
+        return context
+
+    return open_context
+
+
 @pytest.fixture(scope="module")
 def full_shell(ui_shells, tmp_path_factory):
     shell = ui_shells(**env_of(tmp_path_factory.mktemp("full")))
@@ -214,6 +246,7 @@ def colour_of(locator, token: str) -> tuple[str, str]:
     }""", token)
 
 
+@linux_only
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
 def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_time(full_shell, ui_contexts, ui_times,
                                                                                      ui_width_check):
@@ -275,6 +308,61 @@ def test_the_thread_sets_mail_rounds_hooks_and_background_among_the_records_by_t
     expect(thread.locator('li[data-kind="foryou"] .card')).to_be_visible()
 
 
+@pytest.mark.skipif(not has("comms"), reason="comms is not installed")
+def test_mail_shows_quotes_questions_and_plain_text(full_shell, ui_contexts, ui_clip_check):
+    page = ui_contexts(full_shell, service_workers="block").pages[0]
+    words_mail(page)
+    thread = open_thread(page)
+
+    for row_key, label, body in [
+        ("mail:2", "Agent mail", "B first."),
+        ("mail:3", f'{NAME} wrote to you: Quotes you: "Please send the draft."', 'Quotes you: "Please send the draft."'),
+        ("mail:4", "Agent mail", "The draft is ready."),
+    ]:
+        row = thread.locator(f'li[data-key="{row_key}"]')
+        row.get_by_role("button", name=re.compile(re.escape(label))).click(timeout=5_000)
+        expect(row.locator(".card-body .text")).to_have_text(body, use_inner_text=True)
+
+    own = thread.locator('li[data-kind="yours"] [data-line="text"]')
+    own_text = 'I have a question about the order.\nYour words: "Yes, B first." Asked: "Which lands first, A or B?"'
+    expect(own).to_have_text(re.compile(rf"^{re.escape(own_text)}$"))
+    expect(page.locator(PANEL)).not_to_contain_text("::words")
+    ui_clip_check(page, widths=(PHONE, DESK["width"]), ellipsis_share=0)
+
+
+@pytest.mark.render
+@pytest.mark.skipif(not has("comms"), reason="comms is not installed")
+def test_render_thread_with_mail(full_shell, ui_contexts, ui_render, open_mail_in_shots):
+    def prepare(page):
+        words_mail(page)
+        # The render fixture navigates to the thread in each new screenshot context.
+        page.add_init_script("""(() => {
+            const deadline = performance.now() + 10000;
+            function openCards() {
+                const panel = document.querySelector('#moxi-panel > moxi-sessions-page');
+                const thread = panel?.shadowRoot?.querySelector('moxi-sessions-thread');
+                const buttons = thread?.shadowRoot?.querySelectorAll(
+                    '[data-kind="mail"] .card-head, [data-kind="foryou"] .card-head');
+                if (buttons?.length === 3) {
+                    for (const button of buttons) {
+                        if (button.getAttribute("aria-expanded") === "false") button.click();
+                    }
+                } else if (performance.now() < deadline) {
+                    requestAnimationFrame(openCards);
+                }
+            }
+            requestAnimationFrame(openCards);
+        })()""")
+
+    open_mail_in_shots.append(prepare)
+    page = ui_contexts(full_shell, service_workers="block").pages[0]
+    thread = open_thread(page)
+    expect(thread.locator('li[data-kind="mail"] .card-body')).to_have_count(2)
+    expect(thread.locator('li[data-kind="foryou"] .card-body')).to_have_count(1)
+    ui_render(page, module="sessions", route=f"claude/{sid(1)}")
+
+
+@linux_only
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
 def test_a_session_comms_never_bound_has_no_mail_rounds_or_questions(full_shell, ui_contexts, ui_times, ui_width_check):
     page = ui_times.context(full_shell).pages[0]
@@ -291,6 +379,7 @@ def test_a_session_comms_never_bound_has_no_mail_rounds_or_questions(full_shell,
     ui_width_check(page, width=PHONE)
 
 
+@linux_only
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
 def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts, ui_times, ui_width_check):
     page = ui_times.context(full_shell).pages[0]
@@ -313,6 +402,7 @@ def test_a_failed_mail_read_drops_only_the_mail(full_shell, ui_contexts, ui_time
     expect(chips.locator('[data-kind="mail"]')).to_have_count(0)
 
 
+@linux_only
 @pytest.mark.skipif(not (has("comms") and has("rounds")), reason="comms and rounds are not installed")
 def test_a_failed_rounds_read_drops_only_the_rounds(full_shell, ui_contexts, ui_times, ui_width_check):
     page = ui_times.context(full_shell).pages[0]
@@ -333,6 +423,7 @@ def test_a_failed_rounds_read_drops_only_the_rounds(full_shell, ui_contexts, ui_
     expect(chips.locator('[data-kind="round"]')).to_have_count(0)
 
 
+@linux_only
 def test_a_small_install_draws_the_sessions_own_thread_and_reads_no_other_module(small_shell, ui_contexts, ui_times,
                                                                                 ui_width_check):
     page = ui_times.context(small_shell).pages[0]
@@ -348,6 +439,7 @@ def test_a_small_install_draws_the_sessions_own_thread_and_reads_no_other_module
     expect(thread.locator('li[data-kind="hook"]').first).to_be_visible()
 
 
+@linux_only
 def test_each_kinds_mark_is_drawn_in_its_kinds_colour(small_shell, ui_contexts, ui_times):
     page = ui_times.context(small_shell).pages[0]
     thread = open_thread(page)
@@ -364,6 +456,7 @@ def test_each_kinds_mark_is_drawn_in_its_kinds_colour(small_shell, ui_contexts, 
     ui_times.check(page.locator(PANEL))
 
 
+@linux_only
 def test_a_codex_threads_opening_hooks_are_drawn_once_in_the_start_item(small_shell, ui_contexts, ui_times):
     page = ui_times.context(small_shell).pages[0]
     thread = open_thread(page, route=f"codex/{tid(1)}")
