@@ -1,0 +1,22 @@
+{
+  "tip": "09e5d068d897124a653cb5506d90b89534773350",
+  "base": "df0d2546cc17dc1247caeb5815446dfb6edcbbc7",
+  "command": "uv run --locked moxi-dev check --base df0d2546cc17dc1247caeb5815446dfb6edcbbc7",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_running.py::test_facts_by_claim_name_and_mark_a_session_and_the_uncovered_one_keeps_its_own_state"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 3244,
+  "notes": "launcher: 14863 passed, 1 failed (flaky: passed alone on rerun), 10 skipped; check exit 1 from that failure. git 2.43.0 (git-core PPA blocked); no git-related failures.",
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_running.py::test_facts_by_claim_name_and_mark_a_session_and_the_uncovered_one_keeps_its_own_state": ">       expect(row.locator(\".n > :first-child\")).to_have_text(\"typed planner\")\nE       AssertionError: Locator expected to have text 'typed planner'\nE       Actual value: planner \nE       Call log:\nE         - Expect \"to_have_text\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"li[data-request='planner-2b3434ed']\").locator(\".n > :first-child\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"li[data-request='planner-2b3434ed']\").locator(\".n > :first-child\")\nE           43 \u00d7 locator resolved to <a href=\"/m/sessions/claude/7bea8e17-a335-4815-b21e-4951dcbcbf87\" title=\"planner \u00b7 launch planner-2b3434ed \u00b7 opus \u00b7 slot 3 \u00b7 page\">\u2026</a>\nE              - unexpected value \"planner\"\nE       \nE       Aria snapshot:\nE       - link \"planner\":\nE         - /url: /m/sessions/claude/7bea8e17-a335-4815-b21e-4951dcbcbf87\ntests/test_browser_home_running.py:320: AssertionError"
+  }
+}
