@@ -1,0 +1,100 @@
+"""The one question of `moxi install memory`, through a real install: it is put to the
+person who typed the install, at memory's first setup alone, and Claude Code's settings
+file changes only on their yes. `memory_install_env.py` holds the environment, the home
+and the terminal; `test_setup.py` holds the rest of the rule with a stand-in person, on
+every system.
+
+The run under this suite may itself be inside an agent's session or a unit, which no
+process can leave. There nobody can be made a person, so the cases with a person skip and
+the ones with nobody still run.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+
+if sys.platform == "win32":
+    pytest.skip("a window its parent has left needs POSIX processes and terminals",
+                allow_module_level=True)
+
+from memory_install_env import Desk, make_env  # noqa: E402
+
+QUESTION = (
+    "memory: Claude Code keeps its own memory as well, and Moxi isn't meant to run\n"
+    "beside a second one. A yes sets autoMemoryEnabled to false in its settings file.\n"
+    "Turn Claude Code's auto memory off? [y/N] ")
+ASKED = "Turn Claude Code's auto memory off?"
+FIRST_READ = "memory: Memory started a background read of your past sessions"
+TEXT = '{"theme": "dark",   "cleanupPeriodDays": 90}\n'
+
+
+@pytest.fixture(scope="module")
+def env_python(tmp_path_factory):
+    return make_env(tmp_path_factory.mktemp("memory-env"))
+
+
+@pytest.fixture
+def desk(tmp_path, env_python) -> Desk:
+    """A desk where Claude Code keeps a settings file with auto memory on."""
+    work = tmp_path / "work"
+    work.mkdir()
+    made = Desk(work, env_python)
+    made.settings.parent.mkdir()
+    made.settings.write_text(TEXT, encoding="utf-8")
+    return made
+
+
+@pytest.fixture
+def typed(desk) -> Desk:
+    """The desk, where a window's command counts as typed by a person."""
+    above = desk.free()
+    if above is not None:
+        pytest.skip(f"no process can start free of this run here: {above}")
+    return desk
+
+
+def test_enter_leaves_claude_codes_settings_and_an_update_asks_nothing(typed):
+    done = typed.install(answers=("",))
+    assert done.code == 0 and done.typed == 1, done.shown
+    assert QUESTION in done.shown and FIRST_READ in done.shown
+    assert typed.settings.read_text(encoding="utf-8") == TEXT
+    # Finished once, memory's setup never asks again, with the same person there.
+    again = typed.install(answers=("y",))
+    assert again.code == 0 and again.typed == 0, again.shown
+    assert ASKED not in again.shown and "auto memory" not in again.shown.lower()
+    assert typed.settings.read_text(encoding="utf-8") == TEXT
+
+
+def test_a_yes_sets_the_one_key(typed):
+    done = typed.install(answers=("y",))
+    assert done.code == 0 and done.typed == 1, done.shown
+    assert QUESTION in done.shown and FIRST_READ in done.shown
+    assert json.loads(typed.settings.read_text(encoding="utf-8")) == {
+        "theme": "dark", "cleanupPeriodDays": 90, "autoMemoryEnabled": False}
+    assert "memory: auto memory is off: autoMemoryEnabled is false in " in done.shown
+
+
+@pytest.mark.parametrize("there", [{"terminal": False}, {"CLAUDECODE": "1"}],
+                         ids=["no terminal", "a harness's mark"])
+def test_with_nobody_there_nothing_is_asked_and_the_file_stays(desk, there):
+    before = desk.settings.read_bytes()
+    done = desk.install(**there)
+    assert done.code == 0, done.shown
+    assert ASKED not in done.shown and FIRST_READ in done.shown
+    assert desk.settings.read_bytes() == before
+    again = desk.install(**there)
+    assert again.code == 0 and ASKED not in again.shown, again.shown
+    assert desk.settings.read_bytes() == before
+
+
+def test_the_typed_command_is_the_yes(desk):
+    assert desk.install(terminal=False).code == 0
+    done = desk.memory("auto-memory", "disable", terminal=False)
+    assert done.code == 0 and "auto memory is off" in done.shown, done.shown
+    assert json.loads(desk.settings.read_text(encoding="utf-8"))["autoMemoryEnabled"] is False
+    done = desk.memory("auto-memory", "enable", terminal=False)
+    assert done.code == 0 and "auto memory is on" in done.shown, done.shown
+    assert json.loads(desk.settings.read_text(encoding="utf-8"))["autoMemoryEnabled"] is True

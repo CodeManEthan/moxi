@@ -228,8 +228,9 @@ def test_setup_prints_every_line_and_asks_nothing(home, capsys, monkeypatch):
     assert out[0] == f"sessions: {kept.HEAD}"
     expected = [f"sessions: {line}" for item in retention() for line in item.lines]
     assert out[1:1 + len(expected)] == expected
-    assert len(out) == 1 + len(expected) + 1
-    assert "cowork.enabled" in out[-1]
+    # Cowork is off, and setup says nothing of it: the install's list has the switch.
+    assert len(out) == 1 + len(expected)
+    assert not any("Cowork" in line for line in out)
 
 
 # --- every account sessions reads -------------------------------------------------------------
