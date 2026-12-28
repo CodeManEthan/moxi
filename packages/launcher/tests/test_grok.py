@@ -5,13 +5,17 @@ the doctor runs and says of it."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
+import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import catalog, compose, doctor, named_terminal, presets, store, targets
+from moxi_launcher import (catalog, compose, doctor, grok_config, named_terminal, presets, store,
+                           targets)
 from moxi_launcher.compose import acp, plain
 from moxi_launcher.compose import Context, common
 from moxi_launcher.presets import Request
@@ -24,6 +28,13 @@ def work(tmp_path) -> Path:
     path = tmp_path / "work"
     path.mkdir()
     return path
+
+
+@pytest.fixture(autouse=True)
+def isolated_grok_config(monkeypatch, tmp_path):
+    monkeypatch.setattr(grok_config, "SYSTEM_GROK_DIR", tmp_path / "system-grok")
+    for name in ("GROK_CONFIG", "GROK_CONFIG_PATH"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def resolve(text: str = "", **request):
@@ -235,10 +246,10 @@ def slots_here(monkeypatch):
 
 
 def guard_lines(got) -> tuple[str, ...]:
-    """The launch's warnings but the compaction one, which is last when there is one."""
+    """Guard and trust warnings, with compaction last when it is present."""
     rest = tuple(w for w in got.warnings if not w.startswith("compaction stays on"))
     assert got.warnings[:len(rest)] == rest
-    return rest
+    return tuple(w for w in rest if w != grok_config.KEPT)
 
 
 def previewed(work, target, *, env=None):
@@ -322,11 +333,13 @@ def test_an_acp_launch_leaves_trust_to_grok_without_asking_turns(monkeypatch, wo
     ctx = compose.context(values, request_id="r1", modules=frozenset(), env=env)
     assert ctx.grok_points is None and asked == []
     assert ctx.grok_trust_hold is None
+    assert ctx.grok_overlay is None
     got = compose.compose(values, ctx)
     assert not [w for w in got.warnings if "Moxi guards" in w]
     assert "trust" not in got.values and "GROK_FOLDER_TRUST" not in got.env
     assert "GROK_FOLDER_TRUST" in got.unset_env
     assert "GROK_FOLDER_TRUST" not in common.child_env(env, got)
+    assert "GROK_CONFIG" not in common.child_env(env, got)
     assert "--no-leader" not in got.argv
 
 
@@ -352,11 +365,20 @@ def test_a_plain_launch_trusts_its_work_dir_for_that_launch(monkeypatch, work, t
     trust = got.values["trust"]
     assert trust["env"] == {"GROK_FOLDER_TRUST": "0"}
     assert "for this launch" in trust["line"] and "nothing is written" in trust["line"]
-    assert "inherits it" in trust["line"] and "project hooks and MCP servers" in trust["line"]
-    assert common.child_env(caller, got)["GROK_FOLDER_TRUST"] == "0"
-    windows_child = common.child_env({"grok_folder_trust": "1"}, got, is_windows=True)
+    assert grok_config.KEPT in trust["line"]
+    assert "GROK_CONFIG" not in got.env
+    child = common.child_env(caller, got)
+    assert child["GROK_FOLDER_TRUST"] == "0"
+    assert json.loads(child["GROK_CONFIG"]) == {
+        "shell_environment_policy": {"exclude": ["GROK_FOLDER_TRUST", "GROK_CONFIG"]}}
+    windows_child = common.child_env({"grok_folder_trust": "1", "grok_config": "{}"},
+                                     got, is_windows=True)
     assert windows_child["GROK_FOLDER_TRUST"] == "0"
     assert "grok_folder_trust" not in windows_child
+    assert windows_child["GROK_CONFIG"] == child["GROK_CONFIG"]
+    assert "grok_config" not in windows_child
+    inner = previewed(work, target, env=child)
+    assert common.child_env(child, inner)["GROK_CONFIG"] == child["GROK_CONFIG"]
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
@@ -372,6 +394,7 @@ def test_the_preview_prints_the_trust_line(monkeypatch, work, capsys, target):
     out = capsys.readouterr().out
     line = next(line for line in out.splitlines() if line.startswith("folder trust:"))
     assert "GROK_FOLDER_TRUST=0 for this launch" in line
+    assert grok_config.KEPT in line
 
 
 @pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
@@ -397,6 +420,7 @@ def test_the_launch_leaves_saved_no_or_unreadable_trust_to_grok(
     assert "GROK_FOLDER_TRUST" not in got.env
     assert "GROK_FOLDER_TRUST" in got.unset_env
     assert "GROK_FOLDER_TRUST" not in common.child_env(os.environ, got)
+    assert "GROK_CONFIG" not in common.child_env(os.environ, got)
     assert "grok_folder_trust" not in common.child_env(
         {"grok_folder_trust": "0"}, got, is_windows=True)
 
@@ -407,6 +431,75 @@ def test_the_launch_leaves_saved_no_or_unreadable_trust_to_grok(
     assert f"folder trust: {line}" in shown.out
     assert line in shown.err
     assert record.read_bytes() == saved.encode("utf-8")
+
+
+@pytest.mark.parametrize("own", ['{"env":{"GROK_FOLDER_TRUST":"private-value"}}', None])
+def test_a_held_overlay_passes_the_callers_settings_through(monkeypatch, work, own):
+    fake_turns(monkeypatch, IN_PLACE)
+    caller = {**os.environ, "GROK_HOME": str(work)}
+    if own is not None:
+        caller["GROK_CONFIG"] = own
+        reason = "GROK_CONFIG names GROK_FOLDER_TRUST in env"
+    else:
+        path = work / "separate.json"
+        path.write_text('{"model":"private-value"}', encoding="utf-8")
+        caller["GROK_CONFIG_PATH"] = str(path)
+        reason = "GROK_CONFIG_PATH is set without GROK_CONFIG"
+    got = previewed(work, "terminal", env=caller)
+    child = common.child_env(caller, got)
+    assert child["GROK_FOLDER_TRUST"] == "0"
+    assert child.get("GROK_CONFIG") == own
+    assert child.get("GROK_CONFIG_PATH") == caller.get("GROK_CONFIG_PATH")
+    warning, = guard_lines(got)
+    assert warning == f"A Grok started from inside this session will trust its folder: {reason}."
+    assert warning in got.values["trust"]["line"]
+    assert "private-value" not in repr(got)
+
+
+def test_the_grok_overlay_reaches_only_the_child(monkeypatch, work, capsys, caplog):
+    from moxi_launcher import api, cli, pagehandlers
+
+    caplog.set_level("DEBUG", logger="moxi_launcher")
+    fake_turns(monkeypatch, IN_PLACE)
+    monkeypatch.setattr(pagehandlers, "_available", lambda: lambda _: True)
+    monkeypatch.setenv("GROK_HOME", str(work))
+    marker = "private-inline-setting"
+    monkeypatch.setenv("GROK_CONFIG", json.dumps({"model": marker}))
+    args = ["preview", "--harness", "grok", "--target", "terminal", "--cwd", str(work),
+            "--brief", "hi"]
+    for flags in ([], ["--json"]):
+        assert cli.main([*args, *flags]) == 0
+        captured = capsys.readouterr()
+        assert grok_config.KEPT in captured.out
+        assert marker not in captured.out + captured.err
+        assert "GROK_CONFIG" not in captured.out + captured.err
+    page = pagehandlers.previewed({"values": {"harness": "grok", "target": "terminal",
+                                             "cwd": str(work), "brief": "hi"}})
+    assert grok_config.KEPT in page["warnings"]
+    assert marker not in json.dumps(page)
+    assert "GROK_CONFIG" not in json.dumps(page)
+
+    # Use a command already on PATH and record the environment the target gets.
+    monkeypatch.setattr(targets, "find", lambda *args, **kwargs: sys.executable)
+    child = {}
+
+    def spawn(argv, *, env, **kwargs):
+        child.update(env)
+        return 99
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    request = api.LaunchRequest(typed={"harness": "grok", "target": "headless", "brief": "hi"},
+                                cwd=str(work), request_id="r1", actor="ann")
+    launched = api.launch(request)
+    assert grok_config.KEPT in launched.warnings
+    assert json.loads(child["GROK_CONFIG"]) == {
+        "model": marker, "shell_environment_policy": {"exclude": ["GROK_FOLDER_TRUST"]}}
+    with closing(store.connect(create=False)) as conn:
+        row = store.get(conn, "r1")
+    assert grok_config.KEPT in row.values["trust"]["line"]
+    assert "GROK_CONFIG" not in row.env and "GROK_CONFIG" not in row.base_env_json
+    assert marker not in repr(row)
+    assert marker not in caplog.text
 
 
 def test_trust_env_is_a_table_of_names_and_values_for_a_plain_harness():
