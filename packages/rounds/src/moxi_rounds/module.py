@@ -153,7 +153,9 @@ STORES = {"ci_times": {"root": "cache", "path": "ci-times", "kind": "dir", "priv
 #: rounds' page server, which the browser UI shell starts. Nothing here imports it.
 PAGE = "moxi_rounds.page:PAGE"
 #: What rounds offers the browser UI shell: its page; the round block, one round as the
-#: page draws it; the answers block, open questions answered into the page's tray, each
+#: page draws it; the round pin, the kind of pin `round`, keyed by a round's name, which
+#: draws a pinned round's row on Home's left side and offers the rounds to the shell's
+#: finder; the answers block, open questions answered into the page's tray, each
 #: block placed by attributes; the Questions row on Home, the open questions and the
 #: decisions put to the operator, one item each; rounds' part of Home's right side, its
 #: Live tile and its feed items; and the session facts on Home, which build a session
@@ -172,6 +174,15 @@ COMPONENTS = {
                   "stage": {"type": "string",
                             "doc": "a stage whose line it shows, opened at its step"},
               }},
+    "round-pin": {"script": "round-pin.js", "title": "Rounds", "contract": 1,
+                  "place": "block", "pin_kind": "round", "icon": "round",
+                  "doc": "A pinned round: its step, the questions that wait on the operator, "
+                         "and closed once it closes; with find, the rounds that can be pinned",
+                  "attributes": {
+                      "key": {"type": "string", "doc": "the round, as <project>/<slug>"},
+                      "find": {"type": "string",
+                               "doc": "the text typed in the finder; the shell filters by it"},
+                  }},
     "answers": {"script": "answers.js", "title": "Answers", "contract": 1, "place": "block",
                 "doc": "The operator's open questions of one agent, or one question, each "
                        "with its options to pick or own words, kept in the Rounds page's "
