@@ -1,0 +1,17 @@
+{
+  "tip": "4b96dce442e80c997139566a5359bf79e35d4bf0",
+  "base": "4a8de56f94abec450aa3e87b79abd5d0d698fca4",
+  "command": "uv run --locked moxi-dev check --base 4a8de56f94abec450aa3e87b79abd5d0d698fca4",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1978.6,
+  "notes": "launcher: 14822 passed, 9 skipped in 1755s. git 2.43.0 (git-core PPA blocked by proxy), so repo ran in its fallback mode; Chromium 1243 symlinked as 1248."
+}
