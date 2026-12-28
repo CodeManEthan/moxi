@@ -52,6 +52,9 @@ MODULE = "memory"
 #: Claude Code's setting for auto memory, and the variable that turns it off.
 AUTO_MEMORY_KEY = "autoMemoryEnabled"
 AUTO_MEMORY_ENV = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+#: The commands that turn Claude Code's auto memory off and back on.
+AUTO_MEMORY_DISABLE_LINE = "moxi memory auto-memory disable"
+AUTO_MEMORY_ENABLE_LINE = "moxi memory auto-memory enable"
 #: The client name turns' Codex host gives Codex, which Codex writes as a rollout's
 #: `originator`. A rollout with another originator was started outside turns.
 TURNS_CODEX_CLIENT = "moxi-turns"
@@ -212,7 +215,11 @@ def retention_lines(harnesses, out: TextIO, env=None) -> None:
 # -- 3. Claude Code's auto memory -------------------------------------------------------
 
 class Unreadable(Exception):
-    """A settings file setup won't write, and why."""
+    """A settings file memory won't write, and why."""
+
+
+class NoClaudeCode(Exception):
+    """This machine shows no sign of Claude Code; the text names where it was looked for."""
 
 
 def _settings_file(env) -> str:
@@ -249,11 +256,11 @@ def auto_memory_on(env: Mapping[str, str], data: dict | None) -> bool:
     return not (data is not None and data.get(AUTO_MEMORY_KEY) is False)
 
 
-def write_off(path: str) -> str:
-    """Set `autoMemoryEnabled` to false in the settings file at `path`, keeping its mode,
-    its link and every other key's value. Returns the file written (a link's target).
-    Raises `Unreadable` when the file can't be parsed, and OSError when it can't be
-    written."""
+def write_auto_memory(path: str, *, on: bool) -> str:
+    """Set `autoMemoryEnabled` to `on` in the settings file at `path`, keeping its mode,
+    its link and every other key's value; a file that doesn't exist is made. Returns the
+    file written (a link's target). Raises `Unreadable` when the file can't be parsed, and
+    OSError when it can't be written."""
     from moxi import files
 
     target = os.path.realpath(path)
@@ -263,7 +270,7 @@ def write_off(path: str) -> str:
     except FileNotFoundError:
         mode = 0o600
     data = {} if data is None else data
-    data[AUTO_MEMORY_KEY] = False
+    data[AUTO_MEMORY_KEY] = on
     files.atomic_write(target, json.dumps(data, indent=2, ensure_ascii=False) + "\n",
                        mode=mode)
     return target
@@ -273,6 +280,23 @@ def _no_claude_code(path: str) -> bool:
     """Whether this machine shows no sign of Claude Code: neither its settings file nor
     the folder that holds it exists."""
     return not os.path.lexists(path) and not os.path.isdir(os.path.dirname(path))
+
+
+def set_auto_memory(env: Mapping[str, str], *, on: bool) -> tuple[str, bool]:
+    """Turn Claude Code's auto memory on or off in its user settings file, which is what
+    `moxi memory auto-memory` does. Returns the file and whether it was written: a file
+    that says so already is left alone, byte for byte, and with `on` so is one that
+    doesn't exist. Raises `NoClaudeCode` where neither the file nor its folder exists,
+    and makes no folder; `Unreadable` when the file can't be parsed; and OSError when it
+    can't be written."""
+    path = _settings_file(env)
+    if _no_claude_code(path):
+        raise NoClaudeCode(f"neither {path} nor its folder exists")
+    target = os.path.realpath(path)
+    data = _load(target)
+    if (data is not None and data.get(AUTO_MEMORY_KEY) is False) is not on:
+        return target, False
+    return write_auto_memory(path, on=on), True
 
 
 def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
@@ -303,7 +327,7 @@ def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
         _say(out, f"auto memory stays on; to turn it off later, {key_line}")
         return True
     try:
-        written = write_off(path)
+        written = write_auto_memory(path, on=False)
     except Unreadable as exc:
         _say(out, f"{exc}, so setup didn't change it; to turn auto memory off, {key_line}")
         return True
@@ -492,7 +516,9 @@ def teardown(*, out: TextIO | None = None, env: Mapping[str, str] | None = None)
     return 0
 
 
-__all__ = ["AUTO_MEMORY_ENV", "AUTO_MEMORY_KEY", "INGEST_LINE", "SETUP_LINE",
+__all__ = ["AUTO_MEMORY_DISABLE_LINE", "AUTO_MEMORY_ENABLE_LINE", "AUTO_MEMORY_ENV",
+           "AUTO_MEMORY_KEY", "INGEST_LINE", "NoClaudeCode", "SETUP_LINE",
            "STATUS_LINE", "TIMER_LINE", "TURNED_OFF", "TURNS_CODEX_CLIENT", "UNSET_IMPORT_LINE",
            "Unreadable", "auto_memory", "auto_memory_on", "first_ingest",
-           "imported_lines", "retention_lines", "roots", "settle", "setup", "teardown", "timer_lines", "write_off"]
+           "imported_lines", "retention_lines", "roots", "set_auto_memory", "settle", "setup",
+           "teardown", "timer_lines", "write_auto_memory"]
