@@ -558,10 +558,47 @@ def build(request, resolved, *, env: Mapping[str, str] | None = None,
     if ctx.writing_main is not None and composition.harness == "codex" \
             and composition.mode == "host":
         composition = _codex_writing_start(composition, ctx, env)
-    told = start_text.warnings(composition.values, env=env)
+    told = (*_writing_warnings(composition, ctx),
+            *start_text.warnings(composition.values, env=env))
     if not told:
         return composition
     return dataclasses.replace(composition, warnings=(*composition.warnings, *told))
+
+
+def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:
+    """What this launch can give the writer and which places lack a page."""
+    main = ctx.writing_main
+    if main is None:
+        return []
+    prefix = "writes in my name: "
+    harness = composition.harness
+    over_acp = composition.target == acp.TARGET
+    warnings = []
+    if not composition.expects_writing_main:
+        if harness in ("codex", "opencode") and not over_acp and composition.mode != "host":
+            reason = "this launch would need turns' host to give the main page at startup"
+        elif ctx.writing_body is not None:
+            reason = "the main page doesn't fit in this launch's start text"
+        elif len(ctx.writing_text or "") > skills.WRITING_MAIN_CHARS:
+            reason = f"the main page exceeds {skills.WRITING_MAIN_CHARS:,} characters"
+        else:
+            reason = "the main page is empty"
+        warnings.append(f"{prefix}{reason}. The agent must read {main} before writing.")
+    if composition.start_plan is not None:
+        other_chars = sum(entry.share for entry in composition.start_plan.entries
+                          if entry.name != MODULE)
+        warnings.append(f"{prefix}Codex has {other_chars:,} characters for other start entries.")
+    if not over_acp and harness in ("grok", "muse"):
+        warnings.append(f"{prefix}{harness} in a terminal can use writing rules at startup only.")
+    elif not over_acp and harness == "pi" and ctx.windows and composition.mode == "interactive":
+        warnings.append(f"{prefix}Pi in a window on Windows can use writing rules at startup only.")
+    elif "turns" not in ctx.modules or not moxi_modules.available("sessions"):
+        warnings.append(f"{prefix}writing rules need turns and sessions for enforcement.")
+    warnings.extend(f"{prefix}can't read the place line in {path}" for path in ctx.writing_invalid_places)
+    uncovered = skills.uncovered_drafts(ctx.writing_drafts_dir, ctx.writing_pages)
+    if uncovered:
+        warnings.append(f"{prefix}no page covers {', '.join(uncovered)}")
+    return warnings
 
 
 def _codex_writing_start(composition: Composition, ctx: Context,

@@ -322,6 +322,24 @@ def test_edit_opens_the_sheet_and_save_writes_the_preset(page, shell, preset_fil
     expect(piece.locator("[data-panel]")).to_be_visible()
 
 
+def test_the_preset_sheet_saves_and_reopens_the_writing_skill(page, preset_file):
+    piece = kit.open_home(page)
+    sheet = open_sheet(piece, "seat", "planner")
+    open_group(sheet, "seat")
+    sheet.get_by_role("button", name=re.compile(r"^Instructions\b")).click(timeout=5_000)
+    field = sheet.get_by_label("Writes in my name", exact=True)
+    expect(field).to_have_value("")
+    field.fill("write-as-anna")
+    sheet.get_by_role("button", name="Save preset").click()
+    expect(sheet).to_have_count(0)
+    assert tomllib.loads(preset_file.read_text())["seat"]["planner"]["writing_skill"] == "write-as-anna"
+
+    sheet = open_sheet(piece, "seat", "planner")
+    open_group(sheet, "seat")
+    sheet.get_by_role("button", name=re.compile(r"^Instructions\b")).click(timeout=5_000)
+    expect(sheet.get_by_label("Writes in my name", exact=True)).to_have_value("write-as-anna")
+
+
 def test_a_completed_save_keeps_focus_in_a_palette_opened_during_its_presets_read(page, preset_file):
     piece = kit.open_home(page)
     sheet = open_sheet(piece, "project", "proj-a")

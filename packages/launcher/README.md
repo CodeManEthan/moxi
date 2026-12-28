@@ -1307,6 +1307,27 @@ text never sent, with its warnings, or the refusal with every problem the check 
 `POST /api/preset-remove` takes one out, with `was` as a save sends it. Both are desk
 only: the phone's gateway reaches neither.
 
+### Writes in my name
+
+Set `writing_skill` in an approved agent's preset, or pass `--writing-skill` when you
+launch it. In the preset sheet, open **Instructions** and fill in **Writes in my name**.
+Use the skill's name or its folder path. For example, a seat could set
+`writing_skill = "write-as-anna"` and keep its main rules in `write-as-anna/SKILL.md`.
+Leave the field empty to start without writing rules. The setting applies on this
+computer only. Cloud sessions do not get the skill.
+
+The launcher adds the main page after the seat's standing instructions. It gives the
+whole page up to 6,000 characters, subject to the available start space on hosted
+Codex. If the page exceeds that space, the launcher names the file so the agent can
+read it. A relaunch or fork keeps the setting and reads the current page.
+
+A Markdown page can name where its rules apply with a `place:` line in its front matter.
+For example, `applications.md` with `place: drafts` names the project's
+`drafts/applications/` folder. When the project has a notes folder, the agent gets
+the drafts path and the page names at startup. The launch and `moxi launcher preview`
+point out invalid `place:` lines, existing drafts folders without pages, and limits
+on startup delivery. This setting gives the agent instructions to follow.
+
 ### Tool limits
 
 Two rows limit what a session may do, a child preset's included. `tool_limit` is `none`

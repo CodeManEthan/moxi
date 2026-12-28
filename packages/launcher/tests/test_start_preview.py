@@ -13,6 +13,7 @@ import sys
 import time
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,8 +22,9 @@ from moxi import modules, place
 from moxi import store as core_store
 from moxi_dev.testing import toml_string
 
+import launcher_starts as starts
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, children, compose, first, handoffs, listen_children, listen_codex,
+from moxi_launcher import (api, children, cli, compose, first, handoffs, listen_children, listen_codex,
                            listen_handoff, listeners, named_terminal, presets, skills, start_count,
                            start_preview, store)
 from moxi_launcher.start_preview import LaunchStart
@@ -172,6 +174,12 @@ def test_a_codex_seat_with_a_file_of_instructions_reads_it_as_the_start_does(rig
         start_event(row))
 
 
+@pytest.fixture
+def named_writing_terminal(monkeypatch):
+    """Exercise the named terminal route on every test machine with Linux's launch rules."""
+    monkeypatch.setattr(named_terminal, "refuse", partial(named_terminal.refuse, platform="linux"))
+
+
 @pytest.mark.parametrize(("harness", "target", "named"), [
     ("antigravity", "acp", False),
     ("claude", "terminal", False),
@@ -186,7 +194,7 @@ def test_a_codex_seat_with_a_file_of_instructions_reads_it_as_the_start_does(rig
     ("pi", "terminal", False),
 ])
 def test_the_writing_skill_follows_the_seats_instructions_in_its_run_file(
-        rig, monkeypatch, harness, target, *, named):
+        rig, monkeypatch, named_writing_terminal, harness, target, *, named):
     notes_dir = rig.tmp / "notes"
     monkeypatch.setattr(handoffs, "notes_home", lambda cwd, **kw: notes_dir)
     main = writing_skill(rig.tmp, "Use short sentences.")
@@ -228,6 +236,59 @@ def test_the_writing_skill_page_has_a_whole_page_limit(rig, size):
         assert body in out
     assert "Save drafts" not in out
     assert json.loads(got.env[skills.WRITING_SKILL_ENV])["drafts_dir"] is None
+    page_warnings = [line for line in got.warnings if str(main) in line]
+    if size == 6_001:
+        assert len(page_warnings) == 1 and "6,000 characters" in page_warnings[0]
+    else:
+        assert page_warnings == []
+
+
+def test_writing_warnings_go_to_both_preview_and_launch(rig, monkeypatch, capsys):
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    invalid = main.with_name("old.md")
+    invalid.write_text("---\nplace: typoo\n---\n", encoding="utf-8")
+    notes_dir = rig.tmp / "notes"
+    drafts_dir = notes_dir / "drafts"
+    for name in ("old", "blogs", "applications"):
+        (drafts_dir / name).mkdir(parents=True)
+    (drafts_dir / "loose.md").touch()
+    monkeypatch.setattr(handoffs, "notes_home", lambda cwd, **kw: notes_dir)
+    monkeypatch.setenv("MOXI_LAUNCHER_CACHE_HOME", str(rig.tmp / "cache"))
+    starts.stand_in(monkeypatch, starts.ignored)
+    args = ["--harness", "claude", "--target", "terminal", "--cwd", str(rig.work),
+            "--off-posture", "--writing-skill", str(main.parent)]
+    for verb in ("preview", "run"):
+        code = cli.main([verb, *args])
+        warnings = capsys.readouterr().err.splitlines()
+        assert code == 0, warnings
+        assert f"warning: writes in my name: can't read the place line in {invalid}" in warnings
+        assert "warning: writes in my name: no page covers drafts/blogs, drafts/old" in warnings
+    assert cli.main(["preview", *args[:-2]]) == 0
+    assert "writes in my name" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_launch_without_the_host_names_the_main_page(rig, monkeypatch, harness):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: False)
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    got = api.preview(launch_request(rig, harness, writing_skill=str(main.parent)))
+    assert not got.expects_writing_main
+    assert any("need turns' host" in line and str(main) in line for line in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse", "pi"])
+def test_terminal_launches_that_only_give_the_main_page_say_so(
+        rig, monkeypatch, named_writing_terminal, harness):
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    real = compose.context
+    monkeypatch.setattr(compose, "context", lambda *args, **kw: replace(
+        real(*args, **kw), windows=True))
+    asked = {"identity": "writer"} if harness != "pi" else {}
+    got = api.preview(launch_request(rig, harness, target="terminal",
+                                     writing_skill=str(main.parent), **asked))
+    assert got.expects_writing_main
+    assert any("writing rules at startup only" in line for line in got.warnings)
 
 
 def test_codex_previews_the_kept_answer_and_records_what_it_gives_at_each_start(rig, held):
@@ -264,6 +325,9 @@ def test_codex_preserves_the_childs_kept_text_and_the_seats_share(rig, monkeypat
                              instructions="s" * 240)
     got = api.preview(request)
     assert "w" * 1_800 in got.writing_start
+    other_chars = sum(entry.share for entry in got.start_plan.entries if entry.name != "launcher")
+    assert f"writes in my name: Codex has {other_chars:,} characters for other start entries." \
+        in got.warnings
     child_text = "c" * 700
     child = children.Child("helper", {"name": "helper", "parent_instructions": child_text},
                            children.USER)
@@ -271,6 +335,7 @@ def test_codex_preserves_the_childs_kept_text_and_the_seats_share(rig, monkeypat
     got = api.preview(request)
     assert "s" * 240 in got.writing_start and str(main) in got.writing_start
     assert "w" * 1_800 not in got.writing_start
+    assert any("doesn't fit" in line and str(main) in line for line in got.warnings)
     entry = next(entry for entry in got.start_plan.entries if entry.name == "launcher")
     assert entry.kept_chars == len(got.writing_start) + 2 + len(child_text)
 

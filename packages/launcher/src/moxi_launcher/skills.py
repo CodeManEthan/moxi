@@ -305,6 +305,19 @@ def writing_pages(skill_dir: Path) -> tuple[tuple[WritingPage, ...], tuple[Path,
     return tuple(pages), tuple(invalid)
 
 
+def uncovered_drafts(drafts_dir: Path | None, pages: Sequence[WritingPage]) -> tuple[str, ...]:
+    """Existing drafts subfolders without a page, shown relative to the notes folder."""
+    if drafts_dir is None:
+        return ()
+    covered = {drafts_dir / page.name for page in pages}
+    try:
+        return tuple(sorted(path.relative_to(drafts_dir.parent).as_posix()
+                            for path in drafts_dir.iterdir()
+                            if path not in covered and path.is_dir()))
+    except OSError:
+        return ()
+
+
 def writing_start(main: Path, text: str | None, pages: Sequence[WritingPage],
                   drafts_dir: Path | None) -> str:
     """The main writing rules (or their path) and the facts that go with them."""
