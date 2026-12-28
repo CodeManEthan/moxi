@@ -49,16 +49,15 @@ def iso(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).isoformat()
 
 
-def seed(env: dict[str, str]) -> None:
+def seed(env: dict[str, str], *, session: str = sid(1)) -> None:
     """A session that opens with two start hooks, asks, reads and edits with two tool
     calls, is refused by a Stop hook, starts a subagent and is thanked.
 
     Every seed in a test process writes the records at the first seed's times, so `T`
-    holds for each shell seeded, whichever was seeded last: a module's two shells are both
-    seeded, and their tests can run in any order."""
+    holds for each shell, whichever was seeded last."""
     root = Path(env["CLAUDE_CONFIG_DIR"]) / "projects"
     start = T.setdefault("start", time.time() - 900)
-    t = ClaudeTranscript(root, session_id=sid(1), cwd=f"{env['HOME']}/code/proj-a", project="-home-code-proj-a",
+    t = ClaudeTranscript(root, session_id=session, cwd=f"{env['HOME']}/code/proj-a", project="-home-code-proj-a",
                          start=start, step=10)
     t.title("fix-tooltips")
     t.hook_added("Rules of the house.", "Your name is builder-1.", event="SessionStart")
@@ -332,7 +331,7 @@ def test_mail_shows_quotes_questions_and_plain_text(full_shell, ui_contexts, ui_
 
 @pytest.mark.render
 @pytest.mark.skipif(not has("comms"), reason="comms is not installed")
-def test_render_thread_with_mail(full_shell, ui_contexts, ui_render, open_mail_in_shots):
+def test_render_thread_with_mail(ui_shells, tmp_path, ui_contexts, ui_render, open_mail_in_shots):
     def prepare(page):
         words_mail(page)
         # The render fixture navigates to the thread in each new screenshot context.
@@ -355,11 +354,16 @@ def test_render_thread_with_mail(full_shell, ui_contexts, ui_render, open_mail_i
         })()""")
 
     open_mail_in_shots.append(prepare)
-    page = ui_contexts(full_shell, service_workers="block").pages[0]
-    thread = open_thread(page)
+    session = sid(0xA11)
+    route = f"claude/{session}"
+    shell = ui_shells(**env_of(tmp_path))
+    in_zone(shell)
+    seed(shell.env, session=session)
+    page = ui_contexts(shell, service_workers="block").pages[0]
+    thread = open_thread(page, route=route)
     expect(thread.locator('li[data-kind="mail"] .card-body')).to_have_count(2)
     expect(thread.locator('li[data-kind="foryou"] .card-body')).to_have_count(1)
-    ui_render(page, module="sessions", route=f"claude/{sid(1)}")
+    ui_render(page, module="sessions", route=route)
 
 
 @linux_only
