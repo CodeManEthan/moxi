@@ -1,0 +1,19 @@
+{
+  "tip": "21069ea8e54e228acb415fc2865ace5635c703a3",
+  "base": "518219038343dd6e56fa30aa80c16290a608a228",
+  "command": "uv run --locked moxi-dev check --base \"518219038343dd6e56fa30aa80c16290a608a228\"",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed",
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "projects": 7
+  },
+  "duration_s": 2351,
+  "notes": "git 2.43.0 (PPA blocked), older than 2.54; no failures. Chromium 1243 symlinked as 1248 for Playwright; memory not capped (no systemd user manager)."
+}
