@@ -1,0 +1,26 @@
+{
+  "tip": "676f82767101a56029664eca6da42831bf4cce56",
+  "base": "75d67a74a01aa73e78164a94fd0b90d232584428",
+  "command": "uv run --locked moxi-dev check --base 75d67a74a01aa73e78164a94fd0b90d232584428",
+  "exit": 1,
+  "packages": {
+    "moxi-dev": "passed",
+    "notes": "failed"
+  },
+  "failed_ids": [
+    "packages/notes/tests/test_doctor.py::test_a_missing_root_before_setup_ran_warns_and_names_the_install",
+    "packages/turns/tests/test_install_without_claude.py::test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "moxi-dev": 17,
+    "notes": 8
+  },
+  "duration_s": 546,
+  "failure_text": {
+    "packages/notes/tests/test_doctor.py::test_a_missing_root_before_setup_ran_warns_and_names_the_install": "[gw0] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\n\n    def test_a_missing_root_before_setup_ran_warns_and_names_the_install():\n        # The fence's home is fresh: the core's own record says notes' setup never ran here.\n        assert moxi.modules.setup_ran(\"notes\") is False\n        found = rows()\n        row = found[\"root\"]\n        assert row.state == \"warn\"\n>       assert row.detail.startswith(\"notes' setup has not run here\")\nE       assert False\nE        +  where False = <built-in method startswith of str object at 0x7f807929c920>(\"notes' setup has not run here\")\nE        +    where <built-in method startswith of str object at 0x7f807929c920> = \"notes' setup did not run here, so the notes root /var/tmp/pytest-of-checker/pytest-1/popen-gw0/test_a_missing_root_before_set0/home/notes is not made yet\".startswith\nE        +      where \"notes' setup did not run here, so the notes root /var/tmp/pytest-of-checker/pytest-1/popen-gw0/test_a_missing_root_before_set0/home/notes is not made yet\" = Row(module='notes', name='root', state='warn', detail=\"notes' setup did not run here, so the notes root /var/tmp/pytes...set0/home/notes is not made yet\", fix='moxi install notes', needs=None, problem=None, fix_words=None, fix_command=None).detail\n\ntests/test_doctor.py:67: AssertionError",
+    "packages/turns/tests/test_install_without_claude.py::test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup": "box = <function box.<locals>.make at 0x7f282ca8ee80>\n\n    def test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup(box):\n        b = box(\"plain\")\n        b.pip(*_required(MEMBERS, \"moxi-notes\"))\n        notes = b.doctor(\"notes\")\n        assert not failing(notes)\n        root = row(notes, \"notes\", \"root\")\n        assert (root[\"state\"], root[\"fix\"]) == (\"warn\", \"moxi install notes\")\n>       assert root[\"detail\"].startswith(\"notes' setup has not run here\")\nE       assert False\nE        +  where False = <built-in method startswith of str object at 0x7f282caa8370>(\"notes' setup has not run here\")\nE        +    where <built-in method startswith of str object at 0x7f282caa8370> = \"notes' setup did not run here, so the notes root /var/tmp/pytest-of-checker/pytest-2/popen-gw1/test_a_plain_wheel_install_of_0/plain/home/notes is not made yet\".startswith\n\ntests/test_install_without_claude.py:250: AssertionError"
+  },
+  "notes": "Both failures reproduce alone: doctor.py now says \"notes' setup did not run here\" but the two tests (notes test_doctor, turns reader test_install_without_claude) still expect \"has not run here\". git version 2.43.0 (PPA blocked, older than 2.54); Chromium 1243 symlinked as 1248 and launched fine."
+}
