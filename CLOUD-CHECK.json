@@ -1,0 +1,24 @@
+{
+  "tip": "c914179af7075e06288be044c6d7b385fbb396db",
+  "base": "446bd9b6ea245c6dde28e0b878c69ad67700c4da",
+  "command": "uv run --locked moxi-dev check --base 446bd9b6ea245c6dde28e0b878c69ad67700c4da",
+  "exit": 1,
+  "packages": {
+    "turns": "passed",
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "launcher": 10
+  },
+  "duration_s": 2882.5,
+  "failure_text": {
+    "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file": "            conn.close()\n>       assert run_file().name in swept.removed and not run_file().exists()\nE       AssertionError: assert ('r1.settings.json' in ())\nE        +  where 'r1.settings.json' = PosixPath('/var/tmp/mx-u91wdb/8/llwzyeuu/launcher/state/launcher/runs/r1.settings.json').name\nE        +    where PosixPath('/var/tmp/mx-u91wdb/8/llwzyeuu/launcher/state/launcher/runs/r1.settings.json') = run_file()\nE        +  and   () = Swept(removed=(), cut=()).removed"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked by the sandbox); no test failed from it. Only failure was one launcher test that passed when rerun alone (flaky); the check's exit 1 is from that. Chromium 1243 symlinked as 1248."
+}
