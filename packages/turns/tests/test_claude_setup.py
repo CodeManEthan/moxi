@@ -700,9 +700,10 @@ def test_a_missing_or_stale_endpoint_json_fails_with_a_user_scope_install(
     assert row.fix == "Reinstall turns. Run: moxi install turns"
     claude_setup.write_endpoint_file()
     assert _rows()["claude endpoint.json"].state == "ok"
-    write_config(turns_env, '[claude]\nendpoint = "/opt/moved/moxi-turns-endpoint"\n')
+    moved = os.path.abspath("/opt/moved/moxi-turns-endpoint")
+    write_config(turns_env, f'[claude]\nendpoint = {toml_string(moved)}\n')
     row = _rows()["claude endpoint.json"]
-    assert row.state == "fail" and "/opt/moved/moxi-turns-endpoint" in row.detail
+    assert row.state == "fail" and repr(moved) in row.detail
     assert row.problem == "Turns' endpoint file for Claude Code names the wrong command"
     assert row.fix_words == "Reinstall turns" and row.fix_command == "moxi install turns"
 
