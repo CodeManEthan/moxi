@@ -84,7 +84,7 @@ def _root(found) -> Row:
         import moxi.modules
 
         if not moxi.modules.setup_ran(MODULE):
-            return Row(MODULE, "root", "warn", f"notes' setup has not run here, so the "
+            return Row(MODULE, "root", "warn", f"notes' setup did not run here, so the "
                        f"notes root {found.root} is not made yet", "moxi install notes")
         return Row(MODULE, "root", "fail", f"the notes root {found.root} is missing",
                    f"make it, or set another with moxi config set notes root PATH; then "
