@@ -5,22 +5,29 @@
 1. **Roots.** Which harness roots and archive folders sessions found, how many sessions
    each holds, and which archive folders don't answer. Setup says nothing, here or in
    step 2, of a Grok, Muse, Antigravity or Copilot that has no root here and nothing in the
-   index (`status.left_out`). When it finds Codex sessions that turns didn't start, it says memory reads them only on a
-   catch-up walk, and points at the `ingest` timer that runs one every hour: the install
-   asks about the timer right after setup, and setup prints the line that turns it on.
+   index (`status.left_out`). When it finds Codex sessions that turns didn't start, it says
+   memory reads them only on a catch-up walk, and prints the line that turns on the
+   `ingest` timer, which runs one every hour. An install leaves that timer off.
 2. **Retention.** memory indexes transcripts where each harness keeps them, so nothing
-   outlives a harness's own cleanup. Each harness's setting is read through sessions'
-   `retention()` and printed with what to raise. Setup changes no retention setting.
-3. **Claude Code's auto memory.** When Claude Code's user settings don't set
-   `autoMemoryEnabled` to false and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` isn't set, setup
-   says Moxi isn't meant to run beside a second memory tool and offers to turn auto memory
-   off. It changes the file only on a yes, and only that one key: it keeps the file's
-   mode, keeps a symbolic link a link by writing its target, and keeps every other key's
-   value. The file is written back from its parsed form, so key order and indentation may
-   change, and setup says so before it asks. It refuses a file it can't parse, and says
-   why. With no yes, or nobody at the keyboard, it writes nothing and prints the key to
-   set. When auto memory is already off it says nothing, and so it does on a machine with
-   no Claude Code, where neither its settings file nor the folder that holds it exists.
+   outlives a harness's own cleanup unless a copy is in an archive folder. Setup says so,
+   says what an archive folder does, and names `moxi doctor sessions` for how long each
+   harness keeps its files; sessions' own setup prints each harness's lines. Setup
+   changes no retention setting.
+3. **Claude Code's auto memory.** The one question setup asks, since a yes changes a file
+   that was the person's before Moxi. Setup looks first: it asks nothing where Claude
+   Code's user settings set `autoMemoryEnabled` to false, where
+   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, where the file can't be parsed, on a machine
+   with no Claude Code (neither its settings file nor the folder that holds it exists),
+   or where config `harnesses` leaves out claude. Else it asks `QUESTION` through
+   `moxi.choices.ask_own`, which asks only a person who typed the install, and only until
+   memory's setup has finished here once: an update asks nothing. It changes the file
+   only on a yes, and only that one key (`write_auto_memory`): it keeps the file's mode,
+   keeps a symbolic link a link by writing its target, and keeps every other key's value.
+   The file is written back from its parsed form, so key order and indentation may
+   change. After a no, no answer, or with nobody there it writes nothing and prints
+   nothing: the list the install ends with names auto memory and the command that turns
+   it off, `moxi memory auto-memory disable`. A yes that can't be written says why, and
+   setup returns 1.
 4. **When memory was set up here.** Setup settles it (`moxi_memory.old_sessions.settle`),
    which says which sessions are old, and which turns old sessions off on an update where no
    read of them had begun; step 5 then says that the update did. Where it can't be settled, because the config can't
@@ -30,7 +37,6 @@
    check its progress or turn old sessions off. With old sessions off, it starts a read
    of newer sessions alone. A completed or running read, an index from an export
    (`import.from`), or an update that just turned old sessions off needs no start.
-   This step asks nothing.
 
 Redaction speed: setup says nothing about secrets' engine. The first full ingest runs
 fast enough on secrets' fallback, and where no ready wheel of the fast engine fits, its
@@ -60,6 +66,8 @@ AUTO_MEMORY_ENABLE_LINE = "moxi memory auto-memory enable"
 TURNS_CODEX_CLIENT = "moxi-turns"
 #: The line that turns the ingest timer on.
 TIMER_LINE = "moxi config set memory ingest.timer.enabled true"
+#: The line that says how long each harness keeps its transcripts.
+RETENTION_LINE = "moxi doctor sessions"
 #: The line that starts a walk by hand, and the one that watches it.
 INGEST_LINE = "moxi memory ingest"
 STATUS_LINE = "moxi memory status"
@@ -69,6 +77,11 @@ UNSET_IMPORT_LINE = "moxi config unset memory import.from"
 SETUP_LINE = "moxi install memory --setup-only"
 #: How setup begins to say that settling when memory was set up turned old sessions off.
 TURNED_OFF = "This update turned old sessions off"
+#: What setup asks about Claude Code's auto memory; `moxi.choices.ask_own` adds `[y/N]`.
+QUESTION = ("memory: Claude Code keeps its own memory as well, and Moxi isn't meant to run\n"
+            "beside a second one. A yes sets autoMemoryEnabled to false in its settings "
+            "file.\n"
+            "Turn Claude Code's auto memory off?")
 
 
 def _say(out: TextIO, text: str) -> None:
@@ -190,23 +203,18 @@ def timer_lines(outside: int, *, timer_on: bool, out: TextIO) -> None:
               "reads such a session only on a catch-up walk, which runs when some other "
               "session ends; if Codex compresses its rollout first, it is not read.")
     if not timer_on:
-        _say(out, "the ingest timer runs that walk every hour. Turn it on when the "
-                  f"install asks, or later with: {TIMER_LINE}")
+        _say(out, f"the ingest timer runs that walk every hour. Turn it on with: {TIMER_LINE}")
 
 
 # -- 2. retention -----------------------------------------------------------------------
 
-def retention_lines(harnesses, out: TextIO, env=None) -> None:
-    """memory's retention head, then each harness's lines from sessions."""
-    from moxi_sessions import api
-
+def retention_lines(out: TextIO) -> None:
+    """memory's two sentences on what it keeps: nothing outlives a harness's own cleanup,
+    and what an archive folder does. sessions' setup prints each harness's own lines."""
     _say(out, "memory indexes transcripts where each harness keeps them, so nothing "
               "outlives a harness's own cleanup unless a copy is in an archive folder "
-              "sessions reads. Setup changes no retention setting and no archive key.")
-    for item in api.retention(env):
-        if item.harness in harnesses:
-            for line in item.lines:
-                _say(out, line)
+              "sessions reads. Setup changes no retention setting and no archive key. "
+              f"How long each harness keeps its files: {RETENTION_LINE}")
     _say(out, "A session copied into an archive folder stays in memory while the folder "
               "keeps it; sessions never changes the folder. Add one to sessions' "
               "`claude.archives` or `codex.archives` (`moxi config sessions`).")
@@ -299,41 +307,29 @@ def set_auto_memory(env: Mapping[str, str], *, on: bool) -> tuple[str, bool]:
     return write_auto_memory(path, on=on), True
 
 
-def auto_memory(ask: Callable[[str], str] | None, out: TextIO, env) -> bool:
-    """Step 3. Returns False only when a write failed."""
+def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
+    """Step 3: look, then ask. Returns False only when a yes couldn't be written."""
+    from moxi import choices
+
     try:
         path = _settings_file(env)
         if _no_claude_code(path):
             return True
         data = _load(os.path.realpath(path))
-    except Unreadable as exc:
-        if env.get(AUTO_MEMORY_ENV):
-            return True
-        _say(out, f"Claude Code's auto memory may be on, but {exc}, so setup won't change "
-                  f"it. To turn it off, set \"{AUTO_MEMORY_KEY}\": false there.")
+    except Unreadable:
         return True
     if not auto_memory_on(env, data):
         return True
-    _say(out, "Claude Code's auto memory is on. Moxi isn't meant to run beside a second "
-              "memory tool. Bringing Claude Code's saved memories into Moxi may come later.")
-    key_line = f"set \"{AUTO_MEMORY_KEY}\": false in {path}"
-    if ask is None:
-        _say(out, f"to turn auto memory off, {key_line}")
-        return True
-    _say(out, f"setup can turn it off by setting {AUTO_MEMORY_KEY} to false in {path}. "
-              "The file is written back from its parsed form, so its key order and "
-              "indentation may change; every other key keeps its value.")
-    if not confirm("Turn Claude Code's auto memory off? [y/N] ", ask):
-        _say(out, f"auto memory stays on; to turn it off later, {key_line}")
+    if not choices.ask_own(MODULE, QUESTION, suggest=False):
         return True
     try:
         written = write_auto_memory(path, on=False)
     except Unreadable as exc:
-        _say(out, f"{exc}, so setup didn't change it; to turn auto memory off, {key_line}")
-        return True
+        _say(out, f"{exc}, so setup didn't turn auto memory off")
+        return False
     except OSError as exc:
-        _say(out, f"{path} was not written: {exc.strerror or exc}; to turn auto memory "
-                  f"off, {key_line}")
+        _say(out, f"{path} was not written ({exc.strerror or exc}), so setup didn't turn "
+                  "auto memory off")
         return False
     _say(out, f"auto memory is off: {AUTO_MEMORY_KEY} is false in {written}")
     return True
@@ -470,26 +466,22 @@ def _timer_on(env) -> bool:
         return False
 
 
-def setup(*, ask: Callable[[str], str] | None = None, out: TextIO | None = None,
-          env: Mapping[str, str] | None = None) -> int:
-    """`SETUP`. `ask` stands in for the question at the keyboard and returns the answer
-    typed; with no terminal nothing is asked. Returns 0, or 1 when a write failed, the
+def setup(*, out: TextIO | None = None, env: Mapping[str, str] | None = None) -> int:
+    """`SETUP`. Returns 0, or 1 when a yes about auto memory couldn't be written, the
     settings can't be read or the time of memory's setup can't be settled."""
     from . import status
 
     out = sys.stdout if out is None else out
     env = os.environ if env is None else env
-    if ask is None and sys.stdin is not None and sys.stdin.isatty():
-        ask = _ask
     harnesses = _harnesses(env)
     absent = status.left_out(harnesses, env)
     harnesses = tuple(h for h in harnesses if h not in absent)
     outside = roots(harnesses, out, env)
     timer_lines(outside, timer_on=_timer_on(env), out=out)
-    retention_lines(harnesses, out, env)
+    retention_lines(out)
     ok = True
     if "claude" in harnesses:
-        ok = auto_memory(ask, out, env)
+        ok = auto_memory(out, env)
     turned = []
     moment = settle(out, env, on_turned_off=lambda: turned.append(True))
     if moment is None:
@@ -517,7 +509,8 @@ def teardown(*, out: TextIO | None = None, env: Mapping[str, str] | None = None)
 
 
 __all__ = ["AUTO_MEMORY_DISABLE_LINE", "AUTO_MEMORY_ENABLE_LINE", "AUTO_MEMORY_ENV",
-           "AUTO_MEMORY_KEY", "INGEST_LINE", "NoClaudeCode", "SETUP_LINE",
+           "AUTO_MEMORY_KEY", "INGEST_LINE", "NoClaudeCode", "QUESTION", "RETENTION_LINE",
+           "SETUP_LINE",
            "STATUS_LINE", "TIMER_LINE", "TURNED_OFF", "TURNS_CODEX_CLIENT", "UNSET_IMPORT_LINE",
            "Unreadable", "auto_memory", "auto_memory_on", "first_ingest",
            "imported_lines", "retention_lines", "roots", "set_auto_memory", "settle", "setup",

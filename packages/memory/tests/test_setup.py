@@ -1,7 +1,8 @@
-"""Setup and teardown: the roots and their sessions, the timer line, the retention lines,
-the auto-memory offer and its write rules, the first full ingest, and a fresh
-environment with no harness roots. Every Claude Code settings file here is in the test's
-own home."""
+"""Setup and teardown: the roots and their sessions, the timer line, what memory says of
+retention, the one question about Claude Code's auto memory and its write rules, the
+first full ingest, and a fresh environment with no harness roots. Every Claude Code
+settings file here is in the test's own home, and the person is a stand-in:
+`test_install_question.py` puts the question through a real install."""
 
 import contextlib
 import io
@@ -21,19 +22,36 @@ from moxi_memory import index, old_sessions, settings, setup, start, state
 T = api.testing
 
 
-class Asker:
-    """Stands in for the keyboard: answers in turn, and what setup had said by then."""
+@pytest.fixture(autouse=True)
+def nobody(monkeypatch):
+    """Nobody typed the install, and a question fails the test, until `person` says
+    otherwise."""
+    monkeypatch.setattr("moxi._install_person.person", lambda: False)
+    monkeypatch.setattr("builtins.input", lambda *a: pytest.fail(f"setup asked: {a}"))
 
-    def __init__(self, *answers, out=None):
-        self.answers = list(answers)
-        self.questions = []
-        self.said = []
-        self.out = out
 
-    def __call__(self, question):
-        self.questions.append(question)
-        self.said.append(self.out.getvalue() if self.out is not None else "")
-        return self.answers.pop(0) if self.answers else ""
+@pytest.fixture
+def person(monkeypatch):
+    """A person who typed the install answers in turn, then leaves; what they were
+    shown."""
+    def there(*answers):
+        left, shown = list(answers), []
+
+        def ask(prompt=""):
+            shown.append(prompt)
+            if not left:
+                raise EOFError
+            return left.pop(0)
+
+        monkeypatch.setattr("builtins.input", ask)
+        monkeypatch.setattr("moxi._install_person.person", lambda: True)
+        return shown
+    return there
+
+
+def bytes_of(path):
+    with open(path, "rb") as fh:
+        return fh.read()
 
 
 @pytest.fixture
@@ -63,11 +81,9 @@ def write_config(text):
     path.write_text(text)
 
 
-def run(ask=None, env=None):
+def run(env=None):
     out = io.StringIO()
-    if isinstance(ask, Asker):
-        ask.out = out
-    code = setup.setup(ask=ask, out=out, env=env)
+    code = setup.setup(out=out, env=env)
     return code, out.getvalue()
 
 
@@ -113,7 +129,7 @@ def test_the_roots_and_their_sessions_and_the_codex_sessions_turns_never_saw(spa
     assert "memory: Claude Code: 2 sessions in " in said
     assert "memory: Codex: 3 sessions in " in said
     assert "2 Codex sessions here were not started through turns" in said
-    assert setup.TIMER_LINE in said
+    assert f"Turn it on with: {setup.TIMER_LINE}" in said and "install asks" not in said
 
     write_config("[ingest.timer]\nenabled = true\n")
     code, said = run()
@@ -137,114 +153,173 @@ def test_root_lines_name_harnesses_from_the_core_table():
 
 # -- retention ------------------------------------------------------------------------------
 
-def test_the_retention_lines_come_from_sessions(spawned, settings_file):
+def test_setup_says_what_memory_keeps_and_leaves_each_harnesss_lines_to_sessions(
+        spawned, settings_file):
     write_settings(settings_file, {"cleanupPeriodDays": 90, "autoMemoryEnabled": False})
     code, said = run()
-    harnesses = set(settings.read()["harnesses"]) - {"grok", "muse", "antigravity", "copilot"}
-    # with no store here of those four
-    items = api.retention()
-    for item in items:
-        for line in item.lines:
-            assert (f"memory: {line}" in said) == (item.harness in harnesses)
+    assert code == 0
+    assert "nothing outlives a harness's own cleanup" in said
+    assert "A session copied into an archive folder stays in memory" in said
+    assert "Setup changes no retention setting" in said
+    assert f"How long each harness keeps its files: {setup.RETENTION_LINE}" in said
+    theirs = [line for item in api.retention() for line in item.lines]
+    assert theirs and not any(line in said for line in theirs)
+    assert "cleanupPeriodDays" not in said
+
+
+def test_a_harness_is_named_once_it_has_a_store_here(spawned, settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    _, said = run()
     assert not any(name in said for name in ("Grok Build", "Muse Code", "Antigravity"))
     made = T.GrokSession(api.root("grok"))
     made.user("hello")
     made.write()
     _, said = run()
     assert "memory: Grok Build: 1 session in " in said and "Muse Code" not in said
-    for item in items:
-        assert all(f"memory: {line}" in said for line in item.lines if item.harness == "grok")
-    assert "cleanupPeriodDays is 90" in said
-    assert "Setup changes no retention setting" in said
 
 
 # -- Claude Code's auto memory ----------------------------------------------------------------
 
-def test_auto_memory_is_offered_only_when_it_is_on(spawned, settings_file):
+QUESTION = """\
+memory: Claude Code keeps its own memory as well, and Moxi isn't meant to run
+beside a second one. A yes sets autoMemoryEnabled to false in its settings file.
+Turn Claude Code's auto memory off? [y/N] """
+
+
+def test_the_question_is_asked_only_when_auto_memory_is_on(spawned, settings_file, person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
-    ask = Asker("n")
-    code, said = run(ask)
-    assert "auto memory" not in said.lower()
-    assert all("auto memory" not in q for q in ask.questions)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
 
     write_settings(settings_file, {"autoMemoryEnabled": True})
-    ask = Asker()
-    code, said = run(ask, env=dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"))
-    assert "auto memory" not in said.lower()
+    code, said = run(env=dict(os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"))
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
 
-    code, said = run(Asker("n"))
-    assert "Claude Code's auto memory is on" in said
-    assert "Bringing Claude Code's saved memories into Moxi may come later" in said
+    shown = person("n")
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
 
 
-def test_auto_memory_is_offered_where_claude_codes_dir_exists_without_settings(
-        spawned, settings_file):
+def test_the_question_is_asked_where_claude_codes_dir_exists_without_settings(
+        spawned, settings_file, person):
     os.makedirs(os.path.dirname(settings_file), exist_ok=True)
-    code, said = run(Asker("n"))
-    assert "Claude Code's auto memory is on" in said
+    shown = person("n")
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
     assert not os.path.lexists(settings_file)
 
 
-def test_no_setting_is_written_without_a_yes(spawned, settings_file):
+def test_no_question_where_harnesses_leaves_out_claude(spawned, settings_file, person):
+    write_settings(settings_file, {"autoMemoryEnabled": True})
+    before = bytes_of(settings_file)
+    config.set_value("memory", "harnesses", ["codex"], by="test")
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    assert bytes_of(settings_file) == before
+
+
+@pytest.mark.parametrize("answers", [("n",), ("",), ("maybe", "no"), ("a", "b", "c"), ()],
+                         ids=["no", "enter", "no at last", "no answer", "gone"])
+def test_without_a_yes_nothing_is_written_and_nothing_said(spawned, settings_file, person,
+                                                           answers):
     write_settings(settings_file, {"autoMemoryEnabled": True, "theme": "dark"})
-    before = open(settings_file, "rb").read()
-    for answer in ("n", "", "maybe"):
-        code, said = run(Asker(answer, "", ""))
-        assert code == 0
-        assert open(settings_file, "rb").read() == before
-        assert "auto memory stays on" in said
-        assert f"set \"autoMemoryEnabled\": false in {settings_file}" in said
+    before = bytes_of(settings_file)
+    shown = person(*answers)
+    code, said = run()
+    assert code == 0 and shown[0] == QUESTION
+    assert bytes_of(settings_file) == before
+    assert "auto memory" not in said.lower() and "autoMemoryEnabled" not in said
 
 
-def test_a_setup_that_is_not_interactive_writes_nothing(spawned, settings_file):
-    write_settings(settings_file, {"theme": "dark"})
-    before = open(settings_file, "rb").read()
-    code, said = run(None)
+@pytest.mark.parametrize("data", [{"theme": "dark"}, {"autoMemoryEnabled": True}, None])
+def test_with_nobody_there_the_settings_file_stays_byte_for_byte(spawned, settings_file,
+                                                                 data):
+    if data is None:
+        os.makedirs(os.path.dirname(settings_file))
+    else:
+        write_settings(settings_file, data)
+    before = bytes_of(settings_file) if data is not None else None
+    code, said = run()      # `nobody` fails the test on a question
     assert code == 0
-    assert open(settings_file, "rb").read() == before
-    assert f"to turn auto memory off, set \"autoMemoryEnabled\": false in {settings_file}" \
-        in said
+    if data is None:
+        assert not os.path.lexists(settings_file)
+    else:
+        assert bytes_of(settings_file) == before
+    assert "auto memory" not in said.lower() and "autoMemoryEnabled" not in said
 
 
-def test_a_settings_file_that_does_not_parse_is_not_written(spawned, settings_file):
+def test_a_settings_file_that_does_not_parse_is_not_asked_about(spawned, settings_file,
+                                                                person):
     write_settings(settings_file, '{"theme": "dark",')
-    before = open(settings_file, "rb").read()
-    ask = Asker("y", "y")
-    code, said = run(ask)
-    assert open(settings_file, "rb").read() == before
-    assert "can't be parsed" in said and "setup won't change it" in said
-    assert all("auto memory" not in q for q in ask.questions)
+    before = bytes_of(settings_file)
+    shown = person("y", "y")
+    code, said = run()
+    assert code == 0 and shown == []
+    assert bytes_of(settings_file) == before
+    assert "auto memory" not in said.lower()
 
 
-def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_file):
+def test_an_update_asks_nothing_and_changes_nothing(spawned, settings_file, person):
+    from moxi import _settle, modules
+
+    write_settings(settings_file, {"autoMemoryEnabled": True, "theme": "dark"})
+    before = bytes_of(settings_file)
+    shown = person("n")
+    assert run()[0] == 0 and shown == [QUESTION]
+    _settle.record_setup("memory", "0.1.2")      # as the install does once setup returned 0
+    assert modules.setup_ran("memory")
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == []
+    assert bytes_of(settings_file) == before and "auto memory" not in said.lower()
+
+
+def test_a_yes_changes_only_auto_memory_and_keeps_the_mode(spawned, settings_file, person):
     data = {"theme": "dark", "cleanupPeriodDays": 90, "nested": {"a": [1, 2.5, None]},
             "autoMemoryEnabled": True, "zeta": "z"}
     write_settings(settings_file, data, mode=0o644)
-    ask = Asker("y", "n")
-    code, said = run(ask)
-    assert code == 0
+    shown = person("y", "n")
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
     written = json.load(open(settings_file))
     assert written == dict(data, autoMemoryEnabled=False)
     if sys.platform != "win32":  # Windows keeps no POSIX mode bits
         assert stat.S_IMODE(os.stat(settings_file).st_mode) == 0o644
-    assert "auto memory is off" in said
-    # Setup said that the key order may change before it asked.
-    assert "key order" in ask.said[0] and "auto memory" in ask.questions[0]
+    assert "memory: auto memory is off: autoMemoryEnabled is false in " in said
 
 
 @pytest.mark.usefixtures("needs_symlinks")
 def test_a_settings_file_that_is_a_link_stays_a_link_and_its_target_is_written(
-        spawned, settings_file, tmp_path):
+        spawned, settings_file, tmp_path, person):
     target = tmp_path / "dotfiles" / "claude-settings.json"
     write_settings(str(target), {"theme": "dark"}, mode=0o640)
     os.makedirs(os.path.dirname(settings_file), exist_ok=True)
     os.symlink(target, settings_file)
-    code, said = run(Asker("y", "n"))
+    person("y", "n")
+    code, said = run()
     assert os.path.islink(settings_file)
     assert link_target(settings_file) == str(target)
     assert json.load(open(target)) == {"theme": "dark", "autoMemoryEnabled": False}
     if sys.platform != "win32":  # Windows keeps no POSIX mode bits
         assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+
+
+def test_a_yes_that_cant_be_written_says_why_and_fails_the_setup(spawned, settings_file,
+                                                                  person, monkeypatch):
+    write_settings(settings_file, {"theme": "dark"})
+    before = bytes_of(settings_file)
+
+    def refused(*args, **kw):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(files, "atomic_write", refused)
+    person("y")
+    code, said = run()
+    assert code == 1 and bytes_of(settings_file) == before
+    assert f"memory: {settings_file} was not written (Permission denied)" in said
+    assert "Memory started a background read" in said      # the rest of setup still ran
 
 
 def test_teardown_leaves_the_settings_file(spawned, settings_file):
@@ -259,23 +334,24 @@ def test_teardown_leaves_the_settings_file(spawned, settings_file):
 
 # -- the first full ingest ------------------------------------------------------------------
 
-@pytest.mark.parametrize("interactive", [True, False])
-def test_the_first_read_starts_without_asking(interactive, spawned, settings_file):
+@pytest.mark.parametrize("is_there", [True, False])
+def test_the_first_read_starts_without_asking(is_there, spawned, settings_file, person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
-    ask = Asker()
-    code, said = run(ask if interactive else None)
-    assert code == 0 and not ask.questions and spawned == [["--walk", "--asked"]]
+    shown = person() if is_there else []
+    code, said = run()
+    assert code == 0 and not shown and spawned == [["--walk", "--asked"]]
     assert "Memory started a background read of your past sessions" in said
     assert "The read sends nothing anywhere" in said and "a search may miss" in said
     assert setup.STATUS_LINE in said and old_sessions.DISABLE_LINE in said
 
 
-def test_setup_starts_a_read_of_only_newer_sessions_when_set_off(spawned, settings_file):
+def test_setup_starts_a_read_of_only_newer_sessions_when_set_off(spawned, settings_file,
+                                                                 person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
     config.set_value("memory", old_sessions.KEY, value=False, by="test")
-    ask = Asker()
-    code, said = run(ask)
-    assert code == 0 and not ask.questions and spawned == [["--walk", "--asked"]]
+    shown = person()
+    code, said = run()
+    assert code == 0 and not shown and spawned == [["--walk", "--asked"]]
     assert "Old sessions are off: memory doesn't read sessions from before" in said
     assert "this install doesn't change that" in said and old_sessions.ENABLE_LINE in said
     assert "Memory started a background read of your newer sessions" in said
@@ -326,7 +402,7 @@ def test_a_child_that_cant_start_is_said(spawned, monkeypatch):
 
 def test_a_config_in_error_starts_no_first_ingest(spawned):
     write_config("nothing = 1\n")
-    code, said = run(Asker("y"))
+    code, said = run()
     assert code == 1 and spawned == [] and "setup starts no read" in said
 
 
@@ -341,12 +417,13 @@ def asked_for():
 
 
 @pytest.mark.parametrize("begin", [listed_once, asked_for])
-def test_setup_resumes_a_read_that_is_no_longer_running(begin, spawned, settings_file):
+def test_setup_resumes_a_read_that_is_no_longer_running(begin, spawned, settings_file,
+                                                        person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
     begin()
-    ask = Asker("")
-    code, said = run(ask)
-    assert code == 0 and ask.questions == [] and spawned == [["--walk", "--asked"]]
+    shown = person("")
+    code, said = run()
+    assert code == 0 and shown == [] and spawned == [["--walk", "--asked"]]
     assert "Memory started a background read of your past sessions" in said
     assert settings.read()[old_sessions.KEY] is True
 
@@ -376,35 +453,36 @@ def test_setup_starts_the_first_read_if_a_finished_index_left_old_sessions_out(m
         assert "Memory has already finished its first read of your past sessions" in said
 
 
-def test_setup_asks_nothing_where_the_person_turned_old_sessions_on(spawned, settings_file):
+def test_setup_asks_nothing_where_the_person_turned_old_sessions_on(spawned, settings_file,
+                                                                    person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
     config.set_value("memory", old_sessions.KEY, value=True, by="test")
-    ask = Asker("")
-    code, said = run(ask)
-    assert code == 0 and ask.questions == [] and spawned == [["--walk", "--asked"]]
+    shown = person("")
+    code, said = run()
+    assert code == 0 and shown == [] and spawned == [["--walk", "--asked"]]
     assert "Memory started a background read" in said and settings.read()[old_sessions.KEY]
 
 
-def test_setup_asks_nothing_while_the_index_cant_be_read(spawned, settings_file):
+def test_setup_asks_nothing_while_the_index_cant_be_read(spawned, settings_file, person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
     listed_once()
-    ask = Asker("")
+    shown = person("")
     with files.lock(index.lock_path(index.current())):
-        code, said = run(ask)
-    assert code == 0 and ask.questions == [] and spawned == []
+        code, said = run()
+    assert code == 0 and shown == [] and spawned == []
     assert "can't tell whether the first read is done" in said
     assert settings.read()[old_sessions.KEY] is True
 
 
 @pytest.mark.parametrize("is_on", [True, False])
 def test_setup_asks_nothing_while_the_index_comes_from_an_export(is_on, spawned, tmp_path,
-                                                                 settings_file):
+                                                                 settings_file, person):
     write_settings(settings_file, {"autoMemoryEnabled": False})
     config.set_value("memory", "import.from", str(tmp_path), by="test")
     config.set_value("memory", old_sessions.KEY, value=is_on, by="test")
-    ask = Asker("")
-    code, said = run(ask)
-    assert code == 0 and ask.questions == [] and spawned == []
+    shown = person("")
+    code, said = run()
+    assert code == 0 and shown == [] and spawned == []
     assert f"came from the export in {tmp_path}" in said and setup.UNSET_IMPORT_LINE in said
     assert (old_sessions.ENABLE_LINE in said) is not is_on
 
