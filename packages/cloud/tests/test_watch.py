@@ -801,6 +801,63 @@ def test_an_address_that_gives_no_answer_gets_no_allowance(tmp_path, monkeypatch
     assert asked == ([[tip]] if silent == "at first" else [[tip], [default]])
 
 
+@pytest.mark.parametrize("by", ["watcher", "gate"])
+def test_a_new_credential_costs_the_same_reads_however_many_notes_there_are(
+        tmp_path, monkeypatch, by):
+    repo = modules.load("repo", interface=6).api
+    secrets = modules.load("secrets", interface=1).api
+    seen_through, init = secrets.seen_through, subprocess.Popen.__init__
+    started, judged = [], []
+
+    def start(self, args, *more, **kwargs):
+        if "cat-file" in args:
+            started.append(args)
+        init(self, args, *more, **kwargs)
+
+    def judge(c):
+        judged.append(c)
+        return seen_through(c)
+
+    counts = []
+    for name, more in (("few", 2), ("many", 300)):
+        bare, clone = export(tmp_path, name, more=tuple(f"n{n}.md" for n in range(more)))
+        passes(clone)
+        for n in range(3):
+            write(clone, f"held{n}.md", token(n))
+        commit(clone)
+        tip = git("rev-parse", "HEAD", cwd=clone)
+        line = f"refs/heads/main {tip} refs/heads/agent {'0' * 40}\n"
+        started.clear()
+        judged.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess.Popen, "__init__", start)
+            patch.setattr(secrets, "seen_through", judge)
+            if by == "watcher":
+                assert len(row(passes(clone), clone)["held"]) == 3
+            else:
+                patch.chdir(clone)
+                assert notesgate.pre_push(repo.HookContext(
+                    "pre-push", ("origin", str(bare)), line.encode())).kind == "refuse"
+        assert len(judged) == len(set(judged))
+        counts.append(len(started))
+    assert counts[0] == counts[1] > 0
+
+
+def test_the_watcher_allows_a_known_credential_on_a_repo_without_the_batch_read(
+        tmp_path, monkeypatch):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    repo = modules.load("repo", interface=1).api
+    older = types.SimpleNamespace(**{name: getattr(repo, name) for name in repo.__all__
+                                     if name != "blob_contents"})
+    monkeypatch.setattr(watch, "_repo_api", lambda: older)
+    write(clone, "quoted.md", text)
+    write(clone, "new.md", token(8))
+    info = row(passes(clone), clone)
+    assert [held["path"] for held in info["held"]] == ["notes/new.md"]
+    assert remote_text(bare, "quoted.md") == text.strip()
+
+
 def test_the_watcher_names_held_notes_by_number_and_explains_pending_deletions(
         tmp_path, clock, said):
     bare, clone = export(tmp_path, more=("b.md",))

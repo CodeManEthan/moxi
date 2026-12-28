@@ -125,7 +125,7 @@ def pre_push(ctx):
             raise _ScanUnavailable
         is_silent = any(sent.unanswered for sent in sends)
         allow = Allowance(
-            ctx.root, secrets.api, address=address,
+            ctx.root, secrets.api, repo, ctx.git, address=address,
             address_has=lambda tip: (not is_silent
                                      and _address_has(repo, ctx, remote, address, tip)))
         if findings := _outside_allowance(allow, judged.findings):
@@ -228,17 +228,26 @@ class Allowance:
     push address, which must match, and `address_has`, which says whether that address has
     a commit. An address without the whole cached tip gets no allowance, since the tip may
     come from the address origin had before, or from a history that was rewritten since.
+
+    `repo` is its API and `run_git` the git its hooks and prepare steps get. The notes are
+    read in one batch where that API has `blob_contents`, else one by one, and each is read
+    and cleaned once for all findings.
     """
 
-    def __init__(self, clone, secrets, *, address: str | None = None, address_has=None):
+    def __init__(self, clone, secrets, repo, run_git, *, address: str | None = None,
+                 address_has=None):
         self.clone = clone
         self.secrets = secrets
+        self.repo = repo
+        self.run_git = run_git
         self.address = address
         self._address_has = address_has
         self._tip: str | None = None
         self._tip_is_there: bool | None = None
         self._notes = None
         self._texts: dict[str, str] = {}
+        self._shown: dict[str, str] = {}
+        self._passed_over: dict[str, bool] = {"\\": True}
 
     def _read(self, *args) -> str:
         ran = git.run(["--no-replace-objects", *args], cwd=self.clone)
@@ -261,10 +270,21 @@ class Allowance:
                 notes[path] = meta.split()[2]
         return notes
 
-    def _text(self, blob: str) -> str:
-        if blob not in self._texts:
-            self._texts[blob] = self._read("cat-file", "blob", blob)
-        return self._texts[blob]
+    def _load(self, blobs) -> None:
+        """Read the texts of the `blobs` not read yet."""
+        missing = [blob for blob in blobs if blob not in self._texts]
+        if not missing:
+            return
+        batch = getattr(self.repo, "blob_contents", None)
+        if batch is None:
+            self._texts.update((blob, self._read("cat-file", "blob", blob)) for blob in missing)
+            return
+        try:
+            found = batch(self.run_git, missing)
+        except self.repo.ReadError as exc:
+            raise OSError(f"Git couldn't read the default branch's notes ({exc}).") from exc
+        self._texts.update((blob, raw.decode("utf-8", "surrogateescape"))
+                           for blob, raw in found.items())
 
     def remaining(self, path: str, matches) -> list:
         """Return the hits that no note at the tip already has at this scan path."""
@@ -276,15 +296,12 @@ class Allowance:
         near = tuple(dict.fromkeys(self._notes[name]
                                    for name in (path, notesedits.copied_from(path))
                                    if name in self._notes))
-        others = (blob for blob in dict.fromkeys(self._notes.values()) if blob not in near)
-        for blob in (*near, *others):
-            text = self._text(blob)
-            if blob not in near and not self._may_match(text, wanted.values()):
-                continue
-            for hit in _hits(self.secrets, text, path):
-                wanted.pop((hit.rule, hit.fingerprint), None)
-            if not wanted:
-                break
+        self._load(near)
+        self._clear(wanted, near, path)
+        if wanted:
+            others = [blob for blob in dict.fromkeys(self._notes.values()) if blob not in near]
+            self._load(others)
+            self._clear(wanted, self._may_match(others, wanted.values()), path)
         left = [hit for hit, _ in matches if (hit.rule, hit.fingerprint) in wanted]
         if len(left) == len(matches) or self._tip_holds():
             return left
@@ -297,16 +314,32 @@ class Allowance:
             self._tip_is_there = self._address_has is None or self._address_has(self._tip)
         return self._tip_is_there
 
-    def _may_match(self, text, values) -> bool:
-        if any(value and value in text for value in values):
-            return True
-        # The scan can see a match through invisible characters. The scan's rule
-        # and fingerprint still decide whether the two matches are the same.
-        def visible(value):
-            return "".join(c for c in value if c != "\\" and not self.secrets.seen_through(c))
+    def _clear(self, wanted: dict, blobs, path: str) -> None:
+        """Take out of `wanted` each finding the scan makes in one of `blobs` at `path`."""
+        for blob in blobs:
+            for hit in _hits(self.secrets, self._texts[blob], path):
+                wanted.pop((hit.rule, hit.fingerprint), None)
+            if not wanted:
+                return
 
-        shown = visible(text)
-        return any(clean and clean in shown for clean in map(visible, values))
+    def _may_match(self, blobs, values):
+        """The `blobs` whose text holds one of `values`, both without the characters the
+        scan sees through. The scan's rule and fingerprint still decide."""
+        shown = [clean for clean in map(self._visible, values) if clean]
+        for blob in blobs:
+            if blob not in self._shown:
+                self._shown[blob] = self._visible(self._texts[blob])
+            if any(clean in self._shown[blob] for clean in shown):
+                yield blob
+
+    def _visible(self, text: str) -> str:
+        # Each distinct character is judged once, then taken out by one replace.
+        for c in set(text):
+            if c not in self._passed_over:
+                self._passed_over[c] = self.secrets.seen_through(c)
+            if self._passed_over[c]:
+                text = text.replace(c, "")
+        return text
 
 
 def _outside_allowance(allow, findings) -> list:

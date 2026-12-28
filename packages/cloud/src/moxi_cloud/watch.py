@@ -213,7 +213,7 @@ def prepare(ctx):
         return prepared_cls(refuse="secrets can't be loaded: the watcher never pushes unscanned")
     drop = []
     clone = str(ctx.root)
-    allow = notesgate.Allowance(clone, secrets_api)
+    allow = notesgate.Allowance(clone, secrets_api, repo_api, ctx.git)
     for change in ctx.changes:
         if not change.blob or not change.path.startswith("notes/"):
             if change.path != "notes" and not change.path.startswith("notes/"):
