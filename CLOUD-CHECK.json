@@ -1,0 +1,18 @@
+{
+  "tip": "6e7fdff3375a0908a1fc024027cb2f828c1da11f",
+  "base": "e1263448dbd52def45e2dbc8724d532887bf119f",
+  "command": "uv run --locked moxi-dev check --base e1263448dbd52def45e2dbc8724d532887bf119f",
+  "exit": 0,
+  "packages": {
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 7
+  },
+  "duration_s": 386,
+  "failure_text": {},
+  "notes": "All steps and the projects suite passed (1008 passed, 7 skipped). git 2.43.0 (git-core PPA blocked); Playwright Chromium linked from /opt/pw-browsers 1243 as 1248."
+}
