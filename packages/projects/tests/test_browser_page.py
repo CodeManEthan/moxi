@@ -7,8 +7,9 @@ without and whose warning the panel shows beside the success; an add with create
 git; an add whose answer is lost, after which the page reads its list again and says it
 may have been added; the Edit panel, which changes the folder and the kind, refuses a
 relative folder, and sends only what the user changed when a terminal has changed the
-project since it was opened; the lead and the associated agents set, added, taken off and
-cleared through it; and the 360 px width check.
+project since it was opened. Edit stays open with the note when a new folder is missing.
+The tests also cover setting, adding, taking off and clearing the lead and associated
+agents, and check the page at 360 px.
 
 Rows are seeded with `moxi projects add` run with the shell's own environment, so the
 store is the one the page server reads, under the shell's home, and every check reads it
@@ -171,6 +172,14 @@ def edit_panel(panel, key: str):
 
 def panel_closed(panel) -> None:
     expect(panel.locator("moxi-projects-panel")).to_have_count(0)
+
+
+def close_after_missing_root_note(panel, aside, root: str) -> None:
+    said = aside.locator('[data-line="said"]')
+    expect(said).to_have_attribute("data-outcome", "done")
+    expect(said).to_contain_text(f"the root {root} doesn't exist yet")
+    aside.get_by_role("button", name="Close", exact=True).click()
+    panel_closed(panel)
 
 
 def root_row(item):
@@ -398,7 +407,7 @@ def test_the_edit_panel_changes_the_root_and_kind_and_refuses_a_relative_root(
     aside.get_by_label("Folder", exact=True).fill(moved)
     aside.get_by_label("Kind", exact=True).select_option("agent")
     save.click()
-    panel_closed(panel)
+    close_after_missing_root_note(panel, aside, moved)
     # The new folder doesn't exist yet, so the Folder row says so rather than the kind.
     item = row(panel, "editable")
     expect(root_row(item)).to_contain_text(f"{tilde(ui_shell, moved)} doesn't exist")
@@ -461,7 +470,7 @@ def test_an_edit_after_a_terminal_change_sends_only_what_the_user_changed(
     expect(aside.locator('[data-line="stale"]')).to_have_text("This project has changed since you opened it.")
     expect(field).to_have_value(third)
     aside.get_by_role("button", name="Save").click()
-    panel_closed(panel)
+    close_after_missing_root_note(panel, aside, third)
     expect(root_row(item)).to_contain_text(tilde(ui_shell, third))
     assert json.loads(sets[-1].post_data) == {"key": "edited", "root": third}
     after = shown(ui_shell, "edited")
