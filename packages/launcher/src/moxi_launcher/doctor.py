@@ -572,7 +572,7 @@ def old_code_rows(*, turns: Any | None = None) -> Iterator[Row]:
 
 def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
     """The `old-code` row of one live turns session, or None."""
-    from . import selfrecycle
+    from . import queue_store, selfrecycle
 
     try:
         info = session.info
@@ -599,10 +599,15 @@ def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
         if isinstance(packages, list) else []
     changed = f" ({' and '.join(names)} changed)" if names else ""
     who = f"{row.identity} (session {sid})" if row.identity else f"session {sid}"
+    # A queue run or a child session leaves a default relaunch out, so the row names
+    # that session's own preset. Any other session can take the default.
+    own = (bool(row.child_of or row.child)
+           or queue_store.of_request(conn, row.request_id) is not None)
+    where = "in its preset" if own else "in its preset or in [defaults]"
     return Row(MODULE, f"old-code.{sid}", "warn",
                f"{who} runs Moxi from before the update at {when}{changed}, and isn't "
                "asked to restart because its launch doesn't relaunch itself: set "
-               'recycle_at_limit = "relaunch" in its preset or in [defaults], which a '
+               f'recycle_at_limit = "relaunch" {where}, which a '
                "fresh launch takes",
                f"exit the session, then moxi launcher resume {sid}, which keeps the "
                "conversation")

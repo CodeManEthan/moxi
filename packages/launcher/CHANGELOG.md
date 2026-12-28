@@ -5,6 +5,16 @@
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
   fleet lead text with the seat's own instructions. The launcher warns if it has
   no way to deliver the text.
+- Forks made by hand take the context warning and self-relaunch settings from
+  `[defaults]`. Home's Run again carries forward the options you left out and
+  reconsiders defaults the earlier launch couldn't use.
+- A `recycle_at_limit = relaunch` in `[defaults]` is left out of a launch whose session
+  can't relaunch itself, with one line, and the launch goes on. A queue run and a child
+  session leave it out and say nothing, in a slot too. A relaunch typed or set by a
+  preset is refused or warned as before. `presets check` gives no error for a preset
+  that leaves the row alone. Where slots don't run, `moxi config set` takes the value
+  with a warning. A `stop_at` from `[defaults]` is left out in the same launches, and a
+  queue run or a child session says nothing about that either.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits
