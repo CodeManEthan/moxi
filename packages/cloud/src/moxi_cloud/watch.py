@@ -187,23 +187,6 @@ def _record_default(clone: str) -> str | None:
     return None if wrote.ok else f"its default branch can't be recorded ({wrote.line()})"
 
 
-def _tip_text(clone: str, path: str) -> str | None:
-    """The tip copy: the file at `path` on the remote-tracking default branch or, for a
-    second copy the branch doesn't have, the file it is a copy of. None both when there is
-    no such file and when git can't say: without a tip copy the scan allows nothing, so
-    None can only hold a file back."""
-    ref = _default_ref(clone)
-    if not ref:
-        return None
-    for each in dict.fromkeys((path, notesedits.copied_from(path))):
-        ran = git.run(["show", f"{ref}:{each}", "--"], cwd=clone)
-        if ran.ok:
-            return ran.answer.shown
-        if not ran.answered:
-            return None
-    return None
-
-
 def _repo_api():
     from moxi import modules
     found = modules.load("repo", interface=1)
@@ -217,7 +200,7 @@ def _secrets_api():
 
 
 def prepare(ctx):
-    """Repo committer prepare: drop a staged blob with a new credential finding."""
+    """Drop a staged note with a credential in its new name or an unallowed finding."""
     repo_api = _repo_api()
     if repo_api is None:
         # No Prepared available without repo; refuse by raising, which the
@@ -227,51 +210,64 @@ def prepare(ctx):
     secrets_api = _secrets_api()
     if secrets_api is None:
         return prepared_cls(refuse="secrets can't be loaded: the watcher never pushes unscanned")
-    allowlist_cls, scan = secrets_api.Allowlist, secrets_api.scan
     drop = []
     clone = str(ctx.root)
+    allow = notesgate.Allowance(clone, secrets_api)
     for change in ctx.changes:
         if not change.blob or not change.path.startswith("notes/"):
             if change.path != "notes" and not change.path.startswith("notes/"):
                 drop.append((change.path, "cloud/not-notes"))
             continue
         # The staged text. Whatever keeps git from giving it, the file wasn't scanned.
-        staged = git.run(["cat-file", "-p", change.blob], cwd=clone)
-        if not staged.ok:
-            drop.append((change.path, "credentials/unscanned"))
-            continue
-        text = staged.answer.shown
-        tip = _tip_text(clone, change.path)
-        allow = None
-        if tip is not None:
-            try:
-                tip_hits = scan(tip, ("credentials",), path=change.path)
-                lines = []
-                for hit in tip_hits:
-                    fp = hit.fingerprint.removeprefix("sha256:")
-                    lines.append(f"{change.path}\tcredentials/{hit.rule}\tsha256:{fp}\t2026-01-01\ttip copy")
-                allow = allowlist_cls.from_text("\n".join(lines) + ("\n" if lines else ""))
-            except Exception:  # noqa: BLE001 -- can't build allowance: hold the file
-                drop.append((change.path, "credentials/unscanned"))
-                continue
-        try:
-            hits = scan(text, ("credentials",), path=change.path, allow=allow)
-        except Exception:  # noqa: BLE001
-            drop.append((change.path, "credentials/unscanned"))
-            continue
-        if hits:
-            drop.append((change.path, f"credentials/{hits[0].rule}"))
+        if why := _hold_note(clone, change, secrets_api, allow):
+            drop.append((change.path, why))
     return prepared_cls(drop=tuple(drop))
+
+
+def _hold_note(clone, change, secrets, allow: notesgate.Allowance) -> str | None:
+    if change.status in ("A", "R", "C"):
+        try:
+            names = notesgate.credential_matches(secrets, change.path, "@path")
+        except notesgate._ScanUnavailable:
+            return "credentials/name/unscanned"
+        if names:
+            return f"credentials/name/{names[0][0].rule}"
+    staged = git.run(["--no-replace-objects", "cat-file", "-p", change.blob], cwd=clone)
+    if not staged.ok:
+        return "credentials/unscanned"
+    try:
+        matches = notesgate.credential_matches(secrets, staged.answer.text, change.path)
+        hits = allow.remaining(change.path, matches)
+    except (notesgate._ScanUnavailable, OSError):
+        return "credentials/unscanned"
+    return f"credentials/{hits[0].rule}" if hits else None
 
 
 def _has_foreign_commit(tree: notestree.Tree) -> bool:
     """True when the tree's branch holds a commit since its base that the watcher didn't
     both author and commit, or git can't say: it would be pushed unscanned. Each email is
     printed in `<>`, so an empty one is still a line."""
-    ran = git.run(["log", "--format=<%ae>%n<%ce>", f"{tree.base}..refs/heads/{tree.branch}",
-                   "--"], cwd=tree.path)
-    own = f"<{_author(tree)[1]}>"
-    return not ran.ok or any(line != own for line in ran.out.splitlines())
+    return _watcher_commits(tree, f"refs/heads/{tree.branch}") is None
+
+
+def _watcher_commits(tree: notestree.Tree, tip: str) -> set[str] | None:
+    """Commit ids from the tree's base to tip when the watcher made all of them."""
+    ancestor = git.run(["--no-replace-objects", "merge-base", "--is-ancestor", tree.base, tip],
+                       cwd=tree.path)
+    if not ancestor.ok:
+        return None
+    ran = git.run(["--no-replace-objects", "log", "--format=%H <%ae> <%ce>",
+                   f"{tree.base}..{tip}", "--"], cwd=tree.path)
+    if not ran.ok:
+        return None
+    author = _author(tree)[1]
+    own = set()
+    for line in ran.out.splitlines():
+        oid, _, emails = line.partition(" ")
+        if emails != f"<{author}> <{author}>":
+            return None
+        own.add(oid)
+    return own
 
 
 def _author(tree: notestree.Tree) -> tuple[str, str]:
@@ -637,7 +633,7 @@ def _run_committer(info: dict, tree: notestree.Tree, *, commit: bool, push: bool
             message=lambda changes: (f"notes: {len(changes)} paths from cloud "
                                      f"session {tree.branch_id}"),
             prepare="moxi_cloud.watch:prepare", push="origin" if push else None,
-            push_backoff_s=push_retry_s)
+            push_backoff_s=push_retry_s, max_bytes=None)
         result = repo_api.commit(spec, wait_s=5)
     except Exception as exc:  # noqa: BLE001 -- the row says why, and a later pass retries
         info["reason"] = f"the commit failed: {exc}"
@@ -782,6 +778,9 @@ def _pass_clone(env, state: dict, key: str, item: _Item, *, look: bool, wait_s: 
             lines, common_dir = ["moxi-repo can't load. Update it to check pushes."], None
         else:
             lines, common_dir = notesgate.registration(info["path"], repo)
+        if _secrets_api() is None:
+            lines.append("Install moxi-secrets here so the watcher can save notes "
+                         "and the push gate can check this clone.")
         info["push_gate"] = {"at": now, "lines": lines,
                              "common_dir": common_dir or gate.get("common_dir")}
     default_ref = _known_default(info["path"], info)
@@ -1095,9 +1094,9 @@ def report(env=None) -> list[Said]:
             out.append(Said(f"{info['path']}: {info['reason']}",
                             warns=bool(info.get("unsaved"))))
         for info in state["clones"].values():
-            out += _of_row(info) + _of_clone(info)
+            out += _hide_held_names(info, _of_row(info) + _of_clone(info))
         for info in state["retired"].values():
-            out += _of_retired(info) + _of_row(info)
+            out += _hide_held_names(info, _of_retired(info) + _of_row(info))
     return [*out, _of_hook(read_hook(env))]
 
 
@@ -1122,8 +1121,20 @@ def _running(state: dict) -> list[Said]:
 def _of_row(info: dict) -> list[Said]:
     """What keeps the notes of a clone or of a gone one's tree from being saved."""
     path, held = info["path"], info.get("held") or []
-    out = [Said(f"{path}: {row['path']} is held, not saved ({row['rule']})", warns=True)
-           for row in held]
+    out = []
+    for row in held:
+        reason = row["rule"]
+        if reason.startswith(_HELD_NAME):
+            rule = reason.removeprefix(_HELD_NAME)
+            out.append(Said(f"{path}: a note whose name has a finding (credentials/{rule}), "
+                            f"{row['path']}. Rename the note to save it.", warns=True))
+        else:
+            out.append(Said(f"{path}: {row['path']} is held, not saved ({reason})", warns=True))
+    if any(row["text"] is None and row["rule"].startswith(
+            ("held back:", "dropped with its rename")) for row in held):
+        out.append(Said(f"{path}: deletions are waiting for a held note. Take the credential "
+                        "out of its text or rename the note if the credential is in its name. "
+                        "The deletions go with the next save.", warns=True))
     if info.get("push_error"):
         out.append(Said(f"{path}: push refused since {_moment(info.get('push_error_since'))}: "
                         f"{info['push_error']}", warns=True))
@@ -1137,6 +1148,20 @@ def _of_row(info: dict) -> list[Said]:
         out.append(Said(f"{path}: not saved for more than two minutes, since "
                         f"{_moment(min(late.values()))}: {_names(late)}", warns=True))
     return out
+
+
+_HELD_NAME = "dropped: credentials/name/"
+
+
+def _hide_held_names(info: dict, lines: list[Said]) -> list[Said]:
+    paths = sorted({row["path"] for row in info.get("held") or ()
+                    if row["rule"].startswith(_HELD_NAME)}, key=lambda path: (-len(path), path))
+    if not paths:
+        return lines
+    labels = {path: f"held note {number}" for number, path in enumerate(paths, 1)}
+    pattern = re.compile("|".join(map(re.escape, paths)))
+    return [Said(pattern.sub(lambda match: labels[match[0]], line.text), warns=line.warns)
+            for line in lines]
 
 
 def _of_clone(info: dict) -> list[Said]:

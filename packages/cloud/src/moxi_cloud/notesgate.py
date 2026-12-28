@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
 from subprocess import TimeoutExpired
 
 from moxi import modules
 
+from . import git, notesedits, notestree
 from .gitpieces import NOTES_GATE
 
 _EVENT = "pre-push"
@@ -17,6 +20,19 @@ _UNREADABLE = "Git couldn't read the commits to push."
 
 class _ScanUnavailable(Exception):
     """The credentials scan raised or could not finish."""
+
+
+def _addresses(clone, *, push: bool) -> tuple[str, ...]:
+    args = ["remote", "get-url", "--all"]
+    if push:
+        args.append("--push")
+    ran = git.run([*args, "origin"], cwd=clone)
+    return tuple(ran.out.splitlines()) if ran.ok else ()
+
+
+def _one_address(clone) -> str | None:
+    fetch, push = _addresses(clone, push=False), _addresses(clone, push=True)
+    return fetch[0] if len(fetch) == 1 and fetch == push else None
 
 
 def registration(path: str, repo) -> tuple[list[str], str | None]:
@@ -50,6 +66,9 @@ def registration(path: str, repo) -> tuple[list[str], str | None]:
         if event.get("chain_line") == "needed":
             lines.append("Git doesn't run the notes push gate here. "
                          f"Add this line to {event['hook']}: {event['line']}")
+        if _one_address(path) is None:
+            lines.append("Origin needs one matching fetch and push address to reuse a "
+                         "credential already in its notes. Check git remote -v.")
         return lines, common_dir
     except (repo.Failure, OSError) as exc:
         return [f"the notes push gate couldn't be registered or checked ({exc}). "
@@ -81,27 +100,31 @@ def pre_push(ctx):
     if not found.ok:
         return _failure(outcome, _UPGRADE, "scan-unavailable")
     repo = found.api
-    secrets = modules.load("secrets", interface=1)
-    if not secrets.ok:
-        return _failure(outcome, "The credentials scan needs moxi-secrets.", "scan-unavailable")
     if len(ctx.args) < 2 or not ctx.args[1]:
         return _failure(outcome, "Git didn't give the hook a push address.", "unreadable")
     remote, address = ctx.args[:2]
 
-    def scan(text, place):
-        hits = _hits(secrets.api, text, place)
-        return ([repo.ScanMatch(hit, hit.line, matched=text[hit.start:hit.end]) for hit in hits],
-                False)
-
     try:
         commits = dict.fromkeys(
             commit for update in updates
-            for commit in repo.outgoing(ctx.git, remote, (update,), url=address).commits)
+            for commit in _commits_to_scan(repo, ctx, remote, address, update))
+        if not commits:
+            return outcome.ok()
+        secrets = modules.load("secrets", interface=1)
+        if not secrets.ok:
+            return _failure(outcome, "The credentials scan needs moxi-secrets.",
+                            "scan-unavailable")
+
+        def scan(text, place):
+            return ([repo.ScanMatch(hit, hit.line, matched=matched)
+                     for hit, matched in credential_matches(secrets.api, text, place)],
+                    False)
+
         judged = repo.scan_push(ctx.git, commits, address, scan)
         if judged.incomplete:
             raise _ScanUnavailable
-        if judged.findings:
-            return _refuse_findings(ctx, outcome, secrets.api, judged.findings)
+        if findings := _outside_allowance(ctx.root, address, secrets.api, judged.findings):
+            return _refuse_findings(ctx, outcome, secrets.api, findings)
     except repo.Unanswered as exc:
         return _failure(outcome, "The push address didn't say which commits it has.",
                         "no-answer", f"Run {exc.fix} to see what Git says.")
@@ -112,6 +135,50 @@ def pre_push(ctx):
     return outcome.ok()
 
 
+def _watcher_tree(ctx, address, update) -> notestree.Tree | None:
+    prefix = f"refs/heads/{notestree.BRANCH_PREFIX}"
+    branch_id = update.remote_ref.removeprefix(prefix)
+    if (not update.remote_ref.startswith(prefix)
+            or update.local_ref not in (update.remote_ref, update.local_sha)
+            or not re.fullmatch(r"[a-z0-9-]+", branch_id) or not ctx.root
+            or _addresses(ctx.root, push=True) != (address,)):
+        return None
+    try:
+        tree = notestree.find(notestree.trees_dir() / branch_id)
+        if tree and ctx.common_dir:
+            clone = notesedits.Clone(tree.path)
+            if os.path.samefile(clone.common_dir, ctx.common_dir):
+                return tree
+    except (notesedits.NotCounted, OSError):
+        pass
+    return None
+
+
+def _commits_to_scan(repo, ctx, remote, address, update) -> tuple[str, ...]:
+    from . import watch
+
+    tree = _watcher_tree(ctx, address, update)
+    own = watch._watcher_commits(tree, update.local_sha) if tree else None
+    if own is not None and update.remote_sha.strip("0"):
+        try:
+            there = ctx.git("--no-replace-objects", "merge-base", "--is-ancestor",
+                            tree.base, update.remote_sha, timeout_s=git.LOCAL_TIMEOUT_S)
+        except (OSError, TimeoutExpired):
+            pass
+        else:
+            if there.returncode == 0:
+                return ()
+    # A new ref has no old tip in the push negotiation. Cached tracking refs alone
+    # can't prove that this address still has the base of the watcher's tree.
+    sent = repo.outgoing(ctx.git, remote, (update,), url=address).commits
+    return () if own is not None and own.issuperset(sent) else sent
+
+
+def credential_matches(secrets, text, path) -> list:
+    """The credentials hits and the text of each match, for in-memory comparison."""
+    return [(hit, text[hit.start:hit.end]) for hit in _hits(secrets, text, path)]
+
+
 def _hits(secrets, text, path):
     try:
         hits = secrets.scan(text, _CREDENTIALS, path=path)
@@ -120,6 +187,83 @@ def _hits(secrets, text, path):
     if any(hit.rule == "unscanned" for hit in hits):
         raise _ScanUnavailable
     return hits
+
+
+class Allowance:
+    """Findings already present in a note at origin's cached default tip."""
+
+    def __init__(self, clone, secrets, *, address: str | None = None):
+        self.clone = clone
+        self.secrets = secrets
+        self.address = address
+        self._notes = None
+        self._texts: dict[str, str] = {}
+
+    def _read(self, *args) -> str:
+        ran = git.run(["--no-replace-objects", *args], cwd=self.clone)
+        if not ran.ok:
+            raise OSError(f"Git couldn't read the default branch's notes with {args[0]}.")
+        return ran.answer.text
+
+    def _tip_notes(self) -> dict[str, str]:
+        from . import watch
+
+        address = _one_address(self.clone)
+        if address is None or self.address not in (None, address):
+            return {}
+        ref = watch._default_ref(self.clone)
+        if ref is None:
+            return {}
+        notes = {}
+        for entry in self._read("ls-tree", "-rz", ref, "--", notesedits.NOTES_DIR).split("\0"):
+            meta, _, path = entry.partition("\t")
+            if meta.startswith("100") and path.startswith("notes/"):
+                notes[path] = meta.split()[2]
+        return notes
+
+    def _text(self, blob: str) -> str:
+        if blob not in self._texts:
+            self._texts[blob] = self._read("cat-file", "blob", blob)
+        return self._texts[blob]
+
+    def remaining(self, path: str, matches) -> list:
+        """Return the hits that no note at the tip already has at this scan path."""
+        if not matches or not path.startswith("notes/") or not self.clone:
+            return [hit for hit, _ in matches]
+        if self._notes is None:
+            self._notes = self._tip_notes()
+        wanted = {(hit.rule, hit.fingerprint): matched for hit, matched in matches}
+        near = tuple(dict.fromkeys(self._notes[name]
+                                   for name in (path, notesedits.copied_from(path))
+                                   if name in self._notes))
+        others = (blob for blob in dict.fromkeys(self._notes.values()) if blob not in near)
+        for blob in (*near, *others):
+            text = self._text(blob)
+            if blob not in near and not self._may_match(text, wanted.values()):
+                continue
+            for hit in _hits(self.secrets, text, path):
+                wanted.pop((hit.rule, hit.fingerprint), None)
+            if not wanted:
+                break
+        return [hit for hit, _ in matches if (hit.rule, hit.fingerprint) in wanted]
+
+    def _may_match(self, text, values) -> bool:
+        if any(value and value in text for value in values):
+            return True
+        # The scan can see a match through invisible characters. The scan's rule
+        # and fingerprint still decide whether the two matches are the same.
+        def visible(value):
+            return "".join(c for c in value if c != "\\" and not self.secrets.seen_through(c))
+
+        shown = visible(text)
+        return any(clean and clean in shown for clean in map(visible, values))
+
+
+def _outside_allowance(clone, address, secrets, findings) -> list:
+    allow = Allowance(clone, secrets, address=address)
+    return [finding for finding in findings
+            if finding.kind != "file"
+            or allow.remaining(finding.path, [(finding.hit, finding.matched)])]
 
 
 def _saving() -> str:
