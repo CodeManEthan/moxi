@@ -1,0 +1,22 @@
+{
+  "tip": "e5a391f3593b1f9bcb3185d21095f0616ec64a37",
+  "base": "6fbcc9249dc5bc18baf5b68db79ce6acf065174d",
+  "command": "uv run --locked moxi-dev check --base 6fbcc9249dc5bc18baf5b68db79ce6acf065174d",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_resume.py::test_a_restored_slot_launch_records_the_process_that_runs_claude"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 1626,
+  "failure_text": {
+    "packages/launcher/tests/test_resume.py::test_a_restored_slot_launch_records_the_process_that_runs_claude": "        assert new.pid == run[\"pid\"]\n>       assert run[\"started\"] is not None and new.pid_started is not None\nE       assert (1798430922.23 is not None and None is not None)\nE        +  where None = LaunchRow(request_id='bee25b52-96a1-40f0-bc39-c7ba8cb54d7b', created_at='2026-12-28T04:08:43.060847Z', actor='checker'...8/l/v\"}', fork_of=None, declaration=None, child_of=None, child=None, lifetime=None, title=None, newest_session_id=None).pid_started\n\ntests/test_resume.py:955: AssertionError\n=============================== warnings summary ===============================\ntests/test_relaunch.py::test_env\n  /home/user/moxi/.moxi-dev/env-3.12/lib/python3.12/site-packages/_pytest/python.py:171: PytestReturnNotNoneWarning: Test functions should return None, but tests/test_relaunch.py::test_env returned <class 'dict'>.\n  Did you mean to use `assert` instead of `return`?\n  See https://docs.pytest.org/en/stable/how-to/assert.html#return-not-none for more information.\n    warnings.warn(\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ============================"
+  },
+  "notes": "git 2.43.0 (git-core PPA blocked; older than 2.54). Playwright wanted chromium 1248; symlinked preinstalled 1243, launch OK. One launcher failure (pid_started None) passed its rerun alone: flaky."
+}
