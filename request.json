@@ -1,0 +1,20 @@
+{
+  "name": "sgb-b1-tip-1",
+  "commit": "74b9948c47d7444f84bed78bbf1a4c210a2973da",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "part-a",
+      "limit_minutes": 21,
+      "steps": [
+        {
+          "package": "statusline",
+          "files": [
+            "tests/test_offers.py"
+          ],
+          "workers": 2
+        }
+      ]
+    }
+  ]
+}
