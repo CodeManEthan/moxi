@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 # keep-sorted start
 from . import agent_names
@@ -24,6 +24,8 @@ RECYCLE_AT_LIMIT = selfrecycle.RECYCLE_AT_LIMIT
 YES, NO = "yes", "no"
 OFF = "off"
 _MARK_CHOICES = ("20%", "30%", "40%", "50%", "60%", "2x")
+_NEXT_START = ("It counts from its next start; a session running now keeps what it "
+               "started with. Start it by its name under Agents to use them.")
 
 
 @dataclass(frozen=True)
@@ -48,8 +50,12 @@ def questions(fields: Mapping[str, object]) -> list[dict]:
         return []
     if not _can_offer():
         return []
-    offer = _offer(presets.read(), lead, str(fields.get("key") or ""))
-    if offer is None or (offer.mark is None and offer.restart is None):
+    found = presets.read()
+    seat = _seat(found, lead)
+    if seat is None:
+        return []
+    offer = _offer(found, seat, str(fields.get("key") or ""))
+    if offer.mark is None and offer.restart is None:
         return []
     later = _later(offer)
     out = [{"key": SET_UP, "text": f"Set up how {lead} starts?",
@@ -105,10 +111,7 @@ def _seat(found: presets.Presets, lead: str) -> presets.Preset | None:
     return seat
 
 
-def _offer(found: presets.Presets, lead: str, project_key: str) -> Offer | None:
-    seat = _seat(found, lead)
-    if seat is None:
-        return None
+def _offer(found: presets.Presets, seat: presets.Preset, project_key: str) -> Offer:
     is_new = seat.name not in found.seats
     request = presets.Request(seat=None if is_new else seat.name)
     laid = presets.layered(request, presets=found)
@@ -164,7 +167,66 @@ def _later(offer: Offer, key: str = SET_UP) -> str:
 
 
 def answer(project, key: str, value: str) -> str | None:
-    """Handle an answer sent by Projects."""
+    """Save the answered setting to the lead's seat and describe what it does."""
     if key == SET_UP:
         return None
-    raise NotImplementedError("saving the lead's launch settings")
+    if key not in (WARN_AT, RECYCLE_AT_LIMIT):
+        raise ValueError(f"unknown launch setting {key!r}")
+    if key == RECYCLE_AT_LIMIT and value not in (YES, NO):
+        raise ValueError("self-restart takes yes or no")
+    lead = project.lead
+    said = ""
+
+    def prepare(found: presets.Presets) -> tuple[str, Mapping[str, object]]:
+        nonlocal said
+        seat = _seat(found, lead) if lead and _can_offer() else None
+        if seat is None:
+            raise _Kept(f"{lead}'s seat is no longer available for this answer.")
+        if key in seat.values:
+            raise _Kept(f"{key} is already set in seat {seat.name}. Its value was kept.")
+        offer = _offer(found, seat, project.key)
+        values = dict(offer.added)
+        if key == WARN_AT:
+            values[key] = value
+            said = (f"{lead}'s context warning is off (seat {seat.name})." if value == OFF
+                    else f"{lead} is warned at {value} (seat {seat.name}).")
+        elif offer.restart is None:
+            raise _Kept(f"Self-restart is no longer offered for seat {seat.name}.")
+        else:
+            values.update(_restart_values(value))
+            if "target" in seat.values:
+                values.pop("target", None)
+            said = (f"{lead}'s self-restart is off." if value == NO
+                    else _restart_note(project, found, seat, values))
+        return seat.name, values
+
+    try:
+        presets.save("seat", prepare)
+    except _Kept as exc:
+        return str(exc)
+    return f"{said} {_NEXT_START}"
+
+
+class _Kept(Exception):
+    """An answer that leaves the presets file as it is."""
+
+
+def _restart_note(project, found: presets.Presets, seat: presets.Preset,
+                  values: Mapping[str, object]) -> str:
+    seat = replace(seat, values={**seat.values, **values})
+    candidate = replace(found, seats={**found.seats, seat.name: seat})
+    laid = presets.layered(presets.Request(seat=seat.name), presets=candidate)
+    if laid.place.get("project") == project.key:
+        cwd = project.root
+    else:
+        cwd, _, _ = presets._place(laid.place, project.root, slots.links, seat.where)
+    missing = selfrecycle.missing(harness=laid.harness, target="slot", in_slot=True,
+                                  cwd=cwd, values=laid.values, source=presets.PRESET)
+    lead = project.lead
+    if missing is not None:
+        return (f"{lead}'s self-restart is set, but its launch {missing.problem}. "
+                f"To use it, {missing.hint}.")
+    if _suggested_mark(laid) == OFF:
+        return (f"{lead} may restart itself, but nothing tells it when, "
+                "since its warning is off.")
+    return f"{lead} restarts itself, in a slot."

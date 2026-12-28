@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
 
-from moxi_launcher import catalog, presets, projects_link, slots
+from moxi_launcher import catalog, handoffs, presets, projects_link, slots
 
 LEAD = "orchard-guide"
 SET_UP, WARN, RESTART = "set_up", "warn_at", "recycle_at_limit"
@@ -25,7 +26,7 @@ def links_here(monkeypatch):
 def write(text: str) -> None:
     path = presets.path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))
 
 
 def questions(**fields):
@@ -128,3 +129,112 @@ def test_the_questions_follow_the_installed_modules(monkeypatch, missing, expect
 def test_slots_unsupported_here_leaves_out_the_restart(monkeypatch):
     monkeypatch.setattr(catalog, "slots_here", lambda: False)
     assert list(questions()) == [SET_UP, WARN]
+
+
+@pytest.mark.parametrize(("before", "slot", "fields"), [
+    ("", True, "identity=orchard-guide project=orchard warn_at=2x recycle_at_limit=off"),
+    ('[defaults]\nrecycle_at_limit = "relaunch"\n', True,
+     "identity=orchard-guide project=orchard warn_at=2x recycle_at_limit=relaunch target=slot"),
+    (SEAT, False, "project=orchard warn_at=off"),
+    (SEAT + 'project = "other"\nwarn_at = "30%"\n', True, "recycle_at_limit=off"),
+    (SEAT + 'target = "slot"\nwarn_at = "30%"\n\n[defaults]\nrecycle_at_limit = "relaunch"\n',
+     True, "project=orchard recycle_at_limit=relaunch"),
+])
+def test_the_later_command_lists_only_rows_the_offer_can_add(monkeypatch, before, slot, fields):
+    write(before)
+    monkeypatch.setattr(catalog, "slots_here", lambda: slot)
+    assert questions()[SET_UP]["later"] == f"moxi launcher presets set seat {LEAD} {fields}"
+    assert presets.path().read_text(encoding="utf-8") == before
+
+
+@pytest.fixture
+def project(monkeypatch, tmp_path):
+    current = SimpleNamespace(key="orchard", lead=LEAD, root=str(tmp_path))
+    monkeypatch.setattr(presets, "_get_project", lambda *args: current)
+    monkeypatch.setattr(handoffs, "handoff_dir", lambda *args, **kwargs: tmp_path / "handoffs")
+    return current
+
+
+@pytest.mark.parametrize("choice", ["yes", "no"])
+def test_answering_the_setup_question_writes_no_seat(project, choice):
+    assert projects_link.answer(project, SET_UP, choice) is None
+    assert not presets.path().exists()
+
+
+@pytest.mark.parametrize(("choice", "restart_rows", "note"), [
+    ("yes", {"recycle_at_limit": "relaunch", "target": "slot"}, "restarts itself, in a slot."),
+    ("no", {"recycle_at_limit": "off"}, "self-restart is off."),
+])
+def test_confirmed_settings_are_written_even_when_they_match_defaults(
+    project, choice, restart_rows, note,
+):
+    write('[defaults]\nwarn_at = "30%"\nrecycle_at_limit = "off"\n')
+    warning = projects_link.answer(project, WARN, "30%")
+    restart = projects_link.answer(project, RESTART, choice)
+
+    assert f"{LEAD} is warned at 30% (seat {LEAD})." in warning
+    assert note in restart
+    assert "a session running now keeps what it started with" in restart
+    assert restart.endswith("Start it by its name under Agents to use them.")
+    found = presets.read()
+    assert found.seats[LEAD].values == {
+        "identity": LEAD, "project": "orchard", "warn_at": "30%", **restart_rows,
+    }
+    assert found.projects == {}
+
+
+def test_a_yes_with_warning_off_arms_restart_without_a_prompt(project):
+    assert "context warning is off" in projects_link.answer(project, WARN, "off")
+    said = projects_link.answer(project, RESTART, "yes")
+    assert "may restart itself, but nothing tells it when, since its warning is off." in said
+    assert presets.read().seats[LEAD].values["recycle_at_limit"] == "relaunch"
+
+
+def test_a_yes_reports_when_handoffs_have_no_place_to_go(monkeypatch, project):
+    def no_handoffs(cwd, *, notes_dir, env, create, create_own):
+        assert cwd == project.root
+        assert not create and not create_own
+        raise handoffs.NoNotesDir(cwd)
+
+    monkeypatch.setattr(handoffs, "handoff_dir", no_handoffs)
+    said = projects_link.answer(project, RESTART, "yes")
+    assert "has no handoffs/ to read from" in said
+    assert presets.read().seats[LEAD].values["recycle_at_limit"] == "relaunch"
+
+
+def test_answers_keep_other_bytes_and_the_seats_first_project(project):
+    before = ("# Launcher settings\n[defaults]\nwarn_at='25%'  # preferred\n\n"
+              "[seat.field-guide]  # this is the lead\nidentity='orchard-guide'\n"
+              "project='first-orchard'  # keep\n\n"
+              "# Another seat\n[seat.packer]\nidentity = 'packer'\n")
+    write(before)
+    assert "seat field-guide" in projects_link.answer(project, WARN, "25%")
+    projects_link.answer(project, RESTART, "no")
+
+    assert presets.path().read_bytes() == before.encode("utf-8").replace(
+        b"  # keep\n", b'  # keep\nwarn_at = "25%"\nrecycle_at_limit = "off"\n')
+    assert questions(key="second-orchard") == {}
+
+
+@pytest.mark.parametrize(("key", "value", "held", "note"), [
+    (WARN, "30%", 'warn_at = "40%"\n', "already set"),
+    (RESTART, "yes", 'recycle_at_limit = "off"\n', "already set"),
+    (RESTART, "yes", 'target = "terminal"\n', "no longer offered"),
+    (WARN, "30%", '[seat.other]\nidentity = "orchard-guide"\n', "no longer available"),
+])
+def test_an_answer_checks_the_latest_seats_under_the_save_lock(
+    monkeypatch, project, key, value, held, note,
+):
+    write(SEAT)
+    assert key in questions()
+    edit_toml = presets.files.edit_toml
+
+    @contextmanager
+    def changed_before_lock(file):
+        write(SEAT + held)
+        with edit_toml(file) as doc:
+            yield doc
+
+    monkeypatch.setattr(presets.files, "edit_toml", changed_before_lock)
+    assert note in projects_link.answer(project, key, value)
+    assert presets.path().read_text(encoding="utf-8") == SEAT + held
