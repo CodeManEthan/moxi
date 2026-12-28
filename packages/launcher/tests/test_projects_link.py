@@ -220,6 +220,35 @@ def test_answers_keep_other_bytes_and_the_seats_first_project(project):
     assert questions(key="second-orchard") == {}
 
 
+@pytest.mark.parametrize(("defaults", "scope"), [
+    ("", "lab"),
+    ('[defaults]\nscope = "lab"\n\n', "global"),
+    ('[defaults]\nscope = "lab"\n\n', "Lab"),
+])
+def test_the_offer_and_answers_use_the_leads_scope(project, defaults, scope):
+    other = SEAT + f'scope = "{scope}"\n'
+    write(defaults + other)
+    assert questions() == {}
+    assert "no longer available" in projects_link.answer(project, WARN, "30%")
+    assert "no longer available" in projects_link.answer(project, RESTART, "yes")
+    assert presets.path().read_bytes() == (defaults + other).encode("utf-8")
+
+    other = other.replace("[seat.orchard-guide]", "[seat.other-guide]")
+    before = defaults + other + "\n"
+    write(before)
+    assert f"seat {LEAD} identity={LEAD} project=orchard" in questions()[SET_UP]["later"]
+
+    write(before + SEAT)
+    assert list(questions()) == [SET_UP, WARN, RESTART]
+    assert f"seat {LEAD} project=orchard" in questions()[SET_UP]["later"]
+    assert f"is warned at 30% (seat {LEAD})" in projects_link.answer(project, WARN, "30%")
+    assert "restarts itself, in a slot" in projects_link.answer(project, RESTART, "yes")
+    assert presets.path().read_bytes() == (
+        before + SEAT + 'project = "orchard"\nwarn_at = "30%"\n'
+        'recycle_at_limit = "relaunch"\ntarget = "slot"\n'
+    ).encode("utf-8")
+
+
 @pytest.mark.parametrize(("key", "value", "held", "note"), [
     (WARN, "30%", 'warn_at = "40%"\n', "already set"),
     (RESTART, "yes", 'recycle_at_limit = "off"\n', "already set"),

@@ -11,6 +11,7 @@ from . import catalog
 from . import cli
 from . import identity
 from . import presets
+from . import seat_names
 from . import selfrecycle
 from . import slots
 # keep-sorted end
@@ -92,18 +93,14 @@ def _seat(found: presets.Presets, lead: str) -> presets.Preset | None:
     candidate = presets.Preset("seat", lead, {"identity": lead})
     if any(problem.level == presets.ERROR for problem in presets.check_preset(candidate)):
         return None
-    taking = []
-    for seat in found.seats.values():
-        name = seat.values.get("identity")
-        if isinstance(name, str) and name.casefold() == lead.casefold():
-            taking.append(seat)
-        elif seat.name.casefold() == lead.casefold():
-            return None
-    if len(taking) > 1:
+    scope = agent_names.launch_scope(candidate, found.defaults)
+    taking = seat_names.seats_taking(found, agent_names._qualified(lead, scope))
+    if len(taking) > 1 or any(
+        name.casefold() == lead.casefold() and name not in taking for name in found.seats
+    ):
         return None
-    seat = taking[0] if taking else candidate
-    refused = identity.check(lead, agent_names.launch_scope(seat, found.defaults),
-                             presets.comms_api(), timeout_s=0.2)
+    seat = found.seats[taking[0]] if taking else candidate
+    refused = identity.check(lead, scope, presets.comms_api(), timeout_s=0.2)
     if isinstance(refused, identity.IdentityRefused) or (
         isinstance(refused, identity.IdentityTaken) and refused.state in ("reserved", "retired")
     ):
