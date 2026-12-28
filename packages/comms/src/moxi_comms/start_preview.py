@@ -55,11 +55,8 @@ own shell, which the preview never starts, so on those two the one sentence that
 which comms to run can differ from the start's. The ACP and terminal wrappers name this
 install's own command, and so does the preview.
 
-**The roster** is the daemon's `agents` answer. A real start finds the agent itself in
-it, since its adapter binds before the session starts, so where its name isn't there the
-preview adds its row as the daemon gives one for a fresh bind of that harness's adapter,
-with who may steer it and its lead as the adapter's bind tells them (the settings
-`steered_by` and `lead`).
+**The roster** comes from the daemon's `agents` answer. The text lists the names
+the agent can write to and leaves out its own name whether it is bound or absent.
 A daemon that isn't there, refuses this comms' version, or answers something comms can't
 read as a roster gives what a start gives then: the command line form with the offline
 line.
@@ -268,49 +265,14 @@ def _ask(socket_path, deadline: float) -> _Answer:
     return _Answer(online=True, roster=roster, endpoint=endpoint)
 
 
-def with_own_row(info, *, qualified: str, name: str, scope: str, adapter: str,
-                 asks: bool = False, steered_by: str | None = None,
-                 lead: str | None = None, directors=(), policy=()):
-    """`info`, the daemon's `agents` answer, with the session's own row in its bindings
-    when it isn't there, as the daemon gives it for a fresh bind of `adapter`: its tier
-    `standing` when the answer lists a standing row of the name, else `chosen`; who may
-    steer it (`steered_by`) and its lead where it counts beside its `directors` and
-    `policy` ones (`directors.lead_beside`), as the bind tells them, and nothing yet
-    told of whether its session takes a message mid-turn. An answer comms can't read as
-    a roster is given back as it is."""
-    from . import directors as directors_mod
-
-    from .adapters.shim_roster import usable
-    from .attribution import TIER_CHOSEN, TIER_STANDING
-    from .directory import KIND_AGENT
-
-    if not usable(info) or any(isinstance(b, dict) and b.get("qualified") == qualified
-                               for b in info["bindings"]):
-        return info
-    standing = info.get("standing")
-    is_standing = any(isinstance(s, dict) and s.get("kind") == KIND_AGENT
-                      and s.get("qualified") == qualified
-                      for s in (standing if isinstance(standing, list) else ()))
-    row = {"qualified": qualified, "name": name, "scope": scope,
-           "tier": TIER_STANDING if is_standing else TIER_CHOSEN, "adapter": adapter,
-           "endpoint": None, "endpoint_since": None, "handed": 0, "asks": asks,
-           "seat_mark": None, "unsent_reason": None,
-           "steered_by": steered_by or None,
-           "lead": directors_mod.lead_beside(lead or None, directors, policy),
-           "takes_steer": None, "steering_told": True}
-    bindings = sorted([*info["bindings"], row], key=lambda b: str(b.get("qualified")))
-    return {**info, "bindings": bindings}
-
-
 # ----------------------------------------------------------------------------- the parts
 
 def text_of(way: str, request, *, qualified: str, name: str, scope: str, directors,
-            policy, answer: _Answer, carries: bool, steering=(None, None)) -> str:
+            policy, answer: _Answer, carries: bool) -> str:
     """comms' start text for a session that gets it `way` (`gives`), by the code its
     start runs. `carries` is whether its launch carries the tools (given, and served by
-    the daemon that answered); `steering` who may steer it and its lead, as its bind
-    tells them."""
-    from .adapters import acp, acp_wrapper, codex, session, shim_roster
+    the daemon that answered)."""
+    from .adapters import acp_wrapper, codex, session, shim_roster
     from .context import layer_one_form
     from .mcp.additions import SHELL_REACH_ENV, SHELL_REACH_OFF
     from .scoping import GLOBAL
@@ -332,16 +294,12 @@ def text_of(way: str, request, *, qualified: str, name: str, scope: str, directo
         mode = _setting(settings, "mode") or None
         if carries and (request.harness, mode) == acp_wrapper.SANDBOXED_SHELL:
             env[SHELL_REACH_ENV] = SHELL_REACH_OFF
-    steered_by, lead = steering
-    roster = with_own_row(answer.roster, qualified=qualified, name=name, scope=scope,
-                          adapter=acp.kind_for(request.harness),
-                          asks=way == _TERMINAL, steered_by=steered_by, lead=lead,
-                          directors=directors, policy=policy)
     if way == _CLAUDE:
         session.stamp_command(env, comms, path_class)
-        text, _online = shim_roster.render_snapshot(roster, env=env)
+        text, _online = shim_roster.render_snapshot(answer.roster, env=env)
         return text
-    return codex.wrapper_layer_one(roster, comms, directors=directors,
+    return codex.wrapper_layer_one(answer.roster, comms, self_q=qualified,
+                                   directors=directors,
                                    policy_directors=policy, form=layer_one_form(env),
                                    path_class=path_class)
 
@@ -589,10 +547,9 @@ def preview(request) -> list | None:
         _names(_setting(settings, "director")), cfg, own=qualified,
         use_policy=bool(_setting(settings, "takes_policy_directors")))
     lead = str(_setting(settings, "lead") or "").strip()
-    steered_by = directors_mod.launch_steered_by(
-        str(_setting(settings, "steered_by") or "") or None)
-    steering = (steered_by,
-                directors_mod.qualify_director(lead, what="lead") if lead else None)
+    directors_mod.launch_steered_by(str(_setting(settings, "steered_by") or "") or None)
+    if lead:
+        directors_mod.qualify_director(lead, what="lead")
     takes_tools = way != _TERMINAL
     answer = read_daemon(daemon_socket(request.env, make=False))
     # Served, as the wrappers keep it apart from given: the daemon's answer, or, with it
@@ -603,8 +560,7 @@ def preview(request) -> list | None:
     if way != _PI:
         carries = given and answer.tools_url is not None
         text = text_of(way, request, qualified=qualified, name=name, scope=scope,
-                       directors=directors, policy=policy, answer=answer, carries=carries,
-                       steering=steering)
+                       directors=directors, policy=policy, answer=answer, carries=carries)
         parts.append(StartPart(
             kind="text", text=text, route=START_LIST if way == _CLAUDE else LAUNCH,
             note=TEXT_NOTE, if_off=CLAUDE_TEXT_IF_OFF if way == _CLAUDE else TEXT_IF_OFF))
@@ -618,4 +574,4 @@ def preview(request) -> list | None:
 __all__ = ["ACP_TARGET", "CLAUDE_TEXT_IF_OFF", "DAEMON_WAIT_S", "HEADLESS_TARGET", "LAUNCH",
            "START_LIST", "TERMINAL_HOST_HARNESSES", "TEXT_IF_OFF", "TEXT_NOTE", "TOOLS_NOTE",
            "TOOLS_NOTE_OFF", "gives", "gives_tools", "preview", "read_daemon", "text_of",
-           "tools_part", "with_own_row"]
+           "tools_part"]

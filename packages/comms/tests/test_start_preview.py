@@ -303,23 +303,16 @@ def test_claude_codes_text_with_the_daemon_off(offline):
     assert "offline" in got.lower() or "not running" in got.lower()
 
 
-@pytest.mark.parametrize("harness, target", [("claude", "terminal"), ("codex", "terminal"),
-                                             ("copilot", "acp"), ("grok", "terminal")])
-def test_the_own_row_is_the_one_a_fresh_bind_gives(rig, bind_answered, harness, target):
+@pytest.mark.parametrize("harness, target", [
+    ("claude", "terminal"), ("codex", "terminal"), ("opencode", "slot"),
+    ("copilot", "acp"), ("grok", "terminal"),
+])
+def test_preview_leaves_out_own_name(rig, bind_answered, harness, target):
+    rig.shim(name="reviewer", global_=True)
     before = text_of(harness, target=target)
-    assert NAME in before
+    assert "You can write to: reviewer" in before.splitlines()
     bound(bind_answered, harness)
     assert text_of(harness, target=target) == before
-
-
-def test_a_standing_name_gets_its_standing_tier(rig):
-    info = {"bindings": [], "standing": [{"kind": "agent", "qualified": NAME}]}
-    (row,) = start_preview.with_own_row(info, qualified=NAME, name=NAME, scope="global",
-                                        adapter="claude-shim")["bindings"]
-    assert row["tier"] == "standing"
-    (row,) = start_preview.with_own_row({"bindings": []}, qualified=NAME, name=NAME,
-                                        scope="global", adapter="claude-shim")["bindings"]
-    assert row["tier"] == "chosen"
 
 
 def test_another_sessions_stamps_change_nothing(rig, bind_answered):
@@ -346,6 +339,7 @@ def test_codexs_text_is_what_its_wrapper_writes(request, bind_answered, lookups,
     lookups["armed"] = True
     settings = {} if sandbox is None else {"sandbox": sandbox}
     assert text_of("codex", **settings) == written
+    assert "Nobody else can be written to right now." in written.splitlines()
 
 
 @pytest.mark.parametrize("override", [None, "true", "false"])
@@ -379,6 +373,7 @@ def test_opencodes_text_is_what_its_wrapper_writes(request, bind_answered, looku
     written = wrapper_text("opencode", monkeypatch, tmp_path)
     lookups["armed"] = True
     assert text_of("opencode", target="slot") == written
+    assert "Nobody else can be written to right now." in written.splitlines()
 
 
 @pytest.mark.parametrize("harness, mode", [("copilot", None), ("antigravity", "auto"),
@@ -394,18 +389,18 @@ def test_an_acp_launchs_text_is_what_its_wrapper_writes(request, bind_answered, 
     lookups["armed"] = True
     settings = {"target": "acp"} if mode is None else {"target": "acp", "mode": mode}
     assert text_of(harness, **settings) == written
+    assert "Nobody else can be written to right now." in written.splitlines()
 
 
 def test_a_terminal_launchs_text_is_what_its_wrapper_writes(request, bind_answered,
                                                             lookups, monkeypatch,
                                                             tmp_path):
-    """The terminal adapter binds asking for each message (`asks`), which needs a claim; the
-    roster's text names no row's `asks`, so the name is bound here without it."""
     daemon_for(request, tools=True)
     bound(bind_answered, "grok")
     written = wrapper_text("terminal", monkeypatch, tmp_path, harness="grok")
     lookups["armed"] = True
     assert text_of("grok", target="terminal") == written
+    assert "Nobody else can be written to right now." in written.splitlines()
     assert "mcp__comms" not in written
 
 
@@ -889,29 +884,6 @@ def test_a_preview_starts_no_process(serving, bind_answered, lookups, monkeypatc
                               ("opencode", {"target": "slot"}), ("pi", {}),
                               ("copilot", {"target": "acp"})):
         assert preview(harness, **settings) is not None
-
-
-@pytest.mark.parametrize("lead, directors", [(None, ()), ("boss", ()), ("boss", ("chief",))],
-                         ids=["no-lead", "lead", "lead-beside-a-director"])
-def test_the_own_row_with_steering_is_the_one_the_daemon_gives(rig, bind_answered, lead,
-                                                                directors):
-    from moxi_comms.client import DaemonClient, steering
-
-    fields = ("steered_by", "lead", "takes_steer", "steering_told")
-    previewed = start_preview.with_own_row(
-        {"bindings": []}, qualified=NAME, name=NAME, scope="global", adapter="claude-shim",
-        steered_by="director", lead=lead, directors=directors)
-    (row,) = previewed["bindings"]
-    bind_answered(name=NAME, global_=True, adapter="claude-shim",
-                  steering=steering("director", lead, list(directors)))
-    client = DaemonClient(daemon_socket()).connect()
-    try:
-        (bound_row,) = [b for b in client.call("agents")["bindings"]
-                        if b.get("qualified") == NAME]
-    finally:
-        client.close()
-    assert {k: row[k] for k in fields} == {k: bound_row[k] for k in fields}
-    assert row["lead"] == (lead if not directors else None)
 
 
 # ======================================== the launcher's own launches, previewed and run

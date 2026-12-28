@@ -5,8 +5,8 @@ rounds sends its Live tile, the lines with an open build, and the feed's items: 
 counted questions and decisions and the build events of the last day, each with its kind
 and its link to the Rounds page; a build that moves while Home is open gives the feed its
 new item with no reload. The open-side test checks clipping on Home with long round names
-and a full day's feed. The render test checks Home with the side closed and captures it
-once per shot run with `--ui-shots`."""
+and a full day's feed. The render test checks Home with the right side closed and the left
+open on four pinned rounds, and captures it once per shot run with `--ui-shots`."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from playwright.sync_api import expect
 import page_kit
 from moxi import modules
 from moxi_rounds import log, opening
-from page_kit import BUSY
+from page_kit import BUSY, SHUT, SMALL
 
 pytest.importorskip("moxi_ui.testing", reason="ui is not installed")
 
@@ -46,15 +46,17 @@ def _leave_out() -> list[str]:
     return [found.name for found in modules.scan() if found.name not in ONLY]
 
 
-def _home(shell, ui_contexts, width: int = 1440, *, right_open: bool = True):
+def _home(shell, ui_contexts, width: int = 1440, *, right_open: bool = True,
+          left_open: bool = False):
     context = ui_contexts(shell)
     context.add_init_script(FEEDS)
     page = context.pages[0]
     page.set_viewport_size({"width": width, "height": 900})
-    if not right_open:
+    if not right_open or left_open:
         page.goto("/m/ui/settings")
-        page.evaluate("""() => localStorage.setItem("moxi-ui-panels", JSON.stringify(
-          {left: {open: false, width: 280}, right: {open: false, width: 340}}))""")
+        page.evaluate("""([left, right]) => localStorage.setItem("moxi-ui-panels", JSON.stringify(
+          {left: {open: left, width: 280}, right: {open: right, width: 340}}))""",
+                      [left_open, right_open])
     page.goto("/m/ui/")
     pose = "docked" if right_open else "strip"
     expect(page.locator("#moxi-side-right")).to_have_attribute("data-pose", pose)
@@ -105,8 +107,12 @@ def test_a_board_with_no_round_shows_live_at_0_and_the_feed_s_empty_line(empty_s
 
 
 def test_the_side_shows_live_and_the_feed_s_questions_decisions_and_build_events(shell, ui_contexts):
-    status, board = shell.session().get("/m/rounds/api/rounds")
-    assert status == 200, board
+    def board():
+        status, value = shell.session().get("/m/rounds/api/rounds")
+        assert status == 200, value
+        return value if "rounds" in value else None
+
+    board = page_kit.wait_for(board, 60, what="rounds' first whole board")
     page = _home(shell, ui_contexts)
     sent = _last(page)
     live = sum(1 for one in board["rounds"] for line in one["lines"] if line.get("building"))
@@ -162,11 +168,18 @@ def _fill_the_day(rounds_dir) -> None:
 
 @pytest.fixture(scope="module")
 def full_shell(ui_shells):
-    """A shell of ui and rounds over `page_kit`'s rounds and a full day's feed."""
+    """A shell of ui and rounds over `page_kit`'s rounds and a full day's feed, with four
+    rounds pinned: one that waits on the operator, one in a check, one closed and one of
+    a long name."""
     shell = ui_shells(leave_out=_leave_out())
     with page_kit.under(shell):
         rounds_dir = page_kit.seed(page_kit.shell_home(shell) / "notes")
         _fill_the_day(rounds_dir)
+    session = shell.session()
+    for key in (BUSY, SMALL, SHUT, LONG):
+        status, _ = session.post("/m/ui/api/pin", {"act": "add", "kind": "round", "key": key,
+                                                   "label": key})
+        assert status == 200
     return shell
 
 
@@ -180,7 +193,9 @@ def test_home_with_the_right_side_open_over_a_full_day_cuts_off_no_text(
 
 
 @pytest.mark.render
-def test_home_renders_with_the_right_side_closed(full_shell, ui_contexts, ui_render):
-    page = _home(full_shell, ui_contexts, right_open=False)
+def test_home_renders_with_the_right_side_closed_and_the_pinned_rounds_open(
+        full_shell, ui_contexts, ui_render):
+    page = _home(full_shell, ui_contexts, right_open=False, left_open=True)
     _last(page)
+    expect(page.locator("#moxi-side-left moxi-rounds-round-pin .fact")).to_have_count(4)
     ui_render(page, module="ui")

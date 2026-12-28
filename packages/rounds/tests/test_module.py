@@ -222,3 +222,25 @@ def test_the_panel_feed_fills_home_s_right_side():
     assert refused == []
     [found] = [one for one in placed if one["name"] == "panel-feed"]
     assert found["element"] == "moxi-rounds-panel-feed"
+
+
+def test_the_round_pin_announces_the_kind_round_with_key_and_find():
+    snapshot = pytest.importorskip("moxi_ui.snapshot", reason="ui is not installed")
+    pin = module.COMPONENTS["round-pin"]
+    assert {key: pin[key] for key in ("script", "title", "contract", "place", "pin_kind",
+                                      "icon")} == {
+        "script": "round-pin.js", "title": "Rounds", "contract": 1, "place": "block",
+        "pin_kind": "round", "icon": "round"}
+    assert not {"home", "home_as", "panel"} & set(pin)
+    assert {name: one["type"] for name, one in pin["attributes"].items()} == {
+        "key": "string", "find": "string"}
+    web = importlib.resources.files("moxi_rounds") / "web"
+    assets = sorted(one.name for one in web.iterdir() if one.name.endswith(".js"))
+    assert "round-pin.js" in assets
+    assert '"moxi-rounds-round-pin"' in (web / "round-pin.js").read_text(encoding="utf-8")
+    placed, refused = snapshot.check_components("rounds", module.COMPONENTS, has_page=True,
+                                                assets=assets)
+    assert refused == []
+    [found] = [one for one in placed if one["name"] == "round-pin"]
+    assert (found["element"], found["pin_kind"], found["icon"]) == (
+        "moxi-rounds-round-pin", "round", "round")

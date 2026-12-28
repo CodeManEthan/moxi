@@ -17,7 +17,8 @@ import fake_codex
 import moxi_turns
 from conftest import write_config
 from moxi_dev.testing import toml_string
-from moxi_turns import codex_appserver, codex_hooks, codex_shell
+from moxi.doctor import Row
+from moxi_turns import codex_appserver, codex_hooks, codex_shell, codex_user
 from moxi_turns.codex import CodexHarness, rows
 from moxi_turns.procs import with_stdin
 from moxi_turns.endpoint import Endpoint
@@ -506,9 +507,58 @@ def test_a_program_that_is_not_there_refuses_the_host_and_fails_the_row(
     assert str(caught.value) == words
     row = _binary_row()
     assert (row.state, row.detail) == ("fail", words)
+    assert row.problem == "Turns cannot find the Codex program its settings name"
+    assert row.fix_words == (
+        "Correct codex.program in turns' settings, or clear it to use the codex on PATH")
+    assert row.fix == row.fix_words and row.fix_command is None
     caplog.set_level("INFO", logger="moxi.turns.codex.appserver")
     assert moxi_turns.codex_rate_limits() is None
     assert words in caplog.text
+
+
+def _quiet_hook_rows(monkeypatch):
+    """Keep the hook rows from asking Codex while the binary row is under test."""
+    monkeypatch.setattr(codex_user, "installed", lambda env=None: False)
+
+    def off(name):
+        return Row("turns", name, "off", "not this test")
+
+    monkeypatch.setattr(codex_user, "row", lambda *args, **kwargs: off("Codex hook"))
+    monkeypatch.setattr(codex_user, "run_row", lambda *args, **kwargs: off("Codex hook runs"))
+    monkeypatch.setattr(codex_user, "switch_row", lambda *args, **kwargs: None)
+
+
+@pytest.mark.parametrize(("kind", "problem", "fix"), [
+    ("native", "Turns knows no Codex program for this machine's processor", None),
+    ("executable",
+     "Codex was installed with npm, but the program it should start is missing",
+     "Install Codex again with npm"),
+    ("settings",
+     "Turns could not read its settings, so it cannot find the Codex program",
+     "make the file a readable TOML file, or remove it"),
+    ("other", "Turns could not find the Codex program", None),
+])
+def test_the_binary_row_names_which_fault_stopped_the_lookup(
+        monkeypatch, kind, problem, fix):
+    from moxi.config import ConfigError
+
+    def refuse(env=None):
+        if kind == "settings":
+            raise ConfigError(None, None, "cannot be read (permission denied)", fix)
+        if kind == "other":
+            raise RuntimeError("the lookup blew up")
+        if kind == "native":
+            raise codex_appserver.ProgramMissing(
+                "there is no known native Codex program for this npm wrapper")
+        raise codex_appserver.ProgramMissing(
+            "the native Codex executable is missing beside the wrapper")
+
+    _quiet_hook_rows(monkeypatch)
+    monkeypatch.setattr(codex_appserver, "program", refuse)
+    row = _binary_row()
+    assert row.state == "fail" and row.problem == problem
+    assert row.fix == fix and row.fix_command is None
+    assert row.fix_words == (fix if kind == "executable" else None)
 
 
 def test_a_relative_path_or_a_bare_name_not_on_path_is_not_a_program(turns_env, bare_path):

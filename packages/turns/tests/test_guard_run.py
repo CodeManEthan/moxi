@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from moxi.terminal import pasted_line
 from moxi_dev.testing import toml_string
 
 import moxi_turns
@@ -281,7 +282,7 @@ def test_a_break_lets_the_call_through_with_the_agents_line_and_a_record(rig, fn
     assert [(b.id, b.why, b.denied) for b in got.breaks] == [("t.b", why, False)]
     assert r.written() == [("record", f"guard t.b could not check a Bash call on claude "
                             f"({why}); the call ran unchecked", "guard:t.b",
-                            "moxi config set turns guards.run --remove /g/t.py")]
+                            ["moxi", "config", "set", "turns", "guards.run", "--remove", "/g/t.py"])]
 
 
 def module_pair(fn, **kw) -> tuple[Found, Found]:
@@ -424,7 +425,9 @@ def test_the_first_clean_judge_clears_a_record_an_earlier_endpoint_left(rig):
     assert r.written() == [("clear", "guard:t.c")]
 
 
-def test_records_reach_the_doctor(turns_env):
+@pytest.mark.parametrize("guard_path", [r"C:\Example\guards\mine.py", "/example/my guard.py"],
+                         ids=["backslashes", "space"])
+def test_records_reach_the_doctor(turns_env, guard_path):
     from moxi import doctor, paths
 
     state = {"fail": True}
@@ -433,7 +436,7 @@ def test_records_reach_the_doctor(turns_env):
         if state["fail"]:
             raise Boom("broken")
 
-    f = judged("real", fn)
+    f = replace(judged("real", fn), path=guard_path)
     runner = GuardRunner("claude", settings=lambda: ([], 3000),
                          load=lambda on: Loaded(on=(On(f, ("list",)),)))
     try:
@@ -444,7 +447,11 @@ def test_records_reach_the_doctor(turns_env):
         assert str(path).startswith(os.environ["MOXI_TURNS_STATE_HOME"])
         records = json.loads(path.read_text())
         assert "it raised Boom: broken" in records["guard:t.real"]["text"]
-        assert records["guard:t.real"]["fix"] == "moxi config set turns guards.run --remove /g/t.py"
+        assert records["guard:t.real"]["problem"] == "A guard could not check a call, so it ran unchecked"
+        assert records["guard:t.real"]["fix_words"] == "Turn the guard off"
+        command = ["moxi", "config", "set", "turns", "guards.run", "--remove", guard_path]
+        assert records["guard:t.real"]["fix_command"] == command
+        assert records["guard:t.real"]["fix"] == f"Turn the guard off. Run: {pasted_line(command)}"
         state["fail"] = False
         runner.ask(ToolCall("claude", "s", None, "Bash", input={"command": "x"}), ["t.real"])
         assert runner.flush(5)
@@ -653,7 +660,8 @@ def test_a_guard_on_by_its_sessions_function_alone_has_no_off_fix():
     assert _off_fix(Entry.of("mod.g", {"calls": ["Bash"]}, found=found,
                              by=("sessions",))) is None
     assert _off_fix(Entry.of("mod.g", {"calls": ["Bash"]}, found=found,
-                             by=("switch", "sessions"))) == "moxi config set mod mod.sw false"
+                             by=("switch", "sessions"))) == [
+                                 "moxi", "config", "set", "mod", "mod.sw", "false"]
 
 
 # -- on the Claude leg -------------------------------------------------------------------

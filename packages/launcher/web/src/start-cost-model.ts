@@ -1,5 +1,6 @@
 // The launcher routes own the figures and the package notes. This model keeps the
-// switch list and row order, words the answers, and sends one count at a time.
+// switch list and row order, words the answers, and sends one count at a time. A count
+// is asked with the list the switches show; where that list is null, the defaults' list.
 
 export interface StartLaunch {
   launch: Record<string, unknown>;
@@ -96,6 +97,11 @@ export function countAnswer(value: unknown): CountAnswer {
     return data as unknown as Count;
   }
   return failure(data);
+}
+
+/** The list a count is asked with. Null is the defaults' list, an empty one too. */
+export function countOff(own: OffList, defaults: readonly string[]): readonly string[] {
+  return own ?? defaults;
 }
 
 /** The whole list to save. Null inherits the defaults, while [] overrides them. */

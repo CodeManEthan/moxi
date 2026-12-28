@@ -441,8 +441,7 @@ def cmd_agents(args, ctx: Context) -> int:
     """`moxi comms agents`: who can be messaged.
 
     The text forms, with and without `--seats`, render the daemon's `agents` answer
-    through `roster_view.render_agents`, the function the session-start snapshot calls,
-    so the snapshot is this verb's text by construction; they stay on that answer.
+    through `roster_view.render_agents`.
     `--seats` adds the mail waiting for each name, which no API function carries.
 
     `--json` prints `api.roster_rows()`, the rows comms' page shows, as one object:

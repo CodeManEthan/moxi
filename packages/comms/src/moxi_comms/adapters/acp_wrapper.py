@@ -434,7 +434,8 @@ def plan(args, *, cwd: str | None = None, endpoint=None,
 def render_instructions(item: Launch, roster_info, *, form: str | None) -> str:
     """Layer one for an ACP launch, followed by the caller's instructions when given."""
     layer = codex_mod.wrapper_layer_one(
-        roster_info, item.comms_path, directors=item.agent.directors,
+        roster_info, item.comms_path, self_q=item.agent.qualified,
+        directors=item.agent.directors,
         policy_directors=item.agent.policy_directors, form=form,
         path_class=item.comms_path_class)
     if item.caller_instructions:

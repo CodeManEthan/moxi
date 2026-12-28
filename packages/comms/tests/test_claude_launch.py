@@ -1312,7 +1312,7 @@ def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
                           timeout=PROC_WAIT_S)
         env = claude_env(proc.pid)
         served = answer(env, "start")
-        assert shim_roster.LABEL in served
+        assert served.endswith(shim_roster.NO_PEERS)
         kill_adapter(rig, adapter)
         assert cf.adapter_gone(cf.read(sid))
         line = (f"comms: this session's comms adapter had stopped. A new one is "
@@ -1321,13 +1321,12 @@ def test_a_session_whose_adapter_is_gone_still_gets_layer_one_and_its_deltas(
             said = answer(env, "start")
             assert said.startswith(line + "\n\n"), said
             rest = said[len(line) + 2:]
-            assert shim_roster.LABEL in rest, "the roster snapshot"
-            assert rest.split(shim_roster.LABEL)[0] == served.split(shim_roster.LABEL)[0]
+            assert rest == served
 
             rig.shim(name="peer", global_=True)
             said = answer(env, "prompt")
             assert said.startswith(line + "\n"), said
-            assert said[len(line) + 1:] == (f"{shim_roster.DELTA_OPEN}peer [chosen] is "
+            assert said[len(line) + 1:] == (f"{shim_roster.DELTA_OPEN}peer is "
                                             f"now reachable{shim_roster.DELTA_CLOSE}")
     finally:
         release.touch()
