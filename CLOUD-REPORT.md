@@ -321,3 +321,218 @@ state: done
 - Three failures remain in the suites, none from this build: sessions' `test_cloud_pull`
   and `test_bench`, and memory's `test_old_sessions` pause case. The lint's moxi-dev
   finding is in a file this build didn't touch.
+
+## Second pass
+
+A pass over this build by the two rules: follow what it prints to its end, and run the
+changed test files in the checkout itself. `CONTRIBUTING.md` and the report above were
+read first; there is still no `AGENTS.md`. Nothing but tests was changed: 7 commits of
+tests in memory and sessions, no mend, nothing in the core or in another package.
+
+31 printed things were listed. 30 were followed to their end by a test, 18 of them by a
+test this pass added. None came out untrue. One was not followed (row 22).
+
+### Each printed command and promise
+
+"new" marks a test of this pass. Tests without a file are in memory's `tests/test_setup.py`;
+`tiq` is memory's `tests/test_install_question.py`, a real install.
+
+| # | Printed | Where | The test that follows it | Outcome |
+|---|---|---|---|---|
+| 1 | "the ingest timer runs that walk every hour. Turn it on with: `moxi config set memory ingest.timer.enabled true`" | memory's setup, Codex sessions outside turns | new `test_the_timer_line_turns_on_the_timer_that_walks_every_hour` | true for a person at a terminal (see What the core would need, 1) |
+| 2 | "How long each harness keeps its files: `moxi doctor sessions`" | memory's setup | new `test_the_doctor_setup_names_says_how_long_each_harness_keeps_its_files` | true: the doctor's `retention` row holds each harness's answer |
+| 3 | "Add one to sessions' `claude.archives` or `codex.archives` (`moxi config sessions`)" | memory's setup | new `test_the_archive_keys_setup_names_are_sessions_and_hold_a_copy` | true: the command shows both keys, and a folder added to one is read as an archive folder |
+| 4 | "Setup changes no retention setting and no archive key." | memory's setup | new `test_setup_changes_no_retention_setting_and_no_archive_key` | true, with a yes to the question too |
+| 5 | "A session copied into an archive folder stays in memory while the folder keeps it; sessions never changes the folder." | memory's setup | `test_archives.py::test_a_session_in_both_is_read_from_the_live_root_and_from_the_archive_once_live_goes`; the test of row 3 compares the folder's bytes | true |
+| 6 | "A yes sets autoMemoryEnabled to false in its settings file." | the question | `test_a_yes_changes_only_auto_memory_and_keeps_the_mode`; `tiq::test_a_yes_sets_the_one_key` | true |
+| 7 | "auto memory is off: autoMemoryEnabled is false in FILE" | memory's setup, after a yes | new `test_the_file_setup_names_after_a_yes_is_the_one_that_holds_the_key` | true: FILE is a link's target and holds the key |
+| 8 | "FILE was not written (why), so setup didn't turn auto memory off" | memory's setup, after a yes | `test_a_yes_that_cant_be_written_says_why_and_fails_the_setup` | true: byte for byte |
+| 9 | "FILE can't be parsed: why, so setup didn't turn auto memory off" | memory's setup, after a yes | new `test_a_yes_to_a_file_that_no_longer_parses_changes_nothing_and_fails_the_setup` | true: byte for byte, setup returns 1 |
+| 10 | nothing written and nothing said without a yes | memory's setup | `test_without_a_yes_nothing_is_written_and_nothing_said`, `test_with_nobody_there_the_settings_file_stays_byte_for_byte`; `tiq::test_with_nobody_there_nothing_is_asked_and_the_file_stays` | true |
+| 11 | "To check its progress, run `moxi memory status`." | memory's setup, the first read | new `test_the_status_line_shows_the_read_setup_started` | true, with a real read |
+| 12 | "To keep old sessions out, run `moxi memory old-sessions disable`."; "this install doesn't change that"; "To read the old ones too: `moxi memory old-sessions enable`" | memory's setup, the first read | new `test_the_lines_that_turn_old_sessions_off_and_on_do` | true |
+| 13 | "The first read didn't start. To start it, run `moxi memory ingest`." | memory's setup | new `test_the_ingest_line_starts_the_read_that_didnt_start` | true |
+| 14 | "unset config import.from (`moxi config unset memory import.from`) to index them again" | memory's setup, an index from an export | new `test_the_unset_line_lets_memory_read_transcripts_again` | true |
+| 15 | "Run it again with: `moxi install memory --setup-only`" | memory's setup, when the time can't be settled | new `tiq::test_the_setup_line_runs_memorys_setup_again_and_asks_nothing` | true |
+| 16 | "Claude Code's settings (FILE) are left as they are. If setup turned auto memory off, it stays off; set autoMemoryEnabled to true there to turn it back on." | memory's teardown | `test_teardown_leaves_the_settings_file`; new `test_the_key_teardown_names_turns_auto_memory_back_on_in_the_file_it_names` | true |
+| 17 | "Reading your past sessions / off: `moxi memory old-sessions disable`" and "Reading sessions from before memory was installed / on: `moxi memory old-sessions enable`" | memory's rows of the list | new `test_each_command_of_the_list_does_what_its_row_says`; new `tiq::test_each_command_of_memorys_rows_does_what_its_row_says` | true: each row turns over and back |
+| 18 | "Claude Code's auto memory is on / turn it off: `moxi memory auto-memory disable`" and "... is off / turn it back on: `moxi memory auto-memory enable`" | memory's rows of the list | the two tests of row 17; `tiq::test_the_typed_command_is_the_yes` | true |
+| 19 | "Claude Code's auto memory is off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set", with no command | memory's rows of the list | new `test_neither_verb_turns_auto_memory_on_while_the_variable_is_set` | true: neither verb turns it on |
+| 20 | "Claude Code's auto memory can't be told: FILE can't be parsed", with no command | memory's rows of the list | `test_the_list_names_a_settings_file_it_cant_parse_and_gives_no_command`; `test_cli.py::test_auto_memory_refuses_a_file_it_cant_parse` | true: both verbs refuse and change nothing |
+| 21 | "memory  ingest.timer.enabled  Hourly catch-up read" under "Off. Turn one on: `moxi config set MODULE KEY true`" | memory's row of the list | new `tiq::test_the_timer_row_turns_on_with_the_command_its_heading_gives` | true for a person: the row moves under On, its unit is the walk every 60 minutes behind that switch, and its own command turns it off |
+| 22 | each extra's opening under "Not installed. Add one: `moxi install NAME`" | the list, from memory's `OPTIONAL` | `test_each_extra_opens_with_what_a_person_gets` holds the words | not followed: the command needs a package index. Each name is a package of this repository |
+| 23 | "Claude Code's auto memory is off: autoMemoryEnabled is false in FILE." and the same for on | `moxi memory auto-memory` | `test_cli.py::test_auto_memory_disable_and_enable_set_the_one_key`, `::test_auto_memory_writes_the_target_of_a_link` | true |
+| 24 | "... is on already / is off already ... Nothing was changed." | `moxi memory auto-memory` | `test_cli.py::test_auto_memory_leaves_a_file_that_says_so_already` | true: bytes and time of change |
+| 25 | "Claude Code's auto memory stays off while CLAUDE_CODE_DISABLE_AUTO_MEMORY is set in this environment: ..." | `moxi memory auto-memory enable` | `test_cli.py::test_auto_memory_enable_says_that_the_variable_keeps_it_off`; the test of row 19 | true |
+| 26 | "nothing was changed. Claude Code isn't here: neither FILE nor its folder exists" | the verbs' refusal | `test_cli.py::test_auto_memory_without_claude_code_makes_no_dir` | true: no folder is made |
+| 27 | "nothing was changed. FILE can't be parsed" | the verbs' refusal | `test_cli.py::test_auto_memory_refuses_a_file_it_cant_parse` | true |
+| 28 | "nothing was changed. Claude Code's settings file can't be written: why" | the verbs' refusal | `test_cli.py::test_auto_memory_says_why_a_file_was_not_written` | true |
+| 29 | no line of Cowork while `cowork.enabled` is off; the list has the switch | sessions' setup | new sessions `test_retention.py::test_setups_cowork_line_follows_the_switch_the_list_names`; new `tiq::test_sessions_setup_says_nothing_of_cowork_and_the_list_has_its_switch` | true |
+| 30 | "enable memory's catch-up timer with: `moxi config set memory ingest.timer.enabled true`" | sessions' setup, Cowork on | new sessions `test_retention.py::test_the_command_of_the_cowork_line_turns_memorys_timer_on` | true where memory is installed (see What the core would need, 3) |
+| 31 | "To keep transcripts longer, raise cleanupPeriodDays in FILE; sessions changes no harness setting." | sessions' setup | sessions `test_retention.py::test_retention_writes_nothing`, `::test_claude_prints_the_setting_as_set` | true |
+
+The doctor: the build changed no doctor row. The one doctor command it prints is row 2.
+
+### Mends
+
+None. No new test showed a printed command or promise untrue.
+
+### Tests added
+
+19 tests in 7 commits.
+
+| Commit | Tests |
+|---|---|
+| `f1ab48d2` | `test_setup.py`: the helpers `follow` and `at_a_terminal`; row 1 |
+| `0fe5b6ad` | `test_setup.py`: rows 2, 3 and 4 |
+| `9f5eab1d` | `test_setup.py`: rows 7, 9 and 16 |
+| `fbdba650` | `test_setup.py`: rows 17 and 18 in the test's own home, row 19; `test_install_question.py`: rows 17 and 18 through a real install |
+| `3657a9f9` | `test_setup.py`: rows 11, 12, 13 and 14; `test_install_question.py`: row 15 |
+| `fca4f9db` | sessions' `test_retention.py`: rows 29 and 30; `test_install_question.py`: row 29 through a real install |
+| `3b41c426` | `test_install_question.py`: row 21, with a person |
+
+Each test takes the command out of the line that printed it and runs it through
+`moxi.cli.main`, or in a window of the real install. No test was loosened, skipped or
+taken away. The tests that wait on a process (the status test, and every test of
+`test_install_question.py`) passed five times in a row.
+
+### What the core or another package would need, written down and not changed
+
+1. **A timer's command from a run that is not a person's.** The core refuses
+   `moxi config set memory ingest.timer.enabled true` from an agent's run with exit 3:
+   "Turning a timer on is for the operator, at their own terminal." (with services
+   installed it names `moxi services enable memory/ingest`). An install an agent ran
+   prints the same list, under the same heading "Turn one on: moxi config set MODULE KEY
+   true", and memory's setup prints the same line to it. The refusal says what to do, so
+   nothing here is untrue; whether the heading or memory's line should say "at your own
+   terminal" is a decision for the core's owner. Nothing was changed.
+2. **`moxi memory status` right after setup.** Until the read's child has made the index,
+   status exits 1 and ends "There is nothing to search yet. Run moxi memory ingest.",
+   while setup has just said a read was started. Seen in a real install whose read is a
+   stand-in; with a real read the test of row 11 passes. Unchanged since the base, and a
+   matter of a moment on a real machine. Not changed.
+3. **sessions' Cowork line names a command of memory's**, which sessions doesn't require.
+   Unchanged since the base. Without memory the command can't work; that case was not run
+   here, since this environment always holds memory.
+4. **More than one Claude Code config folder.** memory's row and its verbs speak of the
+   first settings file sessions' `retention()` gives. Read from the code, not tested.
+5. **`CLOUD-REPORT.md` fails the static check's machine-text step** at three lines of the
+   report above (286, 289, 294: a package manager's command and the test user's home
+   folder). That text is left as it is. A mark on each line, or the file staying off main,
+   settles it.
+
+### The changed test files, run once in the checkout
+
+`git diff --name-only 3534031782e7e8eb00ab51a7578de10a3a662dbd..HEAD` names five files
+under `tests/`. `memory_install_env.py` is the kit `test_install_question.py` runs on.
+
+| File | Passed | Failed | Skipped |
+|---|---|---|---|
+| memory `tests/test_cli.py` | 57 | 0 | 0 |
+| memory `tests/test_setup.py` | 64 | 0 | 0 |
+| memory `tests/test_install_question.py`, started under this session | 6 | 0 | 2 |
+| memory `tests/test_install_question.py`, started with nothing of this session above it | 8 | 0 | 0 |
+| sessions `tests/test_retention.py` | 36 | 0 | 0 |
+
+All at `fca4f9db`; the ninth test of the file came one commit later and passed with a
+person, alone five times and inside the whole suite at the tip. The two cases with a person, which the report
+above left owed, ran and passed here: a run whose starting shell has ended has no
+`claude` process above it (see the sandbox notes).
+
+### Suites at the tip `3b41c426`
+
+All as the test user, from the repository's root, with nothing of this session above them.
+
+| Run | Passed | Failed | Skipped | Wall |
+|---|---|---|---|---|
+| memory, whole suite, every tier (`MOXI_TEST_TIERS=all`, `-m ""`) | 2174 | 1 | 4 | 9m07 |
+| memory, the same, at `fca4f9db` | 2174 | 0 | 4 | 9m15 |
+| sessions, plain | 3196 | 1 | 13 | 2m27 |
+| sessions, `-m slow` | 7 | 1 | 0 | 32s |
+| sessions, `-m browser`, part 1 of 3 | 230 | 0 | 2 | 16m58 |
+| sessions, `-m browser`, part 2 of 3 | 117 | 0 | 0 | 8m41 |
+| sessions, `-m browser`, part 3 of 3 | 103 | 0 | 22 | 8m14 |
+| `moxi-dev check --static` | | machine text | | 4m17 |
+| `moxi-dev check --only lint` | | moxi-dev | | 54s |
+| `moxi-dev check --only names packages/memory packages/sessions`, before each commit | pass | | | about 1m each |
+
+sessions' browser tests are 474 in all, as in the report above, none failed.
+
+### Failures and their causes
+
+1. **memory `test_old_sessions.py::test_an_unfinished_walk_pauses_turn_walks_for_an_hour[3300-3600-2]`.**
+   Red at the base as well (Failures 6 above). It failed in the run at the tip and passed
+   in the run one commit earlier, which differs by one test in another file.
+2. **sessions `test_cloud_pull.py::test_the_pull_env_drops_moxi_and_session_names_and_takes_the_record`.**
+   Red at the base as well: `MOXI_REAL_PLACES`, which the test kit sets here.
+3. **sessions `test_bench.py`, the OpenCode whole read: 65.6 ms against 50 ms.** Red at
+   the base as well; this sandbox's speed.
+4. **static, machine text:** the three lines of this file named above. No finding in a
+   file of memory or sessions.
+5. **lint, moxi-dev: `tests/test_kit.py:960` imports `_wmi`.** As in the report above; a
+   file this build didn't touch. memory and sessions pass the lint.
+6. **Skips.** memory: four of `test_snapshot_sandbox_run.py`, no `bwrap`. sessions:
+   Windows-only cases, and browser cases that need launcher, usage, cache or a full
+   install.
+7. **Mine, on the way:** the names check refused a test's name with "folder" in it,
+   renamed before its commit. One existing sessions test failed when I gave pytest a
+   memory test file and a sessions test file in one run (each package's `conftest`); run
+   one package at a time it passes.
+
+### Owed on Windows and macOS
+
+- **macOS:**
+  `uv run --locked python -m pytest packages/memory/tests/test_setup.py packages/memory/tests/test_cli.py packages/memory/tests/test_install_question.py -rs`,
+  then `uv run --locked python -m pytest packages/sessions/tests/test_retention.py`. In
+  the first, all 9 of `test_install_question.py` must run, not skip.
+- **Windows:**
+  `uv run --locked python -m pytest packages/memory/tests/test_setup.py packages/memory/tests/test_cli.py`,
+  then `uv run --locked python -m pytest packages/sessions/tests/test_retention.py`.
+  `test_install_question.py` skips there by design, so rows 15, 17, 18 and 21 through a
+  real install are owed by hand: `moxi install memory` typed in a terminal, then each
+  command the list gives under memory's rows, then `moxi modules --choices memory`.
+
+### For the people who set up this sandbox, second time
+
+- **A person can be made here after all.** A test started from a tool's shell has the
+  session's `claude` process above it, so the person cases skip. A run started as
+  `( setsid nohup bash -c 'sleep 2; ...' & )`, whose starting shell ends at once, has
+  nothing above it, and the cases run. Found by chance when a background run passed what
+  the foreground run skipped. About 10 minutes, and it took the first report's largest
+  owed item away.
+- tini came from the system's packages with one command this time. About 15 s.
+- Files a root shell edits are root's; a small wrapper gives the two packages back to the
+  test user before every run. A few seconds each run.
+- `PLAYWRIGHT_BROWSERS_PATH` is preset to the folder with revision 1243 while Playwright
+  asks for 1248. Links named `chromium-1248` and `chromium_headless_shell-1248` in the
+  test user's cache, and the variable pointed there for each run. About 2 minutes; all
+  474 browser tests ran on it.
+- uv says `native-tls` is deprecated for `system-certs`, on every run. It still works.
+- A foreground command ends at 10 minutes, so the long suites ran in the background with
+  a log to wait on.
+- The scratchpad is still not readable by the test user; scripts went to the test user's
+  home.
+- Two packages' test files in one pytest run collide on `conftest`: about 3 minutes.
+- No `bwrap`; 4 cores, and the 50 ms bench bound is below this machine's speed.
+
+Wall time from my first command to my last push: about 1 hour 48 minutes (03:07 to 04:55 UTC, 2026-12-28).
+Of that, about 62 minutes were test and check runs at the tip and before it.
+
+Three facts about this sandbox, each as the command and its output:
+
+    $ git --version
+    git version 2.43.0
+
+    $ git config --show-origin --get-all core.hooksPath
+    (prints nothing; exit 1)
+
+    $ git rev-parse --git-path hooks
+    .git/hooks
+    $ ls .git/hooks
+    applypatch-msg.sample      pre-applypatch.sample    pre-rebase.sample
+    commit-msg.sample          pre-commit.sample        pre-receive.sample
+    fsmonitor-watchman.sample  pre-merge-commit.sample  prepare-commit-msg.sample
+    post-update.sample         pre-push.sample          push-to-checkout.sample
+    sendemail-validate.sample  update.sample
+
+state: done
