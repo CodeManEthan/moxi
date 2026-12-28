@@ -148,17 +148,57 @@ def test_one_row_per_harness_and_ok_when_the_help_matches():
     assert set(rows) == {"asking.claude", "asking.codex", "asking.grok", "asking.muse",
                          "asking.opencode", "catalog.antigravity", "catalog.claude", "catalog.codex",
                          "catalog.copilot", "catalog.grok", "catalog.muse",
-                         "catalog.opencode", "catalog.pi", "queue",
+                         "catalog.opencode", "catalog.pi", "memory cap", "queue",
                          "queue.path", "relaunch.fallback", "scratch", "usage.store"}
     assert all(row.module == "launcher" for row in rows.values())
     assert all(row.state == "ok" for name, row in rows.items()
-               if name not in ("asking.muse", "queue", "queue.path", "usage.store"))
+               if name not in ("asking.muse", "memory cap", "queue", "queue.path", "usage.store"))
     assert rows["queue"].state == rows["queue.path"].state == "off"
     assert rows["catalog.codex"].detail == (
         "the catalog matches codex --help and codex exec --help and "
         "moxi-turns-acp-host --help (codex 2.1.314)")
     assert rows["catalog.muse"].detail == ("the catalog matches muse --help and muse exec "
                                            "--help and muse acp --help (muse 2.1.314)")
+
+
+@pytest.mark.parametrize("reserve_mib", [0, 4096])
+def test_both_doctors_suggest_the_same_memory_limit(monkeypatch, reserve_mib):
+    slots_doctor = pytest.importorskip("moxi_slots.doctor")
+    monkeypatch.setattr(slots_doctor.support, "system", lambda: slots_doctor.support.LINUX)
+    suggested_cap = proc.suggested_cap
+    # Supply a capping backend to the real calculator without probing the test machine.
+    system = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(proc, "suggested_cap",
+                        lambda: suggested_cap(total_mib=32 * 1024, system=system))
+    config.set_value("moxi", "memory_gate.reserve_mib", reserve_mib, by="test")
+
+    for row, kind in ((doctor.memory_cap_row(), "session"),
+                      (slots_doctor.memory_cap_row(), "pane")):
+        assert row.state == "off"
+        assert "5632 MiB, and 3072 MiB of swap" in row.detail
+        assert ("queue jobs may wait for it" in row.detail) == bool(reserve_mib)
+        assert f"moxi config set {row.module} memory.{kind}_max_mib 5632" in row.fix
+        assert f"moxi config set {row.module} memory.{kind}_swap_mib 3072" in row.fix
+
+
+def test_launcher_doctor_explains_an_unavailable_memory_limit(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap",
+                        lambda: proc.SuggestedCap(None, None, 8192, "no systemd user manager"))
+    row = doctor.memory_cap_row()
+    assert row.state == "off"
+    assert row.detail == "No session memory limit can be made here (no systemd user manager)."
+    assert row.fix is None
+
+
+def test_launcher_doctor_shows_the_configured_memory_limit(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap", lambda: proc.SuggestedCap(5632, 3072, 32768))
+    config.set_value("launcher", "memory.session_max_mib", 4096, by="test")
+    config.set_value("launcher", "memory.session_swap_mib", 2048, by="test")
+    row = doctor.memory_cap_row()
+    assert row.state == "ok"
+    assert "4096 MiB and 2048 MiB" in row.detail
+    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert row.fix is None
 
 
 def test_usage_store_warns_when_the_queue_observed_another_store(monkeypatch):
@@ -585,7 +625,7 @@ def test_the_row_follows_the_harness_rows_when_cache_is_there(monkeypatch, log):
                      "catalog.opencode", "catalog.pi", "asking.claude",
                      "asking.codex", "asking.grok", "asking.muse",
                      "asking.opencode", "queue",
-                     "queue.path", "relaunch.fallback", "scratch", "usage.store",
+                     "queue.path", "relaunch.fallback", "memory cap", "scratch", "usage.store",
                      "keep-warm.timer", "session.clock"]
 
 

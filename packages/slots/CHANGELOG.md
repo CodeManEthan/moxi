@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `moxi doctor slots` suggests a pane memory limit where slots can enforce it.
 - `moxi slots show` explains a capped pane's end when the system journal names
   its process or scope. An end at the pane's limit names `memory.pane_max_mib`.
 

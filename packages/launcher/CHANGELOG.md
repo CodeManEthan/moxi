@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi doctor launcher` suggests a session memory limit and explains how it affects
+  the queue when the memory gate is on.
 - Show which launches and queue jobs ended at a memory limit, and list up to three
   recent processes killed at a launch's own limit.
 - Start text and the start count show only the seat's own waiting handoff.

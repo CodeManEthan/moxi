@@ -145,6 +145,7 @@ from typing import Any
 
 from moxi import harnesses as harness_table, modules, proc, units
 from moxi import times
+from moxi.config import ConfigError
 from moxi.doctor import Row
 from moxi.store import StoreError
 
@@ -153,6 +154,7 @@ from . import accounts
 from . import cachetimers
 from . import catalog
 from . import firing
+from . import jobcap
 from . import joiner
 from . import keepwarm
 from . import live
@@ -438,6 +440,31 @@ def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
     return f"; your launch defaults do the same ({', '.join(same)})" if same else ""
 
 
+def memory_cap_row() -> Row:
+    name = "memory cap"
+    try:
+        reserve_mib = proc.cap_policy().reserve_mib
+        suggestion = proc.suggested_cap()
+        figures = jobcap.figures(jobcap.SESSION)
+    except (ConfigError, OSError, ValueError) as exc:
+        return Row(MODULE, name, "warn", f"Session memory limits could not be checked. {exc}")
+    gate = (" With the queue's memory gate on, each session also holds the part of its "
+            "limit it doesn't use, and queue jobs may wait for it." if reserve_mib > 0 else "")
+    if suggestion.max_mib is None:
+        return Row(MODULE, name, "off",
+                   f"No session memory limit can be made here ({suggestion.why}).{gate}")
+    suggested_words = (f"For this computer: {suggestion.max_mib} MiB, "
+                       f"and {suggestion.swap_max_mib} MiB of swap.{gate}")
+    if figures.on and figures.max_mib:
+        return Row(MODULE, name, "ok",
+                   f"Sessions have a configured memory limit of {figures.max_mib} MiB and "
+                   f"{figures.swap_mib} MiB of swap. {suggested_words}")
+    return Row(MODULE, name, "off", f"Sessions have no memory limit. {suggested_words}",
+               fix_words=f"Turn it on with `moxi config set {MODULE} {figures.max_key} "
+                         f"{suggestion.max_mib}`, then `moxi config set {MODULE} "
+                         f"{figures.swap_key} {suggestion.swap_max_mib}`")
+
+
 def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
     """Every row the launcher adds to `moxi doctor`. The scratch scan runs beside the
     harnesses' help reads. `read` stands in for running the harness in tests."""
@@ -461,6 +488,7 @@ def rows(read: catalog.Reader | None = None) -> Iterator[Row]:
         yield aside_row
     yield queue_path_row()
     yield relaunch_fallback_row()
+    yield memory_cap_row()
     scratch_ready = scan.done()
     if scratch_ready:
         yield scan.result()

@@ -3156,6 +3156,11 @@ says so.
 
 ## Memory limits and how a launch ended
 
+`moxi doctor launcher` suggests memory and swap limits for sessions on this computer
+and gives the commands to set them. If the computer cannot limit a session, the
+doctor gives the reason. When `memory_gate.reserve_mib` is positive, the doctor
+explains how a capped session's unused limit can make queue jobs wait.
+
 When a Linux launch has its own scope, `moxi launcher show` reads the system journal
 for up to three recent processes killed at the scope's memory limit, even while the
 launch is running. It gives the process names and times. A record for the launch's
