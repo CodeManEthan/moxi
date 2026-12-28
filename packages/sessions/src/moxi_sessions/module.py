@@ -114,6 +114,9 @@ SEGMENT = None
 # are kept too, since no transcript holds them; the core's doctor checks that store.
 ANNOUNCES = 1
 STORES = {
+    "older-sessions": {"root": "state", "path": "archived.db", "kind": "sqlite",
+                       "private": True, "retention": "keep", "rebuildable": True,
+                       "lazy": True},
     "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
                      "private": True, "retention": "keep", "rebuildable": False,
                      "lazy": True},

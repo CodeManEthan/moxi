@@ -540,8 +540,10 @@ def test_proc_carries_the_cap_names_and_loads_them_at_first_use():
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           check=True)
     assert done.stdout.split() == ["False", "True"]
-    for name in ("Cap", "CapError", "CapPlan", "HeldCap", "Policy", "Reaped", "cap_plan",
-                 "cap_policy", "capped_argv", "capped_here", "reap"):
+    for name in ("Cap", "CapError", "CapPlan", "HeldCap", "KillLog", "MemoryKill",
+                 "MemoryKills", "Policy", "Reaped", "SuggestedCap", "cap_plan",
+                 "cap_policy", "capped_argv", "capped_here", "memory_kills", "reap",
+                 "suggested_cap"):
         assert name in proc.__all__ and getattr(proc, name) is not None
     with pytest.raises(AttributeError):
         proc.no_such_name  # noqa: B018 -- the attribute read is the test
@@ -566,3 +568,60 @@ def test_pass_fds_on_windows_is_refused(monkeypatch):
     monkeypatch.setattr(proc, "_WINDOWS", True)
     with pytest.raises(ValueError, match="POSIX only"):
         proc.spawn(["true"], pass_fds=(5,))
+
+
+# -- the figure to suggest ---------------------------------------------------------------
+
+@pytest.mark.parametrize(("total_mib", "max_mib", "swap_max_mib"), [
+    (31744, 5632, 3072),        # 32 GB as the system counts it
+    (32768, 5632, 3072),
+    (16384, 4096, 2048),
+    (7821, 4096, 2048),         # 8 GB
+    (2048, 4096, 2048),         # the least, whatever the machine
+    (24576, 4096, 2048),        # a sixth is the least exactly
+    (24577, 4608, 2560),
+    (65536, 11264, 5632),
+    (131072, 22016, 11264),
+])
+def test_the_suggested_figure_is_a_sixth_at_least_4_gib_in_steps_of_512(
+        tmp_path, total_mib, max_mib, swap_max_mib):
+    found = proc.suggested_cap(total_mib=total_mib, system=fake_system(tmp_path))
+    assert found == proc.SuggestedCap(max_mib, swap_max_mib, total_mib)
+    assert max_mib % 512 == 0 and swap_max_mib % 512 == 0
+
+
+def test_windows_is_suggested_the_same_figure(tmp_path):
+    system = fake_system(tmp_path, platform="win32", tools=False)
+    assert proc.suggested_cap(total_mib=31744, system=system) == proc.SuggestedCap(
+        5632, 3072, 31744)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_where_no_job_cap_can_be_made_nothing_is_suggested_and_it_says_why(
+        tmp_path, platform):
+    system = fake_system(tmp_path, platform=platform, tools=False)
+    found = proc.suggested_cap(total_mib=31744, system=system)
+    assert (found.max_mib, found.swap_max_mib, found.total_mib) == (None, None, 31744)
+    assert found.why == _cap.cap_plan(JOB, system=system).why
+    assert found.why.startswith("no job-scope backend (no scope: ")
+
+
+def test_the_machines_memory_is_read_where_none_is_given(tmp_path, monkeypatch):
+    meminfo = tmp_path / "meminfo"
+    meminfo.write_text("MemTotal:       32506268 kB\nMemFree:  1 kB\n")
+    system = fake_system(tmp_path)
+    assert _cap._total_mib(system, meminfo) == 31744
+    meminfo.write_text("MemFree:  1 kB\n")
+    with pytest.raises(OSError, match="has no MemTotal line"):
+        _cap._total_mib(system, meminfo)
+    with pytest.raises(OSError):
+        _cap._total_mib(system, tmp_path / "none")
+    # This machine's own figure, read for real on each system.
+    found = proc.suggested_cap()
+    assert found.total_mib > 0
+    if found.max_mib is not None:
+        assert found.max_mib >= 4096 and found.max_mib >= found.total_mib // 6
+        assert found.swap_max_mib * 2 >= found.max_mib
+    else:
+        assert found.swap_max_mib is None and found.why
+

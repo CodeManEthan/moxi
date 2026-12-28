@@ -5,8 +5,8 @@
 /** The event the Settings page sends once an answer or a save may have changed the count. */
 export const REVIEW_EVENT = "moxi-install-choices";
 
-/** The review's answer: how many install choices are unanswered, and the first module
- * holding one in the Settings list's order. */
+/** The route counts choices that are neither answered nor settled and names the first
+ * module holding one in the Settings list's order. */
 export interface Review {
   count: number;
   module: string | null;

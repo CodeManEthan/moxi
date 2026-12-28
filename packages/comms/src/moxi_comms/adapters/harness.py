@@ -443,6 +443,7 @@ class HarnessAdapter:
         said once per exception type, and the loop carries on at its next backoff: no
         exception ends the thread."""
         delays = self._backoff or backoff_delays()
+        own_claim_retry = binding.OwnClaimRetry()
         while not self._stop.is_set():
             try:
                 if self.offline and self.claims.may_register():
@@ -453,17 +454,21 @@ class HarnessAdapter:
                         if not self.claims.may_register():
                             continue
                         self.connect_daemon()
+                        own_claim_retry.reset()
                         delays = self._backoff or backoff_delays()
                         self._supervisor_error = None
                         self.status_sink("comms online: reconnected to the delivery "
                                          "daemon.")
                     except DaemonError as exc:
                         holder = (exc.data.get("holder") or {}).get("qualified")
-                        if exc.refused and holder == self.agent.qualified:
-                            # A name held by another connection: a claim this adapter
-                            # has held is gone for good (standby); a launch waits.
+                        retry = own_claim_retry.on_refused(exc, ever_held=self.claims.ever_held)
+                        if (exc.refused and holder == self.agent.qualified
+                                and retry != binding.RETRY_OWN_CLAIM):
                             self.claims.name_refused(holder)
-                        self.log.warning("daemon reconnect failed: %s", exc)
+                            if retry == binding.OWN_CLAIM_EXPIRED:
+                                self.log.warning("%s", binding.OWN_CLAIM_STILL_HELD)
+                        if retry is None:
+                            self.log.warning("daemon reconnect failed: %s", exc)
                         self._stop.wait(next(delays))
                         continue
                     except (DaemonOffline, ConfigError) as exc:

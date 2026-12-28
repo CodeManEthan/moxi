@@ -59,7 +59,8 @@ ASSIGNED = {
     ("seat", "Role"): {"agent", "lead_fleet"},
     ("seat", "Comms"): {"identity", "scope", "director", "takes_policy_directors",
                         "steered_by", "comms_tools", "posture"},
-    ("seat", "Instructions"): {"instructions", "instructions_file", "start_text_off"},
+    ("seat", "Instructions"): {"instructions", "instructions_file", "start_text_off",
+                               "writing_skill"},
     ("seat", "Name & notes"): {"name", "native_name", "notes_dir", "title"},
     ("seat", None): {"handoff", "handoff_to", "instruction_files", "read_claude_code",
                      "steps", "subagent_depth"},
@@ -194,6 +195,7 @@ LABELS = {
     "usage_state_home": "Usage state root",
     "variant": "Effort / reasoning",
     "warn_at": "Warn at context mark",
+    "writing_skill": "Writes in my name",
     # keep-sorted end
 }
 

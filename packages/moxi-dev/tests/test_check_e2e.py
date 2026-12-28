@@ -114,7 +114,8 @@ def test_the_check_syncs_its_own_env_and_runs_the_picked_suites(workspace, capsy
     git(workspace, "add", "-A")
     git(workspace, "commit", "-q", "-m", "more")
     git(workspace, "branch", "mark")
-    (workspace / "packages/high/tests/test_it.py").write_text("def test_no():\n    assert 0\n")
+    (workspace / "packages/high/tests/test_it.py").write_text(
+        'def test_no():\n    assert not "low"\n')
     git(workspace, "add", "-A")
     git(workspace, "commit", "-q", "-m", "break high")
     assert check.main(["--base", "mark"]) == 1
@@ -123,6 +124,15 @@ def test_the_check_syncs_its_own_env_and_runs_the_picked_suites(workspace, capsy
             "release pass | pronouns pass | machine pass | times pass | reads pass | stamps none | web none | "
             "sync pass | starts pass | lint none | high fail ") \
         in line, line
+    assert line.endswith("exit 1")
+
+    git(workspace, "branch", "reader-base")
+    (workspace / "packages/low/tests/test_added.py").write_text(UNDER_WORKERS)
+    assert check.main(["--base", "reader-base", "--target", "reader-base"]) == 1
+    out = capsys.readouterr().out
+    assert "reader high/tests/test_it.py reads low via distribution" in out
+    line = out.strip().splitlines()[-1]
+    assert "packages: low |" in line and "| readers: high fail " in line, line
     assert line.endswith("exit 1")
 
 

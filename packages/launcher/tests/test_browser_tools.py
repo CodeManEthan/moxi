@@ -269,6 +269,7 @@ def test_a_line_keeps_to_one_row_wide_two_in_the_narrow_box_and_three_phone_wide
         ui_shell, ui_contexts, seeded, size, left, right):
     made = _desk(seeded)
     page = ui_contexts(ui_shell, viewport=size).pages[0]
+    kit.close_home_left(page)
     _open(page)
     claim = f"claude/{made['plan'][1]}"
     _facts(page, [{"key": claim, "work": {"text": "billing export", "href": "/m/rounds/"},

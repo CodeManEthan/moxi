@@ -2,8 +2,21 @@
 
 ## Unreleased
 
+- The doctor's rows for Codex, OpenCode, Grok and Pi say what is wrong in one sentence.
+  Where one command repairs it, that command is separate from the words. A policy that
+  lets Grok run managed hooks only still has no command: the words say to ask whoever
+  manages the policy. A Codex config file on record that cannot be read is named in the
+  words, with the install command left out, because the file has to be readable first.
+  An unreadable turns setting keeps that error's own fix beside the sentence.
+- The Grok hook setup message explains that Grok asks about new folders when you run
+  it by hand. Moxi's terminal, slot and headless launches trust new folders for one run.
 - A new install turns on the removal guard without asking. Updates keep your guard
   settings. The install list names the harnesses with turns' hooks in place.
+- The doctor describes turns' warnings and failures in plain language and shows repair
+  commands separately from the steps in words. Guard repair commands keep paths with
+  spaces or backslashes intact. The module's short line is
+  `drives a session's turns on any harness`.
+
 - Interface 18 takes the launch's harness as a required argument to
   `rounded_tokens(chars, harness)` and uses it throughout the start estimate.
 - The doctor runs harness probes side by side and shares version and plugin-list

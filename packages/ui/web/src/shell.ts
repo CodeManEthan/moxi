@@ -9,7 +9,7 @@
 // the phone it hides Settings, which only the desk reaches, and its signed-out notice
 // links to the gateway's sign-in page. Every move off the panel runs through the gate
 // (`hold-model.ts`), so a page that holds is asked first.
-// At the desk, while some module's install choice is unanswered, one line before the page
+// At the desk, while some module's install choice waits for review, one line before the page
 // says how many and links to the Settings page's first module holding one
 // (`review-model.ts`); it follows the band when the band is shown. It is read at the start,
 // when the modules change, when the browser signs in again, and on the Settings page's
@@ -120,7 +120,7 @@ export interface ShellDeps {
   setNavigator(fn: (module: string, route: string) => void): void;
   /** The gate every move off the panel runs through, and a page's hold on it. */
   gate: Gate;
-  /** The unanswered install choices (`GET /m/ui/api/settings/review`); null when the read
+  /** The install choices due for review (`GET /m/ui/api/settings/review`); null when the read
    * gave nothing the shell can use. */
   review(): Promise<Review | null>;
 }

@@ -8,7 +8,8 @@ its own: one bounded state file holding an ended Claude Code shell's output tail
 because Claude Code can clean that temporary output file before its transcript; the
 upload store, the sessions a user uploaded from export files (see [Uploads](#uploads));
 one short line for each session another module describes (see
-[A session's description](#a-sessions-description)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
+[A session's description](#a-sessions-description)); an index of older sessions (see
+[Archive folders](#archive-folders)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
 [Cloud sessions](#cloud-sessions)). It
 leaves what a record or a miss means to the caller.
 
@@ -902,6 +903,20 @@ Setup prints each archive folder and whether it answers now; `moxi doctor sessio
 that doesn't, with the fix "make it answer, or take it off
 `claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
+
+The index for older sessions keeps transcript details in sessions' local state directory.
+It stores session names, paths and times without storing message text. `moxi uninstall
+sessions --purge` removes the index along with sessions' other state.
+
+Each archive folder has a separate walk. A later walk reuses completed reads for files
+with the same path, size and modification time. On Windows and macOS, the walk lists
+files that the operating system marks as not downloaded using file metadata alone.
+On Linux it reads the head and tail of each new transcript. An archive folder that stops
+answering keeps its last known entries.
+
+The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
+the local index. They show whether the index is readable and report each folder's saved
+walk status, files seen and last completed walk.
 
 ## Cloud sessions
 
@@ -1814,8 +1829,9 @@ Around them, by time:
   through the phone gateway, or where turns' read fails, none is drawn and nothing says
   so.
 - Agent mail and For you (comms): each message by or to the name, inside the span it was
-  bound to this session; one from the name to you is For you. Your own messages to it show
-  at every level, with how each was delivered.
+  bound to this session. A message from the name to you is For you. Any separate quotes
+  and question appear with the message text, as in Comms. Your own messages to the name
+  show at every level, with how each was delivered.
 - Rounds (rounds): one card for each event of a round the name leads or builds in, the
   newest per round open with rounds' own `round` block; and each open question asked in the
   span, rounds' `answers` block, at every level.

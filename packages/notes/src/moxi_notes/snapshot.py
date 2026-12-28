@@ -1,14 +1,15 @@
 """`moxi-notes-snapshot [--settle]`: one committer pass over the notes repo.
 
-Each pass builds notes' spec from config, saves it when the saved one differs, and runs
+Each pass checks that notes looks after the root, builds notes' spec from config, saves
+it when the saved one differs, and runs
 the saved spec through repo's committer, which takes its lock once and never waits. The
 timer runs this without `--settle`, as `moxi notes snapshot` does: one pass, its line
 printed, no duty taken. notes' turns listener runs it detached with `--settle`, which
 takes on the commit and push duties the settle steps describe (`moxi_notes.settle`).
 
-Repo's committer writes its own records. A failure before the pass (notes' config
-unreadable, the root missing or no work tree's top) is the doctor record `snapshot`, and
-the next pass that reaches the committer clears it.
+Repo's committer writes its own records. The doctor checks whether notes looks after the
+root. A failure reading notes' config or saving the spec is the doctor record `snapshot`,
+and the next pass that reaches the committer clears it.
 
 After a pass that committed, every way a pass runs (the timer, `moxi notes snapshot` and
 `--settle`) exports each row whose export the commit touched, in the same process, one
@@ -49,11 +50,21 @@ def one_pass():
     from moxi_repo.api import CommitResult, SpecError, commit_saved
 
     try:
-        spec = _spec.build()
+        places = _settings.read()
     except ConfigError as exc:
         doctor.record(_settings.MODULE, f"a snapshot could not start: {exc}", key=RECORD,
                       fix="moxi config notes")
         return CommitResult("error", str(exc), spec=_spec.NAME), None, False
+    try:
+        looks_after_root = _spec.agreed(places.root)
+    except _spec.AgreementUnreadable as exc:
+        return CommitResult("error", f"Git registrations in {places.root} can't be read: {exc}",
+                            spec=_spec.NAME), None, False
+    if not looks_after_root:
+        return CommitResult("refused", f"notes leaves {places.root} alone. "
+                            "Run moxi notes setup to have it looked after.",
+                            spec=_spec.NAME), None, False
+    spec = _spec.build(places)
     try:
         _spec.ensure_saved(spec)
     except files.LockTimeout:
@@ -77,7 +88,10 @@ def export_after(result, spec, *, say=None) -> list:
     try:
         from . import export
 
-        rans = export.after_snapshot(result.files)
+        places = _followup_places(spec)
+        if places is None:
+            return []
+        rans = export.after_snapshot(result.files, places=places)
     except Exception:  # noqa: BLE001 - the snapshot's own result stands
         return []
     if say is not None:
@@ -97,7 +111,10 @@ def land_after(spec, *, say=None) -> list:
     try:
         from . import land
 
-        landings = land.after_snapshot()
+        places = _followup_places(spec)
+        if places is None:
+            return []
+        landings = land.after_snapshot(places=places)
     except Exception:  # noqa: BLE001 - the snapshot's own result stands
         return []
     if say is not None:
@@ -105,6 +122,15 @@ def land_after(spec, *, say=None) -> list:
             for line in landing.lines:
                 say(line)
     return landings
+
+
+def _followup_places(spec):
+    from .resolve import same
+
+    places = _settings.read()
+    if same(places.root, spec.root) and _spec.agreed(places.root):
+        return places
+    return None
 
 
 class Real:
@@ -117,7 +143,7 @@ class Real:
         self.now = now
         self._pass = pass_fn
         self.spec = None
-        self.dir = paths.Layout(_settings.MODULE).runtime_dir(create=True)
+        self.dir = paths.Layout(_settings.MODULE).runtime_dir()
         self._lock = ExitStack()
 
     def run_pass(self):
@@ -159,12 +185,14 @@ class Real:
             seen.append((gen, asked + 1))
             return json.dumps({"gen": gen, "asked": asked + 1}).encode()
 
+        files.private_dir(self.dir)
         files.update(self._requests(), bump)
         return seen[-1]
 
     def try_lock(self) -> bool:
         from moxi import files
 
+        files.private_dir(self.dir)
         try:
             self._lock.enter_context(files.lock(self.dir / _settle.LOCK, timeout_s=0))
         except (files.LockTimeout, RuntimeError):
@@ -219,6 +247,8 @@ def main(argv=None) -> int:
         _settle.run(_settle.settle(Real()))
         return 0
     result, spec, _ = one_pass()
+    if result.status == "refused" and spec is None:
+        return 0
     print(result.line())
     export_after(result, spec, say=print)
     land_after(spec, say=print)

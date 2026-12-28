@@ -49,11 +49,6 @@ package-lock.json text eol=lf
 packages/publishing/src/moxi_publishing/templates/*.yml text eol=lf
 .github/workflows/*.yml text eol=lf
 
-# The table below is a list of rows that no step or tool reads. Open branches still add
-# rows at its end, so git merges it by keeping both sides' lines (union, built into git
-# on every system). It goes, with this line, once no open branch adds to it.
-packages/moxi-dev/renames.tsv merge=union
-
 # Each package's CHANGELOG has one "## Unreleased" heading, and builds add their lines at
 # the top of its section, so two builds often insert at the same place. Git merges it by
 # keeping both sides' lines (union, built into git on every system). A build never adds a

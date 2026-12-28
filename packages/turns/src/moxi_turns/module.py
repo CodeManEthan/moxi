@@ -56,6 +56,7 @@ API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
 SUMMARY = ("Drive a coding-agent session's turns: deliver, steer, compact and read a turn "
            "on any harness.")
+SHORT_SUMMARY = "drives a session's turns on any harness"
 OPTIONAL = {
     "codex": "launch Codex sessions through a supervised app-server host",
     "ui": "The live sessions panel in the browser UI shell: every session turns can reach, "

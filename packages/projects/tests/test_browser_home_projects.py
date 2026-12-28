@@ -193,8 +193,8 @@ def _install_fake_launcher(site: Path) -> Path:
     return site
 
 
-def _desk_options(site: Path, *, with_launcher: bool = False) -> dict:
-    opts = kit.options(site, with_fixture=False)
+def _desk_options(site: Path, *, with_fixture: bool = False, with_launcher: bool = False) -> dict:
+    opts = kit.options(site, with_fixture=with_fixture)
     _install_desk(site)
     if with_launcher:
         _install_fake_launcher(site)
@@ -395,6 +395,112 @@ def test_add_project_from_home_fills_name_from_dir_and_updates_the_row(desk_shel
     expect(section.locator('[data-action="all"]')).to_have_text("All 6 projects")
     # Newly added project has the newest created time, so it stands first in the row.
     expect(section.locator("a.pj").first).to_have_attribute("data-project", "home-added")
+
+
+@pytest.fixture
+def questions_shell(ui_shells, tmp_path):
+    shell = ui_shells(**_desk_options(tmp_path / "questions", with_fixture=True))
+    kit.record_terminal(shell)
+    kit.seed(shell)
+    kit.asks(shell)
+    return shell
+
+
+def _open_home_add(page, *, root: str = f"~/{kit.LOOSE}"):
+    page.goto("/m/ui/")
+    _row_section(page).get_by_role("button", name="Add project", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Add a project")
+    if root:
+        dialog.get_by_label("Its folder", exact=True).fill(root)
+        expect(dialog.get_by_label("Name", exact=True)).to_have_value(root.rsplit("/", 1)[-1])
+    dialog.get_by_role("button", name="More settings").click()
+    return dialog
+
+
+@pytest.mark.parametrize("gesture", ["enter", "click"])
+def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contexts, gesture):
+    page = ui_contexts(questions_shell).pages[0]
+    dialog = _open_home_add(page)
+    lead = dialog.get_by_label("Lead agent (optional)")
+    add = dialog.get_by_role("button", name="Add project", exact=True)
+    held = []
+    posts = []
+
+    def hold(route):
+        if "lead=fern-lead" in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    def record_add(request):
+        if request.method == "POST" and request.url.endswith("/m/projects/api/add"):
+            posts.append(request.post_data_json)
+
+    page.route("**/m/projects/api/questions?*", hold)
+    page.on("request", record_add)
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "lead=fern-lead" in req.url):
+        lead.fill("fern-lead")
+        if gesture == "enter":
+            lead.press("Enter")
+        else:
+            add.click()
+    pending = held[0]
+    assert "key=finch-scripts" in pending.request.url
+    assert posts == []
+    pending.continue_()
+    first = dialog.get_by_label("Set up how fern-lead starts?")
+    expect(first).to_be_focused()
+    assert posts == []
+    assert kit.answers(questions_shell) == []
+
+    warning = dialog.get_by_label("When should fern-lead be warned about context?")
+    expect(warning).to_have_value("30%")
+    warning.select_option("40%")
+    add.click()
+    expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
+    assert len(posts) == 1
+    assert posts[0]["lead"] == "fern-lead"
+    assert posts[0]["answers"][:3] == ["fixture.start=yes", "fixture.warning=40%",
+                                      "fixture.relaunch=yes"]
+    assert ["finch-scripts", "warning", "40%"] in kit.answers(questions_shell)
+
+
+@pytest.mark.parametrize("unavailable", ["failed-read", "default-folder"])
+def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_contexts, unavailable):
+    page = ui_contexts(questions_shell).pages[0]
+    if unavailable == "default-folder":
+        (kit.home(questions_shell) / "code" / "default-fern").mkdir()
+        dialog = _open_home_add(page, root="")
+        dialog.get_by_label("Name", exact=True).fill("default-fern")
+    else:
+        dialog = _open_home_add(page)
+        page.route("**/m/projects/api/questions?*", lambda route: route.fulfill(status=500, json={}))
+    dialog.get_by_label("Lead agent (optional)").fill("fern-lead")
+    dialog.get_by_role("button", name="Add project", exact=True).click()
+    expect(dialog.get_by_role("status")).to_contain_text(
+        "Not asked: fixture asks: Set up how fern-lead starts?")
+    assert kit.answers(questions_shell) == []
+
+
+@pytest.mark.render
+def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
+        questions_shell, ui_contexts, ui_render, monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+
+    def open_home_add(page, _module, _route):
+        dialog = _open_home_add(page)
+        dialog.get_by_label("Lead agent (optional)").fill("fern-lead")
+        expect(dialog.get_by_label("May fern-lead write a handoff and relaunch?")).to_have_value("yes")
+        dialog.get_by_role("button", name="Add project", exact=True).scroll_into_view_if_needed()
+
+    def keep_band_behind_dialog(_page, *, show):
+        # The open modal makes the shell's band button inert.
+        return None
+
+    monkeypatch.setattr(browser, "_open_page", open_home_add)
+    monkeypatch.setattr(browser, "_flip_band", keep_band_behind_dialog)
+    page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    ui_render(page, module="ui", route="#projects-add")
 
 
 def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_contexts,

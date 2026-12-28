@@ -13,6 +13,7 @@ import sys
 import time
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,9 +22,10 @@ from moxi import modules, place
 from moxi import store as core_store
 from moxi_dev.testing import toml_string
 
+import launcher_starts as starts
 from launcher_fake_harness import Harness
-from moxi_launcher import (api, compose, first, handoffs, listen_children, listen_codex,
-                           listen_handoff, listeners, named_terminal, presets, start_count,
+from moxi_launcher import (api, children, cli, compose, first, handoffs, listen_children, listen_codex,
+                           listen_handoff, listeners, named_terminal, presets, skills, start_count,
                            start_preview, store)
 from moxi_launcher.start_preview import LaunchStart
 
@@ -172,6 +174,172 @@ def test_a_codex_seat_with_a_file_of_instructions_reads_it_as_the_start_does(rig
         start_event(row))
 
 
+@pytest.fixture
+def named_writing_terminal(monkeypatch):
+    """Exercise the named terminal route on every test machine with Linux's launch rules."""
+    monkeypatch.setattr(named_terminal, "refuse", partial(named_terminal.refuse, platform="linux"))
+
+
+@pytest.mark.parametrize(("harness", "target", "named"), [
+    ("antigravity", "acp", False),
+    ("claude", "terminal", False),
+    ("codex", "acp", False),
+    ("copilot", "acp", False),
+    ("grok", "acp", False),
+    ("grok", "terminal", True),
+    ("muse", "acp", False),
+    ("muse", "terminal", True),
+    ("opencode", "acp", False),
+    ("opencode", "terminal", False),
+    ("pi", "terminal", False),
+])
+def test_the_writing_skill_follows_the_seats_instructions_in_its_run_file(
+        rig, monkeypatch, named_writing_terminal, harness, target, *, named):
+    notes_dir = rig.tmp / "notes"
+    monkeypatch.setattr(handoffs, "notes_home", lambda cwd, **kw: notes_dir)
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    asked = {"identity": "writer"} if named else {}
+    request = launch_request(rig, harness, target=target, writing_skill=str(main.parent),
+                             instructions="Follow the brief.", **asked)
+    got = api.preview(request)
+    file = got.prompt_file or got.instructions_file
+    assert "Follow the brief.\n\nUse short sentences." in file.text
+    assert "You may write in the person's name. Their main rules are above." in file.text
+    assert str(notes_dir / "drafts" / "<page>") in file.text
+    assert "The pages: applications." in file.text
+    assert "On a website nothing stops you, so see to that yourself." in file.text
+    assert "Helpers only look things up." in file.text
+    assert json.loads(got.env[skills.WRITING_SKILL_ENV]) == {
+        "skill_dir": str(main.parent), "drafts_dir": str(notes_dir / "drafts")}
+    assert got.values[skills.WRITING_GIVEN] is True
+
+
+def writing_skill(root, text):
+    skill_dir = root / "write-as-anna"
+    skill_dir.mkdir()
+    main = skill_dir / skills.SKILL_FILE
+    main.write_text(text, encoding="utf-8")
+    (skill_dir / "applications.md").write_text("---\nplace: drafts\n---\n", encoding="utf-8")
+    return main
+
+
+@pytest.mark.parametrize("size", [6_000, 6_001])
+def test_the_writing_skill_page_has_a_whole_page_limit(rig, size):
+    body = "é" * size
+    main = writing_skill(rig.tmp, body)
+    got = api.preview(launch_request(rig, "claude", writing_skill=str(main.parent)))
+    out = got.prompt_file.text
+    assert got.values[skills.WRITING_GIVEN] is (size == 6_000)
+    assert ("é" in out) is (size == 6_000)
+    assert (str(main) in out) is (size == 6_001)
+    if size == 6_000:
+        assert body in out
+    assert "Save drafts" not in out
+    assert json.loads(got.env[skills.WRITING_SKILL_ENV])["drafts_dir"] is None
+    page_warnings = [line for line in got.warnings if str(main) in line]
+    if size == 6_001:
+        assert len(page_warnings) == 1 and "6,000 characters" in page_warnings[0]
+    else:
+        assert page_warnings == []
+
+
+def test_writing_warnings_go_to_both_preview_and_launch(rig, monkeypatch, capsys):
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    invalid = main.with_name("old.md")
+    invalid.write_text("---\nplace: typoo\n---\n", encoding="utf-8")
+    notes_dir = rig.tmp / "notes"
+    drafts_dir = notes_dir / "drafts"
+    for name in ("old", "blogs", "applications"):
+        (drafts_dir / name).mkdir(parents=True)
+    (drafts_dir / "loose.md").touch()
+    monkeypatch.setattr(handoffs, "notes_home", lambda cwd, **kw: notes_dir)
+    monkeypatch.setenv("MOXI_LAUNCHER_CACHE_HOME", str(rig.tmp / "cache"))
+    starts.stand_in(monkeypatch, starts.ignored)
+    args = ["--harness", "claude", "--target", "terminal", "--cwd", str(rig.work),
+            "--off-posture", "--writing-skill", str(main.parent)]
+    for verb in ("preview", "run"):
+        code = cli.main([verb, *args])
+        warnings = capsys.readouterr().err.splitlines()
+        assert code == 0, warnings
+        assert f"warning: writes in my name: can't read the place line in {invalid}" in warnings
+        assert "warning: writes in my name: no page covers drafts/blogs, drafts/old" in warnings
+    assert cli.main(["preview", *args[:-2]]) == 0
+    assert "writes in my name" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("harness", ["codex", "opencode"])
+def test_a_launch_without_the_host_names_the_main_page(rig, monkeypatch, harness):
+    monkeypatch.setattr(presets, "_host_installed", lambda: False)
+    monkeypatch.setattr(presets, "_opencode_host_installed", lambda: False)
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    got = api.preview(launch_request(rig, harness, writing_skill=str(main.parent)))
+    assert not got.expects_writing_main
+    assert any("need turns' host" in line and str(main) in line for line in got.warnings)
+
+
+@pytest.mark.parametrize("harness", ["grok", "muse", "pi"])
+def test_terminal_launches_that_only_give_the_main_page_say_so(
+        rig, monkeypatch, named_writing_terminal, harness):
+    main = writing_skill(rig.tmp, "Use short sentences.")
+    real = compose.context
+    monkeypatch.setattr(compose, "context", lambda *args, **kw: replace(
+        real(*args, **kw), windows=True))
+    asked = {"identity": "writer"} if harness != "pi" else {}
+    got = api.preview(launch_request(rig, harness, target="terminal",
+                                     writing_skill=str(main.parent), **asked))
+    assert got.expects_writing_main
+    assert any("writing rules at startup only" in line for line in got.warnings)
+
+
+def test_codex_previews_the_kept_answer_and_records_what_it_gives_at_each_start(rig, held):
+    main = writing_skill(rig.tmp, "Whole writing page.")
+    request = launch_request(rig, "codex", writing_skill=str(main.parent),
+                             instructions="Follow the brief.")
+    composition = api.preview(request)
+    part = parts_of(request, composition)["its name and instructions"]
+    assert part.kept
+    assert "Follow the brief.\n\nWhole writing page." in part.text
+    with closing(store.connect()) as conn:
+        row = row_of(composition, conn)
+        assert row.values[skills.WRITING_GIVEN] is False
+        assert listen_codex.answer(start_event(row)) == [turns.KeptText(part.text)]
+        assert store.get(conn, row.request_id).values[skills.WRITING_GIVEN] is True
+        main.write_text("x" * 6_001, encoding="utf-8")
+        [answer] = listen_codex.answer(start_event(row))
+        assert "Follow the brief." in answer.text and str(main) in answer.text
+        assert "xx" not in answer.text
+        assert store.get(conn, row.request_id).values[skills.WRITING_GIVEN] is False
+
+
+def test_codex_preserves_the_childs_kept_text_and_the_seats_share(rig, monkeypatch):
+    config_dir = rig.tmp / "turns-conf"
+    (config_dir / "turns").mkdir(parents=True)
+    other = rig.tmp / "other.md"
+    other.write_text("Another start entry.", encoding="utf-8")
+    (config_dir / "turns" / "config.toml").write_text(
+        f'[start]\norder = [{toml_string(other)}, "launcher"]\nlimit_chars = 3300\n',
+        encoding="utf-8")
+    monkeypatch.setenv("MOXI_TURNS_CONFIG_HOME", str(config_dir))
+    main = writing_skill(rig.tmp, "w" * 1_800)
+    request = launch_request(rig, "codex", writing_skill=str(main.parent),
+                             instructions="s" * 240)
+    got = api.preview(request)
+    assert "w" * 1_800 in got.writing_start
+    other_chars = sum(entry.share for entry in got.start_plan.entries if entry.name != "launcher")
+    assert f"writes in my name: Codex has {other_chars:,} characters for other start entries." \
+        in got.warnings
+    child_text = "c" * 700
+    child = children.Child("helper", {"name": "helper", "parent_instructions": child_text},
+                           children.USER)
+    monkeypatch.setattr(presets, "_children_on", lambda *args, **kw: (child,))
+    got = api.preview(request)
+    assert "s" * 240 in got.writing_start and str(main) in got.writing_start
+    assert "w" * 1_800 not in got.writing_start
+    assert any("doesn't fit" in line and str(main) in line for line in got.warnings)
+    entry = next(entry for entry in got.start_plan.entries if entry.name == "launcher")
+    assert entry.kept_chars == len(got.writing_start) + 2 + len(child_text)
+
+
 @pytest.mark.parametrize("harness", ["codex", "copilot"])
 def test_an_acp_seat_is_its_instructions_file_and_its_start_row(rig, held, harness):
     request = launch_request(rig, harness, target="acp", instructions="Look around.",
@@ -300,20 +468,21 @@ def test_the_handoff_given_to_this_launch_counts_as_picked(held):
     assert shown is None and real_lines(launch_start(), handoff=str(given)) is None
 
 
-def test_more_handoffs_of_other_seats_than_are_shown(held):
-    write_handoff("lead", "2026-11-07")
-    for n in range(handoffs.OTHERS_SHOWN + 2):
-        write_handoff(f"seat{n}", f"2026-10-{10 + n}")
-    shown = note_text(preview_of(launch_start()), "waiting handoffs")
-    assert shown == real_lines(launch_start())
-    assert shown.splitlines()[-1] == "\u2026 and 2 more"
+def test_the_start_count_shows_only_the_seats_own_pointer(held):
+    date = "2026-11-07"
+    own = write_handoff("lead", date)
+    write_handoff("planner", date)
+    expected = handoffs.pointer(handoffs.Handoff(own, date, 1))
+    assert note_text(preview_of(launch_start()), "waiting handoffs") == expected
+    assert real_lines(launch_start()) == expected
 
 
-def test_a_launch_with_no_key_sees_every_waiting_handoff_as_another_seats(held):
-    write_handoff("lead", "2026-11-07")
-    keyless = launch_start(preset_kind=None, preset_name=None)
-    shown = note_text(preview_of(keyless), "waiting handoffs")
-    assert shown == real_lines(keyless) and shown.startswith("Another seat's handoff:")
+@pytest.mark.parametrize("start", [launch_start(), launch_start(preset_kind=None,
+                                                               preset_name=None)])
+def test_the_start_count_leaves_out_handoffs_waiting_for_other_seats(held, start):
+    write_handoff("planner", "2026-11-07")
+    assert note_text(preview_of(start), "waiting handoffs") is None
+    assert real_lines(start) is None
 
 
 @pytest.mark.parametrize("how", ["headless", "fork", "relaunch"])
@@ -332,7 +501,7 @@ def test_a_bad_key_is_not_logged_again(held, caplog):
     write_handoff("lead", "2026-11-07")
     caplog.set_level("DEBUG")
     parts = preview_of(launch_start(identity="no good"))
-    assert note_text(parts, "waiting handoffs").startswith("Another seat's handoff:")
+    assert note_text(parts, "waiting handoffs") is None
     assert not [r for r in caplog.records if r.name.startswith("moxi.launcher")]
 
 

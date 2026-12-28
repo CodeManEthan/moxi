@@ -44,6 +44,7 @@ from moxi.modules import CLAUDE_KEEP
 
 from .. import catalog, store
 from .. import identity as identity_mod
+from .. import skills
 from ..catalog import COMMS_TOOLS, STEERED_BY, TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
@@ -295,6 +296,8 @@ class Context:
     `grok_points` is turns' answer to whether its hook judges a Grok launch's calls
     (`turns.grok_points`, `{"pre", "after", "reason"}`), asked for a Grok launch that
     isn't over ACP, else None.
+    `grok_trust_hold` is the line explaining why a saved no or unreadable record
+    leaves the folder's trust to Grok, read for a Grok launch outside ACP, else None.
     `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
@@ -321,6 +324,15 @@ class Context:
     brief: str | None = None
     handoff_text: str | None = None
     instructions: str | None = None
+    writing_main: Path | None = None
+    writing_text: str | None = field(default=None, repr=False)
+    writing_pages: tuple[skills.WritingPage, ...] = ()
+    writing_invalid_places: tuple[Path, ...] = ()
+    writing_drafts_dir: Path | None = None
+    #: The launch's environment for reads such as fleet's settings.
+    env: Mapping[str, str] | None = field(default=None, kw_only=True)
+    #: Fleet's start-row stamp, or the value its API gave for instructions.
+    lead_fleet_stamp: str = field(default="1", kw_only=True)
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None
@@ -380,6 +392,7 @@ class Context:
     comms_acp: frozenset[str] | None = None
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
+    grok_trust_hold: str | None = None
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
@@ -402,6 +415,20 @@ class Context:
             return self.posture
         return str(values.get("posture") or "")
 
+    @property
+    def writing_body(self) -> str | None:
+        """The main page, when it has text and fits the launcher's page limit."""
+        text = self.writing_text
+        return text if text and text.strip() and len(text) <= skills.WRITING_MAIN_CHARS else None
+
+    @property
+    def writing_rules(self) -> str | None:
+        """The writing text for the launch's system prompt or instructions file."""
+        if self.writing_main is None:
+            return None
+        return skills.writing_start(self.writing_main, self.writing_body,
+                                    self.writing_pages, self.writing_drafts_dir)
+
     def options(self, values: Mapping[str, object]) -> dict[str, str]:
         """The stamps beyond the request's own: the option rows', then the replay's, then
         a memory snapshot seat's (`memory_seat.Seat.stamps`), then a queued run's job
@@ -409,9 +436,16 @@ class Context:
         job = {QUEUE_JOB_ENV: self.queue_job} if self.queue_job else {}
         seat = dict(self.seat.stamps) if self.seat is not None else {}
         scratch = {SCRATCH_ENV: self.launch_scratch_dir} if self.launch_scratch_dir else {}
+        writing = {}
+        if self.writing_main is not None:
+            writing[skills.WRITING_SKILL_ENV] = json.dumps({
+                "skill_dir": str(self.writing_main.parent),
+                "drafts_dir": str(self.writing_drafts_dir) if self.writing_drafts_dir else None,
+            })
         return {**option_stamps(values, queue_stop=self.queue_stop,
-                                after_update=self.relaunch_after_update),
-                **self.extra_stamps, **seat, **job, **scratch}
+                                after_update=self.relaunch_after_update,
+                                lead_fleet_stamp=self.lead_fleet_stamp),
+                **self.extra_stamps, **seat, **job, **scratch, **writing}
 
 
 @dataclass(frozen=True)
@@ -454,8 +488,9 @@ class Composition:
     harness's per-run control for a launch with automatic compaction off. `skills_hash`
     is the SHA-256 of what switches off the skills a launch's `skills` row leaves out
     (Claude's settings file, Codex's override), None without the row. `start_plan` is
-    turns' start plan for the session (a `moxi_turns.StartPlan`), which only `preview`
-    fills, and only for a launch whose children set `parent_instructions`.
+    turns' start plan for the session, when a Codex host launch sets a writing skill or
+    preview budgets its children's `parent_instructions`. `writing_start` is the
+    planned Codex host answer for the seat's instructions and writing rules.
     `launch_start` is what the launcher's start preview reads of the launch
     (`start_preview.LaunchStart`), which only `preview` fills; it is kept out of the
     `repr`.
@@ -481,6 +516,9 @@ class Composition:
     compaction_controlled: bool = False
     skills_hash: str | None = None
     start_plan: Any = None
+    writing_start: str | None = field(default=None, repr=False)
+    keeps_writing_start: bool = False
+    expects_writing_main: bool = False
     launch_start: Any = field(default=None, repr=False)
     #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
     seat: Any = None
@@ -586,11 +624,14 @@ def _labelled(lines: Iterable[tuple[str, object]]) -> list[str]:
     return [f"{label:<{_WIDTH}}{value}" for label, value in lines if value]
 
 
-def seat_text(block: str, instructions: str | None, launch: str = "") -> str:
+def seat_text(block: str, instructions: str | None, launch: str = "", *,
+              writing: str | None = None) -> str:
     """A launched session's stable system prompt text."""
     parts = [block]
     if instructions and instructions.strip():
         parts.append(instructions.strip())
+    if writing:
+        parts.append(writing)
     if launch:
         parts.append(launch)
     return "\n\n".join(parts)
@@ -1048,7 +1089,8 @@ def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
 
 def option_stamps(values: Mapping[str, object], *,
                   queue_stop: str | None = None,
-                  after_update: bool = True) -> dict[str, str]:
+                  after_update: bool = True,
+                  lead_fleet_stamp: str = "1") -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
@@ -1056,9 +1098,9 @@ def option_stamps(values: Mapping[str, object], *,
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
-    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
-    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    variables, where usage offers them. The lead_fleet row, on, stamps `lead_fleet_stamp`
+    under fleet's variable, which makes the session the fleet lead. The usage_cli row's
+    level, `off` included, is stamped under usage's `CLI_ENV` where the installed usage
     offers it, and so is this machine's safety limit on context while it is on
     (`safety_stamp`), read at each launch and replay. With `after_update`
     (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
@@ -1102,7 +1144,7 @@ def option_stamps(values: Mapping[str, object], *,
         _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
-        _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+        _stamp(env, "fleet", 1, "LEAD_ENV", lead_fleet_stamp)
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
     text_off = start_text.stamp_value(values)
@@ -1228,10 +1270,13 @@ def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
     """The whole environment the child gets: `environ` scrubbed, then the launch's
-    stamps, less every name the composition takes out (`unset_env`), compared as the
-    scrub compares, case-blind on Windows."""
+    stamps, less every name the composition takes out (`unset_env`). On Windows,
+    stamps replace caller values and removals match without regard to case."""
     configured = launch_env(composition.values, caller_env, is_windows=is_windows)
     env = scrub(configured, session_env, is_windows=is_windows)
+    if is_windows:
+        stamped = {name.upper() for name in composition.env}
+        env = {name: value for name, value in env.items() if name.upper() not in stamped}
     env.update(composition.env)
     if composition.unset_env:
         norm = str.upper if is_windows else (lambda name: name)

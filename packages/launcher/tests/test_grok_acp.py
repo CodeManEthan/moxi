@@ -37,10 +37,12 @@ def test_an_acp_launch_runs_turns_host_with_its_cwd_and_its_start_text():
     assert "hi" in got.first
 
 
-def test_the_persons_sandbox_stays_in_an_acp_launch():
+def test_an_acp_launch_keeps_the_sandbox_and_drops_inherited_trust():
     got = over_acp()
-    assert got.unset_env == ()
-    assert common.child_env({"GROK_SANDBOX": "strict"}, got)["GROK_SANDBOX"] == "strict"
+    assert got.unset_env == ("GROK_FOLDER_TRUST",)
+    child = common.child_env({"GROK_SANDBOX": "strict", "GROK_FOLDER_TRUST": "0"}, got)
+    assert child["GROK_SANDBOX"] == "strict"
+    assert "GROK_FOLDER_TRUST" not in child
 
 
 @pytest.mark.parametrize("row, value", [("sandbox_profile", "strict"), ("effort", "high")])

@@ -587,6 +587,11 @@ export function slugOf(name: string): string {
   return at === -1 ? name : name.slice(at + 1);
 }
 
+/** Whether the board names more than one project, so a round line says its project. */
+export function isManyProjects(board: Board): boolean {
+  return new Set(board.rounds.map((one) => one.project)).size > 1;
+}
+
 /** An unreadable round's words: its name, what the page says of it, and rounds' reason
  * and fix where the phrase goes. */
 export const UNREADABLE_LEAD = "Moxi can't read this round";

@@ -256,7 +256,8 @@ def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["agents.js", "build-stamp.txt", "launch-names.js",
                                   "launches.js", "project-facts.js", "prompt.js",
-                                  "queue-row.js", "queue.js", "running.js", "sessions.js",
+                                  "queue-row.js", "queue.js", "recent-sessions.js",
+                                  "running.js", "session-pin.js", "sessions.js",
                                   "state.js", "tools.js"]
 
 
@@ -475,9 +476,10 @@ EVERY_LINK = ("cache", "comms", "projects", "slots", "turns", "usage")
 
 #: The rows a launch on `acp` answers for apart from the harness's other targets, for a
 #: shipped harness whose `acp` mode links comms: the comms rows, and the start posture and
-#: instructions a plain launch carries there alone.
+#: instructions a plain launch carries there, including the writing skill.
 ACP_ROWS = ("comms_tools", "director", "headless_exit", "identity", "instructions",
-            "instructions_file", "posture", "scope", "steered_by", "takes_policy_directors")
+            "instructions_file", "posture", "scope", "steered_by", "takes_policy_directors",
+            "writing_skill")
 
 
 @pytest.mark.parametrize("links", [(), EVERY_LINK])
@@ -1708,13 +1710,21 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         "prompt": "block",
         "queue": "block",
         "queue-row": "block",
+        "recent-sessions": "block",
         "running": "block",
+        "session-pin": "block",
         "session-titles": "block",
         "sessions": "block",
         "state": "inline",
         "tools": "block",
     }
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == places
+    recent = module.COMPONENTS["recent-sessions"]
+    assert (recent["panel"], recent["icon"], "home" in recent, "attributes" in recent) == (
+        "left", "time", False, False)
+    pin = module.COMPONENTS["session-pin"]
+    assert (pin["pin_kind"], set(pin["attributes"])) == ("session", {"find", "key"})
+    assert {attr["type"] for attr in pin["attributes"].values()} == {"string"}
     facts = module.COMPONENTS["project-facts"]
     assert facts["script"] == "project-facts.js" and "home" not in facts
     assert {name: attr["type"] for name, attr in facts["attributes"].items()} == {

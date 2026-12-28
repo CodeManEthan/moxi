@@ -237,15 +237,16 @@ class Kind(_Record):
 
 
 class Question(_Record):
-    """A question a contribution puts to an add, about the project just added.
+    """A question a contribution puts to an add, and to a set when that contribution
+    asks on a set, about the project just written.
 
     `module` asks it and acts on its answer; `key` names it within that module; `text` is
     one plain sentence. `choices` are the answers it takes, or empty for any text.
     `suggested` is the answer offered as the default, or None. `preset` is an answer
-    already settled (by a setting of the module's): the add asks nothing and acts on it.
-    `after` is `(key, value)` when the question is put only once the module's question
-    `key` is answered `value`, else None. `later` is the command that sets it later, named
-    when the add doesn't ask."""
+    already settled (by a setting of the module's): the add or the set asks nothing and
+    acts on it. `after` is `(key, value)` when the question is put only once the module's
+    question `key` is answered `value`, else None. `later` is the command that sets it
+    later, named when the add or the set doesn't ask."""
 
     __slots__ = _fields = ("module", "key", "text", "choices", "suggested", "preset",
                            "after", "later")

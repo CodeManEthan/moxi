@@ -42,6 +42,18 @@ def open_panel(page: Any):
     return panel
 
 
+def pick_export_dir(pick: Any, export_dir: Path) -> None:
+    # Playwright 1.64.1 sets a folder pick before its own `input` listener is in place,
+    # so on a busy machine it can wait for an event that has already fired. The page's
+    # `change` event proves the pick arrived; from then the page repeats a plain `input`
+    # event until the pick returns, so that listener gets one however late it comes.
+    # The panel listens to `change` alone, so the repeats do nothing there. This helper
+    # can go once `uv.lock` has Playwright 1.65.0 or later.
+    pick.evaluate("node => node.addEventListener('change', () => { node.again = setInterval(() => node.dispatchEvent(new Event('input')), 50); }, {once: true})")
+    pick.set_input_files(export_dir)
+    pick.evaluate("node => clearInterval(node.again)")
+
+
 def test_a_picked_export_dir_is_one_run_read_as_one_session(shell, ui_contexts, tmp_path):
     export = tmp_path / "export"
     transcript = ClaudeTranscript(export, session_id=SESSION)
@@ -53,7 +65,7 @@ def test_a_picked_export_dir_is_one_run_read_as_one_session(shell, ui_contexts, 
     transcript.write()
     page = ui_contexts(shell).pages[0]
     panel = open_panel(page)
-    panel.locator('input[data-pick="folder"]').set_input_files(export)
+    pick_export_dir(panel.locator('input[data-pick="folder"]'), export)
     run = panel.locator('[data-line="run"]')
     expect(run).to_have_attribute("data-state", "done", timeout=READ_MS)
     expect(run).to_have_text("Done: 1 added")

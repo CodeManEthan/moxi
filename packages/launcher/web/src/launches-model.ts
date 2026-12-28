@@ -19,12 +19,13 @@
 // Each launch has an address on Home, `#launch-<request id>`, which shows and opens its row
 // whatever its state (`launch-address.ts`). Each row is led by the mark of its harness, and
 // named as the tool boxes name a running session (`titledName`), its launch's full name and
-// request id in its tooltip.
+// request id in its tooltip. A launch known by a session id carries its session's pin key.
 //
 // Every string here goes into the page as text.
 
 import type { LaunchRow } from "./feed.ts";
 import type { LaunchItem, LaunchesView, Past } from "./panel.ts";
+import { pinKey } from "./recent-sessions-model.ts";
 import { folderOf, titledName } from "./running-model.ts";
 import type { TimeAt, Times } from "/m/ui/client.js";
 
@@ -68,6 +69,8 @@ export interface HomeLaunch {
   session: string | null;
   /** The session id `Resume` opens Home's box on; null when this launch cannot be resumed. */
   resume: string | null;
+  /** Its session's pin key, `<harness>/<session id>`; null for a launch with no session id. */
+  pin: string | null;
 }
 
 /** When a launch was made, in the shown zone and clock: its time of day when that is
@@ -146,6 +149,7 @@ export function homeLaunch(item: LaunchItem, times: Times, now: TimeAt,
     where: [item.where, item.identity].filter((part) => part).join(" · "),
     session: item.live ? item.session : null,
     resume: resumeSession(item, pasts?.get(item.request)),
+    pin: item.session ? pinKey(item.harness, item.session) : null,
   };
 }
 

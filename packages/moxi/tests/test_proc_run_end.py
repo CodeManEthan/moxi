@@ -577,8 +577,10 @@ def test_proc_public_names_are_these():
                             "process_env",
                              "cmdline", "lower_priority",
                              "status", "parent", "Cap", "CapError", "CapPlan",
-                             "HeldCap", "Policy", "Reaped", "cap_plan", "cap_policy",
-                             "capped_argv", "capped_here", "reap"]
+                             "HeldCap", "KillLog", "MemoryKill", "MemoryKills", "Policy",
+                             "Reaped", "SuggestedCap", "cap_plan", "cap_policy",
+                             "capped_argv", "capped_here", "memory_kills", "reap",
+                             "suggested_cap"]
     assert proc.RUN_TAG_ENV == "MOXI_RUN_TAG"
 
 

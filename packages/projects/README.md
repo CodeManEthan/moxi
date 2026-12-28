@@ -75,24 +75,30 @@ row of its kind before it is written, and refuse a remove while it still holds t
 project: services while a service names it, notes while removing it would move where the
 project's sessions find notes that are already there.
 
-## Questions at add
+## Questions at add and set
 
-Once a project is added, other modules may ask about it: publishing, for one, asks whether
-to keep a git repository's history publishable. Run in a terminal (on both stdin and
-stdout) and without `--json`, `moxi projects add` asks each question, its suggestion the
-default answer; press Enter to take it. Run from a script or an agent's shell, or with
-`--json`, it asks nothing and turns nothing on: it prints one `not asked:` line per
-question naming the command that sets it later (with `--json`, the project carries them
-as `asked`). A question a module's own setting already answers is not asked, and that
-answer is acted on either way (`answered` in `--json`). An answer that fails leaves the
-project added, and a warning names the failure and the command to run.
+Other modules may ask about a project after its row is written. Publishing asks at add
+whether to keep a git repository's history publishable. With a terminal on both stdin
+and stdout and without `--json`, `moxi projects add` and `moxi projects set` prompt for
+each question. Press Enter to take the suggested answer. Without a terminal or with
+`--json`, each unanswered question gets a `not asked:` line naming the command that
+sets it later. The JSON carries those lines in `asked`. Projects acts on a question
+with a preset in either case (`answered` in JSON). A failed answer leaves the project
+row as written and gives a warning with the command to run.
 
-The Projects page's Add panel shows the same questions as fields under `Name`, each set
-to its suggestion, once the folder has been read, and sends the answers with the add.
+The Add panel shows questions below its other fields. Edit also asks when you change
+the lead. If you press Enter or the submit button before the
+questions appear, the form shows them and focuses the first one. Review the answers
+and submit again to send them. When the preview can't be read, the result lists any
+questions left unasked. Edit stays open if the save has a warning, note or unasked
+question.
 
-A module asks through projects' contribution interface 3: `questions(fields)` gives the
-questions for the new row, and `answer(project, key, value)` acts on each answer
-(`moxi_projects/contributions.py` holds the contract).
+A module asks through projects' contribution interface 3. `questions(fields)` gives
+the questions for the row, and `answer(project, key, value)` acts on each answer outside
+the store lock. To ask at a set as well, declare `ASKS_ON_SET = True` in the link module.
+At a set, `fields["changed"]` lists the names of the changed fields, such as `lead`.
+At an add, `fields` has no `changed` key. In a page preview, `lead` may be a name typed
+so far. See the contract in `moxi_projects/contributions.py`.
 
 A module whose part of projects won't load blocks only what it bears on: a remove, since
 it can't say whether it holds the project, and an add or set of a kind no loaded module
@@ -247,6 +253,11 @@ would run in a terminal, and refuses where that command refuses, before it makes
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.
+- **Home's Add project form.** Questions from installed links appear below `More settings`
+  for the folder, name, kind and lead you've entered. If you press Enter or `Add project`
+  before the questions appear, the form shows them and focuses the first. Press again to
+  send your answers. If the preview fails or the kind supplies the folder during the add,
+  the form can add the project and lists any unasked questions afterward.
 - **Browse.** Home's add form has `Browse` beside its folder field. It opens a panel
   inside the same dialog, listing the folders in your home folder: folders alone, never a
   file, with hidden ones left out (a name starting with `.`, and on Windows one marked
@@ -650,11 +661,12 @@ uv tool install moxi
 moxi install projects
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds projects beside it and offers its optional extras: `notes` (`moxi projects
-promote`), `ui` (the page) and `connector` (the chat apps' file tools). The repository's README, at
-[CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
-lists the other modules.
+The first line installs Moxi's core, which provides the `moxi` command. The second
+adds projects. The list at the end names the extras you can add, including `notes` for
+`moxi projects promote`, `ui` for the page and `connector` for the chat apps' file tools.
+Pass `--with ui` for the page or `--all` for every extra.
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+covers the `moxi` command and lists the other modules.
 
 ## License
 

@@ -95,8 +95,9 @@ def read_path(path) -> dict | None:
 
 
 def remove(key: str) -> None:
+    """Remove the claim file, waiting out readers that block unlink on Windows."""
     try:
-        file_for(key).unlink()
+        files.windows_retry(file_for(key).unlink)
     except FileNotFoundError:
         pass
 
