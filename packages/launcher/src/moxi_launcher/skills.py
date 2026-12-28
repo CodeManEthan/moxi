@@ -41,12 +41,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import harnesses as harness_table
-from moxi import paths
+from moxi import paths, place
 
 from . import catalog
 
@@ -66,6 +67,7 @@ OVERRIDES = "skillOverrides"
 OFF = "off"
 #: A skill's own file.
 SKILL_FILE = "SKILL.md"
+WRITING_ROW = "writing_skill"
 #: The folder, in the launcher's state, that holds the hash-named settings files.
 SETTINGS_DIR = "skills"
 #: Claude's row and flag for another folder a session reaches, whose skills it lists.
@@ -214,7 +216,7 @@ def _skills_in(root: Path, source: str, *, named_in_file: bool) -> list[Skill]:
         if entry.name.startswith(".") or not file.is_file():
             continue
         if named_in_file:
-            name = _front_name(file) or entry.name
+            name = front_matter_value(file, "name") or entry.name
             found.append(Skill(name, str(file), source,
                                entry.name if name != entry.name else ""))
         else:
@@ -222,21 +224,82 @@ def _skills_in(root: Path, source: str, *, named_in_file: bool) -> list[Skill]:
     return found
 
 
-def _front_name(file: Path) -> str | None:
-    """The `name` in a `SKILL.md`'s front matter, or None when it has none."""
+def front_matter_value(file: Path, key: str) -> str | None:
+    """A one-line front-matter value, or None when the file or key can't be read."""
     try:
-        lines = file.read_text(encoding="utf-8").splitlines()
+        with file.open(encoding="utf-8") as fh:
+            if fh.readline().strip() != "---":
+                return None
+            for line in fh:
+                if line.strip() == "---":
+                    return None
+                head, sep, value = line.partition(":")
+                if sep and head.strip() == key:
+                    return value.strip().strip("\"'")
     except (OSError, UnicodeDecodeError):
         return None
-    if not lines or lines[0].strip() != "---":
-        return None
-    for line in lines[1:]:
-        if line.strip() == "---":
-            return None
-        key, sep, value = line.partition(":")
-        if sep and key.strip() == "name":
-            return value.strip().strip("\"'") or None
     return None
+
+
+def writing_main(name: str, harness: str, cwd: str, env: Mapping[str, str],
+                 added: Sequence[str] = ()) -> Path | None:
+    """Find the main page by folder path, then by the tool's skill list and account folders."""
+    path = Path(name)
+    if path.anchor or name.startswith((".", "~")) or os.sep in name \
+            or (os.altsep and os.altsep in name):
+        if name == "~" or name.startswith(("~/", "~" + os.sep)):
+            path = paths.home(env) / name[2:]
+        file = Path(os.path.abspath(Path(cwd or ".") / path.expanduser() / SKILL_FILE))
+        return file if file.exists() else None
+    for skill in installed(harness, cwd, env, added):
+        if skill.kept((name,)):
+            return Path(skill.path)
+    harnesses, _ = place.harnesses(env=env)
+    for tool in sorted(harnesses, key=lambda tool: (tool != harness, tool)):
+        row = harnesses[tool]
+        for skill_dir in (row.skills, *row.more_skills):
+            if skill_dir is None:
+                continue
+            for skill in _skills_in(skill_dir, ACCOUNT, named_in_file=True):
+                if skill.kept((name,)):
+                    return Path(skill.path)
+    return None
+
+
+@dataclass(frozen=True)
+class WritingPage:
+    name: str
+    path: Path
+    places: tuple[str, ...]
+
+
+def _writing_place(value: str) -> bool:
+    if value in ("drafts", "code commit", "code pull-request", "code comment", "code release"):
+        return True
+    kind, _, name = value.partition(" ")
+    if kind == "site":
+        return name == "*" or bool(re.fullmatch(r"[\w-]+(?:\.[\w-]+)*", name))
+    if kind == "app":
+        return bool(name.strip())
+    return kind == "tool" and bool(name) and not any(char.isspace() for char in name)
+
+
+def writing_pages(skill_dir: Path) -> tuple[tuple[WritingPage, ...], tuple[Path, ...]]:
+    """Pages in the skill folder and one level below it, plus files with invalid places."""
+    pages = []
+    invalid = []
+    for file in sorted({*skill_dir.glob("*.md"), *skill_dir.glob("*/*.md")}):
+        if file.name == SKILL_FILE or not file.is_file():
+            continue
+        value = front_matter_value(file, "place")
+        if value is None:
+            continue
+        places = tuple(item.strip() for item in value.split(","))
+        if all(_writing_place(item) for item in places):
+            pages.append(WritingPage(file.stem, file, places))
+        else:
+            invalid.append(file)
+    return tuple(pages), tuple(invalid)
 
 
 def _plugin_roots(plugins: Path) -> list[Path]:
@@ -357,16 +420,21 @@ __all__ = [
     "ROW",
     "SETTINGS_DIR",
     "SKILL_FILE",
+    "WRITING_ROW",
     "Skill",
+    "WritingPage",
     "added_dirs",
     "claude_overrides",
     "claude_settings",
     "codex_config",
     "digest",
+    "front_matter_value",
     "installed",
     "kept_names",
     "left_out",
     "plugin_left",
     "settings_path",
     "text_of",
+    "writing_main",
+    "writing_pages",
 ]

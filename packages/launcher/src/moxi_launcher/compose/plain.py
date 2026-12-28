@@ -92,7 +92,7 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from .. import brief_text, catalog
+from .. import brief_text, catalog, skills
 from .. import named_terminal
 from .. import own_key
 from . import common
@@ -114,12 +114,14 @@ NOT_CARRIED = {
                          "and Codex sessions only",
     "skills": "no skills kept by name: the launcher switches skills off for Claude, "
               "Codex and OpenCode sessions only",
+    skills.WRITING_ROW: "no writing rules or stop",
 }
 
 #: The rows of `NOT_CARRIED` a named Grok or Muse launch in its own terminal carries with
 #: its identity: comms' wrapper takes the scope and directors, and the seat text, given
 #: in the wrapper's instructions file, holds the instructions and the start posture.
-NAMED_ROWS = ("director", "instructions", "instructions_file", "posture", "scope")
+NAMED_ROWS = ("director", "instructions", "instructions_file", "posture", "scope",
+              skills.WRITING_ROW)
 #: The wrapper that starts a named Grok or Muse launch in its own terminal.
 TERMINAL_WRAPPER = ("comms", "terminal")
 
@@ -176,7 +178,7 @@ def brief_path(runs_dir: str, request_id: str) -> str:
 #: The rows of `NOT_CARRIED` a launch on the `acp` target carries: comms' ACP wrapper
 #: takes the comms rows, and turns' ACP host's instructions file the rest.
 ACP_CARRIES = ("director", "identity", "instructions", "instructions_file", "posture",
-               "scope")
+               "scope", skills.WRITING_ROW)
 
 
 def not_carried(harness: str, name: str, target: object = None
@@ -196,6 +198,11 @@ def not_carried(harness: str, name: str, target: object = None
         name == "identity" or name in NAMED_ROWS)
     if named_row and target in named_terminal.TARGETS:
         return None
+    if name == skills.WRITING_ROW:
+        hint = ("launch with --target acp, or name the launch (--identity) in a "
+                "terminal or slot" if named_row else "launch with --target acp")
+        return (f"Writes in my name: this {harness} launch can give neither writing rules "
+                "nor a stop", hint)
     if (name in ACP_CARRIES and "acp" in catalog.launch_targets(harness)
             and "comms" in (catalog.linked(harness, "acp") or ())):
         what = why.split(':')[0]

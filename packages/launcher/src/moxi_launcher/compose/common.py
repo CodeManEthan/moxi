@@ -321,6 +321,8 @@ class Context:
     brief: str | None = None
     handoff_text: str | None = None
     instructions: str | None = None
+    writing_main: Path | None = None
+    writing_text: str | None = field(default=None, repr=False)
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None

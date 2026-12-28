@@ -202,6 +202,22 @@ def context(values: Mapping[str, object], *, request_id: str,
         handoff_text = _read("handoff", values.get("handoff"))
     instructions = values.get("instructions") or _read(
         "instructions_file", values.get("instructions_file"))
+    writing_main = None
+    writing_text = None
+    if name := values.get(skills.WRITING_ROW):
+        if catalog.plain(harness) or harness == "copilot":
+            target = values.get("target") or "terminal"
+            if target != acp.TARGET and not values.get("identity"):
+                target = None
+            why = plain.not_carried(harness, skills.WRITING_ROW, target)
+            if why is not None:
+                raise plain.NotCarried(skills.WRITING_ROW, *why)
+        writing_main = skills.writing_main(str(name), harness, str(values.get("cwd") or ""),
+                                           launch_env, skills.added_dirs(values))
+        if writing_main is None:
+            raise Unreadable(skills.WRITING_ROW, f"writing skill {name!r} can't be found",
+                             "give the name of an installed skill or the path of its folder")
+        writing_text = _read(skills.WRITING_ROW, writing_main)
 
     compaction_enabled = bool(settings.current()["compaction.enabled"])
     # Read only for a launch set to relaunch, the one launch it changes.
@@ -326,6 +342,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    brief=str(brief) if brief else None,
                    handoff_text=handoff_text,
                    instructions=str(instructions) if instructions else None,
+                   writing_main=writing_main, writing_text=writing_text,
                    handoff_dir=handoff_dir, role_found=role_found, additions=additions,
                    settings=given, user_settings=user_settings,
                    compaction_enabled=compaction_enabled,
