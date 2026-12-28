@@ -499,6 +499,8 @@ def test_the_doctor_reports_a_malformed_reserved_name(chain):
     assert warning.problem == "A module declared a name that cannot be used as a reserved name"
     assert (warning.name, warning.state) == ("reserved", "warn")
     assert warning.detail == "pager: two words isn't reserved: it isn't a comms name"
+    assert warning.fix_words == ("Correct the name in the module's declaration, "
+                                 "then run the doctor again")
     assert warning.fix_command == "moxi doctor"
 
 
@@ -509,6 +511,8 @@ def test_the_doctor_reports_a_reserved_name_declared_by_two_modules(chain):
     assert warning.problem == "More than one module asked to reserve the same name"
     assert (warning.name, warning.state) == ("reserved", "warn")
     assert warning.detail == "a module: console isn't reserved: ledger and pager each declare it"
+    assert warning.fix_words == ("Leave the name in only one module's declaration, "
+                                 "then run the doctor again")
     assert warning.fix_command == "moxi doctor"
 
 

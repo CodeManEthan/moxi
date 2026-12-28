@@ -253,6 +253,8 @@ def test_the_doctor_reports_a_scoped_sender_declaration_load_error(chain, monkey
     assert (warning.name, warning.state) == ("scoped", "warn")
     assert warning.detail == ("pager: the scoped sender word digest isn't declared: "
                               "its declaration does not load: ImportError: gone")
+    assert warning.fix_words == ("Fix the error in the module's declaration, "
+                                 "then run the doctor again")
     assert warning.fix_command == "moxi doctor"
 
 
