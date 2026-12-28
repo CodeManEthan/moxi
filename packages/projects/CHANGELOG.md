@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Let project links opt into questions after a set. The page can preview questions
+  with a project key, a lead and the fields that would change, and send answers on set.
+
 - Give Projects doctor warnings plain problem sentences and separate the
   instructions from the commands. Add a short module summary.
 
