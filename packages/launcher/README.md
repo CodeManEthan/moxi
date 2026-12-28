@@ -5901,7 +5901,16 @@ A refusal prints one line ending in a short code, such as `[off-posture]`, and a
 | connector | the `work` section of the connector's `startup` tool in the Claude apps; it brings the `secrets` extra (see "In the Claude apps") | no section |
 | secrets | the chat redaction the `work` section's lines go through | the `work` section is off |
 | rounds | the watch tells a round's lead whose launched session went cold with work out (see "The watch"); a marked job gets its confirmed round folder as a usage stop root; the queue's memory gate counts a running check's scopes up to the peak the check line expects of it (a rounds that offers interface 3); `--round`, `--step` and `--stage` launch a round's step, and each tick pulls round work into the queue (interface 2, see "A round's step") | no round stop root is stamped; the watch tells no lead, though it still tells a queue stop; the gate counts each check's scopes up to their own bounds; `--round` is refused (`needs-rounds`) and the tick pulls nothing |
-| fleet | the `lead_fleet` row: `--lead-fleet` (needs turns too) stamps `MOXI_FLEET_LEAD=1`, the variable fleet names, and fleet's start row gives the session the fleet lead's role, task paths and tool list; a relaunch and a resume keep the row, and a fork drops it | the row is not offered |
+| fleet | `--lead-fleet` gives the seat the fleet lead's role, task paths and tool list. The row also needs turns. Relaunches and resumes keep it, and forks drop it. | the row is not offered |
+
+On Claude Code, Pi, hosted OpenCode, and ACP, the launcher puts fleet's full text
+before the seat's own instructions. It reads the installed modules at launch,
+relaunch and resume. The text stays with the seat across clears and compactions.
+
+Codex under turns' host and installs with an older fleet use fleet's start row.
+If neither channel is available, the launcher warns. `moxi fleet show` prints the
+current text. `start_text_off = ["fleet"]` turns off fleet's start row. To turn off
+delivery with the seat's own instructions, turn off `lead_fleet`.
 
 An agent role a preset names is looked for in the harness's own agent folders, the user's
 and the project's.

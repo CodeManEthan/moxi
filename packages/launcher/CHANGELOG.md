@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
+  fleet lead text with the seat's own instructions. The launcher warns if it has
+  no way to deliver the text.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits

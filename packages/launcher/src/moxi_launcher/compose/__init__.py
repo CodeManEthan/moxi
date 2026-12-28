@@ -75,6 +75,8 @@ OPENCODE_HOST = presets.OPENCODE_HOST
 #: The harnesses a launch asks turns' launch additions for, without comms.
 ADDITIONS = ("claude", "pi")
 COMPOSERS = {"claude": claude, "codex": codex, "opencode": opencode, "pi": pi}
+#: The fleet interface that gives the launcher its lead's instructions.
+FLEET_INSTRUCTIONS_INTERFACE = 2
 
 
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
@@ -82,8 +84,12 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     harness. A launch under a comms wrapper that takes no `--steered-by` and set to
     `steered_by = director` gets that row's warning (`common.steering_warning`); one that
     chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
-    (`common.tools_warning`)."""
+    (`common.tools_warning`). A fleet lead gets its text with the seat's instructions
+    where the composer carries them separately from the start text."""
     harness = values.get("harness") or "claude"
+    fleet_warning = None
+    if values.get("lead_fleet") is True:
+        ctx, fleet_warning = _fleet_instructions(str(harness), values, ctx)
     if values.get("target") == acp.TARGET:
         composition = acp.compose(values, ctx)
     elif catalog.plain(harness):
@@ -96,7 +102,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     else:
         composition = COMPOSERS[harness].compose(values, ctx)
     for told in (common.steering_warning(values, ctx, composition.argv),
-                 common.tools_warning(values, ctx, composition.argv)):
+                 common.tools_warning(values, ctx, composition.argv),
+                 fleet_warning):
         if told is not None:
             composition = dataclasses.replace(
                 composition, warnings=(*composition.warnings, told))
@@ -111,7 +118,50 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         composition = dataclasses.replace(
             composition, expects_writing_main=given,
             values={**composition.values, skills.WRITING_GIVEN: given})
+    if (values.get("lead_fleet") is True and fleet_warning is None
+            and ctx.lead_fleet_stamp == "1"
+            and not start_text.reached(composition)):
+        warning = ("this launch can't deliver the fleet lead's text. "
+                   "`moxi fleet show` prints it")
+        composition = dataclasses.replace(
+            composition, warnings=(*composition.warnings, warning))
     return composition
+
+
+def _carries_fleet_instructions(harness: str, values: Mapping[str, object],
+                               ctx: Context) -> bool:
+    """Whether the launch has an instructions file outside the start text."""
+    if values.get("target") == acp.TARGET:
+        return harness not in acp.NO_INSTRUCTIONS
+    if harness == "opencode":
+        if ctx.mode is not None:
+            return ctx.mode == "host"
+        _, hosted, _ = opencode.mode_of(str(values.get("target") or "terminal"),
+                                         identity=opencode.comms_identity(values, ctx),
+                                         turns="turns" in ctx.modules,
+                                         host_available=bool(ctx.host))
+        return hosted
+    return harness in ADDITIONS
+
+
+def _fleet_instructions(harness: str, values: Mapping[str, object],
+                        ctx: Context) -> tuple[Context, str | None]:
+    """Join fleet's text ahead of the seat's own. A failed read keeps the start stamp."""
+    if not _carries_fleet_instructions(harness, values, ctx):
+        return ctx, None
+    try:
+        found = moxi_modules.load("fleet", interface=FLEET_INSTRUCTIONS_INTERFACE)
+        if found.ok and found.api is not None:
+            text = found.api.instructions(ctx.env)
+            stamp = found.api.LEAD_IN_INSTRUCTIONS
+            if isinstance(text, str) and text.strip():
+                return dataclasses.replace(
+                    ctx, instructions=common.seat_text(text.strip(), ctx.instructions),
+                    lead_fleet_stamp=stamp), None
+    except Exception:  # noqa: BLE001 -- a fault in fleet cannot stop the launch
+        pass
+    return ctx, ("fleet couldn't give this launch its instructions. The launch "
+                 "will use fleet's start row where it can")
 
 
 def installed() -> frozenset[str]:
@@ -407,6 +457,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
                    pi_leg=pi_leg, grok_points=grok_guards, grok_trust_hold=grok_hold, seat=seat,
+                   env=launch_env,
                    **dict(replay or {}))
 
 
