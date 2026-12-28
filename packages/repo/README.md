@@ -64,6 +64,20 @@ converted, leaves the commit stored as-is instead of breaking a scan, and text t
 cannot reach `to` stays UTF-8. `FileChange`, `parse_patch`,
 `ReadError` and its compatibility name `ScanError` are part of the same interface.
 
+Repo interface 6 adds `moxi_repo.api.scan_push(git, commits, address, scan, max_bytes=None)`.
+Pass ordered commit IDs, such as those from `outgoing`. The scanner works in batches of
+200 commits and scans the whole changed blob once per path and blob pair. It also scans
+commit messages and new file names. Your `scan(text, place)` returns an iterable of
+`ScanMatch` objects and a bool indicating an incomplete scan. The place is the file's
+path, `ScanPlace.MESSAGE` or `ScanPlace.NAME`. Supply hit objects that are safe to print.
+
+The returned `PushScan` holds findings, blobs over the optional byte cap and whether any
+scan was incomplete. Each finding includes the commit, kind, printable location and your
+hit. Its matched text is available in memory and excluded from repr and equality. A
+failed Git read raises `ReadError`. For direct reads, `blob_sizes` returns blob sizes,
+`blob_contents` returns whole object bytes and `read_blobs` returns blob bytes and the sizes
+of any blobs over the cap. These three readers raise `BlobReadError`, a `ReadError` subclass.
+
 ```sh
 moxi repo git-hooks available                    # the pieces installed modules declare
 moxi repo git-hooks add ~/src/app notes/secret-gate
