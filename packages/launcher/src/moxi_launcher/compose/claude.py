@@ -202,7 +202,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         keep_warm=values.get("keep_warm") == "on")
     prompt_file = PromptFile(common.prompt_path(ctx.runs_dir, ctx.request_id),
                              common.seat_text(block, ctx.instructions,
-                                              "" if ctx.stable_prefix else launch))
+                                              "" if ctx.stable_prefix else launch,
+                                              writing=ctx.writing_rules))
 
     owned = {"resume" if ctx.resume else "session_id": ctx.session_id,
              "append_system_prompt_file": prompt_file.path}

@@ -1275,12 +1275,20 @@ def start_plan(harness: str, kids: Iterable[Child], *,
     `parent_instructions`. A harness turns does not know reads as the smallest total
     turns gives any harness, with no entries. `off` names the start texts the launch goes
     without (`start_text.names`), which take no room."""
-    api = kept_api()
     kept = parent_instructions(kid.settings for kid in kids)
-    if api is None or not kept:
+    if not kept:
+        return None
+    return kept_start_plan(harness, len(kept), env=env, off=off)
+
+
+def kept_start_plan(harness: str, kept_chars: int, *,
+                    env: Mapping[str, str] | None = None, off: Iterable[str] = ()):
+    """Turns' start plan reserving `kept_chars` for the launcher's entry."""
+    api = kept_api()
+    if api is None:
         return None
     try:
-        return api.start_plan(harness, env, kept_chars={START_ENTRY: len(kept)},
+        return api.start_plan(harness, env, kept_chars={START_ENTRY: kept_chars},
                               **_off(off))
     except ValueError:
         least = int(api.SMALLEST_START_CHARS)

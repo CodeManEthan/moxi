@@ -202,6 +202,15 @@ group = "seat"
 sub = "Instructions"
 label = "Standing instructions (file)"
 
+[writing_skill]
+type = "string"
+default = ""
+doc = "The skill that holds your writing rules. The agent gets its main page at the start. Holds on this computer only: a cloud session doesn't get it."
+fork = "copy"
+group = "seat"
+sub = "Instructions"
+label = "Writes in my name"
+
 [brief]
 type = "string"
 default = ""
