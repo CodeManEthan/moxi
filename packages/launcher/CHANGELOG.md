@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Home's right side shows Ended today and live updates for launches, queued jobs
+  and ended sessions.
+
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.

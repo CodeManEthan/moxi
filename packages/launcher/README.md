@@ -5566,6 +5566,18 @@ read says so, and the report to Home says `unread: true`; else the report has no
 no needs. The phone's gateway reaches none of those routes: there the component reads
 nothing and reports nothing, so the phone's Home shows no Launches list.
 
+**Home's right side.** Ended today counts sessions that ended since midnight in the
+shell's time zone. It opens Sessions, or Home's Launches list when Sessions is absent.
+`GET /api/ended?since=<ISO>` answers `{count, items}` from the launch log's `ended` and
+`gone` events. Each launch counts under its own session id. A session counts once, at
+its newest end, and drops out of the count while it runs again. The items hold the
+newest 100 ends. The tile says when the count is unavailable.
+
+The feed shows launches with their harness and where they ran, queue jobs with their
+state, and ends from the last 24 hours. Its items open their sessions when available.
+The launcher follows its `launches`, `queue` and `sessions` topics while Home is open,
+and refreshes the count at midnight.
+
 **The Agents row on Home.** On Home's desk, the `agents` component is one row of agents:
 anyone started by name. Pinned agents come first, in the order they were pinned; then
 running agents, newest start first, then the rest by their last start, as many as fit the
