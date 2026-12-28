@@ -696,6 +696,34 @@ def seed_busy_board(own):
                                    "text": "The parcel reads the wrong file."}])
 
 
+def test_the_phone_build_record_fits_its_step_labels_above_the_state(ui_shells, ui_contexts,
+                                                                       ui_shell_options):
+    own = ui_shells(**ui_shell_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto(f"/m/rounds/round/{SIX_BUILDS}")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    build_record(panel, "B2", name=SIX_BUILDS).click()
+
+    sheet = panel.get_by_role("dialog", name="build of B2")
+    state = sheet.get_by_text("state", exact=True)
+    expect(sheet.get_by_text("gone", exact=True)).to_be_visible()
+    rail = sheet.locator("moxi-ui-rail.tabs")
+    labels = rail.locator("moxi-ui-mark .word")
+    expect(labels).to_have_text(["commission", "build", "render", "verify", "finish"])
+
+    rail_box = rail.bounding_box()
+    sheet_box = sheet.bounding_box()
+    left = max(rail_box["x"], sheet_box["x"])
+    right = min(rail_box["x"] + rail_box["width"], sheet_box["x"] + sheet_box["width"])
+    labels_bottom = 0
+    for label in labels.all():
+        box = label.bounding_box()
+        assert left <= box["x"] and box["x"] + box["width"] <= right, label.inner_text()
+        labels_bottom = max(labels_bottom, box["y"] + box["height"])
+    assert state.bounding_box()["y"] - labels_bottom >= 8
+
+
 # The Rounds page's render test: with `--ui-shots` the small install's run shoots the busy
 # board for the render judge, and the full install's is skipped, as one page is shot once.
 @pytest.mark.render

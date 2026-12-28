@@ -194,7 +194,8 @@ export class RoundsPage extends LitElement {
     .board > .inner { display: grid; grid-template-columns: minmax(0, 1fr); }
     .board > .inner > * { grid-column: 1 / -1; }
     .roundrecords { display: flex; flex-wrap: wrap; gap: 6px 12px; list-style: none; margin: 0; padding: 0; }
-    .sheet moxi-ui-rail.tabs { max-width: 100%; overflow-x: auto; }
+    .sheet moxi-ui-rail.tabs { box-sizing: border-box; max-width: 100%; overflow-x: auto;
+                              padding-inline: 8px; margin-block-end: 8px; }
     .closed { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 4px 0; }
     .closed moxi-ui-rail { max-width: 100%; }
     .phone .closed moxi-ui-rail { display: none; }
