@@ -671,6 +671,65 @@ def test_the_notes_push_gate_refuses_when_it_cannot_judge(tmp_path, monkeypatch,
     assert ("git ls-remote" in "\n".join(answer.lines)) == (reason == "no-answer")
 
 
+def test_the_gate_refuses_every_push_on_a_repo_without_its_interface(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "agent.md")
+    commit(clone)
+    tip = git("rev-parse", "HEAD", cwd=clone)
+    api, load = modules.load("repo", interface=6).api, modules.load
+
+    def older(name, *, interface=None):
+        if name == "repo" and interface == 6:
+            return types.SimpleNamespace(ok=False)
+        return load(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", older)
+    monkeypatch.chdir(clone)
+
+    def push(local_ref, local_sha):
+        line = f"{local_ref} {local_sha} refs/heads/agent {'0' * 40}\n"
+        return notesgate.pre_push(api.HookContext("pre-push", ("origin", str(bare)),
+                                                  line.encode()))
+
+    answer = push("refs/heads/main", tip)
+    assert (answer.kind, answer.reason) == ("refuse", "scan-unavailable")
+    assert "Update moxi-repo" in answer.lines[0] and "Nothing was pushed." in answer.lines
+    assert push("(delete)", "0" * 40).kind == "ok"
+
+
+@pytest.mark.parametrize("by", ["gate", "watcher"])
+def test_a_text_the_scanner_answers_unscanned_goes_nowhere(tmp_path, monkeypatch, by):
+    # A note the export has with the same text allows nothing: nobody scanned that one either.
+    bare, clone = export(tmp_path, text="too hard\n")
+    repo = modules.load("repo", interface=6).api
+    secrets = modules.load("secrets", interface=1).api
+    scan = secrets.scan
+    hit, = scan(token(), ("credentials",), path="notes/x.md")
+
+    def unfinished(text, sets, *, path=None):
+        if "too hard" in text:
+            return [type(hit)("credentials", "unscanned", "not scanned", 0, len(text), 1,
+                              "sha256:0")]
+        return scan(text, sets, path=path)
+
+    monkeypatch.setattr(secrets, "scan", unfinished)
+    write(clone, "hard.md", "too hard\n")
+    write(clone, "clean.md")
+    if by == "watcher":
+        info = row(passes(clone), clone)
+        assert [(held["path"], held["rule"]) for held in info["held"]] == [
+            ("notes/hard.md", "dropped: credentials/unscanned")]
+        assert on_remote(bare) == {"notes/a.md", "notes/clean.md"}
+        return
+    commit(clone)
+    monkeypatch.chdir(clone)
+    line = f"refs/heads/main {git('rev-parse', 'HEAD', cwd=clone)} refs/heads/agent {'0' * 40}\n"
+    answer = notesgate.pre_push(repo.HookContext("pre-push", ("origin", str(bare)),
+                                                 line.encode()))
+    assert (answer.kind, answer.reason) == ("refuse", "scan-unavailable")
+    assert "The credentials scan couldn't finish." in answer.lines
+
+
 @pytest.mark.parametrize("change", ["quoted", "edited", "renamed", "renamed and edited", "new"])
 def test_the_gate_uses_the_default_branch_notes_as_its_allowance(tmp_path, change):
     text = f"token = {token()}\n"
