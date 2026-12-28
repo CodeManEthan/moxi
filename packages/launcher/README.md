@@ -1314,7 +1314,7 @@ launch it. In the preset sheet, open **Instructions** and fill in **Writes in my
 Use the skill's name or its folder path. For example, a seat could set
 `writing_skill = "write-as-anna"` and keep its main rules in `write-as-anna/SKILL.md`.
 Leave the field empty to start without writing rules. The setting applies on this
-computer only. Cloud sessions do not get the skill.
+computer only. Cloud sessions start without the rules or the stop.
 
 The launcher adds the main page after the seat's standing instructions. It gives the
 whole page up to 6,000 characters, subject to the available start space on hosted
@@ -1324,9 +1324,31 @@ read it. A relaunch or fork keeps the setting and reads the current page.
 A Markdown page can name where its rules apply with a `place:` line in its front matter.
 For example, `applications.md` with `place: drafts` names the project's
 `drafts/applications/` folder. When the project has a notes folder, the agent gets
-the drafts path and the page names at startup. The launch and `moxi launcher preview`
-point out invalid `place:` lines, existing drafts folders without pages, and limits
-on startup delivery. This setting gives the agent instructions to follow.
+the drafts path and the page names at startup. Each page that names drafts or a code-site
+place has a folder of the same name under `drafts/`. Put new drafts in a page's folder.
+
+The launcher stops writes to a page's drafts folder until the agent reads the page.
+Code-site pages use `code commit`, `code pull-request`, `code comment`, or `code release`.
+They cover `git commit` and commands in `gh` and `glab` that create or edit pull requests,
+comments, reviews, or releases. Reviews use `code comment`. If two pages name the same
+place, the agent reads both. Code-site rules also apply to projects without a drafts
+folder.
+
+Helpers and sessions that only inherit the setting must read the main page too.
+Read marks belong to each agent and session. A resume keeps them. A clear or a fork
+starts fresh. When Moxi hears of a compaction, it clears the main agent's read marks.
+
+Launches and `moxi launcher preview` report invalid `place:` lines, existing drafts
+folders without pages, and launches that can deliver the main page but have no stop.
+The stop needs both turns and sessions.
+
+The stop checks the destination and whether the agent opened the page. Chat text,
+scripts, typing into another program, text handed off to another agent, and `gh api`
+can pass without a check. The guard can't inspect words in a file, editor, or picture.
+Changes to files already directly under `drafts/`, existing folders without pages,
+and another project's drafts remain free. The guard takes the page from the folder
+the agent chooses. Reads and writes submitted side by side may be checked out of
+order. Read marks survive compactions Moxi misses.
 
 ### Tool limits
 

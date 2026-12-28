@@ -205,7 +205,7 @@ label = "Standing instructions (file)"
 [writing_skill]
 type = "string"
 default = ""
-doc = "The skill that holds your writing rules. The agent gets its main page at the start. Holds on this computer only: a cloud session doesn't get it."
+doc = "The skill that holds your writing rules. The agent gets its main page at the start and is stopped at drafts and commits until it has read that place's page. Holds on this computer only: a cloud session gets neither the rules nor the stop."
 fork = "copy"
 group = "seat"
 sub = "Instructions"

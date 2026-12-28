@@ -54,7 +54,7 @@ from moxi.paths import Layout
 
 from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
                 own_key, presets, scratch, settings, skills, slots, start_text,
-                store)
+                store, writing_rules)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
@@ -588,14 +588,18 @@ def _writing_warnings(composition: Composition, ctx: Context) -> list[str]:
         other_chars = sum(entry.share for entry in composition.start_plan.entries
                           if entry.name != MODULE)
         warnings.append(f"{prefix}Codex has {other_chars:,} characters for other start entries.")
+    stop_limit = None
     if not over_acp and harness in ("grok", "muse"):
-        warnings.append(f"{prefix}{harness} in a terminal can use writing rules at startup only.")
+        stop_limit = f"{harness} in a terminal can use writing rules at startup only."
     elif not over_acp and harness == "pi" and ctx.windows and composition.mode == "interactive":
-        warnings.append(f"{prefix}Pi in a window on Windows can use writing rules at startup only.")
+        stop_limit = "Pi in a window on Windows can use writing rules at startup only."
     elif "turns" not in ctx.modules or not moxi_modules.available("sessions"):
-        warnings.append(f"{prefix}writing rules need turns and sessions for enforcement.")
+        stop_limit = "The stop needs turns and sessions."
+    if stop_limit:
+        delivery = "; it only gets the main page" if composition.expects_writing_main else ""
+        warnings.append(f"{prefix}this launch can't stop the agent{delivery}. {stop_limit}")
     warnings.extend(f"{prefix}can't read the place line in {path}" for path in ctx.writing_invalid_places)
-    uncovered = skills.uncovered_drafts(ctx.writing_drafts_dir, ctx.writing_pages)
+    uncovered = writing_rules.uncovered_drafts(ctx.writing_drafts_dir, ctx.writing_pages)
     if uncovered:
         warnings.append(f"{prefix}no page covers {', '.join(uncovered)}")
     return warnings

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import modules
 
-from moxi_launcher import skills, writing_rules
+from moxi_launcher import compose, skills, writing_rules
 
 
 @pytest.fixture
@@ -171,6 +171,7 @@ def test_session_without_stamp_has_no_stop_or_marks(world):
     assert not writing_rules.on_for(world.env)
     assert not refusal(read(world, world.main))
     assert not refusal(write(world, world.drafts_dir / "field-notes" / "entry.md"))
+    assert not refusal(bash(world, "git commit"))
     assert not writing_rules._mark_dir("s1", None, world.env).exists()
 
 
@@ -298,6 +299,121 @@ def test_other_places_only_do_not_guard_drafts(world):
     message = refusal(write(world, world.drafts_dir / "other" / "entry.md"))
     assert ": field-notes." in message
     assert "other.md" not in message
+
+
+@pytest.mark.parametrize(("command", "place"), [
+    ("git commit", "commit"),
+    ("git -C 'work tree' -c core.editor=sample --no-pager commit --amend", "commit"),
+    ("git commit -m '--dry-run'", "commit"),
+    ("gh pr create --editor", "pull-request"),
+    ("gh pr new", "pull-request"),
+    ("gh pr --repo owner/project edit 7 --body-file words.md", "pull-request"),
+    ("gh pr comment 7 --edit-last", "comment"),
+    ("gh pr review 7 --comment", "comment"),
+    ("gh issue comment 7 --editor", "comment"),
+    ("gh discussion comment 7 --edit --body words", "comment"),
+    ("gh release create v1 --notes-file notes.md", "release"),
+    ("gh release edit v1 --notes words", "release"),
+    ("gh release new v1", "release"),
+    ("glab mr create", "pull-request"),
+    ("glab mr new --description '--web'", "pull-request"),
+    ("glab -R owner/project mr update 7 --description words", "pull-request"),
+    ("glab mr approve 7", "comment"),
+    ("glab mr note -m list 7", "comment"),
+    ("glab mr comment update 7 --message words", "comment"),
+    ("glab mr note draft update", "comment"),
+    ("glab mr note draft publish", "comment"),
+    ("glab issue note update 7 --message words", "comment"),
+    ("glab release create v1", "release"),
+])
+def test_code_commands_require_their_own_pages(world, command, place):
+    world.page.write_text(f"---\nplace: code {place}\n---\nWords.\n", encoding="utf-8")
+    other = world.main.with_name("other.md")
+    other.write_text("---\nplace: drafts\n---\nWords.\n", encoding="utf-8")
+    world.env[skills.WRITING_SKILL_ENV] = json.dumps({
+        "skill_dir": str(world.main.parent), "drafts_dir": None,
+    })
+    request = bash(world, command)
+    message = refusal(request)
+    assert str(world.page) in message and str(world.main) in message
+    assert str(other) not in message
+    assert not refusal(read(world, world.main))
+    assert str(world.page) in refusal(request)
+    assert not refusal(read(world, world.page))
+    assert not refusal(request)
+
+
+@pytest.mark.parametrize("command", [
+    "echo git commit",
+    "git -C commit log",
+    "git --exec-path commit",
+    "git commit --dry-run",
+    "git commit -h",
+    "gh pr create --help",
+    "gh pr create --web",
+    "gh pr create --dry-run",
+    "gh pr view",
+    "gh pr comment 7 --delete-last --yes",
+    "gh api repos/owner/project/pulls --method POST",
+    "gh release view v1",
+    "glab mr note list 7",
+    "glab mr note draft delete",
+    "glab mr view 7",
+    "glab mr create --fill --web=true",
+    "glab release download v1",
+])
+def test_code_calls_that_do_not_create_or_edit_text_are_free(world, command):
+    world.page.write_text("---\nplace: code commit, code pull-request, code comment, code release\n"
+                          "---\nWords.\n", encoding="utf-8")
+    assert not refusal(bash(world, command))
+
+
+def test_code_and_draft_commands_ask_for_all_pages(world):
+    launch(world)
+    second = world.main.with_name("commit.md")
+    second.write_text("---\nplace: code commit\n---\nWords.\n", encoding="utf-8")
+    draft = world.main.with_name("applications.md")
+    draft.write_text("---\nplace: drafts\n---\nWords.\n", encoding="utf-8")
+    target = quote(world.drafts_dir / "applications" / "entry.md")
+    command = f"git commit && echo draft > {target}"
+    message = refusal(bash(world, command))
+    assert all(str(page) in message for page in (world.page, second, draft))
+    assert str(world.main) not in message
+    for page in (world.page, second, draft):
+        assert not refusal(read(world, page))
+    assert not refusal(bash(world, command))
+    assert str(world.main) in refusal(bash(world, "git commit", agent_id="helper"))
+    assert str(world.main) in refusal(bash(world, "git commit", session_id="inherited"))
+
+
+def test_powershell_call_operator_runs_a_code_command(world):
+    command = f"& {quote(world.main.with_name('git.exe'))} commit"
+    request = call(world, tool="PowerShell", given={"command": command})
+    assert str(world.page) in refusal(request)
+
+
+def test_reading_in_the_same_command_does_not_clear_the_code_stop(world):
+    command = f"cat {quote(world.page)} && git commit"
+    assert str(world.page) in refusal(bash(world, command))
+    assert not writing_rules._has_read(writing_rules._mark_dir("s1", None, world.env), world.page)
+
+
+def test_launch_warning_names_the_drafts_the_guard_leaves_free(world):
+    (world.drafts_dir / "field-notes").mkdir()
+    (world.drafts_dir / "archives").mkdir()
+    other = world.main.with_name("archives.md")
+    other.write_text("---\nplace: tool Example\n---\nWords.\n", encoding="utf-8")
+    pages, invalid = skills.writing_pages(world.main.parent)
+    ctx = SimpleNamespace(writing_main=world.main, writing_drafts_dir=world.drafts_dir,
+                          writing_invalid_places=invalid, writing_pages=pages, windows=False,
+                          modules=())
+    composition = SimpleNamespace(harness="claude", target="terminal", mode="interactive",
+                                  expects_writing_main=True, start_plan=None)
+    assert compose._writing_warnings(composition, ctx) == [
+        "writes in my name: this launch can't stop the agent; it only gets the main page. "
+        "The stop needs turns and sessions.",
+        "writes in my name: no page covers drafts/archives",
+    ]
 
 
 def test_a_broken_check_allows_the_call_and_names_the_guard(world, monkeypatch):

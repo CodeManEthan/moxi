@@ -71,6 +71,25 @@ _BARE_PATHS = _COPY | _MOVE | frozenset({
 })
 _DRAFT_PLACES = frozenset({"drafts", "code commit", "code pull-request", "code comment",
                            "code release"})
+_GIT_VALUE_OPTIONS = ("-C", "-c", "--config-env", "--git-dir", "--namespace", "--work-tree")
+_HOST_VALUE_OPTIONS = ("-R", "--repo")
+_CODE_ACTIONS = {
+    ("gh", "discussion", "comment"): "code comment",
+    ("gh", "issue", "comment"): "code comment",
+    ("gh", "pr", "comment"): "code comment",
+    ("gh", "pr", "create"): "code pull-request",
+    ("gh", "pr", "edit"): "code pull-request",
+    ("gh", "pr", "new"): "code pull-request",
+    ("gh", "pr", "review"): "code comment",
+    ("gh", "release", "create"): "code release",
+    ("gh", "release", "edit"): "code release",
+    ("gh", "release", "new"): "code release",
+    ("glab", "mr", "approve"): "code comment",
+    ("glab", "mr", "create"): "code pull-request",
+    ("glab", "mr", "new"): "code pull-request",
+    ("glab", "mr", "update"): "code pull-request",
+    ("glab", "release", "create"): "code release",
+}
 _KEEP_S = 30 * 24 * 60 * 60
 
 
@@ -291,6 +310,16 @@ def draft_pages(pages) -> tuple[skills.WritingPage, ...]:
     return tuple(page for page in pages if _DRAFT_PLACES.intersection(page.places))
 
 
+def uncovered_drafts(drafts_dir: Path | None, pages) -> tuple[str, ...]:
+    """Existing drafts folders that this guard leaves free."""
+    guarded = draft_pages(pages)
+    uncovered = skills.uncovered_drafts(drafts_dir, guarded)
+    if sys.platform == "darwin":
+        covered = {page.name.casefold() for page in guarded}
+        return tuple(path for path in uncovered if Path(path).name.casefold() not in covered)
+    return uncovered
+
+
 def _relative(path: Path, root: Path) -> tuple[str, ...] | None:
     """Path components under the drafts root, by spelling or the resolved path."""
     fold = str.casefold if os.name == "nt" or sys.platform == "darwin" else str
@@ -409,14 +438,112 @@ def _draft_requirements(call, shell, drafts_dir: Path, pages, turns):
                 return (), path
         elif not first.exists() and not rename:
             return (), path
-    return tuple(page for page in pages if page in required), None
+    return required, None
+
+
+def _past_options(args: tuple[str, ...], value_options: tuple[str, ...]) -> tuple[str, ...]:
+    """Skip options before a subcommand, including their separate values."""
+    index = 0
+    while index < len(args) and args[index].startswith("-"):
+        option = args[index]
+        if option in ("--", "--exec-path", "--help", "--html-path", "--info-path",
+                      "--man-path", "--version", "-h", "-v"):
+            return ()
+        index += 2 if option in value_options else 1
+    return args[index:]
+
+
+def _past_repo(args: tuple[str, ...]) -> tuple[str, ...]:
+    """Skip repository selection between words of a host command."""
+    index = 0
+    while index < len(args):
+        option = args[index]
+        if option in _HOST_VALUE_OPTIONS:
+            index += 2
+        elif option.startswith(("-R", "--repo=")):
+            index += 1
+        else:
+            break
+    return args[index:]
+
+
+def _action_flags(args: tuple[str, ...], value_options: tuple[str, ...]) -> set[str]:
+    """Read flags without mistaking a message or path for a flag."""
+    flags = set()
+    words = iter(args)
+    for word in words:
+        if word == "--":
+            break
+        if word.startswith("-"):
+            flags.add(word.removesuffix("=true"))
+            if word in value_options:
+                next(words, None)
+    return flags
+
+
+def _code_place(argv: tuple[str, ...]) -> str | None:
+    """The place named by a direct code-site command that writes."""
+    if not argv:
+        return None
+    name = _leaf(argv[0])
+    if name == "git":
+        action = _past_options(argv[1:], _GIT_VALUE_OPTIONS)
+        if action[:1] != ("commit",):
+            return None
+        flags = _action_flags(action[1:], (
+            "-C", "-F", "-c", "-m", "-t", "--author", "--cleanup", "--date",
+            "--file", "--fixup", "--message", "--pathspec-from-file", "--reedit-message",
+            "--reuse-message", "--squash", "--template", "--trailer",
+        ))
+        if flags.isdisjoint({"-h", "-z", "--dry-run", "--help", "--long",
+                             "--null", "--porcelain", "--short"}):
+            return "code commit"
+        return None
+    if name not in ("gh", "glab"):
+        return None
+    group = _past_repo(argv[1:])
+    action = _past_repo(group[1:])
+    if not action:
+        return None
+    flags = _action_flags(action[1:], (
+        *_HOST_VALUE_OPTIONS, "-F", "-N", "-b", "-m", "-n", "-t", "--body", "--body-file",
+        "--description", "--description-file", "--message", "--name", "--notes",
+        "--notes-file", "--title",
+        *(("-d",) if name == "glab" else ()),
+    ))
+    if flags.intersection({"-h", "--help"}):
+        return None
+    key = (name, group[0], action[0])
+    if name == "gh" and action[0] == "comment" and flags.intersection(
+            {"--delete", "--delete-last", "--web", "-w"}):
+        return None
+    if group[0] in ("pr", "mr") and action[0] in ("create", "new") and flags.intersection(
+            {"--dry-run", "--web", "-w"}):
+        return None
+    if name == "glab" and group[0] in ("issue", "mr") and action[0] in ("comment", "note"):
+        sub = _past_repo(action[1:])
+        if sub[:1] == ("draft",):
+            draft = _past_repo(sub[1:])
+            return "code comment" if draft[:1] in (("create",), ("publish",), ("update",)) else None
+        if sub[:1] in (("delete",), ("list",), ("resolve",), ("reopen",)):
+            return None
+        return "code comment"
+    return _CODE_ACTIONS.get(key)
 
 
 def requirements(call, shell, drafts_dir, pages, turns):
     """Pages a write requires, with an invalid draft target when one is named."""
-    if drafts_dir is None:
-        return (), None
-    return _draft_requirements(call, shell, drafts_dir, pages, turns)
+    required = set()
+    if drafts_dir is not None:
+        required, invalid = _draft_requirements(call, shell, drafts_dir, pages, turns)
+        if invalid is not None:
+            return (), invalid
+    places = {
+        _code_place(_argv(command, dialect, turns))
+        for text, dialect, _cwd in shell
+        for command in turns.read_shell(text, dialect=dialect).commands
+    }
+    return tuple(page for page in pages if page in required or places.intersection(page.places)), None
 
 
 def judge(call):
@@ -433,7 +560,7 @@ def judge(call):
         names = ", ".join(sorted({page.name for page in draft_pages(pages)})) or "none"
         return turns.Deny(f"Save new drafts in a page's folder under {drafts_dir}. "
                           f"{invalid} has no page folder. Available pages: {names}.")
-    read = _read_paths(call, main, pages, shell)
+    read = _read_paths(call, main, draft_pages(pages), shell)
     scope = _mark_dir(call.session_id, call.agent_id, call.env)
     if asked:
         if not _given_main(call):

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local launches with `writing_skill` ask agents to read the applicable rules before
+  saving new drafts, committing, or writing to code sites with `gh` or `glab`.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits
