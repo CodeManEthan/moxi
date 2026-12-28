@@ -293,12 +293,29 @@ def test_draft_paths_follow_the_system_case_rules(world):
     assert expected in refusal(write(world, path))
 
 
-def test_other_places_only_do_not_guard_drafts(world):
+@pytest.mark.parametrize("place", ["site example.com", "app Example", "tool Example"])
+def test_each_page_covers_its_drafts_dir(world, place):
     other = world.main.parent / "other.md"
-    other.write_text("---\nplace: tool Example\n---\nWords.\n", encoding="utf-8")
-    message = refusal(write(world, world.drafts_dir / "other" / "entry.md"))
-    assert ": field-notes." in message
-    assert "other.md" not in message
+    other.write_text(f"---\nplace: {place}\n---\nWords.\n", encoding="utf-8")
+    page_dir = world.drafts_dir / "other"
+    create = bash(world, f"mkdir {quote(page_dir)}")
+    save = write(world, page_dir / "entry.md")
+
+    for request in (create, save):
+        message = refusal(request)
+        assert str(world.main) in message
+        assert str(other) in message
+        assert str(world.page) not in message
+
+    assert not refusal(read(world, world.main))
+    assert not refusal(read(world, other))
+    assert not refusal(create)
+    page_dir.mkdir()
+    assert not refusal(save)
+    pages, _ = skills.writing_pages(world.main.parent)
+    assert writing_rules.uncovered_drafts(world.drafts_dir, pages) == ()
+    assert "Available pages: field-notes, other." in refusal(
+        write(world, world.drafts_dir / "misspelled" / "entry.md"))
 
 
 @pytest.mark.parametrize(("command", "place"), [
@@ -401,7 +418,8 @@ def test_reading_in_the_same_command_does_not_clear_the_code_stop(world):
 def test_launch_warning_names_the_drafts_the_guard_leaves_free(world):
     (world.drafts_dir / "field-notes").mkdir()
     (world.drafts_dir / "archives").mkdir()
-    other = world.main.with_name("archives.md")
+    (world.drafts_dir / "messages").mkdir()
+    other = world.main.with_name("messages.md")
     other.write_text("---\nplace: tool Example\n---\nWords.\n", encoding="utf-8")
     pages, invalid = skills.writing_pages(world.main.parent)
     ctx = SimpleNamespace(writing_main=world.main, writing_drafts_dir=world.drafts_dir,

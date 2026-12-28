@@ -12,13 +12,9 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from moxi import files, modules
 from moxi.paths import Layout, pi_path
-
-if TYPE_CHECKING:
-    from . import skills
 
 NAME = "writing-rules"
 WRITING_SKILL_ENV = "MOXI_LAUNCHER_WRITING_SKILL"
@@ -72,8 +68,6 @@ _BARE_PATHS = _COPY | _MOVE | frozenset({
     "new-item", "ni", "out-file", "rd", "remove-item", "ri", "rm", "rmdir", "sc", "set-content",
     "tee", "tee-object", "touch",
 })
-_DRAFT_PLACES = frozenset({"drafts", "code commit", "code pull-request", "code comment",
-                           "code release"})
 _GIT_VALUE_OPTIONS = ("-C", "-c", "--config-env", "--git-dir", "--namespace", "--work-tree")
 _HOST_VALUE_OPTIONS = ("-R", "--repo")
 _CODE_ACTIONS = {
@@ -314,19 +308,13 @@ def _given_main(call) -> bool:
         return False
 
 
-def draft_pages(pages) -> tuple[skills.WritingPage, ...]:
-    """Pages whose places give them a folder covered by this guard."""
-    return tuple(page for page in pages if _DRAFT_PLACES.intersection(page.places))
-
-
 def uncovered_drafts(drafts_dir: Path | None, pages) -> tuple[str, ...]:
     """Existing drafts folders that this guard leaves free."""
     from . import skills
 
-    guarded = draft_pages(pages)
-    uncovered = skills.uncovered_drafts(drafts_dir, guarded)
+    uncovered = skills.uncovered_drafts(drafts_dir, pages)
     if sys.platform == "darwin":
-        covered = {page.name.casefold() for page in guarded}
+        covered = {page.name.casefold() for page in pages}
         return tuple(path for path in uncovered if Path(path).name.casefold() not in covered)
     return uncovered
 
@@ -433,7 +421,7 @@ def _draft_requirements(call, shell, drafts_dir: Path, pages, turns):
         targets = _direct_paths(call, drafts_dir, turns)
     fold = str.casefold if os.name == "nt" or sys.platform == "darwin" else str
     by_name = {}
-    for page in draft_pages(pages):
+    for page in pages:
         by_name.setdefault(fold(page.name), []).append(page)
     required = set()
     for path, rename, makes_dir in targets:
@@ -570,10 +558,10 @@ def judge(call):
     shell = _shell(call)
     asked, invalid = requirements(call, shell, drafts_dir, pages, turns)
     if invalid is not None:
-        names = ", ".join(sorted({page.name for page in draft_pages(pages)})) or "none"
+        names = ", ".join(sorted({page.name for page in pages})) or "none"
         return turns.Deny(f"Save new drafts in a page's folder under {drafts_dir}. "
                           f"{invalid} has no page folder. Available pages: {names}.")
-    read = _read_paths(call, main, draft_pages(pages), shell)
+    read = _read_paths(call, main, pages, shell)
     scope = _mark_dir(call.session_id, call.agent_id, call.env)
     if asked:
         if not _given_main(call):

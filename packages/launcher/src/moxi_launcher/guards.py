@@ -1,11 +1,11 @@
 """The launcher's guards for turns: the wake guard (`moxi_launcher.wake`), the declare
-guard (`moxi_launcher.declare_guard`), the scope-leave guard (`moxi_launcher.scope_leave`)
+guard (`moxi_launcher.declare_guard`), the scope-leave guard (`moxi_launcher.scope_leave`),
 the queue-foreground guard (`moxi_launcher.queue_foreground`) and the writing-rules
 guard (`moxi_launcher.writing_rules`).
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `launcher`, so the guards' ids are
-`launcher.wake`, `launcher.declare`, `launcher.scope-leave` and
-`launcher.queue-foreground`, and `launcher.writing-rules`. The wake, declare and scope-leave guards each cover Claude
+`launcher.wake`, `launcher.declare`, `launcher.scope-leave`, `launcher.queue-foreground`,
+and `launcher.writing-rules`. The wake, declare and scope-leave guards each cover Claude
 Code's `Bash` and `PowerShell` and Codex's `Bash`, main loop and subagents. The wake
 guard's pre-filter passes only a command holding a kill-family word; it runs where cache
 loads and the launcher's setting `wake_guard.enabled` isn't false (`wake.on_for`), or
@@ -19,8 +19,9 @@ A break lets the call run. The queue-foreground guard covers Claude Code's `Bash
 `PowerShell`, `Monitor`, `Agent` and `Task`, main loop and subagents, and refuses only a
 call whose environment holds the queue-job stamp; it runs where a session's environment
 holds that stamp and the launcher's setting `foreground_guard.enabled` isn't false
-(`queue_foreground.on_for`). The writing-rules guard checks reads and draft writes
-in sessions stamped with a writing skill. A break lets the call run.
+(`queue_foreground.on_for`). The writing-rules guard records reads and checks draft
+writes, git commits, and pull request, comment, review and release writes through
+gh or glab in sessions stamped with a writing skill. A break lets the call run.
 
 `SETTING_KEYS` names, by guard, the launcher's setting that can move its verdict: its
 switch, or the one its `sessions` function reads. That function reads it without the
@@ -73,8 +74,8 @@ GUARDS = (
         name=writing_rules.NAME, calls=writing_rules.CALLS, who="any",
         judge="moxi_launcher.writing_rules:judge", on_error="allow",
         sessions="moxi_launcher.writing_rules:on_for",
-        doc="Ask an approved writer to read the main rules and the page for a draft "
-            "before saving it."),
+        doc="Ask an approved writer to read the applicable rules before saving drafts, "
+            "committing, or writing pull requests, comments, reviews or releases with gh or glab."),
 )
 
 #: Each guard's settings of the launcher that can move its verdict, by its name: what
