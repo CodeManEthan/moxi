@@ -37,8 +37,8 @@ OPTIONAL = {
                 "identifier names, so the connector's Recent sessions section lists that "
                 "project's sessions beside the chat's own.",
     "repo": "Committing and pushing a project's memory export: the commit and push of "
-            "moxi memory export go through repo's committer, and so do a memory "
-            "snapshot's clones of the repos it freezes. "
+            "moxi memory export go through repo's committer. A memory snapshot clones "
+            "the repos it freezes through repo's git interface. "
             "Without it the export writes its files for you to commit, and a snapshot "
             "freezes no repo.",
     "secrets": "Redacting personal data by name: secrets' personal-data set. secrets is "
