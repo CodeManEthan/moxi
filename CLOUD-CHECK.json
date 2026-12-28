@@ -1,0 +1,22 @@
+{
+  "tip": "3b0c8e3ec39dc580f8563f36f852da0c00e27b57",
+  "base": "4a8de56f94abec450aa3e87b79abd5d0d698fca4",
+  "command": "uv run --locked moxi-dev check --base 4a8de56f94abec450aa3e87b79abd5d0d698fca4",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[12-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 9
+  },
+  "duration_s": 2004,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[12-hour]": ">       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261228-2019-fresh-53 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           - locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: reading\u2026\">\u2026</button>\nE           - unexpected value \"Title: reading\u2026\"\nE           42 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261228-2019-fresh-53\">\u2026</button>\nE              - unexpected value \"Title: 20261228-2019-fresh-53\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261228-2019-fresh-53\"': 20261228-2019-fresh-53\n\ntests/test_browser_home_title.py:151: AssertionError"
+  },
+  "notes": "launcher: 14811 passed, 1 failed (browser title test; passed alone on rerun), 9 skipped. git 2.43.0 (PPA blocked), older than 2.54; Chromium 1243 symlinked as 1248 for Playwright."
+}
