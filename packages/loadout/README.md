@@ -16,7 +16,8 @@ and `moxi loadout status` says what has drifted.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
    applies what is in scope (`--user`, `--project P`, or one item's verb). Skills go to
    each supported harness's own folder at user scope. In a project they go in the folders
-   `project_folders` names. Codex uses `.codex/skills` and `.codex/agents` by default.
+   `project_folders` names. Loadout keeps the folders you name yourself. Codex uses
+   `.codex/skills` and `.codex/agents` by default.
    Grok uses `~/.grok` or `GROK_HOME`, with project folders `.grok/skills` and
    `.grok/agents`. Pi's project skills folder is `.pi/skills`. Grok, Muse and Pi get items
    by default when their home holds something loadout didn't put there. An item whose
