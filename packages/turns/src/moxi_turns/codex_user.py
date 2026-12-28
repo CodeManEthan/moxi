@@ -127,6 +127,10 @@ class CodexUnasked(RuntimeError):
     """Codex could not be asked about its hooks; the message says why."""
 
 
+class _CodexExtraMissing(CodexUnasked):
+    """The Codex host extra is needed to ask about the hook."""
+
+
 class _Unchanged(Exception):
     pass
 
@@ -780,20 +784,21 @@ def switch_row(env: Mapping[str, str] | None = None):
     detail = ". ".join(said)
     if unread and held:
         return Row(MODULE, SWITCH_ROW, "warn", detail,
-                   problem="Turns still blocks Codex terminal shells, and a config file "
-                   "on record could not be read",
-                   fix_words="Fix the unreadable file, then install turns again so it "
-                   "takes its line out of the others")
+                   problem="Turns still keeps Codex agents from opening a terminal "
+                   "shell, and could not check every config file",
+                   fix_words="Install turns again so it takes its line out of the "
+                   "files it can read, then fix the other and install again",
+                   fix_command=_INSTALL)
     if unread:
         return Row(MODULE, SWITCH_ROW, "warn", detail,
-                   problem="A Codex config file on turns' record could not be read",
+                   problem="Turns could not check a Codex config file where it may "
+                   "still block terminal shells",
                    fix_words="Fix the unreadable file, then install turns again so it "
                    "takes its line out")
     return Row(MODULE, SWITCH_ROW, "warn", detail,
-               problem="Turns still blocks terminal shells in Codex, so agents reading "
-               "those files cannot open one",
-               fix_words="Install turns again so it takes that line out of the Codex "
-               "config",
+               problem="Turns still keeps Codex agents from opening a terminal shell",
+               fix_words="Install turns again so it takes the line that stops them "
+               "out of the Codex config",
                fix_command=_INSTALL)
 
 
@@ -833,7 +838,7 @@ def ask(placed: Placed, program: str, *, cwd=None, timeout_s: float = ASK_TIMEOU
     try:
         from .codex_ws import AppServerClient
     except ModuleNotFoundError as exc:
-        raise CodexUnasked("turns' codex extra is not installed") from exc
+        raise _CodexExtraMissing("turns' codex extra is not installed") from exc
     deadline = time.monotonic() + timeout_s
 
     def left() -> float:
@@ -899,6 +904,7 @@ ROW = "Codex hook"
 _FIX = "moxi install turns"
 #: The same command as a list, so a row never splits the finished line.
 _INSTALL = ["moxi", "install", "turns"]
+_CHECK = ["moxi", "doctor", "turns"]
 #: The line setup says when it skips Codex's step.
 SKIPPED = ("Codex is not installed; skipped its guards hook. Run moxi install turns "
            "again once Codex is installed to place it.")
@@ -915,18 +921,24 @@ def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
     proves the shell parses the command, the program starts, its interpreter imports
     turns, and the ping answers as Codex's hook. This function never raises.
     """
+    outcome, detail = _run_check(env)
+    return outcome == "ok", detail
+
+
+def _run_check(env: Mapping[str, str] | None) -> tuple[str, str]:
+    """The hook run's outcome and the detail for setup and the doctor."""
     from . import guards_ping
 
     try:
         placed = find(env)
     except (CodexConfigError, LookupError) as exc:
-        return False, f"the Codex config can't be read: {exc}"
+        return "config", f"the Codex config can't be read: {exc}"
     if placed is None:
         try:
             config_dir = codex_dir(env)
         except LookupError as exc:
-            return False, f"the Codex config can't be read: {exc}"
-        return False, f"turns' guards hook is not in {config_dir}"
+            return "config", f"the Codex config can't be read: {exc}"
+        return "missing", f"turns' guards hook is not in {config_dir}"
     shell = codex_shell.hook_shell(env)
     command = placed.group["hooks"][0]["command"]
     run_env = dict(os.environ if env is None else env)
@@ -941,22 +953,24 @@ def run_check(env: Mapping[str, str] | None = None) -> tuple[bool, str]:
         except ValueError:
             answer = None
     except Exception as exc:  # noqa: BLE001 - a doctor check reports every failure
-        ran = None
-        last = ""
+        outcome = "failed"
         why = str(exc).strip() or type(exc).__name__
     else:
         if ran.error is None and ran.returncode == 0 and answer == expected:
-            return True, (f"Codex runs hooks through {shell.program}, and turns' hook "
+            return "ok", (f"Codex runs hooks through {shell.program}, and turns' hook "
                           "command starts the ping there")
         if ran.error is not None:
+            outcome = "timeout" if ran.error.startswith("no answer within ") else "shell"
             why = ran.error
         elif ran.returncode != 0:
+            outcome = "failed"
             stderr = next((line.strip() for line in ran.stderr.splitlines() if line.strip()), "")
             why = f"exit {ran.returncode}: {stderr}" if stderr else \
                 f"exit {ran.returncode} with nothing on standard error"
         else:
+            outcome = "other-output"
             why = f"exit 0 with other output: {last[:200] or 'nothing'}"
-    return False, (f"Codex runs hooks through {shell.program}, and turns' hook command in "
+    return outcome, (f"Codex runs hooks through {shell.program}, and turns' hook command in "
                    f"{placed.path} doesn't start the ping there: {why}")
 
 
@@ -1001,12 +1015,23 @@ def run_row(env: Mapping[str, str] | None = None):
         placed = None
     if placed is None:
         return Row(MODULE, RUN_ROW, "off", f'no hook of turns\' to run; the "{ROW}" row says why')
-    ok, said = run_check(env)
-    if ok:
+    outcome, said = _run_check(env)
+    if outcome == "ok":
         return Row(MODULE, RUN_ROW, "ok", said)
     detail = f"{said}. Codex reads a hook that fails as no answer and runs the call"
+    if outcome == "shell":
+        return Row(MODULE, RUN_ROW, "fail", detail,
+                   problem="The shell Codex runs hooks through did not start, so calls run unguarded",
+                   fix_words="Get that shell to start, then try the turns checks again",
+                   fix_command=_CHECK)
+    if outcome == "timeout":
+        return Row(MODULE, RUN_ROW, "fail", detail,
+                   problem="Turns' Codex hook did not answer within the doctor's wait, "
+                   "so calls may run unguarded",
+                   fix_words="Try the turns checks again",
+                   fix_command=_CHECK)
     return Row(MODULE, RUN_ROW, "fail", detail,
-               problem=_run_problem(said),
+               problem=_run_problem(outcome),
                fix_words="Install turns again so it rewrites the Codex hook command",
                fix_command=_INSTALL)
 
@@ -1049,9 +1074,7 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         return Row(MODULE, ROW, "fail", str(exc),
                    problem="Turns cannot read Codex's config, so it cannot check the "
                    "hook",
-                   fix_words="Install turns again so it rewrites the Codex hook files "
-                   "it owns",
-                   fix_command=_INSTALL)
+                   fix_words="Fix the unreadable Codex config file, then install turns again")
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' guards hook is missing from {config_dir}: "
                    "Codex runs every call unguarded",
@@ -1064,10 +1087,9 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         return Row(MODULE, ROW, "fail", f"turns' hook in {placed.path} names a ping that "
                    f"isn't there ({words[0] if words else '?'}): Codex can't start it and "
                    "runs every call unguarded",
-                   problem="Turns' Codex hook names a ping program that is not there, "
-                   "so the call runs unguarded",
-                   fix_words="Install turns again so it points the hook at a ping "
-                   "program that is there",
+                   problem="Turns' Codex hook starts a program that is not there, "
+                   "so Codex runs every call unguarded",
+                   fix_words="Install turns again so its Codex hook starts the right program",
                    fix_command=_INSTALL)
     try:
         unnamed = _unnamed(placed.matcher, env)
@@ -1079,9 +1101,9 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
     if unnamed:
         return Row(MODULE, ROW, "fail", f"its matcher in {placed.path} doesn't name "
                    f"{', '.join(unnamed)}, which a guard on covers",
-                   problem="The Codex hook matcher leaves out a tool a guard that is "
-                   "on covers",
-                   fix_words="Install turns again so it rewrites the Codex hook matcher",
+                   problem="Turns' Codex hook leaves out a tool that a guard covers, "
+                   "so calls to that tool run unguarded",
+                   fix_words="Install turns again so its Codex hook covers every guarded tool",
                    fix_command=_INSTALL)
     try:
         program = find_program(env)
@@ -1095,15 +1117,19 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         unread = bool(missing_note)
         if status == codex_hooks.TRUSTED:
             if unread:
-                problem = ("Codex could not be asked and the guards on could not be "
-                           "read, though files show it trusted")
+                problem = ("Codex could not be asked, nor the guards read, though the "
+                           "files show the hook as trusted")
             else:
                 problem = ("Codex could not be asked, though the files show the hook "
                            "as trusted")
+            words, command = None, None
+            if isinstance(exc, _CodexExtraMissing):
+                words = "Install turns' Codex extra so turns can ask Codex"
+                command = ["moxi", "install", "turns", "--with", "codex"]
             return Row(MODULE, ROW, "warn",
                        f"could not ask Codex ({why}); {placed.path} and its trust in "
                        f"{config_dir / CONFIG_FILE} show turns' hook trusted{missing_note}",
-                       problem=problem)
+                       problem=problem, fix_words=words, fix_command=command)
         return Row(MODULE, ROW, "fail", f"could not ask Codex ({why}); the files show "
                    f"turns' hook {placed.key} as {status}: Codex skips it",
                    problem=_unasked_problem(status, guards_unread=unread),
@@ -1114,7 +1140,8 @@ def row(env: Mapping[str, str] | None = None, *, cwd=None,
         return Row(MODULE, ROW, "fail", f"Codex does not list turns' hook {placed.key}: "
                    "Codex skips it",
                    problem="Codex does not list turns' hook, so Codex skips it",
-                   fix_words="Install turns again so it places the Codex hook",
+                   fix_words="Install turns again so it writes the Codex hook again, "
+                   "and check that hooks are not switched off in Codex's config",
                    fix_command=_INSTALL)
     if not listed.get("enabled", True):
         return Row(MODULE, ROW, "fail", f"Codex lists turns' hook {placed.key} as disabled: "
@@ -1170,24 +1197,16 @@ def _trust_problem(trust: object) -> str:
     return "Codex does not trust turns' hook, so Codex skips it"
 
 
-def _run_problem(said: str) -> str:
+def _run_problem(outcome: str) -> str:
     """The sentence for a hook command that did not answer as Codex's hook."""
-    if said.startswith("the Codex config can't be read"):
+    if outcome == "config":
         return "Turns cannot read Codex's config, so it cannot run the hook"
-    if said.startswith("turns' guards hook is not in"):
+    if outcome == "missing":
         return "Turns' Codex hook is not in the config, so there is nothing to run"
-    if "lookup failed" in said:
-        return "The shell Codex uses for hooks did not start, so the hook never runs"
-    if "did not start" in said:
-        return ("Turns' Codex hook command did not start, so Codex runs the call "
-                "unguarded")
-    if "no answer within" in said:
-        return ("Turns' Codex hook did not answer in time, so Codex runs the call "
-                "unguarded")
-    if "exit 0 with other output" in said:
-        return ("Turns' Codex hook answered something other than its ping, so Codex "
-                "runs the call unguarded")
-    return "Turns' Codex hook command failed, so Codex runs the call unguarded"
+    if outcome == "other-output":
+        return ("Turns' Codex hook did not give the answer turns expects, so calls "
+                "may run unguarded")
+    return "Turns' Codex hook command failed, so Codex runs calls unguarded"
 
 
 def _not_installed_row(row_type, module, env: Mapping[str, str] | None):

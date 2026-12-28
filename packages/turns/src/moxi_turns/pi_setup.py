@@ -164,8 +164,8 @@ def row(env: Mapping[str, str] | None = None):
         return Row(MODULE, ROW, "fail", f"turns' extension is missing from {target_dir}: "
                    "Pi runs hand-typed sessions without turns' guards (a Moxi launch still "
                    "loads it with -e)",
-                   problem="Turns' Pi extension is missing, so a hand-typed Pi run has "
-                   "no guards",
+                   problem="Turns' Pi extension is missing or cannot be read, so a "
+                   "hand-typed Pi run has no guards",
                    fix_words="Install turns again so it places the Pi extension",
                    fix_command=_INSTALL)
     if placed != pi_endpoint.extension_path().read_bytes():
@@ -182,15 +182,15 @@ def row(env: Mapping[str, str] | None = None):
     if failed is not None:
         if "isn't there" in failed:
             return Row(MODULE, ROW, "fail", failed,
-                       problem="The Pi extension settings name an endpoint program that "
-                       "is not there",
-                       fix_words="Install turns again so it writes an endpoint program "
-                       "that is there",
+                       problem="The program turns' Pi extension starts is not there, "
+                       "so a hand-typed Pi run goes without turns",
+                       fix_words="Install turns again so its Pi extension starts the "
+                       "right program; if claude.endpoint is set, correct it first",
                        fix_command=_INSTALL)
         return Row(MODULE, ROW, "fail", failed,
-                   problem="The Pi extension settings name no endpoint command it can "
-                   "start",
-                   fix_words="Install turns again so it writes the endpoint command",
+                   problem="Turns' Pi extension has no program to start, so a hand-typed "
+                   "Pi run goes without turns",
+                   fix_words="Install turns again so its Pi extension starts the right program",
                    fix_command=_INSTALL)
     if warns:
         other_command = any(item.startswith("its settings name another environment")
@@ -198,14 +198,12 @@ def row(env: Mapping[str, str] | None = None):
         other_record = any(item.startswith("its settings name another record")
                            for item in warns)
         if other_command and other_record:
-            problem = ("The Pi extension settings name another environment's endpoint "
-                       "and guard record")
+            problem = "The settings of turns' Pi extension do not match this install of turns"
         elif other_command:
-            problem = ("The Pi extension settings name another environment's endpoint "
-                       "command")
+            problem = "Turns' Pi extension starts a different command than this install of turns would"
         else:
-            problem = ("The Pi extension settings name another record of the last "
-                       "guard table")
+            problem = ("Turns' Pi extension does not name the file where turns notes "
+                       "which guards are on")
         return Row(MODULE, ROW, "warn", "; ".join(warns),
                    problem=problem,
                    fix_words="Install turns again so it rewrites the Pi extension "

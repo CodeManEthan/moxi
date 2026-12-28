@@ -1408,18 +1408,17 @@ def test_the_doctors_opencode_row_reads_the_installed_version(monkeypatch, text,
         return
     from moxi.terminal import pasted_line
 
-    words = "Install an OpenCode 1.x, which turns' host is measured on"
+    words = "Install OpenCode 1, the version turns can run sessions with"
     command = pasted_line(["npm", "install", "-g", "opencode-ai@1"])
     if text == "opencode v2.4.3":
-        problem = ("Turns' OpenCode host does not run on OpenCode 2, though its "
-                   "guards plugin still does")
+        problem = "Turns cannot run sessions on OpenCode 2 yet, though its guards can work there"
     elif text == "0.9.1":
-        problem = "This OpenCode is older than the 1.x turns' host is measured on"
+        problem = "This OpenCode is older than the 1.x versions turns was tested with"
     elif text is None:
-        problem = ("OpenCode did not report a version, so turns cannot tell if its "
-                   "host can run")
+        problem = ("OpenCode did not report a version, so turns cannot tell whether it "
+                   "can run sessions with it")
     else:
-        problem = "OpenCode printed a version turns cannot read"
+        problem = "Turns found no version it can read in OpenCode's answer"
     assert (row.problem, row.fix_words, row.fix_command) == (problem, words, command)
     assert row.fix == f"{words}. Run: {command}"
 
@@ -1433,7 +1432,7 @@ def test_the_plugin_row_is_ok_on_opencode_2(turns_env, monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(opencode, "INSTALL_DIR", tmp_path / "none")
     monkeypatch.setattr(opencode_plugin, "_opencode_activation",
-                        lambda binary, target, env: (True, ""))
+                        lambda binary, target, env: ("active", ""))
     opencode_plugin.place()
     plugin = opencode.rows()[1]
     assert plugin.state == "ok", plugin

@@ -593,7 +593,8 @@ def rows() -> list[moxi_doctor.Row]:
         extension = moxi_doctor.Row(
             MODULE, "Pi extension", "fail", f"missing from the package: {path}",
             problem="The Pi extension file is missing from this install of turns",
-            fix_words="Reinstall the turns package")
+            fix_words="Reinstall the moxi-turns package with the tool that installed "
+            "Moxi; moxi install turns only runs its setup again")
     out = [extension]
     found = shutil.which("pi")
     out.append(moxi_doctor.Row(MODULE, "Pi", "ok" if found else "off",

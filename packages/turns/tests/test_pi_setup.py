@@ -282,7 +282,7 @@ def test_an_extension_left_from_before_reads_off_while_pi_is_not_installed(no_pi
 def test_the_row_fails_on_a_missing_extension_where_pi_is(some_pi):
     row = pi_setup.row()
     assert row.state == "fail", row
-    _remedy(row, "Turns' Pi extension is missing, so a hand-typed Pi run has no guards",
+    _remedy(row, "Turns' Pi extension is missing or cannot be read, so a hand-typed Pi run has no guards",
             "Install turns again so it places the Pi extension")
     assert str(ext_dir()) in row.detail
     assert "Pi runs hand-typed sessions without turns' guards" in row.detail
@@ -317,12 +317,15 @@ def test_the_row_fails_when_the_settings_name_no_endpoint_it_can_start(settings,
     if settings is not None and isinstance(settings, dict) and settings["endpoint"] \
             and os.path.isabs(settings["endpoint"][0]):
         assert "isn't there" in row.detail
-        _remedy(row, "The Pi extension settings name an endpoint program that is not there",
-                "Install turns again so it writes an endpoint program that is there")
+        _remedy(row, "The program turns' Pi extension starts is not there, so a "
+                "hand-typed Pi run goes without turns",
+                "Install turns again so its Pi extension starts the right program; "
+                "if claude.endpoint is set, correct it first")
     else:
         assert "doesn't name an absolute endpoint command" in row.detail
-        _remedy(row, "The Pi extension settings name no endpoint command it can start",
-                "Install turns again so it writes the endpoint command")
+        _remedy(row, "Turns' Pi extension has no program to start, so a hand-typed "
+                "Pi run goes without turns",
+                "Install turns again so its Pi extension starts the right program")
 
 
 def test_the_row_warns_on_another_environments_command_or_record(some_pi, tmp_path):
@@ -334,13 +337,18 @@ def test_the_row_warns_on_another_environments_command_or_record(some_pi, tmp_pa
     row = pi_setup.row()
     assert row.state == "warn", row
     assert f"another environment's endpoint command ({other})" in row.detail
-    _remedy(row, "The Pi extension settings name another environment's endpoint command",
+    _remedy(row, "Turns' Pi extension starts a different command than this install of turns would",
+            "Install turns again so it rewrites the Pi extension settings")
+    settings_file().write_text(json.dumps({**data, "endpoint": [str(other)], "guards_seen": None}))
+    row = pi_setup.row()
+    assert row.state == "warn", row
+    _remedy(row, "The settings of turns' Pi extension do not match this install of turns",
             "Install turns again so it rewrites the Pi extension settings")
     settings_file().write_text(json.dumps({**data, "guards_seen": str(tmp_path / "x.json")}))
     row = pi_setup.row()
     assert row.state == "warn", row
     assert row.detail == "its settings name another record of the last guard table"
-    _remedy(row, "The Pi extension settings name another record of the last guard table",
+    _remedy(row, "Turns' Pi extension does not name the file where turns notes which guards are on",
             "Install turns again so it rewrites the Pi extension settings")
 
 

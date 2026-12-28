@@ -507,8 +507,10 @@ def test_a_program_that_is_not_there_refuses_the_host_and_fails_the_row(
     assert str(caught.value) == words
     row = _binary_row()
     assert (row.state, row.detail) == ("fail", words)
-    assert row.problem == "The Codex program turns is set to use is not on this machine"
-    assert row.fix is None and row.fix_words is None and row.fix_command is None
+    assert row.problem == "Turns cannot find the Codex program its settings name"
+    assert row.fix_words == (
+        "Correct codex.program in turns' settings, or clear it to use the codex on PATH")
+    assert row.fix == row.fix_words and row.fix_command is None
     caplog.set_level("INFO", logger="moxi.turns.codex.appserver")
     assert moxi_turns.codex_rate_limits() is None
     assert words in caplog.text
@@ -527,11 +529,10 @@ def _quiet_hook_rows(monkeypatch):
 
 
 @pytest.mark.parametrize(("kind", "problem", "fix"), [
-    ("native",
-     "This machine has no native Codex program for the npm wrapper that was found",
-     None),
+    ("native", "Turns knows no Codex program for this machine's processor", None),
     ("executable",
-     "The native Codex program behind the npm wrapper is missing", None),
+     "Codex was installed with npm, but the program it should start is missing",
+     "Install Codex again with npm"),
     ("settings",
      "Turns could not read its settings, so it cannot find the Codex program",
      "make the file a readable TOML file, or remove it"),
@@ -556,7 +557,8 @@ def test_the_binary_row_names_which_fault_stopped_the_lookup(
     monkeypatch.setattr(codex_appserver, "program", refuse)
     row = _binary_row()
     assert row.state == "fail" and row.problem == problem
-    assert row.fix == fix and row.fix_words is None and row.fix_command is None
+    assert row.fix == fix and row.fix_command is None
+    assert row.fix_words == (fix if kind == "executable" else None)
 
 
 def test_a_relative_path_or_a_bare_name_not_on_path_is_not_a_program(turns_env, bare_path):

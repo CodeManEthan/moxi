@@ -656,10 +656,45 @@ def test_the_run_row_fails_when_the_hook_names_a_missing_program(some_codex, tmp
     codex_user.place(ping=argv)
     row = codex_user.run_row()
     assert row.state == "fail", row
-    _remedy(row, "Turns' Codex hook command failed, so Codex runs the call unguarded",
+    _remedy(row, "Turns' Codex hook command failed, so Codex runs calls unguarded",
             "Install turns again so it rewrites the Codex hook command")
     assert codex_shell.hook_shell().program in row.detail
     assert "runs the call" in row.detail
+
+
+def test_the_run_row_says_when_codexs_hook_shell_wont_start(some_codex, here_ping, monkeypatch):
+    codex_user.place(ping=here_ping)
+    shell = codex_shell.hook_shell()
+
+    def no_shell(*args, **kwargs):
+        raise FileNotFoundError("shell is gone")
+
+    monkeypatch.setattr(codex_shell.subprocess, "Popen", no_shell)
+    row = codex_user.run_row()
+    assert row.state == "fail" and f"{shell.program} did not start" in row.detail
+    _remedy(row, "The shell Codex runs hooks through did not start, so calls run unguarded",
+            "Get that shell to start, then try the turns checks again",
+            command="moxi doctor turns")
+
+
+@pytest.mark.parametrize(("ran", "detail", "problem", "words", "command"), [
+    (codex_shell.Ran(1, "", "did not start: no answer within 10 s", None), "exit 1:",
+     "Turns' Codex hook command failed, so Codex runs calls unguarded",
+     "Install turns again so it rewrites the Codex hook command", "moxi install turns"),
+    (codex_shell.Ran(None, "", "", "no answer within 10 s"), "no answer within 10 s",
+     "Turns' Codex hook did not answer within the doctor's wait, so calls may run unguarded",
+     "Try the turns checks again", "moxi doctor turns"),
+    (codex_shell.Ran(0, "", "", None), "exit 0 with other output: nothing",
+     "Turns' Codex hook did not give the answer turns expects, so calls may run unguarded",
+     "Install turns again so it rewrites the Codex hook command", "moxi install turns"),
+])
+def test_the_run_row_describes_the_hooks_own_answer(
+        some_codex, here_ping, monkeypatch, ran, detail, problem, words, command):
+    codex_user.place(ping=here_ping)
+    monkeypatch.setattr(codex_shell, "run_command", lambda *args, **kwargs: ran)
+    row = codex_user.run_row()
+    assert row.state == "fail" and detail in row.detail
+    _remedy(row, problem, words, command=command)
 
 
 def test_the_run_row_is_off_without_codex_or_without_a_group(monkeypatch):
@@ -713,6 +748,26 @@ def test_the_row_fails_on_a_hook_missing_from_the_files(stub_codex):
     assert row.state == "fail" and "missing" in row.detail
     _remedy(row, "Turns' Codex hook is missing, so Codex runs every call unguarded",
             "Install turns again so it places the Codex hook")
+
+
+def test_the_row_tells_you_to_fix_unreadable_config_before_installing(some_codex, here_ping):
+    codex_user.place(ping=here_ping)
+    (config_dir() / CONFIG_FILE).write_text("[broken\n")
+    row = doctor_row()
+    assert row.state == "fail" and CONFIG_FILE in row.detail
+    _remedy(row, "Turns cannot read Codex's config, so it cannot check the hook",
+            "Fix the unreadable Codex config file, then install turns again", command=None)
+
+
+def test_the_row_checks_codexs_config_if_codex_does_not_list_a_placed_hook(
+        some_codex, here_ping, monkeypatch):
+    codex_user.place(ping=here_ping)
+    monkeypatch.setattr(codex_user, "ask", lambda *args, **kwargs: {})
+    row = doctor_row()
+    assert row.state == "fail" and "does not list" in row.detail
+    _remedy(row, "Codex does not list turns' hook, so Codex skips it",
+            "Install turns again so it writes the Codex hook again, and check that "
+            "hooks are not switched off in Codex's config")
 
 
 def test_the_row_is_off_with_no_hook_and_no_codex():
@@ -799,9 +854,9 @@ def test_the_row_fails_on_a_hook_whose_ping_isnt_there(stub_codex):
     codex_user.place(ping=PING)
     row = doctor_row()
     assert row.state == "fail", row
-    _remedy(row, "Turns' Codex hook names a ping program that is not there, so the call "
-            "runs unguarded",
-            "Install turns again so it points the hook at a ping program that is there")
+    _remedy(row, "Turns' Codex hook starts a program that is not there, so Codex runs "
+            "every call unguarded",
+            "Install turns again so its Codex hook starts the right program")
     assert "isn't there" in row.detail and PING[0] in row.detail
 
 
@@ -821,8 +876,30 @@ def test_the_row_fails_on_a_matcher_that_misses_a_guard_on(turns_env, tmp_path, 
     write_config(turns_env, f"[guards]\nrun = [{json.dumps(str(guard))}]\n")
     row = doctor_row()
     assert row.state == "fail" and "apply_patch" in row.detail, row
-    _remedy(row, "The Codex hook matcher leaves out a tool a guard that is on covers",
-            "Install turns again so it rewrites the Codex hook matcher")
+    _remedy(row, "Turns' Codex hook leaves out a tool that a guard covers, so calls to "
+            "that tool run unguarded",
+            "Install turns again so its Codex hook covers every guarded tool")
+
+
+@pytest.mark.parametrize("guards_unread", [False, True])
+def test_the_row_offers_the_codex_extra_when_it_cannot_ask_about_a_trusted_hook(
+        some_codex, here_ping, monkeypatch, guards_unread):
+    codex_user.place(ping=here_ping)
+    monkeypatch.setitem(sys.modules, "moxi_turns.codex_ws", None)
+    if guards_unread:
+        def unread(*args):
+            raise OSError("guards cannot be read")
+
+        monkeypatch.setattr(codex_user, "_unnamed", unread)
+    row = doctor_row()
+    assert row.state == "warn" and "codex extra is not installed" in row.detail
+    if guards_unread:
+        problem = ("Codex could not be asked, nor the guards read, though the files show "
+                   "the hook as trusted")
+    else:
+        problem = "Codex could not be asked, though the files show the hook as trusted"
+    _remedy(row, problem, "Install turns' Codex extra so turns can ask Codex",
+            command="moxi install turns --with codex")
 
 
 @pytest.mark.parametrize("how", ["never answers", "errs"])
@@ -1041,9 +1118,26 @@ def test_a_recorded_file_that_does_not_parse_is_left_and_fails_an_install_where_
     row = codex_user.switch_row()
     assert row.state == "warn" and real(path) in row.detail
     assert "moxi install turns" in row.detail
-    _remedy(row, "A Codex config file on turns' record could not be read",
+    _remedy(row, "Turns could not check a Codex config file where it may still block terminal shells",
             "Fix the unreadable file, then install turns again so it takes its line out",
             command=None)
+
+
+def test_the_switch_row_offers_to_remove_held_lines_from_readable_files(codex_home, tmp_path):
+    held = old_line()
+    other = tmp_path / "other"
+    other.mkdir()
+    unread = old_line(other / CONFIG_FILE)
+    unread.write_text(OLD_LINE + "model = [\n")
+    row = codex_user.switch_row()
+    assert row.state == "warn" and real(held) in row.detail and real(unread) in row.detail
+    _remedy(row, "Turns still keeps Codex agents from opening a terminal shell, and "
+            "could not check every config file",
+            "Install turns again so it takes its line out of the files it can read, "
+            "then fix the other and install again")
+    took, left = codex_user.take_switches()
+    assert len(took) == len(left) == 1
+    assert "unified_exec_tty" not in held.read_text() and unread.read_text().startswith(OLD_LINE)
 
 
 def test_two_files_on_record_one_gone_the_other_is_cleaned_and_the_record_ends_empty(
@@ -1108,9 +1202,8 @@ def test_the_doctor_warns_while_a_recorded_line_is_in_its_file_and_asks_codex_no
     row = codex_user.switch_row()
     assert row.state == "warn" and real(path) in row.detail and "moxi install turns" in row.detail
     assert row.name == "Codex terminal shells"
-    _remedy(row, "Turns still blocks terminal shells in Codex, so agents reading those "
-            "files cannot open one",
-            "Install turns again so it takes that line out of the Codex config")
+    _remedy(row, "Turns still keeps Codex agents from opening a terminal shell",
+            "Install turns again so it takes the line that stops them out of the Codex config")
     write_config(turns_env, "")
     assert switch_row()[0] == "warn"
     path.write_text("")

@@ -102,7 +102,8 @@ def test_the_doctor_fails_when_the_extension_file_is_missing(monkeypatch, tmp_pa
     row = pi_endpoint.rows()[0]
     assert row.state == "fail" and str(missing) in row.detail
     assert row.problem == "The Pi extension file is missing from this install of turns"
-    assert row.fix_words == "Reinstall the turns package"
+    assert row.fix_words == ("Reinstall the moxi-turns package with the tool that installed "
+                             "Moxi; moxi install turns only runs its setup again")
     assert row.fix_command is None and row.fix == row.fix_words
 
 

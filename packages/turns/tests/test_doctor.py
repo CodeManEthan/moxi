@@ -198,7 +198,7 @@ def test_the_core_doctor_keeps_turns_rows_with_an_unanswered_command(
 
     def codex_run(env):
         stall(codex_user.RUN_ROW)
-        return True, "Codex hook ran"
+        return "ok", "Codex hook ran"
 
     monkeypatch.setattr(moxi_proc, "run", open_version)
     monkeypatch.setattr(doctor_commands, "_run", claude)
@@ -209,7 +209,7 @@ def test_the_core_doctor_keeps_turns_rows_with_an_unanswered_command(
         monkeypatch.setenv(codex_user.CODEX_HOME_ENV, str(tmp_path / "codex"))
         monkeypatch.setattr(codex_user, "find_program", lambda env=None: "stand-in")
         monkeypatch.setattr(codex_user, "ask", lambda *args, **kwargs: {})
-        monkeypatch.setattr(codex_user, "run_check", codex_run)
+        monkeypatch.setattr(codex_user, "_run_check", codex_run)
         codex_user.place()
     release.set()
     expected = [name for name in rows_by_name() if name not in late_names]
@@ -286,9 +286,9 @@ def test_a_probe_the_doctor_gives_up_on_ends_its_child(
             if probe == codex_user.RUN_ROW:
                 doctor._probe_process(subprocess.list2cmdline([str(program)]),
                                       timeout_s=60, env=dict(os.environ))
-            return True, "Codex hook ran"
+            return "ok", "Codex hook ran"
 
-        monkeypatch.setattr(codex_user, "run_check", run_check)
+        monkeypatch.setattr(codex_user, "_run_check", run_check)
         if probe == codex_user.ROW:
             # No socket is needed. Keep the app-server read pending until the test
             # lets the reader proceed, even if the doctor has already ended it.
@@ -988,9 +988,10 @@ def test_the_codex_hook_command_row_fails_when_the_ping_script_is_missing(monkey
     monkeypatch.setattr(codex_user, "switch_row", lambda *args, **kwargs: None)
     row = next(item for item in codex.rows() if item.name == "Codex hook command")
     assert row.state == "fail" and "moxi-turns-ping" in row.detail
-    assert row.problem == ("The ping program turns' Codex hook runs is missing from "
-                           "this install")
-    assert row.fix_words == "Reinstall the turns package"
+    assert row.problem == ("The program that checks Codex calls for turns is missing "
+                           "from this install")
+    assert row.fix_words == ("Reinstall the moxi-turns package with the tool that installed "
+                             "Moxi; moxi install turns only runs its setup again")
     assert row.fix_command is None and row.fix == row.fix_words
 
 

@@ -2021,7 +2021,7 @@ _UNREAD = object()
 def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
     """The binary row, read against the OpenCode versions turns is measured on."""
     name = "OpenCode binary (experimental host)"
-    words = "Install an OpenCode 1.x, which turns' host is measured on"
+    words = "Install OpenCode 1, the version turns can run sessions with"
     if text is _UNREAD:
         text = version_text(binary)
     if major is _UNREAD:
@@ -2035,18 +2035,18 @@ def _binary_row(binary: str, *, text=_UNREAD, major=_UNREAD) -> moxi_doctor.Row:
             f"{binary} is OpenCode {version}: turns' host doesn't run on OpenCode 2 "
             f"yet; turns' guards still hold there through its plugin; turns is "
             f"measured on OpenCode {MEASURED}",
-            problem="Turns' OpenCode host does not run on OpenCode 2, though its "
-            "guards plugin still does",
+            problem="Turns cannot run sessions on OpenCode 2 yet, though its guards "
+            "can work there",
             fix_words=words, fix_command=_OPENCODE_INSTALL)
     if major is not None:
         said = f"{binary} is OpenCode {text}, older than the 1.x turns is measured on"
-        problem = "This OpenCode is older than the 1.x turns' host is measured on"
+        problem = "This OpenCode is older than the 1.x versions turns was tested with"
     elif text is None:
         said = f"{binary} didn't say its version (`opencode --version` failed)"
-        problem = "OpenCode did not report a version, so turns cannot tell if its host can run"
+        problem = "OpenCode did not report a version, so turns cannot tell whether it can run sessions with it"
     else:
         said = f"{binary} printed {text!r} for its version, with no version number"
-        problem = "OpenCode printed a version turns cannot read"
+        problem = "Turns found no version it can read in OpenCode's answer"
     return moxi_doctor.Row(MODULE, name, "warn",
                            f"{said}; turns is measured on OpenCode {MEASURED}",
                            problem=problem, fix_words=words,

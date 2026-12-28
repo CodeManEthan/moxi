@@ -2353,15 +2353,17 @@ def rows() -> list[moxi_doctor.Row]:
             "program"))
     except ProgramMissing as exc:
         detail = str(exc).strip() or type(exc).__name__
+        words = None
         if "no known native" in detail:
-            problem = ("This machine has no native Codex program for the npm wrapper "
-                       "that was found")
+            problem = "Turns knows no Codex program for this machine's processor"
         elif "native Codex executable is missing" in detail:
-            problem = "The native Codex program behind the npm wrapper is missing"
+            problem = "Codex was installed with npm, but the program it should start is missing"
+            words = "Install Codex again with npm"
         else:
-            problem = "The Codex program turns is set to use is not on this machine"
+            problem = "Turns cannot find the Codex program its settings name"
+            words = "Correct codex.program in turns' settings, or clear it to use the codex on PATH"
         output.append(moxi_doctor.Row(MODULE, "Codex binary", "fail", detail,
-                                      problem=problem))
+                                      problem=problem, fix_words=words))
     except Exception as exc:  # noqa: BLE001 - the row names why the program wasn't found
         output.append(moxi_doctor.Row(
             MODULE, "Codex binary", "fail", str(exc).strip() or type(exc).__name__,
@@ -2381,9 +2383,10 @@ def rows() -> list[moxi_doctor.Row]:
         except FileNotFoundError as exc:
             output.append(moxi_doctor.Row(
                 MODULE, "Codex hook command", "fail", str(exc),
-                problem="The ping program turns' Codex hook runs is missing from this "
-                "install",
-                fix_words="Reinstall the turns package"))
+                problem="The program that checks Codex calls for turns is missing from "
+                "this install",
+                fix_words="Reinstall the moxi-turns package with the tool that installed "
+                "Moxi; moxi install turns only runs its setup again"))
         else:
             output.append(moxi_doctor.Row(MODULE, "Codex hook command", "ok", str(ping)))
     output.append(codex_user.row())
