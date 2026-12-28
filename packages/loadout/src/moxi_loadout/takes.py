@@ -526,7 +526,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           agent=Kind("muse-markdown", own_keys=()),
           hook=Kind(None, "loadout doesn't place hooks for Muse yet"),
           permissions=Kind(None, "Muse has no permission rules that hold in every project"),
-          mcp=Kind(None, "loadout doesn't place MCP servers for Muse yet"),
+          mcp=Kind("muse-servers", own_keys=()),
           place_dirs={"agent": "agents", "skill": "skills"},
           scan_strays=True,
           presence_dirs=(".",),

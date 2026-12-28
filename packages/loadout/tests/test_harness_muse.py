@@ -334,3 +334,179 @@ def test_muse_replaces_an_old_loadout_link(loadout, tmp_path):
     assert _rows(install.install())["agent", "review"].state == "ok"
     assert target.is_file() and not target.is_symlink()
     assert old.read_text(encoding="utf-8").endswith("You help.\n")
+
+
+def _servers(loadout, *names):
+    listed = json.dumps(list(names))
+    items = "".join(f'[mcp.{name}]\ncommand = "serve-{name}"\nharnesses = ["muse"]\n'
+                    for name in names)
+    kit.manifest(loadout, f"[user]\nmcp = {listed}\n{items}")
+
+
+def _read_settings(path):
+    return json.loads(path.read_bytes())
+
+
+def test_muse_server_values_survive_rewriting_settings(loadout):
+    kit.manifest(loadout, r"""
+[user]
+mcp = ["local", "remote"]
+[mcp.local]
+harnesses = ["muse"]
+command = 'tool$'
+args = ['a$$b', '${']
+env = { TOKEN = 'x${TOKEN}y', DEFAULT = '${READY:-none}', DOLLARS = 'a$$${a b}', N = 2, B = false }
+[mcp.remote]
+harnesses = ["muse"]
+url = 'https://example.test/${PART}/$tail'
+headers = { Authorization = 'Bearer ${TOKEN}', Other = '$${' }
+[mcp.remote.muse]
+mode = "optional"
+""")
+    target = harness.settings_file("muse")
+    out = install.install()
+    assert out.code == 0
+    rows = _rows(out)
+    for name in ("local", "remote"):
+        assert rows["mcp", name].state == "ok"
+        assert rows["mcp", name].reason.count("unset variable") == 1
+    data = _read_settings(target)
+    assert data == {"schema_version": 1, "mcpServers": {
+        "local": {"mode": "optional", "command": "tool$", "args": ["a$$b", "${"],
+                  "env": {"TOKEN": "x${TOKEN:-}y", "DEFAULT": "${READY:-none}",
+                          "DOLLARS": "a$$$$$${a b}", "N": "2", "B": "false"}},
+        "remote": {"mode": "optional", "url": "https://example.test/${PART:-}/$$tail",
+                   "headers": {"Authorization": "Bearer ${TOKEN:-}", "Other": "$$$${"}},
+    }}
+    assert not harness.present(["muse"])
+    data["tui"] = {"foreign_context_notice_shown": True}
+    rewritten = json.dumps(data, sort_keys=True).encode()
+    target.write_bytes(rewritten)
+    assert harness.present(["muse"]) == ["muse"]
+    assert all(r.state == "ok" for r in _rows(install.status()).values())
+    assert install.install().code == 0
+    assert target.read_bytes() == rewritten
+
+
+@pytest.mark.parametrize("before, afterwards", [
+    (None, None),
+    ({}, {"schema_version": 1}),
+    ({"mcpServers": {}}, {"schema_version": 1, "mcpServers": {}}),
+    ({"tui": {"foreign_context_notice_shown": True}},
+     {"schema_version": 1, "tui": {"foreign_context_notice_shown": True}}),
+])
+def test_muse_server_removal_preserves_settings_ownership_across_records(
+    loadout, before, afterwards,
+):
+    target = harness.settings_file("muse") if before is None else _settings(before)
+    _servers(loadout, "first")
+    assert install.install().code == 0
+    _servers(loadout, "first", "second")
+    assert install.install(Scope(item=("mcp", "second"))).code == 0
+    _servers(loadout, "second")
+    assert install.install(Scope(item=("mcp", "first"))).code == 0
+    assert set(_read_settings(target)["mcpServers"]) == {"second"}
+    _servers(loadout)
+    assert install.install(Scope(item=("mcp", "second"))).code == 0
+    if afterwards is None:
+        assert not target.exists()
+    else:
+        assert _read_settings(target) == afterwards
+
+
+def test_muse_keeps_settings_after_muse_adds_a_personal_key(loadout):
+    target = harness.settings_file("muse")
+    _servers(loadout, "ours")
+    assert install.install().code == 0
+    data = _read_settings(target)
+    data["tui"] = {"foreign_context_notice_shown": True}
+    _settings(data)
+    _servers(loadout)
+    assert install.install().code == 0
+    assert _read_settings(target) == {
+        "schema_version": 1, "tui": {"foreign_context_notice_shown": True},
+    }
+
+
+@pytest.mark.parametrize("before, reason", [
+    (b"", "plain JSON"),
+    (b'{"schema_version":1, /*mine*/}', "plain JSON"),
+    (b'{"schema_version":1, "other":NaN}', "plain JSON"),
+    (b"{}", "schema_version"),
+    (b'{"schema_version":2}', "schema_version"),
+    (b'{"schema_version":true}', "schema_version"),
+    (b'{"schema_version":1,"mcp_servers":{}}', 'rename "mcp_servers"'),
+    (b'{"schema_version":1,"mcpServers":[]}', "an object"),
+])
+def test_muse_refuses_an_unreadable_settings_file(loadout, before, reason):
+    target = _settings({})
+    target.write_bytes(before)
+    _servers(loadout, "ours")
+    for out in (install.status(), install.install(replace=["mcp:ours@muse"])):
+        row = _rows(out)["mcp", "ours"]
+        assert row.state == "blocked"
+        assert reason in row.reason
+    assert target.read_bytes() == before
+
+
+@pytest.mark.parametrize("native, command, reason", [
+    ('mode = "required"', '"serve"', 'Muse drops "required"'),
+    ('mode = "zork"', '"serve"', 'mode to "optional"'),
+    ('mode = 2', '"serve"', 'mode to "optional"'),
+    ('unexpected = true', '"serve"', "Remove unexpected"),
+    ('transport = "sse"', '"serve"', "does not support SSE"),
+    ("", "'${PROGRAM:-serve}'", "command and args"),
+    ("args = ['${ARG}']", '"serve"', "command and args"),
+])
+def test_muse_refuses_only_the_server_with_invalid_source(loadout, native, command, reason):
+    # An args line belongs to the portable table, while mode belongs to Muse's.
+    table = native if native.startswith("args") else f"[mcp.bad.muse]\n{native}"
+    kit.manifest(loadout, f'[user]\nmcp = ["bad", "good"]\n'
+                          f'[mcp.good]\ncommand = "serve"\nharnesses = ["muse"]\n'
+                          f'[mcp.bad]\ncommand = {command}\nharnesses = ["muse"]\n{table}\n')
+    out = install.install()
+    rows = _rows(out)
+    assert rows["mcp", "bad"].state == "blocked"
+    assert reason in rows["mcp", "bad"].reason
+    assert rows["mcp", "good"].state == "ok"
+    assert set(_read_settings(harness.settings_file("muse"))["mcpServers"]) == {"good"}
+
+
+@pytest.mark.parametrize("server, partly", [
+    ({"mode": "zork"}, True),
+    ({"mode": "zork", "enabled": False}, True),
+    ({"env": {"X": 1}, "enabled": False}, True),
+    ({"env": {"X": "${MOXI_MUSE_TEST_MISSING}"}}, True),
+    ({"env": {"X": "${MOXI_MUSE_TEST_MISSING}"}, "enabled": False}, False),
+    ({"headers": {"X": "${a b}"}}, True),
+    ({"headers": {"X": "${a b}"}, "enabled": False}, False),
+    ({"env": {"X": "$${MOXI_MUSE_TEST_MISSING}"}}, False),
+    ({"url": "https://example.test/${MOXI_MUSE_TEST_MISSING:-}"}, False),
+])
+def test_muse_names_the_personal_server_that_can_stop_its_servers(
+    loadout, server, partly, monkeypatch,
+):
+    monkeypatch.delenv("MOXI_MUSE_TEST_MISSING", raising=False)
+    server = {"command": "serve", **server}
+    target = _settings({"mcpServers": {"mine": server}})
+    _servers(loadout, "ours")
+    for out in (install.install(), install.status()):
+        row = _rows(out)["mcp", "ours"]
+        assert row.state == ("partly" if partly else "ok")
+        assert row.mendable == partly
+        if partly:
+            assert "'mine'" in row.reason
+    assert _read_settings(target)["mcpServers"]["mine"] == server
+
+
+def test_muse_replace_keeps_a_copy_of_personal_settings(loadout):
+    from moxi_loadout import stores
+
+    target = _settings({"mcpServers": {"ours": {"command": "mine"}}, "tui": {"mine": 1}})
+    before = target.read_bytes()
+    _servers(loadout, "ours")
+    assert _rows(install.install())["mcp", "ours"].state == "blocked"
+    assert target.read_bytes() == before
+    assert _rows(install.install(replace=["mcp:ours@muse"]))["mcp", "ours"].state == "ok"
+    assert any(path.read_bytes() == before for path in (stores.backups_dir() / "muse").iterdir())
+    assert _read_settings(target)["tui"] == {"mine": 1}
