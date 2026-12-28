@@ -83,6 +83,10 @@ Issues = "https://github.com/CodeManEthan/moxi/issues"
 [project.entry-points."moxi.modules"]
 launcher = "moxi_launcher.module"
 
+# The launch settings offered when projects adds or changes a lead.
+[project.entry-points."moxi.projects"]
+launcher = "moxi_launcher.projects_link"
+
 # The ready recorder, the Codex seat listener, the handoff pointer and the line about a
 # session, called by turns in a session's endpoint process.
 [project.entry-points."moxi.turns.listeners"]
