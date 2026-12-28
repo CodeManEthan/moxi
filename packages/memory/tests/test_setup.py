@@ -573,6 +573,45 @@ def test_the_core_lists_memorys_lines_through_the_announcement(settings_file):
          "turn it off")]
 
 
+def memorys_rows():
+    from moxi import choices
+
+    return [(line.state, line.words, line.change) for line in choices.listed(["memory"])
+            if line.key == old_sessions.KEY or "auto memory" in line.words]
+
+
+def test_each_command_of_the_list_does_what_its_row_says(spawned, capsys, settings_file):
+    write_settings(settings_file, {"theme": "dark"})
+    first = [("on", "Reading your past sessions", "moxi memory old-sessions disable"),
+             ("yours", "Claude Code's auto memory is on", "moxi memory auto-memory disable")]
+    assert memorys_rows() == first
+    for _, _, change in first:
+        assert follow(capsys, change)[0] == 0
+    assert settings.read()[old_sessions.KEY] is False
+    assert json.load(open(settings_file)) == {"theme": "dark", "autoMemoryEnabled": False}
+    second = [("off", "Reading sessions from before memory was installed",
+               "moxi memory old-sessions enable"),
+              ("yours", "Claude Code's auto memory is off", "moxi memory auto-memory enable")]
+    assert memorys_rows() == second
+    for _, _, change in second:
+        assert follow(capsys, change)[0] == 0
+    assert settings.read()[old_sessions.KEY] is True
+    assert json.load(open(settings_file)) == {"theme": "dark", "autoMemoryEnabled": True}
+    assert memorys_rows() == first
+
+
+def test_neither_verb_turns_auto_memory_on_while_the_variable_is_set(capsys, settings_file,
+                                                                     monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    row = own()[1]
+    assert row[2].startswith("Claude Code's auto memory is off while ") and row[3] == ""
+    for verb in ("enable", "disable", "enable"):
+        assert follow(capsys, f"moxi memory auto-memory {verb}")[0] == 0
+        assert setup.auto_memory_on(os.environ, json.load(open(settings_file))) is False
+        assert own()[1] == row
+
+
 def test_the_timers_switch_is_named_for_a_person():
     spec = settings.schema().keys["ingest.timer.enabled"]
     assert spec.label == "Hourly catch-up read" and spec.line

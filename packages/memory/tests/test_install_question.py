@@ -12,6 +12,8 @@ the ones with nobody still run.
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import sys
 
 import pytest
@@ -121,3 +123,30 @@ def test_the_typed_command_is_the_yes(desk):
     done = desk.memory("auto-memory", "enable", terminal=False)
     assert done.code == 0 and "auto memory is on" in done.shown, done.shown
     assert json.loads(desk.settings.read_text(encoding="utf-8"))["autoMemoryEnabled"] is True
+
+
+def typed_line(desk, line):
+    """Run a command as the line that printed it gives it, in a window of the desk."""
+    argv = shlex.split(line)
+    assert argv[0] == "moxi", line
+    return desk.run("-m", "moxi", *argv[1:], terminal=False)
+
+
+def test_each_command_of_memorys_rows_does_what_its_row_says(desk):
+    done = desk.install(terminal=False)
+    assert done.code == 0 and READING in done.shown and AUTO_ON in done.shown, done.shown
+    again = re.search(r"^This list again: (moxi modules --choices)\b", done.shown,
+                      re.M).group(1)
+    for line in ("moxi memory old-sessions disable", "moxi memory auto-memory disable"):
+        assert typed_line(desk, line).code == 0
+    assert json.loads(desk.settings.read_text(encoding="utf-8"))["autoMemoryEnabled"] is False
+    listed = typed_line(desk, again).shown
+    assert READING not in listed and AUTO_ON not in listed and AUTO_OFF in listed, listed
+    back = re.search(r"^  memory +Reading sessions from before memory was installed\n"
+                     r" +on: (moxi memory old-sessions enable)$", listed, re.M)
+    assert back, listed
+    for line in (back.group(1), "moxi memory auto-memory enable"):
+        assert typed_line(desk, line).code == 0
+    assert json.loads(desk.settings.read_text(encoding="utf-8"))["autoMemoryEnabled"] is True
+    listed = typed_line(desk, again).shown
+    assert READING in listed and AUTO_ON in listed and AUTO_OFF not in listed, listed
