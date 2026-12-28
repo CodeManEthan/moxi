@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Disable partial raster in the Chromium test browser so repeated shots of a still
+  page match.
 - Render tests keep a picture after two consecutive identical takes and fail if
   four takes produce no matching pair.
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep

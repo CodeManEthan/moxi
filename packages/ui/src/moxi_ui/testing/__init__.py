@@ -739,7 +739,8 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
     _playwright_loop = asyncio._get_running_loop()
     try:
         try:
-            browser = getattr(playwright, name).launch()
+            launch_options = {"args": ["--disable-partial-raster"]} if name == "chromium" else {}
+            browser = getattr(playwright, name).launch(**launch_options)
         except Error as exc:
             if name == "chromium":
                 raise

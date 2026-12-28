@@ -15,8 +15,10 @@ import textwrap
 import threading
 import time
 import warnings
+from contextlib import closing
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from moxi_dev.testing import console_script, short_dir, wait_for
@@ -70,6 +72,29 @@ def test_loading_the_plugin_imports_no_moxi_ui_submodule_and_no_playwright(tmp_p
     assert (has, has_not) == ("True", "False")
     assert with_plugin - without == {"moxi_ui", "moxi_ui.testing"}
     assert not {name for name in with_plugin if name.split(".")[0] == "playwright"}
+
+
+@pytest.mark.parametrize(("name", "launch_options"), [
+    ("chromium", {"args": ["--disable-partial-raster"]}),
+    ("firefox", {}),
+    ("webkit", {}),
+])
+def test_ui_browser_launch_options(monkeypatch, name, launch_options):
+    from playwright import sync_api
+
+    playwright = Mock()
+    playwright._dispatcher_fiber.dead = False
+    sync_playwright = Mock()
+    sync_playwright.return_value.start.return_value = playwright
+    monkeypatch.setattr(sync_api, "sync_playwright", sync_playwright)
+    request = Mock()
+    request.config.getoption.return_value = name
+    request.config.stash = pytest.Stash()
+
+    launch = getattr(playwright, name).launch
+    with closing(kit.ui_browser.__wrapped__(request)) as fixture:
+        assert next(fixture) is launch.return_value
+    launch.assert_called_once_with(**launch_options)
 
 
 @pytest.mark.browser
