@@ -1,10 +1,12 @@
 """Read the settings that keep a Grok launch's trust out of its commands."""
 
 import json
+import sys
+from contextlib import closing
 
 import pytest
 
-from moxi_launcher import grok_config
+from moxi_launcher import api, cli, grok_config, store, targets
 from moxi_launcher.compose import common
 
 
@@ -13,6 +15,7 @@ TRUST = "GROK_FOLDER_TRUST"
 CONFIG = "GROK_CONFIG"
 CONFIG_PATH = "GROK_CONFIG_PATH"
 MARKER = "moxi-grok-file-marker"
+REMOTE_EXPERIMENTS = "experiments_remote.json"
 OWN = '{"features":{"telemetry":false},"models":{"default":"user-model"}}'
 LAYERS = ("GROK_CONFIG", "Grok home's config.toml", "Grok home's managed_config.toml",
           "system managed_config.toml")
@@ -223,6 +226,74 @@ def test_an_experiment_arm_can_name_either_table(grok_home, table):
     assert result.value is None
     assert "experiments entry naming" in result.line
     assert MARKER not in result.line
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param(None, id="absent"),
+    pytest.param({"experiments": None}, id="null"),
+    pytest.param({"experiments": []}, id="empty"),
+    pytest.param({"experiments": [{"arms": {"treatment": {"model": MARKER}}}]},
+                 id="unrelated"),
+])
+def test_remote_experiments_without_shell_settings_keep_the_overlay(grok_home, body):
+    path = grok_home[0] / REMOTE_EXPERIMENTS
+    raw = None
+    if body is not None:
+        raw = json.dumps({"user_id": MARKER, **body}).encode()
+        path.write_bytes(raw)
+    _files(grok_home)[0].write_text(f'[{POLICY}]\nexclude=["FILE_*"]\n', encoding="utf-8")
+
+    result = _read(_env(grok_home, **{CONFIG: OWN}))
+
+    assert result.line == grok_config.KEPT
+    assert json.loads(result.value) == {**json.loads(OWN), POLICY: {"exclude": ["FILE_*", TRUST]}}
+    assert (path.read_bytes() if path.exists() else None) == raw
+
+
+@pytest.mark.parametrize("body", [
+    pytest.param([{"arms": {"treatment": {POLICY: {"exclude": [MARKER]}}}}], id="policy-arm"),
+    pytest.param([{POLICY: {"exclude": [MARKER]}}], id="policy-without-arms"),
+    pytest.param([{"env": {TRUST: MARKER}}], id="env"),
+    pytest.param({"other": MARKER}, id="not-a-list"),
+    pytest.param(f'{{"user_id": "{MARKER}", "experiments": [', id="invalid-json"),
+])
+def test_uncertain_remote_experiments_keep_the_callers_config(
+        grok_home, body, monkeypatch, capsys, caplog):
+    path = grok_home[0] / REMOTE_EXPERIMENTS
+    raw = (body if isinstance(body, str) else
+           json.dumps({"user_id": MARKER, "experiments": body})).encode()
+    path.write_bytes(raw)
+    own = f'{{ "{POLICY}": {{ "exclude": ["OWN_*"] }} }}'
+    monkeypatch.setenv("GROK_HOME", str(grok_home[0]))
+    monkeypatch.setenv(CONFIG, own)
+    caplog.set_level("DEBUG", logger="moxi_launcher")
+    cwd = str(grok_home[0])
+    typed = {"harness": "grok", "target": "headless", "brief": "hi"}
+    preview_args = ["preview", "--json", "--harness", "grok", "--target", "headless",
+                    "--cwd", cwd, "--brief", "hi"]
+    monkeypatch.setattr(targets, "find", lambda *args, **kwargs: sys.executable)
+    child = {}
+
+    def spawn(argv, *, env, **kwargs):
+        child.update(env)
+        return 99
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    assert cli.main(preview_args) == 0
+    preview = capsys.readouterr()
+    launched = api.launch(api.LaunchRequest(typed=typed, cwd=cwd, request_id="r1", actor="ann"))
+    with closing(store.connect(create=False)) as conn:
+        row = store.get(conn, "r1")
+
+    line, = (warning for warning in launched.warnings if REMOTE_EXPERIMENTS in warning)
+    assert "will trust its folder" in line
+    assert line in preview.out
+    assert line in row.values["trust"]["line"]
+    assert child[TRUST] == "0"
+    assert child[CONFIG] == own
+    for output in (child, launched, preview, capsys.readouterr(), row, caplog.text):
+        assert MARKER not in repr(output)
+    assert path.read_bytes() == raw
 
 
 @pytest.mark.parametrize("source", (0, 1))

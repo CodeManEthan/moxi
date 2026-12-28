@@ -5,6 +5,7 @@ first. Keep all the caller's JSON settings and take only the first defined exclu
 list. From disk only that list's names and patterns can enter the overlay. If
 Grok would use a config-path overlay, the settings are uncertain, or a layer
 names the trust variable in `set` or `env`, leave the caller's environment alone.
+The recorded server experiments can also block the overlay.
 Windows variable names in those tables are compared without regard to case.
 All file reads are read-only.
 """
@@ -62,8 +63,14 @@ def read(env: Mapping[str, str], *, is_windows: bool = os.name == "nt") -> Overl
                          f"{reason}.")
 
 
+def _reject_json_constant(_token: str) -> None:
+    raise ValueError("Nonfinite number in JSON")
+
+
 def _file(path: Path, layer: str) -> dict:
-    unreadable = f"{layer} can't be read as TOML"
+    is_json = path.suffix == ".json"
+    syntax = "JSON" if is_json else "TOML"
+    unreadable = f"{layer} can't be read as {syntax}"
     try:
         try:
             mode = path.stat().st_mode
@@ -73,7 +80,13 @@ def _file(path: Path, layer: str) -> dict:
             return {}
         if not stat.S_ISREG(mode):
             raise _Uncertain(unreadable)
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if is_json:
+            data = json.loads(text, parse_constant=_reject_json_constant)
+            if not isinstance(data, dict):
+                raise _Uncertain(unreadable)
+            return data
+        return tomllib.loads(text)
     except (OSError, ValueError, RecursionError):
         raise _Uncertain(unreadable) from None
 
@@ -150,6 +163,12 @@ def _merge(env: Mapping[str, str], *, is_windows: bool) -> str:
         if POLICY in pins:
             raise _Uncertain(f"{layer} names {POLICY}")
         _check_patches(pins, layer)
+
+    remote_path = grok_dir / "experiments_remote.json"
+    remote_layer = f"Grok home's {remote_path.name}"
+    experiments = _file(remote_path, remote_layer).get("experiments")
+    if experiments is not None:
+        _check_patches({"experiments": experiments}, remote_layer)
 
     names = list(exclude) if exclude is not None else []
     managed_names = (GROK_TRUST_ENV,) if own else (GROK_TRUST_ENV, GROK_CONFIG_ENV)

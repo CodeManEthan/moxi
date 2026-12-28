@@ -411,9 +411,13 @@ using `GROK_CONFIG_PATH` without a nonempty `GROK_CONFIG`.
 Your own `!` commands and Grok's hooks still receive the trust variable. MCP
 servers, language servers, the status line, the editor and the pager start with
 Grok's whole environment. Grok's daemon route has its own `Shell` tool, where
-the exclusion is unverified. Device management and Grok server settings patches
-can override the exclusions. Where an administrator locks folder trust on, Grok
-still asks.
+the exclusion is unverified. Device management and a settings patch from Grok's
+server can override the exclusions. Moxi reads Grok's record of experiments from
+its server. If an experiment names `shell_environment_policy` or `[env]`, Moxi
+leaves your settings as they are and prints the reason. When Moxi adds its list,
+it replaces any exclusions from a server campaign if neither your `GROK_CONFIG`
+nor `config.toml` sets an `exclude` list. Where an administrator locks folder
+trust on, Grok still asks.
 
 A command can set the variable itself. A trusted project's `.grok/config.toml`
 `[env]` or its `.envrc` when enabled can set it too, as can Claude `env` settings
