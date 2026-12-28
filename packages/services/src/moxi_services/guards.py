@@ -56,7 +56,7 @@ import importlib
 
 from moxi import modules
 
-from . import background_shell, prompt_approval
+from . import prompt_approval
 from .schedule import (
     CALLS, DEADLINE_MS, MATCH, NAME, SCRIPT_MATCH, SCRIPTS_NAME, SWITCH,
 )
@@ -73,6 +73,13 @@ DECLARED_CALLS = {harness: tools for harness, tools in CALLS.items()
 #: The prompt-approval guard's rows of its calls turns can register.
 PROMPT_CALLS = {harness: tools for harness, tools in prompt_approval.CALLS.items()
                 if harness in _TURNS_HARNESSES}
+BACKGROUND_SHELL_NAME = "background-shell"
+
+
+def background_shell_on(env) -> bool:
+    """Turn on the reminder where turns supports it."""
+    return modules.load("turns", interface=15).ok
+
 
 GUARDS = (
     _turns.api.Guard(
@@ -99,18 +106,18 @@ GUARDS = (
             "typed to this Claude session says approve and the request's code, so the "
             "agent's moxi services enable goes through. It refuses nothing."),
     _turns.api.Guard(
-        name=background_shell.NAME, calls=background_shell.CALLS, who="any",
+        name=BACKGROUND_SHELL_NAME, calls={"claude": ("Bash", "PowerShell")}, who="any",
         judge="moxi_services.background_shell:judge", on_error="allow",
-        sessions="moxi_services.background_shell:on_for",
+        sessions="moxi_services.guards:background_shell_on",
         doc="Tell an agent to register a background program with moxi services if "
             "it should keep running after the session ends."),
 )
 
 #: Each guard's settings of services' that can move its verdict, by its name.
 SETTING_KEYS = {
+    BACKGROUND_SHELL_NAME: (),
     NAME: (SWITCH,),
     SCRIPTS_NAME: (SWITCH,),
-    background_shell.NAME: (),
     prompt_approval.NAME: (prompt_approval.SWITCH,),
 }
 

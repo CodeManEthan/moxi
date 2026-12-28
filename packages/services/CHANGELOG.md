@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A refused Claude Code background shell leaves the registration reminder for the next
+  background shell that runs.
 - When Claude Code starts a shell call in the background, Moxi reminds the agent to
   register the program as a service if it should outlive the session. The reminder
   appears once per session and can appear again after a clear or compaction.

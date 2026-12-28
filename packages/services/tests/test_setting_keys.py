@@ -10,7 +10,7 @@ from pathlib import Path
 from moxi import modules
 from moxi_dev.setting_keys import Sample, check_setting_keys
 
-from moxi_services import background_shell, cli, guards, prompt_approval, schedule, store
+from moxi_services import cli, guards, prompt_approval, schedule, store
 
 from fake_units import Unit
 from services_kit import add, adopted, written
@@ -62,7 +62,7 @@ def test_each_guard_names_the_settings_it_reads(fake, person, agent, monkeypatch
 
     monkeypatch.setattr(prompt_approval, "launch_args", list)
     check_setting_keys("services", guards, {
-        background_shell.NAME: [
+        guards.BACKGROUND_SHELL_NAME: [
             Sample("line", shell("echo hello", background=True)),
             Sample("pass", shell("echo hello")),
         ],

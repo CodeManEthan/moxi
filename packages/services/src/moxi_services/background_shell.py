@@ -9,44 +9,45 @@ from pathlib import Path
 from moxi import modules
 from moxi.paths import Layout
 
-NAME = "background-shell"
-CALLS = {"claude": ("Bash", "PowerShell")}
+from .listeners import is_background_shell
+
 MARKS = "background-shell-marks"
 
 
-def on_for(env: Mapping[str, str]) -> bool:
-    """Turn on the guard in sessions covered by its Claude Code call table."""
-    return modules.load("turns", interface=15).ok
-
-
 def judge(call):
-    """Let the call run, with a line for the first marked background shell of the cycle."""
-    if call.tool not in CALLS.get(call.harness, ()) or not call.session_id:
+    """Offer the reminder until a background shell has run in this cycle."""
+    if not call.session_id or not is_background_shell(call.harness, call.tool, call.input):
         return None
-    flag = call.input.get("run_in_background")
-    if flag is not True and not (isinstance(flag, str) and flag.strip().lower() == "true"):
-        return None
-    turns = modules.load("turns", interface=15).api
-    if turns is None or "services" in turns.start_text_off(call.env):
+    turns = _reminder_turns(call.env)
+    if turns is None or _mark(call.session_id, call.env).exists():
         return None
 
-    mark = _mark(call.session_id, call.env)
-    if mark.exists():
-        return None
     project = _project_key(call.cwd)
-    mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        # Exclusive creation lets only one of several concurrent calls add the line.
-        mark.touch(mode=0o600, exist_ok=False)
-    except FileExistsError:
-        return None
-
     option = f" --project {project}" if project else ""
     return turns.Allow(
         "If this should keep running after your session ends, register it: "
         f"moxi services add NAME{option} -- <command>. "
         "The person approves it before it is turned on."
     )
+
+
+def mark_reminded(session: str, env: Mapping[str, str]) -> None:
+    """Mark the session after a background shell ran."""
+    if _reminder_turns(env) is None:
+        return
+    mark = _mark(session, env)
+    mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        mark.touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        pass
+
+
+def _reminder_turns(env: Mapping[str, str]):
+    turns = modules.load("turns", interface=15).api
+    if turns is None or "services" in turns.start_text_off(env):
+        return None
+    return turns
 
 
 def _mark(session: str, env: Mapping[str, str]) -> Path:

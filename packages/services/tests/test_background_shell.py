@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import replace
 from importlib import import_module
 from types import SimpleNamespace
@@ -31,8 +32,25 @@ def background_call():
                           input={"command": "echo hello", "run_in_background": True})
 
 
+@pytest.fixture
+def after_tool():
+    rows = {key: row for key, row in listeners.after_rows(listeners.load(order=())).items()
+            if row.module == "services"}
+    after_tool = listeners.AfterTool(rows, wait_s=2)
+    try:
+        yield after_tool
+    finally:
+        after_tool.close()
+
+
+def completion(call):
+    return turns.SessionEvent(event="after-tool", harness=call.harness, env=call.env,
+                              session_id=call.session_id, agent_id=call.agent_id,
+                              tool=call.tool, tool_input=call.input, point="after")
+
+
 @pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
-def test_claude_allows_the_call_and_reports_once_by_default(background_call, tool):
+def test_claude_allows_the_call_and_reports_once_by_default(background_call, after_tool, tool):
     runner = guard_runner.GuardRunner("claude", warms=False)
     try:
         runner.reload()
@@ -42,21 +60,63 @@ def test_claude_allows_the_call_and_reports_once_by_default(background_call, too
         first = runner.ask(call, decision.ask)
         assert first.deny is None
         assert first.lines == (LINE.format(project=""),)
+        in_flight = runner.ask(call, decision.ask)
+        assert in_flight.deny is None and in_flight.lines == first.lines
+        after_tool.ask(completion(call))
         again = runner.ask(call, decision.ask)
         assert again.deny is None and again.lines == ()
     finally:
         runner.close()
 
 
-def test_foreground_calls_and_other_tools_do_not_use_the_reminder(background_call):
+def test_a_refused_background_call_leaves_the_reminder_for_the_next_call(
+    background_call, after_tool,
+):
+    runner = guard_runner.GuardRunner(
+        "claude", settings=lambda: (["services.schedule"], 2000), warms=False,
+    )
+    try:
+        runner.reload()
+        refused = replace(background_call, input={
+            "command": "systemctl --user enable --now nightly.timer",
+            "run_in_background": True,
+        })
+        decision = guard_runner.decide(runner.entries, refused.tool, None, refused.input)
+        assert {"services.schedule", GUARD} <= set(decision.ask)
+        assert runner.ask(refused, decision.ask).deny is not None
+
+        decision = guard_runner.decide(
+            runner.entries, background_call.tool, None, background_call.input,
+        )
+        answer = runner.ask(background_call, decision.ask)
+        assert answer.deny is None
+        assert answer.lines == (LINE.format(project=""),)
+        after_tool.ask(completion(background_call))
+        assert runner.ask(background_call, decision.ask).lines == ()
+    finally:
+        runner.close()
+
+
+def test_foreground_calls_and_other_tools_do_not_use_the_reminder(background_call, after_tool):
     for value in (None, False, " FALSE ", 1, "yes"):
         call = replace(background_call, input={"command": "echo hello &",
                                                "run_in_background": value})
         assert background_shell.judge(call) is None
+        after_tool.ask(completion(call))
     assert background_shell.judge(replace(background_call, tool="Monitor")) is None
     assert background_shell.judge(replace(background_call, session_id=None)) is None
     call = replace(background_call, input={"run_in_background": " TrUe "})
     assert background_shell.judge(call).line == LINE.format(project="")
+
+
+def test_a_plain_after_tool_event_does_not_load_background_shell(background_call, monkeypatch):
+    [row] = [row for row in listeners.load(order=()).listeners
+             if row.module == "services" and "after-tool" in row.events]
+    monkeypatch.setitem(sys.modules, background_shell.__name__, None)
+    foreground = replace(background_call, input={"command": "echo hello"})
+    assert row.function()(completion(foreground)) is None
+    codex = replace(background_call, harness="codex")
+    assert row.function()(completion(codex)) is None
 
 
 def test_codex_has_no_guard_entry(background_call):
@@ -69,34 +129,40 @@ def test_codex_has_no_guard_entry(background_call):
         runner.close()
 
 
-def test_services_off_silences_the_reminder_without_marking_a_session(background_call):
+def test_services_off_silences_the_reminder_without_marking_a_session(
+    background_call, after_tool,
+):
     call = replace(background_call, env={**background_call.env,
                                          turns.START_TEXT_OFF_ENV: '["services"]'})
     assert background_shell.judge(call) is None
+    after_tool.ask(completion(call))
     assert background_shell.judge(background_call).line == LINE.format(project="")
 
 
-def test_a_subagent_shares_its_sessions_mark(background_call):
+def test_a_subagent_shares_its_sessions_mark(background_call, after_tool):
     child_call = replace(background_call, agent_id="subagent")
     assert background_shell.judge(child_call).line
+    after_tool.ask(completion(child_call))
     assert background_shell.judge(background_call) is None
     assert background_shell.judge(replace(background_call, session_id="another")).line
 
 
-def test_the_listener_resets_the_mark_on_compaction_clear_and_end(background_call):
+def test_the_listener_resets_the_mark_on_compaction_clear_and_end(background_call, after_tool):
     [(row, fn)] = [(row, row.function()) for row in listeners.load(order=()).listeners
-                   if row.module == "services"]
+                   if row.module == "services" and "ready" in row.events]
     assert row.events == {"ready", "gone"}
     event = turns.SessionEvent(event="ready", harness="claude",
                                env=dict(background_call.env),
                                session_id=background_call.session_id, source="resume")
 
     assert background_shell.judge(background_call).line
+    after_tool.ask(completion(background_call))
     fn(event)
     assert background_shell.judge(background_call) is None
     for source in ("compact", "clear"):
         fn(replace(event, source=source))
         assert background_shell.judge(background_call).line
+        after_tool.ask(completion(background_call))
         assert background_shell.judge(background_call) is None
     fn(replace(event, event="gone", source=None))
     assert background_shell.judge(background_call).line
