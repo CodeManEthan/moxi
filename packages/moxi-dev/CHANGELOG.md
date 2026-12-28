@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The identifier table's file is gone. Nothing read it.
 - The reading of the kernel's memory kill records, and the sorting of one into the
   run's own cap, a group's or the machine, moved into the core
   (`moxi.proc.memory_kills`). `moxi-dev check`, `test`, `timed` and `cap` name the cap
