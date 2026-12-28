@@ -1519,6 +1519,10 @@ def test_a_codex_override_file_warns_that_the_block_doesnt_reach_codex(lo):
     assert out.code == 0 and any("AGENTS.override.md" in line for line in out.lines)
     row = _doctor_global()
     assert row.state == "warn" and "AGENTS.override.md" in row.detail
+    assert row.problem == ("A harness is not using the global instructions the way "
+                           "loadout set them")
+    assert row.fix_words == "Compare each harness file with what loadout would write"
+    assert row.fix_command == "moxi loadout global show --diff"
     assert override.read_text() == "Override.\n"
     mode(lo, "off")
     assert install.install().code == 0
@@ -1537,6 +1541,9 @@ def test_harness_files_that_are_one_file_warn_in_the_doctor_row(lo):
     row = _doctor_global()
     assert row.state == "warn" and "are one file" in row.detail
     assert str(claude) in row.detail and str(codex) in row.detail
+    assert row.problem == ("A harness is not using the global instructions the way "
+                           "loadout set them")
+    assert row.fix_command == "moxi loadout global show --diff"
 
 
 # -- OpenCode's home and its reading of Claude's file -----------------------------------------
@@ -1577,6 +1584,10 @@ def test_opencode_reading_claudes_part_is_warned(lo, tmp_path, monkeypatch, name
     assert len(_reads_claude(install.status())) == 1
     row = _doctor_global()
     assert row.state == "warn" and "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT" in row.detail
+    assert row.problem == ("A harness is not using the global instructions the way "
+                           "loadout set them")
+    assert row.fix_words == "Compare each harness file with what loadout would write"
+    assert row.fix_command == "moxi loadout global show --diff"
     # Fixed: the block is written, and nothing is said.
     (lo / "global.opencode.md").rmdir()
     out = install.install()

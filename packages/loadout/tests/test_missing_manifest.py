@@ -124,6 +124,9 @@ def test_the_doctor_fails_the_manifest_row(lo):
     [row] = [r for r in doctor.rows() if r.name == "manifest"]
     assert row.state == "fail"
     assert f"{lo} isn't there" in row.detail
+    assert row.problem == ("Loadout still holds what it placed, but the manifest is "
+                           "gone")
+    assert row.fix_command is None
     assert "moxi config set loadout source DIR" in row.fix
 
 

@@ -93,19 +93,23 @@ def rows() -> Iterator[Row]:
         machine = settings.read()
     except ConfigError as exc:
         yield Row(MODULE, "config", "fail", f"loadout's config can't be read: {exc}",
-                  "moxi config loadout")
+                  exc.fix, problem="Loadout's settings cannot be read")
         return
     try:
         found = manifest_mod.load(machine.source)
     except manifest_mod.ManifestError as exc:
         yield Row(MODULE, "manifest", "fail", "; ".join(exc.lines),
-                  f"edit {_manifest_file(machine.source)}")
+                  problem="The loadout manifest cannot be used as it is",
+                  fix_words=f"Correct the manifest at {_manifest_file(machine.source)}")
         return
     yield _manifest(found, machine.source)
     try:
         ledger.read()
     except ledger.LedgerError as exc:
-        yield Row(MODULE, "ledger", "fail", str(exc))
+        yield Row(MODULE, "ledger", "fail", str(exc),
+                  problem="Loadout's record of what it placed cannot be read",
+                  fix_words=("Move that record aside, then install again so loadout "
+                             "starts a new one"))
         return
     from moxi_loadout import ignores
 
@@ -113,7 +117,10 @@ def rows() -> Iterator[Row]:
         outcome = install.status(git=ignores.Git(timeout=GIT_SECONDS, budget=GIT_BUDGET),
                                  git_seconds=PLACE_GIT_SECONDS)
     except Exception as exc:  # noqa: BLE001 - the other rows still say what they can
-        yield Row(MODULE, "status", "fail", f"status failed: {exc}", "moxi loadout status")
+        yield Row(MODULE, "status", "fail", f"status failed: {exc}",
+                  problem="Loadout could not check what is placed",
+                  fix_words="Run the check again",
+                  fix_command=["moxi", "loadout", "status"])
         outcome = None
     if outcome is not None:
         yield from _harnesses(outcome)
@@ -140,8 +147,13 @@ def _manifest(found, source) -> Row:
 
     gone = [] if found.exists else ledger.missing_manifest(found.path)
     if gone:
+        lines = [line.strip() for line in gone[1:] if line.strip()]
+        words = "; ".join(lines)
+        words = (words[:1].upper() + words[1:] if words else
+                 "Put the manifest back, or point loadout at the folder that has it")
         return Row(MODULE, "manifest", "fail", gone[0],
-                   "; ".join(line.strip() for line in gone[1:]))
+                   problem="Loadout still holds what it placed, but the manifest is gone",
+                   fix_words=words)
     if not found.exists:
         return Row(MODULE, "manifest", "ok", f"no loadout.toml in {source} yet; moxi "
                    "loadout add starts one")
@@ -163,15 +175,42 @@ def _harnesses(outcome) -> Iterator[Row]:
             yield Row(MODULE, f"harness {harness}", "ok", "every item is ok or off"
                       if not partly else f"nothing to mend; {_listing(partly)}")
             continue
+        problem = ("An item for this harness still needs you" if len(bad) == 1 else
+                   "Some items for this harness still need you")
+        words, command = _harness_remedy(bad)
         yield Row(MODULE, f"harness {harness}", "warn", _listing(bad),
-                  _fix(bad))
+                  problem=problem, fix_words=words, fix_command=command)
 
 
 def _sections(outcome) -> Iterator[Row]:
     bad = [r for r in outcome.rows if r.harness == "*" and r.kind != "global"
            and r.needs_you]
     if bad:
-        yield Row(MODULE, "sections", "warn", _listing(bad), "moxi loadout status")
+        yield Row(MODULE, "sections", "warn", _listing(bad),
+                  problem=_sections_problem(bad),
+                  fix_words="See each one and what to do about it",
+                  fix_command=["moxi", "loadout", "status"])
+
+
+def _sections_problem(bad) -> str:
+    """What is wrong with the rows that belong to every harness at once."""
+    ignores = sum(r.kind == "ignore" for r in bad)
+    sections = sum(r.kind == "section" for r in bad)
+    if ignores and not sections and ignores + sections == len(bad):
+        return ("An ignore file loadout wrote was changed, so install leaves it"
+                if ignores == 1 else
+                "Ignore files loadout wrote were changed, so install leaves them")
+    if sections and not ignores and ignores + sections == len(bad):
+        return ("A project section was refused, so its items stay as they are"
+                if sections == 1 else
+                "Project sections were refused, so their items stay as they are")
+    if ignores and sections and ignores + sections == len(bad):
+        section = ("A project section was refused" if sections == 1 else
+                   "Project sections were refused")
+        ignore = ("an ignore file loadout wrote was changed" if ignores == 1 else
+                  "ignore files loadout wrote were changed")
+        return f"{section}, and {ignore}"
+    return "Something listed for every harness still needs you"
 
 
 def _listing(bad) -> str:
@@ -185,13 +224,16 @@ def _listing(bad) -> str:
                                                     else "") + more
 
 
-def _fix(bad) -> str:
+def _harness_remedy(bad) -> tuple[str, list[str] | None]:
+    """What to do about one harness's items that need the person, and the command when
+    one command does it."""
     if all(r.state in ("missing", "stale") for r in bad):
-        return "moxi loadout install"
+        return ("Install again so loadout places what is missing or out of date",
+                ["moxi", "loadout", "install"])
     if all(r.mendable for r in bad):
-        return ("mend it as its reason says" if len(bad) == 1 else
-                "mend each as its reason in moxi loadout status says")
-    return "moxi loadout status"
+        return (("Mend it as its reason says" if len(bad) == 1 else
+                 "Mend each as its reason in moxi loadout status says"), None)
+    return ("See each item and what to do about it", ["moxi", "loadout", "status"])
 
 
 def _global(found, outcome) -> Row:
@@ -225,8 +267,23 @@ def _global(found, outcome) -> Row:
     warns = [line for level, line in said if level == "warn"]
     detail = "; ".join([detail] + [line for _, line in said])
     if warns or any(row.needs_you for row in placed.values()):
-        return Row(MODULE, "global", "warn", detail, "moxi loadout global show --diff")
+        return Row(MODULE, "global", "warn", detail,
+                   problem=_global_problem(warns, placed),
+                   fix_words="Compare each harness file with what loadout would write",
+                   fix_command=["moxi", "loadout", "global", "show", "--diff"])
     return Row(MODULE, "global", "ok", detail)
+
+
+def _global_problem(warns, placed) -> str:
+    """What is wrong when the global row warns. An unreadable file, on its own, is not
+    the same as a harness reading something else."""
+    unread = [row for row in placed.values() if row.state == "bad-source"]
+    other = [row for row in placed.values()
+             if row.needs_you and row.state != "bad-source"]
+    if unread and not warns and not other:
+        return ("Loadout cannot read a global file, so it leaves the harness files "
+                "as they are")
+    return "A harness is not using the global instructions the way loadout set them"
 
 
 def _skipped(outcome) -> Iterator[Row]:
@@ -235,7 +292,12 @@ def _skipped(outcome) -> Iterator[Row]:
     for note in outcome.notes:
         if note.startswith(SKIPPED):
             yield Row(MODULE, "would-commit", "warn", note + "; the doctor gives git "
-                      f"{GIT_BUDGET:.0f} s", "moxi loadout status")
+                      f"{GIT_BUDGET:.0f} s",
+                      problem="Loadout could not tell whether git would commit a placed "
+                              "file",
+                      fix_words="Run the check again, which gives git longer than the "
+                                "doctor does",
+                      fix_command=["moxi", "loadout", "status"])
 
 
 def _orphans(outcome) -> Iterator[Row]:
@@ -246,9 +308,20 @@ def _orphans(outcome) -> Iterator[Row]:
     detail = (f"{n} generated agent file{'s' * (n != 1)} no agent uses any more: "
               + ", ".join(p + (" (edited by hand)" if p in edited else "")
                           for p, _ in outcome.orphans))
-    fix = ("copy each edit into its source if you want it, then delete it" if edited
-           else "moxi loadout install")
-    yield Row(MODULE, "generated", "warn", detail, fix)
+    if edited:
+        yield Row(MODULE, "generated", "warn", detail,
+                  problem=("A generated agent file no agent uses was edited by hand"
+                           if len(edited) == 1 else
+                           "Generated agent files no agent uses were edited by hand"),
+                  fix_words="Copy each edit into its source if you want to keep it, "
+                            "then delete it")
+        return
+    yield Row(MODULE, "generated", "warn", detail,
+              problem=("A generated agent file is left over from an agent that is gone"
+                       if n == 1 else
+                       "Generated agent files are left over from agents that are gone"),
+              fix_words="Install again so loadout deletes what no agent uses",
+              fix_command=["moxi", "loadout", "install"])
 
 
 def _hooks(found, source) -> Row:
@@ -267,7 +340,9 @@ def _hooks(found, source) -> Row:
             bad.append(f"hook {name}: {why}")
     if bad:
         return Row(MODULE, "hooks", "warn", "; ".join(bad),
-                   "install the program, or fix the hook's command in loadout.toml")
+                   problem="A hook names a command that cannot be run here",
+                   fix_words="Install the missing program, or correct the hook's "
+                             "command in loadout.toml")
     return Row(MODULE, "hooks", "ok", f"{len(names)} hook program"
                f"{'s' * (len(names) != 1)} found")
 
@@ -312,16 +387,26 @@ def _projects(found, outcome) -> Row:
         if keys:
             return Row(MODULE, "projects", "warn", "projects is not installed, so the "
                        f"sections named by key are refused: {', '.join(keys)}",
-                       "moxi install projects, or name each section by path")
+                       problem="Project sections named by key are skipped, because "
+                               "projects is not installed",
+                       fix_words="Install projects, or name each section by its folder",
+                       fix_command=["moxi", "install", "projects"])
         return Row(MODULE, "projects", "off", "projects is not installed: project "
                    "sections are named by path", "moxi install projects", needs="projects")
     if link is None:
-        return Row(MODULE, "projects", "warn", why, "moxi doctor")
+        return Row(MODULE, "projects", "warn", why,
+                   problem="The projects module is installed but loadout cannot use it",
+                   fix_words="See why projects will not load",
+                   fix_command=["moxi", "doctor"])
     refused = [r for r in (outcome.rows if outcome is not None else [])
                if r.kind == "section"]
     if refused:
         return Row(MODULE, "projects", "warn", "; ".join(r.reason for r in refused),
-                   "moxi projects list")
+                   problem=("A project section named by key could not be resolved"
+                            if len(refused) == 1 else
+                            "Project sections named by key could not be resolved"),
+                   fix_words="List the projects loadout can see",
+                   fix_command=["moxi", "projects", "list"])
     return Row(MODULE, "projects", "ok", f"{len(keys)} section{'s' * (len(keys) != 1)} "
                "named by key resolved" if keys else "no section is named by key")
 
@@ -334,7 +419,10 @@ def _git_hook(machine) -> Row:
                                seconds=STATUS_SECONDS)
     except Exception as exc:  # noqa: BLE001 - one row's failure is that row's
         return Row(MODULE, "git hook", "warn", f"the link to repo can't be read: {exc}",
-                   "moxi doctor")
+                   problem="Loadout could not check whether a commit or a merge "
+                           "reinstalls the folder",
+                   fix_words="See why the git hook link could not be read",
+                   fix_command=["moxi", "doctor"])
 
 
 def _push() -> Row:
@@ -344,7 +432,9 @@ def _push() -> Row:
         state = push.push_state(timeout_s=PUSH_GIT_SECONDS)
     except Exception as exc:  # noqa: BLE001 - one row's failure is that row's
         return Row(MODULE, "push", "warn", f"the push's state can't be read: {exc}",
-                   "moxi doctor")
+                   problem="Loadout could not read whether the folder can be pushed",
+                   fix_words="See why the push could not be read",
+                   fix_command=["moxi", "doctor"])
     return push_row(state)
 
 
@@ -358,13 +448,67 @@ def push_row(state) -> Row:
     last = state.last
     if state.problem or state.behind or (
             last is not None and last.status in ("refused", "failed")):
-        if state.behind:
-            fix = state.fix
-        else:
-            fix = (last.next_step() if last is not None else None) or "moxi loadout push"
-        return Row(MODULE, "push", "warn", state.line(), fix)
+        problem, words, command = _push_parts(state)
+        return Row(MODULE, "push", "warn", state.line(),
+                   problem=problem, fix_words=words, fix_command=command)
     fix = "moxi loadout push" if not state.pushed_before or state.ahead else None
     return Row(MODULE, "push", "ok", state.line(), fix)
+
+
+def _push_parts(state) -> tuple[str, str, list[str] | None]:
+    """The sentence, the instructions and the one command for a push row that warns.
+
+    A checkout with no branch is not offered the push: that command cannot check out a
+    branch. A refusal that names what to clear keeps those instructions and no command,
+    because they are several steps. When this clone is behind, the command is the pull
+    and the words name the push after it.
+    """
+    last = state.last
+    failed = last is not None and last.status in ("refused", "failed")
+    if state.behind:
+        problem = "The remote has commits this clone lacks, so a push cannot send"
+        command = _pull_command(state)
+        if command is None and state.fix:
+            return problem, state.fix[:1].upper() + state.fix[1:], None
+        return (problem, "Pull the commits the remote has, then push the loadout folder",
+                command)
+    step = last.next_step() if last is not None else None
+    if step:
+        return ("A scan stopped the last push from sending everything",
+                step[:1].upper() + step[1:], None)
+    if state.problem == "HEAD is detached":
+        problem = ("The loadout folder's git checkout has no branch, and the last push "
+                   "did not succeed" if failed else
+                   "The loadout folder's git checkout has no branch, so a push cannot "
+                   "send")
+        return problem, "Check out a branch, then try the push again", None
+    if state.problem:
+        problem = ("Loadout could not tell how this clone stands against the remote, "
+                   "and the last push did not succeed" if failed else
+                   "Loadout could not tell how this clone stands against the remote")
+        return problem, "Try the push again", ["moxi", "loadout", "push"]
+    if last is not None and last.status == "refused":
+        return ("The last push of the loadout folder did not send",
+                "Try the push again", ["moxi", "loadout", "push"])
+    return ("The last push of the loadout folder did not succeed",
+            "Try the push again", ["moxi", "loadout", "push"])
+
+
+def _pull_command(state) -> list[str] | None:
+    """The pull that takes the commits the remote has, or None when the folder, the
+    remote or the branch is not known. The words are built here, never split out of
+    the pull's text, so a path keeps its spaces and backslashes."""
+    if not state.remote or not state.branch:
+        return None
+    from moxi.config import ConfigError
+
+    from moxi_loadout import settings
+
+    try:
+        source = settings.read().source
+    except ConfigError:
+        return None
+    return ["git", "-C", os.fspath(source), "pull", state.remote, state.branch]
 
 
 def _codex() -> Iterator[Row]:
@@ -384,7 +528,10 @@ def _codex() -> Iterator[Row]:
     except FileNotFoundError:
         config = {}
     except (OSError, ValueError) as exc:
-        yield Row(MODULE, "codex", "warn", f"{path} can't be read ({exc})")
+        yield Row(MODULE, "codex", "warn", f"{path} can't be read ({exc})",
+                  problem="Codex's settings cannot be read, so loadout cannot tell "
+                          "whether Codex uses the agents it places",
+                  fix_words="Correct that file so it can be read")
         return
     agents = config.get("agents") if isinstance(config.get("agents"), dict) else {}
     if agents.get("enabled") is False:

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Doctor warnings and failures say what is wrong in one sentence, and separate
+  the instructions from the command. The module has a short summary.
 - On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
   show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.
