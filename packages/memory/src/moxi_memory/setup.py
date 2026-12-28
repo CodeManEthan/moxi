@@ -341,6 +341,67 @@ def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
     return True
 
 
+# -- the list of choices ----------------------------------------------------------------
+
+def own_lines(env: Mapping[str, str]) -> list:
+    """`CHOICES`: memory's own lines in the list an install ends with and
+    `moxi modules --choices` shows, each read from the state as it is now. One says
+    whether memory reads the sessions from before it was set up, from config
+    `ingest.old_sessions` alone. One says whether Claude Code's auto memory is on, where
+    Claude Code is here and config `harnesses` names claude (`auto_memory_line`).
+
+    It reads memory's config and Claude Code's settings file and only reads: it starts
+    nothing and opens neither the index nor a transcript. Raises `ConfigError` when
+    memory's config can't be read, which the list gives as the reason in place of the
+    lines."""
+    from moxi.choices import OFF, ON, Choice
+
+    from . import old_sessions, settings
+
+    read = settings.read(env)
+    if old_sessions.is_on(read):
+        lines = [Choice(MODULE, ON, "Reading your past sessions",
+                        old_sessions.DISABLE_LINE, key=old_sessions.KEY)]
+    else:
+        lines = [Choice(MODULE, OFF, "Reading sessions from before memory was installed",
+                        old_sessions.ENABLE_LINE, key=old_sessions.KEY)]
+    if "claude" in read["harnesses"]:
+        line = auto_memory_line(env)
+        if line is not None:
+            lines.append(line)
+    return lines
+
+
+def auto_memory_line(env: Mapping[str, str]):
+    """The line of the list for Claude Code's auto memory, which is the person's own: on
+    with the command that turns it off, or off with the one that turns it back on. Where
+    `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, or the settings file can't be parsed, the
+    words say so and the line names no command, since neither command would then turn
+    auto memory on. None on a machine with no Claude Code."""
+    from moxi.choices import YOURS, Choice
+
+    if off_by_variable(env):
+        try:
+            if _no_claude_code(_settings_file(env)):
+                return None
+        except Unreadable:
+            pass
+        return Choice(MODULE, YOURS, f"Claude Code's auto memory is off while "
+                                     f"{AUTO_MEMORY_ENV} is set", "")
+    try:
+        path = _settings_file(env)
+        if _no_claude_code(path):
+            return None
+        data = _load(os.path.realpath(path))
+    except Unreadable as exc:
+        return Choice(MODULE, YOURS, f"Claude Code's auto memory can't be told: {exc}", "")
+    if auto_memory_on(env, data):
+        return Choice(MODULE, YOURS, "Claude Code's auto memory is on",
+                      AUTO_MEMORY_DISABLE_LINE, label="turn it off")
+    return Choice(MODULE, YOURS, "Claude Code's auto memory is off",
+                  AUTO_MEMORY_ENABLE_LINE, label="turn it back on")
+
+
 # -- 4. when memory was set up ----------------------------------------------------------
 
 def settle(out: TextIO, env: Mapping[str, str] | None = None, *,
@@ -518,7 +579,7 @@ __all__ = ["AUTO_MEMORY_DISABLE_LINE", "AUTO_MEMORY_ENABLE_LINE", "AUTO_MEMORY_E
            "AUTO_MEMORY_KEY", "INGEST_LINE", "NoClaudeCode", "QUESTION", "RETENTION_LINE",
            "SETUP_LINE",
            "STATUS_LINE", "TIMER_LINE", "TURNED_OFF", "TURNS_CODEX_CLIENT", "UNSET_IMPORT_LINE",
-           "Unreadable", "auto_memory", "auto_memory_on", "first_ingest",
-           "imported_lines", "off_by_variable", "retention_lines", "roots", "set_auto_memory",
+           "Unreadable", "auto_memory", "auto_memory_line", "auto_memory_on", "first_ingest",
+           "imported_lines", "off_by_variable", "own_lines", "retention_lines", "roots", "set_auto_memory",
            "settle", "setup",
            "teardown", "timer_lines", "write_auto_memory"]
