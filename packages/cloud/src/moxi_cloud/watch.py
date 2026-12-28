@@ -244,6 +244,16 @@ def _hold_note(clone, change, secrets, allow: notesgate.Allowance) -> str | None
     return f"credentials/{hits[0].rule}" if hits else None
 
 
+def _name_has_finding(path: str) -> bool:
+    """Whether the row gives a number for a held note's path: the scan finds a credential in
+    it, or can't tell."""
+    secrets = _secrets_api()
+    try:
+        return secrets is None or bool(notesgate.credential_matches(secrets, path, "@path"))
+    except notesgate._ScanUnavailable:
+        return True
+
+
 def _has_foreign_commit(tree: notestree.Tree) -> bool:
     """True when the tree's branch holds a commit since its base that the watcher didn't
     both author and commit, or git can't say: it would be pushed unscanned. Each email is
@@ -415,7 +425,8 @@ def _work_trees(path: str) -> list[str]:
 #   changed_at, unsaved_since, at_once   when the tree changed last, when first since the
 #                       last commit, and that the change came from the clone's log
 #   deletions           the notes deleted in the tree and not committed: the text and when
-#   held, held_at       the files the scan or the committer left out, and when
+#   held, held_at       the files the scan or the committer left out, and when; `hide_name`
+#                       is set on one whose path has a finding
 #   waiting             the notes whose text isn't pushed: since when, and the pushed text
 #   looked_at, look_why the last look that counted, and why the latest one didn't
 #   unmerged, not_carried, ignored, left_lock, no_log   what the last look that counted met
@@ -640,8 +651,8 @@ def _run_committer(info: dict, tree: notestree.Tree, *, commit: bool, push: bool
         info["reason"] = f"the commit failed: {exc}"
         return None
     if commit and result.status in ("committed", "clean"):
-        info["held"] = [{"path": path, "rule": why, "text": unsaved.get(path)}
-                        for path, why in result.left]
+        info["held"] = [{"path": path, "rule": why, "text": unsaved.get(path),
+                         "hide_name": _name_has_finding(path)} for path, why in result.left]
         info["held_at"] = time.time()
     if result.status not in ("committed", "clean", "throttled"):
         info["reason"] = f"the commit failed: {result.detail or result.status}"
@@ -1187,8 +1198,11 @@ _HELD_NAME = "dropped: credentials/name/"
 
 
 def _hide_held_names(info: dict, lines: list[Said]) -> list[Said]:
-    paths = sorted({row["path"] for row in info.get("held") or ()
-                    if row["rule"].startswith(_HELD_NAME)}, key=lambda path: (-len(path), path))
+    # The line on a second copy also names the note it is a copy of.
+    paths = sorted({path for row in info.get("held") or ()
+                    if row.get("hide_name") or row["rule"].startswith(_HELD_NAME)
+                    for path in (row["path"], notesedits.copied_from(row["path"]))},
+                   key=lambda path: (-len(path), path))
     if not paths:
         return lines
     labels = {path: f"held note {number}" for number, path in enumerate(paths, 1)}

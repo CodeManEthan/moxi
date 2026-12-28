@@ -934,6 +934,27 @@ def test_an_existing_watcher_ref_needs_no_extra_remote_read(tmp_path, clock):
     assert remote_text(bare, "second.md") == text.strip()
 
 
+def test_a_note_of_the_export_held_for_its_text_shows_no_name_with_a_finding(
+        tmp_path, clock, said):
+    names = (f"{token()}.md", f"{token(9)}.copy-2.md")
+    bare, clone = export(tmp_path, more=names)
+    for name in names:
+        write(clone, name, token(8))
+    write(clone, "a.md", token(8))
+    info = row(passes(clone), clone)
+    assert {held["path"] for held in info["held"]} == {
+        "notes/a.md", *(f"notes/{name}" for name in names)}
+    info["memory"]["made"] = [f"notes/{names[1]}"]
+    watch._write_state(None, {**watch.read_state(), "clones": {str(clone): info}})
+    _, lines = said()
+    held = [line for line in lines if "is held, not saved (dropped: credentials/github-pat)" in line]
+    assert len(held) == 3 and any(": notes/a.md is held" in line for line in held)
+    assert sum(": held note " in line for line in held) == 2
+    assert any("is a second copy of held note" in line for line in lines)
+    for part in (token(), token(9), "copy-2"):
+        assert not any(part in line for line in lines)
+
+
 @pytest.mark.parametrize("reads", ["hang", "fail"])
 def test_a_first_push_whose_address_answers_no_read_holds_up_no_other_in_the_last_pass(
         tmp_path, monkeypatch, reads):
