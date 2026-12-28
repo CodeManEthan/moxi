@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- For module authors: when a press of the Pages button misses during a layout check,
+  the test kit lets the page settle and presses again if the band is still in the
+  wrong state.
+
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep
   the launch spot mounted when Home switches layouts.
 

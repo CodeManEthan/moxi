@@ -1511,8 +1511,10 @@ class _FrameLatePage:
     and closes it for a narrow one only at its next frame: a frame passes on a two-frame
     wait or on any other read of the page, never between a resize and a band read."""
 
-    def __init__(self, width: int) -> None:
+    def __init__(self, width: int, *, miss_first_press: bool = False) -> None:
         self.open, self.coming = width > 720, None
+        self.miss_first_press = miss_first_press
+        self.presses = 0
 
     def _frame(self) -> None:
         if self.coming is not None:
@@ -1536,13 +1538,26 @@ class _FrameLatePage:
 
         class Located:
             def click(self) -> None:
-                page.open = not page.open
+                page.presses += 1
+                if page.presses != 1 or not page.miss_first_press:
+                    page.open = not page.open
 
             def wait_for(self, *, state: str) -> None:
                 page._frame()
                 assert page.open == (state == "visible"), (selector, state)
 
         return Located()
+
+
+@pytest.mark.parametrize("show", [False, True])
+@pytest.mark.parametrize(("miss_first_press", "presses"), [(False, 1), (True, 2)])
+def test_flip_band_presses_again_only_when_the_first_press_misses(show, miss_first_press, presses):
+    from moxi_ui.testing.browser import _flip_band
+
+    page = _FrameLatePage(390 if show else 1280, miss_first_press=miss_first_press)
+    _flip_band(page, show=show)
+    assert page.open is show
+    assert page.presses == presses
 
 
 @pytest.mark.parametrize("toggle_band", [True, False])
