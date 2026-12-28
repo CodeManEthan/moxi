@@ -1,0 +1,22 @@
+{
+  "tip": "3c7976cee3f5e032450136eaf66a11621e3dc7c3",
+  "base": "f22247caff054e7fe549e37abea0d613f6fb2f29",
+  "command": "uv run --locked moxi-dev check --base f22247caff054e7fe549e37abea0d613f6fb2f29",
+  "exit": 1,
+  "packages": {
+    "turns": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_page.py::test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged[chat]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44
+  },
+  "duration_s": 547,
+  "failure_text": {
+    "tests/test_page.py::test_a_session_that_does_not_offer_a_read_is_refused_and_not_logged[chat]": "        assert run(check()) == (422, {\"refused\": f\"this session does not offer {name}\"})\n>       assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []\nE       assert [<LogRecord: ... for %.2f s\">] == []\nE         \nE         Left contains one more item: <LogRecord: moxi.aio, 30, /home/user/moxi/packages/moxi/src/moxi/aio.py, 95, \"the loop was blocked for %.2f s\">\nE         Use -v to get more diff\n\ntests/test_page.py:645: AssertionError\n------------------------------ Captured log call -------------------------------\nWARNING  moxi.aio:aio.py:95 the loop was blocked for 0.11 s"
+  },
+  "notes": "turns: 1 failed, 7806 passed, 44 skipped; the one failure (a 0.11 s loop-blocked warning) passed alone on rerun, so check exit 1 comes only from that flaky test. git 2.43.0 (git-core PPA blocked), older than 2.54; browser tests ran (chromium 1243 linked as 1248)."
+}
