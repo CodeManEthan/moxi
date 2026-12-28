@@ -8,6 +8,9 @@
   if its settings can be written. Enter leaves auto memory on. An update asks nothing.
   An install that an agent, a timer or a script with nobody at its terminal runs asks
   nothing either and leaves Claude Code's settings file byte for byte as it was.
+  Where the folder is there and the settings file is not, setup asks nothing and writes
+  nothing: there is no file of yours to change. The same when the file holds nothing but
+  the status line Moxi just wrote there.
   Setup no longer prints the key to
   set by hand: the list the install ends with names auto memory under what is yours, with
   the command that changes it when the settings can be written. Otherwise the list gives

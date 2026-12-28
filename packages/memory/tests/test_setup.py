@@ -308,13 +308,44 @@ def test_the_question_is_asked_only_when_auto_memory_is_on(spawned, settings_fil
     assert code == 0 and shown == [QUESTION]
 
 
-def test_the_question_is_asked_where_claude_codes_dir_exists_without_settings(
-        spawned, settings_file, person):
+def test_no_settings_file_beside_claude_is_not_asked(spawned, settings_file, person):
+    """No settings file is nothing of the person's to change, even when the place that
+    would hold it is already there. An install that places a skill makes that place,
+    and a yes would create the file."""
     os.makedirs(os.path.dirname(settings_file), exist_ok=True)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    assert not os.path.lexists(settings_file)
+    assert spawned == [["--walk", "--asked"]]
+
+
+@pytest.mark.parametrize("command", [
+    "/opt/venv/bin/moxi-statusline-render",
+    r"C:\Users\ada\AppData\Roaming\moxi\venv\Scripts\moxi-statusline-render.exe",
+])
+def test_a_settings_file_that_holds_only_moxis_status_line_is_not_asked(
+        spawned, settings_file, person, command):
+    """Statusline writes that file, and no other key, when the folder was there and the
+    file was not."""
+    write_settings(settings_file, {"statusLine": {"type": "command", "command": command}})
+    before = bytes_of(settings_file)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    assert bytes_of(settings_file) == before
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_a_settings_file_that_holds_only_their_own_status_line_is_asked(
+        spawned, settings_file, person):
+    write_settings(settings_file, {"statusLine": {"type": "command", "command": "exit 0"}})
+    before = bytes_of(settings_file)
     shown = person("n")
     code, said = run()
     assert code == 0 and shown == [QUESTION]
-    assert not os.path.lexists(settings_file)
+    assert bytes_of(settings_file) == before
+    assert spawned == [["--walk", "--asked"]]
 
 
 def test_no_question_where_harnesses_leaves_out_claude(spawned, settings_file, person):

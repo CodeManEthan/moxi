@@ -14,11 +14,14 @@
    harness keeps its files; sessions' own setup prints each harness's lines. Setup
    changes no retention setting.
 3. **Claude Code's auto memory.** The one question setup asks, since a yes changes a file
-   that was the person's before Moxi. Setup looks first: it asks nothing where Claude
-   Code's user settings set `autoMemoryEnabled` to false, where
-   `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is set, where the file can't be parsed or written, on a machine
-   with no Claude Code (neither its settings file nor the folder that holds it exists),
-   or where config `harnesses` leaves out claude. Else it asks `QUESTION` through
+   that was the person's before Moxi. Setup looks first: it asks nothing where the
+   settings file doesn't exist (a folder alone is Claude's default, and an install may
+   have made that folder by placing a skill), where the file holds nothing but the
+   status line Moxi's statusline writes on that first install, where Claude Code's user
+   settings set `autoMemoryEnabled` to false, where `CLAUDE_CODE_DISABLE_AUTO_MEMORY` is
+   set, where the file can't be parsed or written, or where config `harnesses` leaves
+   out claude.
+   Else it asks `QUESTION` through
    `moxi.choices.ask_own`, which asks only a person who typed the install, and only until
    memory's setup has finished here once: an update asks nothing. It changes the file
    only on a yes, and only that one key: it keeps the file's mode, keeps a symbolic link
@@ -311,6 +314,25 @@ def _write_auto_memory(target: str, *, on: bool) -> None:
     files.atomic_write(target, text.encode(encoding), mode=mode)
 
 
+def _only_placed_line(data: dict) -> bool:
+    """Whether `data` is nothing but a status line that runs Moxi's render.
+
+    Statusline writes that, and no other key, when Claude Code's folder is there and its
+    settings file is not. The file was not the person's, so setup leaves auto memory at
+    Claude's default and does not ask."""
+    if set(data) != {"statusLine"}:
+        return False
+    value = data["statusLine"]
+    if not isinstance(value, dict):
+        return False
+    command = value.get("command")
+    if not isinstance(command, str):
+        return False
+    normalized = command.replace("\\", "/").lower()
+    render = "/moxi-statusline-render"
+    return render in normalized or render + ".exe" in normalized
+
+
 def _no_claude_code(path: str) -> bool:
     """Whether this machine shows no sign of Claude Code: neither its settings file nor
     the folder that holds it exists."""
@@ -361,12 +383,14 @@ def auto_memory(out: TextIO, env: Mapping[str, str]) -> bool:
     except Unreadable as exc:
         _say(out, str(exc))
         return True
-    if _no_claude_code(path):
+    if not os.path.lexists(path):
         return True
     target = os.path.realpath(path)
     try:
         data, _ = _load(target)
     except Unreadable:
+        return True
+    if data is not None and _only_placed_line(data):
         return True
     if not auto_memory_on(env, data):
         return True
