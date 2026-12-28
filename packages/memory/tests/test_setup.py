@@ -428,6 +428,41 @@ def test_a_yes_that_cant_be_written_says_why_and_fails_the_setup(spawned, settin
     assert "Memory started a background read" in said      # the rest of setup still ran
 
 
+@pytest.mark.usefixtures("needs_symlinks")
+def test_the_file_setup_names_after_a_yes_is_the_one_that_holds_the_key(
+        spawned, settings_file, tmp_path, person):
+    target = tmp_path / "dotfiles" / "claude-settings.json"
+    write_settings(str(target), {"theme": "dark"})
+    os.makedirs(os.path.dirname(settings_file), exist_ok=True)
+    os.symlink(target, settings_file)
+    person("y")
+    code, said = run()
+    named = re.search(r"^memory: auto memory is off: autoMemoryEnabled is false in (.+)$",
+                      said, re.M).group(1)
+    assert code == 0 and os.path.samefile(named, target)
+    assert json.load(open(named)) == {"theme": "dark", "autoMemoryEnabled": False}
+    assert setup.auto_memory_on(os.environ, json.load(open(settings_file))) is False
+    assert own()[1] == AUTO_OFF
+
+
+def test_a_yes_to_a_file_that_no_longer_parses_changes_nothing_and_fails_the_setup(
+        spawned, settings_file, monkeypatch):
+    write_settings(settings_file, {"theme": "dark"})
+    broken = '{"theme": "dark",'
+
+    def ask(prompt=""):
+        write_settings(settings_file, broken)       # it changed while the question stood
+        return "y"
+
+    monkeypatch.setattr("builtins.input", ask)
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
+    code, said = run()
+    assert code == 1 and bytes_of(settings_file) == broken.encode()
+    assert f"memory: {settings_file} can't be parsed: " in said
+    assert "so setup didn't turn auto memory off" in said
+    assert "Memory started a background read" in said      # the rest of setup still ran
+
+
 # -- the list of choices ----------------------------------------------------------------------
 
 READING = ("memory", "on", "Reading your past sessions", "moxi memory old-sessions disable",
@@ -567,6 +602,25 @@ def test_teardown_leaves_the_settings_file(spawned, settings_file):
     assert open(settings_file, "rb").read() == before
     assert "left as they are" in out.getvalue()
     assert "set autoMemoryEnabled to true there to turn it back on" in out.getvalue()
+
+
+def test_the_key_teardown_names_turns_auto_memory_back_on_in_the_file_it_names(
+        spawned, settings_file, person):
+    write_settings(settings_file, {"theme": "dark"})
+    person("y")
+    assert run()[0] == 0
+    off = bytes_of(settings_file)
+    out = io.StringIO()
+    assert setup.teardown(out=out) == 0
+    assert bytes_of(settings_file) == off       # "it stays off"
+    where, key = re.search(r"Claude Code's settings \((.+)\) are left as they are\. .* set "
+                           r"(\w+) to true there to turn it back on\.",
+                           out.getvalue()).groups()
+    data = json.load(open(where))
+    assert setup.auto_memory_on(os.environ, data) is False
+    write_settings(where, dict(data, **{key: True}))
+    assert setup.auto_memory_on(os.environ, json.load(open(settings_file))) is True
+    assert own()[1] == AUTO_ON
 
 
 # -- the first full ingest ------------------------------------------------------------------
