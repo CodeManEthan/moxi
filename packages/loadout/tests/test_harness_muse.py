@@ -87,7 +87,8 @@ def test_muse_reads_codexs_configured_shared_project_dir(project_skills, others)
         assert installed.code == 0, installed.text()
         for outcome in (installed, install.status()):
             rows = _project_rows(outcome)
-            assert rows["codex"].state == "ok" and rows["codex"].target == str(shared)
+            assert rows["codex"].state == "ok", rows["codex"].reason
+            assert rows["codex"].target == str(shared)
             if include_muse:
                 assert rows["muse"].state == "ok" and rows["muse"].target == str(shared)
                 assert rows["muse"].reason == f"muse reads this project skill at {shared}"
@@ -293,9 +294,15 @@ def test_project_held_shared_skill_survives_disable_remove_and_uninstall(
     (loadout / "skills" / "review").rmdir()
     key = place.target_key(held.parent)
 
+    # On Windows the placer's link probe for a separate placement touches its parent.
+    probed_dirs = {root / f".{name}" / "skills" for name in harnesses if name in {"claude", "pi"}}
+    if os.name != "nt":
+        probed_dirs.clear()
+
     def snapshot(project_dir):
         return {p.relative_to(project_dir): (
-            p.lstat().st_mtime_ns, os.readlink(p) if p.is_symlink()
+            None if p in probed_dirs else p.lstat().st_mtime_ns,
+            os.readlink(p) if p.is_symlink()
             else p.read_bytes() if p.is_file() else None,
         ) for p in project_dir.rglob("*")}
 

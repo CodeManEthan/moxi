@@ -820,7 +820,8 @@ def _route_project_skills(plan: Plan) -> None:
             if use_shared:
                 item = replace(item, dest=shared, form="copy" if copy_shared else None)
                 if personal:
-                    item = replace(item, source=shared, held=True, root=root)
+                    # A source kept in place needs no symlink probe in its parent folder.
+                    item = replace(item, source=shared, held=True, root=root, form="copy")
             elif automatic and want.harness == "muse":
                 dest, held = later_copy
                 item = replace(item, dest=dest, form=None)
@@ -924,6 +925,8 @@ class _BadSource(Exception):
 def _source(plan: Plan, machine, section: Section, root, kind, name):
     """The item's source, whether it is held, and an agent's frontmatter and body (a
     `.toml` agent's keys, and no body)."""
+    from moxi import place
+
     filename = name + (convert.SOURCE_SUFFIX if kind == "agent" else "")
     own = plan.manifest.source_of(kind, name)
     held = False
@@ -939,8 +942,9 @@ def _source(plan: Plan, machine, section: Section, root, kind, name):
                 raise _BadSource(f"clash: {found[0]} and {found[1]}")
             mine = found[0] if found else mine
         theirs = _theirs(machine, root, kind, name)
-        real = [t for t in theirs
-                if t.exists() and not t.is_symlink() and not _copied_by_loadout(plan, t)]
+        real = [t for t in theirs if t.exists() and not t.is_symlink()
+                and not (t.is_junction() and place.target_key(t) in plan.ledger["placed"])
+                and not _copied_by_loadout(plan, t)]
         if os.path.lexists(mine) and real:
             raise _BadSource(f"clash: {mine} and the project's own {real[0]}")
         if len(real) > 1:
