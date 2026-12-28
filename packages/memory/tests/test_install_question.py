@@ -150,3 +150,14 @@ def test_each_command_of_memorys_rows_does_what_its_row_says(desk):
     assert json.loads(desk.settings.read_text(encoding="utf-8"))["autoMemoryEnabled"] is True
     listed = typed_line(desk, again).shown
     assert READING in listed and AUTO_ON in listed and AUTO_OFF not in listed, listed
+
+
+def test_the_setup_line_runs_memorys_setup_again_and_asks_nothing(desk):
+    from moxi_memory import setup
+
+    assert desk.install(terminal=False).code == 0
+    before = desk.settings.read_bytes()
+    done = typed_line(desk, setup.SETUP_LINE)
+    assert done.code == 0 and ASKED not in done.shown, done.shown
+    assert "setup memory: done" in done.shown and FIRST_READ in done.shown
+    assert desk.settings.read_bytes() == before

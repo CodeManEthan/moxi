@@ -730,6 +730,68 @@ def test_a_child_that_cant_start_is_said(spawned, monkeypatch):
     assert "Memory started" not in said
 
 
+def test_the_ingest_line_starts_the_read_that_didnt_start(monkeypatch, capsys,
+                                                          settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+
+    def refused(*args, **kw):
+        raise OSError("can't start its process")
+
+    monkeypatch.setattr(start, "spawn", refused)
+    _, said = run()
+    line = re.search(r"To start it, run (moxi .+)\.$", said, re.M).group(1)
+    calls = []
+    monkeypatch.setattr(start, "spawn", lambda args: calls.append(args) or 4242)
+    code, out, _ = follow(capsys, line)
+    assert code == 0 and len(calls) == 1 and "--walk" in calls[0]
+    assert "(process 4242)" in out
+
+
+def test_the_lines_that_turn_old_sessions_off_and_on_do(spawned, capsys, settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    _, said = run()
+    line = re.search(r"To keep old sessions out, run (moxi .+)\.$", said, re.M).group(1)
+    assert follow(capsys, line)[0] == 0 and settings.read()[old_sessions.KEY] is False
+    _, said = run()
+    assert "Old sessions are off: memory doesn't read sessions from before" in said
+    assert "this install doesn't change that" in said
+    assert settings.read()[old_sessions.KEY] is False
+    assert "To keep old sessions out" not in said
+    line = re.search(r"To read the old ones too: (moxi .+)$", said, re.M).group(1)
+    assert follow(capsys, line)[0] == 0 and settings.read()[old_sessions.KEY] is True
+    _, said = run()
+    assert "Old sessions are off" not in said and "your past sessions" in said
+
+
+def test_the_status_line_shows_the_read_setup_started(monkeypatch, capsys, settings_file):
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    chat = T.ClaudeTranscript(api.root("claude"))
+    chat.user("look up this session")
+    chat.write()
+
+    def child(args):
+        # The read itself, to its end, and no child after it.
+        program = (
+            "import sys\n"
+            "from moxi_memory import ingest, start\n"
+            "start.spawn = lambda args: None\n"
+            "raise SystemExit(ingest.main(sys.argv[1:]))\n"
+        )
+        done = subprocess.run([sys.executable, "-P", "-c", program, *args],
+                              timeout=30, capture_output=True, text=True)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return 4242
+
+    monkeypatch.setattr(start, "spawn", child)
+    code, said = run()
+    assert code == 0
+    line = re.search(r"To check its progress, run (moxi .+)\.$", said, re.M).group(1)
+    code, out, err = follow(capsys, line)
+    assert code == 0 and not err, out
+    assert "nothing to search" not in out and "index: none" not in out
+    assert re.search(r"^sessions: 1 ", out, re.M), out
+
+
 def test_a_config_in_error_starts_no_first_ingest(spawned):
     write_config("nothing = 1\n")
     code, said = run()
@@ -815,6 +877,21 @@ def test_setup_asks_nothing_while_the_index_comes_from_an_export(is_on, spawned,
     assert code == 0 and shown == [] and spawned == []
     assert f"came from the export in {tmp_path}" in said and setup.UNSET_IMPORT_LINE in said
     assert (old_sessions.ENABLE_LINE in said) is not is_on
+
+
+def test_the_unset_line_lets_memory_read_transcripts_again(spawned, capsys, tmp_path,
+                                                           settings_file):
+    from moxi_memory import importer
+
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    config.set_value("memory", "import.from", str(tmp_path), by="test")
+    _, said = run()
+    assert spawned == []
+    line = re.search(r"unset config import\.from \((moxi [^)]+)\)", said).group(1)
+    assert follow(capsys, line)[0] == 0
+    assert importer.imported_from(settings.read()) is None
+    _, said = run()
+    assert "came from the export" not in said and spawned == [["--walk", "--asked"]]
 
 
 def test_setup_never_offers_the_fast_engine(spawned, monkeypatch):
