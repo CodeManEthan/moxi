@@ -97,7 +97,7 @@ export function panelFeed(today: Ends | null | undefined, recent: Ends | null,
     key: "ended",
     label: "Ended today",
     count: today?.count ?? null,
-    words: today === null ? "Count unavailable" : "sessions",
+    words: today === null ? "Count unavailable" : today?.count === 1 ? "session" : "sessions",
     opens: sessions ? "/m/sessions/" : list,
   }];
   const items: Item[] = [];

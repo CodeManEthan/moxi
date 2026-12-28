@@ -93,7 +93,7 @@ def test_ending_a_launch_updates_the_open_feed_and_tile(ui_shells, ui_contexts):
         page.evaluate("window.feedWasOpen = true")
 
         _end(shell, "invoice", at=now)
-        tile = side.get_by_role("link", name="Ended today 1 sessions")
+        tile = side.get_by_role("link", name="Ended today 1 session", exact=True)
         expect(tile).to_be_visible()
         ended = side.get_by_role("link", name=re.compile(r"Invoice totals ended"))
         expect(ended).to_have_attribute("href", f"/m/sessions/claude/{sid}")
@@ -122,7 +122,7 @@ def test_home_renders_launcher_activity_beside_rounds_and_comms(ui_shells, ui_co
     side = page.locator("#moxi-side-right")
     expect(side.get_by_role("button", name=re.compile(r"Waiting on you 1"))).to_be_visible()
     expect(side.get_by_text("Live", exact=True).and_(side.locator(".moxi-tile-label"))).to_be_visible()
-    expect(side.get_by_role("link", name="Ended today 1 sessions")).to_be_visible()
+    expect(side.get_by_role("link", name="Ended today 1 session", exact=True)).to_be_visible()
     for name in ("Checkout replay ended", "Verify receipts waiting",
                  "checkout-retry B1 handed in", "release-planner asks you"):
         expect(side.get_by_role("link", name=re.compile(re.escape(name)))).to_be_visible()

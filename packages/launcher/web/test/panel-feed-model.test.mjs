@@ -28,6 +28,7 @@ test("the ended tile counts all sessions even with only the newest hundred ends"
   const one = parseEnds({ count: 1, items: [row] });
   const report = panelFeed(one, one, null, null, true, times);
   assert.equal(report.tiles[0].count, 1);
+  assert.equal(report.tiles[0].words, "session");
   assert.deepEqual(report.items, [{
     key: "ended/session-1", kind: "ended", at, title: "Invoice totals",
     words: "ended", href: "/m/sessions/claude/session-1",
@@ -40,6 +41,7 @@ test("the ended tile counts all sessions even with only the newest hundred ends"
   });
   const fallback = panelFeed(many, many, null, null, false, times);
   assert.equal(fallback.tiles[0].count, 120);
+  assert.equal(fallback.tiles[0].words, "sessions");
   assert.equal(fallback.tiles[0].opens, "/m/ui/#launches");
   assert.equal(fallback.items.length, 100);
   assert.equal(fallback.items[0].href, "/m/ui/#launch-request-0");
