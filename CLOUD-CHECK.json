@@ -1,0 +1,17 @@
+{
+  "tip": "2021204a33191bb1aa157fbfd1ec2a5c028286c1",
+  "base": "7c5c05e0b7811c08c3660d1b4498bdacf241a294",
+  "command": "uv run --locked moxi-dev check --base 7c5c05e0b7811c08c3660d1b4498bdacf241a294",
+  "exit": 0,
+  "packages": {
+    "cloud": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "cloud": 71
+  },
+  "duration_s": 542,
+  "notes": "cloud 1990 passed, 71 skipped; readers turns and rounds passed. git 2.43.0 (git-core PPA blocked by proxy); memory not capped (no systemd user manager)."
+}
