@@ -257,8 +257,8 @@ class _Reader:
                 first = node.body[0]
                 if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                     docstrings.add(id(first.value))
-        self.bound = listing._bindings(
-            listing._Nodes(tuple(imports), tuple(assigns), tuple(self.calls)), None)
+        self.nodes = listing._Nodes(tuple(imports), tuple(assigns), tuple(self.calls))
+        self.bound = listing._bindings(self.nodes, None)
         self.consts = _module_strings(tree)
         self.loops = _loop_strings(loops, self.consts)
         names = "|".join(sorted(map(re.escape, members.imports)))
@@ -279,18 +279,25 @@ class _Reader:
         return None
 
     def reads(self) -> Iterator[tuple[str | None, int, str]]:
+        for site, member, mark in self.sites():
+            yield member, site.lineno, mark
+
+    def sites(self) -> Iterator[tuple[ast.expr | ast.stmt, str | None, str]]:
+        """The syntax node of each read, as well as the member and form it names."""
         yield from self.plugins()
         for call in self.calls:
-            yield from self.call(call)
+            for member, _, mark in self.call(call):
+                yield call, member, mark
         for chain in self.chains:
-            yield from self.path(_flat(chain), chain.lineno)
+            for member, _, mark in self.path(_flat(chain), chain.lineno):
+                yield chain, member, mark
         if self.import_line is not None:
             for text in self.texts:
                 if "import" in text.value:
                     for name in self.import_line.findall(text.value):
-                        yield self.members.of_import(name), text.lineno, IMPORT_LINE
+                        yield text, self.members.of_import(name), IMPORT_LINE
 
-    def plugins(self) -> Iterator[tuple[str | None, int, str]]:
+    def plugins(self) -> Iterator[tuple[ast.stmt, str, str]]:
         for node in self.tree.body:
             targets = (node.targets if isinstance(node, ast.Assign)
                        else [node.target] if isinstance(node, ast.AnnAssign) else [])
@@ -298,7 +305,7 @@ class _Reader:
                    for target in targets):
                 for name in self.consts.get(PLUGINS, []):
                     if (member := self.members.of_import(name)) is not None:
-                        yield member, node.lineno, PLUGINS
+                        yield node, member, PLUGINS
 
     def call(self, node: ast.Call) -> Iterator[tuple[str | None, int, str]]:
         dotted = listing._dotted(node.func)

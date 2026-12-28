@@ -7,10 +7,10 @@
 // notes folder. While a contribution won't load, it says which: an add of a kind that
 // module may declare is refused, and any other add goes ahead without it.
 //
-// It sends `/api/add` once per press and shows what came back: the project and its
-// notes, with any warning beside them (a contribution skipped since it won't load, and
-// the fix), or the refusal with its fix. It puts no questions: the add names each
-// question other modules would put, with the command that sets it later, among its lines.
+// It previews the links' questions for the current fields below More settings. A press
+// while questions are still unseen shows and focuses them. The next press sends their
+// answers with `/api/add`. The form shows the project, notes, warnings and unasked
+// questions, or the refusal with its fix.
 // When no answer comes back it can't know whether the add was made, so it says so, and
 // that the directory may exist after a create. After every add that was made or may have
 // been, it sends `CHANGED` on the document, so every projects component on the page reads
@@ -36,8 +36,10 @@ import { browseRoute, browseView, parseBrowse } from "./browse-model.ts";
 import type { Browse } from "./browse-model.ts";
 
 import { CHANGED, Feed, parseAdded, parseKinds, saidOf } from "./feed.ts";
-import type { Kinds } from "./feed.ts";
-import { answerNow, FOLDER_WAIT_MS, folderRoute, parseAtPath } from "./panel-model.ts";
+import type { Kinds, Question } from "./feed.ts";
+import {
+  answerNow, FOLDER_WAIT_MS, folderRoute, parseAtPath, questionId, QuestionPreview, questionsRoute,
+} from "./panel-model.ts";
 import type { Asked } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
 import {
@@ -139,6 +141,8 @@ export class ProjectsAdd extends LitElement {
   #asked: Asked | null = null;
   #waiting: string | null = null;
   #cancelFolder = (): void => {};
+  #preview = new QuestionPreview((route) => api("projects", route), readLater, () => this.requestUpdate());
+  #reviewing = false;
   #connected = 0;
   #shown = (): void => {
     if (document.visibilityState === "visible") void this.#feed?.refresh();
@@ -164,9 +168,28 @@ export class ProjectsAdd extends LitElement {
     this.#connected += 1;
     this.#browsing += 1;
     this.#cancelFolder();
+    this.#preview.change(null);
     this.#feed?.close();
     this.#feed = null;
     document.removeEventListener("visibilitychange", this.#shown);
+  }
+
+  protected willUpdate(): void {
+    this.#preview.change(this.#questionsRoute());
+  }
+
+  protected updated(): void {
+    this.#preview.rendered();
+  }
+
+  #questionsRoute(): string | null {
+    const { root, key, kind, lead, create } = this.form;
+    const canCreate = createShown(this.#feed?.value ?? null, kind);
+    return questionsRoute({ folder: root, name: key, kind, lead, create }, { canCreate });
+  }
+
+  #ready(): boolean {
+    return (this.#feed?.value ?? null) !== null && (this.form.named === true || this.#waiting === null);
   }
 
   /** Focuses the folder input. */
@@ -218,7 +241,6 @@ export class ProjectsAdd extends LitElement {
     const answer = answerNow(this.#asked, form.root);
     const nameLine = addNameLine(form, answer);
     const hint = folderHint(kinds, form.kind);
-    const waitingAuto = form.named !== true && this.#waiting !== null;
     return html`<form data-state=${state} @submit=${this.#submit} aria-busy=${this.sending ? "true" : "false"}>
       <h2>Add a project</h2>
       ${state === "loading" ? html`<div class="placeholder"></div>` : nothing}
@@ -277,16 +299,34 @@ export class ProjectsAdd extends LitElement {
           <input type="text" name="notes_root" autocomplete="off" spellcheck="false"
             .value=${live(form.notesRoot)} @input=${this.#field("notesRoot")}></label>` : nothing}
       </div>` : nothing}
+      ${this.#preview.fields.map((question) => this.#questionField(question))}
       <div class="bar">
         ${this.cancelable ? html`<button type="button" data-action="cancel" ?disabled=${this.sending}
           @click=${this.#cancel}>Cancel</button>` : nothing}
-        <button type="submit" class="go" ?disabled=${this.sending || kinds === null || waitingAuto}>Add project</button>
+        <button type="submit" class="go" ?disabled=${this.sending || !this.#ready()}>Add project</button>
       </div>
       ${this.said ? html`<div class="said ${this.said.tone}" data-line="said" data-tone=${this.said.tone}
         role="status">${this.said.lines.map((line) => html`<p>${line}</p>`)}</div>` : nothing}
       ${this.said?.warnings?.length ? html`<div class="said warn" data-line="warning" role="status">
         ${this.said.warnings.map((line) => html`<p>${line}</p>`)}</div>` : nothing}
     </form>`;
+  }
+
+  #questionField(question: Question) {
+    const id = questionId(question);
+    const value = this.#preview.answer(question);
+    const pick = (event: Event): void => {
+      this.#preview.pick(id, (event.target as HTMLInputElement | HTMLSelectElement).value);
+      this.requestUpdate();
+    };
+    return html`<label class="fld"><span>${question.text}</span>${question.choices.length
+      ? html`<select data-question=${id} name=${id} ?disabled=${this.sending} .value=${live(value)} @change=${pick}>
+          ${value === "" ? html`<option value="" selected></option>` : nothing}
+          ${question.choices.map((choice) => html`<option value=${choice}
+            ?selected=${choice === value}>${choice}</option>`)}
+        </select>`
+      : html`<input data-question=${id} name=${id} type="text" autocomplete="off" spellcheck="false"
+          ?disabled=${this.sending} .value=${live(value)} @input=${pick}>`}</label>`;
   }
 
   #browsePanel() {
@@ -412,20 +452,37 @@ export class ProjectsAdd extends LitElement {
 
   #submit = async (event: Event): Promise<void> => {
     event.preventDefault();
-    if (this.sending) return;
+    if (this.sending || this.#reviewing || !this.#ready()) return;
+    const route = this.#questionsRoute();
+    this.#reviewing = true;
+    let press;
+    try {
+      press = await this.#preview.press(route);
+      if (press.action === "show") {
+        await this.updateComplete;
+        if (this.isConnected && route === this.#questionsRoute()) {
+          this.renderRoot.querySelector<HTMLElement>("[data-question]")?.focus();
+        }
+      }
+    } finally {
+      this.#reviewing = false;
+    }
+    if (press.action !== "send" || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     const kinds = this.#feed?.value ?? null;
     const body = addBody(this.form, { kinds, notes: installed("notes") });
     const created = body.create === true;
     this.sending = true;
     this.said = null;
     try {
-      const answer = await api("projects", "api/add", body);
+      const answer = await api("projects", "api/add",
+        press.answers.length > 0 ? { ...body, answers: press.answers } : body);
       const acted = actedOf(answer.status, answer.data, parseAdded);
       this.said = addSaid(acted, created);
       if (acted.outcome === "done") {
         this.#cancelFolder();
         this.#waiting = null;
         this.#asked = null;
+        this.#preview.change(null);
         this.form = emptyForm(this.form.kind);
         this.moreOpen = false;
         this.dispatchEvent(new CustomEvent(ADDED_EVENT, {

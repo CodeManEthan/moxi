@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- On Windows, Claude Code sessions send and receive mail at turn boundaries, including
+  after an adapter is replaced or the daemon restarts. Use a version of Moxi turns whose
+  README says it works in Claude Code sessions on Windows. Headless Claude Code, the
+  Codex wrapper and Pi are unavailable on Windows.
+- On Windows, if a reader is holding an adapter's claim file open when the session
+  ends, the adapter retries the removal.
+- Comms keeps every message by default. Set `[local] retain_days` to a positive number
+  of days to trim older messages. If you left the setting at its default, the daemon
+  stops trimming messages the next time it starts with this update.
 - After a daemon restart, a session retries for up to two minutes if its own previous
   connection still holds its comms name.
 - The start text lists the other live names you can write to in one sorted line, with
@@ -173,10 +182,6 @@
   a start is told at its next prompt if mail is still stopped. `moxi_comms.api` says so
   with `leaves_start_text_out(env)`. Needs the moxi-turns released with it; without the
   setting nothing changes.
-- The README and the reason for the missing Windows classifier no longer say that turns'
-  Claude leg is POSIX only: a turns whose Claude runner starts on Windows reaches Claude
-  Code sessions there, but mail into them isn't proved yet, so the status table still says
-  not yet.
 - Hooks and commands that ask comms something, such as a session's own name, start
   quicker: comms' API no longer loads the launch wrappers, and turns with them, which took
   over a third of its load time. Its names and values are unchanged.

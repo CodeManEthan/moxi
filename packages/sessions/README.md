@@ -8,7 +8,8 @@ its own: one bounded state file holding an ended Claude Code shell's output tail
 because Claude Code can clean that temporary output file before its transcript; the
 upload store, the sessions a user uploaded from export files (see [Uploads](#uploads));
 one short line for each session another module describes (see
-[A session's description](#a-sessions-description)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
+[A session's description](#a-sessions-description)); an index of older sessions (see
+[Archive folders](#archive-folders)); and, with cloud pulls on, its cloud list and its store of pulled cloud transcripts (see
 [Cloud sessions](#cloud-sessions)). It
 leaves what a record or a miss means to the caller.
 
@@ -697,7 +698,8 @@ With no configured account rows, sessions keeps the one-root default.
 
 ## Cowork
 
-When `cowork.enabled` is true (default `false`; `moxi install sessions` asks), sessions
+When `cowork.enabled` is true (default `false`; `moxi install sessions` leaves it off
+and lists it, and `moxi config set sessions cowork.enabled true` turns it on), sessions
 also reads Claude Desktop's local Cowork sessions under each existing Desktop data
 folder's `local-agent-mode-sessions` directory:
 
@@ -903,14 +905,28 @@ that doesn't, with the fix "make it answer, or take it off
 `claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
 
+The index for older sessions keeps transcript details in sessions' local state directory.
+It stores session names, paths and times without storing message text. `moxi uninstall
+sessions --purge` removes the index along with sessions' other state.
+
+Each archive folder has a separate walk. A later walk reuses completed reads for files
+with the same path, size and modification time. On Windows and macOS, the walk lists
+files that the operating system marks as not downloaded using file metadata alone.
+On Linux it reads the head and tail of each new transcript. An archive folder that stops
+answering keeps its last known entries.
+
+The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
+the local index. They show whether the index is readable and report each folder's saved
+walk status, files seen and last completed walk.
+
 ## Cloud sessions
 
 A cloud Claude Code session (one started at claude.ai/code, by `claude --cloud`, or by
 Moxi's cloud module) keeps its transcript in the cloud, not on this machine. With
 `cloud.enabled` on, sessions pulls each such transcript it knows of into a store of its
 own, lists and reads it like a local Claude Code transcript marked `cloud`, and memory
-indexes it with the rest. Off by default; `moxi install sessions` asks, and this turns it
-on:
+indexes it with the rest. Off by default: `moxi install sessions` leaves it off without
+asking and lists it, and this turns it on:
 
     moxi config set sessions cloud.enabled true
 
@@ -1259,7 +1275,7 @@ source files are only read.
 
 With turns installed (the `turns` extra), sessions offers turns a guard,
 `sessions.transcript-read`, that keeps agents out of harness transcripts. It is off until
-you turn it on, with `guard.transcript_read` (the install asks) or by adding
+you turn it on, with `guard.transcript_read` (an install leaves it off and lists it) or by adding
 `sessions.transcript-read` to turns' `guards.run`:
 
     moxi config set sessions guard.transcript_read true
@@ -1567,6 +1583,20 @@ model out while the table is narrower than 1200 px, as the page's 1200 px column
 it, so that State and Cache stay on one line in a wider fallback font. The opened row
 names the model on its `Session` line.
 Without launcher none of this is drawn and the list starts with `Active recently`.
+
+**Pin.** With launcher installed, at the desk, a row the launcher launched carries ui's
+pin control in its Session cell. The kind is `session` and the key is
+`<harness>/<session id>`, the form launcher's session pin uses. The label is the name
+the row shows. The control is drawn when the row is hovered or focused. It takes no
+column and adds no height. A running launch has it from `/api/running`. A row that is
+not running has it when a launch holds its session. One read of
+`/api/sessions?limit=200&with_session=true` says so, and a further page (`before`, the
+page's oldest `created_at`) is asked only while a shown row is still unmatched and the
+last page came back full. The read runs when the list first arrives, when a later page
+of rows is shown and the log is not finished, and a second after launcher's topics
+`launches` and `sessions` change. The refresh every 30 seconds does not read it again.
+A session started by hand has no control. Without launcher, and on the phone, the list
+places none and does not read the past sessions. `P` on a focused row is the shell's.
 
 **Held mail.** With comms installed, at the desk, the list reads comms' `/api/roster` with
 each read of the list and follows comms' topic `roster`. A row whose session comms' live
@@ -1977,9 +2007,12 @@ which does not search every session's first lines as a `find` does. On a page se
 first open the name comes a fraction of a second after the turns, while the server lists
 the sessions it can show.
 They take the list's filters as query keys and read the setting `list.recent_s` at each
-request. With launcher installed the page also reads three of launcher's routes and its
-push topic: `/api/running` (the launches running now) with each read of the list; the topic
-`running` at the desk, which brings each new value as launcher has it; and
+request. With launcher installed the page also reads launcher's routes and its push
+topics: `/api/running` (the launches running now) with each read of the list; the topic
+`running` at the desk, which brings each new value as launcher has it;
+`/api/sessions?limit=200&with_session=true` when the list first arrives, to learn which
+shown sessions a launch holds, with an older page only while one is still unmatched;
+the topics `launches` and `sessions`, which read that list again a second after a change;
 `/api/state?session=<id>` once when a Claude Code session's page opens; and
 `/api/sessions?session=<id>` for an opened row and when a session's page opens or is
 refreshed, to learn whether launcher can resume it. With turns installed, at the desk, it reads turns' `/api/sessions` with each read of

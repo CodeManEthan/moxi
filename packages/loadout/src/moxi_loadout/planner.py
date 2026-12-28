@@ -190,6 +190,8 @@ class Row:
     replaceable: bool = False
     mendable: bool = False
     unsupported: bool = False
+    #: An independent read of a copy of this off item, shown as information in the doctor.
+    borrowed: bool = False
 
     @property
     def needs_you(self) -> bool:

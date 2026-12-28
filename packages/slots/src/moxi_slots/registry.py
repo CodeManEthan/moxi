@@ -2,7 +2,8 @@
 
 The registry holds, per slot, what a multiplexer can't rediscover on its own: `created`,
 `name`, `hold` and `last` (`at`, `label`, `meta`, the run's token `run`, the `server` it
-was placed under, `status_trusted`, and `ended`, how the run ended or why it was settled),
+was placed under, `status_trusted`, the optional pane `scope`, and `ended`, how the run
+ended or why it was settled),
 plus an optional backend record (`backend`) where the backend cannot rediscover Moxi's
 marks (WezTerm on native Windows), and backend job records (`jobs`) of the same kind.
 
@@ -39,12 +40,12 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import places
 from .errors import RegistryError, TryAgain
-from .model import HIGHEST, LOWEST, Hold, Last, RunEnd
+from .model import HIGHEST, LOWEST, Hold, Last, PaneScope, RunEnd
 
 VERSION = 2
 #: The version written when any slot row or job carries a backend record.
@@ -314,7 +315,7 @@ def _row(key: str, value: object, *, version: int) -> Row:
             raise ValueError(f"slot {key}'s last run, server or status_trusted is not one "
                              "slots wrote")
         last = Last(float(last["at"]), last["label"], meta, run, server, trusted,
-                    _ended(key, last.get("ended")))
+                    _ended(key, last.get("ended")), _scope(key, last.get("scope")))
     raw_backend = value.get("backend")
     if raw_backend is not None and version < VERSION_BACKEND:
         raise ValueError(f"slot {key}'s backend record requires registry version 3")
@@ -324,6 +325,18 @@ def _row(key: str, value: object, *, version: int) -> Row:
 
 def _int_or_none(value: object) -> bool:
     return value is None or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _scope(key: str, value: object) -> PaneScope | None:
+    if value is None:
+        return None
+    if not (isinstance(value, dict) and isinstance(value.get("unit"), str)
+            and (value.get("cgroup") is None or isinstance(value.get("cgroup"), str))
+            and _int_or_none(value.get("max_mib"))
+            and type(value.get("swap_mib")) is int and type(value.get("pid")) is int):
+        raise ValueError(f"slot {key}'s pane scope is not one slots wrote")
+    return PaneScope(value["unit"], value.get("cgroup"), value["pid"],
+                     value.get("max_mib"), value["swap_mib"])
 
 
 def _ended(key: str, value: object) -> RunEnd | None:
@@ -350,9 +363,12 @@ def _ended_json(ended: RunEnd | None) -> dict | None:
 def _last_json(last: Last | None) -> dict | None:
     if last is None:
         return None
-    return {"at": last.at, "label": last.label, "meta": last.meta, "run": last.run,
-            "server": last.server, "status_trusted": last.status_trusted,
-            "ended": _ended_json(last.ended)}
+    out = {"at": last.at, "label": last.label, "meta": last.meta, "run": last.run,
+           "server": last.server, "status_trusted": last.status_trusted,
+           "ended": _ended_json(last.ended)}
+    if last.scope is not None:
+        out["scope"] = asdict(last.scope)
+    return out
 
 
 def _proc_ref_json(ref: ProcRef | None) -> dict | None:

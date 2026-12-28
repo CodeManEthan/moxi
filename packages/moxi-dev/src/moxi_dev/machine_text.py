@@ -46,7 +46,7 @@ The check reads every tracked and untracked-but-not-ignored file that reads as U
 every line of it, comments included, lines numbered as git numbers them (a newline alone
 ends one), but those `is_scanned` leaves out: `.github/`, the core's
 vendored libraries, each package's built page folder (`src/<module>/web/`, written from
-its `web/`), the lock files, `RENAME_TABLE`, the allow and path lists, and LICENSE
+its `web/`), the lock files, the allow and path lists, and LICENSE
 files. A file under a package is a test when a directory below the package is named
 `tests` or `test`, or its name is `conftest.py`, starts with `test_` or holds `.test.`;
 a test is held to the private-name and package-manager rules only.
@@ -201,9 +201,6 @@ NAME_FIX = ("reword it, or add the text to secrets' private_names.allowed if it 
 
 #: The core's directory of vendored copies of released libraries, whose text is not ours.
 VENDORED = f"packages/{CORE}/{_CORE_VENDORED}"
-#: A table no step or tool reads, whose old column spells old names on purpose. It stays
-#: while open branches add rows to it, and goes once none does.
-RENAME_TABLE = "packages/moxi-dev/renames.tsv"
 #: Files left out wherever they stand: resolver output, and lists that quote the text
 #: they let stand.
 SKIPPED_NAMES = frozenset({"uv.lock", "package-lock.json", ".residue-allow", ".refs-allow",
@@ -258,7 +255,7 @@ def is_scanned(path: str) -> bool:
     """Whether the check reads the file at `path`, relative to the root with `/`."""
     parts = path.split("/")
     name = parts[-1]
-    if parts[0] == ".github" or path.startswith(VENDORED) or path == RENAME_TABLE:
+    if parts[0] == ".github" or path.startswith(VENDORED):
         return False
     if name in SKIPPED_NAMES or name.startswith("LICENSE"):
         return False

@@ -45,7 +45,12 @@ finding names them:
    name of `moxi.modules.KNOWN` the announcement defines is read as a literal and held to
    the checks `moxi.modules.load` runs; a name it leaves out passes, as it takes its
    default. A `SHORT_SUMMARY` is also held to at most 48 characters with no full stop at
-   its end, which the core doesn't ask of someone's own module. The `SKILLS` folder, beside the announcement in its package and written
+   its end, which the core doesn't ask of someone's own module.
+   `START_LINE` is one line of up to 300 characters that tells an agent when to reach for
+   the package, without the package's name in front. Use `row` when the package's `start`
+   row in turns supplies the line. The check reads that row from the `LISTENERS` table
+   named by the package's `moxi.turns.listeners` entry point.
+   The `SKILLS` folder, beside the announcement in its package and written
    with `/` (a backslash fails, as POSIX reads it as part of a name), must be there;
    each skill in it (a subfolder `moxi.names.is_skill_dir` counts) is named
    `moxi-<name>` and holds a `SKILL.md` whose frontmatter `name:` is the folder name.
@@ -828,8 +833,11 @@ class _Repo:
         for group in ("scripts", "gui-scripts"):
             for script, target in (project.get(group) or {}).items():
                 self.scripts[script] = target if isinstance(target, str) else ""
-        eps = (project.get("entry-points") or {}).get(GROUP)
+        entry_points = project.get("entry-points") or {}
+        eps = entry_points.get(GROUP)
         self.entry_points: dict[str, str] = dict(eps) if isinstance(eps, dict) else {}
+        listeners = entry_points.get("moxi.turns.listeners")
+        self.listener_entries = listeners if isinstance(listeners, dict) else {}
         self.own_import = CORE if self.core else (f"moxi_{self.name}" if self.name else None)
         return True
 
@@ -1420,8 +1428,9 @@ class _Repo:
     def _check_announcement_values(self, source: _Source) -> None:
         """The checks `moxi.modules.load` runs, over the literals read from the source."""
         try:
-            _, problems = _check(self.announcement or {}, self.name)
+            fields, problems = _check(self.announcement or {}, self.name)
         except _TooNew as exc:
+            fields = {}
             problems = [str(exc)]
         for problem in problems:
             self.add(source.path, 0, "7", f"the announcement {problem}")
@@ -1436,6 +1445,41 @@ class _Repo:
                 self.add(source.path, 0, "7",
                          "the announcement ends its SHORT_SUMMARY with a full stop; it is "
                          "a few words that read on from the module's name, with none")
+
+        line = fields.get("start_line")
+        if not isinstance(line, str):
+            return
+        if len(line) > START_LINE_MAX_CHARS:
+            self.add(source.path, 0, "7",
+                     f"the announcement has a START_LINE of {len(line)} characters, "
+                     f"past {START_LINE_MAX_CHARS}")
+        if line == "row" and not self._has_start_row():
+            self.add(source.path, 0, "7",
+                     "the announcement sets START_LINE to 'row' but the package has no "
+                     "start row in its moxi.turns.listeners entry")
+
+    def _has_start_row(self) -> bool:
+        """Read the declared events and targets without importing the registration."""
+        module = self.listener_entries.get(self.name)
+        source = self.modules.get(module) if isinstance(module, str) else None
+        if source is None:
+            return False
+        rows = _assignments(source.tree).get("LISTENERS")
+        if not isinstance(rows, (ast.Tuple, ast.List)):
+            return False
+        for row in rows.elts:
+            if not isinstance(row, (ast.Tuple, ast.List)) or len(row.elts) < 2:
+                continue
+            try:
+                events, target = (_literal(item) for item in row.elts[:2])
+            except (ValueError, TypeError, SyntaxError, RecursionError):
+                continue
+            if not isinstance(target, str) or not _TARGET.fullmatch(target):
+                continue
+            if events == "start" or (isinstance(events, (tuple, list, set, frozenset, dict))
+                                     and "start" in events):
+                return True
+        return False
 
     def _check_cli_target(self, source: _Source) -> None:
         target = self.ann("CLI")
@@ -1586,6 +1630,8 @@ ROWS_PENDING = "tests/rows-pending.txt"
 DOCTOR = "moxi.doctor"
 #: The longest `SHORT_SUMMARY` the contributors' check takes (check 7).
 SHORT_SUMMARY_MAX_CHARS = 48
+#: The longest constant `START_LINE` the contributors' check takes (check 7).
+START_LINE_MAX_CHARS = 300
 #: The longest fixed text of a `problem` written out in a call (check 10).
 PROBLEM_MAX_CHARS = 100
 #: The states a row may have without a `problem`.

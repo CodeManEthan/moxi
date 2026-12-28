@@ -116,8 +116,8 @@ know.
 
 ## Install
 
-Linux or macOS, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/). On Windows a
-part of comms works:
+Linux, macOS or Windows, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
+The notes below cover what works on each system and what still needs work.
 
 - **Linux.** If comms reports a locked Secret Service keyring, open it in your desktop
   keyring manager. For GNOME Keyring, you can also run
@@ -131,11 +131,14 @@ part of comms works:
   SSH the login keychain can be locked. If comms reports the lock, run
   `security unlock-keychain` in that SSH session, then retry the command.
 - **Windows.** The daemon and the `moxi comms` commands run. `moxi comms claude` starts a
-  session, holds its name, replaces a lost adapter and ends with its console, but mail
-  into the session isn't proved there yet. The Codex wrapper runs on Linux and macOS. It needs turns' Codex host, so on
-  Windows it starts only with a moxi-turns whose README says that host runs there. Mail
-  into a Codex session on Windows has not been seen working yet, and Codex's sandbox isn't
-  proved to let the agent's shell reach comms' pipe (it was refused when checked over SSH).
+  session, holds its name, replaces a lost adapter and ends with its console. Use a
+  version of Moxi turns whose README says it works in Claude Code sessions on Windows.
+  Mail goes both ways between Claude Code sessions at turn boundaries, including after
+  an adapter is replaced or the daemon restarts. The Codex wrapper runs on Linux and macOS.
+  It needs turns' Codex host, so on Windows it starts only with a moxi-turns whose README
+  says that host runs there. Mail into a Codex session on Windows has not been seen
+  working yet, and Codex's sandbox isn't proved to let the agent's shell reach comms' pipe
+  (it was refused when checked over SSH).
   The OpenCode wrapper opens the real OpenCode's window and ends with its console; mail
   through it has been checked only with a stand-in for OpenCode. Also not checked yet:
   that the daemon comes back after you log off and on.
@@ -226,11 +229,13 @@ try again once the daemon is up. A bind the daemon doesn't answer in 15 seconds 
 the launch with 75, before `claude` starts, and the Codex wrapper does the same. The
 launch names its session id to `claude`: the one after `--` (`--session-id <uuid>`, or `--resume <uuid>`
 without `--fork-session`), else the wrapper's own `--session-id <uuid>`, else a new one,
-added as `--session-id`. A resume that names no id (`--continue`, `--resume` with no id,
-`--from-pr`, `--teleport`) goes through with nothing added, and a send to that session is
-refused (`cache-unread`) until its adapter finds the session's turns endpoint. A name with no `@scope` is the global identity,
-so these two are `planner` and `reviewer`; add `@scope` only to keep apart two agents of
-one name in different projects. Each session is shown a short block at start explaining
+added as `--session-id`. On Windows the wrapper refuses a resume without a session id
+before starting Claude. Use `-- --resume <session id>`. On Linux and macOS a resume that
+names no id (`--continue`, `-c`, `--resume` with no id, `--from-pr`, `--teleport`) goes
+through with nothing added, and a send to that session is refused (`cache-unread`) until
+its adapter finds the session's turns endpoint. A name with no `@scope` is the global
+identity, so these two are `planner` and `reviewer`; add `@scope` only to keep apart two
+agents of one name in different projects. Each session is shown a short block at start explaining
 how to send and reply. The block lists the other live names it can write to in sorted
 order and adds a note for each agent that needs to be relaunched. The later join and
 leave notices use those same names. Run `moxi comms agents` for the detailed roster.
@@ -336,7 +341,7 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 |---|---|
 | Local backend (SQLite record), daemon, `moxi comms` CLI | supported |
 | Claude Code sessions through `moxi comms claude` | supported, through Moxi turns: the session must load turns' Claude plugin; until its adapter finds the session's turns endpoint, mail to it waits and a send says `waiting` |
-| A headless Claude Code, Codex or OpenCode session (`--headless`), ended by its exit rule | supported for Claude Code, through Moxi turns' Claude host; experimental for Codex and OpenCode |
+| A headless Claude Code, Codex or OpenCode session (`--headless`), ended by its exit rule | supported for Claude Code on Linux and macOS through Moxi turns' Claude host; experimental for Codex and OpenCode |
 | The daemon as a unit of your supervisor, written by `moxi install comms` | supported with systemd on Linux; with launchd on macOS and Task Scheduler on Windows, its return after you log out and in isn't checked yet |
 | Held mail, catch-up on start, delivery at turn boundaries | supported |
 | Attribution and the binding history | supported |
@@ -345,9 +350,10 @@ launch refuses it. comms' API lists these wrappers as `COMMS_TOOLS_WRAPPERS`.
 | OpenCode adapter (`moxi-comms-opencode`) | experimental |
 | Cold-cache hold: a message to an agent whose prompt cache is cold waits for its next session start, /clear, compaction or turn, on any adapter and from any sender; a send comms cannot read the cache for is refused; checked on send and again by the daemon at delivery | experimental |
 | Windows: the daemon and the `moxi comms` commands, sending from your own terminal | supported |
-| Windows: delivery into Claude Code sessions | not yet: mail into a session there isn't proved |
+| Windows: Claude Code sessions through `moxi comms claude` | supported with a version of Moxi turns whose README says it works in Claude Code sessions on Windows |
 | Windows: the Codex wrapper | not yet: it needs a turns whose Codex host runs there, and mail into a session there is unproved |
 | Windows: the OpenCode wrapper | experimental: the window is checked with the real OpenCode, mail only with a stand-in |
+| Windows: headless Claude Code (`--headless`) and Pi | unavailable |
 | macOS: the daemon, the `moxi comms` commands and Claude Code sessions | supported |
 | macOS: the Codex and OpenCode wrappers | experimental, not checked with the real programs yet |
 
@@ -658,7 +664,7 @@ Mail sent once its cache is cold is held, as for any agent, and nothing in a hea
 session starts the turn that would read it: it waits for the name's next holder. With
 `idle=` or `after=` and no `cold`, the wrapper prints a warning saying so.
 
-A headless Claude Code session runs through Moxi turns' Claude host
+A headless Claude Code session runs on Linux and macOS through Moxi turns' Claude host
 (`moxi-turns-claude-host`, which `moxi install comms` brings with turns): each turn is
 one `claude -p` run on the same session, so you can open the session later with `claude
 --resume <id>`. A background subagent or monitor a turn started runs on after the turn's

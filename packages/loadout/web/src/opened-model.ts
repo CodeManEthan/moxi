@@ -7,7 +7,7 @@ import type { View, ViewGlobalFile, ViewItem, ViewRow } from "./feed.ts";
 import { FINE } from "./feed.ts";
 import { globalModeAct, removeAct, sectionOf, toggleAct } from "./acts-model.ts";
 import type { PageAct } from "./acts-model.ts";
-import { cellsOf, indexRows, isOff, refusedNames } from "./items-model.ts";
+import { cellsOf, disabledDetail, indexRows, isOff, refusedNames } from "./items-model.ts";
 import type { CellView, Tone } from "./items-model.ts";
 import { actScope, copiesBack, scopeFlags } from "./placed-model.ts";
 import type { CopyBack } from "./placed-model.ts";
@@ -176,13 +176,13 @@ function cellWords(cell: CellView & { word: string }, switched: string | null, h
   const off = isOff(cell);
   const whys: Array<string | null> = [];
   for (const row of cell.rows) {
-    if (row.state === "off") whys.unshift(switched ?? row.reason);
+    if (row.state === "off") whys.unshift(switched === null ? row.reason : disabledDetail(row));
     else if (off && row.state === "stale") whys.push("Install takes it out.");
     else whys.push(rowWords(row, home, { refused: refused && !off }).why);
   }
   if (cell.rows.length === 0) return { word: cell.word, where: null, why: switched };
   const { word, where } = rowWords(cell.rows[0], home, { refused: refused && !off });
-  return { word, where: word === "off" && switched !== null ? null : where, why: sentences(whys) };
+  return { word, where: word === "off" && switched !== null ? null : where, why: sentences([switched, ...whys]) };
 }
 
 /** The verb's words for a harness line's Replace, as the note shows it: `install

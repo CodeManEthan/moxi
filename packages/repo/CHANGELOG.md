@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Interface 6 adds batch blob readers and a shared push scanner. Callers supply the scan
+  for whole changed files, commit messages and new file names.
 - Give Git hook and committer doctor warnings plain problem sentences and separate
   the instructions from the commands where possible. Add a short module summary.
 

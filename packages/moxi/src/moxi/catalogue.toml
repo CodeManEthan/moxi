@@ -11,7 +11,7 @@
 # modules its package's own `[project] dependencies` name, an extra's left out. `[]` says
 # none; a row without the key leaves them unknown. `moxi modules --available --json` follows
 # it to say what installing a module would bring beside it.
-version = 15
+version = 16
 
 [[module]]
 name = "browsers"
@@ -54,7 +54,7 @@ requires = ["turns"]
 [[module]]
 name = "fleet"
 distribution = "moxi-fleet"
-summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, at every start"
+summary = "A fleet lead: a session over the other agents, given its role, its task paths and the Moxi modules installed, with its launch instructions or at start"
 requires = ["turns"]
 
 [[module]]

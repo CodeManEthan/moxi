@@ -2,10 +2,19 @@
 
 ## Unreleased
 
+- The identifier table's file is gone. Nothing read it.
+- The module contract check holds a constant `START_LINE` to one line and at most
+  300 characters. The value `row` requires a registered `start` row in turns.
 - The reading of the kernel's memory kill records, and the sorting of one into the
   run's own cap, a group's or the machine, moved into the core
   (`moxi.proc.memory_kills`). `moxi-dev check`, `test`, `timed` and `cap` name the cap
   that ended a run from it, in the same words and from the same reads as before.
+- `moxi-dev check` also runs dependent test files that read a touched package. It
+  follows the names each test imports from its helpers and the code that runs when
+  those helpers load. The check prints why each file ran, and `--pick` lists them
+  under `readers`. The merge queue's wider check covers the core's dependents,
+  tests of the core and moxi-dev, other packages' browser tests, and reads that the
+  test source does not show.
 - `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
   which runs named test files at one commit on GitHub's Windows or macOS and which
   moxi-dev's tests hold.

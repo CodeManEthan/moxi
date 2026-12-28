@@ -332,6 +332,10 @@ class Context:
     writing_pages: tuple[skills.WritingPage, ...] = ()
     writing_invalid_places: tuple[Path, ...] = ()
     writing_drafts_dir: Path | None = None
+    #: The launch's environment for reads such as fleet's settings.
+    env: Mapping[str, str] | None = field(default=None, kw_only=True)
+    #: Fleet's start-row stamp, or the value its API gave for instructions.
+    lead_fleet_stamp: str = field(default="1", kw_only=True)
     handoff_dir: str | None = None
     role_found: bool | None = None
     additions: Additions | None = None
@@ -443,7 +447,8 @@ class Context:
                 "drafts_dir": str(self.writing_drafts_dir) if self.writing_drafts_dir else None,
             })
         return {**option_stamps(values, queue_stop=self.queue_stop,
-                                after_update=self.relaunch_after_update),
+                                after_update=self.relaunch_after_update,
+                                lead_fleet_stamp=self.lead_fleet_stamp),
                 **self.extra_stamps, **seat, **job, **scratch, **writing}
 
 
@@ -1090,7 +1095,8 @@ def cache_row_problem(row: str, *, mode: str, target: str, words: CacheWords,
 
 def option_stamps(values: Mapping[str, object], *,
                   queue_stop: str | None = None,
-                  after_update: bool = True) -> dict[str, str]:
+                  after_update: bool = True,
+                  lead_fleet_stamp: str = "1") -> dict[str, str]:
     """The stamps a launch's option rows set: keep-warm on, recycle on expiry's value,
     and the crossing mark (`limit_mark`) for a `relaunch` launch only where it is told it
     may recycle itself (`selfrecycle.missing` with `told`): its arm would be accepted and
@@ -1098,9 +1104,9 @@ def option_stamps(values: Mapping[str, object], *,
     hand-off file) stamps its mark, the queue way out and that file under usage's
     variables; otherwise a stop (`stop_holds`) stamps its mark and the launch's handoff
     folder. `hand_in_root` and `stop_at_commit`, set, stamp the folder and 1 under usage's
-    variables, where usage offers them. The lead_fleet row, on, stamps 1 under fleet's
-    variable, which makes the session the fleet lead. The usage_cli row's level, `off`
-    included, is stamped under usage's `CLI_ENV` on every launch where the installed usage
+    variables, where usage offers them. The lead_fleet row, on, stamps `lead_fleet_stamp`
+    under fleet's variable, which makes the session the fleet lead. The usage_cli row's
+    level, `off` included, is stamped under usage's `CLI_ENV` where the installed usage
     offers it, and so is this machine's safety limit on context while it is on
     (`safety_stamp`), read at each launch and replay. With `after_update`
     (`relaunch.after_update`), a launch that may relaunch itself (`relaunch_armed`) stamps
@@ -1144,7 +1150,7 @@ def option_stamps(values: Mapping[str, object], *,
         _stamp(env, "usage", catalog.STOP_AT_COMMIT_USAGE_INTERFACE,
                "STOP_AT_COMMIT_ENV", "1")
     if values.get("lead_fleet") is True:
-        _stamp(env, "fleet", 1, "LEAD_ENV", "1")
+        _stamp(env, "fleet", 1, "LEAD_ENV", lead_fleet_stamp)
     _stamp(env, "usage", catalog.CLI_USAGE_INTERFACE, "CLI_ENV",
            str(values.get(catalog.USAGE_CLI) or "off"))
     text_off = start_text.stamp_value(values)

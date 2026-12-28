@@ -561,8 +561,9 @@ def root_offline(monkeypatch):
 ])
 def test_an_unfinished_walk_pauses_turn_walks_for_an_hour(
         wall_elapsed_s, elapsed_s, tries, root_offline, moment_past, monkeypatch):
-    now = time.time()
-    ticks = time.monotonic()
+    # Whole seconds keep the elapsed ages exact at the pause boundary.
+    now = 1_800_000_000.0
+    ticks = 1000.0
     monkeypatch.setattr(ingest, "time",
                         SimpleNamespace(time=lambda: now, monotonic=lambda: ticks))
     run()

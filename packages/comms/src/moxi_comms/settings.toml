@@ -26,12 +26,12 @@ line = "Empty: comms.db in comms' state folder."
 
 [local.retain_days]
 type = "int"
-default = 90
-doc = "How many days the local record keeps a message body; 0 keeps every one."
+default = 0
+doc = "0 keeps every message. Set a positive number of days to trim older messages once nobody is waiting for them."
 read = "start"
 env = "MOXI_COMMS_LOCAL_RETAIN_DAYS"
-label = "Keep message bodies for"
-line = "0 keeps every one."
+label = "Keep messages for"
+line = "0 keeps every message."
 unit = "days"
 
 [threads.reply_cap]

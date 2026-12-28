@@ -437,7 +437,8 @@ def test_a_cache_read_with_no_lifetime_ends_quietly(conn):
     assert (got.verdict.outcome, got.verdict.word) == (None, "unknown")
 
 
-def test_an_unknown_cache_is_told_once_until_a_read_closes_its_spell(conn):
+def test_an_unknown_cache_is_told_once_on_the_second_unread_until_a_read_closes_its_spell(
+        conn):
     conn.execute("UPDATE launches SET values_json = ? WHERE request_id = 'r1'", (
         '{"keep_warm":"on","director":["director"]}',))
     comms = FakeComms()
@@ -446,20 +447,23 @@ def test_an_unknown_cache_is_told_once_until_a_read_closes_its_spell(conn):
     first = ask(conn, cache=unknown, comms=comms)
     assert (first.verdict.outcome, first.verdict.word, first.verdict.detail) == (
         None, "unknown", "the transcript is unreadable")
+    assert first.runs == []
     [opened] = [event for event in store.events(conn, "r1")
                 if event.kind == "keep-warm-unread"]
     assert opened.session_id == SID
     assert opened.detail == {"word": "unknown", "code": "read-failed",
                              "reason": "the transcript is unreadable"}
+    assert comms.tells == [] and comms.operators == []
+
+    ask(conn, cache=unknown, comms=comms)
+    assert len(store.events(conn, "r1")) == 1
     [told] = comms.tells
     assert told.to == ["director"]
     assert told.key == ("keep-warm-unread", "r1", SID, str(opened.id))
     assert "read-failed: the transcript is unreadable" in told.text
     [operator] = comms.operators
     assert operator.key == told.key + ("operator",) and operator.ring
-
     ask(conn, cache=unknown, comms=comms)
-    assert len(store.events(conn, "r1")) == 1
     assert len(comms.tells) == len(comms.operators) == 1
 
     ask(conn, cache=FakeCache(), comms=comms)
@@ -468,6 +472,8 @@ def test_an_unknown_cache_is_told_once_until_a_read_closes_its_spell(conn):
     ask(conn, cache=unknown, comms=comms)
     assert [event.kind for event in store.events(conn, "r1")] == [
         "keep-warm-unread", "keep-warm-read", "keep-warm-unread"]
+    assert len(comms.tells) == len(comms.operators) == 1
+    ask(conn, cache=unknown, comms=comms)
     assert len(comms.tells) == len(comms.operators) == 2
 
 
@@ -527,15 +533,17 @@ def test_an_ask_and_a_watch_pass_at_once_keep_one_spell_and_one_key(monkeypatch)
     assert {told.key for told in comms.operators} == {key + ("operator",)}
 
 
-def test_cache_unloadable_opens_a_spell_and_tells_the_operator_alone(conn):
+def test_cache_unloadable_opens_a_spell_and_tells_the_operator_on_the_next_ask(conn):
     comms = FakeComms()
-    verdict = keepwarm.ask(SID, conn=conn, turns=FakeTurns(FakeSession()),
-                           slots_api=FakeSlots(), cache=None, comms=comms,
-                           settings=SETTINGS)
+    asked = {"conn": conn, "turns": FakeTurns(FakeSession()), "slots_api": FakeSlots(),
+             "cache": None, "comms": comms, "settings": SETTINGS}
+    verdict = keepwarm.ask(SID, **asked)
     assert (verdict.outcome, verdict.word) == (None, "cache-unloadable")
     [event] = store.events(conn, "r1")
     assert event.kind == "keep-warm-unread"
     assert event.detail["code"] == "cache-unloadable"
+    assert comms.tells == [] and comms.operators == []
+    keepwarm.ask(SID, **asked)
     assert comms.tells == []
     [operator] = comms.operators
     assert operator.key[-1] == "operator"

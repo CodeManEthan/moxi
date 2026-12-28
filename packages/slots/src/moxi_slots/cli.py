@@ -161,7 +161,7 @@ def _add_show(verbs) -> None:
 
 
 def _run_show(args) -> int:
-    from . import backend, registry
+    from . import backend, registry, runs
     from .slots import resolve
 
     reg = registry.read()
@@ -197,6 +197,8 @@ def _run_show(args) -> int:
     width = max(len(k) for k, _ in pairs)
     for key, value in pairs:
         print(f"{key.ljust(width)}  {value}")
+    if found.last is not None and (words := runs.memory_end_words(found.last)):
+        print(words)
     return codes.OK
 
 

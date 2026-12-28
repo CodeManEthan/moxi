@@ -52,7 +52,7 @@ def test_the_defaults_with_no_file():
     cfg = config.load()
     assert cfg.source == "defaults"
     assert cfg.backend == "local"
-    assert (cfg.local.record, cfg.local.retain_days) == ("", 90)
+    assert (cfg.local.record, cfg.local.retain_days) == ("", 0)
     assert cfg.threads.reply_cap == constants.DEFAULT_REPLY_CAP
     assert cfg.credentials.chain == ("env", "keychain", "store") == secrets.DEFAULT_CHAIN
     assert (cfg.credentials.keychain_home, cfg.credentials.store,

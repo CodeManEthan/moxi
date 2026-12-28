@@ -172,6 +172,12 @@ export const restsOff = (rows: readonly ViewRow[]): boolean =>
 /** Whether an item is off where `cell` is, whatever of it an install has yet to take out. */
 export const isOff = (cell: CellView): boolean => cell.word === "off" || restsOff(cell.rows);
 
+/** The borrowing detail after the status reader's plain disabled reason. */
+export function disabledDetail(row: Pick<ViewRow, "state" | "reason">): string | null {
+  const prefix = "disabled. ";
+  return row.state === "off" && row.reason.startsWith(prefix) ? row.reason.slice(prefix.length) : null;
+}
+
 /** Whether an item is off where `cell` is because the harness takes none of its kind or form. */
 export const isUnsupported = (cell: CellView): boolean =>
   restsOff(cell.rows) && cell.rows.some((row) => row.unsupported);

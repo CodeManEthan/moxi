@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The push gate reads whole files, commit messages and new names through repo's shared
+  scanner.
 - Notes asks before taking over an occupied notes folder on the first interactive
   install. If you decline or install unattended, the folder is left alone until you
   run `moxi notes setup` and agree. Updates honor disabled secret gates. The home-paths
