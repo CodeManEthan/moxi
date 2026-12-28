@@ -5,9 +5,10 @@ against its interval, commits not pushed, paths left out for over an hour and fi
 spec covers, and its records carry every failed pass and push. These rows don't repeat
 them:
 
-- root: `off` when notes leaves the folder alone, `fail` when its Git registrations
-  can't be read, and otherwise whether the root is a Git work tree's top. The other
-  checks run only when notes looks after the root.
+- root: `off` when notes leaves an existing folder alone, and `fail` when its Git
+  registrations can't be read. Either row ends the checks. A missing folder is `warn`
+  before notes' setup has run here and `fail` afterward. For a folder notes looks after,
+  the row checks whether the root is a Git work tree's top.
 - snapshot: a trigger is on (`snapshot.session_end` or the timer) and the saved spec equals the
   one notes' config gives. `off` when both triggers are off; `warn` when the saved spec
   differs or none is saved.
@@ -69,10 +70,10 @@ def rows() -> Iterator[Row]:
         yield Row(MODULE, "root", "fail",
                   f"Git registrations in {places.root} can't be read: {exc}")
         return
-    if not looks_after_root:
+    found = where(places.root)
+    if found.exists and not looks_after_root:
         yield Row(MODULE, "root", "off", f"notes leaves {places.root} alone", SETUP)
         return
-    found = where(places.root)
     yield _root(found)
     if found.is_top:
         yield _snapshot(places)
@@ -88,6 +89,15 @@ def rows() -> Iterator[Row]:
 
 
 def _root(found) -> Row:
+    if not found.exists:
+        import moxi.modules
+
+        if not moxi.modules.setup_ran(MODULE):
+            return Row(MODULE, "root", "warn", f"notes' setup has not run here, so the "
+                       f"notes root {found.root} is not made yet", "moxi install notes")
+        return Row(MODULE, "root", "fail", f"the notes root {found.root} is missing",
+                   f"make it, or set another with moxi config set notes root PATH; then "
+                   f"{SETUP}")
     if not found.in_repo:
         return Row(MODULE, "root", "warn", f"{found.root} is no git repo, so snapshots "
                    "and the gates are off", SETUP)

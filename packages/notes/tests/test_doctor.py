@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import moxi.modules
 import moxi.paths
 from moxi_notes import doctor, setup, spec
 
@@ -43,7 +44,58 @@ def set_up(**values) -> Path:
 
 # -- root ---------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("kind", ["missing", "plain", "git", "nested"])
+def _setup_ran(monkeypatch, *, ran: bool) -> list[str]:
+    asked = []
+    monkeypatch.setattr(moxi.modules, "setup_ran", lambda m: asked.append(m) or ran)
+    return asked
+
+
+def test_root_fails_when_the_dir_is_missing_after_setup_ran(monkeypatch):
+    asked = _setup_ran(monkeypatch, ran=True)
+    row = rows()["root"]
+    assert row.state == "fail" and "missing" in row.detail
+    assert "moxi notes setup" in row.fix
+    assert asked == ["notes"]
+
+
+def test_a_missing_root_before_setup_ran_warns_and_names_the_install():
+    # The fence's home is fresh: the core's own record says notes' setup never ran here.
+    assert moxi.modules.setup_ran("notes") is False
+    found = rows()
+    row = found["root"]
+    assert row.state == "warn"
+    assert row.detail.startswith("notes' setup has not run here")
+    assert str(home() / "notes") in row.detail
+    assert row.fix == "moxi install notes"
+    assert not [r.name for r in found.values() if r.state == "fail"]
+
+
+def test_the_setup_record_is_read_only_for_a_missing_root(monkeypatch):
+    asked = _setup_ran(monkeypatch, ran=False)
+    (home() / "notes").mkdir()
+    assert rows()["root"].state == "off"
+    assert asked == []
+
+
+@posix
+def test_setup_repairs_a_recreated_root(monkeypatch):
+    _setup_ran(monkeypatch, ran=True)
+    found = rows()
+    assert list(found) == ["root", "snapshot", "gates", "filter", "allowlist", "topics",
+                           "exports"]
+    assert found["root"].state == "fail"
+    assert found["root"].detail == f"the notes root {home() / 'notes'} is missing"
+    assert found["root"].fix.endswith("then moxi notes setup")
+    for name in ("snapshot", "gates", "filter", "allowlist"):
+        assert found[name].state == "off"
+
+    (home() / "notes").mkdir()
+    code, out, err = moxi_cmd("notes", "setup")
+    assert code == 0, out + err
+    assert state("root") == "ok"
+
+
+@pytest.mark.parametrize("kind", ["plain", "git", "nested"])
 def test_an_unagreed_root_has_only_one_off_row(kind):
     root = home() / "notes"
     if kind == "plain":
