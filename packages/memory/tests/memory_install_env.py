@@ -142,6 +142,11 @@ class Desk:
 
         self.python, self.tmp, self.home = python, tmp, tmp / "home"
         self.home.mkdir()
+        anchor = tmp / "anchor"
+        runtime = tmp / "runtime"
+        temp = tmp / "temp"
+        for path in (anchor, runtime, temp):
+            path.mkdir(mode=0o700)
         #: Claude Code's user settings file, which a test writes or leaves out.
         self.settings = self.home / ".claude" / "settings.json"
         self.window = tmp / "window.py"
@@ -154,13 +159,29 @@ class Desk:
                         ("MOXI_", "PYTEST_", "PYTHON", "XDG_", "CLAUDE", "CODEX_", "UV_",
                          "VIRTUAL_ENV", "COV_")))}
         self.env.update(
-            HOME=str(self.home), MOXI_HOME=str(tmp / "moxi"), TERM="xterm",
+            CLAUDE_CONFIG_DIR=str(self.settings.parent),
+            CODEX_HOME=str(self.home / ".codex"),
+            COPILOT_HOME=str(self.home / ".copilot"),
+            GROK_HOME=str(self.home / ".grok"),
+            HOME=str(self.home),
+            MEMORY_TEST_UNITS=str(tmp / "units"),
+            MOXI_ANCHOR_HOME=str(anchor),
+            MOXI_HOME=str(tmp / "moxi"),
+            MUSE_SESSIONS_DIR=str(self.home / ".local/share/muse/sessions"),
+            OPENCODE_CONFIG_DIR=str(self.home / ".config/opencode"),
             PATH=os.pathsep.join((str(python.parent), "/usr/bin", "/bin")),
-            MEMORY_TEST_UNITS=str(tmp / "units"), PYTHONUTF8="1",
+            PI_CODING_AGENT_DIR=str(self.home / ".pi/agent"),
+            PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
+            PYTHONUTF8="1",
+            TEMP=str(temp),
+            TERM="xterm",
+            TMP=str(temp),
+            TMPDIR=str(temp),
+            XDG_CACHE_HOME=str(self.home / ".cache"),
             XDG_CONFIG_HOME=str(self.home / ".config"),
-            XDG_STATE_HOME=str(self.home / ".local/state"),
             XDG_DATA_HOME=str(self.home / ".local/share"),
-            XDG_CACHE_HOME=str(self.home / ".cache"))
+            XDG_RUNTIME_DIR=str(runtime),
+            XDG_STATE_HOME=str(self.home / ".local/state"))
         self.count = 0
 
     def run(self, *argv: str, answers: tuple[str, ...] = (), terminal: bool = True,

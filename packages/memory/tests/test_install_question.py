@@ -73,6 +73,34 @@ def typed(desk) -> Desk:
     return desk
 
 
+def test_the_terminal_uses_only_the_desks_home_and_harness_paths(desk):
+    script = """
+import os
+import sys
+from pathlib import Path
+
+from moxi import harnesses, paths
+
+desk = Path(sys.argv[1]).resolve()
+assert "MOXI_ANCHOR_HOME" in os.environ
+assert os.environ["PYTHON_KEYRING_BACKEND"] == "keyring.backends.null.Keyring"
+for name in (
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "GROK_HOME", "HOME",
+    "MEMORY_TEST_UNITS", "MOXI_ANCHOR_HOME", "MOXI_HOME", "MUSE_SESSIONS_DIR",
+    "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "TEMP", "TMP", "TMPDIR", "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME",
+):
+    assert Path(os.environ[name]).resolve().is_relative_to(desk), name
+assert paths.anchor_dir().resolve().is_relative_to(desk)
+for name in harnesses.built_in():
+    for path in (harnesses.own_dir(name), harnesses.config_dir(name)):
+        assert path is None or path.resolve().is_relative_to(desk), name
+assert "MOXI_USAGE_STATE_HOME" not in os.environ
+"""
+    done = desk.run("-c", script, str(desk.tmp), terminal=False)
+    assert done.code == 0, done.shown
+
+
 def test_enter_leaves_claude_codes_settings_and_an_update_asks_nothing(typed):
     done = typed.install(answers=("",))
     assert done.code == 0 and done.typed == 1, done.shown
