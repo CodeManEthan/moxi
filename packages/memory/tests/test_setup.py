@@ -8,11 +8,14 @@ import contextlib
 import io
 import json
 import os
+import re
+import shlex
 import stat
 import subprocess
 import sys
 
 import pytest
+from moxi import cli as umbrella
 from moxi import config, files
 from moxi.paths import core_lock, link_target
 from moxi_sessions import api
@@ -87,6 +90,24 @@ def run(env=None):
     return code, out.getvalue()
 
 
+def follow(capsys, line):
+    """Run a command as the line that printed it gives it, through the `moxi` a person
+    types; its exit code, what it printed and what it said of an error."""
+    argv = shlex.split(line)
+    assert argv[0] == "moxi", line
+    capsys.readouterr()
+    code = umbrella.main(argv[1:])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+@pytest.fixture
+def at_a_terminal(monkeypatch):
+    """A command that follows is typed by a person at their own terminal, the only one
+    the core lets turn a timer on."""
+    monkeypatch.setattr("moxi.terminal.person", lambda: True)
+
+
 # -- a fresh environment ------------------------------------------------------------------
 
 def test_setup_and_teardown_on_a_fresh_env_with_no_harness_roots(spawned,
@@ -135,6 +156,35 @@ def test_the_roots_and_their_sessions_and_the_codex_sessions_turns_never_saw(spa
     code, said = run()
     assert "2 Codex sessions here were not started through turns" in said
     assert setup.TIMER_LINE not in said
+
+
+def test_the_timer_line_turns_on_the_timer_that_walks_every_hour(spawned, capsys,
+                                                                 settings_file,
+                                                                 at_a_terminal):
+    from moxi import units
+
+    from moxi_memory import module
+
+    write_settings(settings_file, {"autoMemoryEnabled": False})
+    r = T.CodexRollout(api.root("codex"), thread_id="019a0000-0000-7000-8000-000000000002",
+                       originator="codex_exec")
+    r.turn()
+    r.user("typed", kinds=["user.text"])
+    r.write()
+    _, said = run()
+    assert "the ingest timer runs that walk every hour." in said
+    line = re.search(r"Turn it on with: (moxi .+)$", said, re.M).group(1)
+    assert settings.read()["ingest.timer.enabled"] is False
+    code, _, err = follow(capsys, line)
+    assert code == 0 and not err
+    assert settings.read()["ingest.timer.enabled"] is True
+    # The key is the switch of the one timer the sentence is about: a walk, every hour.
+    assert units.switched_timers("memory", "ingest.timer.enabled") == ["ingest"]
+    timer = module.TIMERS["ingest"]
+    assert timer["every"] == "1h" and timer["args"] == ["--walk"]
+    _, said = run()
+    assert "1 Codex session here was not started through turns" in said
+    assert "Turn it on with" not in said
 
 
 def test_root_lines_name_harnesses_from_the_core_table():
