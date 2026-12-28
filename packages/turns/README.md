@@ -884,7 +884,9 @@ guards that run beyond the switches: guard ids or paths to guard files. A module
 can also name the sessions it runs in, by a function of the session's environment that
 turns asks once, when the session starts; it then runs in those sessions with no switch
 and no entry on `guards.run`. `moxi doctor turns` asks that function in its own
-environment, so a guard on only in certain sessions reads off there.
+environment, so a guard on only in certain sessions reads off there. A guard may also
+say `cloud_carried = False` (a bool on `Guard`, True by default): it then stays out of a
+Claude Code cloud session altogether, as the cloud section below says.
 
 A module's switch is read from its announcement and its settings alone, without importing
 the module's API. So a module whose API doesn't import keeps a guard on while its switch
@@ -1306,6 +1308,13 @@ on: on your machine it asks `moxi_turns.cloud_guards()` which guards are on for 
 Code and what they need there, and in the session it installs the modules, sets the
 settings, writes your guard files, and ends with `moxi turns cloud-hook enable --expect -`,
 which reads on stdin the *expectations*, a digest of each of those.
+
+A guard with `cloud_carried = False` is carried nowhere: `cloud_guards()` leaves it out
+of the guards, the modules (a module another carried guard needs stays), the settings
+and the expectations, so the script names it nowhere and installs no module for it
+alone. Inside the session it does not run and is not counted against the expectations,
+even where its module is installed there: the check holds it out once it runs under the
+session's expectations, and the seal still holds.
 
 `enable` places a hook in Claude Code's user `settings.json` at two points, `PreToolUse`
 and `PermissionRequest`, beside any hooks of yours. It then loads the guards and compares

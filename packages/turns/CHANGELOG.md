@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A guard may say `cloud_carried = False` (interface 19): `cloud_guards` then leaves it
+  out of a Claude Code cloud session's guards, modules, settings and expectations, and
+  the guard does not run or count against the seal inside the session. The default
+  True carries a guard as before.
 - The doctor's rows for Codex, OpenCode, Grok and Pi say what is wrong in one sentence.
   Where one command repairs it, that command is separate from the words. A policy that
   lets Grok run managed hooks only still has no command: the words say to ask whoever

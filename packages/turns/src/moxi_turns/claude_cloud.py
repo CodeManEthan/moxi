@@ -10,7 +10,10 @@ sees at home, and no variable of the session points the check at another config.
 **What travels.** `cloud_guards` reads, on the user's machine, the guards that are on for
 Claude Code, and gives the cloud setup script what each needs in the session: the modules,
 the settings the guards name (`guards.SETTING_KEYS`), the user's own guard files, and the
-*expectations*, one JSON text that says what must be there:
+*expectations*, one JSON text that says what must be there. A guard with
+`cloud_carried = False` travels nowhere: it is in none of those, its module is installed
+for it alone no longer, and inside the session it does not run and is not counted against
+the expectations, whether or not its module is installed there.
 
     {"format": 1, "made": <UTC time>, "max_wait_ms": <digest>,
      "guards": [{"id": <guard id>, "settings": {<setting>: <digest>}}],
@@ -338,6 +341,11 @@ def cloud_guards(*, env: Mapping[str, str] | None = None,
         runner.close()
 
 
+def _not_carried(found) -> bool:
+    """Whether guard `found` says it is not carried into a cloud session."""
+    return found is not None and getattr(found.guard, "cloud_carried", True) is False
+
+
 def _carried(runner: GuardRunner, env: Mapping[str, str], made: str | None) -> CloudGuards:
     from .config import MODULE
     from .guards import MAX_WAIT_KEY, setting_keys
@@ -345,7 +353,9 @@ def _carried(runner: GuardRunner, env: Mapping[str, str], made: str | None) -> C
     why = table_problems(runner)
     if why:
         raise CloudGuardsError(why)
-    if not any(e.step == "call" for e in runner.entries):
+    entries = sorted((e for e in (*runner.entries, *runner.left_out)
+                      if not _not_carried(e.found)), key=lambda e: e.id)
+    if not any(e.step == "call" and not _not_carried(e.found) for e in runner.entries):
         raise CloudGuardsError([NO_GUARD])
     read = _Settings(env)
     reasons: list[str] = []
@@ -360,7 +370,6 @@ def _carried(runner: GuardRunner, env: Mapping[str, str], made: str | None) -> C
             reasons.append(f"{where}: {exc}")
             return ""
 
-    entries = sorted((*runner.entries, *runner.left_out), key=lambda e: e.id)
     sources: dict[str, bytes | None] = {}
     for e in entries:
         found = e.found
@@ -375,16 +384,19 @@ def _carried(runner: GuardRunner, env: Mapping[str, str], made: str | None) -> C
         guards[e.id] = {n: carry(found.module, n, e.id) for n in sorted(names)}
     max_wait = carry(MODULE, MAX_WAIT_KEY, MODULE)
     files, expected = [], []
-    for n, (source, raw) in enumerate(sources.items(), 1):
+    for source, raw in sources.items():
+        ids = tuple(sorted(o.id for o in runner.loaded.on
+                           if o.found.path == source and not _not_carried(o.found)))
+        if not ids:
+            continue
         try:
             text = file_text(raw)
         except CannotCarry as exc:
             reasons.append(f"{source}: {exc}")
             continue
-        path = f"guards/{n}/{Path(source).name}"
+        path = f"guards/{len(files) + 1}/{Path(source).name}"
         files.append(CarriedFile(source, path, text))
-        expected.append(ExpectedFile(path, _sha(text), tuple(sorted(
-            o.id for o in runner.loaded.on if o.found.path == source))))
+        expected.append(ExpectedFile(path, _sha(text), ids))
     if reasons:
         raise CloudGuardsError(reasons)
     if made is None:
@@ -459,7 +471,10 @@ def differences(runner: GuardRunner, expected: Expectations, *,
 
     compare(MODULE, MAX_WAIT_KEY, expected.max_wait_ms, MODULE)
     here = {e.id: e.found for e in (*runner.entries, *runner.left_out)}
+    known = {o.id: o.found for o in runner.loaded.on} if runner.loaded else {}
     for guard_id, digests in expected.guards.items():
+        if _not_carried(known.get(guard_id)):
+            continue
         found = here.get(guard_id)
         if found is None or found.source != "module":
             out.append(f"{guard_id}: it isn't on")
@@ -484,9 +499,13 @@ def differences(runner: GuardRunner, expected: Expectations, *,
                 out.append(f"{file.path}: its text isn't what the script wrote")
         except CannotCarry as exc:
             out.append(f"{file.path}: {exc}")
-        if {found.id for found in here_from} != set(file.guards):
+        held = {found.id for found in here_from if not _not_carried(found)}
+        named = set(file.guards) - {found.id for found in here_from
+                                    if _not_carried(found)}
+        if held != named:
             out.append(f"{file.path}: it holds other guards than when the script was made")
-    if not any(e.step == "call" and e.id in expected.ids for e in runner.entries):
+    counted = [i for i in expected.ids if not _not_carried(known.get(i))]
+    if not any(e.step == "call" and e.id in counted for e in runner.entries):
         out.append("no guard the script names judges a call before it runs here")
     return out
 
