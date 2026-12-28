@@ -414,6 +414,12 @@ def test_a_reader_takes_the_statements_that_run_when_a_helper_is_imported(reader
     ('def test_it(): pytest.importorskip("moxi_sessions.x")\n', ("import",)),
     ('def test_it(): importlib.import_module("moxi_sessions.x")\n', ("import",)),
     ('def test_it(): importlib.util.find_spec("moxi_sessions.x")\n', ("import",)),
+    ('requirement = ("moxi-"  # distribution prefix\n "sessions>=1")\n', ("distribution",)),
+    ('requirement = "moxi-""sessions>=1"\n', ("distribution",)),
+    (r'requirement = "moxi\x2dsessions>=1"' "\n", ("distribution",)),
+    ('from moxi import modules as installed\ninstalled.load("sessions")\n', ("import",)),
+    ('from moxi import modules\n(modules).load("sessions")\n', ("import",)),
+    ('import pytest\npytestmark = pytest.mark.touches("**/x.py")\n', ("touches",)),
     ('prefix = "MOXI_SESSIONS_"  # moxi_sessions environment variables\n', ()),
 ])
 def test_a_reader_names_the_package_or_distribution(reader_repo, source, ways):
@@ -424,6 +430,38 @@ def test_a_reader_names_the_package_or_distribution(reader_repo, source, ways):
     picked = readers.pick(reader_repo, members, touched, [path])
     assert [read.via for one in picked if one.file == "tests/test_names_it.py"
             for read in one.reads] == list(ways)
+
+
+def test_reader_pick_parses_only_possible_reads_and_their_importers(reader_repo, monkeypatch):
+    tests_dir = reader_repo / "packages/cache/tests"
+    sources = {
+        "test_words.py": 'example = "sessions are open"\n',
+        "test_spare.py": 'import spare\n',
+        "spare.py": 'example = "sessions are open"\n',
+        "actual_helper.py": 'def read(): import moxi_sessions\n',
+        "middle.py": 'from actual_helper import read\n',
+        "test_through_helpers.py": 'from middle import read\n',
+    }
+    for name, source in sources.items():
+        (tests_dir / name).write_text(source, encoding="utf-8")
+    parsed = []
+    parse = readers.ast.parse
+
+    def record_parse(source, filename="<unknown>", *args, **kwargs):
+        parsed.append(Path(filename).name)
+        return parse(source, filename, *args, **kwargs)
+
+    monkeypatch.setattr(readers.ast, "parse", record_parse)
+    members = check.load_workspace(reader_repo)
+    path = "packages/sessions/src/moxi_sessions/x.py"
+    touched = check.pick(members, [path], with_dependents=False)
+    picked = readers.pick(reader_repo, members, touched, [path])
+
+    assert readers.File("cache", "tests/test_through_helpers.py",
+                        (readers.Reason("sessions", "import"),)) in picked
+    assert {"test_words.py", "test_spare.py", "spare.py"}.isdisjoint(parsed)
+    assert all(parsed.count(name) == 1 for name in (
+        "actual_helper.py", "middle.py", "test_through_helpers.py"))
 
 
 def test_the_real_launcher_change_keeps_readers_of_launcher_only():

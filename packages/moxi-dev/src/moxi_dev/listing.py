@@ -16,7 +16,7 @@ read with `ast`; nothing is imported and nothing runs.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -280,22 +280,24 @@ def _closure(package: Path, files: Sequence[Path]) -> set[Path]:
     return set(_reading_files(package, files, lists))
 
 
+def _module_names(files: Iterable[Path]) -> set[str]:
+    return {path.parent.name if path.name == "__init__.py" else path.stem for path in files}
+
+
 def _reading_files(package: Path, files: Sequence[Path], sources: set[Path], *,
                    texts: dict[Path, bytes] | None = None,
-                   imports: dict[Path, tuple[tuple[int, str, tuple[str, ...]], ...]]
+                   read_imports: Callable[[Path], Iterable[tuple[int, str, tuple[str, ...]]]]
                    | None = None) -> dict[Path, set[Path]]:
     """The files that reach the given sources, and which sources each reaches."""
     known = set(files)
     found = {path: {path} for path in sources}
     texts = {} if texts is None else texts
-    imports = {} if imports is None else imports
-    modules = {path.parent.name if path.name == "__init__.py" else path.stem for path in files}
+    modules = _module_names(files)
     edges: dict[Path, set[Path]] = {}
     grew = bool(found)
     while grew:
         grew = False
-        names = {(path.parent.name if path.name == "__init__.py" else path.stem).encode()
-                 for path in found}
+        names = {name.encode() for name in _module_names(found)}
         for path in files:
             if path not in edges:
                 if path not in texts:
@@ -305,7 +307,8 @@ def _reading_files(package: Path, files: Sequence[Path], sources: set[Path], *,
                         texts[path] = b""
                 if not any(name in texts[path] for name in names):
                     continue
-                named = imports[path] if path in imports else _read(path, None, imports=True).imports
+                named = (_read(path, None, imports=True).imports if read_imports is None
+                         else read_imports(path))
                 edges[path] = {target for level, name, imported in named
                                if name.rpartition(".")[2] in modules or modules.intersection(imported)
                                for target in _resolve(package, path, level, name, imported,

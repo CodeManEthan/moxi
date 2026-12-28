@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -14,6 +15,14 @@ from . import check, listing, reads
 from .kit_names import touches_match
 
 _DIST_WORD = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._-]*[A-Za-z0-9_])?")
+_ADJACENT_STRINGS = re.compile(
+    rb"""['"]{1,3}(?:\s|\#[^\r\n]*\r?\n)*+[bfru]{0,2}['"]{1,3}""",
+    re.IGNORECASE,
+)
+_ESCAPED_CHAR = re.compile(
+    rb"\\(?:[0-7]{1,3}|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}"
+    rb"|N\{[^}\r\n]+\}|\r?\n)"
+)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _DEFINITIONS = (*_FUNCTIONS, ast.ClassDef)
 
@@ -60,42 +69,107 @@ def pick(root: Path, packages: Sequence[check.Package], touched: Sequence[check.
         except re.error:
             return frozenset()
 
+    may_read = _read_names(members, dists, match_touches=any(paths.values()))
     found = []
-    names = set(members.imports) | set(members.modules) | members.dirs | {reads.TOUCHES}
-    names.update(part for dist in dists for part in dist.split("-") if part != "moxi")
-    named = re.compile(rb"(?<!\w)(?:" + b"|".join(re.escape(n.encode()) for n in sorted(names))
-                       + rb")(?!\w)", re.IGNORECASE)
     for package in others:
         tests_dir = package.path / "tests"
         files = [path for path in listing._python_files(tests_dir) if path.name != "conftest.py"]
         texts = {}
-        imports = {}
-        trees = {}
+        trees: dict[Path, ast.Module] = {}
+        nodes: dict[Path, listing._Nodes] = {}
         reasons = {}
+
+        def read_imports(path: Path) -> Iterable[tuple[int, str, tuple[str, ...]]]:
+            if path not in trees:
+                try:
+                    trees[path] = ast.parse(texts[path], filename=str(path))
+                except (SyntaxError, ValueError):
+                    return ()
+                nodes[path] = listing._Nodes.of(trees[path])
+            return listing._imports(trees[path], nodes[path])
+
         for path in files:
             try:
                 data = path.read_bytes()
-                texts[path] = data
-                if not named.search(data):
+                if may_read(data):
+                    tree = ast.parse(data, filename=str(path))
+                else:
+                    texts[path] = data
                     continue
-                tree = ast.parse(data, filename=str(path))
             except (OSError, SyntaxError, ValueError):
                 continue
+            texts[path] = data
             source = reads._Reader(tree, members, has_file=b"__file__" in data, file=path,
                                    where=path.relative_to(root).as_posix())
             trees[path] = tree
-            imports[path] = tuple(listing._imports(tree, source.nodes))
+            nodes[path] = source.nodes
             if sites := _read_sites(source, dists, glob_reads):
                 reasons[path] = sites
         reachable = listing._reading_files(package.path, files, set(reasons),
-                                           texts=texts, imports=imports)
-        modules = _Modules(package.path, set(reachable), texts, trees, reasons)
+                                           texts=texts, read_imports=read_imports)
+        modules = _Modules(package.path, set(reachable), trees, nodes, reasons)
         for path in files:
             if (path in reachable and listing._is_test_file(path)
                     and not check._BROWSER_MARK.search(texts[path])):
                 if why := modules.reads(path):
                     found.append(File(package.dir, path.relative_to(package.path).as_posix(), why))
     return tuple(found)
+
+
+def _read_names(members: reads._Members, dists: Mapping[str, str], *,
+                match_touches: bool) -> Callable[[bytes], bool]:
+    """Find byte spellings that warrant an AST read. The AST decides what counts."""
+    imports = tuple(name.encode() for name in members.imports)
+    modules = _literal_names(members.modules, before=rb"['\"]", after=rb"['\"]")
+    dirs = _literal_names(members.dirs, before=rb"['\"/]", after=rb"['\"/]")
+    parts = {part.encode() for dist in dists for part in dist.split("-") if part != "moxi"}
+    hints = tuple((*imports, *modules[0], *dirs[0], *sorted(parts)))
+    distributions = re.compile(b"|".join(rb"[-_.]+".join(re.escape(part.encode())
+                                                         for part in dist.split("-"))
+                                         for dist in sorted(dists)), re.IGNORECASE)
+
+    def has_name(data: bytes) -> bool:
+        return bool((match_touches and b"touches" in data)
+                    or any(name in data for name in imports)
+                    or distributions.search(data)
+                    or (b"modules" in data and _has_literal(data, modules))
+                    or ((b"packages" in data or b"__file__" in data) and _has_literal(data, dirs)))
+
+    def named(data: bytes) -> bool:
+        if has_name(data):
+            return True
+        # Approximate the spelling Python sees in adjoining literals and escaped
+        # characters. Only the original source goes to the parser.
+        lower = data.lower()
+        if not any(hint in lower for hint in hints):
+            return False
+        decoded = _ESCAPED_CHAR.sub(_decode_char, data)
+        if decoded != data and has_name(decoded):
+            return True
+        joined = _ADJACENT_STRINGS.sub(b"", decoded)
+        return joined != decoded and has_name(joined)
+
+    return named
+
+
+def _literal_names(names: Iterable[str], *, before: bytes, after: bytes
+                   ) -> tuple[tuple[bytes, ...], re.Pattern[bytes]]:
+    names_bytes = tuple(name.encode() for name in sorted(names))
+    words = b"|".join(re.escape(name) for name in names_bytes)
+    return names_bytes, re.compile(before + rb"(?:" + (words or rb"(?!)") + rb")" + after)
+
+
+def _has_literal(data: bytes, names: tuple[tuple[bytes, ...], re.Pattern[bytes]]) -> bool:
+    words, pattern = names
+    return any(word in data for word in words) and pattern.search(data) is not None
+
+
+def _decode_char(match: re.Match[bytes]) -> bytes:
+    value = match[0].replace(b"\r\n", b"\n")
+    try:
+        return codecs.decode(value, "unicode_escape").encode("ascii", errors="replace")
+    except UnicodeError:
+        return value
 
 
 def _read_sites(source: reads._Reader, dists: Mapping[str, str],
@@ -164,13 +238,15 @@ def _used_names(nodes: Iterable[ast.AST], *, follow_fixtures: bool) -> set[str |
 
 
 class _Modules:
-    def __init__(self, package: Path, known: set[Path], texts: Mapping[Path, bytes],
-                 trees: dict[Path, ast.Module], reasons: Mapping[Path, Mapping[ast.AST, set[Reason]]]
+    def __init__(self, package: Path, known: set[Path], trees: Mapping[Path, ast.Module],
+                 nodes: Mapping[Path, listing._Nodes],
+                 reasons: Mapping[Path, Mapping[ast.AST, set[Reason]]]
                  ) -> None:
         self.package = package
         self.known = known
-        self.texts = texts
+        self.names = listing._module_names(known)
         self.trees = trees
+        self.nodes = nodes
         self.reasons = reasons
         self.slices: dict[_Use, tuple[set[Reason], set[_Use]]] = {}
         self.bindings: dict[Path, dict[str, list[ast.AST]]] = {}
@@ -192,17 +268,15 @@ class _Modules:
         return tuple(sorted(found))
 
     def _slice(self, path: Path, name: str | None) -> tuple[set[Reason], set[_Use]]:
-        try:
-            if path not in self.trees:
-                self.trees[path] = ast.parse(self.texts[path], filename=str(path))
-        except (SyntaxError, ValueError):
-            return set(), set()
+        if name is None:
+            sites = self.reasons.get(path, {})
+            nodes = self.nodes[path]
+            found = {reason for reasons in sites.values() for reason in reasons}
+            return found, self._local_uses(path, (*nodes.imports, *nodes.assigns))
         tree = self.trees[path]
         if path not in self.bindings:
             self.bindings[path] = _bindings(tree)
         bindings = self.bindings[path]
-        if name is None:
-            return self._scan(path, list(ast.walk(tree)), whole=True)
         if not name:
             return self._scan(path, list(_eager_nodes(tree)), eager=True)
         if name not in bindings:
@@ -220,9 +294,17 @@ class _Modules:
         return found, more
 
     def _scan(self, path: Path, nodes: Sequence[ast.AST], *,
-              eager: bool = False, whole: bool = False) -> tuple[set[Reason], set[_Use]]:
+              eager: bool = False) -> tuple[set[Reason], set[_Use]]:
         sites = self.reasons.get(path, {})
         found = {reason for node in nodes for reason in sites.get(node, ())}
+        more = self._local_uses(path, nodes, eager=eager)
+        for name in _used_names(nodes, follow_fixtures=not eager):
+            if name is None or name in self.bindings[path]:
+                more.add((path, name))
+        return found, more
+
+    def _local_uses(self, path: Path, nodes: Iterable[ast.AST], *,
+                    eager: bool = False) -> set[_Use]:
         more: set[_Use] = set()
         for node in nodes:
             if isinstance(node, ast.ImportFrom):
@@ -236,27 +318,29 @@ class _Modules:
                     for target in node.targets):
                 for name in listing._strings(node.value):
                     more.update(self._whole(path, name))
-        if not whole:
-            for name in _used_names(nodes, follow_fixtures=not eager):
-                if name is None or name in self.bindings[path]:
-                    more.add((path, name))
-        return found, more
+        return more
 
     def _whole(self, path: Path, name: str) -> Iterator[_Use]:
-        for target in listing._resolve(self.package, path, 0, name, (), self.known):
-            yield target, None
+        if name.rpartition(".")[2] in self.names:
+            for target in listing._resolve(self.package, path, 0, name, (), self.known):
+                yield target, None
 
     def _from(self, path: Path, node: ast.ImportFrom, names: Sequence[str], *,
               eager: bool = False) -> Iterator[_Use]:
         module = node.module or ""
-        target_files = set(listing._resolve(self.package, path, node.level, module, (), self.known))
+        has_module = module.rpartition(".")[2] in self.names
+        if not has_module and self.names.isdisjoint(names):
+            return
+        target_files = (set(listing._resolve(self.package, path, node.level, module, (), self.known))
+                        if has_module else set())
         if "*" in names:
             for target in target_files:
                 yield target, None
             return
         for name in names:
-            children = set(listing._resolve(self.package, path, node.level, module, (name,),
-                                            self.known)) - target_files
+            children = (set(listing._resolve(self.package, path, node.level, module, (name,),
+                                             self.known)) - target_files
+                        if name in self.names else set())
             for target in children:
                 yield target, None
             for target in target_files:
