@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from moxi import exit as codes
-from moxi import times
+from moxi import proc, times
 
 from . import (jobcap, keepwarm, live, notices, relaunch, selfrecycle, slots, store,
                target)
@@ -429,13 +429,15 @@ def _keep_warm(conn: sqlite3.Connection, row: store.LaunchRow, own: Sequence[sto
 
 def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | None = None,
          slots_api: Any = LOOK, cache: Any = LOOK, conn: sqlite3.Connection | None = None,
-         caller_env: Mapping[str, str] | None = None) -> relaunch.Result:
+         caller_env: Mapping[str, str] | None = None,
+         log: proc.KillLog | None = None) -> relaunch.Result:
     """`moxi launcher show [SESSION_ID|REQUEST_ID]`: the state of the session or launch
     named, or with none, of the session this process runs in (found through turns). A
     launch with no session id is named by request id. Either is found as an act finds it,
     so a live session's current id resolves before its launch has learned it. Exits 0
     with the state, adding `process:` and JSON `end` when its process ended, and
     `memory:` with JSON `cap` and `peak_mib` when it ran under a job scope (`jobcap`),
+    up to three kills at the scope's own limit from the journal (`log`),
     and the mode row of an ACP launch whose harness takes fewer values there, with JSON
     `mode` (`ModeState`, None for any other launch); raises a refusal for an id no launch
     holds."""
@@ -454,14 +456,24 @@ def show(session_id: str | None = None, *, pid: int | None = None, turns: Any | 
         end = live.end_words(c, row)
         memory = jobcap.words(row)
         mode = mode_of(row)
-        lines = (got.lines() + ((f"process: {end}",) if end else ())
-                 + ((f"memory: {memory}",) if memory else ())
-                 + ((mode.said,) if mode is not None else ()))
+        event = store.last_event(c, row.request_id, live.ENDED)
+    until = store.parse_time(event.at if event else store.now()).timestamp()
+    found = jobcap.memory_records(row, until, log=log) if row.state != "failed" else None
+    if row.target == "terminal" and event is None and end and found is not None:
+        end = jobcap.end_words(row, jobcap.memory_end(row, found, until, infer=True))
+    killed = [kill for kill in found.kills if kill.cap == "own"][-3:] if found else []
+    lines = (got.lines() + ((f"process: {end}",) if end else ())
+             + ((f"memory: {memory}",) if memory else ())
+             + tuple(f"memory limit: ended {k.task} at {times.moment(k.at, show_seconds=True)}"
+                     for k in reversed(killed))
+             + ((mode.said,) if mode is not None else ()))
     return relaunch.Result(codes.OK, lines,
                            data={**got.as_json(), "end": end,
                                  "mode": asdict(mode) if mode is not None else None,
                                  "cap": dict(jobcap.cap_of(row) or {}) or None,
                                  "peak_mib": jobcap.peak_of(row),
+                                 "memory_kills": [{"at": k.at, "task": k.task}
+                                                  for k in reversed(killed)],
                                  "outcome": got.word or "ok"})
 
 

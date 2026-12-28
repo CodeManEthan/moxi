@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The identifier table's file is gone. Nothing read it.
+- The module contract check holds a constant `START_LINE` to one line and at most
+  300 characters. The value `row` requires a registered `start` row in turns.
 - The reading of the kernel's memory kill records, and the sorting of one into the
   run's own cap, a group's or the machine, moved into the core
   (`moxi.proc.memory_kills`). `moxi-dev check`, `test`, `timed` and `cap` name the cap

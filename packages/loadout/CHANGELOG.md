@@ -6,6 +6,13 @@
   the instructions from the command. The module has a short summary.
 - Loadout installs without asking about the global file. The file starts off unless
   your manifest sets a mode. The install list shows how to change it.
+- When a harness still reads an item you switched off, Loadout's shelf, item pane,
+  status and doctor show the path and the harness's switch when there is one. Grok's
+  row names the skill or agent it takes, including a copy in your home when a project
+  has none. It warns when a Claude agent can lose its tool limits. In Grok's
+  `config.toml`, `[skills] disabled` and `[subagents.toggle]` hide the named item in
+  every project, including your own copy. Remove the item's entry when you switch it
+  back on.
 - On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
   show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.

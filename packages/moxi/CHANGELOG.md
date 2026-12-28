@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Module announcements can set `START_LINE` to a fixed line for agents or to `row` when
+  the package's turns listener supplies it. `moxi modules --json` includes `start_line`
+  for each module, empty when omitted.
 - `moxi.proc.memory_kills(scope_path, since)` lists the processes the kernel ended for
   memory in one scope since a time, read from the system's log on Linux: each with its
   pid, name, time and whether the scope's own limit, another group's or the whole

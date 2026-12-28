@@ -6,6 +6,16 @@
 - Sessions has a local index for older sessions and a read-only walk per archive folder.
   Walks reuse completed reads and keep entries when a folder goes offline. `moxi doctor
   sessions` reports the index and each folder's walk status.
+- `moxi install sessions` says nothing of Cowork while `cowork.enabled` is off. An install
+  leaves Cowork, the cloud sessions' pull and the transcript-read guard off without asking,
+  and the list it ends with names the three switches;
+  `moxi config set sessions cowork.enabled true` turns one on. With Cowork on, setup's
+  line is as it was.
+- Sessions checks older launches for pins as filters or Find reveal their rows, and
+  stops paging once the launch history covers the sessions shown.
+- A session the launcher launched can be pinned from its row on the Sessions page.
+  The control is on that row, including one that is still running, and a session
+  started by hand has none. Pinning it shows the session on the left side.
 - Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
   When two endpoints share a Sessions route, their cards show the requests without
   links or launcher locations, and the shared row carries no ask summary.

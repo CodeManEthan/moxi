@@ -608,7 +608,9 @@ def test_a_preview_of_a_scratch_holds_a_defaults_relaunch_off(tmp_path, monkeypa
     for req in (typed, seat):
         got = api.preview(req)
         assert got.values["recycle_at_limit"] == "off"
-        assert presets.SCRATCH_RECYCLE_OFF in got.warnings
+        assert presets.RELAUNCH_LEFT_OUT.format(
+            problem="runs in its terminal, and only a slot launch is relaunched"
+        ) in got.warnings
     with pytest.raises(api.ScratchRecycle):
         api.preview(api.LaunchRequest(seat="r", request_id="r3", session_id=SID,
                                       actor="ann"))
@@ -616,6 +618,20 @@ def test_a_preview_of_a_scratch_holds_a_defaults_relaunch_off(tmp_path, monkeypa
         api.preview(api.LaunchRequest(typed={"scratch": True,
                                              "recycle_at_limit": "relaunch"},
                                       request_id="r4", session_id=SID, actor="ann"))
+
+
+def test_a_preview_of_a_terminal_leaves_a_defaults_relaunch_out(tmp_path, monkeypatch):
+    Harness.on_path(tmp_path, monkeypatch)
+    write_presets('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n')
+    work = tmp_path / "work"
+    work.mkdir()
+    req = api.LaunchRequest(typed={"target": "terminal"}, cwd=str(work), request_id="r1",
+                            session_id=SID, actor="ann")
+    got = api.preview(req)
+    assert got.values["recycle_at_limit"] == "off"
+    assert got.values["warn_at"] == "30%"
+    assert presets.RELAUNCH_LEFT_OUT.format(
+        problem="runs in its terminal, and only a slot launch is relaunched") in got.warnings
 
 
 def test_child_env_is_the_scrubbed_caller_with_the_launchs_stamps(tmp_path):

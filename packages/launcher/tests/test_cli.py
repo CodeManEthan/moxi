@@ -193,6 +193,7 @@ def test_every_verb_has_a_handler():
         "handoffs",
         "keep-warm",
         "log",
+        "memory",
         "park",
         "presets",
         "preview",

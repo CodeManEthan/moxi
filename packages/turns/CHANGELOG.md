@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Guard judges can use `read_only_command` to recognize commands that only read the
+  paths they name and `connected_tool` to read the server and tool name of an MCP call.
 - The doctor's rows for Codex, OpenCode, Grok and Pi say what is wrong in one sentence.
   Where one command repairs it, that command is separate from the words. A policy that
   lets Grok run managed hooks only still has no command: the words say to ask whoever

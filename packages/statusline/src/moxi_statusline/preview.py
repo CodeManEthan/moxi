@@ -23,6 +23,10 @@ class PreviewError(Exception):
     """A render that could not run, or did not finish in time."""
 
 
+class PreviewTimedOut(PreviewError):
+    """A render that did not finish in time."""
+
+
 class Rendered:
     """What one render printed: `lines`, the rows on stdout; `stderr`, its notes; `ms`,
     the wall time from start to exit."""
@@ -43,8 +47,8 @@ def render(payload: Mapping, *, show: Sequence[str] | None = None, only: str | N
            env: Mapping[str, str] | None = None) -> Rendered:
     """Run the render over `payload` with these flags and return what it printed.
 
-    Raises `PreviewError` when the command is not installed in this environment or does
-    not exit within `timeout` seconds."""
+    Raises `PreviewError` when the command cannot start, including when it is missing,
+    or `PreviewTimedOut` when it does not exit within `timeout` seconds."""
     try:
         argv = [str(paths.script(SCRIPT))]
     except FileNotFoundError as exc:
@@ -63,7 +67,7 @@ def render(payload: Mapping, *, show: Sequence[str] | None = None, only: str | N
         done = subprocess.run(argv, input=data, capture_output=True, timeout=timeout,
                               check=False, env=None if env is None else dict(env))
     except subprocess.TimeoutExpired:
-        raise PreviewError(f"{SCRIPT} did not finish in {timeout:g} s") from None
+        raise PreviewTimedOut(f"{SCRIPT} did not finish in {timeout:g} s") from None
     except OSError as exc:
         raise PreviewError(f"{SCRIPT} could not start: {exc}") from None
     ms = (time.perf_counter() - start) * 1000

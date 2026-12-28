@@ -1466,6 +1466,23 @@ def _watch(args: argparse.Namespace, prog: str) -> int:
                  args)
 
 
+def _memory(args: argparse.Namespace, prog: str) -> int:
+    from . import memory_warning
+
+    try:
+        record = memory_warning.read_record(memory_warning.record_path())
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        print(f"{prog} memory: could not read the saved memory record ({exc})", file=sys.stderr)
+        return codes.ERROR
+    if record.lines:
+        print("\n".join(record.lines))
+    else:
+        print("No memory reading has been saved.")
+    if record.last:
+        print(f"\nLast shortage update:\n{record.last}")
+    return codes.OK
+
+
 def _scratch(args: argparse.Namespace, prog: str) -> int:
     from . import queue, scratch
 
@@ -1647,6 +1664,7 @@ VERBS: dict[str, Callable[[argparse.Namespace, str], int]] = {
     "handoffs": _handoffs,
     "keep-warm": _keep_warm,
     "log": _log,
+    "memory": _memory,
     "park": _park,
     "presets": _presets,
     "preview": _preview,
@@ -2129,7 +2147,8 @@ def _act_parsers(verbs) -> None:
                     "launched session went cold with work out, while watch.enabled is "
                     "on. Either way it tells a launch's directors "
                     "and the operator, once per spell, when keep-warm can't read its "
-                    "session's cache, its directors, else the operator, once per "
+                    "session's cache on two passes running, its directors, else the "
+                    "operator, once per "
                     "model, when its session runs on a model usage can't price, and "
                     "whoever leads it (a queued run's notify name, else its directors, "
                     "else the operator) once per rise, when its session is 10 points "
@@ -2137,6 +2156,11 @@ def _act_parsers(verbs) -> None:
     watch.add_argument("--dry-run", action="store_true",
                        help="read and print what would be told; write and send nothing")
     watch.add_argument("--json", action="store_true", help="print one JSON object")
+
+    verbs.add_parser(
+        "memory", help="show the last saved memory reading and shortage update",
+        allow_abbrev=False,
+        description="Show the memory timer's last saved reading and shortage update.")
 
     _queue_parsers(verbs)
     _scratch_parsers(verbs)
