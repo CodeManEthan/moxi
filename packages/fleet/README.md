@@ -16,6 +16,9 @@ A fleet lead reads:
 Fleet builds the text from the modules installed on your machine. It adapts the path
 commands and instructions to the modules you have.
 
+Installing fleet adds text only to the fleet lead. An entry with nothing to say takes
+no start room.
+
 ## Install
 
 Python 3.12 or later, and [uv](https://docs.astral.sh/uv/).
@@ -29,6 +32,9 @@ The first line installs `moxi`, Moxi's core, which provides the `moxi` command; 
 adds fleet with turns. For a launch that uses the start row, set up turns for your
 harness as described in
 [turns' README](https://github.com/CodeManEthan/moxi/tree/main/packages/turns).
+
+The repository's README, at [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi),
+lists the other modules.
 
 fleet is on turns' default `start.order`, last. If you set `start.order` yourself, add
 `fleet` to your list; turns' doctor names an installed module whose start row is off it.
@@ -84,8 +90,9 @@ Prints exactly what a fleet lead started here would read at its start, read fres
 list; and `text`, the two joined as the start row joins them.
 
 A launch that gets the start row sees newly installed modules the next time its
-harness asks turns for start text. `moxi fleet show` reads the installed list on
-every call.
+harness asks turns for start text. A module that was broken and has since been repaired
+reads broken in the start row of a running session until its turns endpoint restarts.
+`moxi fleet show` reads the installed list on every call.
 
 ## Settings
 
@@ -101,7 +108,8 @@ One key, in `CONFIG/fleet/config.toml`, read at each use:
 The role and the paths, with every module present and the longest owner, are at most
 3,000 characters. The tool list follows them, one line per module. When the start row
 carries the text, turns' `start.limit_chars` applies and a cut falls on the end of the
-tool list first.
+tool list first. The Not installed line goes before any module's line, and the Broken
+line, which comes first, stays.
 
 When the launcher carries the text in its instructions, the start count includes
 it under the launcher's instructions. Otherwise, fleet's start preview counts the
