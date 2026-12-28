@@ -345,8 +345,9 @@ DOCTOR = "moxi_launcher.doctor:rows"
 SESSION_ENV = {
     "MOXI_LAUNCHER_REQUEST": "the request id of the launch that started the session",
     "MOXI_LAUNCHER_QUEUE_JOB": "the job id of a headless queue run",
-    "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch, so the session's start shows no handoff "
-                              "pointer",
+    "MOXI_LAUNCHER_RELAUNCH": "set on a relaunch with a handoff. The session's first start "
+                              "shows no handoff pointer. A later clear or resume shows the "
+                              "pointer if a handoff is waiting",
     "MOXI_LAUNCHER_SCRATCH": "the absolute path of the launch's own scratch folder",
     "MOXI_LAUNCHER_KEEP_WARM": "set when the launch keeps its session warm",
     "MOXI_LAUNCHER_RECYCLE_ON_EXPIRY": "set to clear or compact when the launch recycles its "

@@ -15,6 +15,7 @@
   that leaves the row alone. Where slots don't run, `moxi config set` takes the value
   with a warning. A `stop_at` from `[defaults]` is left out in the same launches, and a
   queue run or a child session says nothing about that either.
+- A relaunched session gets its waiting handoff pointer again after a clear or resume.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits
