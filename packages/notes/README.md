@@ -13,14 +13,14 @@ folder into git, and keeps secrets out of what it commits.
    project's `handoffs/` folder lives in its notes directory. turns' start count reads the
    same line before a launch, from the launch's folder (one not made yet gets the notes
    directory it will have) and its environment, and changes nothing.
-3. **It snapshots the notes repo.** When an agent turn or session ends, a background pass of
-   repo's committer commits the notes folder, so no turn waits for git. An optional timer
-   covers edits made outside sessions.
+3. **It snapshots the notes repo after setup.** When an agent turn or session ends, a
+   background pass of repo's committer commits the notes folder, so no turn waits for git.
+   An optional timer covers edits made outside sessions.
 4. **It keeps secrets out of the history.** A pre-commit gate and a pre-push gate, both
    registered with repo, judge every file a commit or a push would carry against the
    secrets sets named by notes' `sets` setting (`credentials` and `private-names` by
    default). A file with a secret is left out of the commit, or committed redacted, as
-   you choose at install. A push that would carry one is refused.
+   you choose with `moxi notes setup`. A push that would carry one is refused.
 5. **It checks the notes' frontmatter** against document types you declare, without
    writing anything, and can add the keys it can infer when you ask it to.
 6. **It exports one project's notes** to a private repo of that project's own, judged
@@ -83,14 +83,24 @@ whole-file finding such as `notes/too-large`. No finding carries the text that m
 
 ## What setup costs, and what it asks
 
-`moxi install notes` brings turns, repo and secrets with it. You need a notes folder, which
-setup makes a git repo if it isn't one, and, only if you want snapshots pushed, a remote: a
-private repo on GitHub or your own git server that you can push to without a prompt (an
-ssh key or a credential helper). No other account.
+`moxi install notes` brings turns, repo and secrets with it. The notes folder defaults to
+`~/notes`. Setup prepares a missing or empty folder automatically. On the first install,
+if the folder already holds something and you're at the keyboard, Moxi asks to look after it.
+Even an empty Git repo counts because it holds `.git`. Enter accepts and lets setup make a
+Git repo if needed, register the secret checks and set up snapshots.
 
-Setup runs at `moxi install notes` and again whenever you run `moxi notes setup`. At a
-terminal it asks; with nobody at the keyboard it keeps the current value (or the default),
-prints the command that would change each, and goes on.
+If you decline or nobody is at the keyboard, notes leaves the existing folder alone.
+Updates, turn and session endings, and the snapshot timer leave it alone too. Run
+`moxi notes setup` at a terminal when you want it looked after. If setup already looks after your
+folder, updates keep using it and honor any secret gate you've disabled.
+
+The install list shows what is on, what is off and how to change it. On a new install,
+the home-paths guard is on, the snapshot timer is off, and snapshots push only if you
+configure a push remote. Use a private repo you can push to with an SSH key or a
+credential helper.
+
+Run `moxi notes setup` at a terminal to choose the settings yourself. It asks about
+looking after an occupied folder first, then offers these choices:
 
 1. **Where are your notes?** Default `~/notes`. When that folder is in no git repo, setup
    offers to make it one (`git init`, default yes); with no terminal it takes the yes, so a
@@ -105,14 +115,11 @@ prints the command that would change each, and goes on.
 3. **Where snapshots are pushed**, when the repo has remotes and no push remote is set.
    Enter or `none` means no push.
 4. **The home-paths guard** (below): whether an agent is told when a note it writes
-   spells your home folder or your login. The default answer is yes; once you have
-   answered, your answer is the default. With nobody at the keyboard it stays as it is,
-   off at first. **With it off, nothing warns when such a note is written.**
-5. **A preview** of what the snapshots would hold back, before the first one runs (below).
+   spells your home folder or your login. Enter keeps your saved setting, or turns the
+   guard on if you have no saved setting.
 
-Then it writes the settings, registers the two gates in the notes repo (and enables one
-you had disabled), writes or removes the clean filter for the action you chose, and saves
-the snapshot spec. The timer's question comes from `moxi install` after setup, default no.
+Setup previews what snapshots would hold back (below), registers both gates and saves
+the snapshot spec. Running `moxi notes setup` at a terminal also re-enables disabled gates.
 
 Changing `root` or `action` later by hand takes `moxi notes setup` to take effect; until
 then `moxi doctor notes` shows the mismatch.
@@ -431,9 +438,8 @@ for. When a real folder named like your login sits at the top of the notes root,
 where `x` is in that folder) doesn't count. A write it doesn't see, such as a shell
 redirect, goes unremarked; `moxi notes home-paths` lists the file at its next dry run.
 
-Its switch is `guard.home_paths`, off until setup asks; naming `notes.home-paths` on
-turns' `guards.run` runs it too. **While it is off, nothing warns when a note that spells
-your home folder or your login is written.**
+Its switch is `guard.home_paths`. New installs turn it on, and updates keep your setting.
+Naming `notes.home-paths` on turns' `guards.run` runs it too.
 
 ## Exports
 
@@ -754,7 +760,7 @@ folders too but on Windows, which keeps no read-only bit on a folder.
 
 | row | ok | otherwise |
 |---|---|---|
-| `root` | the notes folder, a git work tree's top | `fail` when missing; `warn` when no git repo, or inside one below its top (snapshots and gates off) |
+| `root` | the notes folder, a git work tree's top | `off` for a folder notes leaves alone; `warn` when missing before setup, when it is no git repo, or when it is inside one below its top (snapshots and gates off); `fail` when missing after setup or when Git registrations can't be read |
 | `snapshot` | a trigger is on, and the saved spec equals notes' config | `off` with `snapshot.session_end` and the timer both off; `warn` when the saved spec differs or none is saved |
 | `gates` | both gates registered and enabled in the notes repo | `fail` when either is missing or disabled |
 | `filter` | under redact: the driver, its attribute and its interpreter in place, not required | `fail` when one is missing under redact; `warn` for `required = true`, a driver written for another interpreter, or leftovers under leave-out |
@@ -762,7 +768,10 @@ folders too but on Windows, which keeps no read-only bit on a folder.
 | `topics` | with projects: every topic's folder exists and holds no `.git` | `warn` for a missing folder or a `.git` in one; `off` without projects |
 | `exports` | every export row keeps its rules and its clone is on `origin`'s default branch; each row's last push and last landing | `fail` naming each row with a problem; `warn` while a row's remote holds files an export took out (see "What stays in an export's history"), while a row has waiting items from cloud sessions or its last landing failed, and when `export.auto_land` is on, `snapshot.timer` off and a row has pushed; `off` with no rows |
 
-The fix for each setup row is `moxi notes setup`.
+The fix for each setup row is `moxi notes setup`. When the folder is missing and
+setup has never run, run `moxi install notes`. If setup has run, make the folder
+again or set another root, then run `moxi notes setup`, which also fixes a folder
+that is no git repo, or that is inside one below its top.
 
 ## Settings
 

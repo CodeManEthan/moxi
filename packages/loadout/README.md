@@ -126,8 +126,8 @@ and `moxi loadout status` says what has drifted.
    question. A folder a module's own setup places at a path of its choosing (turns'
    Claude Code plugins, say) is not a module skill: loadout leaves it to that module.
 8. On install it writes an example manifest, every item commented out, into an empty
-   folder, adds an OpenCode row to the core's harness table, and asks for the global mode
-   when the manifest sets none and someone is at the keyboard.
+   folder and adds an OpenCode row to the core's harness table. Setup runs without
+   questions. The global file starts off unless the manifest sets a mode.
 9. With repo installed (`moxi install loadout --with repo`) and the folder in a git work
    tree, install registers two git hook pieces there, so a commit or a merge that
    changes the folder runs `moxi loadout install` in that work tree, while it is on the
@@ -436,15 +436,18 @@ uv tool install moxi
 moxi install loadout
 ```
 
-The first line installs `moxi`, Moxi's core, which provides the `moxi` command; the
-second adds loadout beside it, runs its setup and offers its optional extras: `projects`
-(project sections by key), `repo` (reinstall on commit; with secrets, the push),
+The first line installs `moxi`, Moxi's core, which provides the `moxi` command. The
+second adds loadout, runs its setup and lists its optional extras. Use `--with` to add
+`projects` (project sections by key), `repo` (reinstall on commit; with secrets, the push),
 `secrets` (with repo, the push's scan), `turns` (Pi launch-server name protection), and
 `ui` (the page). The repository's README, at
 [CodeManEthan/moxi](https://github.com/CodeManEthan/moxi), covers the `moxi` command and
 lists the other modules. The `turns` extra protects Pi's `mcp.json` from names a Moxi
 launch registers; without turns, no such launch server is registered, so Pi's MCP
 entries are written normally.
+
+To start using the global file, add `global.md` to your loadout folder and run
+`moxi loadout global mode if-absent`. Use `moxi loadout global remove` to turn it off.
 
 The loadout folder is the `source` setting (`moxi config set loadout source DIR`); empty,
 it is a folder in loadout's data directory (`moxi paths loadout`). Setup writes an example

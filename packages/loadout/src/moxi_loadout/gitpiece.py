@@ -106,7 +106,12 @@ def run(ctx):
     try:
         from moxi import doctor
 
-        doctor.record(RECORD_MODULE, text, key=RECORD_KEY, fix=COMMAND)
+        doctor.record(
+            RECORD_MODULE, text, key=RECORD_KEY,
+            problem="The install that follows a change to the loadout folder did not "
+                    "succeed",
+            fix_words="Run the install by hand",
+            fix_command=["moxi", "loadout", "install"])
     except Exception as exc:  # noqa: BLE001 - the line still says what to run
         line += f" (the doctor record couldn't be written: {exc})"
     return link.Outcome.notice(line)

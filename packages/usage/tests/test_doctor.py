@@ -252,6 +252,25 @@ def test_one_main_window_read_leaves_the_others_named_and_is_ok():
         "antigravity 7d: not read in the last 8 days")
 
 
+def test_direct_claude_answers_count_as_windows_read_within_the_history_cap():
+    conn = readings.open_store()
+    try:
+        assert readings.keep_claude_answer(conn, "claude", [
+            readings.Reading("claude", "plan", 300, "five_hour", None, None,
+                             NOW - 60, readings.CLAUDE_USAGE),
+            readings.Reading("claude", "plan", 10080, "seven_day", 40, NOW + DAY,
+                             NOW - 60, readings.CLAUDE_USAGE),
+        ]) == 2
+    finally:
+        conn.close()
+    found = doctor.windows_row(now=NOW)
+    assert found.state == "ok"
+    assert found.detail.startswith("claude 5h: read; claude 7d: read; ")
+    old = doctor.windows_row(now=NOW + 8 * DAY)
+    assert old.detail.startswith("claude 5h: not read in the last 8 days; "
+                                 "claude 7d: not read in the last 8 days; ")
+
+
 def test_every_main_window_read_is_ok():
     _keep(_reading("claude", "plan", 300, NOW - 60),
           _reading("claude", "plan", 10080, NOW - 60),

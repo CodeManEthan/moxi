@@ -752,9 +752,10 @@ def test_twelve_names_wrap_onto_a_second_row_at_900_px_and_no_name_splits(ui_pag
 
 def test_with_three_pages_the_band_is_one_row_under_the_top_line_with_its_groups_apart(
         ui_shells, fixture_site, ui_contexts):
-    # A small install: the shell's own two pages and the fixture's.
+    # A small install with no review line: the shell's own two pages and the fixture's.
     others = [found.name for found in modules.scan()
-              if found.ok and found.page and found.name not in ("ui", "fixture")]
+              if found.ok and (found.page or found.questions)
+              and found.name not in ("ui", "fixture")]
     shell = ui_shells(site=[fixture_site], leave_out=["tunnel", *others])
     page = ui_contexts(shell).pages[0]
     page.set_viewport_size({"width": 1280, "height": 800})

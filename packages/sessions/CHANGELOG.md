@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sessions threads show the quotes and questions carried by Comms messages.
 - Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
   When two endpoints share a Sessions route, their cards show the requests without
   links or launcher locations, and the shared row carries no ask summary.

@@ -11,7 +11,7 @@ import pytest
 
 import moxi.modules
 import moxi.paths
-from moxi_notes import doctor, setup
+from moxi_notes import doctor, setup, spec
 
 from gate_kit import allow_line, notes_repo, sh
 from notes_kit import configure, git_env, home, moxi_cmd, no_projects, repo
@@ -35,7 +35,7 @@ def state(name: str) -> str:
 
 
 def set_up(**values) -> Path:
-    root = notes_repo()
+    root = notes_repo("notes/secret-gate")
     if values:
         configure(**values)
     assert setup.setup(out=io.StringIO()) == 0
@@ -73,24 +73,57 @@ def test_a_missing_root_before_setup_ran_warns_and_names_the_install():
 def test_the_setup_record_is_read_only_for_a_missing_root(monkeypatch):
     asked = _setup_ran(monkeypatch, ran=False)
     (home() / "notes").mkdir()
-    assert rows()["root"].state == "warn"
+    assert rows()["root"].state == "off"
     assert asked == []
 
 
-def test_root_warns_when_the_dir_is_no_git_repo_and_the_rest_is_off():
-    (home() / "notes").mkdir()
+@posix
+def test_setup_repairs_a_recreated_root(monkeypatch):
+    _setup_ran(monkeypatch, ran=True)
     found = rows()
-    assert found["root"].state == "warn" and found["root"].fix == "moxi notes setup"
+    assert list(found) == ["root", "snapshot", "gates", "filter", "allowlist", "topics",
+                           "exports"]
+    assert found["root"].state == "fail"
+    assert found["root"].detail == f"the notes root {home() / 'notes'} is missing"
+    assert found["root"].fix.endswith("then moxi notes setup")
     for name in ("snapshot", "gates", "filter", "allowlist"):
-        assert found[name].state == "off", name
+        assert found[name].state == "off"
+
+    (home() / "notes").mkdir()
+    code, out, err = moxi_cmd("notes", "setup")
+    assert code == 0, out + err
+    assert state("root") == "ok"
 
 
-def test_root_warns_when_it_is_inside_a_repo_but_not_its_top():
-    outer = repo(home() / "code", commit=True)
-    (outer / "notes").mkdir()
-    configure(root=str(outer / "notes"))
-    row = rows()["root"]
-    assert row.state == "warn" and "not its top" in row.detail
+@pytest.mark.parametrize("kind", ["plain", "git", "nested"])
+def test_an_unagreed_root_has_only_one_off_row(kind):
+    root = home() / "notes"
+    if kind == "plain":
+        root.mkdir()
+    elif kind == "git":
+        repo(root)
+    elif kind == "nested":
+        repo(home())
+        root.mkdir()
+    [row] = rows().values()
+    assert (row.name, row.state) == ("root", "off")
+    assert row.detail == f"notes leaves {root} alone"
+    assert row.fix == "moxi notes setup"
+
+
+def test_unreadable_git_registrations_fail_closed(monkeypatch):
+    monkeypatch.setenv("LC_ALL", "C")
+    root = repo(home() / "notes")
+    git_config = root / ".git" / "config"
+    contents = git_config.read_bytes() + b"[broken\n"
+    git_config.write_bytes(contents)
+    [row] = rows().values()
+    assert (row.name, row.state) == ("root", "fail")
+    assert "can't be read" in row.detail and "bad config line" in row.detail
+    out = io.StringIO()
+    assert setup.setup(out=out) == 1
+    assert "can't read the Git registrations" in out.getvalue()
+    assert git_config.read_bytes() == contents
 
 
 def test_a_config_that_cannot_be_read_fails_the_root_row():
@@ -129,7 +162,7 @@ def test_snapshot_is_off_with_both_triggers_off_and_warns_on_a_spec_that_differs
 
 @posix
 def test_snapshot_warns_when_no_spec_is_saved():
-    notes_repo()
+    notes_repo("notes/secret-gate")
     row = rows()["snapshot"]
     assert row.state == "warn" and "no spec" in row.detail
 
@@ -141,6 +174,7 @@ def test_gates_fail_when_a_piece_is_missing_or_disabled():
     from moxi_repo import api
 
     root = notes_repo()
+    spec.ensure_saved(spec.build())
     row = rows()["gates"]
     assert row.state == "fail" and "notes/secret-gate is not registered" in row.detail
     assert setup.setup(out=io.StringIO()) == 0
@@ -247,6 +281,7 @@ def test_allowlist_fails_closed_for_a_separate_git_dir(tmp_path):
     (tmp_path / "store").mkdir()
     sh(tmp_path, "init", "-q", f"--separate-git-dir={tmp_path / 'store' / 'notes.git'}",
        str(root))
+    spec.ensure_saved(spec.build())
     assert setup.setup(out=io.StringIO()) == 0
     # With no private file there is nothing to refuse: secrets reads a missing file as
     # no lines wherever it would be, so only the public file's allowances apply.
@@ -263,12 +298,16 @@ def test_allowlist_fails_closed_for_a_separate_git_dir(tmp_path):
 
 def test_topics_is_off_without_projects(monkeypatch):
     no_projects(monkeypatch)
+    notes_repo()
+    spec.ensure_saved(spec.build())
     row = rows()["topics"]
     assert row.state == "off" and row.fix == "moxi install projects"
     assert row.needs == "projects"
 
 
 def test_topics_warns_on_a_missing_dir_and_on_a_git_inside():
+    notes_repo()
+    spec.ensure_saved(spec.build())
     for key in ("gardening", "baking"):
         code, out, err = moxi_cmd("projects", "add", key, "--kind", "topic", "--create")
         assert code == 0, out + err
@@ -287,6 +326,8 @@ def test_topics_warns_on_a_missing_dir_and_on_a_git_inside():
 
 def test_exports_is_off_with_no_rows(monkeypatch):
     no_projects(monkeypatch)
+    notes_repo()
+    spec.ensure_saved(spec.build())
     row = rows()["exports"]
     assert row.state == "off" and "no export rows" in row.detail
 
@@ -370,6 +411,8 @@ def test_exports_warns_on_history_until_the_remote_is_replaced(tmp_path, monkeyp
 
 
 def test_moxi_doctor_notes_shows_the_rows():
+    notes_repo()
+    spec.ensure_saved(spec.build())
     code, out, err = moxi_cmd("doctor", "notes")
     for name in ("root", "topics"):
         assert name in out + err

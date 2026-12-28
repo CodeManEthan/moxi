@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Start text and the start count show only the seat's own waiting handoff.
+- Approved agents can load a writing skill at startup with `writing_skill` in a preset
+  or `--writing-skill` on a local launch. Launches and previews report delivery limits
+  and drafts folders without a matching page.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.

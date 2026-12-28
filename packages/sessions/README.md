@@ -1814,8 +1814,9 @@ Around them, by time:
   through the phone gateway, or where turns' read fails, none is drawn and nothing says
   so.
 - Agent mail and For you (comms): each message by or to the name, inside the span it was
-  bound to this session; one from the name to you is For you. Your own messages to it show
-  at every level, with how each was delivered.
+  bound to this session. A message from the name to you is For you. Any separate quotes
+  and question appear with the message text, as in Comms. Your own messages to the name
+  show at every level, with how each was delivered.
 - Rounds (rounds): one card for each event of a round the name leads or builds in, the
   newest per round open with rounds' own `round` block; and each open question asked in the
   span, rounds' `answers` block, at every level.
