@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grok's shell commands use their own folder trust when they start another Grok.
+  If Moxi can't safely merge your shell exclusions for the launch, it says why.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits

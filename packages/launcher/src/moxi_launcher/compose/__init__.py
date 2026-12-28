@@ -53,9 +53,9 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, grok_trust, handoffs, identity,
-                memory_seat, own_key, presets, scratch, settings, skills, slots, start_text,
-                store)
+from .. import (catalog, codex_trust, first, folder_trust, grok_config, grok_trust, handoffs,
+                identity, memory_seat, own_key, presets, scratch, settings, skills, slots,
+                start_text, store)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
 from .common import (Additions, Composition, Context, NoBrief, NotYet, PromptFile,
@@ -355,12 +355,15 @@ def context(values: Mapping[str, object], *, request_id: str,
         pi_leg = pi_leg_available()
     grok_guards = None
     grok_hold = None
+    grok_overlay = None
     if harness == "grok" and not acp_launch:
         # Grok's links leave turns out, so turns is asked whatever they say.
         grok_env = scrub(launch_env, moxi_modules.session_env())
         grok_guards = grok_points(grok_env)
         grok_hold = grok_trust.hold_line(
             str(seat.seat_dir if seat is not None else values.get("cwd") or ""), grok_env)
+        if grok_hold is None and catalog.load(harness).trust_env:
+            grok_overlay = grok_config.read(grok_env)
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -406,7 +409,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    comms_acp=(presets.comms_acp_flags(comms_api)
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
-                   pi_leg=pi_leg, grok_points=grok_guards, grok_trust_hold=grok_hold, seat=seat,
+                   pi_leg=pi_leg, grok_points=grok_guards, grok_trust_hold=grok_hold,
+                   grok_overlay=grok_overlay, seat=seat,
                    **dict(replay or {}))
 
 

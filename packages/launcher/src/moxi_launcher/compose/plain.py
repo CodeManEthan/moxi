@@ -372,8 +372,7 @@ def trust_env_line(cat: catalog.Catalog) -> str:
     """The launch record's and `preview`'s line when a plain launch sets `trust_env`."""
     words = ", ".join(f"{name}={value}" for name, value in cat.trust_env.items())
     return (f"{words} for this launch: {cat.command} trusts the folder without asking and "
-            f"nothing is written; any {cat.command} started from the session's shell "
-            "inherits it, and trusts its folder's project hooks and MCP servers too")
+            "nothing is written.")
 
 
 def _unnamed(harness: str, values: Mapping[str, object]) -> dict[str, object]:
@@ -586,6 +585,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     unset_env = tuple(name for name in cat.env_remove if name != ctx.own_key)
     if grok_window:
         unset_env += ("GROK_LEADER_SOCKET",)
+    grok_overlay = None
     if cat.trust_env:
         trust_record = dict(recorded.get("trust") or {})
         line = ctx.grok_trust_hold
@@ -593,6 +593,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             env.update(cat.trust_env)
             trust_record["env"] = dict(cat.trust_env)
             line = trust_env_line(cat)
+            grok_overlay = ctx.grok_overlay
+            if grok_overlay is not None:
+                line = f"{line} {grok_overlay.line}"
         else:
             unset_env += tuple(cat.trust_env)
         trust_record["line"] = f"{trust_record['line']}; {line}" \
@@ -600,14 +603,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         recorded["trust"] = trust_record
     common.check_sizes(argv, values=recorded, brief=ctx.brief, env=env, prompt=prompt,
                        is_windows=ctx.windows)
+    trust_note = grok_overlay.line if grok_overlay is not None else ctx.grok_trust_hold
     return Composition(harness=harness, mode=mode.name, target=target, argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
                        brief_file=brief_file, instructions_file=seat_file,
                        not_applied=fit.not_applied,
                        unset_env=unset_env,
+                       grok_config=grok_overlay.value if grok_overlay is not None else None,
                        warnings=(*(() if ctx.own_key is None else (own_key.LINE,)),
                                  *guard_warnings(ctx.grok_points),
-                                 *((ctx.grok_trust_hold,) if ctx.grok_trust_hold else ())),
+                                 *((trust_note,) if trust_note else ())),
                        compaction_controlled=control is not None)
 
 
