@@ -17,6 +17,7 @@ API = "moxi_loadout.api"
 CLI = "moxi_loadout.cli:main"
 SUMMARY = ('Your own skills, agents and settings, placed for each harness: Claude Code, '
            'Codex, Grok, OpenCode and Pi.')
+SHORT_SUMMARY = "your skills, agents and settings, per harness"
 OPTIONAL = {
     "projects": "Name a project section by its project key, not only by its path.",
     "repo": "A commit to your loadout folder reinstalls it; with secrets, moxi loadout push "
