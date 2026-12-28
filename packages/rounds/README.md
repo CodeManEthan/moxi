@@ -1928,8 +1928,9 @@ install choice, or for a key the core has yet to identify, leaves the step open 
 the core reads the key answered `off`. Until then, the mark names `moxi config answer
 MODULE KEY off`, which records the answer. The core counts a person's recorded answer,
 including one from an older interactive install. When a mark reads the key answered
-`off` where the ruling said `on`, the mark records `off` as the later answer. For other
-switches that are off already, an `off` answer closes the step.
+`off` where the ruling said `on`, the mark records `off` as the later answer. An `off`
+answer closes the step for a keyless switch or a key the core found is no install
+choice. If a mark found the switch on, the step stays open to turn it off again.
 
 A switch is `open`, `done` (a mark found it on), `off` (the operator's `off` stands),
 `not a switch`, or `left` (its stage left the plan). A switch with a stage is due once

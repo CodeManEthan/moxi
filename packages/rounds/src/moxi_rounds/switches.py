@@ -39,9 +39,9 @@ stands and it is not on), or `open`. An open switch's step turns it on, or, when
 key that is an install choice stays open until the core reads it answered `off`. A mark
 names `moxi config answer MODULE KEY off` when the core still needs an answer. A verb
 reads from the core whether a declared key is an install choice (`install`). Until then
-an `off` for a keyed switch stays open for the mark to read the core. If a switch is
-already off, an `off` closes it at once when it is keyless or the core found no install
-choice for it.
+an `off` for a keyed switch stays open for the mark to read the core. An `off` closes
+the step at once for a keyless switch or a key the core found is no install choice.
+If a mark found the switch on, the step stays open to turn it off again.
 
 **Due.** A switch with a stage is due once that stage is finished. One with no stage is
 due once the round has at least one finished stage and no stage of its plan unfinished.
