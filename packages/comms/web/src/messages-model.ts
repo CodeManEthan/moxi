@@ -43,15 +43,26 @@ function parseDelivery(data: unknown): Delivery | null {
   return { qualified, state, held: held === true, takeable: takeable === true };
 }
 
+/** The text the page displays, including any words the server sent separately. */
+export function messageText(text: string, said: unknown, asked: unknown, { byOperator = false } = {}): string {
+  const quotes = Array.isArray(said) ? said.filter(isString) : [];
+  if (quotes.length === 0) return text;
+  const label = byOperator ? "Your words" : "Quotes you";
+  const question = isString(asked) ? ` Asked: "${asked}"` : "";
+  const line = `${label}: ${quotes.map((quote) => `"${quote}"`).join(" ")}${question}`;
+  return text === "" ? line : `${text}\n${line}`;
+}
+
 /** One message, or null when it isn't one. */
 export function parseMessage(data: unknown): Message | null {
   if (!isTable(data)) return null;
-  const { message_id, at, author, author_tier, to, posture, reply_to, text, withdrawn, rows } = data;
+  const { message_id, at, author, author_tier, to, posture, reply_to, text, said, asked, withdrawn, rows } = data;
   if (!isId(message_id) || !finite(at) || !isString(author) || !isString(text) || !Array.isArray(to)) return null;
   if (reply_to !== null && reply_to !== undefined && !isId(reply_to)) return null;
   return {
     message_id, at, author, author_tier: isString(author_tier) ? author_tier : "", to: to.filter(isString),
-    posture: isString(posture) ? posture : null, reply_to: reply_to ?? null, text, withdrawn: withdrawn === true,
+    posture: isString(posture) ? posture : null, reply_to: reply_to ?? null,
+    text: messageText(text, said, asked, { byOperator: author_tier === "operator" }), withdrawn: withdrawn === true,
     rows: Array.isArray(rows) ? rows.map(parseDelivery).filter((row): row is Delivery => row !== null) : [],
   };
 }

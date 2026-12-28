@@ -22,13 +22,10 @@ moxi_turns = modules.load("turns").api
 turns_listeners = importlib.import_module("moxi_turns.listeners")
 turns_startcost = importlib.import_module("moxi_turns.startcost")
 
-FIRST = ('Your machines (moxi machines list). This machine runs Linux. A check that needs '
-         'Windows runs on a Windows test machine below, and a Linux check asked to run off '
-         'this machine runs on a Linux test machine below: run it there over ssh '
-         'yourself. Mark a step "user required" only if it needs the person, such as a '
-         'desktop sign-in or a password typed at the machine. Record a check as waiting '
-         "for a machine only when that machine doesn't answer (moxi machines check NAME), "
-         'and say so in the wait.')
+WHERE = ("A check that needs Windows runs on a Windows test machine below, and a Linux "
+         "check asked to run off this machine runs on a Linux test machine below")
+SSH_HOW = ("run it there over ssh yourself; moxi machines list gives each machine's ssh "
+           "command.")
 RECORD = ('[machines.nas]\nos = "linux"\nroles = ["backup"]\n'
           '[machines.box-a]\nos = "linux"\nroles = ["test"]\n'
           '[machines.lab-pc]\nreach = "none"\nos = "windows"\n'
@@ -47,32 +44,60 @@ def on_linux(monkeypatch):
 
 def test_the_line_for_test_machines_of_this_system_and_another(on_linux):
     write_record(RECORD)
+    remote = modules.load("remote", interface=1)
+    assert remote.ok
+    how = remote.api.check_instructions()
     assert api.start_line() == "\n".join([
-        FIRST,
-        "- box-a (Linux, test): ssh box-a",
-        "- win-test (Windows, PowerShell, Windows paths, test): ssh tester@win-test.example",
-        "- nas (Linux, roles backup): ssh nas",
+        f"Your machines (moxi machines list). This machine runs Linux. {WHERE}: {how} "
+        'Mark a step "user required" only if it needs the person, such as a desktop '
+        "sign-in or a password typed at the machine. Record a check as waiting for a "
+        "machine only when that machine doesn't answer (moxi machines check NAME), and "
+        "say so in the wait.",
+        "- box-a (Linux, test)",
+        "- win-test (Windows, PowerShell, Windows paths, test)",
+        "- nas (Linux, roles backup)",
         "- lab-pc (Windows, Windows paths): not reached from here",
     ])
-    assert len(FIRST) < 520
 
 
-@pytest.mark.parametrize("here, systems, sentence", [
+@pytest.mark.parametrize("name, interface, state", [
+    ("nosuchmodule", 1, "absent"),
+    ("remote", 10 ** 6, "broken"),
+], ids=["missing", "too-old"])
+def test_the_line_says_how_to_connect_without_remote_at_interface_one(
+        on_linux, monkeypatch, name, interface, state):
+    write_record(RECORD)
+    found = modules.load(name, interface=interface)
+    assert found.state == state
+
+    def load(name, *, interface=None):
+        assert (name, interface) == ("remote", 1)
+        return found
+
+    monkeypatch.setattr(modules, "load", load)
+    paragraph = api.start_line().splitlines()[0]
+    assert f"{WHERE}: {SSH_HOW}" in paragraph
+    assert "moxi remote run" not in paragraph
+
+
+@pytest.mark.parametrize("here, systems, where", [
     ("Linux", {"windows"}, "A check that needs Windows runs on a Windows test machine "
-                           "below: run it there over ssh yourself."),
+                           "below"),
     ("Linux", {"linux"}, "A Linux check asked to run off this machine runs on a Linux "
-                         "test machine below: run it there over ssh yourself."),
+                         "test machine below"),
+    ("macOS", {"macos"}, "A macOS check asked to run off this machine runs on a macOS "
+                         "test machine below"),
     ("Windows", {"linux", "macos"}, "A check that needs Linux or macOS runs on a test "
-                                    "machine of that system below: run it there over ssh "
-                                    "yourself."),
+                                    "machine of that system below"),
     ("Windows", {"linux", "macos", "windows"},
      "A check that needs Linux or macOS runs on a test machine of that system below, and "
-     "a Windows check asked to run off this machine runs on a Windows test machine below: "
-     "run it there over ssh yourself."),
+     "a Windows check asked to run off this machine runs on a Windows test machine below"),
     ("macOS", set(), None),
 ])
 def test_the_check_sentence_sends_away_only_what_this_machine_should_not_run(
-        here, systems, sentence):
+        here, systems, where):
+    remote = modules.load("remote", interface=1)
+    sentence = None if where is None else f"{where}: {remote.api.check_instructions()}"
     assert start.check_sentence(here, systems) == sentence
 
 
@@ -80,7 +105,14 @@ def test_the_longest_paragraph_stays_short():
     tests = machines(*[(f"t-{s}", {"os": s, "roles": ["test"]})
                        for s in ("linux", "macos", "windows")])
     paragraph = start.text(tests, here="Windows").split("\n")[0]
-    assert len(paragraph) < 520
+    assert len(paragraph) < 900
+
+
+def test_the_text_names_this_machines_system():
+    box = machines(("box-a", {"os": "linux"}))
+    expected = {"darwin": "macOS", "linux": "Linux", "win32": "Windows"}
+    system = expected.get(sys.platform) or platform.system()
+    assert f"This machine runs {system}." in start.text(box).splitlines()[0]
 
 
 def test_with_no_test_machine_reached_by_ssh_one_sentence_says_run_nothing():
@@ -89,7 +121,7 @@ def test_with_no_test_machine_reached_by_ssh_one_sentence_says_run_nothing():
     assert start.text(found, here="Linux").split("\n") == [
         "Your machines (moxi machines list). This machine runs Linux. None is a test "
         "machine reached from here (role test), so run nothing there unless the user asks.",
-        "- box-a (Linux): ssh box-a",
+        "- box-a (Linux)",
         "- lab-pc (Windows, Windows paths, test): not reached from here",
     ]
 
@@ -101,10 +133,10 @@ def test_each_machine_line_names_what_is_not_the_default():
         ("box-d", {"os": "linux", "shell": "powershell"}),
         ("box-e", {"os": "macos", "ssh": ["C:\\Program Files\\ssh.exe", "-p", "22"]}))
     assert [start.machine_line(m) for m in found] == [
-        "- win-b (Windows, POSIX shell, POSIX paths, roles gpu check-lane): ssh win-b",
-        "- win-c (Windows, cmd, Windows paths): ssh win-c",
-        "- box-d (Linux, PowerShell): ssh box-d",
-        '- box-e (macOS): "C:\\Program Files\\ssh.exe" -p 22 box-e',
+        "- win-b (Windows, POSIX shell, POSIX paths, roles gpu check-lane)",
+        "- win-c (Windows, cmd, Windows paths)",
+        "- box-d (Linux, PowerShell)",
+        "- box-e (macOS)",
     ]
 
 
@@ -112,7 +144,7 @@ def test_at_most_twelve_machines_are_listed():
     found = machines(*[(f"box-{i:02}", {"os": "linux"}) for i in range(14)])
     lines = start.text(found, here="Linux").split("\n")
     assert len(lines) == 1 + 12 + 1
-    assert lines[12] == "- box-11 (Linux): ssh box-11"
+    assert lines[12] == "- box-11 (Linux)"
     assert lines[-1] == "- and 2 more (moxi machines list)"
 
 
@@ -133,6 +165,7 @@ def test_turns_cut_drops_machines_and_keeps_the_paragraph(on_linux):
                  if n - 1 - len(f"[turns: machines cut at {n} characters]") == len(kept) + 5)
     cut = turns_listeners.cut(whole, holds, "machines")
     assert cut == f"{kept}\n[turns: machines cut at {len(kept)} characters]"
+    assert "moxi remote run NAME -- <command>" in cut.splitlines()[0]
 
 
 def test_the_row_is_registered_with_turns_and_answers_a_start(on_linux):
@@ -197,8 +230,8 @@ def test_the_preview_gives_the_line_answer_gives(on_linux, text, count):
         "text", "start-list", False, None, "")
     assert part.note == ("your machines record can't be read" if count is None
                          else f"your {count} machines")
-    assert part.if_off == ("it won't know your machines, or where to run a check for "
-                           "another system")
+    assert part.if_off == ("it won't know your machines, where to run a check, or the "
+                           "moxi remote run command")
 
 
 def test_the_preview_counts_one_machine_and_every_machine_past_the_listed():
@@ -229,7 +262,7 @@ def test_the_preview_reads_the_record_of_the_requests_env(on_linux, tmp_path):
     path.write_text('[machines.far-box]\nos = "macos"\n', encoding="utf-8")
     part = start.preview(_request(other))[0]
     assert part.text == _answered(other) == api.start_line(other)
-    assert "- far-box (macOS): ssh far-box" in part.text
+    assert "- far-box (macOS)" in part.text.splitlines()
     assert "box-a" not in part.text
     assert part.note == "your 1 machine"
     # An empty environment reads this process's, as the row does.

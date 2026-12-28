@@ -189,6 +189,17 @@ def use_pi() -> Path:
     return path
 
 
+def use_grok() -> Path:
+    """Grok's folder with a file of Grok's own in it, so Grok gets the items that don't
+    name it."""
+    from moxi_loadout import harness
+
+    path = harness.home("grok") / "version.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n", encoding="utf-8")
+    return path
+
+
 def core_ledger() -> dict:
     from moxi import paths, place
 

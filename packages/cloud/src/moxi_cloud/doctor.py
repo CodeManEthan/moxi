@@ -43,6 +43,16 @@
 - trigger ledger drops: `warn` when the ledger holds a line for a `RemoteTrigger` result
   turns dropped for passing the 4 MiB a message carries, with how many and the last one's
   time; otherwise `ok`.
+- notes watcher, in a cloud session alone: `ok` while the watcher runs, its last pass
+  ended under a minute ago without an error, and nothing keeps a note from being saved.
+  `warn` with a line for each thing that does, as the watcher's state has it: a note or a
+  clone that has waited more than two minutes, a refused push, a file the scan held, a
+  link or nested repository, a note with conflict markers, a clone whose default branch or
+  log can't be read, a work tree of the watcher's that can't be made, git's lock left in a
+  clone, a clone gone or another user's with notes not pushed. These have a
+  line and don't warn: a second copy of a note, a note whose older text or missing file
+  didn't change what is saved, a new note git ignores, and a clone whose export the
+  session's catalogue doesn't list.
 
 Nothing here writes a file or reaches a remote.
 """
@@ -209,14 +219,12 @@ def notes_row() -> Row:
 
 
 def notes_watcher_row() -> Row:
-    """In a session, whether the notes watcher runs (by its lock)."""
+    """In a session, whether the notes watcher runs (by its lock) and what its state says."""
     from . import watch
 
-    lines = watch.doctor_lines()
-    detail = "; ".join(lines)
-    state = "warn" if (detail.startswith("notes watcher: off") or "held" in detail
-                       or "push refused for more than five minutes" in detail) else "ok"
-    return Row(MODULE, "notes watcher", state, detail)
+    lines = watch.report()
+    return Row(MODULE, "notes watcher", "warn" if any(line.warns for line in lines) else "ok",
+               "; ".join(line.text for line in lines))
 
 
 def _export_dirs() -> list[str]:

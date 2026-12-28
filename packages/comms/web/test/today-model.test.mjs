@@ -34,6 +34,21 @@ test("the answer read: messages, more and earlier, and what isn't one", () => {
   assert.equal(parseMessagesAnswer(null), null);
 });
 
+test("message rows include separate quotes with the sender's label", () => {
+  const got = parseMessagesAnswer({ state: "up", more: 0, messages: [
+    message("1", { text: "Release order.", said: ["B first.", "Then A."], asked: "Which lands first?" }),
+    message("2", { author_tier: "operator", text: "Release order.", said: ["B first."], asked: null }),
+    message("3", { text: "", said: ["B first."], asked: null }),
+  ] });
+  assert.deepEqual(got.messages.map((entry) => entry.text), [
+    'Release order.\nQuotes you: "B first." "Then A." Asked: "Which lands first?"',
+    'Release order.\nYour words: "B first."',
+    'Quotes you: "B first."',
+  ]);
+  assert.equal(messageRow(got.messages[0], readers(), when).text,
+               'Release order. Quotes you: "B first." "Then A." Asked: "Which lands first?"');
+});
+
 test("ids compare as strings of digits, never as numbers", () => {
   assert.equal(idBelow("999", "1000"), true);
   assert.equal(idBelow("9223372036854775807", "9223372036854775808"), true);

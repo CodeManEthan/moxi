@@ -474,8 +474,9 @@ def build(cloud: Cloud, *, rows: list[repos.Row], loadout_dir: str, made: str,
             "# A shell starter for shells that read the system-wide start files.",
             "printf '%s\\n' " + q(SHELL_STARTER) + " > /etc/profile.d/moxi-notes-watch.sh 2>/dev/null || true",
             "grep -qxF " + q(SHELL_STARTER) + " /etc/bash.bashrc 2>/dev/null || printf '%s\\n' " + q(SHELL_STARTER) + " >> /etc/bash.bashrc 2>/dev/null || true",
-            "# No watcher pid, state or hook file in the cached snapshot.",
+            "# No watcher pid, state, hook file or work tree in the cached snapshot.",
             'rm -f "$cloud_state/watch.pid" "$cloud_state/watch.json" "$cloud_state/watch-hook.json"',
+            'rm -rf "$cloud_state/notes-trees"',
         ]
     if carried is not None:
         out += _guards_part(cloud, carried, notes=catalogue is not None)

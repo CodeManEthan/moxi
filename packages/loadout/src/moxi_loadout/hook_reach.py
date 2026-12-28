@@ -103,7 +103,7 @@ def _calls(row: takes.Takes, event: str, matcher: str, written: str) -> _Found:
             lost += mcp.lost if matchers.listed(matcher) is not None \
                 else [_HYPHENED] * bool(mcp.lost)
             continue
-        meant = [name for name in _claude_names(tool)
+        meant = [name for name in claude_names(tool)
                  if name not in row.by_shell and means(name)]
         if any(map(finds, tool.hook_names)):
             arrives = True
@@ -148,7 +148,7 @@ def _lost_line(row: takes.Takes, event: str, matcher: str, names: list[str],
                    f"{row.name}" if other else "")
 
 
-def _claude_names(tool: takes.Tool) -> list[str]:
+def claude_names(tool: takes.Tool) -> list[str]:
     """Every name of Claude's for what `tool` does, the table's first."""
     return [*tool.claude, *(name for name, whole in takes.CLAUDE_ALIASES.items()
                             if whole in tool.claude)]
@@ -175,4 +175,4 @@ def _listed(words: list[str]) -> str:
     return f"{', '.join(first)} and {last}" if first else last
 
 
-__all__ = ["TOOL_EVENTS", "Reach", "reach"]
+__all__ = ["TOOL_EVENTS", "Reach", "claude_names", "reach"]

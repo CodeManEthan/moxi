@@ -89,8 +89,11 @@
                         one route the gateway reaches
     GET  /api/runs      runs and their events: one run, one launch's, or the newest
     GET  /api/sessions  the past-sessions list, as `moxi launcher sessions` gives it;
-                        with `session` or `request`, each asked alone, the one entry
-                        that session id or launch belongs to
+                        with `actor`, only that actor's launches, and with
+                        `with_session`, only launches known by a session id; with `recent`,
+                        Home's ten sessions by activity, omitting `exclude`'s pin keys; with
+                        `session` or `request`, each asked alone, the one entry that
+                        session id or launch belongs to
     POST /api/start-count
                         what a launch not saved yet would get at its start, as turns
                         counts it, with the start texts `off` names switched off: its
@@ -449,7 +452,11 @@ LAUNCHES = {**STANDING, "launches": Out("list", items=LAUNCH),
 
 #: One entry of the past-sessions list. `live` is null when it could not be read;
 #: `project_key` is null for a launch in a folder alone; `parked` is the slot an open
-#: park entry keeps for the session, null when none does.
+#: park entry keeps for the session, null when none does. `name` is what the launch is
+#: called wherever it is listed (`names.shown`) and `title` the title the user gave its
+#: session, null for none. `last_at` is when the newest message of its session's
+#: transcript was written (`joiner.transcript_facts`), and `typed_name` the name typed
+#: in its last turn, each null when unknown. `scope` is its recorded Comms scope.
 PAST = _table(
     request_id=_text(), created_at=_text(), harness=_text(), target=_text(),
     slot=_text(nullable=True), cwd=_text(mark="path"), project_key=_text(nullable=True),
@@ -458,7 +465,8 @@ PAST = _table(
     resumable=Out("bool"), why=_text(nullable=True), hint=_text(nullable=True),
     unread=_text(nullable=True), held_by=_text(nullable=True),
     resume_of=_text(nullable=True), relaunch_of=_text(nullable=True),
-    parked=Out("int", nullable=True),
+    parked=Out("int", nullable=True), name=_text(), title=_text(nullable=True),
+    last_at=_text(nullable=True), scope=_text(nullable=True), typed_name=_text(nullable=True),
 )
 #: With `session`, asked alone, `sessions` holds the one entry that id belongs to, the
 #: newest launch that holds it, or nothing when no launch does.
@@ -1089,8 +1097,12 @@ PAGE = lb.Page(
                  returns=RUNS),
         lb.Route("/api/sessions", "read", _target("read_sessions"),
                  query={**_PAGED,
+                        "actor": Field("string", required=False, max=QUERY_MAX),
+                        "exclude": Field("string", required=False),
+                        "recent": Field("bool", required=False),
                         "request": Field("string", required=False, max=QUERY_MAX),
-                        "session": Field("string", required=False, max=QUERY_MAX)},
+                        "session": Field("string", required=False, max=QUERY_MAX),
+                        "with_session": Field("bool", required=False)},
                  returns=SESSIONS),
         lb.Route("/api/start-count", "act", "moxi_launcher.start_count_page:count_start",
                  body=START_COUNT_ASK, returns=START_COUNT),

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `moxi-dev check` picks moxi-dev for a change to the repository's `files.yml` workflow,
+  which runs named test files at one commit on GitHub's Windows or macOS and which
+  moxi-dev's tests hold.
 - `moxi-dev check` and `moxi-dev contract` know the core's new public module
   `moxi.choices`, so a module may import it.
 - The contract check gains check 10, which refuses a failing or warning doctor row in

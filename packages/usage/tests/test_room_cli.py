@@ -33,7 +33,7 @@ def turns(monkeypatch):
             return None, state.why
         return pull, None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", puller)
     return state
 
@@ -127,7 +127,7 @@ def test_a_window_groks_reader_does_not_give_is_no_room(capsys):
 def test_an_unread_window_says_the_harness_has_not_reported_it(capsys):
     assert cli.main(["room", "claude", "--mark", "5h=90", "--no-pull"]) == 1
     assert capsys.readouterr().out == (
-        "claude 5h: no Claude session has reported this window in the last 8 days, "
+        "claude 5h: Claude has not reported this window in the last 8 days, "
         "so there is no room until it reports.\n")
     assert cli.main(["room", "codex", "--mark", "7d=90", "--no-pull"]) == 1
     assert "no Codex reading of this window in the last 8 days" in capsys.readouterr().out

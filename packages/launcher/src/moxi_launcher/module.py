@@ -191,9 +191,8 @@ CONFIG_CHECK = "moxi_launcher.settings:check"
 #: The launch defaults, `[defaults]` of the user's `presets.toml`, which `moxi config
 #: launcher` shows and sets as `defaults.<row>` through this hook.
 CONFIG_TABLES = {"defaults": "moxi_launcher.defaults:TABLE"}
-#: The install questions: the switch of each startup screen a slot launch may answer, each
-#: a noun phrase the installer asks as "launcher: <text>? [y/N]". None suggests yes. Each
-#: setting needs slots, so install asks them once slots is installed.
+#: The install choices for answering startup screens in slot launches. Each needs slots.
+#: Install records their current values with slots present and lists them at the end.
 QUESTIONS = {
     "startup.trust_dialog": "answering Claude Code's folder-trust screen in a slot launch "
                             "(mark the launch folder's git root trusted in Claude Code's "
@@ -258,6 +257,18 @@ COMPONENTS = {
     "queue-row": {"script": "queue-row.js", "title": "Queue", "contract": 1, "place": "block",
                   "home": True, "home_as": "row", "order": 400,
                   "doc": "How many queued jobs run, wait and are held, as Home's figures"},
+    "recent-sessions": {"script": "recent-sessions.js", "title": "Recent sessions",
+                        "contract": 1, "place": "block", "panel": "left", "order": 100,
+                        "icon": "time",
+                        "doc": "The sessions the launcher launched, newest activity first, "
+                               "for Home's left side"},
+    "session-pin": {"script": "session-pin.js", "title": "Sessions", "contract": 1,
+                    "place": "block", "pin_kind": "session", "icon": "start",
+                    "doc": "A pinned session the launcher launched",
+                    "attributes": {"key": {"type": "string",
+                                           "doc": "the pin's key, <harness>/<session id>"},
+                                   "find": {"type": "string",
+                                            "doc": "the text to find sessions by"}}},
     "sessions": {"script": "sessions.js", "title": "Sessions", "contract": 1,
                  "place": "block", "home": True,
                  "doc": "Each launched session's recycle and keep-warm state"},

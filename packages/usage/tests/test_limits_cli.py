@@ -27,7 +27,7 @@ def turns(monkeypatch):
         state.calls.append(timeout_s)
         return None
 
-    monkeypatch.setattr(limits, "_turns_available", lambda: state.available)
+    monkeypatch.setattr(limits, "_turns_available", lambda _settings: state.available)
     monkeypatch.setattr(limits, "_puller", lambda: (pull, None))
     return state
 
@@ -121,7 +121,7 @@ def test_no_pull_and_one_harness(capsys, turns):
     assert turns.calls == []
 
 
-def test_turns_absent_says_so_on_claudes_line(capsys, turns):
+def test_claudes_lines_name_missing_turns_when_both_sources_are_off(capsys, turns):
     turns.available = False
     assert cli.main(["limits", "--harness", "claude"]) == 0
     out = capsys.readouterr().out

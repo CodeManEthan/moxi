@@ -219,7 +219,8 @@ def rows(samples: Iterable[Sample], *, budget: float,
             limit = budget * f
             detail = (f"p50 {p50:.1f} ms, p90 {p90:.1f} ms over {len(values)} samples; "
                       f"floor {f:.1f} ms, budget {budget:g} x floor = {limit:.1f} ms{note}")
-            out.append(Row(module, name, "warn" if p90 > limit else "ok", detail))
+            out.append(Row(module, name, "warn" if p90 > limit else "ok", detail,
+                           problem="Turns' hooks make the agent wait longer than they should"))
     return out
 
 

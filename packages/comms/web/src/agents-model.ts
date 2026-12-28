@@ -23,6 +23,7 @@ import type { CacheFact, Roster, RosterRow } from "./feed.ts";
 import { parseCacheFact } from "./feed.ts";
 import type { Launched } from "./launched-model.ts";
 import { namesWords } from "./mail-model.ts";
+import { messageText } from "./messages-model.ts";
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
@@ -150,8 +151,9 @@ export function parseMailState(data: unknown): MailState | null {
     queued: keep(data.queued, ({ qualified, waiting, handed, from }) =>
       (isString(qualified) && count(waiting) && count(handed) && Array.isArray(from)
         ? { qualified, waiting, handed, from: keep(from, parseAuthor) } : null)),
-    owed: keep(data.owed, ({ message_id, author, at, text }) =>
-      (isId(message_id) && isString(author) && finite(at) && isString(text) ? { message_id, author, at, text } : null))
+    owed: keep(data.owed, ({ message_id, author, at, text, said, asked }) =>
+      (isId(message_id) && isString(author) && finite(at) && isString(text)
+        ? { message_id, author, at, text: messageText(text, said, asked) } : null))
       .sort((a, b) => a.at - b.at),
     asks: keep(data.asks, ({ asker, awaited, message_id, at, read }) =>
       (isString(asker) && isString(awaited) && isId(message_id) && finite(at) && (read === false || read === null)

@@ -40,8 +40,9 @@
 //
 // A module's pane opens with its install choices (`install` on its keys), under their
 // sub-head, in schema order, and its other rows leave them out. An answered choice is its
-// question over the key's own row, changed through Save like any key. An unanswered one is
-// its question, On and Off with the suggested answer selected, and Confirm, which runs
+// question over the key's own row, changed through Save like any key. A settled choice is
+// just the row. A choice still open shows its question, On and Off with the suggested
+// answer selected, and Confirm, which runs
 // `moxi config answer` (`POST /api/settings/answer`) at once and reads the module again;
 // the page writes nothing for a choice until Confirm. An answer that can hurt asks first,
 // in the Save line's place, with the confirm Save shows for the same change, and Go back
@@ -310,6 +311,7 @@ const STYLES = css`
   .inst .ask { padding: 16px 20px; position: relative; }
   .ask .q { margin: 0; font-size: 14px; line-height: 20px; color: var(--moxi-text); overflow-wrap: anywhere; }
   .ask .set { position: static; padding: 10px 0 0; }
+  .ask[data-settled] .set { padding-top: 0; }
   .ask .acts { display: inline-flex; align-items: center; column-gap: 10px; }
   .set.un .lb { font-weight: 600; }
   .set.un .fld { border-color: var(--moxi-text-dim); }
@@ -1133,13 +1135,19 @@ export class UiSettings extends LitElement {
     </section>`;
   }
 
-  /** One install choice: its question, then the key's own row when it is answered, or On
-   * and Off with the pick (the suggestion until one is made) and Confirm when it is not. */
+  /** One install choice: the row for a settled choice, the question and row for an
+   * answered one, and On, Off and Confirm for an open one. */
   #choice(section: Section, key: Setting, off: boolean) {
     const install = key.install as Install;
     const module = section.module;
     const at = `${module}/${key.name}`;
     const said = this.#answerSaid.get(at);
+    if (install.settled === true && !install.answered) {
+      const suggestOn = module === "turns" && key.name === "guards.removal" && valueOf(key) === false;
+      return html`<div class="ask" data-install=${key.name} data-settled>${this.#row(section, key, off)}
+        ${suggestOn ? html`<div class="l2 dl"><span class="nt" data-line="suggested">suggested on</span></div>` : nothing}
+      </div>`;
+    }
     const question = html`<p class="q" data-line="question">${questionWords(install)}</p>`;
     const saidLine = said !== undefined ? html`<div class="l2 dl"><span class="said" data-line="answer-said">${said}</span></div>`
       : nothing;
@@ -1506,7 +1514,7 @@ export class UiSettings extends LitElement {
     const changes = pending.changes(module, keys);
     const asked = this.#answerAsk?.module === module ? this.#answerAsk : null;
     const choice = asked !== null ? keys.find((key) => key.name === asked.key) : undefined;
-    const answerConfirm = asked !== null && choice?.install?.answered === false
+    const answerConfirm = asked !== null && choice?.install?.answered === false && choice.install.settled !== true
       ? answerConfirmOf(keys, asked.key, asked.on) : null;
     if (asked !== null && answerConfirm !== null) {
       return this.#confirmLine(answerConfirm, () => void this.#answer(module, asked.key, asked.on, true));
