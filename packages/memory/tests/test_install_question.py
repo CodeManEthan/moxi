@@ -170,3 +170,29 @@ def test_sessions_setup_says_nothing_of_cowork_and_the_list_has_its_switch(desk)
     assert re.search(r"^Off\. Turn one on: moxi config set MODULE KEY true\n(?:  .+\n)*?"
                      r"  sessions +cowork\.enabled +Claude Desktop Cowork sessions$",
                      done.shown, re.M), done.shown
+
+
+def test_the_timer_row_turns_on_with_the_command_its_heading_gives(typed):
+    done = typed.install(answers=("",))
+    assert done.code == 0 and TIMER in done.shown, done.shown
+    heading = re.search(r"^Off\. Turn one on: (moxi config set) MODULE KEY (true)$",
+                        done.shown, re.M)
+    assert heading, done.shown
+    module, key = TIMER.split()[:2]
+    on = typed.run("-m", "moxi", *heading.group(1).split()[1:], module, key,
+                   heading.group(2))
+    assert on.code == 0, on.shown
+    again = ("-m", "moxi", "modules", "--choices", "memory")
+    listed = typed.run(*again).shown
+    row = re.search(r"^On\n(?:  .+\n)*?  memory +Hourly catch-up read: .+\n(?:   .+\n)*?"
+                    r" +off: (moxi config set memory ingest\.timer\.enabled false)$",
+                    listed, re.M)
+    assert row and TIMER not in listed, listed
+    # The timer the switch gates: the walk, every hour.
+    units = {path.name.split("-", 2)[2]: path.read_text(encoding="utf-8")
+             for path in (typed.tmp / "units").iterdir()}
+    assert "every = 60m" in units["memory-ingest.timer"]
+    assert ("--if memory.ingest.timer.enabled" in units["memory-ingest.service"]
+            and units["memory-ingest.service"].rstrip().endswith("moxi-memory-ingest --walk"))
+    assert typed_line(typed, row.group(1)).code == 0
+    assert TIMER in typed.run(*again).shown
