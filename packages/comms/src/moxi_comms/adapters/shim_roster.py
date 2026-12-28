@@ -135,9 +135,10 @@ def roster_text(info: dict, *, self_q: str | None) -> str:
 
 
 def render_snapshot(info: dict | None, *, env=None) -> tuple[str, bool]:
-    """The context block and the labeled snapshot envelope for a fetched roster (None --
-    or anything `usable` cannot render -- is the offline branch). The block leads both
-    branches: how to send and reply does not depend on liveness."""
+    """Render sending instructions and the writable names, with any relaunch notes.
+
+    If the roster is unusable, render the offline line and return False with the text.
+    """
     env = env if env is not None else os.environ
     # The session's launch-declared directors, as its `moxi-comms-claude` stamped them
     # (the full stamp less the policy stamp): a session with one gets the director
