@@ -574,6 +574,7 @@ def test_unsettled_then_old_the_job_never_exits(rig):
     rig.own.answers, rig.own.after = [COMPARED], OLD
     run_id = rig.asked_at_work()
     assert rig.ended(run_id) == ("stopped", oldcode.JOB_OLD)
+    rig.job_done(run_id)
     assert rig.session.exits == []
     assert any(e.kind == "wait" and e.detail["word"] == oldcode.CODE_UNSETTLED
                for e in rig.events(run_id))
@@ -624,6 +625,7 @@ def test_an_unsettled_end_at_the_exit_past_the_waiting_time_ends_the_run(rig):
     rig.check = late_check
     run_id = rig.asked_at_work()
     assert rig.ended(run_id) == ("expired", oldcode.CODE_UNSETTLED)
+    rig.job_done(run_id)
     assert "again" not in rig.kinds(run_id) and "exit" not in rig.kinds(run_id)
     assert rig.session.exits == [] and rig.slots.holder is None
 
@@ -647,6 +649,7 @@ def test_a_session_that_settles_current_still_has_the_job_look_at_itself(rig):
     assert rig.own.looks == 0
     rig.session.code = CURRENT
     assert rig.ended(run_id) == ("stopped", oldcode.JOB_OLD)
+    rig.job_done(run_id)
     assert rig.session.exits == [] and rig.own.looks == 1
 
 
