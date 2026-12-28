@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When you add a project with a lead or change its lead, Projects offers to save the
+  lead's context warning and self-restart settings in its seat. A terminal launch
+  that types the lead's name with `--identity` points you to `--seat`.
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.

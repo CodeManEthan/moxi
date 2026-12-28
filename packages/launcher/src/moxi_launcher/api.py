@@ -1499,6 +1499,8 @@ def _resolve(request, env: Mapping[str, str] | None = None, *,
             resolved, values=MappingProxyType(values), sources=MappingProxyType(sources),
             chosen=frozenset((*resolved.chosen, catalog.EXTRA)))
     _refuse_passed_words(request, resolved, rewritten_allowed=rewritten_allowed)
+    if hint := seat_names.typed_lead_hint(request, resolved, env=env):
+        resolved = dataclasses.replace(resolved, warnings=(*resolved.warnings, hint))
     return resolved
 
 

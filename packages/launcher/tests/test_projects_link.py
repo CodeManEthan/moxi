@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import io
+import json
+import sys
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 from moxi import modules
+from moxi.cli import dispatch
 
-from moxi_launcher import catalog, handoffs, presets, projects_link, slots
+from moxi_launcher import allow, catalog, cli, handoffs, presets, projects_link, slots
 
 LEAD = "orchard-guide"
 SET_UP, WARN, RESTART = "set_up", "warn_at", "recycle_at_limit"
@@ -238,3 +242,97 @@ def test_an_answer_checks_the_latest_seats_under_the_save_lock(
     monkeypatch.setattr(presets.files, "edit_toml", changed_before_lock)
     assert note in projects_link.answer(project, key, value)
     assert presets.path().read_text(encoding="utf-8") == SEAT + held
+
+
+class Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def project_door(monkeypatch, tmp_path):
+    extensions = modules.extensions
+
+    def only_launcher(group, **options):
+        found = extensions(group, **options)
+        if group == "moxi.projects":
+            return [entry for entry in found if entry.name == "launcher"]
+        return found
+
+    monkeypatch.setattr(modules, "extensions", only_launcher)
+    return ["add", "orchard", "--lead", LEAD, "--root", str(tmp_path)]
+
+
+@pytest.mark.parametrize("verb", ["add", "set"])
+def test_a_terminal_offers_settings_a_seat_launch_uses(
+    monkeypatch, capsys, project_door, verb,
+):
+    if verb == "set":
+        assert dispatch("projects", ["add", "orchard", "--root", project_door[-1], "--json"]) == 0
+        capsys.readouterr()
+        project_door = ["set", "orchard", "--lead", LEAD]
+    out = Tty()
+    monkeypatch.setattr(sys, "stdin", Tty("yes\n30%\nyes\n"))
+    monkeypatch.setattr(sys, "stdout", out)
+    assert dispatch("projects", project_door) == 0
+    assert f"Set up how {LEAD} starts?" in out.getvalue()
+    assert f"When should {LEAD} be warned" in out.getvalue()
+    assert f"May {LEAD} write a handoff" in out.getvalue()
+    err = capsys.readouterr().err
+    assert f"{LEAD} is warned at 30%" in err
+    assert "Start it by its name under Agents to use them." in err
+
+    start = presets.resolve(presets.Request(seat=LEAD))
+    assert start.preset_name == LEAD and start.project_key == "orchard"
+    assert start.target == "slot"
+    assert start.values[WARN] == "30%" and start.values[RESTART] == "relaunch"
+
+
+def test_a_json_add_names_one_later_command_and_writes_no_seat(capsys, project_door):
+    assert dispatch("projects", [*project_door, "--json"]) == 0
+    out, err = capsys.readouterr()
+    [later] = json.loads(out)["asked"]
+    assert later.startswith(f"launcher asks: Set up how {LEAD} starts?")
+    assert later.endswith(f"moxi launcher presets set seat {LEAD} identity={LEAD} "
+                          "project=orchard warn_at=2x recycle_at_limit=off")
+    assert err == f"not asked: {later}\n"
+    assert not presets.path().exists()
+
+
+def test_projects_can_add_a_lead_without_the_launcher_link(monkeypatch, capsys, project_door):
+    extensions = modules.extensions
+    monkeypatch.setattr(modules, "extensions", lambda group, **options:
+                        [] if group == "moxi.projects" else extensions(group, **options))
+    assert dispatch("projects", [*project_door, "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out)["lead"] == LEAD
+    assert "asked" not in json.loads(out)
+    assert not err and not presets.path().exists()
+
+
+@pytest.mark.parametrize(("has_projects", "is_person", "expected"), [
+    (True, True, True),
+    (True, False, False),
+    (False, True, False),
+])
+def test_the_cli_points_a_person_who_types_a_project_lead_to_its_seat(
+    monkeypatch, capsys, tmp_path, project_door, has_projects, is_person, expected,
+):
+    assert dispatch("projects", [*project_door, "--json"]) == 0
+    capsys.readouterr()
+    write('[seat.field-guide]\nidentity = "orchard-guide"\nwarn_at = "25%"\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(allow, "person", lambda: is_person)
+    available = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: (
+        available(name) if name != "projects" else has_projects))
+    assert cli.main(["preview", "--json", "--identity", LEAD]) == 0
+    start = json.loads(capsys.readouterr().out)
+    hint = f"{LEAD} has settings of its own; --seat field-guide starts it with them"
+    assert start["warnings"].count(hint) == int(expected)
+    assert start["values"][WARN] == "2x"
+
+    assert cli.main(["preview", "--json", "--seat", "field-guide"]) == 0
+    start = json.loads(capsys.readouterr().out)
+    assert hint not in start["warnings"]
+    assert start["values"][WARN] == "25%"

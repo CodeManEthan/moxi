@@ -1930,6 +1930,18 @@ its name, whatever the name; nor is anyone's launch through `--seat`, a name a p
 `[defaults]` gives or a project preset draws, a launch asked on Home, or a launch the
 launcher makes (a relaunch, restore, resume or fork, a child, a queue run).
 
+**Launch settings for a project lead.** When you add a project in a terminal or change
+its lead, Projects can offer to set up the lead's context warning and self-restart.
+Your answers go in the lead's seat. The offer skips settings the seat already holds.
+Turning on self-restart runs the lead in a slot, so the question appears only where
+that launch can use a slot and restart. Without a terminal, the add prints a command
+you can run later.
+
+To use the settings on the lead's next start, pick its name under Agents or run
+`moxi launcher run --seat NAME`. If you type the lead with `--identity`, the launcher
+starts it as typed and points you to `--seat`. A running session and its relaunch
+keep the settings it started with.
+
 **Project preset agent names.** With comms installed, a fresh launch of a project preset
 that sets no `identity` (and types no `--identity`) fills the next free comms name from
 the project's sequence: first the project's own key when its kind is `agent`, else its
