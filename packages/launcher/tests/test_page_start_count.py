@@ -2,7 +2,8 @@
 `POST /api/start-count`, through loopback's strict app, with the real turns count.
 
 The answer's figures and words are the command line's for the same request, with nothing
-off and with names off; a folder of its own that isn't there is counted and nothing on
+off and with names off; a saved seat's own list, then the defaults' list, matches
+`preview` for that seat; a folder of its own that isn't there is counted and nothing on
 disk changes; the tool and the place follow `[defaults]`, the home folder standing in for
 none; a count is kept under an id that counts again without asking the packages, and an
 id that is gone is no error; no answer and no log line holds a start text; turns absent or
@@ -158,6 +159,49 @@ def test_the_figures_and_words_are_the_command_lines(
     assert said["not_counted"] == (
         f"Not counted: {name}'s own prompt, tools and memory notes, and other tools' "
         "servers. Guards add nothing here and always run.")
+
+
+def _same_figures(said, shown):
+    assert (said["total_tokens"], said["at_least"], said["used_tokens"],
+            said["room_tokens"], said["reached"]) == (
+        shown["total_tokens"], shown["at_least"], shown["used_tokens"],
+        shown["room_tokens"], shown["reached"])
+    assert [(row["name"], row["kind"], row["tokens"], row["is_off"]) for row in said["rows"]] == [
+        (row["name"], row["kind"], row["tokens"], row["is_off"]) for row in shown["rows"]]
+    assert said["own"]["total_tokens"] == shown["own_files"]["total_tokens"]
+
+
+def test_a_saved_seat_counts_as_preview_does_and_clear_counts_the_defaults(work, monkeypatch, capsys):
+    monkeypatch.setattr(slots, "links", lambda name: name == "turns")
+    write_presets('[defaults]\nstart_text_off = ["notes"]\n\n'
+                  '[seat.scout]\nharness = "claude"\n'
+                  f'cwd = {toml_string(str(work))}\n'
+                  'start_text_off = ["memory"]\n')
+    (work / "CLAUDE.md").write_text("x" * 600, encoding="utf-8")
+    before = presets.path().read_bytes()
+    launch = {"seat": "scout", "values": {}, "leave_out": [], "off_posture": False}
+
+    def preview(*words):
+        code = cli.main(["preview", "--seat", "scout", *words, "--json"])
+        captured = capsys.readouterr()
+        assert code == 0, captured.err
+        return json.loads(captured.out)["start_cost"]
+
+    def off_names(said):
+        return [row["name"] for row in said["rows"] if row["is_off"]]
+
+    said = up(count({"launch": launch, "own_folder": False, "off": ["memory"]}))
+    assert presets.path().read_bytes() == before
+    _same_figures(said, preview())
+    own = off_names(said)
+    assert "memory" in own
+
+    said = up(count({"launch": launch, "own_folder": False, "off": ["notes"]}))
+    assert presets.path().read_bytes() == before
+    _same_figures(said, preview("--start-text-off", "notes"))
+    cleared = off_names(said)
+    assert "memory" not in cleared
+    assert cleared != own
 
 
 # -- a folder of its own --------------------------------------------------------------------
