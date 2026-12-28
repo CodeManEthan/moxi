@@ -537,6 +537,16 @@ def named_ctx(**given):
     return Context(**{**base, **given})
 
 
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("flag", ["--leader", "--no-leader"])
+@pytest.mark.parametrize("off_posture", [False, True])
+def test_a_named_grok_launch_refuses_leader_switches(work, target, flag, off_posture):
+    values = {"harness": "grok", "target": target, "cwd": str(work), "identity": "x",
+              "off_posture": off_posture, catalog.EXTRA: [flag]}
+    with pytest.raises(catalog.Refused, match=flag):
+        plain.compose(values, named_ctx())
+
+
 @pytest.mark.parametrize("harness", ["grok", "muse"])
 @pytest.mark.parametrize("target", ["terminal", "slot"])
 def test_a_named_launch_is_its_command_line_behind_comms_terminal_wrapper(work, harness,

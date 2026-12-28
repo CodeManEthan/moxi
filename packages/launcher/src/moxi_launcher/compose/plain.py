@@ -40,7 +40,8 @@ pass on (`passthrough`) and the environment names taken out of the child's
 6. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
    then the flags passed on, which `catalog.refuse_passthrough` checks first. An unnamed
    terminal or slot Grok launch refuses shared leader flags before that check and adds
-   `--no-leader` when the caller hasn't passed it. A `config`
+   `--no-leader` when the caller hasn't passed it. A named Grok launch refuses passed-on
+   `--leader` and `--no-leader` before the terminal wrapper can bind the name. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
    (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
    is refused.
@@ -443,6 +444,13 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     named = named_terminal.runs_named(harness, values)
     grok_window = harness == "grok" and target in named_terminal.TARGETS
     standalone = grok_window and not named
+    if grok_window and named:
+        for word in extra:
+            flag = word.partition("=")[0]
+            if flag in ("--leader", "--no-leader"):
+                raise NotCarried(catalog.EXTRA,
+                                 f"{flag} can't be passed to a named Grok launch",
+                                 "leave the flag out so Moxi's terminal host can set the leader")
     if standalone and any(word.partition("=")[0] in ("--leader", "--leader-socket")
                           for word in extra):
         raise NotCarried(
