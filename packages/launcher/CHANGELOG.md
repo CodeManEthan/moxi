@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grok windows started without a comms name run outside Grok's shared leader so
+  turns' guard hook can run.
 - Grok launches in a terminal, slot or headless trust a new folder for one run.
   Moxi leaves saved untrusted folders and unreadable trust records to Grok.
 - Installing the launcher with slots records the three startup screen choices at their

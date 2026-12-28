@@ -38,7 +38,9 @@ pass on (`passthrough`) and the environment names taken out of the child's
    When no scratch folder was passed, `queue_dirs_line` is that line. A mode that
    does not take the row adds nothing and records why.
 6. **Rows.** The harness's rows in file order, through the modes rule (`catalog.fit`),
-   then the flags passed on, which `catalog.refuse_passthrough` checks first. A `config`
+   then the flags passed on, which `catalog.refuse_passthrough` checks first. An unnamed
+   terminal or slot Grok launch refuses shared leader flags before that check and adds
+   `--no-leader` when the caller hasn't passed it. A `config`
    row's items (Muse's `-c key=value`) are checked as a passed-on override is: a held key
    (`catalog.HELD_KEYS`) or one that sets what a posture row sets (`catalog.POSTURE_KEYS`)
    is refused.
@@ -53,7 +55,8 @@ pass on (`passthrough`) and the environment names taken out of the child's
    launch outside ACP. It trusts the folder for that launch and goes in the launch
    record's `trust` with a line for `preview`. When Grok's record leaves the decision
    to Grok, the record, preview and launch warnings carry that reason, and
-   `Composition.unset_env` takes out the `trust_env` names. It also holds the file's
+   `Composition.unset_env` takes out the `trust_env` names. Terminal and slot Grok
+   launches also take out `GROK_LEADER_SOCKET`. The composition removes the file's
    `env_remove`, which `common.child_env` drops after the scrub, less the API key a run
    keeps (`Context.own_key`): such a launch warns that it bills the key and records it.
 9. **Sizes.** `common.check_sizes`, as every composer.
@@ -437,6 +440,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
 
     cwd = common.cwd_of(values)
     extra = [str(token) for token in values.get(catalog.EXTRA) or ()]
+    named = named_terminal.runs_named(harness, values)
+    grok_window = harness == "grok" and target in named_terminal.TARGETS
+    standalone = grok_window and not named
+    if standalone and any(word.partition("=")[0] in ("--leader", "--leader-socket")
+                          for word in extra):
+        raise NotCarried(
+            catalog.EXTRA,
+            "a Grok that Moxi starts runs outside Grok's shared leader, where it could "
+            "lose its hooks and turns' guards",
+            "give the launch a comms name for a leader of its own, or leave the flag out")
     text = common.first_turn(ctx.actor, brief=ctx.brief,
                              handoff=values.get("handoff") or None,
                              handoff_text=ctx.handoff_text, relaunched=ctx.relaunched,
@@ -515,7 +528,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             merged_settings.setdefault(key, value)
         trust_words = [cat.trust.flag, json.dumps(merged_settings)]
 
-    flags: list[str] = []
+    flags = ["--no-leader"] if standalone and "--no-leader" not in extra else []
     for row in cat:
         if row.name in applied and not (ctx.plain_trust is not None
                                         and row.name == trust_row):
@@ -537,7 +550,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         first_words = [str(mode.prompt_flag), brief_file.path]
     argv = [str(cat.command), *mode.args, *first_words, *trust_words, *flags, *extra]
     seat_file = None
-    if named_terminal.runs_named(harness, values):
+    if named:
         argv, seat_file = _behind_wrapper(harness, values, ctx, cwd, argv)
 
     env = common.stamps(ctx.request_id, turns=False, options=ctx.options(values))
@@ -556,6 +569,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                                    else {"line": ctx.git_line})
         recorded["trust"] = trust_record
     unset_env = tuple(name for name in cat.env_remove if name != ctx.own_key)
+    if grok_window:
+        unset_env += ("GROK_LEADER_SOCKET",)
     if cat.trust_env:
         trust_record = dict(recorded.get("trust") or {})
         line = ctx.grok_trust_hold

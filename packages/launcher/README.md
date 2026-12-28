@@ -404,6 +404,12 @@ can load that folder's project hooks and MCP servers. To see the trust question 
 new folder, type `grok` from your own shell. Where an administrator locks folder
 trust on, Grok still asks.
 
+Grok windows Moxi starts without a comms name run outside Grok's shared leader so
+turns' hooks can run. Background runs end with the window, and it keeps its sessions
+separate from your other Grok windows. Give the launch a comms name for a leader of
+its own. Grok's `features.shared_daemon` and administrator settings alongside
+`--no-leader` are untested.
+
 **Muse.** Muse is a plain harness too. `moxi launcher run --harness muse --model
 muse-wonder-1.0` starts it in this terminal, its first turn (from `--brief`) the first
 word after `muse`; `moxi launcher run --harness muse --target headless --brief-file

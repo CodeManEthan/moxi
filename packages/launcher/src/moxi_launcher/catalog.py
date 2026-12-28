@@ -3278,8 +3278,14 @@ def refuse_passthrough(harness: str, tokens: Sequence[str], mode: str | None = N
     subcommand or a folder (`HELD_POSITIONALS`) raises `HeldPositional` when that word is
     a held subcommand or no subcommand. A harness that passes nothing on (`passes_on`)
     refuses any token, `NoPassthrough`. `settings` is what the launch read of a passed-on
-    `--settings` (`read_settings`); without it a text is judged and a file is not."""
+    `--settings` (`read_settings`); without it a text is judged and a file is not. For
+    interactive Grok, the composer and named terminal host check the leader flags once
+    they know whether the launch has a comms name."""
     tokens = list(tokens)
+    if harness == "grok" and mode in (None, "interactive"):
+        # Keep these in the launch's extra words. Only their generic check is deferred.
+        tokens = [token for token in tokens if token != "--no-leader"
+                  and _split_passed_flag(harness, token)[0] != "--leader"]
     if tokens and not passes_on(harness):
         raise NoPassthrough(harness, [str(token) for token in tokens])
     rows = [r for r in load(harness) if r.owned or r.posture]

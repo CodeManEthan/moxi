@@ -52,9 +52,10 @@ def test_grok_is_in_the_three_harness_lists():
 def test_a_slot_launch_puts_the_first_turn_after_the_command(work):
     got = composed(work, brief="hi", target="slot", model="grok-4.7")
     text = common.first_turn("ann", brief="hi")
-    assert list(got.argv) == ["grok", text, "--cwd", str(work), "-m", "grok-4.7",
+    assert list(got.argv) == ["grok", text, "--no-leader", "--cwd", str(work), "-m", "grok-4.7",
                               "--permission-mode", "default"]
-    assert got.mode == "interactive" and got.unset_env == ("GROK_SANDBOX",)
+    assert got.mode == "interactive"
+    assert got.unset_env == ("GROK_SANDBOX", "GROK_LEADER_SOCKET")
 
 
 def test_a_headless_launch_reads_its_first_turn_from_the_brief_run_file(work):
@@ -326,6 +327,7 @@ def test_an_acp_launch_leaves_trust_to_grok_without_asking_turns(monkeypatch, wo
     assert "trust" not in got.values and "GROK_FOLDER_TRUST" not in got.env
     assert "GROK_FOLDER_TRUST" in got.unset_env
     assert "GROK_FOLDER_TRUST" not in common.child_env(env, got)
+    assert "--no-leader" not in got.argv
 
 
 def test_the_compaction_warning_stays_last(work):
@@ -420,6 +422,55 @@ def test_trust_env_is_a_table_of_names_and_values_for_a_plain_harness():
             kit.parse(meta=meta)
 
 
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_only_grok_windows_with_no_comms_name_add_no_leader(monkeypatch, work, target):
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    got = previewed(work, target)
+    assert got.argv.count("--no-leader") == (0 if target == "headless" else 1)
+    child = common.child_env({"GROK_LEADER_SOCKET": "caller.sock"}, got)
+    if target == "headless":
+        assert child["GROK_LEADER_SOCKET"] == "caller.sock"
+    else:
+        assert "GROK_LEADER_SOCKET" not in child
+        assert "grok_leader_socket" not in common.child_env(
+            {"grok_leader_socket": "caller.sock"}, got, is_windows=True)
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("extra", [
+    ["--leader"], ["--leader-socket", "caller.sock"], ["--leader-socket=caller.sock"],
+])
+@pytest.mark.parametrize("off_posture", [False, True])
+def test_the_cli_refuses_shared_leader_flags(monkeypatch, work, capsys, target, extra,
+                                             off_posture):
+    from moxi_launcher import cli
+
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    flags = ["--off-posture"] if off_posture else []
+    code = cli.main(["preview", *flags, "--harness", "grok", "--target", target,
+                     "--cwd", str(work), "--", *extra])
+    assert code != 0
+    err = capsys.readouterr().err
+    assert ("a Grok that Moxi starts runs outside Grok's shared leader, where it could "
+            "lose its hooks and turns' guards") in err
+    assert "give the launch a comms name for a leader of its own, or leave the flag out" in err
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_the_cli_accepts_a_passed_no_leader_once(monkeypatch, work, capsys, target):
+    from moxi_launcher import cli
+
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    code = cli.main(["preview", "--harness", "grok", "--target", target, "--cwd",
+                     str(work), "--", "--no-leader"])
+    shown = capsys.readouterr()
+    assert code == 0, shown.err
+    assert shown.out.count("--no-leader") == 1
+
+
 def test_the_launch_carries_the_warning_its_preview_shows(monkeypatch, work, tmp_path):
     from moxi_launcher import api
 
@@ -492,6 +543,8 @@ def test_a_named_launch_is_its_command_line_behind_comms_terminal_wrapper(work, 
                                                                          target):
     values = {"harness": harness, "target": target, "cwd": str(work), "model": "m1"}
     plain_argv = list(plain.compose(values, named_ctx()).argv)
+    if harness == "grok":
+        plain_argv.remove("--no-leader")
     named = {**values, "identity": "ann-grok", "scope": "moxi", "director": ["lead"],
              "takes_policy_directors": False, "posture": "go"}
     got = plain.compose(named, named_ctx(instructions="Mind the tests."))
@@ -507,6 +560,12 @@ def test_a_named_launch_is_its_command_line_behind_comms_terminal_wrapper(work, 
     assert "Mind the tests." in text and text.endswith("start posture: go")
     assert "project cwd:" in text and "moxi" in text
     assert targets._wrapped(got)
+    assert "--no-leader" not in got.argv
+    child = common.child_env({"GROK_LEADER_SOCKET": "caller.sock"}, got)
+    if harness == "grok":
+        assert "GROK_LEADER_SOCKET" not in child
+    else:
+        assert child["GROK_LEADER_SOCKET"] == "caller.sock"
 
 
 @pytest.mark.parametrize("harness", ["grok", "muse"])
