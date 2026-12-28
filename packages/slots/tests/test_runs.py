@@ -97,7 +97,7 @@ def test_show_uses_the_panes_own_memory_evidence(
         if "--user" in args:
             assert f"--unit={PANE_SCOPE.unit}" in args
             assert f"--since=@{PANE_BEGAN:.6f}" in args
-            assert f"--until=@{PANE_ENDED + 0.999999:.6f}" in args
+            assert f"--until=@{PANE_ENDED + 5:.6f}" in args
             return 0, "systemd-oomd killed the scope" if oomd else ""
         assert f"--until=@{PANE_ENDED + 5:.6f}" in args
         return 0, "\n".join(records)
@@ -119,6 +119,44 @@ def test_show_uses_the_panes_own_memory_evidence(
         assert words in out
     else:
         assert "memory" not in out
+
+
+@pytest.mark.parametrize(("unit_at", "read_at", "words", "reads"), [
+    pytest.param(PANE_ENDED + 1, PANE_ENDED + 0.9,
+                 "ended by the system because memory was short.", [0.0, 0.2],
+                 id="oomd-stamp-after-end"),
+    pytest.param(PANE_ENDED + 5.001, PANE_ENDED + 6, None, [0.0],
+                 id="oomd-stamp-past-grace"),
+])
+def test_slot_uses_oomd_records_within_the_grace(
+        tmp_path, monkeypatch, unit_at, read_at, words, reads):
+    stat = tmp_path / "stat"
+    stat.write_text("btime 1000\n")
+    monkeypatch.setattr(runs.time, "time", lambda: read_at)
+    age_s = 0.0
+    unit_reads = []
+
+    def journal(*args):
+        if args[:3] == ("-k", "-b", "-n"):
+            return 0, "kernel line"
+        if "--user" in args:
+            unit_reads.append(age_s)
+            until = next((float(arg.removeprefix("--until=@")) for arg in args
+                          if arg.startswith("--until=@")), float("inf"))
+            if unit_at <= min(until, read_at + age_s):
+                return 0, f"{unit_at:.6f} host systemd[42]: systemd-oomd killed the scope"
+        return 0, ""
+
+    def sleep(delay_s):
+        nonlocal age_s
+        age_s += delay_s
+
+    log = proc.KillLog(journal=journal, platform="linux", stat=stat,
+                       clock=lambda: age_s, sleeper=sleep)
+    record = Last(PANE_BEGAN, "launcher:job", {"session_id": "session-id"}, run="tok",
+                  ended=RunEnd(PANE_ENDED, None, 9), scope=PANE_SCOPE)
+    assert runs.memory_end_words(record, log=log) == words
+    assert unit_reads == reads
 
 
 @pytest.mark.parametrize("words", [OWN_WORDS, None], ids=["match", "deadline"])

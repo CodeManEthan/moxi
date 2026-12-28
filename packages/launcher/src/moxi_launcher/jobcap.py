@@ -308,11 +308,11 @@ def planned_cgroup(made, env: Mapping[str, str]) -> str | None:
 
 def memory_records(row, ended_at: float, *, wait: bool = False,
                    log: proc.KillLog | None = None) -> proc.MemoryKills | None:
-    """The launch's kernel records and the unit's oomd line through `ended_at`.
+    """The launch's kernel records and the unit's oomd line around `ended_at`.
 
-    The launch's own process gets a grace period for a late kernel record. With
-    `wait`, retry until there is a match or the grace expires. Return None for a
-    launch without a scope or start record.
+    The launch's own process and unit get a grace period for late journal records.
+    With `wait`, retry until either matches or the grace expires. Return None for
+    a launch without a scope or start record.
     """
     from . import store
 
@@ -336,8 +336,8 @@ def memory_records(row, ended_at: float, *, wait: bool = False,
 
     def journal(*args: str) -> tuple[int, str]:
         if "--user" in args:
-            args += (f"--since=@{since:.6f}", f"--until=@{ended_at:.6f}")
-        elif "short-unix" in args:
+            args += (f"--since=@{since:.6f}",)
+        if "short-unix" in args:
             args += (f"--until=@{until:.6f}",)
         return log.journal(*args)
 
@@ -350,7 +350,8 @@ def memory_records(row, ended_at: float, *, wait: bool = False,
         kills = tuple(k for k in found.kills if k.at is not None and since <= k.at <= until
                       and (k.at <= ended_at or is_process(k)))
         left_s = deadline - log.clock()
-        if found.log != "read" or left_s <= 0 or any(is_process(k) for k in kills):
+        if (found.by_oomd or found.log != "read" or left_s <= 0
+                or any(is_process(k) for k in kills)):
             return replace(found, kills=kills)
         log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
 

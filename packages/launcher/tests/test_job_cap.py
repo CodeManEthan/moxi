@@ -503,7 +503,7 @@ def kill_log(tmp_path, *reads, can_read=True, booted_at=BEGAN - 1, unit_line="",
             return (0, "kernel line") if can_read else (1, "")
         if "--user" in args:
             assert f"--since=@{BEGAN:.6f}" in args
-            assert f"--until=@{ENDED_AT:.6f}" in args
+            assert f"--until=@{ENDED_AT + 5:.6f}" in args
             return 0, unit_line
         assert f"--until=@{ENDED_AT + 5:.6f}" in args
         latest[0] = next(returned, latest[0])
@@ -578,6 +578,38 @@ def test_the_waiter_reads_the_unit_and_distinguishes_unread_from_absent(
         "oomd": "ended by the system because memory was short.",
         None: "ended, signal 9",
     }[expected]
+
+
+@pytest.mark.parametrize(("unit_at", "read_at", "expected", "reads"), [
+    pytest.param(ENDED_AT + 1, ENDED_AT + 0.9, "oomd", [0.0, 0.2],
+                 id="oomd-stamp-after-end"),
+    pytest.param(ENDED_AT + 5.001, ENDED_AT + 6, None, [0.0],
+                 id="oomd-stamp-past-grace"),
+])
+def test_waiter_uses_oomd_records_within_the_grace(
+        conn, tmp_path, monkeypatch, unit_at, read_at, expected, reads):
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(jobcap.time, "time", lambda: read_at)
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    log = kill_log(tmp_path)
+    kernel_journal = log.journal
+    unit_reads = []
+
+    def journal(*args):
+        if "--user" not in args:
+            return kernel_journal(*args)
+        unit_reads.append(log.clock())
+        until = next((float(arg.removeprefix("--until=@")) for arg in args
+                      if arg.startswith("--until=@")), float("inf"))
+        if unit_at <= min(until, read_at + log.clock()):
+            return 0, f"{unit_at:.6f} host systemd[42]: systemd-oomd killed the scope"
+        return 0, ""
+
+    log.journal = journal
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9, log=log)
+    assert detail.get("memory_end") == expected
+    assert unit_reads == reads
 
 
 def test_the_waiter_waits_for_its_process_after_an_earlier_browser_kill(conn, tmp_path,

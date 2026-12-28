@@ -416,9 +416,10 @@ def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
             or ended.signal not in (None, 9)
             or (ended.signal is None and ended.status is not None)):
         return None
-    # For oomd, include the rest of the whole second tmux gives as pane_dead_time.
-    oomd_until = ended.at + 1 if ended.at == int(ended.at) else ended.at
     until = ended.at + MEMORY_END_GRACE_S
+    if ended.at == int(ended.at):
+        # Include the last microsecond of the whole second tmux gives as pane_dead_time.
+        until = max(until, ended.at + 0.999999)
     wait_s = max(0.0, min(MEMORY_END_GRACE_S, until - time.time()))
     if log is None:
         journal_deadline = time.monotonic() + wait_s + MEMORY_JOURNAL_TIMEOUT_S
@@ -427,8 +428,8 @@ def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
 
     def journal(*args: str) -> tuple[int, str]:
         if "--user" in args:
-            args += (f"--since=@{last.at:.6f}", f"--until=@{oomd_until - 0.000001:.6f}")
-        elif "short-unix" in args:
+            args += (f"--since=@{last.at:.6f}",)
+        if "short-unix" in args:
             args += (f"--until=@{until:.6f}",)
         return log.journal(*args)
 
@@ -439,7 +440,7 @@ def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
                      if item.pid == scope.pid and item.task_memcg == scope.cgroup
                      and item.at is not None and last.at <= item.at <= until), None)
         left_s = deadline - log.clock()
-        if kill is not None or found.log != "read" or left_s <= 0:
+        if kill is not None or found.by_oomd or found.log != "read" or left_s <= 0:
             break
         log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
     if kill is not None:

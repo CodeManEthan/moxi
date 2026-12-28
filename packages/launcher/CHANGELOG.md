@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recognize systemd-oomd records stamped up to five seconds after a launch ends.
 - Recognize a launch's own memory kill when the journal records it just after the launch ends.
 - `moxi doctor launcher` suggests a session memory limit and explains how it affects
   the queue when the memory gate is on.

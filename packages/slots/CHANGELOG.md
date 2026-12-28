@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recognize systemd-oomd records stamped up to five seconds after a pane ends.
 - Recognize a pane's own memory kill when the journal records it just after the pane ends.
 - `moxi doctor slots` suggests a pane memory limit where slots can enforce it.
 - `moxi slots show` explains a capped pane's end when the system journal names
