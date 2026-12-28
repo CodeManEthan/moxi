@@ -75,6 +75,7 @@ LISTENERS = (
      {"floor": "moxi_launcher.listen_status:floor"}),
     (("gone",), "moxi_launcher.listen_children:gone"),
     (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
+    (("ready",), "moxi_launcher.writing_rules:on_ready"),
 )
 
 #: The launch's stamp: the request id of the launch that started the session.

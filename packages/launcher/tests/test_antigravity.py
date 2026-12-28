@@ -474,8 +474,13 @@ def test_an_agent_s_call_that_starts_agy_passes_every_launcher_guard(harness, to
         assert runner.ask(made, ids).deny is None
     finally:
         runner.close()
-    assert {guard.name for guard in GUARDS} == {"declare", "queue-foreground",
-                                                "scope-leave", "wake"}
+    assert {guard.name for guard in GUARDS} == {
+        "declare",
+        "queue-foreground",
+        "scope-leave",
+        "wake",
+        "writing-rules",
+    }
 
 
 # -- the acp target ----------------------------------------------------------------------

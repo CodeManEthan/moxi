@@ -231,6 +231,7 @@ def test_the_registration_names_its_rows_in_answer_order():
          {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
         (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
+        (("ready",), "moxi_launcher.writing_rules:on_ready"),
     )
     for _, target, *options in listeners.LISTENERS:
         for named in (target, *(options[0].values() if options else ())):

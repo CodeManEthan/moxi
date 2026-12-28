@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local launches with `writing_skill` ask agents to read the applicable rules before
+  saving new drafts, committing, or writing to code sites with `gh` or `glab`.
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
   fleet lead text with the seat's own instructions. The launcher warns if it has
   no way to deliver the text.
