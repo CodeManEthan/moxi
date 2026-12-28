@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Explain UI doctor warnings and failures in plain language, with a copyable command
+  when it can run on its own. Describe the browser shell in Services.
 - Keep Home's parts in place when the shell's side panels appear or disappear, and keep
   the launch spot mounted when Home switches layouts.
 

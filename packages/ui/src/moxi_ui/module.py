@@ -5,9 +5,8 @@
 #: plus `api.loopback`, the page-server base every page module is built on. 4 adds the
 #: person mark of the current page request and Settings' child hand-off.
 INTERFACES = frozenset({1, 2, 3, 4})
-#: The announcement schema this file is written to: 2 lets a socket daemon's `start` follow
-#: a bool setting.
-ANNOUNCES = 2
+#: Schema 6 lets the shell declaration give its title, purpose and what needs it.
+ANNOUNCES = 6
 #: Imports only the standard library, since every `moxi.modules.load("ui")` imports it.
 API = "moxi_ui.api"
 CLI = "moxi_ui.cli:main"
@@ -45,6 +44,9 @@ SEGMENT = None
 #: logon task starts it at every logon either way, and it holds the port from logon to
 #: logout.
 DAEMONS = {"shell": {"command": "moxi-ui-shell", "doc": "the UI shell",
+                     "title": "Moxi browser shell",
+                     "purpose": "Serves Moxi's pages in your browser.",
+                     "needed_by": "Moxi's pages are unavailable while the shell cannot start.",
                      "platforms": ["linux", "darwin", "win32"],
                      "socket": {"setting": "port", "addresses": ["127.0.0.1", "::1"],
                                 "start": {"login": "gateway.enabled"}}}}
