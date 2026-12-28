@@ -9,16 +9,19 @@ import sqlite3
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from moxi_dev.testing import console_script, toml_string
 from moxi import cli, config, modules, units
+from moxi import git as core_git
 from moxi.doctor import Row
 
 from test_check_slots import POSIX, a_tag, hold, never, record, started  # noqa: F401 -- fixture
 
 from moxi_rounds import asking, check_line, checking, doctor, index, log, opening, paths
 from moxi_rounds.cli import main
+from moxi_rounds.errors import RoundsError
 
 A = "proj-a/a-round"
 B = "proj-a/b-round"
@@ -154,6 +157,19 @@ def test_no_git_on_path_fails(git_says):
                   "Install Git 2.17 or later and put it first on PATH")
 
 
+def test_git_that_cannot_start_fails(monkeypatch):
+    answer = core_git.Answer(("git", "version"), core_git.NOT_RUN, None, b"", b"",
+                             doctor.GIT_TIMEOUT_S, error=PermissionError("access denied"))
+    monkeypatch.setattr(core_git, "run", Mock(return_value=answer))
+
+    row = doctor._git()
+
+    assert row.state == "fail"
+    assert "access denied" in row.detail
+    assert_remedy(row, "Rounds could not start the Git it found on PATH",
+                  "Install Git 2.17 or later and put it first on PATH")
+
+
 @pytest.mark.parametrize("line, code", [("no version here", 0),
                                         ("git version 2.56.0", 1), ("", 0)])
 def test_a_git_that_gives_no_version_fails(git_says, line, code):
@@ -236,11 +252,69 @@ def test_settings_that_cant_be_read_are_one_failing_row(rounds, write_config):
     assert_remedy(row, "Rounds could not read its settings or the project list")
 
 
+def test_a_project_list_error_gives_one_rounds_dir_failure(monkeypatch):
+    error = RoundsError("the projects list can't be read", "Restore the projects list")
+    monkeypatch.setattr(doctor.folders, "homes", Mock(side_effect=error))
+
+    found = by_name()
+
+    assert list(found) == ["git", "rounds folders"]
+    row = found["rounds folders"]
+    assert row.state == "fail"
+    assert row.fix == "Restore the projects list"
+    assert_remedy(row, "Rounds could not get the project list to find its folders")
+
+
+def test_two_projects_sharing_a_rounds_dir_each_get_a_warning(
+        rounds, add_project, write_config):
+    add_project("proj-b")
+    write_config(f"[projects.proj-b]\ndir = {toml_string(rounds)}\n")
+    homes, unresolved = doctor.folders.homes()
+
+    assert not homes
+    first, second = doctor._round_dirs(len(homes), unresolved)
+    assert (first.name, second.name) == ("rounds folder proj-a", "rounds folder proj-b")
+    for row, project, other in ((first, "proj-a", "proj-b"), (second, "proj-b", "proj-a")):
+        assert row.state == "warn"
+        assert row.fix == (
+            'give one of the two a folder of its own: set dir = "/an/absolute/folder" '
+            f"under [projects.{project}] or [projects.{other}] in rounds' config, or "
+            f"give one another notes folder with `moxi projects set {project} --notes-root DIR`")
+        assert_remedy(row, "Two projects share a rounds folder, so Rounds cannot use it")
+
+
 # -- the logs ----------------------------------------------------------------------------------
 
 def test_logs_that_can_be_read_are_fine(rounds):
     row = by_name()["logs"]
     assert (row.state, row.detail) == ("ok", "every log of 1 project can be read")
+
+
+def test_logs_that_cannot_be_opened_give_a_project_failure(rounds, monkeypatch):
+    homes, _ = doctor.folders.homes()
+    monkeypatch.setattr(index, "rounds", Mock(side_effect=PermissionError("access denied")))
+
+    (row,) = doctor._logs(homes, {})
+
+    assert (row.name, row.state) == ("log proj-a", "fail")
+    assert "access denied" in row.detail
+    assert_remedy(row, "Rounds could not open a project's logs",
+                  "Give your account read access to the rounds folder and its files")
+
+
+def test_a_log_in_a_newer_format_gives_the_upgrade_remedy(rounds):
+    path = log.round_log(rounds / "a-round")
+    first, *rest = path.read_bytes().splitlines(keepends=True)
+    event = json.loads(first)
+    event["v"] += 1
+    path.write_bytes(json.dumps(event).encode() + b"\n" + b"".join(rest))
+    paths.index_file().unlink()
+
+    row = by_name()[f"log {A}"]
+
+    assert row.state == "fail"
+    assert row.fix == "upgrade moxi-rounds on this machine to the version that wrote it"
+    assert_remedy(row, "This log uses a format this version of Rounds cannot read")
 
 
 def test_a_round_log_that_does_not_parse_is_named_with_its_file_and_line(rounds):
@@ -315,6 +389,18 @@ def test_an_index_the_writes_made_agrees_with_the_logs(rounds):
     row = by_name()["index"]
     assert (row.state, row.fix) == ("ok", None)
     assert row.detail == f"{paths.index_file()} says what the logs say"
+
+
+def test_an_index_comparison_error_gives_the_refresh_remedy(rounds, monkeypatch):
+    monkeypatch.setattr(index, "compared", Mock(side_effect=sqlite3.Error("read failed")))
+
+    row = doctor._index([])
+
+    assert row.state == "warn"
+    assert "read failed" in row.detail
+    assert_remedy(row, "Rounds could not compare the index with the logs",
+                  "Address the reported error, then refresh the index from the logs",
+                  "moxi rounds list")
 
 
 def test_a_line_appended_elsewhere_makes_the_index_differ_until_a_listing(
@@ -801,6 +887,19 @@ def test_the_doctor_warns_of_a_lock_held_with_no_holder_record(holder):
                   f"Inspect process {held.own_pid}. The lock is released when that process exits")
 
 
+def test_the_doctor_combines_distinct_check_lock_warnings(holder):
+    held = holder(checking.lock_file())
+    stale_ticket(wait_in_line("proj-a/y", "B2"))
+
+    row = doctor._check_lock()
+    held.stdin.close()
+
+    assert row.state == "warn"
+    assert_remedy(row, "Several problems affect running or waiting checks",
+                  f"Inspect process {held.own_pid}. The lock is released when that process exits. "
+                  f"Resume process {os.getpid()} to restore its place in line, or end it")
+
+
 def test_the_doctor_names_each_place_of_two_and_their_holders(holder, write_config):
     write_config("[check_lock]\nat_once = 2\n")
     first = hold(holder, 1, memory_mib=100, name="proj-a/one")
@@ -1032,8 +1131,13 @@ def test_the_notice_timer_row_shows_its_failed_passes_and_with_the_timer_off_no_
     assert "notice timer" in by_name()
 
 
-def test_the_notice_timer_row_names_the_rounds_due_with_an_error():
+@pytest.mark.parametrize("timer_on", [False, True], ids=["driver", "timer-and-driver"])
+def test_the_notice_timer_row_names_the_rounds_due_with_an_error(write_config, timer_on):
     from moxi_rounds import driving
+
+    if timer_on:
+        write_config("[notices]\ntimer = true\n")
+        timer_failed(2)
 
     def seed(found):
         found["rounds"]["proj-a/one"] = 1.0
@@ -1048,9 +1152,14 @@ def test_the_notice_timer_row_names_the_rounds_due_with_an_error():
     assert ("1 round(s) stay due for the driver with an error: proj-a/one, 4 in a row: "
             "OSError: the log can't be written, and nobody is named to hear of it") in (
         row.detail)
-    assert_remedy(row, "Some rounds could not advance when the driver tried them",
-                  "Fix the reported error for each round, then retry it with "
-                  "moxi rounds drive ROUND using its round name in place of ROUND")
+    drive_words = ("Fix the reported error for each round, then retry it with "
+                   "moxi rounds drive ROUND using its round name in place of ROUND")
+    if timer_on:
+        assert_remedy(row, "The notice timer has failed and some rounds could not advance",
+                      "Read the notice timer log and fix the reported error. "
+                      f"The timer tries again every 15 minutes. {drive_words}")
+    else:
+        assert_remedy(row, "Some rounds could not advance when the driver tried them", drive_words)
 
 # -- the first in line, read as the line reads it ------------------------------------------
 

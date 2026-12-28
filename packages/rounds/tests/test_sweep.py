@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from moxi import git as core_git
@@ -317,6 +318,13 @@ def test_a_log_that_cant_be_read_keeps_every_dir_and_is_named(ended, tmp_path,
                        flow="fix")
     with log.round_log(tmp_path / "notes" / "rounds" / "b-round").open("ab") as fh:
         fh.write(b"not an event\n")
+
+    row = doctor._leftovers()
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep found leftovers it cannot safely remove",
+        "Review the reason the sweep kept each leftover and address it before retrying",
+        None)
 
     swept = sweeping.run(remove=True)
 
@@ -682,10 +690,30 @@ def test_the_doctor_row_is_ok_with_nothing_left(made):
     assert (row.state, row.fix) == ("ok", None)
 
 
+def test_the_doctor_offers_a_dry_run_after_a_sweep_scan_error(monkeypatch):
+    monkeypatch.setattr(sweeping, "account", Mock(side_effect=OSError("scan broke")))
+
+    row = doctor._leftovers()
+
+    assert row.state == "warn"
+    assert "scan broke" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep could not check for leftovers from ended builds",
+        "Address the reported error, then retry the sweep in dry-run mode",
+        "moxi rounds drop --leftovers")
+
+
 def test_armed_a_worktree_goes_by_git_its_branch_stays_and_scratch_goes_through_the_trash(
         ended, repo, write_config):
     _path, _tree, event = ended
     write_config(ARMED)
+
+    row = doctor._leftovers()
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep found leftovers to clean up after ended builds",
+        "Remove the leftovers that the sweep can safely clean up",
+        "moxi rounds drop --leftovers --remove")
 
     swept = sweeping.run(remove=True)
 

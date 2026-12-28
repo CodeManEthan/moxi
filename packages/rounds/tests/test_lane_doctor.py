@@ -9,6 +9,7 @@ doesn't reach gets a warn row with its fix, and with machines absent one `lanes`
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import os
 import shlex
@@ -268,6 +269,20 @@ def test_serve_of_another_version_there_is_a_warn_naming_both(far, monkeypatch):
     assert_remedy(row, "The lane did not return a usable response to the test over SSH")
 
 
+def test_a_session_that_passes_too_few_bytes_is_a_warn(far, monkeypatch):
+    far.configure()
+    monkeypatch.setattr(sending, "probe", Mock(return_value={"length": 255}))
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert "the far side read 255 bytes of the 256 sent" in row.detail
+    assert_remedy(row, "The lane received a different amount of input than SSH sent",
+                  "Use an SSH client and server for far-test that pass input unchanged and "
+                  "signal its end, or set the client's words with moxi machines set far "
+                  "--ssh followed by the SSH command words")
+
+
 def test_a_session_that_changes_a_byte_is_a_warn(far):
     far.configure(mode="flip")
 
@@ -327,6 +342,24 @@ def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far, git
 def assert_preflight_remedy(row):
     assert_remedy(row, "A project's preflight check failed on this lane",
                   f"Fix the reported problem on {serving.host_name()} or correct the preflight "
+                  "line under [projects.proj-a.lanes.far]")
+
+
+def test_a_missing_preflight_result_is_a_warn(far, monkeypatch):
+    far.configure(preflight=["run the preflight"])
+    monkeypatch.setattr(sending, "probe", Mock(return_value={
+        "length": len(sending.PROBE_PAYLOAD),
+        "sha256": hashlib.sha256(sending.PROBE_PAYLOAD).hexdigest(),
+        "eof": True,
+        "git": "git version 2.50.0",
+    }))
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert "it gave no result for this project's lines" in row.detail
+    assert_remedy(row, "The lane did not report the result of a project's preflight check",
+                  "Fix the reported problem on far-test or correct the preflight "
                   "line under [projects.proj-a.lanes.far]")
 
 
