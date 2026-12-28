@@ -22,7 +22,7 @@ from .shape import CLAUDE, CODEX
 from .source import ARCHIVE
 
 STORE_NAME = "archived.db"
-SCHEMA = 1
+SCHEMA = 2
 STALE_S = 15 * 60
 RETRY_S = 60
 HUNG_S = 2 * 60
@@ -45,6 +45,7 @@ _SCHEMA = (
         reason TEXT,
         read_count INTEGER NOT NULL DEFAULT 0,
         walk_id TEXT,
+        unreadable_count INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (harness, root)
     ) WITHOUT ROWID
     """,
@@ -103,6 +104,7 @@ class ArchiveState:
     reason: str | None = None
     read_count: int = 0
     walk_id: str | None = None
+    unreadable_count: int = 0
 
     def due(self, now: float, *, changed: bool = False) -> bool:
         """Whether a walk is due, if no child is holding the folder's lock."""
@@ -172,7 +174,9 @@ class Snapshot:
     compressed: frozenset[tuple[str, str]] = frozenset()
 
 
-_ARCHIVE_COLUMNS = "finished_at, progress_at, failed_at, reason, read_count, walk_id"
+_ARCHIVE_COLUMNS = (
+    "finished_at, progress_at, failed_at, reason, read_count, walk_id, unreadable_count"
+)
 _FILE_COLUMNS = ", ".join(field.name for field in fields(FileRecord))
 _FILE_VALUES = ", ".join("?" for _ in fields(FileRecord))
 
@@ -350,15 +354,17 @@ def write_batch(conn: sqlite3.Connection, key: ArchiveKey, walk_id: str,
 
 
 def finish_walk(conn: sqlite3.Connection, key: ArchiveKey, walk_id: str, *,
-                remove: Iterable[str] = (), reason: str | None = None) -> None:
+                remove: Iterable[str] = (), reason: str | None = None,
+                unreadable_count: int = 0) -> None:
     """Finish this attempt and remove only the paths its listing accounted for."""
     now = time.time()
     with store.transaction(conn):
         updated = conn.execute(
             "UPDATE folders SET walk_id = NULL, progress_at = ?, reason = ?, failed_at = ?, "
-            "finished_at = COALESCE(?, finished_at) WHERE harness = ? AND root = ? AND walk_id = ?",
+            "finished_at = COALESCE(?, finished_at), unreadable_count = ? "
+            "WHERE harness = ? AND root = ? AND walk_id = ?",
             (now, reason, now if reason is not None else None, now if reason is None else None,
-             key.harness, key.root, walk_id))
+             unreadable_count, key.harness, key.root, walk_id))
         if updated.rowcount:
             conn.executemany("DELETE FROM files WHERE harness = ? AND root = ? AND path = ?",
                              ((key.harness, key.root, path) for path in remove))
