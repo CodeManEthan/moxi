@@ -107,9 +107,10 @@ A module whose `ui` is an optional extra uses these fixtures by name and never i
     each of `--ui-shot-widths` (390, 1280, 1440 and 1920 unless given) it opens a context
     on the page's shell at device pixel ratio 1, its viewport `shot_height` high (844
     below 768 px, 900 below 1920, else 1080), with the page's clock fixed (`Date`) at the
-    second the call began, before the page loads; opens the page through `navigate()`;
-    and shoots it with the shell's band shown, hidden and shown again, each top down in at
-    most 3 viewport-high tiles. For each of `--ui-shot-dark-widths` (1280 unless given;
+    second the call began, before the shell document that hosts the shot loads. It opens
+    the page through `navigate()` and shoots it with the shell's band shown, hidden and
+    shown again, each top down in at most 3 viewport-high tiles. For each of
+    `--ui-shot-dark-widths` (1280 unless given;
     empty for none) it does the same in a context with the dark colour scheme, band shown
     and hidden. A shot equal to one already taken is kept once, as `same_as`. It reads the
     clipped-text check at each shot (`read_clipped`) and keeps what it finds rather than
@@ -771,15 +772,20 @@ def ui_browser(request: pytest.FixtureRequest) -> Iterator[Any]:
 @pytest.fixture
 def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
                 tmp_path_factory: pytest.TempPathFactory) -> Iterator[Callable[..., Any]]:
-    """`ui_contexts(shell=None, *, sign_in=True, **context_args)`: a fresh browser context
-    on `shell` (`ui_shell` by default), signed in unless `sign_in` is false, its first page
-    then on the shell's document at `LANDING_PATH`, which places no module's component. A
-    test that reads Home opens `/m/ui/` itself. Closed when the test ends, its trace kept
-    when the test failed.
+    """A fresh browser context on `shell` (`ui_shell` by default), signed in unless
+    `sign_in` is false. Its first page opens the shell's document at `LANDING_PATH`
+    unless `open_landing` is false. The landing places no module's component. A test
+    that reads Home opens `/m/ui/` itself. Closed when the test ends, its trace kept when
+    the test failed.
 
-    When `context_args` names `color_scheme`, the signed-in page also takes it through
-    `page.emulate_media`, which holds across its later navigations to documents the shell
-    serves: in Firefox a context's scheme never reaches a document the shell serves, as
+    In Chromium, `ui_render` opens signed-in shot contexts with `open_landing=False`.
+    Their first page is ready for a fixture to add routes and init scripts before
+    the kit fixes its clock and opens the shell. A fixture may pass
+    `open_landing=True` when its setup needs the loaded shell.
+
+    When the fixture opens the landing and `context_args` names `color_scheme`, the page
+    also takes it through `page.emulate_media`, which holds across later shell documents.
+    In Firefox a context's scheme never reaches a document the shell serves, as
     each is sent with `Cross-Origin-Opener-Policy: same-origin`. Firefox drops it when
     the page moves to a document sent without that header (one a test routes itself), so
     the test calls `page.emulate_media(color_scheme=...)` again after that navigation, as
@@ -789,7 +795,8 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
     opened: list[Any] = []
     driver = request.config.stash[_DRIVER]
 
-    def open_context(shell: Any = None, *, sign_in: bool = True, **context_args: Any) -> Any:
+    def open_context(shell: Any = None, *, sign_in: bool = True, open_landing: bool = True,
+                     **context_args: Any) -> Any:
         shell = shell if shell is not None else request.getfixturevalue("ui_shell")
         if sign_in:
             context_args.setdefault("storage_state", _stored_sign_in(shell))
@@ -801,10 +808,11 @@ def ui_contexts(ui_browser: Any, request: pytest.FixtureRequest,
         opened.append(context)
         if sign_in:
             page = driver.call("opening a page", context.new_page)
-            _open_settled(page, LANDING_PATH)
-            if "color_scheme" in context_args:
-                driver.call("setting the colour scheme", page.emulate_media,
-                            color_scheme=context_args["color_scheme"])
+            if open_landing:
+                _open_settled(page, LANDING_PATH)
+                if "color_scheme" in context_args:
+                    driver.call("setting the colour scheme", page.emulate_media,
+                                color_scheme=context_args["color_scheme"])
         return context
 
     try:
@@ -1095,12 +1103,14 @@ def _shoot(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFact
     config = request.config
     runs = [(width, "light") for width in config.stash[_SHOT_WIDTHS]]
     runs += [(width, "dark") for width in config.stash[_DARK_WIDTHS]]
+    # In Chromium the context's colour scheme holds through the first navigation.
+    # Firefox needs a loaded shell document for the page's emulated scheme to take.
+    open_landing = config.getoption("--ui-browser") != "chromium"
     for width, theme in runs:
         context = open_context(shell, viewport={"width": width, "height": shot_height(width)},
-                               device_scale_factor=1, color_scheme=theme)
+                               device_scale_factor=1, color_scheme=theme, open_landing=open_landing)
         context.clock.set_fixed_time(clock_at)
         page = context.pages[0]
-        # The landing page loads again, so the fixed clock holds from the document's start.
         _open_settled(page, LANDING_PATH)
         _open_page(page, module, route)
         settled(page)

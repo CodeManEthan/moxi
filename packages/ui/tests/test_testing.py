@@ -1659,27 +1659,51 @@ import time
 
 import pytest
 
-READ = ("() => ({now: Date.now(), dark: matchMedia('(prefers-color-scheme: dark)').matches, "
+READ = ("() => ({now: Date.now(), boot: window.renderBootAt, "
+        "dark: matchMedia('(prefers-color-scheme: dark)').matches, "
         "ratio: devicePixelRatio, width: innerWidth, height: innerHeight})")
+
+@pytest.fixture
+def ui_contexts(ui_contexts):
+    def open_context(*args, **kwargs):
+        context = ui_contexts(*args, **kwargs)
+        context.pages[0].add_init_script(
+            "addEventListener('DOMContentLoaded', () => { window.renderBootAt = Date.now(); })"
+        )
+        return context
+
+    return open_context
 
 @pytest.mark.render
 def test_the_fixture_page(ui_page, ui_render, monkeypatch):
+    from moxi_ui import testing
     from moxi_ui.testing import browser
 
     shoot, seen = browser.shoot_page, []
+    open_settled, landings = testing._open_settled, []
+
+    def landing(page, path):
+        if path == testing.LANDING_PATH:
+            landings.append(page)
+        return open_settled(page, path)
 
     def reading(page, **kwargs):
         seen.append((kwargs["theme"], page.evaluate(READ)))
         return shoot(page, **kwargs)
 
+    monkeypatch.setattr(testing, "_open_settled", landing)
     monkeypatch.setattr(browser, "shoot_page", reading)
     record = ui_render(ui_page, module="fixture")
     assert record["page"] == "fixture"
     assert [(theme, read["width"], read["height"]) for theme, read in seen] == [
         ("light", 390, 844), ("light", 1280, 900), ("dark", 1280, 900)], seen
+    assert len({page.context for page in landings}) == 3
+    loads_per_context = 1 if ui_page.context.browser.browser_type.name == "chromium" else 2
+    assert len(landings) == 3 * loads_per_context
     clock_ms = calendar.timegm(time.strptime(record["clock_at"], "%Y-%m-%dT%H:%M:%SZ")) * 1000
     for theme, read in seen:
         assert read["now"] == clock_ms, ("clock", theme, read)
+        assert read["boot"] == clock_ms, ("boot clock", theme, read)
         assert read["dark"] == (theme == "dark"), ("scheme", theme, read)
         assert read["ratio"] == 1, ("ratio", theme, read)
 
