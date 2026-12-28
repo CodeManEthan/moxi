@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor gives different fixes for a render that cannot start and one that times
+  out, and distinguishes unavailable modules from modules without a status line segment.
+
 - Doctor warnings and failures describe the status line problem in plain words
   and give a fix. Commands that run as shown can be copied on their own.
   The Modules page has a short description of statusline.

@@ -14,7 +14,7 @@
   render compiles it again in memory. A `warn`; `moxi install statusline` compiles them.
 - `sample render`: one render of the sample input by the real command, timed against the
   module's `BUDGETS` `hook_ms`, a multiple of the start time of `python -I -c pass` here.
-  A `warn` above it.
+  A `warn` above the budget, or a `fail` if the render cannot start or times out.
 - `show`: each module item of `show` has a segment behind it: the module is present and
   announces a `SEGMENT`. A `warn` naming the items that show nothing.
 - `module names`: no installed module is named like a base field, which the line would
@@ -29,6 +29,8 @@ from . import module as announcement
 from .fields import RESERVED
 
 MODULE = "statusline"
+_NOT_INSTALLED = "not installed"
+_NO_SEGMENT = "no status line segment"
 
 
 def rows() -> list[Row]:
@@ -156,15 +158,21 @@ def sample_row(floor=None) -> Row:
     """One render of the sample input, timed against the budget. `floor` is the start
     time of `python -I -c pass` in ms (default: the doctor's measure)."""
     from . import sample
-    from .preview import PreviewError, render
+    from .preview import PreviewError, PreviewTimedOut, render
 
     try:
         done = render(sample.payload())
+    except PreviewTimedOut as exc:
+        return Row(MODULE, "sample render", "fail", str(exc),
+                   problem="The sample status line render did not finish in time",
+                   fix_words="Preview the status line again when the machine is quiet",
+                   fix_command=["moxi", MODULE, "preview"])
     except PreviewError as exc:
         return Row(MODULE, "sample render", "fail", str(exc),
-                   problem="Moxi could not finish a sample status line render",
-                   fix_words="Reinstall statusline, then try the preview again",
-                   fix_command=["moxi", "install", MODULE])
+                   problem="Moxi could not start the status line render",
+                   fix_words="Reinstall the moxi-statusline package with the tool that installed "
+                             "Moxi to restore the render script in this environment. If the error "
+                             "reports a permission problem, restore permission to run the script")
     if floor is None:
         from moxi.doctor import floor_ms
 
@@ -186,16 +194,24 @@ def sample_row(floor=None) -> Row:
 def nothing_behind(items: list[str]) -> list[str]:
     """Each module item of `items` that shows nothing, with why: `cache (not
     installed)`, `alpha (no status line segment)`."""
-    missing = []
+    return [detail for _, detail in _show_issues(items)]
+
+
+def _show_issues(items: list[str]) -> list[tuple[str, str]]:
+    """The reason and detail for each item that shows nothing, in show order."""
+    issues = []
     for item in items:
         if item in RESERVED:
             continue
         found = modules.announced(item)
         if found.state != modules.PRESENT:
-            missing.append(f"{item} (not installed)")
+            reason = _NOT_INSTALLED
         elif not found.segment:
-            missing.append(f"{item} (no status line segment)")
-    return missing
+            reason = _NO_SEGMENT
+        else:
+            continue
+        issues.append((reason, f"{item} ({reason})"))
+    return issues
 
 
 def clashes() -> list[str]:
@@ -204,14 +220,29 @@ def clashes() -> list[str]:
 
 
 def show_row(items: list[str]) -> Row:
-    missing = nothing_behind(items)
-    if not missing:
+    issues = _show_issues(items)
+    if not issues:
         return Row(MODULE, "show", "ok", "every module item in show has a segment")
-    return Row(MODULE, "show", "warn",
-               f"these items show nothing: {', '.join(missing)}",
-               problem="Some configured status line items have no segment to display",
-               fix_words="Pass the items you want to keep as a TOML list to "
-                         "moxi config set statusline show")
+    reasons = {reason for reason, _ in issues}
+    detail = "these items show nothing: " + ", ".join(detail for _, detail in issues)
+    if reasons == {_NOT_INSTALLED}:
+        return Row(MODULE, "show", "warn", detail,
+                   problem="Some configured status line items name modules that are missing or "
+                           "cannot load",
+                   fix_words="Install missing modules or repair broken ones if they provide segments "
+                             "you want, or pass the items you want to keep as a TOML list to "
+                             "moxi config set statusline show")
+    if reasons == {_NO_SEGMENT}:
+        return Row(MODULE, "show", "warn", detail,
+                   problem="Some configured status line items have no segment to display",
+                   fix_words="Pass the items you want to keep as a TOML list to "
+                             "moxi config set statusline show")
+    return Row(MODULE, "show", "warn", detail,
+               problem="Some status line items name unavailable modules and others name modules "
+                       "with no segment",
+               fix_words="Install or repair modules for the segments you want, then use moxi config "
+                         "set statusline show with a TOML list that leaves out the named items that "
+                         "still show nothing")
 
 
 def names_row() -> Row:

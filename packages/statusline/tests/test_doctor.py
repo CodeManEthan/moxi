@@ -50,8 +50,45 @@ def test_the_sample_render_fails_when_the_command_is_not_installed(monkeypatch):
     row = doctor.sample_row(floor=10.0)
     assert row.state == "fail"
     assert "moxi-statusline-nothing is not installed" in row.detail
-    assert row.problem == "Moxi could not finish a sample status line render"
-    assert row.fix_command == "moxi install statusline"
+    assert row.problem == "Moxi could not start the status line render"
+    assert row.fix_words == (
+        "Reinstall the moxi-statusline package with the tool that installed Moxi to restore the "
+        "render script in this environment. If the error reports a permission problem, restore "
+        "permission to run the script")
+    assert row.fix_command is None
+
+
+def test_the_sample_render_fails_when_the_command_cannot_start(monkeypatch):
+    from moxi_statusline import preview
+
+    def refuse_start(*args, **kwargs):
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(preview.subprocess, "run", refuse_start)
+    row = doctor.sample_row(floor=10.0)
+    assert row.state == "fail"
+    assert row.detail == "moxi-statusline-render could not start: permission denied"
+    assert row.problem == "Moxi could not start the status line render"
+    assert row.fix_words == (
+        "Reinstall the moxi-statusline package with the tool that installed Moxi to restore the "
+        "render script in this environment. If the error reports a permission problem, restore "
+        "permission to run the script")
+    assert row.fix_command is None
+
+
+def test_the_sample_render_fails_when_the_command_times_out(monkeypatch):
+    from moxi_statusline import preview
+
+    def expire(argv, *, timeout, **kwargs):
+        raise preview.subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(preview.subprocess, "run", expire)
+    row = doctor.sample_row(floor=10.0)
+    assert row.state == "fail"
+    assert row.detail == "moxi-statusline-render did not finish in 2 s"
+    assert row.problem == "The sample status line render did not finish in time"
+    assert row.fix_words == "Preview the status line again when the machine is quiet"
+    assert row.fix_command == "moxi statusline preview"
 
 
 def test_show_items_with_nothing_behind_them(seen):
@@ -63,8 +100,38 @@ def test_show_items_with_nothing_behind_them(seen):
     assert "beta (no status line segment)" in row.detail
     assert "nosuchmodule (not installed)" in row.detail
     assert "alpha" not in row.detail
+    assert row.detail == (
+        "these items show nothing: beta (no status line segment), nosuchmodule (not installed)")
+    assert row.problem == (
+        "Some status line items name unavailable modules and others name modules with no segment")
+    assert row.fix_words == (
+        "Install or repair modules for the segments you want, then use moxi config set "
+        "statusline show with a TOML list that leaves out the named items that still show nothing")
+    assert row.fix_command is None
+
+
+def test_show_items_whose_modules_have_no_segment(seen):
+    seen.module("beta")
+    row = doctor.show_row(["beta"])
+    assert row.state == "warn"
+    assert row.detail == "these items show nothing: beta (no status line segment)"
     assert row.problem == "Some configured status line items have no segment to display"
-    assert "moxi config set statusline show" in row.fix_words
+    assert row.fix_words == (
+        "Pass the items you want to keep as a TOML list to moxi config set statusline show")
+    assert row.fix_command is None
+
+
+@pytest.mark.parametrize("item", ["nosuchmodule", "beta"])
+def test_show_items_whose_modules_are_unavailable(seen, item):
+    seen.module("beta", module="raise ImportError('cannot import beta')\n")
+    row = doctor.show_row([item])
+    assert row.state == "warn"
+    assert row.detail == f"these items show nothing: {item} (not installed)"
+    assert row.problem == (
+        "Some configured status line items name modules that are missing or cannot load")
+    assert row.fix_words == (
+        "Install missing modules or repair broken ones if they provide segments you want, "
+        "or pass the items you want to keep as a TOML list to moxi config set statusline show")
     assert row.fix_command is None
 
 
