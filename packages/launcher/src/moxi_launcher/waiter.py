@@ -367,8 +367,7 @@ def follow(conn, request_id: str, pid: int, *,
     if own and not cut:
         signal = detail.get("signal")
         until = store.parse_time(ended_at).timestamp()
-        found = jobcap.memory_records(row, until, wait_s=jobcap.KILL_WAIT_S if signal == 9
-                                      else 0, log=log)
+        found = jobcap.memory_records(row, until, wait=signal == 9, log=log)
         detail.update(jobcap.memory_end(row, found, until, signal=signal,
                                        infer=detail.get("unread") is True))
         if detail.get("memory_end") == "own" or jobcap.job_limit_ended(row, detail.get("status")):

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Recognize a launch's own memory kill when the journal records it just after the launch ends.
 - `moxi doctor launcher` suggests a session memory limit and explains how it affects
   the queue when the memory gate is on.
 - Show which launches and queue jobs ended at a memory limit, and list up to three

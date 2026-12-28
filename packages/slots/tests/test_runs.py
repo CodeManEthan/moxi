@@ -74,9 +74,14 @@ def kernel_kill(at, *, pid=PANE_SCOPE.pid, task="codex", cgroup=PANE_SCOPE.cgrou
     ([kernel_kill(PANE_ENDED - 20, pid=23456)], 1, None, True, False, None),
     ([kernel_kill(PANE_ENDED - 1, cap="/user.slice")], None, 9, True, False, GROUP_WORDS),
     ([kernel_kill(PANE_ENDED - 1, cap=None)], None, 9, True, False, GROUP_WORDS),
-    ([kernel_kill(PANE_BEGAN - 1), kernel_kill(PANE_ENDED + 1)],
+    pytest.param([kernel_kill(PANE_ENDED + 1)], None, 9, True, False, OWN_WORDS,
+                 id="journal-stamp-after-end"),
+    pytest.param([kernel_kill(PANE_ENDED + 5.001)], None, 9, True, False, None,
+                 id="journal-stamp-past-grace"),
+    ([kernel_kill(PANE_BEGAN - 1)], None, 9, True, False, None),
+    ([kernel_kill(PANE_ENDED + 1, cgroup=f"{PANE_SCOPE.cgroup}/child")],
      None, 9, True, False, None),
-    ([kernel_kill(PANE_ENDED - 1, cgroup=f"{PANE_SCOPE.cgroup}/child")],
+    ([kernel_kill(PANE_ENDED + 1, pid=23456)],
      None, 9, True, False, None),
     ([], None, 9, False, False, None),
     ([], None, 9, False, True, "ended by the system because memory was short."),
@@ -94,6 +99,7 @@ def test_show_uses_the_panes_own_memory_evidence(
             assert f"--since=@{PANE_BEGAN:.6f}" in args
             assert f"--until=@{PANE_ENDED + 0.999999:.6f}" in args
             return 0, "systemd-oomd killed the scope" if oomd else ""
+        assert f"--until=@{PANE_ENDED + 5:.6f}" in args
         return 0, "\n".join(records)
 
     log = proc.KillLog(journal=journal, platform="linux", stat=stat,
@@ -113,6 +119,42 @@ def test_show_uses_the_panes_own_memory_evidence(
         assert words in out
     else:
         assert "memory" not in out
+
+
+@pytest.mark.parametrize("words", [OWN_WORDS, None], ids=["match", "deadline"])
+def test_slot_retries_the_journal_during_the_grace(tmp_path, monkeypatch, words):
+    stat = tmp_path / "stat"
+    stat.write_text("btime 1000\n")
+    monkeypatch.setattr(runs.time, "time", lambda: PANE_ENDED + 4)
+    age_s = 0.0
+    reads = []
+
+    def journal(*args):
+        if args[:3] == ("-k", "-b", "-n"):
+            return 0, "kernel line"
+        if "--user" in args:
+            return 0, ""
+        reads.append(age_s)
+        lines = [kernel_kill(PANE_ENDED + 1, pid=23456),
+                 kernel_kill(PANE_ENDED + 2, cgroup=f"{PANE_SCOPE.cgroup}/child")]
+        if words is not None and age_s > 0:
+            lines.append(kernel_kill(PANE_ENDED + 3))
+        return 0, "\n".join(lines)
+
+    def sleep(delay_s):
+        nonlocal age_s
+        age_s += delay_s
+
+    log = proc.KillLog(journal=journal, platform="linux", stat=stat,
+                       clock=lambda: age_s, sleeper=sleep)
+    record = Last(PANE_BEGAN, "launcher:job", {"session_id": "session-id"}, run="tok",
+                  ended=RunEnd(PANE_ENDED, None, 9), scope=PANE_SCOPE)
+    assert runs.memory_end_words(record, log=log) == words
+    assert reads[0] == 0
+    if words is None:
+        assert reads[-1] == 1
+    else:
+        assert 0 < reads[-1] < 1
 
 
 THIS_OLD = f"{BOOT}:600"

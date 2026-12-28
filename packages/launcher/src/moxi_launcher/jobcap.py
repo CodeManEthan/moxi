@@ -78,9 +78,11 @@ WAITER_GONE = "waiter-gone"
 #: The exit status a Windows job cap ends every process of its job with once the job
 #: reaches its memory limit (STATUS_NO_MEMORY).
 JOB_MEMORY_EXIT = 0xC0000017
-#: The whole journal read's budget, and the wait for a just-observed SIGKILL's record.
+#: The journal read's budget apart from the wait for a new record.
 JOURNAL_WAIT_S = 2.0
-KILL_WAIT_S = 0.4
+#: The journal stamps when it receives a line, which can be after the process ends.
+MEMORY_END_GRACE_S = 5.0
+MEMORY_JOURNAL_RETRY_S = 0.2
 RECENT_KILL_S = 60
 #: The settings, per kind: the max figure and the swap figure.
 KEYS = {kind: (f"memory.{kind}_max_mib", f"memory.{kind}_swap_mib") for kind in GROUPS}
@@ -304,10 +306,14 @@ def planned_cgroup(made, env: Mapping[str, str]) -> str | None:
     return f"{root.rstrip('/')}/{slices}/{made.unit}"
 
 
-def memory_records(row, until: float, *, wait_s: float = 0,
+def memory_records(row, ended_at: float, *, wait: bool = False,
                    log: proc.KillLog | None = None) -> proc.MemoryKills | None:
-    """The dated kernel records in this launch's scope and the unit's oomd line, from
-    launch start through `until`. None for a launch without a scope or start record."""
+    """The launch's kernel records and the unit's oomd line through `ended_at`.
+
+    The launch's own process gets a grace period for a late kernel record. With
+    `wait`, retry until there is a match or the grace expires. Return None for a
+    launch without a scope or start record.
+    """
     from . import store
 
     cap = cap_of(row)
@@ -318,24 +324,35 @@ def memory_records(row, until: float, *, wait_s: float = 0,
         since = store.parse_time(started_at).timestamp() if started_at else row.pid_started
     except (TypeError, ValueError):
         return None
-    if since is None or since > until or cap.get("pid", row.pid) != row.pid:
+    if since is None or since > ended_at or cap.get("pid", row.pid) != row.pid:
         return None
     cgroup, unit = cap.get("cgroup") or "", cap.get("unit") or ""
     if not (cgroup or unit):
         return None
-    log = log or proc.KillLog(journal=_journal_before(time.monotonic() + JOURNAL_WAIT_S))
+    until = ended_at + MEMORY_END_GRACE_S
+    wait_s = max(0.0, min(MEMORY_END_GRACE_S, until - time.time())) if wait else 0.0
+    log = log or proc.KillLog(journal=_journal_before(time.monotonic() + wait_s + JOURNAL_WAIT_S))
+    deadline = log.clock() + wait_s
 
     def journal(*args: str) -> tuple[int, str]:
         if "--user" in args:
-            args += (f"--since=@{since:.6f}",)
-        if "short-unix" in args:
+            args += (f"--since=@{since:.6f}", f"--until=@{ended_at:.6f}")
+        elif "short-unix" in args:
             args += (f"--until=@{until:.6f}",)
         return log.journal(*args)
 
-    found = proc.memory_kills(cgroup, since, unit=unit, pid=row.pid, wait_s=wait_s,
-                              log=replace(log, journal=journal))
-    return replace(found, kills=tuple(k for k in found.kills if k.at is not None
-                                     and since <= k.at <= until))
+    def is_process(kill: proc.MemoryKill) -> bool:
+        return kill.pid == row.pid and kill.task_memcg == cgroup
+
+    bounded_log = replace(log, journal=journal)
+    while True:
+        found = proc.memory_kills(cgroup, since, unit=unit, log=bounded_log)
+        kills = tuple(k for k in found.kills if k.at is not None and since <= k.at <= until
+                      and (k.at <= ended_at or is_process(k)))
+        left_s = deadline - log.clock()
+        if found.log != "read" or left_s <= 0 or any(is_process(k) for k in kills):
+            return replace(found, kills=kills)
+        log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
 
 
 def _journal_before(deadline: float) -> Callable[..., tuple[int, str]]:
@@ -347,7 +364,7 @@ def _journal_before(deadline: float) -> Callable[..., tuple[int, str]]:
         try:
             answer = subprocess.run(["journalctl", "--no-pager", "--quiet", *args],
                                     capture_output=True, text=True, errors="replace",
-                                    timeout=left_s, stdin=subprocess.DEVNULL)
+                                    timeout=min(left_s, JOURNAL_WAIT_S), stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired:
             return 124, ""
         except OSError:

@@ -79,8 +79,11 @@ BOOT_ID_TIMEOUT_S = 5.0
 WINDOW_S = 120.0
 #: Seconds `journalctl --list-boots` gets.
 JOURNAL_TIMEOUT_S = 10.0
-#: Total time an interactive memory journal read gets.
+#: Time an interactive memory journal read gets apart from the wait for a new record.
 MEMORY_JOURNAL_TIMEOUT_S = 2.0
+#: The journal stamps when it receives a line, which can be after the process ends.
+MEMORY_END_GRACE_S = 5.0
+MEMORY_JOURNAL_RETRY_S = 0.2
 #: The size at which the hooks log moves to `hooks.log.1` and starts again.
 HOOKS_LOG_BYTES = 100_000
 
@@ -393,7 +396,8 @@ def _memory_journal(deadline: float, *args: str) -> tuple[int, str]:
     try:
         done = subprocess.run(["journalctl", "--no-pager", "--quiet", *args],
                               capture_output=True, text=True, errors="replace",
-                              timeout=left_s, stdin=subprocess.DEVNULL)
+                              timeout=min(left_s, MEMORY_JOURNAL_TIMEOUT_S),
+                              stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return 124, ""
     except OSError:
@@ -412,25 +416,32 @@ def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
             or ended.signal not in (None, 9)
             or (ended.signal is None and ended.status is not None)):
         return None
-    # tmux gives pane_dead_time in whole seconds. Include the rest of that second.
-    until = ended.at + 1 if ended.at == int(ended.at) else ended.at
-    deadline = time.monotonic() + MEMORY_JOURNAL_TIMEOUT_S
+    # For oomd, include the rest of the whole second tmux gives as pane_dead_time.
+    oomd_until = ended.at + 1 if ended.at == int(ended.at) else ended.at
+    until = ended.at + MEMORY_END_GRACE_S
+    wait_s = max(0.0, min(MEMORY_END_GRACE_S, until - time.time()))
+    if log is None:
+        journal_deadline = time.monotonic() + wait_s + MEMORY_JOURNAL_TIMEOUT_S
+        log = proc.KillLog(journal=lambda *args: _memory_journal(journal_deadline, *args))
+    deadline = log.clock() + wait_s
 
     def journal(*args: str) -> tuple[int, str]:
         if "--user" in args:
-            args += (f"--since=@{last.at:.6f}",)
-        if "short-unix" in args:
-            args += (f"--until=@{until - 0.000001:.6f}",)
-        if log is not None:
-            return log.journal(*args)
-        return _memory_journal(deadline, *args)
+            args += (f"--since=@{last.at:.6f}", f"--until=@{oomd_until - 0.000001:.6f}")
+        elif "short-unix" in args:
+            args += (f"--until=@{until:.6f}",)
+        return log.journal(*args)
 
-    found = proc.memory_kills(scope.cgroup or "", last.at, unit=scope.unit, pid=scope.pid,
-                              log=replace(log, journal=journal) if log is not None
-                              else proc.KillLog(journal=journal))
-    kill = next((item for item in reversed(found.kills)
-                 if item.pid == scope.pid and item.task_memcg == scope.cgroup
-                 and item.at is not None and last.at <= item.at < until), None)
+    bounded_log = replace(log, journal=journal)
+    while True:
+        found = proc.memory_kills(scope.cgroup or "", last.at, unit=scope.unit, log=bounded_log)
+        kill = next((item for item in reversed(found.kills)
+                     if item.pid == scope.pid and item.task_memcg == scope.cgroup
+                     and item.at is not None and last.at <= item.at <= until), None)
+        left_s = deadline - log.clock()
+        if kill is not None or found.log != "read" or left_s <= 0:
+            break
+        log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
     if kill is not None:
         if kill.cap == "own":
             figure = (f" ({scope.max_mib} MiB and {scope.swap_mib} MiB of swap)"

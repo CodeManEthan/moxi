@@ -505,6 +505,7 @@ def kill_log(tmp_path, *reads, can_read=True, booted_at=BEGAN - 1, unit_line="",
             assert f"--since=@{BEGAN:.6f}" in args
             assert f"--until=@{ENDED_AT:.6f}" in args
             return 0, unit_line
+        assert f"--until=@{ENDED_AT + 5:.6f}" in args
         latest[0] = next(returned, latest[0])
         return 0, latest[0]
 
@@ -528,8 +529,15 @@ def kill_log(tmp_path, *reads, can_read=True, booted_at=BEGAN - 1, unit_line="",
     ([], -9, "ended, signal 9", None),
     ([record(ENDED_AT - 20, pid=456)], 1,
      "ended, exit 1. 20 seconds earlier the system ended codex in it, at its memory limit.", None),
-    ([record(ENDED_AT + 1), record(BEGAN - 1), record(ENDED_AT - 1, scope=SCOPE + "/child")],
+    pytest.param([record(ENDED_AT + 1)], -9,
+                 "ended: it reached its memory limit (5632 MiB and 2560 MiB of swap). "
+                 "Change the limit: moxi config set launcher memory.session_max_mib N", "own",
+                 id="journal-stamp-after-end"),
+    pytest.param([record(ENDED_AT + 5.001)], -9, "ended, signal 9", None,
+                 id="journal-stamp-past-grace"),
+    ([record(BEGAN - 1), record(ENDED_AT + 1, scope=SCOPE + "/child")],
      -9, "ended, signal 9", None),
+    ([record(ENDED_AT + 1, pid=456)], -9, "ended, signal 9", None),
     ([record(ENDED_AT - 1, cap="/user.slice")], -9,
      "ended: the computer ran out of memory. Its own limit wasn't the cause.", "group"),
     ([record(ENDED_AT - 1, cap=None)], -9,
@@ -576,12 +584,26 @@ def test_the_waiter_waits_for_its_process_after_an_earlier_browser_kill(conn, tm
                                                                          monkeypatch):
     begin_record(conn)
     monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(jobcap.time, "time", lambda: ENDED_AT)
     monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
     browser = record(ENDED_AT - 2, task="chrome-headless", pid=456)
-    late = browser + "\n" + record(ENDED_AT - 0.001)
+    child = record(ENDED_AT + 0.2, scope=SCOPE + "/child")
+    wrong_scope = "\n".join((browser, child))
+    late = "\n".join((wrong_scope, record(ENDED_AT + 1)))
     detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9,
-                           log=kill_log(tmp_path, browser, late))
+                           log=kill_log(tmp_path, browser, *[wrong_scope] * 4, late))
     assert detail["cause"] == jobcap.MEMORY
+
+
+def test_the_waiter_stops_retrying_at_the_grace_deadline(conn, tmp_path, monkeypatch):
+    begin_record(conn)
+    monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
+    monkeypatch.setattr(jobcap.time, "time", lambda: ENDED_AT + 4)
+    monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
+    log = kill_log(tmp_path)
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9, log=log)
+    assert "cause" not in detail
+    assert log.clock() == 1
 
 
 @pytest.mark.parametrize(("alive", "killed"), [(False, False), (False, True), (True, False)])
