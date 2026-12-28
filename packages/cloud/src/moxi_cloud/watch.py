@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import git, notesedits, notessession, notestree, session
+from . import git, notesedits, notesgate, notessession, notestree, session
 from .notestree import BRANCH_PREFIX
 
 SPEC_PREFIX = "cloud/notes-watch."
@@ -670,6 +670,9 @@ def _retire(env, state: dict, key: str) -> None:
     tree that went with the clone leaves a row only when something in it wasn't pushed.
     When the tree can't be read or written it raises, and the row stays as it is."""
     info = state["clones"][key]
+    common_dir = (info.get("push_gate") or {}).get("common_dir")
+    if common_dir and (repo := _repo_api()) is not None:
+        notesgate.forget_gone(common_dir, repo)
     tree = notestree.find(_tree_path(env, info)) if info.get("id") else None
     if tree is not None:
         reader = notesedits.Clone(tree.path)
@@ -767,10 +770,20 @@ def _has_lock(info: dict) -> bool:
 
 
 def _pass_clone(env, state: dict, key: str, item: _Item, *, look: bool, wait_s: float,
-                **how) -> None:
+                last: bool, **how) -> None:
     """One clone's part of a pass: with `look`, a look at it, tried again for `wait_s` while
     none counts; then its tree is saved."""
     info = state["clones"][key]
+    gate = info.get("push_gate") or {}
+    now = time.time()
+    if not last and (not gate or not 0 <= now - gate["at"] < PUSH_RETRY_S):
+        repo = _repo_api()
+        if repo is None:
+            lines, common_dir = ["moxi-repo can't load. Update it to check pushes."], None
+        else:
+            lines, common_dir = notesgate.registration(info["path"], repo)
+        info["push_gate"] = {"at": now, "lines": lines,
+                             "common_dir": common_dir or gate.get("common_dir")}
     default_ref = _known_default(info["path"], info)
     if default_ref is None:
         return
@@ -824,7 +837,7 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     if not modules.available("repo"):
         missing = "repo is not installed"
     elif not modules.available("secrets"):
-        missing = "secrets is not installed"
+        missing = "secrets is not installed, so pushes from watched clones can't be checked"
     if missing:
         state["off_reason"] = missing
         state["watching"] = 0
@@ -867,7 +880,7 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
             try:
                 if kind == "clones":
                     _pass_clone(env, state, key, items[key], look=commit,
-                                wait_s=0 if settle else LAST_LOOK_S, **how)
+                                wait_s=0 if settle else LAST_LOOK_S, last=last, **how)
                 else:
                     _save_retired(env, state, key, **how)
             except _CANT_SAY as exc:
@@ -1129,6 +1142,8 @@ def _of_row(info: dict) -> list[Said]:
 def _of_clone(info: dict) -> list[Said]:
     """What the looks at a clone that stands met."""
     path, out = info["path"], []
+    out.extend(Said(f"{path}: {line}", warns=True)
+               for line in (info.get("push_gate") or {}).get("lines", ()))
     looked = info.get("looked_at") or info.get("seen_at") or 0
     if _is_past(looked, WAIT_WARN_S):
         why = f": {info['look_why']}" if info.get("look_why") else ""

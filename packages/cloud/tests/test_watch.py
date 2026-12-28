@@ -23,6 +23,7 @@ from moxi import files, modules, paths
 from moxi import git as core_git
 
 from moxi_cloud import cli, doctor, marker, notesedits, notestree, session, watch
+from moxi_cloud.gitpieces import NOTES_GATE
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 posix_stop = pytest.mark.skipif(
@@ -513,6 +514,101 @@ def test_a_retry_leaves_a_held_file_behind(tmp_path, clock):
     assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
     assert [(held["path"], held["rule"]) for held in info["held"]] == [
         ("notes/held.md", "dropped: credentials/github-pat")]
+
+
+def test_the_row_warns_where_git_runs_no_gate(tmp_path, monkeypatch):
+    repo = modules.load("repo", interface=1).api
+    bare, clone = export(tmp_path)
+    hooks_dir = tmp_path / "outside-hooks"
+    hooks_dir.mkdir()
+    git("config", "core.hooksPath", str(hooks_dir), cwd=clone)
+    repo.add(clone, mode="shim")
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    watch.one_pass(cwd=str(clone))
+
+    write(clone, "agent.md", token())
+    commit(clone)
+    git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert remote_text(bare, "agent.md", "agent") == token()
+
+    lines = [line.text for line in watch.report() if line.warns]
+    assert any(str(clone) in line and "Git doesn't run the notes push gate" in line
+               and "pre-push" in line for line in lines), lines
+
+
+def test_the_shim_keeps_the_existing_hook_and_covers_linked_trees(tmp_path):
+    repo = modules.load("repo", interface=1).api
+    bare, clone = export(tmp_path)
+    repo.add(clone, mode="shim")
+    hook(clone, "pre-push", "echo existing-hook >&2; exit 1")
+    watch.one_pass(cwd=str(clone))
+    linked_dir = tmp_path / "linked"
+    git("worktree", "add", "-qb", "agent", str(linked_dir), cwd=clone)
+    write(linked_dir, "two.md")
+    commit(linked_dir)
+
+    status, = repo.status(linked_dir)
+    assert status["events"]["pre-push"]["via"] == "shim"
+    assert NOTES_GATE in status["events"]["pre-push"]["pieces"]
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "agent", cwd=linked_dir)
+    assert b"existing-hook" in refused.value.stderr
+    assert not git("branch", "--list", "agent", cwd=bare)
+
+
+def test_the_gate_is_replaced_or_repaired_but_stays_disabled(tmp_path, clock, monkeypatch):
+    repo = modules.load("repo", interface=1).api
+    _, clone = export(tmp_path)
+    repo.add(clone, mode="shim")
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    watch.one_pass(cwd=str(clone))
+    repo.remove(clone, NOTES_GATE)
+    watch.one_pass(cwd=str(clone))
+    assert not repo.status(clone)[0]["pieces"]
+
+    clock.at += 61
+    watch.one_pass(cwd=str(clone))
+    shim = clone / ".git" / "hooks" / "pre-push"
+    assert shim.exists()
+    shim.unlink()
+    clock.at += 61
+    watch.one_pass(cwd=str(clone))
+    assert shim.exists()
+
+    repo.disable(clone, NOTES_GATE)
+    clock.at += 61
+    watch.one_pass(cwd=str(clone))
+    assert not repo.status(clone)[0]["pieces"][0]["enabled"]
+    assert any(str(clone) in line.text and "gate is disabled" in line.text
+               for line in watch.report() if line.warns)
+
+
+def test_the_watcher_saves_on_older_repo_and_warns(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    load = modules.load
+
+    def older(name, *, interface=None):
+        if name == "repo" and interface == 6:
+            return types.SimpleNamespace(ok=False)
+        return load(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", older)
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    write(clone, "two.md")
+    watch.one_pass(cwd=str(clone))
+    assert "notes/two.md" in on_remote(bare)
+    assert any(str(clone) in line.text and "moxi-repo is too old" in line.text
+               for line in watch.report() if line.warns)
+
+
+def test_the_index_of_a_gone_clone_is_removed(tmp_path):
+    repo = modules.load("repo", interface=1).api
+    _, clone = export(tmp_path)
+    watch.one_pass(cwd=str(clone))
+    assert repo.indexed_at(clone)
+    shutil.rmtree(clone)
+    watch.one_pass(cwd=str(tmp_path))
+    assert not repo.indexed_at(clone)
 
 
 def headless(clone):
