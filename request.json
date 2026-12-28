@@ -1,0 +1,20 @@
+{
+  "name": "qk-pick-try1-1",
+  "commit": "75d67a74a01aa73e78164a94fd0b90d232584428",
+  "system": "windows",
+  "jobs": [
+    {
+      "name": "part-a",
+      "limit_minutes": 21,
+      "steps": [
+        {
+          "package": "turns",
+          "files": [
+            "tests/test_install_choices.py"
+          ],
+          "workers": 4
+        }
+      ]
+    }
+  ]
+}

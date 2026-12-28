@@ -1,9 +1,0 @@
-{
-  "extends": "../../../tools/web/tsconfig.base.json",
-  "compilerOptions": {
-    "allowImportingTsExtensions": true,
-    "module": "esnext",
-    "resolveJsonModule": true
-  },
-  "include": ["src"]
-}
