@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The start line's listener no longer imports the whole notes API before its first line,
+  so a session's start loads the resolver and the settings alone and takes less time.
 - The push gate reads whole files, commit messages and new names through repo's shared
   scanner.
 - Notes asks before taking over an occupied notes folder on the first interactive
