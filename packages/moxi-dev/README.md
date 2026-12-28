@@ -216,8 +216,7 @@ refuses a mark with no reason and a mark on a line it would not refuse.
 The machine-text step refuses text that holds on one machine only. It reads every file
 git lists (tracked, or untracked and not ignored) that is UTF-8 text, every line of it,
 comments included, but `.github/`, the core's vendored code, each package's built page
-folder, `uv.lock` and `package-lock.json`, the file `RENAME_TABLE` names (no step or tool
-reads it), the allow and path lists
+folder, `uv.lock` and `package-lock.json`, the allow and path lists
 (`.residue-allow`, `.refs-allow`, `.secrets-allow`, `.public-paths`) and LICENSE files.
 A file under a package is a test when a directory below the package is named `tests` or
 `test`, or its name is `conftest.py`, starts with `test_` or holds `.test.`. It refuses:

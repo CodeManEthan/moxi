@@ -707,11 +707,6 @@ def test_another_github_path_picks_nothing(dev_repo):
     assert picked(dev_repo) == []
 
 
-def test_the_rename_table_picks_the_check_alone(dev_repo):
-    commit_file(dev_repo, "packages/moxi-dev/renames.tsv", "a\tb\n")
-    assert picked(dev_repo) == ["moxi-dev"]
-
-
 def test_no_change_picks_nothing(repo):
     assert picked(repo) == []
 
@@ -921,7 +916,6 @@ PICK_TABLE = [
     (["a-root-file-no-table-lists.txt"], EVERY, EVERY),
     (["packages/moxi/src/moxi/x.py"], ["moxi"], closure_of(["moxi"])),
     (["packages/moxi-dev/src/moxi_dev/x.py"], ["moxi-dev"], EVERY),
-    (["packages/moxi-dev/renames.tsv"], ["moxi-dev"], ["moxi-dev"]),
     (["packages/ui/src/moxi_ui/web/build-stamp.txt"], [], closure_of(["ui"])),
     (["README.md"], ["memory"], closure_of(["memory"])),
     ([".github/workflows/queue.yml"], ["moxi-dev"], ["moxi-dev"]),
@@ -2449,30 +2443,7 @@ def test_on_windows_every_step_runs_the_environments_programs_from_scripts(
         assert env["PATH"].split(os.pathsep)[0] == str(scripts)
 
 
-# --- `CHECK_TABLE`: in the tree, read by no step ----------------------------------------
-
-TABLE_HEAD = "# package\tpath\tscope\tkind\told\tnew\n"
-X = "packages/sessions/src/moxi_sessions/x.py"
-
-
-def with_table_row(repo, files, row):
-    """Commit `files` and `check.CHECK_TABLE` holding one row (path, scope, kind, old,
-    new) that the tree does not follow."""
-    for rel, text in files.items():
-        path = repo / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    commit_file(repo, check.CHECK_TABLE, TABLE_HEAD + "\t".join(("p", *row)) + "\n")
-
-
-def test_a_table_row_the_tree_does_not_follow_fails_no_step(repo, capsys):
-    with_table_row(repo, {X: "old = 1\n"}, (X, "-", "name", "old", "fresh"))
-    result = run_check(repo, Runs(), static=True)
-    assert result.code == 0, result.line()
-    assert "renames" not in result.line() and LINE.match(result.line())
-    assert "renames" not in capsys.readouterr().out
-    assert (repo / X).read_text() == "old = 1\n"
-
+# --- --only names no renames step ---------------------------------------------------------
 
 def test_only_takes_no_renames_step(repo, monkeypatch, capsys):
     monkeypatch.chdir(repo)
