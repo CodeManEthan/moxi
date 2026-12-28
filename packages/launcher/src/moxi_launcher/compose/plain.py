@@ -49,9 +49,11 @@ pass on (`passthrough`) and the environment names taken out of the child's
    (`CompactionKey`), since the harness would refuse the run for the clash. A mode with
    no control launches as before, and `compose()` adds its warning.
 8. **Environment.** The request stamp and the option rows' stamps (`common.stamps`, with
-   no turns), then the control's names, then in a slot the catalog's `trust_env`, which
-   trusts the folder for that launch alone and goes in the launch record's `trust` with a
-   line for `preview`. `Composition.unset_env` holds the file's
+   no turns), then the control's names, then the catalog's `trust_env` for a plain
+   launch outside ACP. It trusts the folder for that launch and goes in the launch
+   record's `trust` with a line for `preview`. When Grok's record leaves the decision
+   to Grok, the record, preview and launch warnings carry that reason, and
+   `Composition.unset_env` takes out the `trust_env` names. It also holds the file's
    `env_remove`, which `common.child_env` drops after the scrub, less the API key a run
    keeps (`Context.own_key`): such a launch warns that it bills the key and records it.
 9. **Sizes.** `common.check_sizes`, as every composer.
@@ -356,7 +358,7 @@ def guard_warnings(points: Mapping[str, object] | None) -> tuple[str, ...]:
 
 
 def trust_env_line(cat: catalog.Catalog) -> str:
-    """The launch record's and `preview`'s line for a slot launch's `trust_env`."""
+    """The launch record's and `preview`'s line when a plain launch sets `trust_env`."""
     words = ", ".join(f"{name}={value}" for name, value in cat.trust_env.items())
     return (f"{words} for this launch: {cat.command} trusts the folder without asking and "
             f"nothing is written; any {cat.command} started from the session's shell "
@@ -553,11 +555,16 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                                    if ctx.git_dirs is not None
                                    else {"line": ctx.git_line})
         recorded["trust"] = trust_record
-    if target == "slot" and cat.trust_env:
-        env.update(cat.trust_env)
+    unset_env = tuple(name for name in cat.env_remove if name != ctx.own_key)
+    if cat.trust_env:
         trust_record = dict(recorded.get("trust") or {})
-        line = trust_env_line(cat)
-        trust_record["env"] = dict(cat.trust_env)
+        line = ctx.grok_trust_hold
+        if line is None:
+            env.update(cat.trust_env)
+            trust_record["env"] = dict(cat.trust_env)
+            line = trust_env_line(cat)
+        else:
+            unset_env += tuple(cat.trust_env)
         trust_record["line"] = f"{trust_record['line']}; {line}" \
             if trust_record.get("line") else line
         recorded["trust"] = trust_record
@@ -567,10 +574,10 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                        env=env, values=recorded, prompt=prompt, brief=ctx.brief,
                        brief_file=brief_file, instructions_file=seat_file,
                        not_applied=fit.not_applied,
-                       unset_env=tuple(name for name in cat.env_remove
-                                       if name != ctx.own_key),
+                       unset_env=unset_env,
                        warnings=(*(() if ctx.own_key is None else (own_key.LINE,)),
-                                 *guard_warnings(ctx.grok_points)),
+                                 *guard_warnings(ctx.grok_points),
+                                 *((ctx.grok_trust_hold,) if ctx.grok_trust_hold else ())),
                        compaction_controlled=control is not None)
 
 

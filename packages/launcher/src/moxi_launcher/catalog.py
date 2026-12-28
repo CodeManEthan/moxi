@@ -97,9 +97,9 @@ and `COMMANDS` are read from them. Its other fields, each optional:
                  `[defaults] extra_flags` is left out of the harness's launches
     env_remove   environment names taken out of the child's environment, after the scrub
     trust_env    a plain harness's table of environment names and values that trust a
-                 slot launch's folder for that launch alone, set only in a slot (Grok's
-                 `GROK_FOLDER_TRUST = "0"`); a terminal, headless or ACP launch never sets
-                 them
+                 folder for one launch, outside ACP (Grok's `GROK_FOLDER_TRUST = "0"`).
+                 Where the launch leaves trust to the harness, it removes these names
+                 from the caller's environment
     search       `[catalog.search]`: per system (`linux`, `macos`, `windows`), the folders
                  the harness's own installers use, tried in order after `PATH` for a
                  launch or a sign-in read asked from another machine (`targets.locate`)
@@ -1626,7 +1626,7 @@ class Catalog:
     `passthrough`, whether unknown flags pass on; `reach`, the path-list row that takes
     folders the launcher tells a plain harness it may write;
     `env_remove`, the names taken out of the child's environment; `trust_env`, the names
-    and values a plain harness's slot launch sets to trust its folder; `search`, per system,
+    and values a plain launch outside ACP can set to trust its folder; `search`, per system,
     the folders its installers use; `background_stop_line`, the compiled pattern of the
     line it logs when it stops background work at its run's end; `signin`, how its
     sign-in is read; `traits`, what the launcher does with its launched session

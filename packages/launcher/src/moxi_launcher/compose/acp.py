@@ -279,6 +279,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
         else KEPT_ENV.get(harness, frozenset())
     unset = tuple(name for name in cat.env_remove
                   if name not in env and name not in kept_env and name != ctx.own_key)
+    unset += tuple(cat.trust_env)
     return Composition(harness=harness, mode=MODE, target=TARGET, argv=tuple(argv),
                        env=env, values=recorded, prompt=None, first=text,
                        brief=ctx.brief, instructions_file=instructions_file,

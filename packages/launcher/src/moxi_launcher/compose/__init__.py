@@ -20,7 +20,8 @@ from its models cache, the skills a launch with a `skills` row would see
 folder, turns' Codex host and OpenCode host, for a Claude launch without comms and for a Pi launch,
 turns' launch additions, which write nothing, for a headless Pi launch with turns,
 whether turns can serve its endpoint here (`pi_leg`), and for a Grok launch that isn't
-over ACP, whether turns' Grok hook judges its calls (`grok_points`).
+over ACP, whether turns' Grok hook judges its calls (`grok_points`) and whether
+Grok's trust record leaves folder trust to Grok (`grok_trust`).
 
 A launch on a memory snapshot (`memory_seat`) is planned here, reading only: its seat's
 stamps go with the option rows', and it is composed in the seat's folder while its values
@@ -52,8 +53,8 @@ from moxi import modules as moxi_modules
 from moxi import paths
 from moxi.paths import Layout
 
-from .. import (catalog, codex_trust, first, folder_trust, handoffs, identity, memory_seat,
-                own_key, presets, scratch, settings, skills, slots, start_text,
+from .. import (catalog, codex_trust, first, folder_trust, grok_trust, handoffs, identity,
+                memory_seat, own_key, presets, scratch, settings, skills, slots, start_text,
                 store)
 from .. import named_terminal
 from . import acp, claude, codex, common, opencode, pi, plain
@@ -316,9 +317,13 @@ def context(values: Mapping[str, object], *, request_id: str,
     if harness == "pi" and "turns" in links and values.get("target") == "headless":
         pi_leg = pi_leg_available()
     grok_guards = None
+    grok_hold = None
     if harness == "grok" and not acp_launch:
         # Grok's links leave turns out, so turns is asked whatever they say.
-        grok_guards = grok_points(scrub(launch_env, moxi_modules.session_env()))
+        grok_env = scrub(launch_env, moxi_modules.session_env())
+        grok_guards = grok_points(grok_env)
+        grok_hold = grok_trust.hold_line(
+            str(seat.seat_dir if seat is not None else values.get("cwd") or ""), grok_env)
 
     return Context(request_id=request_id, session_id=session_id, mode=mode, actor=who,
                    modules=links, chosen=frozenset(chosen), project_key=project_key,
@@ -361,7 +366,7 @@ def context(values: Mapping[str, object], *, request_id: str,
                    comms_acp=(presets.comms_acp_flags(comms_api)
                               if comms and acp_launch else None),
                    launch_scratch_dir=launch_scratch_dir, codex_config=codex_config,
-                   pi_leg=pi_leg, grok_points=grok_guards, seat=seat,
+                   pi_leg=pi_leg, grok_points=grok_guards, grok_trust_hold=grok_hold, seat=seat,
                    **dict(replay or {}))
 
 
