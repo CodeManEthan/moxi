@@ -627,7 +627,8 @@ def _write_instructions(launch: Launch, env: dict, roster=None) -> None:
     from .codex import fetch_roster, wrapper_layer_one
 
     info = roster if roster is not None else fetch_roster()
-    text = wrapper_layer_one(info, launch.comms_path, directors=launch.agent.directors,
+    text = wrapper_layer_one(info, launch.comms_path, self_q=launch.agent.qualified,
+                             directors=launch.agent.directors,
                              policy_directors=launch.agent.policy_directors,
                              form=layer_one_form(env), path_class=launch.comms_path_class)
     launch.write_instructions(instructions_text(text, launch.caller_instructions))

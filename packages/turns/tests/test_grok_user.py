@@ -28,6 +28,13 @@ from moxi_turns.guards.run import GuardRunner
 
 ME = __name__
 RM = "cd build && rm -rf *"
+
+
+def _remedy(row, problem, words, command="moxi install turns"):
+    """The row's sentence, and the command when one repairs it."""
+    whole = words if command is None else f"{words}. Run: {command}"
+    assert (row.problem, row.fix_words, row.fix_command, row.fix) == (
+        problem, words, command, whole), row
 #: The length of the long path each refusal has to name whole.
 LONG_PATH = 120
 POSIX = pytest.mark.skipif(os.name == "nt", reason="the POSIX script runs under sh")
@@ -230,7 +237,8 @@ def test_the_ceiling_on_with_the_old_hook_is_named_as_left_out(turns_env, tmp_pa
     with_grok(monkeypatch, fake_grok(tmp_path, inspect_answer(env)))
     row = grok_user.row(env)
     assert row.state == "fail" and "usage.ceiling (*)" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Turns' Grok hook leaves out tools that guards cover, so calls to them run unguarded",
+            "Install turns again so its Grok hook covers every guarded tool")
 
 
 @pytest.mark.parametrize(("match", "tool", "selected"), [
@@ -860,7 +868,8 @@ def test_placing_twice_changes_nothing_and_leaves_other_files(tmp_path):
     stamps = {p: p.stat().st_mtime_ns for p in (base / "hooks").iterdir()}
     second = grok_user.place(env, ping="/p/ping")
     assert first.startswith("placed") and second.startswith("turns' Grok guards hook is in")
-    assert grok_user.TRUST_LINE in first and grok_user.TRUST_LINE in second
+    notice = "When you run grok by hand, it asks once in each new folder whether you trust it"
+    assert first.endswith(notice) and second.endswith(notice)
     assert {p: p.stat().st_mtime_ns for p in (base / "hooks").iterdir()} == stamps
     after = files_of(base)
     assert {k: v for k, v in after.items()
@@ -1049,13 +1058,15 @@ def test_the_row_passes_when_grok_lists_the_current_hook(placed, tmp_path, monke
     assert "/hooks" in row.detail and grok_user.UNSEEN in row.detail
 
 
-@POSIX
-def test_the_row_fails_when_a_file_is_missing(placed, tmp_path, monkeypatch):
-    with_grok(monkeypatch, fake_grok(tmp_path, inspect_answer(placed)))
-    grok_user.script_path(placed).unlink()
+@pytest.mark.parametrize("missing", [grok_user.hook_path, grok_user.script_path])
+def test_the_row_fails_when_a_file_is_missing(placed, monkeypatch, missing):
+    with_grok(monkeypatch, "stand-in-grok")
+    path = missing(placed)
+    path.unlink()
     row = grok_user.row(placed)
-    assert row.state == "fail" and "moxi-turns.sh" in row.detail
-    assert row.fix == "moxi install turns"
+    assert row.state == "fail" and str(path) in row.detail
+    _remedy(row, "Turns' Grok hook or its script is missing, so Grok runs every call unguarded",
+            "Install turns again so it places the Grok hook; if Grok has never run here, run grok once first")
 
 
 @POSIX
@@ -1063,7 +1074,8 @@ def test_the_row_fails_when_grok_doesnt_list_it(placed, tmp_path, monkeypatch):
     with_grok(monkeypatch, fake_grok(tmp_path, {"hooks": []}))
     row = grok_user.row(placed)
     assert row.state == "fail" and "doesn't list" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Grok does not list turns' hook, so every call runs unguarded",
+            "Install turns again so it places the Grok hook")
 
 
 @POSIX
@@ -1078,6 +1090,8 @@ def test_the_row_fails_naming_the_tools_of_a_guard_on_it_doesnt_name(
     row = grok_user.row(placed)
     assert row.state == "fail"
     assert "turns.removal (run_terminal_command, monitor, Shell)" in row.detail
+    _remedy(row, "Turns' Grok hook leaves out tools that guards cover, so calls to them run unguarded",
+            "Install turns again so its Grok hook covers every guarded tool")
 
 
 @POSIX
@@ -1087,7 +1101,45 @@ def test_the_row_warns_when_the_hook_is_out_of_date(placed, tmp_path, monkeypatc
     with_grok(monkeypatch, fake_grok(tmp_path, inspect_answer(placed)))
     row = grok_user.row(placed)
     assert row.state == "warn" and "out of date" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Turns' Grok hook files are out of date",
+            "Install turns again so it rewrites the Grok hook")
+
+
+@pytest.mark.parametrize("grok_answers", [True, False])
+def test_the_row_distinguishes_an_unknown_hook_version_from_stale_files(
+        placed, monkeypatch, grok_answers):
+    with_grok(monkeypatch, "stand-in-grok")
+
+    def missing_ping():
+        raise FileNotFoundError("no ping in this install")
+
+    def inspect(program, **kwargs):
+        if not grok_answers:
+            raise grok_user.GrokHookError("no inspect result")
+        return inspect_answer(placed)
+
+    monkeypatch.setattr(grok_user, "ping_path", missing_ping)
+    monkeypatch.setattr(grok_user, "inspect", inspect)
+    row = grok_user.row(placed)
+    assert row.state == "warn" and "no ping in this install" in row.detail
+    if grok_answers:
+        problem = "Turns could not tell whether its Grok hook files are up to date"
+    else:
+        assert "could not ask Grok" in row.detail
+        problem = ("Grok could not be asked, and turns could not tell whether its hook "
+                   "files are up to date")
+    _remedy(row, problem, "Fix what the details name, then install turns again", command=None)
+
+
+def test_the_row_still_offers_install_when_grok_cannot_answer_but_the_files_are_stale(
+        placed, monkeypatch, tmp_path):
+    with_grok(monkeypatch, str(tmp_path / "gone" / "grok"))
+    script = grok_user.script_path(placed)
+    script.write_bytes(script.read_bytes() + b"\n")
+    row = grok_user.row(placed)
+    assert row.state == "warn" and "out of date" in row.detail
+    _remedy(row, "Grok could not be asked and the hook files are out of date",
+            "Install turns again so it rewrites the Grok hook")
 
 
 @POSIX
@@ -1096,6 +1148,9 @@ def test_the_row_fails_under_a_managed_hooks_only_policy(placed, tmp_path, monke
     row = grok_user.row(placed)
     assert row.state == "fail" and "/etc/grok/req.toml" in row.detail
     assert "no install fixes it" in row.detail
+    _remedy(row, "A policy lets Grok run managed hooks only, so turns' hook never runs",
+            "Ask whoever manages that policy to allow hooks other than managed ones",
+            command=None)
 
 
 @POSIX
@@ -1107,11 +1162,16 @@ def test_a_grok_that_hangs_prints_no_json_or_fails_never_raises(placed, tmp_path
     row = grok_user.row(placed, timeout_s=1.0)
     assert time.monotonic() - t0 < 10
     assert row.state == "warn" and "could not ask Grok" in row.detail
+    _remedy(row, "Grok could not be asked whether it lists turns' hook",
+            "Try the turns checks again", command="moxi doctor turns")
 
 
 def test_a_grok_that_isnt_there_never_raises(placed, monkeypatch, tmp_path):
     with_grok(monkeypatch, str(tmp_path / "gone" / "grok"))
-    assert grok_user.row(placed).state == "warn"
+    row = grok_user.row(placed)
+    assert row.state == "warn"
+    _remedy(row, "Grok could not be asked whether it lists turns' hook",
+            "Try the turns checks again", command="moxi doctor turns")
 
 
 @POSIX
@@ -1124,7 +1184,56 @@ def test_the_run_row_runs_the_hook_and_fails_with_its_own_line(placed, tmp_path,
     grok_user.place(placed, ping=str(tmp_path / "no-ping"))
     row = grok_user.run_row(placed)
     assert row.state == "fail" and "goes on unchecked" in row.detail
-    assert row.fix == "moxi install turns"
+    _remedy(row, "Turns' Grok hook could not run its guards, so calls go on unchecked",
+            "Install turns again so it rewrites the Grok hook")
+
+
+def test_the_run_row_suggests_retrying_after_a_timeout(placed, monkeypatch):
+    with_grok(monkeypatch, "stand-in-grok")
+
+    def timed_out(*args, **kwargs):
+        raise subprocess.TimeoutExpired("stand-in-grok", grok_user.TIMEOUT_S)
+
+    monkeypatch.setattr(grok_user, "run_hook", timed_out)
+    row = grok_user.run_row(placed)
+    assert row.state == "fail" and "did not end within" in row.detail
+    _remedy(row, "Turns' Grok hook did not finish in time, so calls can go on unchecked",
+            "Try the turns checks again", command="moxi doctor turns")
+
+
+def test_the_run_row_names_a_hook_file_that_cannot_be_run(placed, monkeypatch):
+    with_grok(monkeypatch, "stand-in-grok")
+    grok_user.hook_path(placed).write_text("not json")
+    row = grok_user.run_row(placed)
+    assert row.state == "fail" and "doesn't hold turns' hook" in row.detail
+    _remedy(row, "Turns found no hook it can run in its Grok hook file",
+            "Install turns again so it rewrites the Grok hook")
+
+
+def test_the_run_row_names_a_hook_that_cannot_start(placed, monkeypatch):
+    with_grok(monkeypatch, "stand-in-grok")
+
+    def no_start(*args, **kwargs):
+        raise OSError("could not start the program")
+
+    monkeypatch.setattr(grok_user, "run_hook", no_start)
+    row = grok_user.run_row(placed)
+    assert row.state == "fail" and "can't be run" in row.detail
+    _remedy(row, "Turns' Grok hook could not be started, so calls can go on unchecked",
+            "Install turns again so it rewrites the Grok hook")
+
+
+@pytest.mark.parametrize(("stderr", "problem"), [
+    ("call refused", "Turns' Grok hook refuses calls, because its guards cannot run"),
+    ("script error", "Turns' Grok hook ended with an error, so Grok may refuse calls or run them unchecked"),
+])
+def test_the_run_row_reports_a_hook_that_exits_with_an_error(placed, monkeypatch, stderr, problem):
+    with_grok(monkeypatch, "stand-in-grok")
+    monkeypatch.setattr(grok_user, "run_hook", lambda *args, **kwargs:
+                        subprocess.CompletedProcess(["stand-in-grok"], 2, "", stderr))
+    row = grok_user.run_row(placed)
+    assert row.state == "fail" and f"ended with 2: {stderr}" in row.detail
+    _remedy(row, problem, "Install turns again so it rewrites the Grok hook")
 
 
 def test_the_doctor_shows_the_rows_after_pis_and_counts_grok_in_the_guard_rows():

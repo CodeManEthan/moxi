@@ -1428,9 +1428,10 @@ export class UsagePage extends LitElement {
     const lead = frame.leading.lead;
     const limits = this.#limits;
     if (lead === null || limits === null) return null;
-    const readings = this.#readings?.value ?? null;
+    const direct = lead.source === "claude-usage";
+    const readings = direct ? null : this.#readings?.value ?? null;
     const now = limits.now();
-    const ref = this.#leadWindow?.value?.readings?.last.session ?? null;
+    const ref = direct ? null : this.#leadWindow?.value?.readings?.last.session ?? null;
     const reader = ref === null ? null : sessionName(ref, today, times, launchOf(this.#running(), ref)).name;
     const head = headModel({ lead, recentMinutes: readings?.recent_minutes ?? null, reader, now, today: frame.today }, times);
     const offered = basesOffered(readings);

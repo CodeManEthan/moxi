@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The usage-point floor counts a current Claude answer of no window as 100 points left
+  before the job's predicted share. The connector and Usage page explain the absence,
+  and `moxi doctor usage` counts direct answers when it lists the windows read.
+
 - Usage can read an idle Claude account's 5-hour and weekly limits on installs without
   turns.
 

@@ -41,7 +41,8 @@ EXTENSION_SUBDIR = ("extensions", "moxi-turns")
 PLACED_FILE = "index.ts"
 #: The doctor row's name.
 ROW = "Pi placed extension"
-_FIX = "moxi install turns"
+#: The command that places the extension again, as the words of a row's fix.
+_INSTALL = ["moxi", "install", "turns"]
 #: The line setup says when it skips Pi's step.
 SKIPPED = ("Pi is not installed; skipped its extension. Run moxi install turns again once "
            "Pi is installed to place it.")
@@ -154,25 +155,60 @@ def row(env: Mapping[str, str] | None = None):
     try:
         target_dir = extension_dir(env)
     except LookupError as exc:
-        return Row(MODULE, ROW, "fail", f"Pi's agent folder can't be found: {exc}")
+        return Row(MODULE, ROW, "fail", f"Pi's agent folder can't be found: {exc}",
+                   problem="Pi's agent folder cannot be found, so the extension cannot "
+                   "be placed")
     target = target_dir / PLACED_FILE
     placed = plugin_place.read_bytes(target)
     if placed is None:
         return Row(MODULE, ROW, "fail", f"turns' extension is missing from {target_dir}: "
                    "Pi runs hand-typed sessions without turns' guards (a Moxi launch still "
-                   "loads it with -e)", _FIX)
+                   "loads it with -e)",
+                   problem="Turns' Pi extension is missing or cannot be read, so a "
+                   "hand-typed Pi run has no guards",
+                   fix_words="Install turns again so it places the Pi extension",
+                   fix_command=_INSTALL)
     if placed != pi_endpoint.extension_path().read_bytes():
         return Row(MODULE, ROW, "fail", f"{target} differs from the extension this turns "
-                   "ships", _FIX)
+                   "ships",
+                   problem="The placed Pi extension is not the copy this turns ships",
+                   fix_words="Install turns again so it replaces the Pi extension",
+                   fix_command=_INSTALL)
     settings_path = target_dir / pi_endpoint.SETTINGS_FILE
     failed, warns = plugin_place.settings_checks(
         settings_path, plugin_place.read_json(settings_path), key="endpoint",
         noun="endpoint command", unguarded=_UNGUARDED, here=lambda: _endpoint_here(env),
         record=str(seen.record_path(env)), absolute=True)
     if failed is not None:
-        return Row(MODULE, ROW, "fail", failed, _FIX)
+        if "isn't there" in failed:
+            return Row(MODULE, ROW, "fail", failed,
+                       problem="The program turns' Pi extension starts is not there, "
+                       "so a hand-typed Pi run goes without turns",
+                       fix_words="Install turns again so its Pi extension starts the "
+                       "right program; if claude.endpoint is set, correct it first",
+                       fix_command=_INSTALL)
+        return Row(MODULE, ROW, "fail", failed,
+                   problem="Turns' Pi extension has no program to start, so a hand-typed "
+                   "Pi run goes without turns",
+                   fix_words="Install turns again so its Pi extension starts the right program",
+                   fix_command=_INSTALL)
     if warns:
-        return Row(MODULE, ROW, "warn", "; ".join(warns), _FIX)
+        other_command = any(item.startswith("its settings name another environment")
+                            for item in warns)
+        other_record = any(item.startswith("its settings name another record")
+                           for item in warns)
+        if other_command and other_record:
+            problem = "The settings of turns' Pi extension do not match this install of turns"
+        elif other_command:
+            problem = "Turns' Pi extension starts a different command than this install of turns would"
+        else:
+            problem = ("Turns' Pi extension does not name the file where turns notes "
+                       "which guards are on")
+        return Row(MODULE, ROW, "warn", "; ".join(warns),
+                   problem=problem,
+                   fix_words="Install turns again so it rewrites the Pi extension "
+                   "settings",
+                   fix_command=_INSTALL)
     return Row(MODULE, ROW, "ok", f"in {target_dir}; every Pi run loads it but one started "
                "with --no-extensions")
 

@@ -8,7 +8,7 @@ line of doc and, for a few, the one variable that overrides it for one process:
 
     [local]
     record      = "/var/lib/.../comms.db"   # empty: STATE/comms/comms.db
-    retain_days = 90                        # 0 disables the trim
+    retain_days = 0                         # keep every message
 
     [threads]
     reply_cap = 8                           # an open thread's default reply cap

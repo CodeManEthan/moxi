@@ -368,7 +368,7 @@ def test_opencodes_instructions_key_on_launch_declared_only(held, policy, presen
 
     written = []
     launch = SimpleNamespace(
-        agent=SimpleNamespace(directors=held, policy_directors=policy),
+        agent=SimpleNamespace(directors=held, policy_directors=policy, qualified="worker"),
         caller_instructions=None,
         comms_path="comms",
         comms_path_class=None,

@@ -946,7 +946,7 @@ def test_agents_says_each_setting_and_seats_the_lead(rig):
         from moxi_comms.adapters import shim_roster
 
         text, _ok = shim_roster.snapshot(daemon_socket())
-        assert f"{BUILDER:<24} chosen     adapter claude-shim, steered by director" in text
+        assert BUILDER in text and "steered by" not in text
         listed = mcp_tools.Tools(rig.daemon).agents("coder@proj-a", None, {})
         assert "steered by nobody" in listed.content[0].text
     finally:

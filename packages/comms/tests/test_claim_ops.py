@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -273,6 +275,66 @@ def test_a_claim_file_is_written_through_the_cores_replace(rig, monkeypatch):
     target = claimfile.write("replace-test", {"state": "offline"})
     assert calls == [os.fspath(target)]
     assert claimfile.read("replace-test")["state"] == "offline"
+
+
+def test_a_claim_files_removal_waits_out_a_reader(tmp_path, monkeypatch):
+    from moxi import files
+
+    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(tmp_path))
+    key = "remove-test"
+    target = claimfile.write(key, {"state": "offline"})
+    real_unlink = Path.unlink
+    refusals = []
+
+    def unlink(self, *, missing_ok=False):
+        if self == target and len(refusals) < 2:
+            refusals.append(self)
+            raise PermissionError(13, "sharing violation")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(files, "_WINDOWS", True)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    claimfile.remove(key)
+    assert refusals == [target, target]
+    assert not target.exists()
+    claimfile.remove(key)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows readers can block unlink")
+def test_on_windows_a_claim_file_another_process_reads_goes_once_it_lets_go(tmp_path, monkeypatch):
+    from moxi import files
+
+    monkeypatch.setenv("MOXI_COMMS_RUNTIME_DIR", str(tmp_path))
+    key = "remove-test"
+    target = claimfile.write(key, {"state": "offline"})
+    monkeypatch.setattr(files, "REPLACE_RETRY", 10)
+    code = (
+        "import sys\n"
+        "with open(sys.argv[1], 'rb'):\n"
+        "    print('open', flush=True)\n"
+        "    sys.stdin.read(1)\n"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", code, str(target)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as reader:
+        try:
+            assert reader.stdout.readline().strip() == "open"
+            release = threading.Timer(0.3, reader.stdin.close)
+            release.start()
+            try:
+                claimfile.remove(key)
+            finally:
+                release.cancel()
+                release.join()
+            assert not target.exists()
+            reader.stdin.close()
+            assert reader.wait(timeout=10) == 0
+        finally:
+            if reader.poll() is None:
+                reader.kill()
 
 
 def test_an_old_files_passing_state_loads_as_standby(rig, tmp_path):

@@ -133,10 +133,32 @@ def test_a_pass_that_did_not_commit_exports_nothing(tmp_path):
     assert snapshot.export_after(result, spec) == []
 
 
+def test_a_pass_cannot_export_or_land_at_a_new_notes_root(tmp_path, monkeypatch):
+    from moxi_notes import land
+
+    from notes_kit import repo
+
+    root, origin, _ = world(tmp_path)
+    write(root, "work/api/new.md", "new\n")
+    result, built, _ = snapshot.one_pass()
+    assert result.status == "committed"
+    other = repo(tmp_path / "other", commit=True)
+    configure(root=str(other))
+
+    def followed(*args, **kw):
+        pytest.fail("the old snapshot followed the new root")
+
+    monkeypatch.setattr(export, "after_snapshot", followed)
+    monkeypatch.setattr(land, "after_snapshot", followed)
+    assert snapshot.export_after(result, built) == []
+    assert snapshot.land_after(built) == []
+    assert pushed(origin) == set()
+
+
 def test_an_export_that_raises_leaves_the_snapshots_result(tmp_path, monkeypatch, capsys):
     root, _, _ = world(tmp_path)
 
-    def broken(paths):
+    def broken(paths, *, places):
         raise RuntimeError("broken")
 
     monkeypatch.setattr(export, "after_snapshot", broken)
