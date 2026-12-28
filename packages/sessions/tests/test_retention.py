@@ -233,6 +233,50 @@ def test_setup_prints_every_line_and_asks_nothing(home, capsys, monkeypatch):
     assert not any("Cowork" in line for line in out)
 
 
+def test_setups_cowork_line_follows_the_switch_the_list_names(home, capsys):
+    import shlex
+
+    from moxi import choices, cli as umbrella
+
+    def cowork():
+        return [line for line in choices.listed(["sessions"]) if line.key == "cowork.enabled"]
+
+    def said():
+        capsys.readouterr()
+        assert setup.setup() == 0
+        return capsys.readouterr().out
+
+    assert "Cowork" not in said()
+    # The list's heading over a switch that is off: "moxi config set MODULE KEY true".
+    assert umbrella.main(["config", "set", "sessions", "cowork.enabled", "true"]) == 0
+    assert "sessions: Cowork pickup is on (" in said()
+    [row] = cowork()
+    assert row.state == "on"
+    assert umbrella.main(shlex.split(row.change)[1:]) == 0
+    assert "Cowork" not in said()
+    assert [row.state for row in cowork()] == ["off"]
+
+
+def test_the_command_of_the_cowork_line_turns_memorys_timer_on(home, capsys, monkeypatch):
+    import re
+    import shlex
+
+    from moxi import cli as umbrella, config
+
+    memory_settings = pytest.importorskip("moxi_memory.settings",
+                                          reason="memory is not installed")
+    # A person at their own terminal, the only one the core lets turn a timer on.
+    monkeypatch.setattr("moxi.terminal.person", lambda: True)
+    config.set_value("sessions", "cowork.enabled", value=True, by="test")
+    capsys.readouterr()
+    assert setup.setup() == 0
+    line = re.search(r"enable memory's catch-up timer with: (moxi .+)$",
+                     capsys.readouterr().out, re.M).group(1)
+    assert memory_settings.read()["ingest.timer.enabled"] is False
+    assert umbrella.main(shlex.split(line)[1:]) == 0
+    assert memory_settings.read()["ingest.timer.enabled"] is True
+
+
 # --- every account sessions reads -------------------------------------------------------------
 
 @pytest.fixture

@@ -161,3 +161,12 @@ def test_the_setup_line_runs_memorys_setup_again_and_asks_nothing(desk):
     assert done.code == 0 and ASKED not in done.shown, done.shown
     assert "setup memory: done" in done.shown and FIRST_READ in done.shown
     assert desk.settings.read_bytes() == before
+
+
+def test_sessions_setup_says_nothing_of_cowork_and_the_list_has_its_switch(desk):
+    done = desk.install(terminal=False)
+    assert done.code == 0 and "setup sessions: done" in done.shown, done.shown
+    assert "Cowork pickup" not in done.shown
+    assert re.search(r"^Off\. Turn one on: moxi config set MODULE KEY true\n(?:  .+\n)*?"
+                     r"  sessions +cowork\.enabled +Claude Desktop Cowork sessions$",
+                     done.shown, re.M), done.shown
