@@ -108,6 +108,15 @@
    question (`is_open`, `has_page`), never a bare noun (`page`, `notes`, `timer`,
    `flag`, `value`).
 
+### Install questions
+
+Use `moxi.choices.ask_own` when a yes would change, replace, move or run something
+that was the person's before Moxi, such as a file, a harness setting or a program.
+That includes a folder that is already a git repo. If nobody answers, leave it alone.
+Declare Moxi's own switches in `QUESTIONS` so the install settles and lists them.
+To supply your own line for a switch in the install list, return a `CHOICES` entry
+with that switch's key.
+
 ### Marking an exception
 
 A line a check refuses on purpose carries `# noqa: <code> -- <why>`. In a

@@ -3,9 +3,10 @@
 turns reads `GUARDS` from the `moxi.turns.guards` entry `notes`, so the guard's id is
 `notes.home-paths`. It covers the file-writing tools (Claude Code's Write and Edit, Codex's
 apply_patch, OpenCode's and Pi's write and edit), the main loop's and every subagent's, and
-runs only when turned on: by notes' switch `guard.home_paths`, which setup asks about, or by
-naming `notes.home-paths` on turns' `guards.run`. It tells and never refuses; a break lets
-the call run, as the judge itself does on any error.
+runs when notes' switch `guard.home_paths` is on or turns' `guards.run` names
+`notes.home-paths`. `moxi notes setup` asks about the switch. A new install settles it
+on by default without asking. The guard tells and never refuses. A break lets the call
+run, as the judge itself does on any error.
 
 `SETTING_KEYS` names the notes settings that can move its verdict: its switch and
 `prefix`. `root` and `exclude` are left out, though the judge reads both: they are places

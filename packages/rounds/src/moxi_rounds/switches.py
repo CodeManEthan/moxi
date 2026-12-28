@@ -27,20 +27,21 @@ last (`record` or `restate`), or, for a switch no verb gave a `how`, the first o
 record; the report named is the last one that changed it.
 
 **The operator's answer.** A ruling `N<n>=on` or `N<n>=off` answers a switch, at any
-time. `on` pre-approves it; `off` keeps it off. An answer the operator gave at the
-keyboard install, read from the core when a mark finds the key answered `off` where the
-ruling said `on`, is the later word: one `switch.answered` event records it, and it
-reads as an `off`. The newest answer that stands is the switch's.
+time. `on` pre-approves it; `off` keeps it off. When a mark reads the key answered `off`
+where the ruling said `on`, it records `off` as the later answer in a `switch.answered`
+event. The core still reads answers from older interactive installs. The newest answer
+that stands is the switch's.
 
 **States.** A switch is `not a switch` (a row found it is none), `left` (its stage left
 the plan), `done` (a mark found it on, and no `off` stands), `off` (the operator's `off`
 stands and it is not on), or `open`. An open switch's step turns it on, or, when an
 `off` came after it was turned on, turns it off again under the same id. An `off` for a
-key that is an install question stays open until the core reads it answered `off`, so
-no install asks it again. Whether a key is one is known once a verb read the core and
-found it declared (`install`); until then an `off` for a keyed switch stays open as an
-install question would, and its mark reads the core. Only an `off` for a keyless switch,
-or for a key a read found is no install question, closes it at once.
+key that is an install choice stays open until the core reads it answered `off`. A mark
+names `moxi config answer MODULE KEY off` when the core still needs an answer. A verb
+reads from the core whether a declared key is an install choice (`install`). Until then
+an `off` for a keyed switch stays open for the mark to read the core. If a switch is
+already off, an `off` closes it at once when it is keyless or the core found no install
+choice for it.
 
 **Due.** A switch with a stage is due once that stage is finished. One with no stage is
 due once the round has at least one finished stage and no stage of its plan unfinished.
@@ -1099,8 +1100,7 @@ def marked_entry(one: Switch, reading: Reading | None, *, record: str | None,
                          f"moxi config answer {one.module} {one.name} {step}")
         value = {"value": reading.value, "host": host, "read": True}
         if step == ON and not reading.reads_on:
-            # Answered off at the keyboard: the operator's later word, which closes
-            # the step as an off.
+            # The operator's recorded off closes the step as an off.
             return write.Entry(ANSWERED, {"id": one.id, "chose": OFF,
                                           "value": reading.value, "host": host})
         if step == OFF and not reading.reads_off:
