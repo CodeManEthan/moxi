@@ -1,8 +1,9 @@
-"""services' guards for turns: the schedule guard (`moxi_services.schedule`), in two parts,
-and the prompt-approval guard (`moxi_services.prompt_approval`).
+"""services' guards for turns: the schedule guard in two parts, the prompt-approval
+guard and the background-shell reminder.
 
 turns reads `GUARDS` from the `moxi.turns.guards` entry `services`, so their ids are
-`services.schedule`, `services.schedule-scripts` and `services.prompt-approval`. Each of
+`services.schedule`, `services.schedule-scripts`, `services.prompt-approval` and
+`services.background-shell`. Each of
 the first two covers Claude Code's `Bash`, `Monitor` and `PowerShell`, Codex's
 `Bash`, OpenCode's `bash` and `shell` and Pi's `bash` and `powershell`, the main loop's and
 every subagent's, and runs only while services' switch `schedule_guard.enabled` is on, or
@@ -36,13 +37,14 @@ operator typed to that session gives. It never refuses; a break refuses the call
 (`on_error = "deny"`). It runs only while `prompt_approval.enabled` is on, or when turns'
 `guards.run` names it.
 
-Each guard declares the rows of its calls (`schedule.CALLS`, `prompt_approval.CALLS`)
-whose harness turns' guard table (`moxi_turns.guards.HARNESSES`) lists when this module is
-imported, since turns' loader refuses a guard that names a harness it doesn't know.
+`services.background-shell` adds advice after a Claude Code shell call marked to run
+in the background. It runs by default and lets every call through.
+
+The schedule and prompt-approval guards filter their call rows by the harnesses turns
+knows at import. Turns' loader refuses a guard that names an unknown harness.
 
 `SETTING_KEYS` beside `GUARDS` names, per guard, services' settings that can move its
-verdict: its switch alone. The judges read services' store (rows, waiting requests, the
-approval watch) and the files a command names, never another of services' settings.
+verdict. The background-shell reminder has no services settings.
 
 turns is reached through `moxi.modules.load`, since services installs it only as an extra;
 turns' loader is the only importer of this module, so turns is there when it runs.
@@ -54,7 +56,7 @@ import importlib
 
 from moxi import modules
 
-from . import prompt_approval
+from . import background_shell, prompt_approval
 from .schedule import (
     CALLS, DEADLINE_MS, MATCH, NAME, SCRIPT_MATCH, SCRIPTS_NAME, SWITCH,
 )
@@ -96,12 +98,19 @@ GUARDS = (
         doc="Record the operator's approval of a waiting timer or daemon when a prompt "
             "typed to this Claude session says approve and the request's code, so the "
             "agent's moxi services enable goes through. It refuses nothing."),
+    _turns.api.Guard(
+        name=background_shell.NAME, calls=background_shell.CALLS, who="any",
+        judge="moxi_services.background_shell:judge", on_error="allow",
+        sessions="moxi_services.background_shell:on_for",
+        doc="Tell an agent to register a background program with moxi services if "
+            "it should keep running after the session ends."),
 )
 
 #: Each guard's settings of services' that can move its verdict, by its name.
 SETTING_KEYS = {
     NAME: (SWITCH,),
     SCRIPTS_NAME: (SWITCH,),
+    background_shell.NAME: (),
     prompt_approval.NAME: (prompt_approval.SWITCH,),
 }
 

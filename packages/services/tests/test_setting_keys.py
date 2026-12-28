@@ -10,7 +10,7 @@ from pathlib import Path
 from moxi import modules
 from moxi_dev.setting_keys import Sample, check_setting_keys
 
-from moxi_services import cli, guards, prompt_approval, schedule, store
+from moxi_services import background_shell, cli, guards, prompt_approval, schedule, store
 
 from fake_units import Unit
 from services_kit import add, adopted, written
@@ -20,7 +20,7 @@ turns = modules.load("turns").api
 
 def shell(command: str, *, tool: str = "Bash", harness: str = "claude",
           script: str | None = None, prompts: tuple[str, ...] = (),
-          agent_id: str | None = None, before=None):
+          agent_id: str | None = None, before=None, background: bool = False):
     """A sample's call: `command` run by `tool` in a folder of the new home, which holds
     `setup.sh` with `script` when given, with `prompts` typed at the session's terminal.
     `before()`, when given, runs first in the new home and returns what `prompts` may
@@ -34,7 +34,8 @@ def shell(command: str, *, tool: str = "Bash", harness: str = "claude",
             (work_dir / "setup.sh").write_text(script, encoding="utf-8")
         return turns.ToolCall(
             harness=harness, session_id="s1", agent_id=agent_id, tool=tool,
-            tool_use_id="t1", input={"command": command}, cwd=str(work_dir), env=env,
+            tool_use_id="t1", input={"command": command, "run_in_background": background},
+            cwd=str(work_dir), env=env,
             prompts=tuple(turns.Prompt(origin="composer", text=t) for t in prompts_said),
             turn_started_at=1_700_000_000.0)
     return make
@@ -61,6 +62,10 @@ def test_each_guard_names_the_settings_it_reads(fake, person, agent, monkeypatch
 
     monkeypatch.setattr(prompt_approval, "launch_args", list)
     check_setting_keys("services", guards, {
+        background_shell.NAME: [
+            Sample("line", shell("echo hello", background=True)),
+            Sample("pass", shell("echo hello")),
+        ],
         schedule.NAME: [
             Sample("refuse", shell("systemctl --user enable --now x.timer")),
             Sample("refuse", shell("Enable-ScheduledTask -TaskName x", tool="PowerShell")),

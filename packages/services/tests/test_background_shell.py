@@ -1,0 +1,129 @@
+"""The background-shell reminder through turns' guard and listener registrations."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import replace
+from importlib import import_module
+from types import SimpleNamespace
+
+import pytest
+
+from moxi import cli, modules
+
+from moxi_services import background_shell
+
+turns = modules.load("turns", interface=15).api
+guard_runner = import_module("moxi_turns.guards.run")
+listeners = import_module("moxi_turns.listeners")
+GUARD = "services.background-shell"
+LINE = (
+    "If this should keep running after your session ends, register it: "
+    "moxi services add NAME{project} -- <command>. "
+    "The person approves it before it is turned on."
+)
+
+
+@pytest.fixture
+def background_call():
+    return turns.ToolCall(harness="claude", session_id="session-1", agent_id=None,
+                          tool="Bash", env=dict(os.environ),
+                          input={"command": "echo hello", "run_in_background": True})
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_claude_allows_the_call_and_reports_once_by_default(background_call, tool):
+    runner = guard_runner.GuardRunner("claude", warms=False)
+    try:
+        runner.reload()
+        call = replace(background_call, tool=tool)
+        decision = guard_runner.decide(runner.entries, tool, call.agent_id, call.input)
+        assert decision.deny is None and GUARD in decision.ask
+        first = runner.ask(call, decision.ask)
+        assert first.deny is None
+        assert first.lines == (LINE.format(project=""),)
+        again = runner.ask(call, decision.ask)
+        assert again.deny is None and again.lines == ()
+    finally:
+        runner.close()
+
+
+def test_foreground_calls_and_other_tools_do_not_use_the_reminder(background_call):
+    for value in (None, False, " FALSE ", 1, "yes"):
+        call = replace(background_call, input={"command": "echo hello &",
+                                               "run_in_background": value})
+        assert background_shell.judge(call) is None
+    assert background_shell.judge(replace(background_call, tool="Monitor")) is None
+    assert background_shell.judge(replace(background_call, session_id=None)) is None
+    call = replace(background_call, input={"run_in_background": " TrUe "})
+    assert background_shell.judge(call).line == LINE.format(project="")
+
+
+def test_codex_has_no_guard_entry(background_call):
+    runner = guard_runner.GuardRunner("codex", warms=False)
+    try:
+        runner.reload()
+        assert GUARD not in {entry.id for entry in runner.entries}
+        assert background_shell.judge(replace(background_call, harness="codex")) is None
+    finally:
+        runner.close()
+
+
+def test_services_off_silences_the_reminder_without_marking_a_session(background_call):
+    call = replace(background_call, env={**background_call.env,
+                                         turns.START_TEXT_OFF_ENV: '["services"]'})
+    assert background_shell.judge(call) is None
+    assert background_shell.judge(background_call).line == LINE.format(project="")
+
+
+def test_a_subagent_shares_its_sessions_mark(background_call):
+    child_call = replace(background_call, agent_id="subagent")
+    assert background_shell.judge(child_call).line
+    assert background_shell.judge(background_call) is None
+    assert background_shell.judge(replace(background_call, session_id="another")).line
+
+
+def test_the_listener_resets_the_mark_on_compaction_clear_and_end(background_call):
+    [(row, fn)] = [(row, row.function()) for row in listeners.load(order=()).listeners
+                   if row.module == "services"]
+    assert row.events == {"ready", "gone"}
+    event = turns.SessionEvent(event="ready", harness="claude",
+                               env=dict(background_call.env),
+                               session_id=background_call.session_id, source="resume")
+
+    assert background_shell.judge(background_call).line
+    fn(event)
+    assert background_shell.judge(background_call) is None
+    for source in ("compact", "clear"):
+        fn(replace(event, source=source))
+        assert background_shell.judge(background_call).line
+        assert background_shell.judge(background_call) is None
+    fn(replace(event, event="gone", source=None))
+    assert background_shell.judge(background_call).line
+
+
+def test_project_is_resolved_from_the_call_cwd(background_call, tmp_path, capsys):
+    root = tmp_path / "project"
+    cwd = root / "work"
+    cwd.mkdir(parents=True)
+    assert cli.main(["projects", "add", "portfolio", "--root", str(root)]) == 0, (
+        capsys.readouterr())
+    in_project = replace(background_call, cwd=str(cwd))
+    assert background_shell.judge(in_project).line == LINE.format(project=" --project portfolio")
+    outside = replace(background_call, session_id="outside", cwd=str(tmp_path))
+    assert background_shell.judge(outside).line == LINE.format(project="")
+
+
+def test_the_project_flag_is_omitted_without_the_projects_package(
+    background_call, monkeypatch, tmp_path,
+):
+    load = modules.load
+
+    def without_projects(name, *, interface=None):
+        if name == "projects":
+            return SimpleNamespace(ok=False, api=None)
+        return load(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", without_projects)
+    call = replace(background_call, cwd=str(tmp_path))
+    assert background_shell.judge(call).line == LINE.format(project="")

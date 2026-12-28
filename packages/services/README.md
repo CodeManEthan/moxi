@@ -351,6 +351,19 @@ for approval and nothing refuses a shell command; `moxi doctor services` shows i
 `schedule guard` row, `off` with `moxi install turns` as the fix, and `off` naming the
 switch while it is off.
 
+## Background shell reminder
+
+With turns installed, `services.background-shell` is on by default. After the first
+Claude Code `Bash` or `PowerShell` call marked to run in the background, it tells the
+agent to use `moxi services add` for a program that should outlive the session. It uses
+the project of the call's working directory when one is known. Subagents share the
+session's reminder, and a clear or compaction lets it appear again.
+
+The reminder allows the shell call to run. The operator still approves turning on a
+registered service. Put `services` among a launch's `start_text_off` names to silence the
+reminder. Claude Code supplies the background flag. Other harnesses and shell syntax
+such as `&`, `nohup` and `setsid` inside a command don't trigger it.
+
 ## One verdict per row
 
 Every row reads `ok`, `warn`, `fail` or `off`, with a reason and the command that fixes
@@ -684,7 +697,7 @@ covers the `moxi` command and lists the other modules.
 CPU time, and when the machine booted. The `comms` extra (`moxi-comms`) carries the alert
 pass's messages, copies and rings. The `projects` extra (`moxi-projects`) files rows
 under projects, the `slots` extra (`moxi-slots`) says what stopping slots' server ends,
-the `turns` extra (`moxi-turns`) runs the schedule guard, and the `ui` extra (`moxi-ui`,
+the `turns` extra (`moxi-turns`) runs the shell guards, and the `ui` extra (`moxi-ui`,
 the browser UI shell) adds the page.
 
 ## License
