@@ -23,7 +23,7 @@ import sys
 import pytest
 from playwright.sync_api import expect
 
-from tab_shells import DEAREST, SESSIONS, open_tab, seed_shell, view_of
+from tab_shells import DEAREST, SESSIONS, cut_text, open_tab, seed_readings, seed_shell, view_of
 
 _browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 fetch_read = _browser.fetch_read
@@ -95,6 +95,39 @@ def limit_rows(page, route: str = "") -> list[dict]:
 
 def key_of(row: dict) -> str:
     return f"{row['harness']}/{row['limit_id']}/{row['window_minutes']}"
+
+
+@pytest.fixture(scope="module")
+def direct_answer_shell(ui_shells, ui_shell_options):
+    shell = seed_shell(ui_shells, SESSIONS, readings=False, **ui_shell_options)
+    done = shell.moxi("config", "set", "usage", "limits.pull_claude", "false")
+    assert done.returncode == 0, done.stdout + done.stderr
+    seed_readings(shell, """
+import time
+from moxi_usage import readings
+
+now = time.time()
+with readings.open_store() as conn:
+    readings.keep_claude_answer(conn, "claude", [
+        readings.Reading("claude", "plan", 300, "five_hour", None, None,
+                         now - 60, readings.CLAUDE_USAGE),
+        readings.Reading("claude", "plan", 10080, "seven_day", 40, now + 86400,
+                         now - 60, readings.CLAUDE_USAGE),
+    ])
+""")
+    return shell
+
+
+def test_an_idle_claude_answer_shows_its_week_and_explains_its_missing_five_hours(
+        direct_answer_shell, ui_contexts):
+    page = ui_contexts(direct_answer_shell).pages[0]
+    panel = overview(page)
+    head = panel.locator('[data-part="head"][data-limit="claude/plan/10080"]')
+    expect(head.get_by_text("60% left", exact=False).first).to_be_visible()
+    expect(head.get_by_text(re.compile(r"Resets .*Read", re.DOTALL))).to_be_visible()
+    expect(head.locator("moxi-ui-meter[tick]")).to_have_count(0)
+    expect(head.locator("[data-part=say]")).to_have_count(0)
+    expect(panel.get_by_text("Claude reports no such window for this account now")).to_be_visible()
 
 
 # --- the order -----------------------------------------------------------------------------
@@ -528,6 +561,30 @@ def test_overview_and_windows_cut_off_no_text_at_any_width(shell, ui_contexts, u
     cut = [f"at {one['width']} px, {one['band']}: {found}" for one in read for found in one["found"]
            if not any(box in found for box in SCROLL_BOXES)]
     assert cut == []
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_overview_with_an_idle_claude_answer_at_any_width(
+        direct_answer_shell, ui_contexts, ui_render, pytestconfig):
+    # The fragment gives these shots their own name while opening Overview.
+    route = "#idle-claude"
+    page = ui_contexts(direct_answer_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = open_tab(page, route)
+    expect(view_of(panel)).to_have_attribute("data-tab", "overview")
+    head = panel.locator('[data-part="head"][data-limit="claude/plan/10080"]')
+    expect(head.get_by_text("60% left", exact=False).first).to_be_visible()
+    expect(head.get_by_text(re.compile(r"Resets .*Read", re.DOTALL))).to_be_visible()
+    expect(head.locator("moxi-ui-meter")).to_be_visible()
+    expect(head.locator("moxi-ui-meter[tick]")).to_have_count(0)
+    expect(head.locator("[data-part=say]")).to_have_count(0)
+    expect(panel.get_by_text("Claude reports no such window for this account now")).to_be_visible()
+    if pytestconfig.getoption("--ui-shots"):
+        ui_render(page, module="usage", route=route)
+        return
+    read = read_clipped(page)
+    assert len(read) == 16
+    assert cut_text(read) == []
 
 
 @pytest.mark.timeout(600, method="thread")
