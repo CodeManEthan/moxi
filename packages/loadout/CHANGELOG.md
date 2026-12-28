@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- If you use Muse, the next `moxi loadout install` places your skills, agents,
+  global instructions and MCP servers for it. The Loadout page and `status`
+  show what Muse reads and which agent limits only hold in part. Use
+  `moxi loadout disable KIND:NAME@muse` to remove an item's Muse
+  placement, or list the harnesses you want in the item's `harnesses` setting.
+  If Muse still reads a skill from another folder, status gives you the Muse
+  setting that hides it.
 - Doctor warnings and failures say what is wrong in one sentence, and separate
   the instructions from the command. The module has a short summary.
 - Loadout installs without asking about the global file. The file starts off unless

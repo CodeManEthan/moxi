@@ -697,7 +697,8 @@ def _muse_agent_link(agents_dir: Path, *, user: bool, replace_own: bool = False)
                             and p.form == "link" and p.state in ("ok", "stale")}
                 if place.target_key(link) in ours:
                     continue
-            return f"Muse skips every agent in {agents_dir} while {link} is a link"
+            return (f"Muse skips every agent in {agents_dir} while {link} is a link. "
+                    "Move the link aside or replace it with a regular file or directory")
     except OSError as exc:
         return f"Can't check {agents_dir} for links: {_why(exc)}"
     return ""

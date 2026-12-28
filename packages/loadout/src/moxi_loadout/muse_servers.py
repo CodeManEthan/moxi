@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 
 from moxi_loadout import harness as hz
@@ -109,10 +110,10 @@ def entry(native: dict, command, args, env, url, headers) -> tuple[dict, str]:
     return server, note
 
 
-def _variables_work(value: str) -> bool:
+def _variables_work(value: str, env: Mapping[str, str]) -> bool:
     for match in _DOLLAR.finditer(value):
         if match[1] is not None:
-            if match[2] is None and match[1] not in os.environ:
+            if match[2] is None and match[1] not in env:
                 return False
         elif match[0] == "$" and value.startswith("{", match.end()):
             return False
@@ -134,6 +135,6 @@ def server_problem(server) -> str:
     values = [*env.values(), server.get("url")]
     if isinstance(headers, dict):
         values.extend(headers.values())
-    if any(isinstance(value, str) and not _variables_work(value) for value in values):
+    if any(isinstance(value, str) and not _variables_work(value, os.environ) for value in values):
         return "fix a malformed variable or give an unset variable a value or default"
     return ""
