@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The sweep of leftover folders is on from install. `sweep.armed` and `sweep.at_start`
+  now default to true, so an update turns the sweep on wherever the config file sets
+  neither key: with turns installed, each session's start removes the worktrees and
+  scratch folders ended builds left, once each may go. The first runs take everything
+  already due, which may be months of folders. To keep it off, run
+  `moxi config set rounds sweep.armed false` before you update;
+  `moxi rounds drop --leftovers` still lists what it would take. A config file that
+  sets either key keeps its value. If you set `sweep.armed = true` to run the sweep by
+  hand only, set `sweep.at_start = false` to keep it by hand.
+- `moxi rounds drop --leftovers --refs --remove` deletes CI's own stale refs on a
+  remote only once the new `sweep.refs_armed` is true; it ships false. While it or
+  `sweep.armed` is false the command removes nothing, no folder either, prints both
+  lists and is refused, naming the key. If you armed the sweep and use
+  `--refs --remove`, run `moxi config set rounds sweep.refs_armed true` once. A finish
+  and a drop still remove the refs of the build they end.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in
