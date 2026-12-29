@@ -131,6 +131,28 @@ def test_the_round_closes_on_the_retro_report(round_dir, capsys):
     assert steps.one(after, "retro").state == steps.DONE
 
 
+@pytest.mark.parametrize("name", ["retro.md", "round-note.md"])
+def test_a_report_named_as_a_file_rounds_writes_is_refused_and_the_retro_kept(
+        round_dir, capsys, name):
+    built(round_dir)
+    written = report(round_dir, name)
+    before = log.round_log(round_dir).read_bytes()
+
+    assert main(["verdict", ROUND, written]) != 0
+
+    said = capsys.readouterr()
+    assert f"{name} in the round's folder is a file rounds writes itself" in said.err
+    assert f"{name.removesuffix('.md')}-report.md" in said.err
+    assert log.round_log(round_dir).read_bytes() == before
+    renamed = round_dir / "retro-report.md"
+    (round_dir / name).rename(renamed)
+
+    assert main(["verdict", ROUND, str(renamed)]) == 0
+
+    assert folded(round_dir).status == "closed"
+    assert renamed.read_text(encoding="utf-8").startswith("# What went wrong")
+
+
 def test_a_retro_recorded_before_it_is_due_counts_once_the_rest_is_done(round_dir):
     built(round_dir, finished=False)
     verdicts.record(ROUND, report(round_dir), by="helper")
