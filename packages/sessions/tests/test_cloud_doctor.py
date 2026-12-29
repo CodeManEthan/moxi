@@ -16,6 +16,7 @@ from conftest import write_config
 from moxi_dev.testing import console_script
 
 from moxi import terminal, times, units
+from moxi.terminal import pasted_line
 from moxi_sessions import cloud, cloudpull, cloudstop, doctor
 
 KEY_A = "session_" + "A1" * 10
@@ -34,6 +35,19 @@ with open(os.path.join(here, "auth.json"), encoding="utf-8") as fh:
 """
 
 SIGNED_IN = {"loggedIn": True, "authMethod": "claude.ai", "configDirectory": "x"}
+
+
+RECORD_WORDS = "Run a Moxi command in your own terminal, which records that terminal"
+LIST_WORDS = "List the cloud sessions with each one's last answer"
+TRY_AGAIN = ("Run moxi sessions cloud pull SESSION to try one again, or moxi sessions cloud "
+             "remove SESSION to take it off the list")
+NO_TIMER = ("The timer that pulls your cloud sessions is not in place, so nothing pulls "
+            "them on a schedule")
+
+
+def said(row):
+    """A row's sentence, its remedy in words and the command it holds."""
+    return row.problem, row.fix_words, row.fix_command
 
 
 @pytest.fixture
@@ -159,6 +173,11 @@ def test_warn_when_this_shells_path_holds_claude_and_the_records_does_not(
     row = doctor.cloud_row()
     assert row.state == "warn"
     assert cloudpull.NO_CLAUDE in row.detail
+    assert cloudpull.NO_GIT in row.detail
+    assert said(row) == (
+        "Several things are wrong with the pulls of your cloud sessions",
+        "Install git, or run moxi modules in the terminal that runs git; then install "
+        "Claude Code, or run moxi modules in the terminal that runs claude", None)
     assert not (bin_dir / "env.json").exists()
 
 
@@ -168,7 +187,10 @@ def test_warn_naming_the_cores_step_when_there_is_no_terminal_record(enabled, ti
     row = doctor.cloud_row()
     assert row.state == "warn"
     assert "there is no terminal record" in row.detail
-    assert terminal.RECORD_COMMAND in row.fix
+    assert said(row) == (
+        "Moxi has no record of your terminal, so a timed pull may not find Claude Code",
+        RECORD_WORDS, terminal.RECORD_COMMAND)
+    assert row.fix == f"{RECORD_WORDS}. Run: {terminal.RECORD_COMMAND}"
     assert not (bin_dir / "env.json").exists()
 
 
@@ -177,22 +199,35 @@ def test_warn_when_the_terminal_record_cant_be_read(enabled, timer, monkeypatch,
     monkeypatch.setattr(terminal, "read", lambda *a, **k: held)
     row = doctor.cloud_row()
     assert row.state == "warn"
-    assert "can't be read" in row.detail and terminal.RECORD_COMMAND in row.fix
+    assert "can't be read" in row.detail
+    assert said(row) == (
+        "Moxi cannot read its record of your terminal, so a timed pull may not find "
+        "Claude Code", RECORD_WORDS, terminal.RECORD_COMMAND)
 
 
-@pytest.mark.parametrize("answer, said", [
-    ({"loggedIn": False}, "isn't signed in; a pull needs a claude.ai sign-in"),
+@pytest.mark.parametrize("answer, line, problem", [
+    ({"loggedIn": False}, "isn't signed in; a pull needs a claude.ai sign-in",
+     "Claude Code is not signed in, and a pull of a cloud session needs a claude.ai "
+     "sign-in"),
     ({"loggedIn": True, "authMethod": "api_key"},
-     "is signed in with api_key, not claude.ai; a pull needs a claude.ai sign-in"),
-    ("not json", "gave no answer sessions can read"),
+     "is signed in with api_key, not claude.ai; a pull needs a claude.ai sign-in",
+     "Claude Code is signed in another way, and a pull of a cloud session needs a "
+     "claude.ai sign-in"),
+    ("not json", "gave no answer sessions can read",
+     "Claude Code gave no answer Moxi can read about its sign-in, so a timed pull may "
+     "fail"),
 ])
-def test_warn_when_claude_is_not_signed_in_with_claude_ai(ready, answer, said):
+def test_warn_when_claude_is_not_signed_in_with_claude_ai(ready, answer, line, problem):
     say_auth(ready.bin_dir, answer)
     row = doctor.cloud_row()
     assert row.state == "warn"
-    assert said in row.detail
-    if isinstance(answer, dict):
-        assert row.fix == doctor.SIGN_IN_FIX
+    assert line in row.detail
+    assert doctor.SIGN_IN_FIX == (
+        "Sign in to Claude Code with your claude.ai account: run claude in your own "
+        "terminal and type /login")
+    words = doctor.SIGN_IN_FIX if isinstance(answer, dict) else None
+    assert said(row) == (problem, words, None)
+    assert row.fix == words
 
 
 # --- the timer --------------------------------------------------------------------------
@@ -203,13 +238,17 @@ def test_warn_when_the_core_reports_the_cloud_timer_not_written(ready, timer, st
     row = doctor.cloud_row()
     assert row.state == "warn"
     assert "the cloud timer isn't written" in row.detail
-    assert row.fix == "moxi install sessions"
+    assert said(row) == (NO_TIMER, "Install sessions again, which writes its timer",
+                         "moxi install sessions")
+    assert row.fix == ("Install sessions again, which writes its timer. Run: "
+                       "moxi install sessions")
 
 
 def test_warn_when_no_supervisor_writes_the_timer(ready, timer):
     timer.state, timer.detail = "nobackend", "no supervisor on this system"
     row = doctor.cloud_row()
     assert row.state == "warn" and "no supervisor on this system" in row.detail
+    assert said(row) == (NO_TIMER, None, None)
 
 
 # --- the list ---------------------------------------------------------------------------
@@ -221,6 +260,9 @@ def test_warn_when_the_newest_pull_failed(ready):
     assert row.state == "warn"
     assert f"the newest pull, of {KEY_B} at {times.near(NOW)}, answered failed" in row.detail
     assert "no copy was written" in row.detail
+    assert said(row) == (
+        "The newest pull of a cloud session failed, so its copy here may be behind",
+        LIST_WORDS, "moxi sessions cloud list")
 
 
 def test_an_older_failed_pull_is_no_warning(ready):
@@ -235,6 +277,9 @@ def test_warn_when_a_session_is_failing(ready):
     row = doctor.cloud_row()
     assert row.state == "warn"
     assert f"failing, after {cloud.IN_A_ROW} failed pulls in a row: {KEY_B}" in row.detail
+    assert said(row) == (
+        "A cloud session keeps failing to pull, so its copy here is behind",
+        LIST_WORDS, "moxi sessions cloud list")
 
 
 def test_warn_while_the_leftover_copy_is_still_there(ready, tmp_path):
@@ -249,7 +294,12 @@ def test_warn_while_the_leftover_copy_is_still_there(ready, tmp_path):
     leave(left)
     row = doctor.cloud_row()
     assert row.state == "warn" and f"a pull's copy is still at {left}" in row.detail
-    assert "claude purge" in row.fix
+    assert said(row) == (
+        "A transcript that a pull copied is still in Claude Code's own folder, where it "
+        "should not stay",
+        "Have Claude Code purge what it keeps for the folder pulls run in, or remove the "
+        "file the detail names",
+        pasted_line(["claude", "purge", str(cloud.pull_dir()), "-y"]))
     left.unlink()
     assert doctor.cloud_row().state == "ok"
 
@@ -276,10 +326,15 @@ def test_every_problem_is_named_in_one_row(ready, timer):
     add_pulled(KEY_B, cloud.FAILED, at=NOW, times_over=cloud.IN_A_ROW)
     row = doctor.cloud_row()
     assert row.state == "warn"
-    for said in ("isn't signed in", "the cloud timer isn't written", "answered failed",
+    for line in ("isn't signed in", "the cloud timer isn't written", "answered failed",
                  "failing"):
-        assert said in row.detail
-    assert doctor.SIGN_IN_FIX in row.fix and "moxi install sessions" in row.fix
+        assert line in row.detail
+    assert said(row) == (
+        "Several things are wrong with the pulls of your cloud sessions",
+        f"{doctor.SIGN_IN_FIX}; then install sessions again, which writes its timer: "
+        "moxi install sessions; then list the cloud sessions with each one's last "
+        "answer: moxi sessions cloud list", None)
+    assert row.fix == row.fix_words
 
 
 # --- the stop, git, and sessions set aside ----------------------------------------------
@@ -291,8 +346,17 @@ def test_fail_with_the_words_and_the_command_while_pulls_are_stopped(own_config,
     kept = cloudstop.keep(cloudstop.begin(KEY_A, now=NOW),
                           cloudstop.Proof(free=False, why="made up", turns=1))
     row = doctor.cloud_row()
-    assert (row.state, row.fix) == ("fail", cloudstop.ENABLE_COMMAND)
+    assert row.state == "fail"
     assert row.detail == cloudstop.words(kept)
+    assert said(row) == (
+        "Moxi stopped copying your cloud sessions, because a copy used a model",
+        "Turn copying on again once you have read what happened. This ends the stop "
+        "that keeps a copy from using a model again", cloudstop.ENABLE_COMMAND)
+    assert row.fix == f"{row.fix_words}. Run: {cloudstop.ENABLE_COMMAND}"
+    cloudstop.keep(kept, cloudstop.Proof(free=False, why="made up"))
+    assert doctor.cloud_row().problem == (
+        "Moxi stopped copying your cloud sessions, because it could not check that a "
+        "copy used no model")
 
 
 def test_warn_with_no_git_on_the_records_path(ready):
@@ -300,6 +364,10 @@ def test_warn_with_no_git_on_the_records_path(ready):
         path.unlink()
     row = doctor.cloud_row()
     assert row.state == "warn" and cloudpull.NO_GIT in row.detail
+    assert said(row) == (
+        "A timed pull cannot find git where your terminal looks for programs, so each "
+        "one fails", "Install git, or run moxi modules in the terminal that runs git",
+        None)
 
 
 def test_warn_when_the_empty_repository_is_refused(ready):
@@ -307,7 +375,9 @@ def test_warn_when_the_empty_repository_is_refused(ready):
     row = doctor.cloud_row()
     assert row.state == "warn"
     assert "empty repository" in row.detail and KEY_A in row.detail
-    assert "moxi sessions cloud pull" in row.fix
+    assert said(row) == (
+        "Claude Code refuses to copy a cloud session into the empty folder that Moxi "
+        "pulls into", TRY_AGAIN, None)
 
 
 def test_sessions_set_aside_are_named(ready):
@@ -318,6 +388,9 @@ def test_sessions_set_aside_are_named(ready):
                times_over=cloud.REFUSED_IN_A_ROW)
     row = doctor.cloud_row()
     assert row.state == "warn" and f"{KEY_B} (made-up words)" in row.detail
+    assert said(row) == (
+        "Claude Code kept refusing to copy a cloud session, so Moxi no longer tries it",
+        TRY_AGAIN, None)
 
 
 def test_warn_when_the_newest_pulls_of_several_sessions_found_none(ready):
@@ -329,7 +402,12 @@ def test_warn_when_the_newest_pulls_of_several_sessions_found_none(ready):
     assert row.state == "warn"
     assert f"{KEY_B}, {KEY_A}, all answered that the cloud has no such session" in row.detail
     assert "may be signed in to another account" in row.detail
-    assert "moxi sessions cloud add SESSION" in row.fix
+    assert said(row) == (
+        "The newest pulls found none of their sessions, so Claude Code may be signed in "
+        "to another account",
+        "Run claude auth status with that config folder to see the account, sign in to "
+        "the one that has the sessions, then run moxi sessions cloud add SESSION for "
+        "each one set aside", None)
 
 
 def test_a_session_found_since_the_misses_is_no_warning(ready):

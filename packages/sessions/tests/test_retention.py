@@ -145,6 +145,11 @@ def test_a_claude_value_below_one_day_warns(home, capsys, value):
     assert "older than" not in " ".join(item.lines)
     row = doctor.retention_row()
     assert row.state == "warn" and f"cleanupPeriodDays is {value}, below one day" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A harness setting that decides which transcripts are kept holds a value that "
+        "is not one",
+        "Correct the setting the detail names in that harness's own settings file. Moxi "
+        "changes no harness setting", None)
     setup.setup()
     assert f"sessions: {item.lines[0]}" in capsys.readouterr().out.splitlines()
 
@@ -224,6 +229,13 @@ def test_retention_writes_nothing(home):
 
 # --- the doctor row and the setup ---------------------------------------------------------
 
+#: The retention row's sentence, words and command while Codex compresses.
+COMPRESSED = (
+    "Codex compresses the sessions it writes now, and Moxi cannot read a compressed "
+    "session",
+    "Turn features.local_thread_store_compression off in Codex's config.toml if Moxi "
+    "should read new Codex sessions. Moxi changes no harness setting", None)
+
 def test_the_doctor_row_is_ok_with_each_harness_said(home):
     claude_settings(home, {"cleanupPeriodDays": 36500})
     row = doctor.retention_row()
@@ -239,6 +251,7 @@ def test_the_doctor_row_warns_when_codex_compresses(home):
     codex_config(home, "[features]\nlocal_thread_store_compression = true\n")
     row = doctor.retention_row()
     assert row.state == "warn" and "compression on" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == COMPRESSED
 
 
 def test_setup_prints_every_line_and_asks_nothing(home, capsys, monkeypatch):
@@ -386,7 +399,9 @@ def test_a_second_codex_home_is_its_own_answer(listing):
     assert second.warn and second.brief == (f"Codex ({other}): compression on, new rollouts "
                                             "can't be read")
     assert second.lines[0] == f"Codex ({other}): no setting deletes rollouts by age."
-    assert doctor.retention_row().state == "warn"
+    row = doctor.retention_row()
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == COMPRESSED
 
 
 def test_a_missing_account_dir_says_so_and_warns(listing):
@@ -401,6 +416,11 @@ def test_a_missing_account_dir_says_so_and_warns(listing):
     assert second.brief == f"Claude Code ({gone}): folder doesn't exist"
     row = doctor.retention_row()
     assert row.state == "warn" and second.brief in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Moxi cannot read a harness's settings, so how long that harness keeps its "
+        "transcripts is not known",
+        "Check that the file or folder the detail names is there and that your account "
+        "may read it", None)
 
 
 def test_an_empty_account_dir_is_the_default_days_not_a_gone_one(listing):

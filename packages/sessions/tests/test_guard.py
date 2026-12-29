@@ -927,7 +927,11 @@ def test_the_doctor_row_warns_when_turns_offers_no_shell_interface(home, own_con
     row = doctor.guard_row()
     assert row.state == "warn", row.detail
     assert "shell commands aren't judged until turns is updated" in row.detail
-    assert row.fix == "moxi install turns"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The transcript-read guard does not judge shell commands, because the installed "
+        "turns is too old",
+        "Install turns again to bring it up to date", "moxi install turns")
+    assert row.fix == "Install turns again to bring it up to date. Run: moxi install turns"
 
 
 def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monkeypatch):
@@ -938,13 +942,22 @@ def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monk
     row = doctor.guard_row()
     assert row.state == "warn"
     assert "nothing enforces it" in row.detail
-    assert row.fix == "moxi install sessions --with turns"
+    assert doctor.GUARD_FIX == "moxi install sessions --with turns"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The transcript-read guard is on, but turns is not installed, so nothing "
+        "enforces it",
+        "Install turns, the module that enforces the guard", doctor.GUARD_FIX)
 
 
 def test_the_doctor_row_warns_when_the_switch_cannot_be_read(home, own_config):
     write_config(own_config, "[guard]\ntranscript_read = \"maybe\"\n")
     row = doctor.guard_row()
     assert row.state == "warn" and "cannot be read" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Sessions' settings cannot be read, so Moxi cannot tell whether the "
+        "transcript-read guard is on",
+        "Show sessions' settings to see what is wrong with their file, then correct it",
+        "moxi config sessions")
 
 
 def test_the_doctor_row_warns_while_the_cut_list_cannot_be_loaded(home, own_config,
@@ -962,7 +975,11 @@ def test_the_doctor_row_warns_while_the_cut_list_cannot_be_loaded(home, own_conf
     assert row.state == "warn", row.detail
     assert f"cut list {listed} (cut_list) can't be loaded" in row.detail
     assert "refuses every call that names a path until it can" in row.detail
-    assert row.fix == "moxi config sessions"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The transcript-read guard refuses every read that names a path while the cut "
+        "list cannot be loaded",
+        "Show sessions' settings to see the cut_list setting, then make the file it "
+        "names a readable cut list or name another", "moxi config sessions")
     assert refused("Read", {"file_path": transcript(home)}, home)
 
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor now explains every Sessions problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Sessions' short line, and the timer that pulls cloud sessions has a name and
+  says what it is for.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.

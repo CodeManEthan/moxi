@@ -435,6 +435,10 @@ def test_doctor_setup_cli_root_list_and_read_json_for_cowork(env_dirs, capsys):
     (bad / "audit.jsonl").write_text('{"type":"user"}\n')
     warn_row = doctor.cowork_row()
     assert warn_row.state == "warn" and "1 unreadable" in warn_row.detail
+    assert (warn_row.problem, warn_row.fix_words, warn_row.fix_command) == (
+        "Some of Claude Desktop's Cowork sessions cannot be read, so they are not shown",
+        None, None)
+    assert warn_row.fix is None
 
 
 def test_doctor_cowork_warns_when_enabled_and_no_desktop_dir_exists(env_dirs):
@@ -442,6 +446,12 @@ def test_doctor_cowork_warns_when_enabled_and_no_desktop_dir_exists(env_dirs):
     row = doctor.cowork_row()
     assert row.state == "warn"
     assert "cowork.desktop_dirs" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Reading Cowork sessions is on, but Moxi found no Claude Desktop folder that "
+        "holds any",
+        "If Claude Desktop keeps its files elsewhere, name that folder with moxi config "
+        "set sessions cowork.desktop_dirs '[\"/path/to/Claude\"]', putting the folder in "
+        "place of /path/to/Claude", None)
 
 
 def test_interface_8_exports():
