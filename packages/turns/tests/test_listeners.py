@@ -962,17 +962,19 @@ def test_the_start_plan_reads_the_list_shares_and_file_sizes_and_runs_nothing(
     assert (got.harness, got.total, got.limit, got.ceiling) == ("claude", 9500, 0, 9500)
     # 9500 over three: the first holds 3166 and the remainder 2; a later one 3166 less
     # the separator before it.
+    # A module the list does not name is asked too: it follows the list's entries, with
+    # what their nominal shares leave, which is nothing here.
     assert got.entries == (turns.StartEntry("launcher", "listener", 3168),
                            turns.StartEntry(str(brief), "file", 3164, 1234),
-                           turns.StartEntry("comms", "listener", 3164))
+                           turns.StartEntry("comms", "listener", 3164),
+                           turns.StartEntry("cache", "listener", 0, is_unlisted=True))
     assert dict(got.skipped) == {
         "notes": "not installed", "comms": "listed twice; the first counts",
-        str(tmp_path / "gone.md"): "does not exist",
-        "cache": "registers a start row but is not on start.order"}
+        str(tmp_path / "gone.md"): "does not exist"}
     assert listener_targets.CALLS == []                  # no listener ran
     # Each share is what the start itself holds for the entry: filled to its share,
     # every entry goes in whole, and one character more is cut.
-    full = [(e.name, "z" * e.share) for e in got.entries]
+    full = [(e.name, "z" * e.share) for e in got.entries if not e.is_unlisted]
     assert len(listeners.share_out(full, got.total)) == got.total
     assert "[turns: " not in listeners.share_out(full, got.total)
     full[1] = (full[1][0], full[1][1] + "z")
@@ -1005,8 +1007,8 @@ def test_the_start_plan_reads_the_config_from_the_env_it_is_given(installed, tur
     installed["entries"] = [Entry("comms", [("start", "listener_targets:comms")])]
     assert [e.name for e in turns.start_plan("claude").entries] == ["comms"]
     got = turns.start_plan("claude", env=dict(os.environ, MOXI_TURNS_CONFIG_HOME=str(other)))
-    assert got.entries == () and got.total == 10
-    assert dict(got.skipped) == {"comms": "registers a start row but is not on start.order"}
+    assert got.entries == (turns.StartEntry("comms", "listener", 10, is_unlisted=True),)
+    assert got.total == 10 and got.skipped == ()
 
 
 def test_the_start_plan_takes_kept_lengths_from_its_caller(installed, turns_env, tmp_path):

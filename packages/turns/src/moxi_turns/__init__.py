@@ -80,12 +80,19 @@ out of the harness. This package is turns' whole public API, the announcement's
                               # registers through the additions; asks as the doctor does
     p = turns.start_plan(harness, env=None, *, kept_chars=None, off=())
                               # StartPlan(harness, total, limit, ceiling, entries,
-                              # skipped): the start list as a session would get it, each
-                              # StartEntry(name, kind, share, size, kept_chars) with its
+                              # skipped): everything a start asks as a session would get
+                              # it, the start list's entries and then what is asked
+                              # besides, each
+                              # StartEntry(name, kind, share, size, kept_chars,
+                              # is_unlisted) with its
                               # nominal share, kept_chars {entry: length} of the kept
                               # text its caller says an entry answers taken off first;
-                              # the entries `off` names take no share and are skipped;
+                              # the entries `off` names take no share and are skipped,
+                              # and so are the names of turns' setting start.left_out;
                               # runs no listener
+    turns.SKIPPED_LEFT_OUT    # why a plan skips a name start.left_out holds
+    turns.SKIPPED_LISTED_ONLY  # why a plan skips a module off the start list whose
+                              # start rows are asked only while it is listed
     parts = turns.start_parts(turns.PreviewRequest(harness, cwd, name=None, settings={},
                                                    env={}), wait_s=2.0)
                               # StartParts: every package's start preview (group
@@ -328,6 +335,7 @@ _WHERE = {
     "OLD_CODE_LINE_ENV": "old_code",
     **dict.fromkeys(("OwnFile", "OwnFiles"), "own_files"),
     **dict.fromkeys(("start_plan", "StartPlan", "StartEntry", "SMALLEST_START_CHARS",
+                     "SKIPPED_LEFT_OUT", "SKIPPED_LISTED_ONLY",
                      "START_TEXT_OFF_ENV", "start_text_off"), "listeners"),
     **dict.fromkeys((
         # keep-sorted start
@@ -397,6 +405,8 @@ __all__ = [
     "OwnFiles",
     "codex_rate_limits", "CodexLimits", "start_plan", "StartPlan", "StartEntry",
     "SMALLEST_START_CHARS",
+    "SKIPPED_LEFT_OUT",
+    "SKIPPED_LISTED_ONLY",
     "START_TEXT_OFF_ENV",
     "start_text_off",
     # keep-sorted start

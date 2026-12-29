@@ -141,9 +141,11 @@ last in the start, names every package of the third step that got no room at all
 whose line is out: `[turns: no room for <names>; moxi help NAME shows each]`. It is
 there only when there is such a package; its room then comes off the third step's before
 that step shares, and where the second step left less than it needs it is left out too
-and the third step shares all that is left. `start_plan` reads the list and its shares
-as a session of a harness would get them when only the list's entries answer, running nothing: no listener and no run entry; the kept lengths
-it accounts, and the entries it leaves out as off for a launch, are its caller's.
+and the third step shares all that is left. `start_plan` reads everything a start asks
+(`asked`): the list's entries with their shares as a session of a harness would get
+them, and after them what is asked besides the list, running nothing: no listener and
+no run entry. The kept lengths it accounts, and the entries it leaves out as off for a
+launch, are its caller's; the names of `start.left_out` it reads itself.
 
 `share_pieces` works the sharing out and logs nothing; `share_out` joins its pieces and
 logs their cuts. The start count (`startcost`) shares with it too, over the texts each
@@ -689,6 +691,13 @@ START_TEXT_OFF_ENV = "MOXI_TURNS_START_TEXT_OFF"
 OFF_FOR_LAUNCH = "off for this launch"
 #: turns' setting with the names whose start text no session on this computer gets.
 LEFT_OUT_KEY = "start.left_out"
+#: Why a start plan skips an entry that `start.left_out` names.
+SKIPPED_LEFT_OUT = "named in start.left_out"
+#: Why a start plan skips a module off the start list whose `start` rows all carry
+#: `listed_only`.
+SKIPPED_LISTED_ONLY = "its start row is asked only while it is on start.order"
+#: A start plan entry's kind for a package that gives a start its constant line alone.
+LINE_KIND = "line"
 #: The stamps already logged as unreadable, so each is logged once per process.
 _unreadable_stamps: set[str] = set()
 #: The config faults already logged by `_left_out`, so each is logged once per process.
@@ -824,6 +833,57 @@ def plan(registry: Registry, *, present: Callable[[str], bool] | None = None) ->
     return Plan(tuple(entries), tuple(skipped), tuple(off), tuple(unlisted))
 
 
+@dataclass(frozen=True)
+class Asked:
+    """One entry a start asks: an entry of the start list, a module the list does not
+    name whose `start` rows are asked all the same, or a package that only announces a
+    constant line. `kind` is `"file"`, `"run"`, `"listener"` or `LINE_KIND`; `listed` is
+    whether the start list names it."""
+
+    name: str
+    kind: str
+    listed: bool
+
+
+def asked(registry: Registry, the_plan: Plan) -> tuple[tuple[Asked, ...],
+                                                       tuple[tuple[str, str], ...]]:
+    """Everything a start of `the_plan` (`plan` of `registry`) asks, and what it skips
+    with why. First the list's entries in its order, among them at its place a listed
+    package that has no `start` row and announces a constant line; then, by name, the
+    modules the list does not name whose rows are asked, and the unlisted packages that
+    only announce a line. The skipped are the plan's own, less a package whose line is
+    asked, and each module off the list whose `start` rows all carry `listed_only`, with
+    `SKIPPED_LISTED_ONLY`. Runs nothing but the read of the announcements."""
+    constants = registry.constant_lines()
+    order = registry.start_order()
+    place = {name: i for i, name in reversed(list(enumerate(order)))}
+    with_rows = {e.entry for e in the_plan.entries + the_plan.unlisted}
+    lines = sorted(name for name in constants if name not in with_rows)
+    listed = [Asked(e.entry, "run" if e.program is not None
+                    else "file" if e.path is not None else "listener", listed=True)
+              for e in the_plan.entries]
+    listed += [Asked(name, LINE_KIND, listed=True) for name in lines if name in place]
+    # Stable, and every name here is on the list once.
+    listed.sort(key=lambda one: place[one.name])
+    unlisted = [Asked(e.entry, "listener", listed=False) for e in the_plan.unlisted]
+    unlisted += [Asked(name, LINE_KIND, listed=False) for name in lines
+                 if name not in place]
+    unlisted.sort(key=lambda one: one.name)
+    names_asked = {one.name for one in listed + unlisted}
+    seen: set[str] = set()
+    skipped: list[tuple[str, str]] = []
+    for entry, why in the_plan.skipped:
+        # The first skip of a name is the entry's own; a later one says it is listed twice.
+        if entry in lines and entry not in seen:
+            seen.add(entry)
+            continue
+        seen.add(entry)
+        skipped.append((entry, why))
+    skipped += [(module, SKIPPED_LISTED_ONLY) for module in the_plan.off_list
+                if module not in names_asked]
+    return tuple(listed + unlisted), tuple(skipped)
+
+
 def start_total(registry: Registry, harness: str) -> int:
     """The start context's effective total for `harness`: `start.limit_chars`, at most the
     harness's ceiling, 0 meaning the ceiling."""
@@ -835,7 +895,9 @@ def start_total(registry: Registry, harness: str) -> int:
 class StartEntry:
     """One entry of a start plan.
 
-    `kind` is `"file"`, `"run"` or `"listener"` (a module's `start` rows). `kept_chars` is
+    `kind` is `"file"`, `"run"`, `"listener"` (a module's `start` rows) or `"line"`
+    (`LINE_KIND`: a package that gives the start its constant line alone, which goes into
+    the block of package lines). `kept_chars` is
     the kept text (`KeptText`) a listener entry holds whole, from the length the plan's
     caller gave, at most what is left when the kept texts together pass the total; 0 for
     none. `share` is what its plain text holds when every entry before it fills its own:
@@ -846,9 +908,19 @@ class StartEntry:
     an entry with nothing to say takes no room, so the entries that answer split the
     total among fewer. `size` is a file's present length in characters, read up to the
     total (a longer file reads as the total; one that cannot be read now as 0), and None
-    for a listener or run entry, whose length is known only by running it. The start count
+    for a listener, run or line entry, whose length is known only by running it. The start count
     (`startcost`) takes such a length from the package's preview instead, or from the
     size of the last start (`start_sizes`).
+
+    `is_unlisted` is true for an entry the start list does not name: a module whose
+    `start` rows are asked all the same, or a package that only announces a line. The
+    list's entries have the first claim on the room, so its `share` is what their
+    nominal shares leave, which is 0 wherever the list has an entry that shares: with
+    none, the unlisted listener entries split the total as listed ones would. A line
+    entry, listed or not, has the room left after every listener entry's nominal share.
+    These are nominal too: a start gives what comes by itself the room the listed
+    answers leave, and only the start count, which has each text's length, says how
+    much that is and which package gets none.
     """
 
     name: str
@@ -856,6 +928,7 @@ class StartEntry:
     share: int
     size: int | None = None
     kept_chars: int = 0
+    is_unlisted: bool = False
 
 
 @dataclass(frozen=True)
@@ -863,9 +936,12 @@ class StartPlan:
     """The start list as an endpoint of `harness` would order and limit it now.
 
     `total` is the effective total (`limit`, the configured `start.limit_chars` with 0 meaning
-    the ceiling, at most `ceiling`, the harness's). `entries` are asked in order;
-    `skipped` names each entry left out and each module whose `start` rows are off the
-    list, with why.
+    the ceiling, at most `ceiling`, the harness's). `entries` are asked in order: the
+    start list's, then by name what a start asks besides (`StartEntry.is_unlisted`).
+    `skipped` names each entry left out, with why: a fault of the list's entry, a module
+    off the list whose `start` rows are asked only while listed (`SKIPPED_LISTED_ONLY`), a name
+    `start.left_out` holds (`SKIPPED_LEFT_OUT`) and one its caller names as off
+    (`OFF_FOR_LAUNCH`).
     """
 
     harness: str
@@ -881,14 +957,25 @@ def start_plan(harness: str, env=None, *,
                off: Iterable[str] = ()) -> StartPlan:
     """The start plan of a session of `harness` in the environment `env` (this process's
     when None): the start list from turns' config there and the listener group installed
-    here, each entry's nominal share of the total (what it holds when every entry answers),
-    and a file entry's present size. `kept_chars` maps a listener entry to the length of
+    here, every entry a start asks, each entry's nominal share of the total (what it holds
+    when every entry answers), and a file entry's present size. After the list's entries
+    come, by name, the modules the list does not name whose `start` rows are asked all the
+    same and the packages that only announce a constant line, each marked `is_unlisted`
+    unless the list names it. The listed entries' shares are worked out with nothing
+    that comes by itself counted, as the start shares; what an unlisted entry's share
+    says is in `StartEntry`. `kept_chars` maps a listener entry to the length of
     the kept text its `start` rows would answer, which the plan accounts first, as the
-    start does; a file or run entry, or one not on the list, is ignored. `off` names the
+    start does: an unlisted entry's takes its room after the listed entries' kept text
+    has its own, and the listed entries share what it leaves; a file, run or line entry,
+    or a name that is no entry, is ignored. `off` names the
     entries whose text the session goes without, as its launch lists them: each takes no
     share and stands in `skipped` with `OFF_FOR_LAUNCH`. Only the caller gives them; a
     stamp in `env` (`START_TEXT_OFF_ENV`) is not read, so a plan asked for inside a
-    session that goes without some still shows the computer's list. A read only: it runs
+    session that goes without some still shows the computer's list. A name turns'
+    setting `start.left_out` holds in the config `env` places is read here: its entry
+    takes no share and stands in `skipped` with `SKIPPED_LEFT_OUT`, whatever `off` says of it. A
+    module off the list whose `start` rows all carry `listed_only` is no entry and stands
+    in `skipped` with `SKIPPED_LISTED_ONLY`. A read only: it runs
     no listener and opens no endpoint. Raises `ValueError` for a harness turns does not know."""
     from moxi import modules
 
@@ -896,41 +983,78 @@ def start_plan(harness: str, env=None, *,
         raise ValueError(f"harness {harness!r} is not one of {', '.join(START_CEILINGS)}")
     registry = load(env=env)
     the_plan = plan(registry, present=modules.present)
-    text_off = frozenset(off)
-    the_plan = replace(
-        the_plan, entries=tuple(e for e in the_plan.entries if e.entry not in text_off),
-        skipped=the_plan.skipped + tuple((e.entry, OFF_FOR_LAUNCH) for e in the_plan.entries
-                                         if e.entry in text_off))
+    every, skipped = asked(registry, the_plan)
+    left_out = _left_out(env)
+    text_off = frozenset(off) | left_out
+    # The list's own faults, then the entries that are off, then the modules whose rows
+    # are asked only while listed.
+    skipped = (tuple(pair for pair in skipped if pair[1] != SKIPPED_LISTED_ONLY)
+               + tuple((one.name, SKIPPED_LEFT_OUT if one.name in left_out
+                        else OFF_FOR_LAUNCH) for one in every if one.name in text_off)
+               + tuple(pair for pair in skipped if pair[1] == SKIPPED_LISTED_ONLY))
+    every = tuple(one for one in every if one.name not in text_off)
+    by_entry = {e.entry: e for e in the_plan.entries}
+    sharing = [one for one in every if one.listed and one.kind != LINE_KIND]
+    by_itself = [one for one in every if not one.listed and one.kind != LINE_KIND]
     total = start_total(registry, harness)
-    wanted = {e.entry: (kept_chars or {}).get(e.entry, 0) for e in the_plan.entries
-              if e.program is None and e.path is None}
-    kept = _kept_shares([e.entry for e in the_plan.entries], wanted, total)
-    left = total - sum(kept.values()) - len(JOIN) * sum(
-        1 for i, e in enumerate(the_plan.entries) if i and kept.get(e.entry))
-    count = len(the_plan.entries)
-    share = max(0, left) // count if count else 0
+    wanted = {one.name: (kept_chars or {}).get(one.name, 0) for one in sharing + by_itself
+              if one.kind == "listener"}
+    listed_kept = _kept_shares([one.name for one in sharing], wanted, total)
+    # An unlisted entry's kept text goes ahead of everything, in the room the listed
+    # entries' kept text leaves; the listed entries then share the total less it.
+    ahead = _kept_shares(
+        [one.name for one in by_itself], wanted,
+        total - sum(listed_kept.values()) - len(JOIN) * len(listed_kept))
+    taken = sum(ahead.values()) + len(JOIN) * len(ahead)
+    kept = (_kept_shares([one.name for one in sharing], wanted, total - taken)
+            if taken else listed_kept)
+    left = total - taken - sum(kept.values()) - len(JOIN) * sum(
+        1 for i, one in enumerate(sharing) if i and kept.get(one.name))
+    shares = _nominal_shares(len(sharing), left,
+                             [bool(kept.get(one.name)) for one in sharing],
+                             has_text_before=False)
+    # What the listed entries' nominal shares leave: nothing where one of them shares.
+    left = 0 if sharing else max(0, left)
+    own = dict(zip((one.name for one in by_itself),
+                   _nominal_shares(len(by_itself), left, [False] * len(by_itself),
+                                   has_text_before=bool(taken)), strict=True))
+    block = 0 if by_itself else max(0, left - (len(JOIN) if taken else 0))
+    held = dict(zip((one.name for one in sharing), shares, strict=True))
     entries: list[StartEntry] = []
-    for i, e in enumerate(the_plan.entries):
-        held = share + (max(0, left) - share * count) if i == 0 else share
-        if i or kept.get(e.entry):
-            held = max(0, held - len(JOIN))
-        own = kept.get(e.entry, 0)
-        if e.program is not None:
-            entries.append(StartEntry(e.entry, "run", held, kept_chars=own))
-            continue
-        if e.path is None:
-            entries.append(StartEntry(e.entry, "listener", held, kept_chars=own))
-            continue
-        try:
-            size = min(len(_read_file(e.path, total)), total)
-        except (OSError, UnicodeError):
-            size = 0
-        entries.append(StartEntry(e.entry, "file", held, size))
-    skipped = the_plan.skipped + tuple(
-        (module, "registers a start row but is not on start.order")
-        for module in the_plan.off_list)
+    for one in every:
+        if one.kind == LINE_KIND:
+            entries.append(StartEntry(one.name, LINE_KIND, block,
+                                      is_unlisted=not one.listed))
+        elif not one.listed:
+            entries.append(StartEntry(one.name, "listener", own[one.name],
+                                      kept_chars=ahead.get(one.name, 0), is_unlisted=True))
+        elif one.kind in ("run", "listener"):
+            entries.append(StartEntry(one.name, one.kind, held[one.name],
+                                      kept_chars=kept.get(one.name, 0)))
+        else:
+            try:
+                size = min(len(_read_file(by_entry[one.name].path, total)), total)
+            except (OSError, UnicodeError):
+                size = 0
+            entries.append(StartEntry(one.name, "file", held[one.name], size))
     return StartPlan(harness, total, registry.limit, start_ceiling(harness), tuple(entries),
                      skipped)
+
+
+def _nominal_shares(count: int, left: int, has_kept: list[bool], *,
+                    has_text_before: bool) -> list[int]:
+    """`left` characters split equally over `count` entries' plain texts as the start
+    splits them: the first takes the remainder, and each later one, one with kept text
+    (`has_kept`, by entry) and the first too when `has_text_before`, gives up the
+    separator before its plain text."""
+    share = max(0, left) // count if count else 0
+    out: list[int] = []
+    for i in range(count):
+        held = share + (max(0, left) - share * count) if i == 0 else share
+        if i or has_kept[i] or has_text_before:
+            held = max(0, held - len(JOIN))
+        out.append(held)
+    return out
 
 
 def _kept_shares(entries: list[str], kept_chars: Mapping[str, int],
@@ -1949,6 +2073,7 @@ class Floors:
 
 
 __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
+           "Asked", "asked", "LINE_KIND", "SKIPPED_LEFT_OUT", "SKIPPED_LISTED_ONLY",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "SMALLEST_START_CHARS",
            "START_TEXT_OFF_ENV", "start_text_off",
            "Listener",

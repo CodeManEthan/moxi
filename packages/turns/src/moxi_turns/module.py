@@ -38,6 +38,11 @@ read-only.
 #: Interface 20 adds `Line`, a `start` row's answer for its package's line in the block of
 #: package lines, the row option `listed_only`, the constant line a package announces as
 #: `START_LINE`, and the setting `start.left_out`, whose names `start_text_off` gives too.
+#: Interface 21 has `start_plan` list every entry a start asks: a module the start list
+#: does not name and a package that only announces a line are entries, marked
+#: `StartEntry.is_unlisted` unless listed, and `SKIPPED_LEFT_OUT` and
+#: `SKIPPED_LISTED_ONLY` are the reasons of a name in `start.left_out` and of a module
+#: whose `start` rows are asked only while listed.
 INTERFACES = frozenset({
     2,
     3,
@@ -58,6 +63,7 @@ INTERFACES = frozenset({
     18,
     19,
     20,
+    21,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

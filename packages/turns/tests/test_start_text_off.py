@@ -146,17 +146,18 @@ def test_the_plan_skips_the_entries_its_caller_names_and_shares_their_room(liste
     got = turns.start_plan("claude", off=["comms", "gone", "notes", "never"])
     assert got.entries == (turns.StartEntry("memory", "listener", 1000),)
     assert got.skipped == (("gone", "not installed"), ("comms", "off for this launch"),
-                           ("notes", "registers a start row but is not on start.order"))
+                           ("notes", "off for this launch"))
     # A kept length given for an entry that is off takes no room either.
-    assert turns.start_plan("claude", off=["comms"], kept_chars={"comms": 400}).entries \
-        == got.entries
-    assert turns.start_plan("claude", off=["comms", "memory"]).entries == ()
+    assert turns.start_plan("claude", off=["comms", "notes"],
+                            kept_chars={"comms": 400}).entries == got.entries
+    assert turns.start_plan("claude", off=["comms", "memory"]).entries == (
+        turns.StartEntry("notes", "listener", 1000, is_unlisted=True),)
     assert listener_targets.CALLS == []
 
 
 def test_the_plan_never_reads_the_stamp_of_the_session_it_is_asked_in(listed, monkeypatch):
     plain = turns.start_plan("claude")
-    assert [e.name for e in plain.entries] == ["comms", "memory"]
+    assert [e.name for e in plain.entries] == ["comms", "memory", "notes"]
     monkeypatch.setenv(OFF_ENV, '["comms", "memory"]')
     assert turns.start_plan("claude") == plain
     assert turns.start_plan("claude", dict(os.environ)) == plain
