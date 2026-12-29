@@ -64,7 +64,7 @@ def teardown(*, say: Callable[[str], object] = print) -> int | str:
 def _teardown(say) -> int | str:
     from moxi import modules, place
 
-    from moxi_loadout import entries, ignores, ledger
+    from moxi_loadout import adoption, entries, ignores, ledger
     from moxi_loadout.planner import Scope
 
     try:
@@ -83,7 +83,9 @@ def _teardown(say) -> int | str:
             "can't be read:\n" + "\n".join(f"  {line}" for line in problems))
 
     failed: list[str] = []
-    entries.apply(run, Scope(), data, keep=_keep(machine), say=_prefix(say))
+    with adoption.deferred_signals():
+        entries.apply(run, Scope(), data, keep=_keep(machine), say=_prefix(say))
+        ledger.write(data)
     failed += [f"loadout: {line}" for line in run.lines]
     for a in run.actions:
         if a.op in ("add", "update", "remove") and not a.done:

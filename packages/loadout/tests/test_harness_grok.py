@@ -13,7 +13,8 @@ import loadout_kit as kit
 import pytest
 from moxi_dev.testing import toml_string
 
-from moxi_loadout import borrowed, harness, hook_files, install, stores
+from moxi_loadout import borrowed, cli, doctor, harness, hook_files, install, ledger, stores, teardown
+from moxi_loadout.planner import Scope
 
 GUARD = '[hook.guard]\nevent = "PreToolUse"\nmatcher = "Bash"\ncommand = "guard"\n'
 
@@ -208,6 +209,252 @@ def test_bad_claude_settings_block_the_grok_copy(loadout):
     assert row.state == "blocked" and "Claude's settings" in row.reason
     assert not (harness.home("grok") / hook_files.GROK_FILE).exists()
     assert claude.read_bytes() == b'{"hooks": 1}\n'
+
+
+@pytest.mark.parametrize(("table", "reason"), [
+    (None, "is missing"),
+    (b"{", "can't be read"),
+    (b'{"hooks":[]}', "can't be read"),
+    (b'{"hooks":{}}', "has no entry for guard"),
+    (b'{"hooks":{"guard":[]}}', "has an invalid entry for guard"),
+    (b'{"hooks":{"guard":{"event":"PreToolUse","command":"exit 0"}}}',
+     "has an out-of-date entry for guard"),
+])
+def test_status_and_doctor_find_a_broken_hook_table(loadout, table, reason):
+    kit.use_grok()
+    _guard(loadout, 'disabled = ["hook:guard@codex", "hook:guard@claude"]\n')
+    assert cli.main(["install"]) == 0
+    path = stores.hooks_path()
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    before = path.read_bytes(), grok.read_bytes()
+    if table is None:
+        path.unlink()
+    else:
+        path.write_bytes(table)
+    outcome = install.status()
+    row = _rows(outcome)["hook", "guard", "user"]
+    assert outcome.code != 0 and row.state == "missing" and reason in row.reason
+    hooks = next(r for r in doctor.rows() if r.name == "hooks")
+    assert hooks.state == "warn" and reason in hooks.detail
+    assert hooks.fix_command == "moxi loadout install"
+    assert (path.read_bytes() if path.exists() else None) == table
+    assert cli.main(hooks.fix_command.split()[2:]) == 0
+    assert (path.read_bytes(), grok.read_bytes()) == before
+    assert _rows(install.status())["hook", "guard", "user"].state != "missing"
+
+
+def test_status_finds_a_missing_and_moved_runner(loadout, tmp_path, monkeypatch):
+    from moxi import paths
+
+    kit.use_grok()
+    # A Grok-only copy uses the runner on Windows too.
+    if sys.platform == "win32":
+        _config("[compat.claude]\nhooks = false\n")
+    _guard(loadout, 'disabled = ["hook:guard@codex"]\n')
+    assert cli.main(["install"]) == 0
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    claude = harness.settings_file("claude")
+    before = grok.read_bytes(), claude.read_bytes(), stores.hooks_path().read_bytes()
+    real_script = paths.script
+
+    def absent(name):
+        if name == hook_files.SCRIPT:
+            raise FileNotFoundError(name)
+        return real_script(name)
+
+    def moved(name):
+        return other if name == hook_files.SCRIPT else real_script(name)
+
+    monkeypatch.setattr(paths, "script", absent)
+    status = install.status()
+    assert _rows(status)["hook", "guard", "user"].state == "missing"
+    assert _rows(status, "claude")["hook", "guard", "user"].state == "ok"
+    assert "runner is missing" in next(r for r in doctor.rows() if r.name == "hooks").detail
+    assert cli.main(["install"]) != 0
+    assert (grok.read_bytes(), claude.read_bytes(), stores.hooks_path().read_bytes()) == before
+
+    other = tmp_path / real_script(hook_files.SCRIPT).name
+    shutil.copy2(real_script(hook_files.SCRIPT), other)
+    monkeypatch.setattr(paths, "script", moved)
+    assert _rows(install.status())["hook", "guard", "user"].state == "stale"
+    assert cli.main(["install"]) == 0
+    assert str(other) in _group(grok)["hooks"][0]["command"]
+    assert grok.read_bytes() != before[0]
+    assert stores.hooks_path().read_bytes() == before[2]
+    assert _rows(install.status())["hook", "guard", "user"].state != "stale"
+
+
+def test_scoped_installs_keep_carried_hooks_in_the_table(loadout, tmp_path, monkeypatch):
+    kit.use_grok()
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    claude = harness.settings_file("claude")
+    hooks = (GUARD + '\n[hook.second]\nevent = "PreToolUse"\nmatcher = "Read"\n'
+             'command = "exit 2"\nharnesses = ["grok"]\n')
+    _guard(loadout)
+    assert cli.main(["install"]) == 0
+    before = grok.read_bytes(), claude.read_bytes()
+    guard = _json(stores.hooks_path())["hooks"].get("guard") if stores.hooks_path().exists() else None
+    absent = tmp_path / "absent"
+    absent.mkdir()
+    monkeypatch.setenv("GROK_HOME", str(absent))
+    kit.manifest(loadout, '[user]\nhooks = ["guard", "second"]\n'
+                 + hooks.replace('command = "exit 2"', 'command = "exit 1"'))
+    assert install.install(Scope(item=("hook", "second"))).code == 0
+    table = _json(stores.hooks_path())["hooks"]
+    assert table.get("guard") == guard and table["second"]["command"] == "exit 1"
+    assert (grok.read_bytes(), claude.read_bytes()) == before
+    assert not _rows(install.status()).get(("hook", "guard", "user"))
+
+
+def test_an_unapplied_command_change_is_stale_with_the_same_grok_file(loadout):
+    kit.use_grok()
+    first = '[user]\nhooks = ["guard"]\n' + GUARD + 'harnesses = ["grok"]\n'
+    kit.manifest(loadout, first)
+    assert cli.main(["install"]) == 0
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    installed = grok.read_bytes(), grok.stat().st_mtime_ns
+    kit.manifest(loadout, first.replace('command = "guard"', 'command = "exit 2"'))
+    assert _rows(install.status())["hook", "guard", "user"].state == "stale"
+    assert cli.main(["install"]) == 0
+    assert (grok.read_bytes(), grok.stat().st_mtime_ns) == installed
+    assert _json(stores.hooks_path())["hooks"]["guard"]["command"] == "exit 2"
+
+
+def test_install_retries_a_failed_table_write(loadout, monkeypatch):
+    kit.use_grok()
+    _guard(loadout, 'disabled = ["hook:guard@codex", "hook:guard@claude"]\n')
+
+    def refused(*args, **kwargs):
+        raise OSError("test table write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hook_files, "atomic_write", refused)
+        outcome = install.install()
+        assert outcome.code != 0
+        assert _rows(outcome)["hook", "guard", "user"].state == "missing"
+        assert any("Run moxi loadout install" in line for line in outcome.text())
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    before = grok.read_bytes(), grok.stat().st_mtime_ns
+    assert cli.main(["install"]) == 0
+    assert (grok.read_bytes(), grok.stat().st_mtime_ns) == before
+    assert teardown.teardown() == 0
+    assert not grok.exists() and not stores.hooks_path().exists()
+
+
+def _run_claude_guard(command):
+    shell = ["powershell", "-NoProfile", "-Command"] if sys.platform == "win32" else ["sh", "-c"]
+    env = {key: value for key, value in os.environ.items() if key != "GROK_HOOK_NAME"}
+    result = subprocess.run([*shell, command], input=b'{"tool_name":"Bash"}',
+                            env=env, capture_output=True, check=False)
+    assert result.returncode == 2, result.stderr
+
+
+def test_disable_remove_and_uninstall_keep_the_remaining_claude_guard(loadout):
+    kit.use_grok()
+    kit.manifest(loadout, '[user]\nhooks = ["guard"]\n'
+                 + GUARD.replace('command = "guard"', 'command = "exit 2"'))
+    claude = harness.settings_file("claude")
+    claude.parent.mkdir(parents=True, exist_ok=True)
+    own = {"matcher": "Grep", "hooks": [{"type": "command", "command": "exit 2"}]}
+    claude.write_text(json.dumps({"hooks": {"PreToolUse": [own]}}), encoding="utf-8")
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    assert cli.main(["install"]) == 0
+    shared = claude.read_bytes(), grok.read_bytes()
+    def groups():
+        return _json(claude)["hooks"]["PreToolUse"]
+
+    managed = groups()[1]["hooks"][0]["command"]
+    assert _group(grok)["hooks"][0]["command"] == managed
+    _run_claude_guard(managed)
+
+    assert cli.main(["disable", "hook:guard@grok"]) == 0
+    assert groups() == [own, {"matcher": "Bash", "hooks": [
+        {"type": "command", "command": "exit 2"}]}]
+    assert not grok.exists() and not stores.hooks_path().exists()
+    _run_claude_guard(groups()[1]["hooks"][0]["command"])
+
+    assert cli.main(["enable", "hook:guard@grok"]) == 0
+    assert (claude.read_bytes(), grok.read_bytes()) == shared
+    _run_claude_guard(groups()[1]["hooks"][0]["command"])
+    assert cli.main(["remove", "hook", "guard"]) == 0
+    remaining = claude.read_bytes()
+    assert groups() == [own] and not grok.exists() and not stores.hooks_path().exists()
+    _run_claude_guard(groups()[0]["hooks"][0]["command"])
+
+    assert cli.main(["add", "hook", "guard"]) == 0
+    assert (claude.read_bytes(), grok.read_bytes()) == shared
+    assert teardown.teardown() == 0
+    assert claude.read_bytes() == remaining and not grok.exists()
+    assert not stores.hooks_path().exists()
+    _run_claude_guard(groups()[0]["hooks"][0]["command"])
+
+
+@pytest.mark.parametrize("failure", ["claude", "grok", "ledger"])
+def test_retrying_an_interrupted_disable_keeps_claudes_guard(loadout, monkeypatch, failure):
+    kit.use_grok()
+    kit.manifest(loadout, '[user]\nhooks = ["guard"]\n'
+                 + GUARD.replace('command = "guard"', 'command = "exit 2"'))
+    assert cli.main(["install"]) == 0
+    claude = harness.settings_file("claude")
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    before = claude.read_bytes(), grok.read_bytes()
+    write_file, write_ledger = harness.write, ledger.write
+
+    def refused(doc, name, *args, **kwargs):
+        if name == failure:
+            raise OSError("test write failure")
+        return write_file(doc, name, *args, **kwargs)
+
+    def interrupted(_data):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        if failure == "ledger":
+            patch.setattr(ledger, "write", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                cli.main(["disable", "hook:guard@grok"])
+        else:
+            patch.setattr(harness, "write", refused)
+            if failure == "grok" or sys.platform != "win32":
+                assert cli.main(["disable", "hook:guard@grok"]) != 0
+            else:
+                assert cli.main(["disable", "hook:guard@grok"]) == 0
+    _run_claude_guard(_group(claude)["hooks"][0]["command"])
+    if failure == "claude":
+        assert claude.read_bytes() == before[0]
+    if failure == "grok":
+        assert grok.read_bytes() == before[1]
+    assert cli.main(["disable", "hook:guard@grok"]) == 0
+    assert not grok.exists() and not stores.hooks_path().exists()
+    assert _group(claude)["hooks"][0]["command"] == "exit 2"
+    _run_claude_guard(_group(claude)["hooks"][0]["command"])
+    assert teardown.teardown() == 0
+    assert not _json(claude).get("hooks")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only POSIX shells use the shared command")
+def test_retrying_the_shared_write_keeps_ownership_of_claudes_hook(loadout, monkeypatch):
+    kit.manifest(loadout, '[user]\nhooks = ["guard"]\n'
+                 + GUARD.replace('command = "guard"', 'command = "exit 2"'))
+    assert cli.main(["install"]) == 0
+    kit.use_grok()
+
+    def interrupted(_data):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger, "write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            cli.main(["install"])
+    claude = harness.settings_file("claude")
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    before = claude.read_bytes(), grok.read_bytes()
+    _run_claude_guard(_group(claude)["hooks"][0]["command"])
+    assert cli.main(["install"]) == 0
+    assert (claude.read_bytes(), grok.read_bytes()) == before
+    assert teardown.teardown() == 0
+    assert not _json(claude).get("hooks")
+    assert not grok.exists() and not stores.hooks_path().exists()
 
 
 @pytest.mark.parametrize(("event", "matcher", "native", "timeout_s"), [

@@ -222,6 +222,7 @@ class Run:
     #: Pi server names registered through turns, read at most once per plan. None means
     #: turns has not been asked yet; an empty dict means turns is not installed.
     pi_mcp_names: dict[str, str] | None = None
+    hook_table_failed: bool = False
 
     def note_item(self, item: str, harness: str, code: str) -> None:
         kind, _, name = item.partition(":")
@@ -899,7 +900,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     records = _in_use(opencode_rules.by_pattern(records))
     want, carried = wanted(manifest, loadout_dir, table, run, records, absent)
     claims = {} if claims is None else claims
-    want = _grok_hooks(run, want, records, carried, claims)
+    want = _grok_hooks(run, want, records, away, carried, claims)
     _hook_keys(want, records)
     records, left = _apart(records, want)
     left += away
@@ -984,25 +985,30 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     return run
 
 
-def _grok_hooks(run: Run, want: list[Entry], records: list, carried: set,
+def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried: set,
                 claims: dict) -> list[Entry]:
     """Pair Grok's entries with the Claude groups it can read before planning edits."""
     from moxi.accounts import path_key
 
     grok = [e for e in want if e.runner_hook is not None]
-    if not grok:
+    kept = {r["item"] for r in away if r["harness"] == "grok" and r.get("runner_hook")}
+    if not (grok or kept):
         return want
     source = borrowed.source_file("grok", "hook")
     claude = {e.item: e for e in want if e.kind == "hook" and e.harness == "claude"
               and source is not None and path_key(e.file) == path_key(source)}
     windows = sys.platform == "win32"
     out = [e for e in want if e.runner_hook is None]
+    for item in kept - {e.item for e in grok}:
+        if owner := claude.get(item):
+            _keep_shared_hook(owner, _recorded_hook(owner, records))
     for e in grok:
         _, name = e.ident()
         data = e.runner_hook
         event, plain = data["event"], data["command"]
         owner = claude.get(e.item)
         prior = False
+        argv = None
         if owner is not None:
             _check_shape(run, owner)
             doc = run.docs.get(owner.file)
@@ -1012,8 +1018,20 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, carried: set,
                                     e.file, REFUSED))
                 continue
             rec = _recorded_hook(owner, records)
-            before = _one(owner, rec, doc, records,
-                          claimed=_claimed(claims, owner.ident(), owner.harness))
+            claimed = _claimed(claims, owner.ident(), owner.harness)
+            before = _one(owner, rec, doc, records, claimed=claimed)
+            if before.op == "modified" and not windows and rec and not rec.get("prior"):
+                try:
+                    argv = hook_files.invocation(name)
+                except FileNotFoundError:
+                    pass
+                if argv is not None:
+                    # An interrupted write can leave the new group and the old ledger.
+                    command = hook_files.shared_command(plain, argv)
+                    value = _with_command(owner, command)
+                    if (value in _groups(doc, owner.key)
+                            and rec["written"] not in _groups(doc, rec["key"])):
+                        before = Action(owner, rec, "ok")
             if before.op in ("modified", "blocked"):
                 run.rows.append(Row(USER, "hook", name, "grok", "partly",
                                     "Grok reads the edited hook in Claude's settings",
@@ -1038,11 +1056,13 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, carried: set,
         command, args = plain, []
         if translate:
             try:
-                argv = hook_files.invocation(name)
+                argv = argv or hook_files.invocation(name)
             except FileNotFoundError:
                 carried.add((e.item, e.harness))
                 run.rows.append(Row(USER, "hook", name, "grok", "missing",
-                                    "The Loadout hook runner is missing", e.file, ERROR))
+                                    hook_files.RUNNER_MISSING, e.file, ERROR))
+                if owner is not None:
+                    _keep_shared_hook(owner, rec)
                 continue
             if owner is None:
                 command, *args = argv
@@ -1063,6 +1083,22 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, carried: set,
             owner.runner_hook = data
         out.append(e)
     return out
+
+
+def _with_command(entry: Entry, command: str) -> dict:
+    return {**entry.value, "hooks": [{**entry.value["hooks"][0], "command": command}]}
+
+
+def _keep_shared_hook(owner: Entry, record: dict | None) -> None:
+    """Keep the shared command while the managed Grok hook is carried."""
+    if not record or not record.get("runner_hook"):
+        return
+    command = _command(record["written"])
+    if (command and hook_files.plain_command(command) == _command(owner.value)
+            and owner.key[:2] == record["key"][:2]
+            and _with_command(owner, command) == record["written"]):
+        owner.value, owner.key = record["written"], record["key"]
+        owner.runner_hook = record["runner_hook"]
 
 
 def _recorded_hook(e: Entry, records: list) -> dict | None:
@@ -1355,7 +1391,9 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
                 return Action(e, rec, "update", replace=held if held is not None
                               else _MISSING, over=True)
         if e.value in groups:
-            return Action(e, rec, "ok", prior=_shared_prior(records, e))
+            # Grok's moxi-loadout.json is ours, including a group that reached disk
+            # before an interrupted install could record it.
+            return Action(e, rec, "ok", prior=e.harness != "grok" and _shared_prior(records, e))
         near = _near(groups, e.key[1], _command(e.value))
         if near is not None:
             if not claimed:
@@ -1781,6 +1819,11 @@ def row(a: Action) -> Row:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
     reason = "" if a.done else a.reason
+    if (a.op == "ok" and not a.done and a.entry and a.entry.harness == "grok"
+            and a.entry.runner_hook is not None and a.record
+            and a.record.get("runner_hook") != a.entry.runner_hook):
+        state, code = "stale", ERROR
+        reason = "The hook changed in the manifest. Run moxi loadout install"
     partly = state == "ok" and a.entry is not None and bool(a.partly)
     if partly:
         state, reason = "partly", a.partly
@@ -1800,7 +1843,23 @@ def rows(run: Run) -> list[Row]:
 def sourced_rows(run: Run) -> list[tuple[Row, Action | None]]:
     """`rows`, each with the action it was read from (None for a row the run states
     without one: an item switched off, or one that can't be built)."""
-    return [(_with_borrowed(run, r), None) for r in run.rows] + [(row(a), a) for a in run.actions if _shown(a)]
+    actions = [a for a in run.actions if _shown(a)]
+    return [(_with_borrowed(run, r), None) for r in run.rows] + _hook_table_rows(actions)
+
+
+def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
+    """A translated Grok hook can only work if the installed table has its command."""
+    rows = [(row(a), a) for a in actions]
+    checked = [
+        (i, r, a) for i, (r, a) in enumerate(rows)
+        if r.harness == "grok" and r.state in ("ok", "partly")
+        and a.entry is not None and a.entry.runner_hook is not None
+    ]
+    problems = hook_files.table_problems({r.name: a.entry.runner_hook for _, r, a in checked})
+    for i, r, a in checked:
+        if reason := problems.get(r.name):
+            rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
+    return rows
 
 
 def _with_borrowed(run: Run, r: Row) -> Row:
@@ -1966,7 +2025,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         try:
             problem = hz.write(doc, harness, keep, remove_empty=empty,
                                keep_copy=copy) if doc.changed else None
-        except hz.Refused as exc:
+        except (hz.Refused, OSError) as exc:
             problem = str(exc)
             if isinstance(doc, TomlDoc):
                 for a in actions:
@@ -1993,8 +2052,11 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     try:
         hook_files.write_table(data)
     except OSError as exc:
+        run.hook_table_failed = True
         run.lines.append(f"Loadout can't update its hook table ({exc}). Run moxi loadout install again")
-    return [row(a) for a in run.actions if covers(scope, a) and _shown(a)] + [
+    return [r for r, _ in _hook_table_rows(
+        [a for a in run.actions if covers(scope, a) and _shown(a)]
+    )] + [
         _with_borrowed(run, r) for r in run.rows if _row_covered(scope, r)]
 
 

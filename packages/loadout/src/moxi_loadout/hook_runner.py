@@ -324,7 +324,11 @@ def _run_command(argv: list[str], body: bytes, cwd: str, env: dict, timeout_s: f
 
 def _read_hook(table: str, name: str) -> tuple[str, str, str, float]:
     with open(table, encoding="utf-8") as fh:
-        hook = json.load(fh)["hooks"][name]
+        return hook_values(json.load(fh)["hooks"][name])
+
+
+def hook_values(hook: dict) -> tuple[str, str, str, float]:
+    """Read a table entry using the same defaults and checks as a live call."""
     event, command = hook["event"], hook["command"]
     matcher = hook.get("matcher") or ""
     timeout_s = hook.get("timeout")

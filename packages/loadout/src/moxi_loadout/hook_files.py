@@ -15,6 +15,7 @@ from moxi_loadout import grok_calls, matchers, stores
 
 SCRIPT = "moxi-loadout-hook"
 GROK_FILE = Path("hooks", "moxi-loadout.json")
+RUNNER_MISSING = "The Loadout hook runner is missing"
 _GROK_HOOK_NAME_ENV = "GROK_HOOK_NAME"
 _PREFIX = f'[ -z "${_GROK_HOOK_NAME_ENV}" ] || [ ! -x '
 # A word as shlex.quote writes it, including concatenated quotes for apostrophes.
@@ -76,6 +77,34 @@ def _grok_matcher(event: str, matcher: str, *, windows: bool) -> str:
     if any(not (call.native or own in call.hits) for own, call in calls):
         return ""
     return "|".join(sorted({own for own, _ in calls}))
+
+
+def table_problems(wanted: dict[str, dict]) -> dict[str, str]:
+    """Why each requested hook can't use the table that stands right now."""
+    from moxi_loadout.hook_runner import hook_values
+
+    if not wanted:
+        return {}
+    try:
+        table = json.loads(stores.hooks_path().read_text(encoding="utf-8"))["hooks"]
+        if not isinstance(table, dict):
+            raise ValueError
+    except FileNotFoundError:
+        return dict.fromkeys(wanted, "The Loadout hook table is missing")
+    except (OSError, KeyError, TypeError, ValueError):
+        return dict.fromkeys(wanted, "The Loadout hook table can't be read")
+
+    problems = {}
+    for name, expected in wanted.items():
+        if name not in table:
+            problems[name] = f"The Loadout hook table has no entry for {name}"
+            continue
+        try:
+            if hook_values(table[name]) != hook_values(expected):
+                problems[name] = f"The Loadout hook table has an out-of-date entry for {name}"
+        except (KeyError, TypeError, ValueError):
+            problems[name] = f"The Loadout hook table has an invalid entry for {name}"
+    return problems
 
 
 def write_table(data: dict) -> None:
