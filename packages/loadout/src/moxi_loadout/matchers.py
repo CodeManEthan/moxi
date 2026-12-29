@@ -23,9 +23,9 @@ from functools import lru_cache
 from typing import NamedTuple
 
 from moxi_loadout import patterns
+from moxi_loadout.grok_calls import matcher_names
 
-#: A matcher Claude reads as a list, and one a harness does.
-_CLAUDE_LIST = re.compile(r"[A-Za-z0-9_\-, |]+")
+#: A matcher a harness reads as a list.
 _LIST = re.compile(r"[A-Za-z0-9_|]+")
 #: An MCP tool's name in Claude.
 _MCP_NAME = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
@@ -42,9 +42,7 @@ class McpCalls(NamedTuple):
 
 def listed(matcher: str) -> list[str] | None:
     """The names `matcher` lists in Claude; None when it is a pattern or means every name."""
-    if matcher in ("", "*") or not _CLAUDE_LIST.fullmatch(matcher):
-        return None
-    return list(dict.fromkeys(filter(None, map(str.strip, re.split(r"[|,]", matcher)))))
+    return matcher_names(matcher)
 
 
 def has_commas(matcher: str) -> bool:

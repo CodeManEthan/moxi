@@ -113,7 +113,8 @@ def _grok(row: takes.Takes, event: str, matcher: str, platform: str, *, runner: 
 def _grok_tools(event: str, matcher: str, means: Callable[[str], bool], gaps: list[str],
                 platform: str, *, runner: bool) -> Reach:
     tools = [(own, row) for own, rows in grok_calls.CALLS.items() for row in rows
-             if grok_calls.MCP not in row.names and row.matching(own, means)]
+             if grok_calls.MCP not in row.names
+             and row.matching(own, means, windows=platform == "win32")]
     mcp = matchers.means_mcp(matcher)
     every = matcher in ("", "*")
     if event == "PostToolUseFailure":
@@ -134,7 +135,8 @@ def _grok_tools(event: str, matcher: str, means: Callable[[str], bool], gaps: li
             gaps.append("Grok may skip this matcher")
         gaps.append(_grok_raw_calls(tools, mcp=mcp, windows=platform == "win32"))
     else:
-        gaps.extend(call.gap for _, call in tools if call.gap)
+        gaps.extend(call.gap for own, call in tools if call.gap
+                    and (own != "monitor" or not means("Bash")))
         if platform == "win32" and any("Bash" in call.names for _, call in tools):
             gaps.append("Grok sends PowerShell commands to the hook")
     return Reach(partly=_reason(gaps))

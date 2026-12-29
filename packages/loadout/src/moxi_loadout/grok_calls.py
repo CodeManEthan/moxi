@@ -2,8 +2,19 @@
 
 from __future__ import annotations
 
+import re
+
 MCP = "mcp__*"
 TOOL_EVENTS = ("PermissionRequest", "PostToolUse", "PostToolUseFailure", "PreToolUse")
+_CLAUDE_LIST = re.compile(r"[A-Za-z0-9_\-, |]+")
+
+
+def matcher_names(matcher: str) -> list[str] | None:
+    """The whole names in a Claude matcher, or None for a pattern or a wildcard."""
+    if not _CLAUDE_LIST.fullmatch(matcher):
+        return None
+    return list(dict.fromkeys(name for part in re.split(r"[|,]", matcher)
+                              if (name := part.strip())))
 
 
 class Call:
@@ -15,19 +26,25 @@ class Call:
     and `native` says a matcher on the Grok name has been shown to start it.
     """
 
-    __slots__ = ("fields", "gap", "hits", "names", "native")
+    __slots__ = ("fields", "gap", "hits", "names", "native", "native_fields", "question_fields",
+                 "required")
 
     def __init__(self, *names: str, fields: dict[str, str] | None = None,
-                 hits: tuple[str, ...] = (), native: bool = False, gap: str = ""):
+                 hits: tuple[str, ...] = (), native: bool = False, gap: str = "",
+                 native_fields: tuple[str, ...] = (), question_fields: dict[str, str] | None = None,
+                 required: tuple[str, ...] = ()):
         self.names = names
         self.fields = fields or {}
         self.hits = hits
         self.native = native
+        self.native_fields = native_fields
         self.gap = gap
+        self.question_fields = question_fields or {}
+        self.required = required
 
-    def matching(self, own: str, means) -> tuple[str, ...]:
+    def matching(self, own: str, means, *, windows: bool = False) -> tuple[str, ...]:
         """The Claude names the matcher selects, with the native name as a fallback."""
-        names = tuple(name for name in self.names if means(name))
+        names = tuple(name for name in self.names if (windows or name != "PowerShell") and means(name))
         return names or ((own,) if means(own) else ())
 
 
@@ -38,6 +55,7 @@ _QUESTIONS_GAP = "Grok's questions omit Claude's header when one was never suppl
 
 _NORMAL = {
     "ask_user_question": Call("AskUserQuestion", hits=("AskUserQuestion",),
+                             question_fields={"multi_select": "multiSelect"},
                              gap=_QUESTIONS_GAP),
     "enter_plan_mode": Call("EnterPlanMode", hits=("EnterPlanMode",),
                            gap="Claude's EnterPlanMode fields have not been shown"),
@@ -56,10 +74,13 @@ _NORMAL = {
     "list_dir": Call("LS", "Glob", fields={"target_directory": "path"}, hits=("Glob", "LS"),
                      gap=_LIST_GAP),
     "lsp": Call("LSP", gap="LSP hook calls have not been shown in Grok"),
-    "monitor": Call("Monitor", "Bash"),
-    "read_file": Call("Read", fields={"target_file": "file_path"}, hits=("Read",), native=True),
+    "monitor": Call("Bash", "Monitor", gap="Claude's Monitor fields have not been shown"),
+    "read_file": Call("Read", fields={"target_file": "file_path"}, hits=("Read",), native=True,
+                      native_fields=("format", "pages")),
     "reference_to_video": Call(),
-    "run_terminal_command": Call("Bash", "PowerShell", hits=("Bash",), native=True),
+    "run_terminal_command": Call("Bash", "PowerShell", hits=("Bash",), native=True,
+                                 native_fields=("block_until_ms",),
+                                 required=("description",)),
     "scheduler_create": Call("CronCreate", hits=("CronCreate",),
                             gap="Claude's CronCreate fields have not been shown"),
     "scheduler_delete": Call("CronDelete", hits=("CronDelete",),
@@ -70,8 +91,8 @@ _NORMAL = {
     "search_tool": Call("ToolSearch", hits=("ToolSearch",),
                         gap="Claude's ToolSearch fields have not been shown"),
     "send_feedback": Call(),
-    "spawn_subagent": Call("Agent", "Task", hits=("Agent", "Task")),
-    "todo_write": Call("TodoWrite", hits=("TodoWrite",),
+    "spawn_subagent": Call("Agent", "Task", hits=("Agent", "Task"), native_fields=("background",)),
+    "todo_write": Call("TodoWrite", hits=("TodoWrite",), native_fields=("merge",),
                       gap="Grok's todos omit activeForm and Claude's TodoWrite fields "
                           "have not been shown"),
     "use_tool": Call(MCP, fields=_MCP_FIELDS, hits=(MCP,)),
@@ -84,7 +105,8 @@ _NORMAL = {
 }
 
 _CURSOR = {
-    "AskQuestion": Call("AskUserQuestion", hits=("AskUserQuestion",), gap=_QUESTIONS_GAP),
+    "AskQuestion": Call("AskUserQuestion", hits=("AskUserQuestion",), gap=_QUESTIONS_GAP,
+                        question_fields={"allow_multiple": "multiSelect", "prompt": "question"}),
     "AwaitShell": Call("TaskOutput", "BashOutput", hits=("BashOutput", "TaskOutput"),
                       gap="Claude's output tool fields have not been shown"),
     "CallMcpTool": Call(MCP, fields={"arguments": "server fields", "server": "MCP server name",
@@ -102,12 +124,14 @@ _CURSOR = {
                              gap="Claude's ListMcpResourcesTool fields have not been shown"),
     "Read": Call("Read", fields={"path": "file_path"}, hits=("Read",), native=True),
     "Shell": Call("Bash", "PowerShell", fields={"working_directory": "cwd"},
-                  hits=("Bash",), native=True),
+                  hits=("Bash",), native=True, native_fields=("block_until_ms", "notify_on_output")),
     "StrReplace": Call("Edit", "MultiEdit", fields={"path": "file_path"},
                        hits=_EDIT_HITS, native=True),
     "SwitchMode": Call(),
-    "Task": Call("Agent", "Task", hits=("Agent", "Task"), native=True),
-    "TodoWrite": Call("TodoWrite", hits=("TodoWrite",), native=True, gap=_NORMAL["todo_write"].gap),
+    "Task": Call("Agent", "Task", hits=("Agent", "Task"), native=True,
+                 native_fields=("background",)),
+    "TodoWrite": Call("TodoWrite", hits=("TodoWrite",), native=True, native_fields=("merge",),
+                      gap=_NORMAL["todo_write"].gap),
     "Write": Call("Write", fields={"contents": "content", "path": "file_path"},
                   hits=("Write",), native=True),
     "workflow": _NORMAL["workflow"],
@@ -133,17 +157,19 @@ _CODEX = {name: _NORMAL[name] for name in (
                         gap="apply_patch sends a patch without old_string and new_string"),
     "grep_files": Call("Grep", fields={"include": "glob"}),
     "list_dir": Call("LS", "Glob", fields={"dir_path": "path"}, hits=("Glob", "LS"),
-                     gap=_LIST_GAP),
-    "read_file": Call("Read", hits=("Read",), native=True),
+                     gap=_LIST_GAP, native_fields=("depth",)),
+    "read_file": Call("Read", hits=("Read",), native=True, native_fields=("indentation", "mode")),
 }
 
 _HASHLINE = {name: row for name, row in _NORMAL.items() if name not in (
     "grep", "read_file", "search_replace",
 )} | {
     "hashline_edit": Call("Edit", "MultiEdit", hits=_EDIT_HITS,
+                         native_fields=("edits",),
                          gap="hashline_edit sends edits without old_string and new_string"),
     "hashline_grep": Call("Grep", hits=("Grep",)),
-    "hashline_read": Call("Read", fields={"target_file": "file_path"}, hits=("Read",)),
+    "hashline_read": Call("Read", fields={"target_file": "file_path"}, hits=("Read",),
+                          native_fields=("format", "pages")),
 }
 
 SETS = {
