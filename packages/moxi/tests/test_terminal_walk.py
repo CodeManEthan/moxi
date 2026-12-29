@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import threading
 import zipfile
 
 import psutil
@@ -1942,6 +1943,23 @@ def test_a_script_is_read_through_links_and_in_an_installer_s_launcher(work, mon
     assert view.script_text(str(work)) == view.script_text(str(work / "missing")) == ""
     (work / "__main__.py").write_bytes(ENTRY.encode())
     assert view.script_text(str(work)) == ENTRY
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a named pipe is a POSIX file")
+def test_a_named_pipe_with_no_writer_gives_no_text_at_once(work):
+    pipe = work / "moxi"
+    os.mkfifo(pipe)
+    read = []
+    reader = threading.Thread(target=lambda: read.append(_view.default_view().script_text(str(pipe))),
+                              daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    if reader.is_alive():
+        # A reader that opened the pipe waits for a writer: be one, so that it ends.
+        os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+        reader.join(timeout=5)
+        pytest.fail("the read of a named pipe waited for a writer")
+    assert read == [""]
 
 
 def test_the_command_s_own_text_is_known():
