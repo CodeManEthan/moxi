@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A merge of the target into a build's branch owes the render step only for the render
+  paths where the merged tree differs from the target's side as well, so a clean merge
+  of main no longer owes a whole picture set.
 - The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
   `first-red/<batch>.json` in the repo's queue folder names each failed job with its
   link, the tests its log names as failed and their error lines, and the batch's `rerun`
