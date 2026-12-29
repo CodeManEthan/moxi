@@ -7,6 +7,11 @@ started here reads at its start: the role and the task paths for the modules ins
 then the tool list. They are the same on every harness. `instructions(env)` gives
 the launcher that text with a heading that dates the tool list to the launch.
 
+The tool list of all three is the one for a session's start. turns gives each package
+that announces a `START_LINE` a line of its own at a start, so the list leaves that
+package out, unless its start text is off for the session of `env`, and says in one
+sentence that it left some out. `moxi fleet show` lists every module.
+
 Nothing of fleet beyond this file is imported until the text or its parts are read.
 """
 
@@ -44,14 +49,23 @@ def is_lead(env: Mapping[str, str] | None) -> bool:
 
 def parts(env: Mapping[str, str] | None = None) -> Parts:
     """The fleet lead's start text, read now from the modules installed here and from
-    the `launcher_owner` setting; `env` is the environment the config and the
-    catalogue are found from (this process's when None)."""
+    the `launcher_owner` setting; `env` is the session's environment, which the config
+    and the catalogue are found from and which says what is off for the session (this
+    process's when None). The tool list leaves out each module that announces a
+    `START_LINE` and is not off for the session; the role and the task paths are built
+    for every module installed."""
+    return _parts(env, whole=False)
+
+
+def _parts(env: Mapping[str, str] | None, *, whole: bool) -> Parts:
+    """The lead's text with the whole tool list (`whole`, what `moxi fleet show` prints)
+    or with the list a session reads at its start."""
     from . import belt, role, settings
 
     tools = belt.read(env)
     present = {tool.name for tool in tools.present}
     return Parts(role.render(present, launcher_owner=settings.owner(env)),
-                 belt.lines(tools))
+                 belt.lines(tools if whole else belt.at_start(tools, env)))
 
 
 def text(env: Mapping[str, str] | None = None) -> str:
@@ -60,7 +74,8 @@ def text(env: Mapping[str, str] | None = None) -> str:
 
 
 def instructions(env: Mapping[str, str] | None = None) -> str:
-    """The fleet lead's text for the launch's instructions, read at composition."""
+    """The fleet lead's text for the launch's instructions, read at composition: the
+    start text of `parts(env)` under a heading that dates the tool list to the launch."""
     from . import belt
 
     lead = parts(env)

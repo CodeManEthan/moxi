@@ -2,10 +2,11 @@
 
     moxi fleet show [--json]
 
-`show` prints exactly what a fleet lead started here would read at its start: the role
-and the task paths for the modules installed, then the tool list, read fresh. With
-`--json` it prints the same parts as one object, `role` and `tools`, each the text the
-start row gives, and `text`, the two joined as the row joins them.
+`show` prints the fleet lead's text for this computer: the role and the task paths for
+the modules installed, then the whole tool list, read fresh. It lists every module. A
+lead's start gives the same text with a shorter list where a package has a line of its
+own in turns' block of package lines. With `--json` it prints the same parts as one
+object, `role` and `tools`, and `text`, the two joined as the start row joins them.
 """
 
 from __future__ import annotations
@@ -23,9 +24,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi fleet") -> int:
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
     show = verbs.add_parser(
-        "show", help="print what a fleet lead started here would read",
-        description="Print the start text a fleet lead started here would read: its role "
-                    "and task paths for the modules installed, then the tool list.")
+        "show", help="print the fleet lead's text, with every module listed",
+        description="Print the fleet lead's text here: its role and task paths for the "
+                    "modules installed, then the tool list with every module. A lead's "
+                    "start leaves out of the list each package that has a line of its "
+                    "own there.")
     show.add_argument("--json", action="store_true",
                       help="print the parts as one JSON object: role, tools and text")
     show.set_defaults(run=_show)
@@ -36,7 +39,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi fleet") -> int:
 def _show(args: argparse.Namespace) -> int:
     from . import api
 
-    parts = api.parts()
+    parts = api._parts(None, whole=True)
     if args.json:
         print(json.dumps({"role": parts.role, "tools": parts.tools, "text": parts.text()},
                          indent=2))
