@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A project on Home's launch line whose filled comms name is a seat's starts that agent
+  from its seat: picked, opened on as the project used last, or reached by `Start a
+  session` on its page. The seat shows on `Seat preset`, `No seat preset` takes it off,
+  and a seat you picked yourself stays. The lead settings offer no longer tells you to
+  start the lead by its name under Agents.
 - Local launches with `writing_skill` ask agents to read the applicable rules before
   saving new drafts, committing, or writing to code sites with `gh` or `glab`.
 - When you add a project with a lead or change its lead, Projects offers to save the
