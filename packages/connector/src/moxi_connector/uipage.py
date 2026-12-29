@@ -9,9 +9,9 @@ page the browser UI shell serves at the desk.
                       out (`sent`); and the kept days before it that hold a call
     GET /api/door     whether the door is open and working: the switch, what the control
                       socket answered, the address set and the one served, tunnel's
-                      record, the last use, the tools, and the faults that need no call
-                      log; or only `elsewhere`, ui's line, when this server places the
-                      connector's folders where the terminal doesn't
+                      record, the last use, the last check of the address set, the tools,
+                      and the faults; or only `elsewhere`, ui's line, when this server
+                      places the connector's folders where the terminal doesn't
     GET /api/refused  what the door turned away on a day (`day`, today by default),
                       each request once and none of the door's own check: the counts by
                       kind, the calls from sign-ins that are over, the busiest minute,
@@ -102,6 +102,15 @@ LAST_USE = lb.Out("table", nullable=True, items={
     "used": lb.Out("float"),
 })
 
+#: The newest `moxi connector check` of the address set: when, whether it passed, the
+#: step that failed, and the status its call without a sign-in got (null for none).
+LAST_CHECK = lb.Out("table", nullable=True, items={
+    "at": lb.Out("float"),
+    "passed": lb.Out("bool"),
+    "failed": _MAYBE,
+    "unsigned_status": lb.Out("int", nullable=True),
+})
+
 #: A tool the answering server serves, with the provider that gives it and its title.
 TOOL = lb.Out("table", items={
     "name": lb.Out("string"),
@@ -130,6 +139,7 @@ DOOR_PARTS = {
     "tunnel": _MAYBE,
     "tunnel_state": _MAYBE,
     "last_use": LAST_USE,
+    "last_check": LAST_CHECK,
     "tools": lb.Out("list", items=TOOL, nullable=True),
     "withheld": lb.Out("list", items=lb.Out("string"), nullable=True),
     "gates": lb.Out("list", items=lb.Out("string"), nullable=True),
@@ -250,5 +260,5 @@ PAGE = lb.Page(
 )
 
 __all__ = ["BUSIEST", "CALL", "CALLBACK", "CALLS", "CALL_FIELDS", "CODES", "COMMON", "DAY",
-           "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "KINDS", "LAST_USE", "PAGE",
+           "DOOR", "DOOR_KEYS", "DOOR_PARTS", "ERROR", "FAULT", "KINDS", "LAST_CHECK", "LAST_USE", "PAGE",
            "REFUSED", "SIGNIN", "SIGNINS", "SIGNIN_KEYS", "TOOL", "UP"]
