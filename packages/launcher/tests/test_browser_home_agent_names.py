@@ -9,7 +9,6 @@ a small install without comms, at desktop (1280 px) and phone (390 px) widths.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -21,9 +20,7 @@ from moxi_launcher import presets
 
 pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="projects' picker is checked in a browser on Linux")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 AGENT_NAMES = "/m/launcher/api/agent-names"
 PREVIEW = "/m/launcher/api/preview"

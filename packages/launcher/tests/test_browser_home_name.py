@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from pathlib import Path
 
 import pytest
@@ -24,9 +23,7 @@ from playwright.sync_api import expect
 
 import launcher_page_kit as kit
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="projects' picker is checked in a browser on Linux")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 PREVIEW = "/m/launcher/api/preview"
 SAVE = "/m/ui/api/settings/set"
