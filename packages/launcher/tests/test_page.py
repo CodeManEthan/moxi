@@ -51,6 +51,7 @@ ROUTES = [
     "/api/child-preset-remove",
     "/api/cloud-notes",
     "/api/cloud-start",
+    "/api/ended",
     "/api/events",
     "/api/form",
     "/api/last",
@@ -255,7 +256,7 @@ def test_the_removed_keep_warm_route_is_not_found():
 def test_the_export_lists_the_built_assets():
     exported = loopback().export(page.PAGE)
     assert exported["assets"] == ["agents.js", "build-stamp.txt", "launch-names.js",
-                                  "launches.js", "project-facts.js", "prompt.js",
+                                  "launches.js", "panel-feed.js", "project-facts.js", "prompt.js",
                                   "queue-row.js", "queue.js", "recent-sessions.js",
                                   "running.js", "session-pin.js", "sessions.js",
                                   "state.js", "tools.js"]
@@ -1007,6 +1008,31 @@ def conn():
     conn.close()
 
 
+def test_ended_answers_with_the_count_and_newest_ends(conn):
+    at = "2026-01-02T06:00:00.000000Z"
+    store.add_event(conn, "ended", request_id="r1", at=at)
+    store.set_title(conn, "r1", "Past midnight")
+    store.add_event(conn, "gone", request_id="r2", at="2026-01-02T05:59:59.999999Z")
+    status, said, _ = get("/api/ended", "since=2026-01-02T00:00:00-06:00")
+    assert status == 200
+    assert said == {"count": 1, "items": [
+        {"at": at, "harness": "claude", "name": "Past midnight",
+         "request_id": "r1", "session_id": SID},
+    ]}
+
+
+def test_ended_refuses_a_bad_since():
+    status, said, _ = get("/api/ended", "since=midnight")
+    assert status == 422
+    assert "since must be an ISO time" in said["refused"]
+
+
+def test_ended_with_no_log_reads_zero():
+    status, said, _ = get("/api/ended", "since=2026-01-01T00:00:00Z")
+    assert status == 200
+    assert said == {"count": 0, "items": []}
+
+
 def test_launches_come_newest_first_cut_to_what_the_page_shows(conn):
     status, said, raw = get("/api/launches")
     assert status == 200 and said["state"] == "up" and said["refused"] is None
@@ -1706,6 +1732,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         "agents": "block",
         "launch-names": "block",
         "launches": "block",
+        "panel-feed": "block",
         "project-facts": "inline",
         "prompt": "block",
         "queue": "block",
@@ -1719,6 +1746,7 @@ def test_the_announcement_declares_the_home_pieces_the_blocks_and_the_state_and_
         "tools": "block",
     }
     assert {name: decl["place"] for name, decl in module.COMPONENTS.items()} == places
+    assert module.COMPONENTS["panel-feed"]["panel"] == "right"
     recent = module.COMPONENTS["recent-sessions"]
     assert (recent["panel"], recent["icon"], "home" in recent, "attributes" in recent) == (
         "left", "time", False, False)
@@ -1807,7 +1835,7 @@ def test_each_components_script_is_a_built_asset_that_defines_its_element():
         assert re.search(r"\bimport\s*\(", text) is None
         assert f'"moxi-launcher-{name}"' in text and "customElements.get(" in text
         # Its own Lit, with Lit's licence kept at the end, in each that draws.
-        if decl["script"] not in ("launch-names.js", "project-facts.js"):
+        if decl["script"] not in ("launch-names.js", "panel-feed.js", "project-facts.js"):
             assert "lit-html" in text and "SPDX-License-Identifier: BSD-3-Clause" in text
 
 

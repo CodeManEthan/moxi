@@ -173,8 +173,15 @@ def test_a_dead_adapter_no_new_one_can_replace_says_mail_has_stopped(rig, world)
     (row,) = checks.adapter_rows()
     assert row.name == f"adapter: {PLANNER}" and row.state == "fail"
     assert "mail has stopped" in row.detail and row.fix
+    assert row.problem == ("A running session's Comms adapter is gone, so its "
+                           "mail has stopped")
+    assert row.fix_words == ("Give that session a prompt, which starts a new "
+                             "adapter for it; if its line says none could bind, "
+                             "relaunch the session")
+    assert row.fix == row.fix_words and row.fix_command is None
     code, out = rig.cli(["doctor"])
     assert f"adapter     {PLANNER}: mail has stopped" in out, out
+    assert ("Give that session a prompt, which starts a new adapter for it" in out), out
 
 
 def test_a_dead_adapter_with_no_live_file_is_refused(rig, world):

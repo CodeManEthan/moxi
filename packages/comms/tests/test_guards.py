@@ -417,7 +417,7 @@ def test_no_comms_source_names_the_cursor_dir_but_the_move():
     src = Path(moxi_comms.__file__).parent
     naming = set()
     for f in src.rglob("*.py"):
-        text = f.read_text()
+        text = f.read_text(encoding="utf-8")
         if "cursors_dir" in text or re.search(r"""/\s*["']cursors["']""", text):
             naming.add(f.relative_to(src).as_posix())
     assert naming == {"paths.py", "store/open.py", "store/upgrade_0_2.py"}

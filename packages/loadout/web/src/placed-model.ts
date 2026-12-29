@@ -142,7 +142,8 @@ function sentenceOf(kind: Kind, word: string, row: ViewRow, sectionLabel: string
     case "changed":
       if (kind === "global") return `loadout's part of ${harnesses}'s global file was changed by hand`;
       return `${subject} was changed by hand`;
-    case "in the way": return `Something else is where ${lower(subject)} goes`;
+    case "in the way": return row.replaceable ? `Something else is where ${lower(subject)} goes`
+      : `${subject} is blocked`;
     case "out of date":
       if (kind === "leftover") return `${subject} is off for ${harnesses} and still placed`;
       return kind === "removal" ? `${subject} is no longer listed and still placed` : `${subject} is out of date`;
@@ -170,7 +171,7 @@ function whyOf(kind: Kind, row: ViewRow, harnesses: string, home: string | null)
     return `${kindWord(row.kind ?? "")}s are copied on this machine, and ${harnesses}'s copy was edited`;
   }
   if (row.state === "blocked" && row.edited) return "a file now stands where loadout's link was";
-  if (row.state === "blocked") return `${target} isn't loadout's`;
+  if (row.state === "blocked" && row.replaceable) return `${target} isn't loadout's`;
   return null;
 }
 
@@ -193,7 +194,12 @@ function fixOf(kind: Kind, word: string, rows: readonly ViewRow[], harnesses: re
     if (row.ignores) return { fix: "Install adds it to loadout's ignore file", act: "install" };
     return { fix: row.reason, act: null };
   }
-  if (word === "in the way") return { fix: "Replace moves it aside and places yours", act: "replace" };
+  if (word === "in the way") {
+    const replace = rows.some((r) => r.replaceable);
+    const reasons = new Set(rows.filter((r) => !r.replaceable && r.reason).map((r) => r.reason));
+    if (replace) reasons.add("Replace moves it aside and places yours");
+    return { fix: [...reasons].join(". "), act: replace ? "replace" : null };
+  }
   if (word === "changed") {
     if (row.state === "blocked") {
       return { fix: "Copy your edit into the folder to keep it, or put the folder's version back", act: "replace" };

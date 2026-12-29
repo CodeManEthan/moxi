@@ -40,7 +40,7 @@ UNSETTLED_WHYS = ("a Moxi update is being compared",
                   "a Moxi update may still be being written")
 #: How long a person's turn, or a client's activity, holds an old session's relaunch, and
 #: how long its run waits for quiet, in seconds; a longer setting wins.
-OLD_PERSON_S = 600.0
+OLD_PERSON_S = 180.0
 OLD_WAIT_S = 3600.0
 #: The run event a self run writes once, when it read its session's code old.
 OLD_CODE = "old-code"

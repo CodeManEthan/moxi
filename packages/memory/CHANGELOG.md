@@ -8,6 +8,11 @@
   if its settings can be written. Enter leaves auto memory on. An update asks nothing.
   An install that an agent, a timer or a script with nobody at its terminal runs asks
   nothing either and leaves Claude Code's settings file byte for byte as it was.
+  Where Claude Code's folder holds only what Moxi put there, setup asks nothing and
+  writes nothing. That is an empty folder, a skill Moxi placed, and a settings file that
+  holds nothing but the status line Moxi just wrote. Where the folder holds something of
+  yours, setup asks even when there is no settings file. A yes then creates the file
+  with auto memory off. Enter writes nothing.
   Setup no longer prints the key to
   set by hand: the list the install ends with names auto memory under what is yours, with
   the command that changes it when the settings can be written. Otherwise the list gives

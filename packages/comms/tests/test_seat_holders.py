@@ -440,6 +440,13 @@ def test_a_log_that_cant_be_read_binds_with_a_mark(rig, monkeypatch, caplog, err
     with caplog.at_level(logging.WARNING, logger="comms.name_holders"), \
             bound(name=SEAT, launch="req-1"):
         assert mark_of(rig, SEAT) == name_holders.SeatMark(SEAT, name_holders.LOG_UNREAD)
+        (row,) = checks.seat_mark_rows()
+    assert row.name == f"seat name: {SEAT}" and row.state == "warn"
+    assert row.detail == f"bound, not launched as seat {SEAT}: {name_holders.LOG_UNREAD}"
+    assert row.problem == "Comms could not read the launch log to verify a seat's binding"
+    assert row.fix_words == ("Run the launcher doctor checks to investigate "
+                             "the unreadable launch log")
+    assert row.fix_command == "moxi doctor launcher"
     assert stand_in.asked == [(SEAT, "global", "req-1"), (SEAT, "global", None)]
     assert "the launch log can't be read" in caplog.text
 
@@ -559,7 +566,12 @@ def test_doctor_warns_once_for_each_marked_binding(rig, monkeypatch):
                                                   (f"seat name: {SEAT}", "warn")]
     assert rows[1].detail == (f"bound, not launched as seat {SEAT}: "
                               f"{name_holders.NOT_LOGGED}")
-    assert rows[1].fix == f"once that session has ended: moxi launcher run --seat {SEAT}"
+    assert rows[1].problem == ("A seat's name is bound with no launch of that seat "
+                               "behind it")
+    assert rows[1].fix_words == (f"Once that session has ended, run moxi launcher "
+                                 f"run --seat {SEAT}")
+    assert rows[1].fix == rows[1].fix_words
+    assert rows[1].fix_command is None
     assert checks.seat_mark_rows(ask=lambda: None) == []
     assert checks.seat_mark_rows(ask=lambda: {"bindings": [
         {"qualified": SEAT, "seat_mark": None}, {"qualified": "x"}]}) == []

@@ -144,6 +144,8 @@ env_remove = ["GROK_SANDBOX"]
 # A plain launch trusts its folder for one run unless Grok's record holds a saved no
 # or cannot be read. ACP leaves the choice to the person. The launcher owns this
 # variable and takes it out of the environment on launches that leave trust to Grok.
+# When it sets the variable, the launcher reads shell_environment_policy.exclude
+# and uses GROK_CONFIG to keep the variable from Grok's shell commands.
 trust_env = { GROK_FOLDER_TRUST = "0" }
 
 [catalog.modes.interactive]

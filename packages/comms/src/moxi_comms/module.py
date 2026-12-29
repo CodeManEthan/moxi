@@ -25,12 +25,16 @@ module, dispatch `moxi comms`, offer its extras and check its contract.
 #: `api.RosterRow`'s `steered_by`, `lead`, `takes_steer`).
 #: Interface 15 is 14 plus `steer=` on every call that takes `interrupt=`.
 INTERFACES = frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15})
+#: The announcement schema comms speaks: 6 adds the delivery daemon's words for a
+#: person (`title`, `purpose` and `needed_by` in `DAEMONS`).
+ANNOUNCES = 6
 #: The module other code calls: sending, the reads, the names, `api.tokens`.
 API = "moxi_comms.api"
 #: What `moxi comms` runs, in process, as `main(argv, prog="moxi comms")`.
 CLI = "moxi_comms.cli:main"
 
 SUMMARY = 'Messages between coding-agent sessions, delivered into their turns.'
+SHORT_SUMMARY = 'messages between agent sessions'
 OPTIONAL = {
     "codex": "Codex sessions as comms agents: moxi-comms-codex launches each one "
              "through turns' Codex host, which needs the websockets package.",
@@ -169,6 +173,11 @@ STORES = {
 #: at login and after a crash (`start = "login"`): adapters, wrappers and the CLI reach it
 #: on its Unix socket, which nothing activates.
 DAEMONS = {"daemon": {"command": "moxi-comms-daemon", "doc": "the delivery daemon",
+                      "title": "Comms delivery daemon",
+                      "purpose": "Delivers messages between agent sessions and serves "
+                                 "Comms' tools to live sessions.",
+                      "needed_by": "Messages between sessions wait and sessions lose "
+                                   "Comms' tools until it runs again.",
                       "socket": {"setting": "mcp.port", "addresses": ["127.0.0.1"],
                                  "start": "login"}}}
 #: The daemon's health: whether it answers on its socket, and its tools' endpoint.

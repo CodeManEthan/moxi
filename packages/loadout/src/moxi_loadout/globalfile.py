@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import glob
 import hashlib
+import html
 import json
 import os
 import re
@@ -54,6 +55,23 @@ GENERATED_MARKER = "<!-- moxi loadout: from {}; sha256 {}; edit there -->"
 _GENERATED_RE = re.compile(r"<!-- moxi loadout: from (.+); sha256 ([0-9a-f]{64}); "
                            r"edit there -->")
 END = "<!-- moxi loadout end -->"
+
+_MUSE_UNTRUSTED_BYTES = 31_727
+_MUSE_TRUSTED_BYTES = 65_263
+
+
+def muse_trim(text: str) -> str:
+    """Explain when the whole file exceeds Muse's escaped text budget."""
+    escaped = html.escape(text).replace("&#x27;", "&apos;")
+    size_bytes = len(escaped.encode("utf-8"))
+    if size_bytes > _MUSE_TRUSTED_BYTES:
+        return (f"{size_bytes:,} bytes after escaping. Muse cuts it after "
+                f"{_MUSE_UNTRUSTED_BYTES:,} bytes in untrusted folders and "
+                f"{_MUSE_TRUSTED_BYTES:,} bytes in trusted folders")
+    if size_bytes > _MUSE_UNTRUSTED_BYTES:
+        return (f"{size_bytes:,} bytes after escaping. Muse cuts it after "
+                f"{_MUSE_UNTRUSTED_BYTES:,} bytes in untrusted folders")
+    return ""
 
 
 def part_path(shared: str | os.PathLike, harness: str) -> Path:

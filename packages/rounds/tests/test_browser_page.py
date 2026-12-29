@@ -1,7 +1,8 @@
 """Browser coverage for the Rounds page, with rounds seeded under the shell's test home.
 
 The small install has ui, rounds and projects. Layout tests also run with the
-optional modules installed.
+optional modules installed. A round's header line ends in ui's pin, which pins the round
+into the shell's pins and Home's left side and leaves the row as it is.
 """
 
 from __future__ import annotations
@@ -917,6 +918,184 @@ def test_each_round_sits_in_one_box(install_page):
         assert abs(row["right"] - row["gridRight"]) < 0.5, row
     for upper, lower in zip(rows, rows[1:]):
         assert lower["top"] - upper["bottom"] >= 8 - 0.5, (upper, lower)
+
+
+#: Home's left side open, so a pinned round shows there.
+LEFT_OPEN = """(() => {
+  if (!localStorage.getItem("moxi-ui-panels")) localStorage.setItem("moxi-ui-panels",
+    JSON.stringify({left: {open: true, width: 280}, right: {open: false, width: 340}}));
+})();"""
+
+#: A round whose name runs to sixty characters, for the rows' pin.
+PIN_LONG = f"kestrel/{LONG_NAME}"
+
+#: The boxes of a round's header line: the line, its button, each part of the button and
+#: the pin, with the row's own box.
+LINE_BOXES = """(row) => {
+  const line = row.querySelector(":scope > h3");
+  const button = line.querySelector(".rowbtn");
+  const box = (el) => { const at = el.getBoundingClientRect();
+    return [at.left, at.top, at.width, at.height].map((one) => Math.round(one * 100) / 100); };
+  return { row: box(row), line: box(line), button: box(button),
+           parts: [...button.querySelectorAll(".rname, .bx, .leftw, .caret")].map(box),
+           pin: box(line.querySelector("moxi-ui-pin")) };
+}"""
+
+
+@pytest.fixture(scope="module")
+def pin_shell(ui_shells, ui_shell_options):
+    """A shell of its own with `page_kit`'s rounds and one of a long name, so the pins a
+    test makes show on no other test's page."""
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        rounds_dir = page_kit.seed(page_kit.shell_home(own) / "notes")
+        opening.open_round(PIN_LONG, description="a round with a long name", by="planner",
+                           flow="staged")
+        page_kit.design(rounds_dir / LONG_NAME, PIN_LONG, page_kit.stage("B1"))
+        page_kit.append(rounds_dir / LONG_NAME, "build.commissioned", stage="B1",
+                        repo="kestrel", branch="branch-b1", base=page_kit.BASE,
+                        target="main", builder="builder-1", build="0123456789abcdef",
+                        worktree="/w/long")
+    return own
+
+
+def header_line(panel, name):
+    return round_row(panel, name).locator(":scope > h3")
+
+
+def round_pins(shell) -> list[tuple[str, str]]:
+    """The rounds in the shell's pins, each as its key and label, in the pins' order."""
+    status, value = shell.session().get("/m/ui/api/pins")
+    assert status == 200, value
+    return [(one["key"], one["label"]) for one in value["pins"] if one["kind"] == "round"]
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_a_rounds_header_line_ends_in_pin_which_pins_and_leaves_the_row_as_it_is(
+        pin_shell, ui_contexts, ui_render):
+    page = ui_contexts(pin_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.add_init_script(LEFT_OPEN)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    slug = BUSY.split("/")[-1]
+    line = header_line(panel, BUSY)
+    toggle = line.locator(".rowbtn")
+    control = line.locator("moxi-ui-pin")
+    # Collapsed: the line is the row's button, then the pin, which is no part of the button.
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    for name, value in (("kind", "round"), ("key", BUSY), ("label", slug)):
+        expect(control).to_have_attribute(name, value)
+    assert line.evaluate("""(line) => [[...line.children].map((one) => one.localName),
+                                       line.querySelector("button moxi-ui-pin")]""") == [
+        ["button", "moxi-ui-pin"], None]
+    pin = line.get_by_role("button", name=f"Pin {slug}", exact=True)
+    assert pin.inner_text() == "Pin"
+    caret = toggle.locator(".caret").bounding_box()
+    assert pin.bounding_box()["x"] >= caret["x"] + caret["width"]
+    # It shows while the line is hovered, and a press pins without opening the row.
+    expect(pin).to_have_css("opacity", "0")
+    line.hover()
+    expect(pin).to_have_css("opacity", "1")
+    assert round_pins(pin_shell) == []
+    pin.click()
+    pinned = line.get_by_role("button", name=f"Unpin {slug}", exact=True)
+    expect(pinned).to_be_visible()
+    assert pinned.inner_text() == "Pinned"
+    expect(page.locator("moxi-ui-toasts .toast", has_text=f"Pinned {slug}.")).to_have_count(1)
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    expect(round_row(panel, BUSY).locator(".door")).to_have_count(0)
+    assert round_pins(pin_shell) == [(BUSY, slug)]
+    # The row's button opens the row and pins nothing; the open line ends the same way.
+    toggle.click()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(round_row(panel, BUSY).locator(".door")).to_be_visible()
+    assert line.evaluate("(line) => line.lastElementChild.localName") == "moxi-ui-pin"
+    assert pinned.inner_text() == "Pinned"
+    assert round_pins(pin_shell) == [(BUSY, slug)]
+    # Pressed on an open row, the control unpins, then pins, and the row stays open.
+    pinned.click()
+    expect(pin).to_be_visible()
+    assert pin.inner_text() == "Pin"
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    assert round_pins(pin_shell) == []
+    pin.click()
+    expect(pinned).to_be_visible()
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    assert round_pins(pin_shell) == [(BUSY, slug)]
+    # A round opened from "Still being designed" is a row with the control as well.
+    fresh = page_kit.FRESH.split("/")[-1]
+    panel.locator(f'[data-shared="{page_kit.FRESH}"]').click()
+    fresh_line = header_line(panel, page_kit.FRESH)
+    expect(fresh_line.locator(".rowbtn")).to_have_attribute("aria-expanded", "true")
+    fresh_line.get_by_role("button", name=f"Pin {fresh}", exact=True).click()
+    expect(fresh_line.get_by_role("button", name=f"Unpin {fresh}", exact=True)).to_be_visible()
+    expect(fresh_line.locator(".rowbtn")).to_have_attribute("aria-expanded", "true")
+    assert round_pins(pin_shell) == [(BUSY, slug), (page_kit.FRESH, fresh)]
+    # A round that can't be read has no header button and no control.
+    unread = round_row(panel, page_kit.BROKEN)
+    expect(unread).to_be_visible()
+    expect(unread.locator("moxi-ui-pin, button")).to_have_count(0)
+    # A page opened afresh says `Pinned` at once, and Home's left side shows both rounds.
+    again = ui_contexts(pin_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    again.add_init_script(LEFT_OPEN)
+    again.goto("/m/rounds/")
+    expect(again.locator("#moxi-panel > moxi-rounds-page").get_by_role(
+        "button", name=f"Unpin {slug}", exact=True)).to_have_css("opacity", "1")
+    again.goto("/m/ui/")
+    side = again.locator("#moxi-side-left")
+    expect(side).to_have_attribute("data-pose", "docked")
+    for key in (BUSY, page_kit.FRESH):
+        expect(side.locator(".moxi-pinned-row").filter(
+            has=again.locator(f'moxi-rounds-round-pin[key="{key}"]'))).to_be_visible()
+    ui_render(page, module="rounds", route=f"round/{BUSY}")
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_showing_pin_moves_nothing_in_a_rounds_header_line(pin_shell, ui_contexts, width):
+    page = ui_contexts(pin_shell, viewport={"width": width, "height": 900}).pages[0]
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    for name in (page_kit.SMALL, PIN_LONG):
+        row = round_row(panel, name)
+        line = header_line(panel, name)
+        toggle = line.locator(".rowbtn")
+        pin = line.get_by_role("button", name=f"Pin {name.split('/')[-1]}", exact=True)
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+        expect(toggle.locator(".bx").first).to_be_visible()
+        row.scroll_into_view_if_needed()
+        page.mouse.move(0, 0)
+        expect(pin).to_have_css("opacity", "0")
+        before = row.evaluate(LINE_BOXES)
+        # The pin stands beside the button, inside the line, and the line is as high as
+        # the button alone.
+        left, top, wide, high = before["pin"]
+        assert wide > 0 and left >= before["button"][0] + before["button"][2] - 0.5, before
+        assert left + wide <= before["line"][0] + before["line"][2] + 0.5, before
+        assert top >= before["line"][1] - 0.5 and before["line"][3] == before["button"][3], before
+        line.hover()
+        expect(pin).to_have_css("opacity", "1")
+        pin.hover()
+        assert row.evaluate(LINE_BOXES) == before, f"hovering Pin moved the line of {name}"
+        page.mouse.move(0, 0)
+        expect(pin).to_have_css("opacity", "0")
+        toggle.focus()
+        expect(pin).to_have_css("opacity", "1")
+        page.keyboard.press("Tab")
+        expect(pin).to_be_focused()
+        expect(pin).to_have_css("opacity", "1")
+        assert row.evaluate(LINE_BOXES) == before, f"the focus on Pin moved the line of {name}"
+        # Open, the line keeps its pin where it was.
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "true")
+        opened = row.evaluate(LINE_BOXES)
+        assert [opened["line"][2], opened["pin"][0], opened["pin"][2]] == [
+            before["line"][2], before["pin"][0], before["pin"][2]], (before, opened)
+        toggle.click()
+        expect(toggle).to_have_attribute("aria-expanded", "false")
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+    board = panel.locator(".board")
+    assert width > 390 or board.evaluate("(board) => board.scrollWidth <= board.clientWidth")
 
 
 def test_a_round_cards_newest_rulings_carry_the_operators_words_and_what_each_answers(

@@ -1581,7 +1581,8 @@ class _Unchanged(Exception):
     """Raised inside the edit block when a save would change nothing."""
 
 
-def save(kind: str, name: str, values: Mapping[str, object],
+def save(kind: str, name: str | Callable[[Presets], tuple[str, Mapping[str, object]]],
+         values: Mapping[str, object] = MappingProxyType({}),
          cleared: Sequence[str] = (), was: Mapping[str, object] | None = None, *,
          create: bool = False, old_name: str | None = None,
          start_from: str | None = None,
@@ -1595,6 +1596,9 @@ def save(kind: str, name: str, values: Mapping[str, object],
     brief or instructions among them, byte for byte. A preset holds only the rows set in
     it: nothing from `[defaults]` or the shipped values is copied in, and a value the
     same as the layers under it is written all the same.
+
+    Instead of a name and values, an upsert can take a function that returns both
+    from the presets read under the lock. If the function raises, nothing is written.
 
     A value given as text is read as its row's type, as the command line reads it; a list
     goes as it is. An empty value (None, "" or []) is refused: a row cleared is named in
@@ -1636,15 +1640,17 @@ def save(kind: str, name: str, values: Mapping[str, object],
     cleared = list(dict.fromkeys(cleared))
     child_values = dict(child_values or {})
     detached_children = list(dict.fromkeys(detached_children))
-    _given_ok(values, cleared)
+    if not callable(name):
+        _given_ok(values, cleared)
     overlap = set(child_values) & set(detached_children)
     if overlap:
         child = sorted(overlap)[0]
         raise BadValue(f"child.{child}", f"child.{child} is both saved and detached",
                        "save it or detach it")
-    source = name if old_name is None else old_name
-    renamed = source != name
-    if create and (was is not None or renamed):
+    if callable(name) and (values or create or old_name is not None):
+        raise BadValue(None, "a prepared save chooses its own name and values",
+                       "give only the preparing function for a named upsert")
+    if create and (was is not None or old_name is not None and old_name != name):
         raise BadValue(None, "a new preset is read from nothing and renames nothing",
                        "drop was and old_name, or save without create")
     if start_from is not None and not create:
@@ -1658,6 +1664,11 @@ def save(kind: str, name: str, values: Mapping[str, object],
             entered = True
             before = doc.as_string()
             found = read(file, env=env)
+            if callable(name):
+                name, values = name(found)
+                _given_ok(values, cleared)
+            source = name if old_name is None else old_name
+            renamed = source != name
             table = found.table(kind)
             held = None if create else table.get(source)
             if (create or renamed) and name in table:

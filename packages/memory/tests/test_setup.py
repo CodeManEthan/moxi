@@ -308,13 +308,177 @@ def test_the_question_is_asked_only_when_auto_memory_is_on(spawned, settings_fil
     assert code == 0 and shown == [QUESTION]
 
 
-def test_the_question_is_asked_where_claude_codes_dir_exists_without_settings(
-        spawned, settings_file, person):
+def test_no_settings_file_beside_claude_is_not_asked(spawned, settings_file, person):
+    """No settings file is nothing of the person's to change, even when the place that
+    would hold it is already there. An install that places a skill makes that place,
+    and a yes would create the file."""
     os.makedirs(os.path.dirname(settings_file), exist_ok=True)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    assert not os.path.lexists(settings_file)
+    assert spawned == [["--walk", "--asked"]]
+
+
+@pytest.mark.parametrize("command", [
+    "/opt/venv/bin/moxi-statusline-render",
+    r"C:\Users\ada\AppData\Roaming\moxi\venv\Scripts\moxi-statusline-render.exe",
+])
+def test_a_settings_file_that_holds_only_moxis_status_line_is_not_asked(
+        spawned, settings_file, person, command):
+    """Statusline writes that file, and no other key, when the folder was there and the
+    file was not."""
+    write_settings(settings_file, {"statusLine": {"type": "command", "command": command}})
+    before = bytes_of(settings_file)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    assert bytes_of(settings_file) == before
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_a_settings_file_that_holds_only_their_own_status_line_is_asked(
+        spawned, settings_file, person):
+    write_settings(settings_file, {"statusLine": {"type": "command", "command": "exit 0"}})
+    before = bytes_of(settings_file)
+    shown = person("n")
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
+    assert bytes_of(settings_file) == before
+    assert spawned == [["--walk", "--asked"]]
+
+
+def _claude_dir(settings_file):
+    return os.path.dirname(settings_file)
+
+
+def _plant_use(settings_file):
+    """One file of the person's under Claude Code, which is what `projects/` holds."""
+    used = os.path.join(_claude_dir(settings_file), "projects")
+    os.makedirs(used)
+    with open(os.path.join(used, "one.json"), "w") as fh:
+        fh.write("{}\n")
+
+
+def _record_skill(settings_file, name):
+    """A skill Moxi placed: the directory, and a ledger entry keyed the way the placer keys it."""
+    from moxi import paths
+    from moxi.place import LEDGER, target_key
+
+    skill = os.path.join(_claude_dir(settings_file), "skills", name)
+    os.makedirs(skill)
+    with open(os.path.join(skill, "SKILL.md"), "w") as fh:
+        fh.write("placed\n")
+    ledger = paths.core().state_dir() / LEDGER
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(ledger.read_text()) if ledger.exists() else {}
+    record = data.setdefault("memory", {"placed": {}, "handed": {}})
+    record.setdefault("placed", {})[target_key(skill)] = {
+        "kind": "skill", "harness": "claude", "name": name}
+    ledger.write_text(json.dumps(data))
+    return skill
+
+
+@pytest.mark.parametrize("answer", ["n", ""])
+def test_projects_and_no_settings_file_is_asked_and_a_no_writes_nothing(
+        spawned, settings_file, person, answer):
+    """Claude Code in use, with no settings file yet. Enter and a no write nothing."""
+    _plant_use(settings_file)
+    shown = person(answer)
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
+    assert not os.path.lexists(settings_file)
+    assert "auto memory" not in said.lower() and "autoMemoryEnabled" not in said
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_a_yes_with_no_settings_file_creates_the_one_key(spawned, settings_file, person):
+    _plant_use(settings_file)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
+    assert json.load(open(settings_file)) == {setup.AUTO_MEMORY_KEY: False}
+    assert f"memory: auto memory is off: {setup.AUTO_MEMORY_KEY} is false in " in said
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_with_nobody_there_projects_and_no_settings_file_stays_absent(spawned, settings_file):
+    _plant_use(settings_file)
+    code, said = run()
+    assert code == 0
+    assert not os.path.lexists(settings_file)
+    assert "auto memory" not in said.lower() and "autoMemoryEnabled" not in said
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_an_empty_projects_dir_is_not_asked(spawned, settings_file, person):
+    """An empty directory holds nothing else, so it is not a sign that Claude Code is in use."""
+    os.makedirs(os.path.join(_claude_dir(settings_file), "projects"))
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    assert not os.path.lexists(settings_file)
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_a_yes_keeps_moxis_line_when_claude_is_in_use(
+        spawned, settings_file, person):
+    command = "/opt/venv/bin/moxi-statusline-render"
+    write_settings(settings_file, {"statusLine": {"type": "command", "command": command}})
+    _plant_use(settings_file)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [QUESTION]
+    written = json.load(open(settings_file))
+    assert written[setup.AUTO_MEMORY_KEY] is False
+    assert written["statusLine"] == {"type": "command", "command": command}
+    assert spawned == [["--walk", "--asked"]]
+
+
+@pytest.mark.parametrize("line", [False, True])
+def test_only_a_placed_skill_is_not_asked(spawned, settings_file, person, line):
+    _record_skill(settings_file, "moxi-handoff")
+    command = "/opt/venv/bin/moxi-statusline-render"
+    if line:
+        write_settings(settings_file, {"statusLine": {"type": "command", "command": command}})
+        before = bytes_of(settings_file)
+    shown = person("y")
+    code, said = run()
+    assert code == 0 and shown == [] and "auto memory" not in said.lower()
+    if line:
+        assert bytes_of(settings_file) == before
+    else:
+        assert not os.path.lexists(settings_file)
+    assert spawned == [["--walk", "--asked"]]
+
+
+def test_a_placed_skill_beside_the_persons_own_is_asked(spawned, settings_file, person):
+    _record_skill(settings_file, "moxi-handoff")
+    own = os.path.join(_claude_dir(settings_file), "skills", "mine")
+    os.makedirs(own)
+    with open(os.path.join(own, "SKILL.md"), "w") as fh:
+        fh.write("mine\n")
     shown = person("n")
     code, said = run()
     assert code == 0 and shown == [QUESTION]
     assert not os.path.lexists(settings_file)
+    assert spawned == [["--walk", "--asked"]]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a directory mode does not hide the entries")
+def test_an_entry_that_cant_be_read_is_asked(spawned, settings_file, person):
+    hidden = os.path.join(_claude_dir(settings_file), "projects")
+    os.makedirs(hidden)
+    os.chmod(hidden, 0)
+    try:
+        shown = person("n")
+        code, said = run()
+        assert code == 0 and shown == [QUESTION]
+        assert not os.path.lexists(settings_file)
+        assert "auto memory" not in said.lower()
+        assert spawned == [["--walk", "--asked"]]
+    finally:
+        os.chmod(hidden, 0o700)
 
 
 def test_no_question_where_harnesses_leaves_out_claude(spawned, settings_file, person):

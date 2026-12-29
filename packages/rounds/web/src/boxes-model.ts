@@ -29,6 +29,16 @@ export interface RowNotes {
   closeWaits: string[];
 }
 
+/** The kind of pin rounds announces for a round, which its `round-pin` component draws. */
+export const PIN_KIND = "round";
+
+/** What a row's pin control carries: the round's name as the pin's key, and the name the
+ * row shows as its label. */
+export interface RowPin {
+  key: string;
+  label: string;
+}
+
 /** A round drawn as a row: one with a build left, or a name opened out of a shared line. */
 export interface PlanRow {
   name: string;
@@ -41,6 +51,8 @@ export interface PlanRow {
   left: number;
   /** The row's accessible name. */
   label: string;
+  /** The pin control at the end of the row's header line. */
+  pin: RowPin;
   notes: RowNotes;
 }
 
@@ -243,7 +255,7 @@ export function boxesOf(board: Board, open: ReadonlySet<string>): BoxesView {
   const show = (slug: string): boolean => shared.has(slug);
   for (const row of rows) {
     row.showProject = show(row.slug);
-    row.label = rowLabel(row);
+    nameRow(row);
   }
   const nameOf = (round: FeedRound): SharedName => ({
     name: round.name, slug: round.slug, project: round.project, showProject: show(round.slug),
@@ -253,7 +265,7 @@ export function boxesOf(board: Board, open: ReadonlySet<string>): BoxesView {
     const boxes = boxesOfRound(round, board);
     const row = planRow(round, board, boxes);
     row.showProject = show(row.slug);
-    row.label = rowLabel(row);
+    nameRow(row);
     return row;
   };
   designing.sort(byName);
@@ -280,15 +292,19 @@ function planRow(round: FeedRound, board: Board, boxes: Box[]): PlanRow {
   const row: PlanRow = {
     name: round.name, slug: round.slug, project: round.project, showProject: false,
     description: round.description, boxes, done, left: boxes.length - done, label: "",
+    pin: { key: round.name, label: "" },
     notes: notesOf(round, board, boxes),
   };
-  row.label = rowLabel(row);
+  nameRow(row);
   return row;
 }
 
-function rowLabel(row: Pick<PlanRow, "showProject" | "project" | "slug" | "done" | "boxes" | "left">): string {
+/** Sets the row's accessible name and its pin's label from the name the row shows: its
+ * slug, with its project where another listed round has the same slug. */
+function nameRow(row: PlanRow): void {
   const who = row.showProject ? `${row.project}/${row.slug}` : row.slug;
-  return `${who}, ${row.done} of ${count(row.boxes.length, "build")} done, ${row.left} left`;
+  row.label = `${who}, ${row.done} of ${count(row.boxes.length, "build")} done, ${row.left} left`;
+  row.pin = { key: row.name, label: who };
 }
 
 /** The all-done line, without its button. The second count goes when nobody is waiting. */

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- If you use Muse, the next `moxi loadout install` places your skills, agents,
+  global instructions and MCP servers for it. The Loadout page and `status`
+  show what Muse reads and which agent limits only hold in part, including
+  MCP tools a Muse override gives the agent beyond its source limits. Use
+  `moxi loadout disable KIND:NAME@muse` to remove an item's Muse
+  placement, or list the harnesses you want in the item's `harnesses` setting.
+  If Muse still reads a skill from another folder, status gives you the Muse
+  setting that hides it.
+- If an older Loadout put a project skill in `.agents/skills` for Codex alone
+  and you use the default folders, the first install places it in `.codex/skills`
+  and the second removes the old copy, so Codex may list it twice in between.
 - Doctor warnings and failures say what is wrong in one sentence, and separate
   the instructions from the command. The module has a short summary.
 - Loadout installs without asking about the global file. The file starts off unless

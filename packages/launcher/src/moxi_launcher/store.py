@@ -117,6 +117,7 @@ The caller owns a connection's lifetime: open one with `connect`, use it, close 
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import json
 import os
 import secrets
@@ -2008,6 +2009,42 @@ def read_together(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         conn.execute("COMMIT")
 
 
+def ended_sessions(conn: sqlite3.Connection, *, since: datetime
+                   ) -> tuple[int, list[tuple[LaunchRow, str]]]:
+    """Count sessions with an end at or after `since` and return the newest 100 ends.
+
+    An end belongs to its launch row's own session id. Keep the newest end per id
+    and skip any id held by a live launch, including ids it learned after starting.
+    """
+    from . import live
+
+    cutoff = stamp(since)
+    with read_together(conn):
+        newest: dict[str, tuple[str, str]] = {}
+        for request_id, session_id, at in conn.execute(
+                "SELECT e.request_id, l.session_id, e.at FROM events AS e "
+                "JOIN launches AS l ON l.request_id = e.request_id "
+                "WHERE e.kind IN ('ended', 'gone') AND e.at >= ? AND l.session_id IS NOT NULL "
+                "ORDER BY e.at DESC, e.id DESC", (cutoff,)):
+            newest.setdefault(session_id, (request_id, at))
+        if not newest:
+            return 0, []
+        is_alive = live.alive_now()
+        for chunk in _chunks(newest):
+            for session_id, *fields in conn.execute(
+                    "SELECT s.session_id, l.request_id, l.pid, l.pid_started, l.endpoint, "
+                    "l.identity, l.scope, l.child_of FROM session_ids AS s "
+                    "JOIN launches AS l ON l.request_id = s.request_id "
+                    f"WHERE s.session_id IN ({', '.join('?' * len(chunk))}) "
+                    "AND l.state != 'failed' AND (l.pid IS NOT NULL OR l.endpoint IS NOT NULL)",
+                    chunk):
+                if session_id in newest and is_alive(Candidate(*fields)):
+                    del newest[session_id]
+        picked = list(itertools.islice(newest.values(), 100))
+        rows = {row.request_id: row for row in rows_of(conn, (rid for rid, _ in picked))}
+        return len(newest), [(rows[rid], at) for rid, at in picked]
+
+
 def events(conn: sqlite3.Connection, request_id: str) -> list[Event]:
     """The events of one launch, oldest first."""
     return [Event(event_id, rid, sid, at, kind, json.loads(detail)) for event_id, rid, sid, at, kind,
@@ -3183,7 +3220,9 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "SessionTaken", "TooLarge", "add_event", "add_exit", "add_pick", "add_run_event",
            "advance_run", "chain",
            "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
-           "end_run", "endpoint_gone", "events", "exits_log", "get", "get_run",
+           "end_run",
+           "ended_sessions",
+           "endpoint_gone", "events", "exits_log", "get", "get_run",
            "has_event_after",
            "has_resume_brief_after",
            "held_by_sibling",
