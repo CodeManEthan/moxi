@@ -16,8 +16,9 @@ function, `"package.module:function"`, called with one `SessionEvent`, and a tab
 named options. The events:
 
 - `start` adds start context, at each session start, resume, clear and compaction. It is
-  asked only for a module on the start list (below), and returns text, a
-  `results.KeptText` the start keeps whole, a list of both, or None.
+  asked for every installed module, on the start list (below) or not, unless the row
+  carries the option `listed_only`, and returns text, a `results.KeptText` the start
+  keeps whole, a list of both, or None.
   A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
   the fork carries its parent's conversation, start context included. Its `ready` rows
   are still told.
@@ -53,7 +54,8 @@ named options. The events:
 The name `tool` is kept for a later turns: a registration naming it is refused whole, so
 no module ships one early.
 
-The options, each but `tools` naming a function `"package.module:function"`:
+The options, each but `tools` and `listed_only` naming a function
+`"package.module:function"`:
 
 - `floor`: called with a `SessionEvent`, it returns a token count below which the main
   loop's events skip the row (an `after-tool` row's).
@@ -83,6 +85,10 @@ The options, each but `tools` naming a function `"package.module:function"`:
   holding `"`, `$`, a backquote, `%`, `!`, a backslash or a control character refuses the
   row: Claude Code's hook command can't carry it. On a row
   that does not name `after-tool`, `tools` is ignored and named in the doctor.
+- `listed_only`: on a `start` row, a bool. turns asks a row that sets it true only while
+  the row's module is on the start list; a row without it is asked at every start. A
+  value that is not a bool refuses the row. On a row that does not name `start`,
+  `listed_only` is ignored and named in the doctor.
 
 An option this turns doesn't know is ignored and named in the doctor. A row grows
 only by optional trailing items; this turns reads a longer row as its first three items
@@ -91,7 +97,9 @@ and says so in the doctor.
 The start list is turns' config key `start.order`: module names, file paths and run
 entries, in order. A module entry adds the answers of its `start` rows, joined in the order
 its `LISTENERS` declares them; a module that is not installed, or has no `start` row, is
-skipped. A file entry (one holding a path separator or starting with `~`) adds the file's
+skipped. A module with a `start` row that the list does not name is asked too: its rows
+without `listed_only` answer after the list's entries, the modules in name order. A file
+or a run entry is on only while the list names it. A file entry (one holding a path separator or starting with `~`) adds the file's
 text, read at each start; a missing or unreadable file adds nothing and is logged once
 per endpoint.
 
@@ -211,7 +219,7 @@ EVENTS = (
 #: Event names kept for a later turns; a registration naming one is refused.
 RESERVED = ("tool",)
 #: The options a row's third item may name.
-OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text", "tools")
+OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text", "tools", "listed_only")
 #: The options that name a function.
 _FUNCTION_OPTIONS = ("floor", "wait_ms", "recent_turns", "reply_text")
 #: The events whose answers turns passes back.
@@ -262,6 +270,8 @@ class Listener:
     #: the session's environment, it returns true when the row wants `reply_text` on
     #: main-loop `after-tool` and `turn` events.
     reply_text: str | None = None
+    #: On a `start` row, whether turns asks it only while its module is on the start list.
+    listed_only: bool = False
     _fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _floor_fn: Callable[[SessionEvent], object] | None = field(default=None, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -379,9 +389,9 @@ def load(entries: Iterable | None = None, *, order: Iterable[str] | None = None,
                                        f"{type(exc).__name__}: {exc}"))
             continue
         listeners.extend(Listener(name, events, target, floor, wait_ms, recent, tools,
-                                  reply_text)
-                         for events, target, floor, wait_ms, recent, reply_text, tools
-                         in rows)
+                                  reply_text, listed_only=listed_only)
+                         for events, target, floor, wait_ms, recent, reply_text, tools,
+                         listed_only in rows)
         notices.extend(Notice(name, reason) for reason in said)
     for b in () if quiet else broken:
         log.warning("listeners of %s are off: %s", b.module, b.reason)
@@ -403,12 +413,13 @@ def _start_settings(env) -> tuple[tuple[str, ...] | None, int]:
 
 
 def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | None,
-                                      str | None, str | None, frozenset[str]]],
+                                      str | None, str | None, frozenset[str], bool]],
                           list[str]]:
     """The rows of a `LISTENERS` as `(events, target, floor, wait_ms, recent_turns,
-    reply_text, tools)`, and what the doctor should say of what was ignored: options this
-    turns doesn't know, `tools` on a row not naming `after-tool`, `reply_text` on a row
-    naming neither `after-tool` nor `turn`, and rows longer than three items."""
+    reply_text, tools, listed_only)`, and what the doctor should say of what was ignored:
+    options this turns doesn't know, `tools` on a row not naming `after-tool`,
+    `reply_text` on a row naming neither `after-tool` nor `turn`, `listed_only` on a row
+    not naming `start`, and rows longer than three items."""
     rows = getattr(module, "LISTENERS", None)
     if not isinstance(rows, (tuple, list)):
         raise ValueError("it defines no LISTENERS tuple")
@@ -421,8 +432,8 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
         if len(row) > 3:
             longer += 1
         events, target = row[0], row[1]
-        floor, wait_ms, recent, reply_text, tools, unknown_options = _options(
-            row, row[2] if len(row) > 2 else None)
+        floor, wait_ms, recent, reply_text, tools, listed_only, unknown_options = \
+            _options(row, row[2] if len(row) > 2 else None)
         said.extend(f"this turns doesn't know option {k!r} (row {target!r}); it is "
                     "ignored" for k in unknown_options)
         if isinstance(events, str):
@@ -447,7 +458,12 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
             said.append(f"option 'reply_text' is for a row naming {AFTER_TOOL} or turn "
                         f"(row {target!r}); it is ignored")
             reply_text = None
-        out.append((events, target, floor, wait_ms, recent, reply_text, tools))
+        if listed_only and "start" not in events:
+            said.append("option 'listed_only' is for a row naming start (row "
+                        f"{target!r}); it is ignored")
+            listed_only = False
+        out.append((events, target, floor, wait_ms, recent, reply_text, tools,
+                    listed_only))
     if longer:
         said.append(f"{longer} of its rows carry more than (events, target, options); "
                     "this turns is older than the row and reads only its first three "
@@ -456,14 +472,15 @@ def _rows(module) -> tuple[list[tuple[frozenset[str], str, str | None, str | Non
 
 
 def _options(row, options) -> tuple[str | None, str | None, str | None, str | None,
-                                    frozenset[str], list[str]]:
-    """A row's floor, prompt-wait, recent-turns and reply-text functions and its tools
-    from its options table, and the option names this turns doesn't know. A table that
-    isn't one, a function option that isn't a target, or `tools` that isn't tool names
-    refuses the row, as does a tool name holding a character the host's PostToolUse
-    command can't carry (one of `codex_hooks.UNSAFE_CHARS` or a control character)."""
+                                    frozenset[str], bool, list[str]]:
+    """A row's floor, prompt-wait, recent-turns and reply-text functions, its tools and
+    its `listed_only` from its options table, and the option names this turns doesn't
+    know. A table that isn't one, a function option that isn't a target, `tools` that
+    isn't tool names or a `listed_only` that isn't a bool refuses the row, as does a tool
+    name holding a character the host's PostToolUse command can't carry (one of
+    `codex_hooks.UNSAFE_CHARS` or a control character)."""
     if options is None:
-        return None, None, None, None, frozenset(), []
+        return None, None, None, None, frozenset(), False, []
     if not isinstance(options, Mapping):
         raise ValueError(f"the row {row!r} has a third item that is not a table of "
                          "options; use {\"floor\": \"package.module:function\"}")
@@ -492,7 +509,11 @@ def _options(row, options) -> tuple[str | None, str | None, str | None, str | No
                              "which Claude Code's hook command can't carry; a tool name "
                              f"holds none of {''.join(sorted(UNSAFE_CHARS))} and no "
                              "control character")
-    return (floor, wait_ms, recent, reply_text, frozenset(tools),
+    listed_only = options.get("listed_only", False)
+    if not isinstance(listed_only, bool):
+        raise ValueError(f"the row {row!r} has listed_only {listed_only!r}; use true or "
+                         "false")
+    return (floor, wait_ms, recent, reply_text, frozenset(tools), listed_only,
             sorted(str(k) for k in options if k not in OPTIONS))
 
 
@@ -640,13 +661,17 @@ class Plan:
     skipped: tuple[tuple[str, str], ...]
     #: Modules with a `start` row that are not on the list.
     off_list: tuple[str, ...]
+    #: The modules of `off_list` a start asks all the same, in name order: each with its
+    #: `start` rows that carry no `listed_only`. One whose rows all carry it is not here.
+    unlisted: tuple[Entry, ...] = ()
 
 
 def plan(registry: Registry, *, present: Callable[[str], bool] | None = None) -> Plan:
     """The effective start list. A module entry is skipped when it has no `start` row
     (`present`, when given, tells "not installed" from "installed, with no start row");
     a file entry when it is not an absolute path to a readable file; a run entry when it is
-    not an absolute path to an executable file."""
+    not an absolute path to an executable file. `unlisted` holds what a start asks
+    besides the list's entries."""
     entries: list[Entry] = []
     skipped: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -683,7 +708,9 @@ def plan(registry: Registry, *, present: Callable[[str], bool] | None = None) ->
             skipped.append((entry, "registers no start row"))
     listed = set(registry.start_order())
     off = sorted({ls.module for ls in registry.listeners if "start" in ls.events} - listed)
-    return Plan(tuple(entries), tuple(skipped), tuple(off))
+    unlisted = [Entry(module, rows=tuple(rows)) for module in off
+                if (rows := [ls for ls in registry.start_rows(module) if not ls.listed_only])]
+    return Plan(tuple(entries), tuple(skipped), tuple(off), tuple(unlisted))
 
 
 def start_total(registry: Registry, harness: str) -> int:
@@ -1043,10 +1070,12 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     for entry, why in the_plan.skipped:
         if is_file_entry(entry) or is_run_entry(entry):
             _log_once(registry, entry, why)
-    if not the_plan.entries:
+    # The list's entries in its order, then the modules it does not name, by name.
+    asked = the_plan.entries + the_plan.unlisted
+    if not asked:
         return None
     start = replace(event, event="start")
-    rows = [ls for e in the_plan.entries for ls in e.rows]
+    rows = [ls for e in asked for ls in e.rows]
     raised = [False] * len(rows)
     answers, done, threads = (_launch(rows, start, after, raised=raised) if rows
                               else ([], [], []))
@@ -1068,12 +1097,13 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     at_row = {id(ls): i for i, ls in enumerate(rows)}
     per_entry: list[tuple[str, str | None]] = []
     kept: dict[str, str] = {}
-    # Each entry that answered, as (its characters before any cut, its kept ones), for
-    # the record of this start's sizes; one that failed or was late is left out.
+    # Each entry of the list that answered, as (its characters before any cut, its kept
+    # ones), for the record of this start's sizes; one that failed or was late is left out.
     sizes: dict[str, tuple[int, int]] = {}
     # An entry that is off was asked and waited for like the rest; only its text is dropped.
     text_off = start_text_off(event.env)
-    for e in the_plan.entries:
+    on_list = len(the_plan.entries)
+    for at_entry, e in enumerate(asked):
         kept_joined = ""
         if e.path is not None:
             text = files.get(e.entry)
@@ -1086,7 +1116,7 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             text = JOIN.join(t for ls in e.rows for t in said[id(ls)][1]) or None
             answered = all(done[at_row[id(ls)]] and not raised[at_row[id(ls)]]
                            for ls in e.rows)
-        if answered:
+        if answered and at_entry < on_list:
             sizes[e.entry] = (len(kept_joined) + len(text or ""), len(kept_joined))
         if e.entry in text_off:
             continue

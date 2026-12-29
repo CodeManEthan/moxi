@@ -5,12 +5,13 @@ module when it starts, and imports the function from `moxi_fleet.start` at its f
 
 One row. `start` answers each session start, resume, clear and compaction with the fleet
 lead's start text when the session's environment makes it the lead, and with nothing
-otherwise, which takes no start room. turns asks it only when fleet is on its
-`start.order`; fleet is on turns' default list.
+otherwise, which takes no start room. The row carries `listed_only`, so turns asks it
+only when fleet is on its `start.order`; fleet is on turns' default list. A turns that
+does not know the option ignores it and asks by the list.
 """
 
 LISTENERS = (
-    (("start",), "moxi_fleet.start:answer"),
+    (("start",), "moxi_fleet.start:answer", {"listed_only": True}),
 )
 
 __all__ = ["LISTENERS"]

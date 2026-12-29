@@ -1391,10 +1391,10 @@ SETTING_KEYS = {
 
 #: turns' listener rows (the group `moxi.turns.listeners`): question mode's reminder at
 #: each prompt, and the session's own id at each start, which speaks only while `turns` is
-#: on `start.order`.
+#: on `start.order` (`listed_only`).
 LISTENERS = (
     (("prompt",), "moxi_turns.guards.question:on_prompt"),
-    (("start",), "moxi_turns.startline:answer"),
+    (("start",), "moxi_turns.startline:answer", {"listed_only": True}),
 )
 
 
