@@ -130,6 +130,17 @@ def test_lens_find_and_claude_only_shape_the_shelf(world):
     expect(panel.locator(".empty-shelf")).to_have_text("No items match.")
 
 
+def test_a_lens_route_opens_with_its_harness_chosen_in_show(world):
+    for route, value, word in (("show/codex", "codex", "Show: what Codex gets"),
+                               ("show/codex/only/claude", "codex", "Show: what Codex gets"),
+                               ("", "", "Show: all")):
+        panel = kit.open_page(world.page, route)
+        expect(panel.locator(".legend")).to_have_count(1 if value else 0)
+        select = panel.get_by_label("Show")
+        expect(select).to_have_value(value)
+        assert select.evaluate("s => s.selectedOptions[0].textContent") == word
+
+
 def test_item_opens_in_the_reading_pane_with_lanes_tabs_and_document(world):
     panel = kit.open_page(world.page)
     press(kit.shelf_row(panel, "code-reviewer"))

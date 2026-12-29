@@ -1074,7 +1074,8 @@ export class LoadoutPage extends LitElement {
           const next = { ...this.#at };
           next.show = show === "" ? undefined : show;
           this.#open(next);
-        }}><option value="">Show: all</option>${view.shown.map((harness) => html`<option value=${harness}>Show: what ${
+        }}><option value="" ?selected=${this.#at.show === undefined}>Show: all</option>${view.shown.map((harness) => html`<option
+          value=${harness} ?selected=${harness === this.#at.show}>Show: what ${
           harnessWord(harness)} gets</option>`)}</select>
         ${shown.unused !== null && (shown.unused.count > 0 || this.#at.only === "unused") ? html`<button class="moxi-button"
           type="button" data-action="only-unused" aria-pressed=${this.#at.only === "unused" ? "true" : "false"}
