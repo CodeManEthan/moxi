@@ -77,7 +77,7 @@ def commits(repo_dir) -> list[int]:
     return out
 
 
-def test_a_folder_over_one_commits_paths_is_committed_whole_before_the_push(
+def test_more_paths_than_one_commit_takes_are_committed_whole_before_the_push(
         tmp_path, monkeypatch):
     from moxi_repo import committer
 
@@ -94,7 +94,7 @@ def test_a_folder_over_one_commits_paths_is_committed_whole_before_the_push(
     assert ran.commit == sh(origin, "rev-parse", "HEAD").stdout.strip()
 
 
-def test_no_push_commits_a_folder_over_one_commits_paths_whole(tmp_path, monkeypatch):
+def test_no_push_commits_more_paths_than_one_commit_takes_whole(tmp_path, monkeypatch):
     from moxi_repo import committer
 
     monkeypatch.setattr(committer, "ADD_PASS_PATHS", 3)
