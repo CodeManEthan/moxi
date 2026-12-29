@@ -154,13 +154,13 @@ regular file `moxi-work.marker` with these lines, written before anything else g
 
 ```
 tool=moxi remote run
-job=<the folder's name>
+job=<a nonempty job label on one line>
 made=<the far machine's UTC time, YYYY-MM-DDTHH:MM:SSZ>
 by=hand
 ```
 
-The sweep names such a folder as made by hand. A folder without the marker is never
-removed.
+Choose a job label independently of the folder name. The sweep names such a folder
+as made by hand. A folder without the marker is never removed.
 
 ### Age and the first-seen file
 
