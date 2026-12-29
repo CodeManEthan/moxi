@@ -42,9 +42,6 @@ daemon's health check starts at once, each under its own limit.
 from __future__ import annotations
 
 import re
-import shlex
-import subprocess
-import sys
 import time
 from collections.abc import Iterator
 
@@ -53,7 +50,7 @@ import moxi.units as units
 from moxi.doctor import Row
 
 from . import alerts, approvals, awake, projects_link, rows as rows_, state, store
-from .errors import Busy, ServicesError, TooNew
+from .errors import Busy, ServicesError, TooNew, UpgradeRefused
 from .rows import MODULE, is_own_ref, own_units
 from .verdict import views, within
 
@@ -72,12 +69,46 @@ APPROVALS_NAMED = 3
 #: How long a ring answered `off` or `failed` keeps the `alerts` row at `warn`, in
 #: seconds: the day a ring stays owed.
 RING_WARN_S = awake.OWED_S
-#: The fix for a ring answered `off`.
-RING_OFF_FIX = ("open a Claude chat with the Moxi connector so its startup records the "
-                "address, or moxi config set comms connector.ring_chat true")
-#: The fix for a ring answered `failed`.
-RING_FAILED_FIX = ("the next pass rings again; moxi doctor comms shows the connector's "
-                   "ring")
+#: The fix for a ring answered `off`, in words: which of the two applies is in the row's
+#: detail, so neither is the row's command.
+RING_OFF_FIX = ("Open a Claude chat with the Moxi connector so its startup records the "
+                "address, or turn ringing on with moxi config set comms "
+                "connector.ring_chat true")
+#: The fix for a ring answered `failed`, in words; its command is `moxi doctor comms`.
+RING_FAILED_FIX = ("Check the connector's ring in comms' checks; the next alert pass "
+                   "rings again")
+#: What is wrong with a user row, by its verdict's cause (`verdict.CAUSES`) and state,
+#: with `{what}` for "timer", "daemon" or "service". A cause with one sentence has it
+#: under None.
+_VERDICT_PROBLEMS = {
+    "removing": {None: "The removal of this {what} was started and never finished"},
+    "unknown": {None: "Services could not read this {what}'s state, so it is not known "
+                      "whether it runs"},
+    "missing": {"fail": "This {what} is on, but its unit is missing from the system, so "
+                        "it does not run",
+                "warn": "This {what}'s unit is missing from the system"},
+    "not-wrapped": {None: "This adopted timer lost the wrapper services gave it, so its "
+                          "runs are neither held nor recorded"},
+    "stopped": {None: "This daemon was stopped by hand and has not been started again"},
+    "not-running": {None: "This daemon is on, but it is not running"},
+    "no-login": {None: "This daemon runs now, but it will not start at the next login"},
+    "running-off": {None: "This daemon is off, but it still runs until the next login"},
+    "login-off": {None: "This daemon is off, but it is still set to start at login"},
+    "armed-off": {None: "This timer is off, but its schedule is still armed, so it "
+                        "keeps running"},
+    "not-armed": {None: "This timer is on, but its schedule is not armed, so it never "
+                        "runs"},
+    "schedule-failed": {None: "This timer's schedule failed, so it does not run"},
+    "paused": {"fail": "This timer's pause record could not be read, so it is not known "
+                       "whether it is paused",
+               "warn": "This timer is kept off by a pause that ends only when someone "
+                       "resumes it"},
+    "last-run": {None: "The last run of this {what} failed"},
+    "health": {"fail": "This daemon is running, but its health check fails",
+               "warn": "This daemon is running, but its health check gives a warning"},
+}
+#: The everyday word for a row's kind.
+_KIND_WORDS = {"daemon": "daemon", "timer": "timer", "triggered": "service"}
 
 
 def rows() -> Iterator[Row]:
@@ -99,10 +130,16 @@ def _unregistered_timer_rows() -> Iterator[Row]:
         return
     done, inventory = within(units.armed_timers, STATUS_SECONDS)
     if not done:
-        yield _unread_timers_row(f"the read timed out after {STATUS_SECONDS:g} s")
+        yield _unread_timers_row(
+            f"the read timed out after {STATUS_SECONDS:g} s",
+            "The read of this account's armed timers timed out, so one that no row "
+            "holds may be missing")
         return
     if not inventory.ok:
-        yield _unread_timers_row(inventory.problem)
+        yield _unread_timers_row(
+            inventory.problem,
+            "Some of this account's armed timers could not be read, so one that no "
+            "row holds may be missing")
     windows = inventory.backend == "schtasks"
     held = {row.unit.casefold() if windows else row.unit
             for row in found if row.unit is not None}
@@ -111,10 +148,13 @@ def _unregistered_timer_rows() -> Iterator[Row]:
         if is_own_ref(ref) or (ref.casefold() if windows else ref) in held:
             continue
         name = _register_name(ref, taken)
-        fix = _command(["moxi", "services", "add", name, "--unit", ref, "--timer",
-                        "--enable"])
         yield Row(MODULE, f"timer:{ref}", "warn",
-                  f"{ref} is armed, but no services row holds it", fix)
+                  f"{ref} is armed, but no services row holds it",
+                  problem="A timer is armed on this account that the services list does "
+                          "not hold",
+                  fix_words=f"Add it to the services list as {name}, which leaves it on",
+                  fix_command=["moxi", "services", "add", name, "--unit", ref, "--timer",
+                               "--enable"])
 
 
 def _approval_rows() -> Iterator[Row]:
@@ -132,11 +172,18 @@ def _approval_rows() -> Iterator[Row]:
         named = ", ".join(unapproved[:APPROVALS_NAMED])
         more = len(unapproved) - APPROVALS_NAMED
         count = len(unapproved)
+        if count == 1:
+            problem = "A timer or daemon runs without the operator's approval"
+            words = "Approve it at the operator's own terminal"
+        else:
+            problem = "Some timers or daemons run without the operator's approval"
+            words = ("Approve each one at the operator's own terminal: the first with "
+                     "this command, the others the same way with their own ids")
         yield Row(MODULE, APPROVALS_ROW, "warn",
                   f"{count} row{'s' if count != 1 else ''} run{'' if count != 1 else 's'} "
                   f"without approval: {named}" + (f", and {more} more" if more > 0 else ""),
-                  "the operator approves each at their own terminal: moxi services "
-                  "approve ID")
+                  problem=problem, fix_words=words,
+                  fix_command=["moxi", "services", "approve", unapproved[0]])
     for ident, seen in found:
         if seen.state == approvals.CHANGED:
             yield Row(MODULE, f"approval:{ident}", "warn",
@@ -145,8 +192,11 @@ def _approval_rows() -> Iterator[Row]:
                       "changed daemon's new version is held back, and the operator is "
                       "told; a module's own daemon stays as it is, and a turn-on from any "
                       "run but the operator's asks again",
-                      f"moxi services show {ident} shows it; moxi services approve "
-                      f"{ident} approves it as it is now")
+                      problem="A timer or daemon was changed after the operator "
+                              "approved it",
+                      fix_words="Look at it as it is now; if the change is wanted, "
+                                f"approve it with moxi services approve {ident}",
+                      fix_command=["moxi", "services", "show", ident])
 
 
 #: The row for the approval watch.
@@ -167,8 +217,10 @@ def _told_rows() -> Iterator[Row]:
     for message in unheard:
         yield Row(MODULE, f"message:{message.id}", "fail",
                   f"the operator hasn't been told that {message.subject}",
-                  "the next moxi services command or pass of the approval watch delivers "
-                  "it through comms; moxi doctor comms shows whether comms can")
+                  problem="A message from services has not reached the operator yet",
+                  fix_words="Check whether comms can deliver it; the next moxi services "
+                            "command or pass of the approval watch sends it again",
+                  fix_command=["moxi", "doctor", "comms"])
     if record is None or name is None or units.backend() is None:
         return
     try:
@@ -183,8 +235,14 @@ def _told_rows() -> Iterator[Row]:
         yield Row(MODULE, WATCH_ROW, "fail",
                   f"the approval watch {rows_.row_id(MODULE, name)} is {how} while "
                   "something is approved, so nothing is checked or delivered",
-                  "any moxi services command that changes something puts it back, or "
-                  "moxi install services")
+                  problem=("The approval watch is missing while something is approved, "
+                           "so no change is caught or reported" if how == "missing" else
+                           "The approval watch is off while something is approved, so "
+                           "no change is caught or reported"),
+                  fix_words="Install services again, which puts the approval watch "
+                            "back; any moxi services command that changes something "
+                            "does so too",
+                  fix_command=["moxi", "install", "services"])
 
 
 def _approval_states() -> list[tuple[str, approvals.State]]:
@@ -208,10 +266,11 @@ def _approval_states() -> list[tuple[str, approvals.State]]:
     return out
 
 
-def _unread_timers_row(problem: str) -> Row:
+def _unread_timers_row(why: str, problem: str) -> Row:
+    """The `timer inventory` row: `why` is what the read said, `problem` its sentence."""
     return Row(MODULE, TIMERS_ROW, "warn",
                "this account's armed timers were not all read, so one that no services row "
-               f"holds may be missing here: {problem}")
+               f"holds may be missing here: {why}", problem=problem)
 
 
 def _register_name(ref: str, taken: set[str]) -> str:
@@ -227,22 +286,39 @@ def _register_name(ref: str, taken: set[str]) -> str:
     return name
 
 
-def _command(argv: list[str]) -> str:
-    """One command line for this system's shell."""
-    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+def _verdict_problem(row, verdict) -> str:
+    """What is wrong with user row `row`, from its verdict's cause and state."""
+    what = _KIND_WORDS.get(row.kind, "timer or daemon")
+    found = _VERDICT_PROBLEMS.get(verdict.cause, {})
+    sentence = found.get(verdict.state) or found.get(None)
+    if sentence is None:
+        sentence = ("This {what} is not as it should be" if verdict.state == "warn"
+                    else "This {what} does not work as it should")
+    return sentence.format(what=what)
 
 
 def _store_rows() -> Iterator[Row]:
     try:
         found = store.read_rows()
     except TooNew as exc:
-        yield Row(MODULE, "store", "fail", exc.reason, exc.fix)
+        yield Row(MODULE, "store", "fail", exc.reason, exc.fix,
+                  problem="The services list was written by a newer version of "
+                          "services, so this one cannot read it")
         return
     except Busy as exc:
-        yield Row(MODULE, "store", "warn", exc.reason, exc.fix)
+        yield Row(MODULE, "store", "warn", exc.reason, exc.fix,
+                  problem="Another process kept the services list locked, so its rows "
+                          "were not checked")
+        return
+    except UpgradeRefused as exc:
+        yield Row(MODULE, "store", "fail", exc.reason, exc.fix,
+                  problem="Moxi refused to upgrade the services list, so its rows were "
+                          "not checked")
         return
     except ServicesError as exc:
-        yield Row(MODULE, "store", "fail", exc.reason, exc.fix)
+        yield Row(MODULE, "store", "fail", exc.reason, exc.fix,
+                  problem="The services list could not be read, so its rows were not "
+                          "checked")
         return
     count = len(found)
     yield Row(MODULE, "store", "ok",
@@ -256,12 +332,17 @@ def _store_rows() -> Iterator[Row]:
         for view in views(seen, check_health=True, status_seconds=STATUS_SECONDS,
                           health_seconds=state.HEALTH_SECONDS):
             verdict = view.verdict
-            yield Row(MODULE, view.row.id, verdict.state, verdict.reason, verdict.fix)
+            yield Row(MODULE, view.row.id, verdict.state, verdict.reason, verdict.fix,
+                      problem=_verdict_problem(view.row, verdict))
     for row in found:
         if row.name in own:
             yield Row(MODULE, row.id, "warn",
                       f"a stored row named {row.name} is hidden by services' own "
-                      f"{own[row.name]} {row.id}", f"moxi services remove {row.name}")
+                      f"{own[row.name]} {row.id}",
+                      problem="A row you added has the name of one of services' own "
+                              "units, so it never shows",
+                      fix_words="Remove the row you added",
+                      fix_command=["moxi", "services", "remove", row.name])
     yield from _projects(found)
 
 
@@ -277,7 +358,9 @@ def _projects(found) -> Iterator[Row]:
     except ServicesError as exc:
         yield Row(MODULE, "project keys", "warn",
                   f"projects could not be read, so the rows' project keys were not "
-                  f"checked: {exc.reason}", exc.fix)
+                  f"checked: {exc.reason}", exc.fix,
+                  problem="Projects could not be read, so the rows' project keys were "
+                          "not checked")
         return
     needs = "projects" if known is None and projects_link.absent() else None
     for key in sorted(keys, key=lambda k: (k.casefold(), k)):
@@ -288,8 +371,11 @@ def _projects(found) -> Iterator[Row]:
         elif key.casefold() not in known:
             yield Row(MODULE, f"project:{key}", "warn",
                       f"projects has no project {key}, which {names} name",
-                      f"add it with `moxi projects add {key} --root DIR`, or remove "
-                      f"those rows and add them again without --project")
+                      problem="Some services rows name a project that projects does "
+                              "not have",
+                      fix_words=f"Add it with moxi projects add {key} --root DIR, "
+                                "giving the project's folder, or remove those rows and "
+                                "add them again without --project")
 
 
 def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
@@ -300,7 +386,9 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
     except moxi.config.ConfigError as exc:
         return Row(MODULE, ALERTS_ROW, "warn",
                    f"services' config can't be read, so the alert switch is unknown: "
-                   f"{exc.problem}", exc.fix)
+                   f"{exc.problem}", exc.fix,
+                   problem="Services' settings could not be read, so it is not known "
+                           "whether alerts are on")
     if not enabled:
         return Row(MODULE, ALERTS_ROW, "off",
                    "alerts.enabled is off: no pass tells anyone of a failing check",
@@ -308,18 +396,35 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
     comms = alerts.comms_api() if comms is alerts.LOAD else comms
     if comms is None:
         return Row(MODULE, ALERTS_ROW, "warn", "alerts are on and comms is absent",
-                   "moxi install comms")
+                   problem="Alerts are on, but comms is not installed, so nobody is "
+                           "told of a failing check",
+                   fix_words="Install comms", fix_command=["moxi", "install", "comms"])
     owner = alerts.queue_owner(comms)
     if not owner.name:
-        detail = ("comms has no queue owner" if owner.why == "no queue owner is set"
-                  else owner.why)
-        return Row(MODULE, ALERTS_ROW, "warn", f"alerts are on and {detail}", owner.fix)
+        unset = owner.why == "no queue owner is set"
+        detail = "comms has no queue owner" if unset else owner.why
+        if owner.fix != alerts.OWNER_FIX:
+            # The fix of comms' config error, as that error gives it.
+            return Row(MODULE, ALERTS_ROW, "warn", f"alerts are on and {detail}",
+                       owner.fix,
+                       problem="Alerts are on, but comms' settings could not be read, "
+                               "so nobody is told of a failing check")
+        return Row(MODULE, ALERTS_ROW, "warn", f"alerts are on and {detail}",
+                   problem=("Alerts are on, but comms has no queue owner, so nobody is "
+                            "told of a failing check" if unset else
+                            "Alerts are on, but comms' queue owner could not be read, "
+                            "so nobody is told of a failing check"),
+                   fix_words=f"Name the queue owner: {alerts.OWNER_FIX}")
     try:
         record = alerts.read_record()
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return Row(MODULE, ALERTS_ROW, "warn",
                    f"{alerts.path()} doesn't read ({exc}); the next pass starts its "
-                   f"counts again", "moxi services alerts runs a pass now")
+                   f"counts again",
+                   problem="The alert pass's record could not be read, so the next "
+                           "pass starts its counts again",
+                   fix_words="Run an alert pass now, which writes the record again",
+                   fix_command=["moxi", "services", "alerts"])
     now = time.time() if now is None else float(now)
     ring = record.ring
     if (ring is not None and ring.state in ("off", "failed")
@@ -328,9 +433,14 @@ def alerts_row(*, now: float | None = None, comms=alerts.LOAD) -> Row:
         if ring.state == "off":
             return Row(MODULE, ALERTS_ROW, "warn",
                        f"ringing the operator's chat is off{why}; an alert its owner "
-                       f"didn't read waits in the comms mail", RING_OFF_FIX)
+                       f"didn't read waits in the comms mail",
+                       problem="Ringing the operator's chat is off, so an alert nobody "
+                               "read waits in the comms mail",
+                       fix_words=RING_OFF_FIX)
         return Row(MODULE, ALERTS_ROW, "warn",
-                   f"the last ring of the operator's chat failed{why}", RING_FAILED_FIX)
+                   f"the last ring of the operator's chat failed{why}",
+                   problem="The last ring of the operator's chat failed",
+                   fix_words=RING_FAILED_FIX, fix_command=["moxi", "doctor", "comms"])
     counts: dict[str, int] = {}
     for reader in record.readers.values():
         if now - alerts.epoch(reader.first_at) <= awake.OWED_S:
@@ -363,12 +473,18 @@ def schedule_guard_row() -> Row:
     if not turns.ok:
         why = turns.reason or f"turns is {turns.state}"
         return row("warn", f"turns is broken ({why}), so a shell command that turns on a "
-                           "timer isn't refused", "moxi doctor turns")
+                           "timer isn't refused",
+                   problem="Turns is broken, so a shell command that turns on a timer "
+                           "is not refused",
+                   fix_words="Run turns' checks to see what is wrong with it",
+                   fix_command=["moxi", "doctor", "turns"])
     try:
         enabled = bool(moxi.config.load(MODULE, state.schema())[SWITCH])
     except moxi.config.ConfigError as exc:
         return row("warn", "services' config can't be read, so the guard's switch is "
-                           f"unknown: {exc.problem}", exc.fix)
+                           f"unknown: {exc.problem}", exc.fix,
+                   problem="Services' settings could not be read, so it is not known "
+                           "whether the schedule guard is on")
     ids = (GUARD_ID, SCRIPTS_GUARD_ID)
     on, problem = _in_turns(ids)
     listed = [i for i in ids if i in on and "list" in on[i].by]
@@ -376,11 +492,15 @@ def schedule_guard_row() -> Row:
         return row("off", f"{SWITCH} is off, so a shell command that turns on a timer isn't "
                           "refused", f"moxi config set services {SWITCH} true")
     by = " and ".join([SWITCH] * enabled + ["turns' guards.run"] * bool(listed))
+    sentence = "The schedule guard is on, but turns reports a problem with it"
     if problem is None and enabled and len(on) < len(ids):
         problem = "it has no " + " or ".join(i for i in ids if i not in on)
+        sentence = "The schedule guard is on, but turns does not run every part of it"
     if problem is not None:
         return row("warn", f"on ({by}), but turns' guard loader reports: {problem}",
-                   "moxi doctor turns")
+                   problem=sentence,
+                   fix_words="Run turns' checks to see what its guard loader reports",
+                   fix_command=["moxi", "doctor", "turns"])
     if GUARD_ID not in on:
         return row("ok", f"on ({by}) for script files alone: a script that turns on a timer "
                          "or a login service is refused, such a command isn't")

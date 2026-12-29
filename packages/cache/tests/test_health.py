@@ -35,6 +35,16 @@ def unit_states(monkeypatch) -> list:
     return rows
 
 
+def _parts(row) -> tuple:
+    return row.problem, row.fix_words, row.fix_command
+
+
+NOT_READING = ("The cache watcher runs but cannot list Claude's sessions, so their clocks "
+               "stand still")
+RESTART_WORDS = ("Restart the cache watcher; without services, stop moxi cache watch and "
+                 "start it again")
+
+
 def _watch(state: str = "active", **kw) -> units.UnitState:
     return units.UnitState("cache", "watch", "daemon", "systemd", state, **kw)
 
@@ -72,6 +82,22 @@ def test_the_announcement_names_the_watch_daemons_health():
     assert found.health == {"watch": "moxi_cache.health:check"}
 
 
+def test_the_announcement_gives_the_short_line_and_the_watchers_words():
+    found = modules.load("cache")
+    assert found.ok, found.reason
+    assert (found.announces, found.short_summary) == (
+        6, "when a session's prompt cache goes cold")
+    watch = found.daemons["watch"]
+    assert watch["title"] == "Cache watcher"
+    assert watch["purpose"] == ("Keeps a clock for each live session's prompt cache, and "
+                                "acts when one is about to go cold.")
+    assert watch["needed_by"] == ("Session cache clocks stand still, and no session is "
+                                  "kept warm or recycled when its cache expires.")
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in watch.items() if k not in ("title", "purpose", "needed_by")}
+    assert units.digest(watch) == units.digest(bare)
+
+
 def test_the_doctor_runs_it_as_the_watch_daemons_row():
     now = time.time()
     _reading(now, now)
@@ -87,18 +113,24 @@ def test_a_watcher_not_reading_fails_with_the_doctors_words(unit_states):
     assert row.detail.startswith("the watcher is running but has not listed Claude's "
                                  "sessions since ")
     assert row.detail == health.watcher_line([], records.reading(), NOW)
-    assert row.fix == ("journalctl --user -u moxi-cache-watch.service; where Claude Code "
-                       "isn't used the watcher has nothing to list: stop it with moxi "
-                       "services stop cache/watch until the next login, or turn it off for "
-                       "good with moxi uninstall cache; either one also stops keep-warm "
-                       "and recycle on expiry for OpenCode and Codex launches")
+    words = ("Read the watcher's log to see why: journalctl --user -u "
+             "moxi-cache-watch.service; where Claude Code "
+             "isn't used the watcher has nothing to list: stop it with moxi "
+             "services stop cache/watch until the next login, or turn it off for "
+             "good with moxi uninstall cache; either one also stops keep-warm "
+             "and recycle on expiry for OpenCode and Codex launches")
+    assert _parts(row) == (NOT_READING, words, None)
+    assert row.fix == words
 
 
 def test_a_watcher_that_never_listed_fails():
     _reading(NOW - 2, None)
     row = health.check(NOW)
     assert row.state == "fail" and "has never listed Claude's sessions" in row.detail
-    assert row.fix == f"moxi cache doctor; {health.NO_CLAUDE_CODE}"
+    assert _parts(row) == (
+        NOT_READING, f"Run cache's own checks to see why; {health.NO_CLAUDE_CODE}",
+        "moxi cache doctor")
+    assert row.fix == f"{row.fix_words}. Run: moxi cache doctor"
 
 
 def test_a_stopped_watcher_fails():
@@ -106,7 +138,10 @@ def test_a_stopped_watcher_fails():
     _record(SIDS[0], seen_at=NOW - 600)
     row = health.check(NOW)
     assert row.state == "fail" and row.detail.startswith("the watcher stopped at ")
-    assert row.fix == health.RESTART
+    assert _parts(row) == (
+        "The cache watcher has stopped, so session clocks stand still and nothing acts "
+        "when a cache expires", RESTART_WORDS, "moxi services restart cache/watch")
+    assert row.fix == f"{RESTART_WORDS}. Run: moxi services restart cache/watch"
 
 
 def test_no_reading_warns_only_after_ten_minutes_active(unit_states):
@@ -118,6 +153,9 @@ def test_no_reading_warns_only_after_ten_minutes_active(unit_states):
     assert row.state == "warn"
     assert row.detail.startswith("the watcher has been active for 11m and has written no "
                                  "reading")
+    assert _parts(row) == (
+        "The cache watcher has run for a while without writing what it reads, so it may "
+        "be stuck", RESTART_WORDS, "moxi services restart cache/watch")
 
 
 def test_no_reading_with_no_start_time_is_not_judged(unit_states):
@@ -136,7 +174,12 @@ def test_two_old_records_with_no_clock_fail():
     assert row.detail == (f"2 live session(s) started 30 minutes ago or more and none has a "
                           f"clock (no-request), so the timer asks nothing about them: "
                           f"{SIDS[0]}, {SIDS[1]}")
-    assert row.fix == f"moxi cache read {SIDS[0]}"
+    assert _parts(row) == (
+        "Several long-running sessions have no cache clock, so nothing keeps them warm or "
+        "acts at expiry",
+        f"Read the clock record of {SIDS[0]} to see why it has no clock",
+        f"moxi cache read {SIDS[0]}")
+    assert row.fix == f"{row.fix_words}. Run: moxi cache read {SIDS[0]}"
 
 
 @pytest.mark.parametrize("harness, kind, code", [("opencode", "no-cache", "no-row"),
@@ -197,7 +240,13 @@ def test_the_not_reading_fix_says_what_stopping_the_watcher_turns_off():
 def test_one_old_record_with_no_clock_warns():
     _reading(NOW - 2, NOW - 2)
     _record(SIDS[0], clock=False)
-    assert health.check(NOW).state == "warn"
+    row = health.check(NOW)
+    assert row.state == "warn"
+    assert _parts(row) == (
+        "A long-running session has no cache clock, so nothing keeps it warm or acts at "
+        "expiry",
+        f"Read the clock record of {SIDS[0]} to see why it has no clock",
+        f"moxi cache read {SIDS[0]}")
 
 
 def test_young_records_with_no_clock_are_ok():
@@ -225,7 +274,13 @@ def test_an_account_whose_list_cant_be_read_warns_with_why():
     _reading(NOW - 2, NOW - 2, unread=[SPARE])
     _record(SIDS[0])
     row = health.check(NOW)
-    assert row.state == "warn" and row.fix == health.UNREAD_FIX
+    assert row.state == "warn"
+    assert _parts(row) == (
+        "The cache watcher cannot list one watched account's live sessions, so their "
+        "clocks stand still",
+        "Check the account's home in the core's accounts list (moxi config moxi) and that "
+        "claude agents --json runs with its CLAUDE_CONFIG_DIR", None)
+    assert row.fix == row.fix_words == _capital(health.UNREAD_FIX)
     assert row.detail == ("cannot list the live sessions of account spare (Spare): "
                           "`claude agents --json` exited 1; their records stand still "
                           "while the other accounts' are written")
@@ -238,6 +293,10 @@ def test_a_reading_with_no_unread_accounts_is_ok():
     _reading(NOW - 2, NOW - 2, unread=[])
     _record(SIDS[0])
     assert health.check(NOW).state == "ok"
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _away(session: str, claude_dir: str | None) -> dict:
@@ -257,7 +316,12 @@ def test_uncovered_sessions_warn_and_never_fail():
     for session in SIDS[:2]:
         _record(session, clock=False)
     row = health.check(NOW)
-    assert (row.state, row.fix) == ("warn", health.UNLISTED_FIX)
+    assert row.state == "warn"
+    assert _parts(row) == (
+        "Live Claude sessions run in an account the cache watcher does not watch, so "
+        "they have no clock",
+        "Add the folder to the core's accounts list (moxi config moxi, accounts)", None)
+    assert row.fix == row.fix_words == _capital(health.UNLISTED_FIX)
     assert row.detail == (f"2 live Claude session(s) {WITHOUT}{SIDS[0]} (folder "
                           f"{os.path.join('~', '.claude-two')}), {SIDS[1]} (folder {other})")
     line = health.watcher_line(health.load_records(), records.reading(), NOW)
@@ -268,8 +332,12 @@ def test_an_uncovered_session_it_cannot_place_has_its_own_fix():
     _reading(NOW - 2, NOW - 2, uncovered=[_away(SIDS[0], None)])
     row = health.check(NOW)
     assert row.state == "warn" and "(its folder can't be read)" in row.detail
-    assert row.fix == ("for a session whose folder can't be read, restart it with turns' "
-                       f"doctor clean, or read its record: moxi cache read {SIDS[0]}")
+    assert _parts(row) == (
+        "Live Claude sessions run in an account the cache watcher does not watch, so "
+        "they have no clock",
+        "For a session whose folder can't be read, restart it with turns' doctor clean, "
+        f"or read its record: moxi cache read {SIDS[0]}", None)
+    assert row.fix == row.fix_words
 
 
 def test_at_most_five_uncovered_sessions_are_named():
@@ -283,7 +351,11 @@ def test_unread_accounts_and_uncovered_sessions_share_one_row():
     row = health.check(NOW)
     assert row.state == "warn"
     assert "account spare (Spare)" in row.detail and SIDS[0] in row.detail
-    assert row.fix == f"{health.UNREAD_FIX}; {health.UNLISTED_FIX}"
+    assert _parts(row) == (
+        "The cache watcher cannot list one account's sessions, and others run in an "
+        "account it does not watch",
+        f"{_capital(health.UNREAD_FIX)}; {health.UNLISTED_FIX}", None)
+    assert row.fix == row.fix_words
 
 
 def test_an_uncovered_session_hides_no_watched_session_without_a_clock():
@@ -294,7 +366,10 @@ def test_an_uncovered_session_hides_no_watched_session_without_a_clock():
     row = health.check(NOW)
     assert row.state == "fail" and row.detail.startswith("2 live session(s) started")
     assert row.detail.endswith(f"{SIDS[2]} (folder /else)")
-    assert row.fix == f"moxi cache read {SIDS[0]}; {health.UNLISTED_FIX}"
+    assert (row.fix_words, row.fix_command) == (
+        f"Read the clock record of {SIDS[0]} to see why it has no clock; "
+        f"{health.UNLISTED_FIX}", f"moxi cache read {SIDS[0]}")
+    assert row.fix == f"{row.fix_words}. Run: moxi cache read {SIDS[0]}"
 
 
 @pytest.mark.parametrize("tick_at, listed_at, says_unread", [

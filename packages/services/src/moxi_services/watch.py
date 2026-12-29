@@ -51,6 +51,10 @@ SCRIPT = "moxi-services-approvals"
 EVERY = "15m"
 #: The watch's row reads this.
 DOC = "runs while something is approved"
+#: The watch's name and what it is for, as a person reads them on a page.
+_TITLE = "Approval watch"
+_PURPOSE = ("Turns off an approved timer that was changed, holds back a changed daemon, "
+            "and tells the operator.")
 #: Why its stop, disable or removal is refused.
 KEEPS = "services keeps this timer while something is approved"
 #: How long a read made under `moxi install` may take, in seconds.
@@ -120,7 +124,8 @@ def argv() -> list[str]:
 
 def entry() -> dict[str, object]:
     """The watch's run-time declaration."""
-    return {"argv": argv(), "every": EVERY, "doc": DOC}
+    return {"argv": argv(), "every": EVERY, "doc": DOC, "title": _TITLE,
+            "purpose": _PURPOSE}
 
 
 def declared() -> dict[str, dict[str, object]]:
@@ -143,7 +148,8 @@ def is_watch(row) -> bool:
 def watch_row(name: str) -> ModuleRow:
     """The watch's row, as services' own."""
     return ModuleRow(module=MODULE, name=name, kind="timer", switch=None, doc=DOC,
-                     platforms=None, every=EVERY, at=None, days=None)
+                     platforms=None, every=EVERY, at=None, days=None, title=_TITLE,
+                     purpose=_PURPOSE)
 
 
 # --- keeping its unit ---------------------------------------------------------------------
