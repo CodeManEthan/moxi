@@ -319,7 +319,7 @@ def kinds(harness: str) -> list[tuple[Path, str]]:
 
 
 @pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
-def test_the_live_folders_are_the_same_with_the_variable_set_and_unset(
+def test_the_live_roots_are_the_same_with_the_variable_set_and_unset(
         shell_home, monkeypatch, harness, variable, default, part):
     from moxi import config as core_config
 
@@ -340,7 +340,7 @@ def test_the_live_folders_are_the_same_with_the_variable_set_and_unset(
 
 
 @pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
-def test_the_default_folder_named_as_an_archive_stays_live_with_the_variable_set(
+def test_the_default_root_named_as_an_archive_stays_live_with_the_variable_set(
         shell_home, own_config, monkeypatch, harness, variable, default, part):
     default_root = shell_home / default / part
     default_root.mkdir(parents=True)
@@ -355,7 +355,7 @@ def test_the_default_folder_named_as_an_archive_stays_live_with_the_variable_set
 
 
 @pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
-def test_a_root_the_config_names_adds_no_default_folder(
+def test_a_root_the_config_names_adds_no_default_root(
         shell_home, own_config, monkeypatch, harness, variable, default, part):
     (shell_home / default / part).mkdir(parents=True)
     named = shell_home / "named" / part
@@ -365,7 +365,7 @@ def test_a_root_the_config_names_adds_no_default_folder(
 
 
 @pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
-def test_a_default_folder_that_does_not_exist_is_no_root_beside_the_variables(
+def test_a_default_root_that_does_not_exist_is_not_read_beside_the_variables(
         shell_home, monkeypatch, harness, variable, default, part):
     other = shell_home / "other-account"
     monkeypatch.setenv(variable, str(other))
@@ -375,7 +375,7 @@ def test_a_default_folder_that_does_not_exist_is_no_root_beside_the_variables(
 
 
 @pytest.mark.parametrize("harness, variable, default, part", DEFAULTS)
-def test_retention_reads_the_default_folder_beside_the_one_the_variable_names(
+def test_retention_reads_the_default_dir_beside_the_one_the_variable_names(
         shell_home, own_config, harness, variable, default, part):
     env = {"HOME": str(shell_home), "USERPROFILE": str(shell_home)}
     other = shell_home / "other-account"
