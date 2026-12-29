@@ -215,6 +215,21 @@ def test_each_armed_timer_no_row_holds_warns_with_its_register_line(fake):
     assert "'Nightly Reports.timer'" in nightly.fix_command
 
 
+def test_an_armed_task_scheduler_path_no_row_holds_warns_with_its_register_line(fake):
+    fake.supervisor = "schtasks"
+    fake.armed = ("\\Jobs\\Nightly",)
+    found = by_name(doctor.rows())
+    row = found["timer:\\Jobs\\Nightly"]
+    problem = "A timer is armed on this account that the services list does not hold"
+    assert (row.state, row.detail) == (
+        "warn", "\\Jobs\\Nightly is armed, but no services row holds it")
+    assert parts(row) == (
+        problem, "Add it to the services list as jobs-nightly, which leaves it on",
+        pasted_line(["moxi", "services", "add", "jobs-nightly", "--unit",
+                     "\\Jobs\\Nightly", "--timer", "--enable"]))
+    assert row.fix == f"{row.fix_words}. Run: {row.fix_command}"
+
+
 def test_windows_matches_a_rows_task_ref_without_case(fake):
     add(**adopted("held", unit="\\Jobs\\Nightly", enabled=True, platform="win32"))
     fake.supervisor = "schtasks"
