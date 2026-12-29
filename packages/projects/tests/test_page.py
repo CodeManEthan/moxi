@@ -32,9 +32,9 @@ import pytest
 import moxi.modules
 from moxi import modules, paths
 from moxi_dev.testing import (PROC_WAIT_S, console_script, need_symlinks, timed_slack,
-                              wait_for)
+                              toml_string, wait_for)
 from moxi_projects import (acts, api, cli, page, pagecheck, pagehandlers, pagestat, rules,
-                           store)
+                           settings, store)
 
 TOKEN = "T" * 43
 SERVER_ID = "0123456789abcdef0123456789abcdef"
@@ -194,9 +194,11 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in LB.export(page.PAGE)["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
         "/api/projects", "/api/project", "/api/github", "/api/folder", "/api/browse", "/api/kinds",
+        "/api/new-folder",
         "/api/questions", "/api/where", "/api/remove-check", "/api/remove-status"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/remove"}
+        "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/projects-dir",
+        "/api/remove"}
     assert {p for p, r in routes.items() if r.get("confirmed")} == set()
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -231,7 +233,9 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
     assert {k for k, v in marks.items() if v == "path"} == roots | {
         "/api/projects home", "/api/folder path", "/api/where store", "/api/where git",
         "/api/browse roots[].path", "/api/browse path", "/api/browse root",
-        "/api/browse crumbs[].path", "/api/browse folders[].path"}
+        "/api/browse crumbs[].path", "/api/browse folders[].path",
+        "/api/new-folder parent", "/api/new-folder home",
+        "/api/projects-dir parent", "/api/projects-dir home"}
     assert {k for k, v in marks.items() if v == "redact"} == {
         "/api/kinds broken[].reason", "/api/add notes[]", "/api/add warnings[]",
         "/api/add asked[]", "/api/questions questions[].text",
@@ -447,7 +451,8 @@ def at_path(path) -> dict:
     return read("/api/folder", f"path={quote(str(path), safe='')}")
 
 
-NOTHING = dict.fromkeys(("path", "exists", "has_git", "project", "how", "key", "taken"))
+NOTHING = dict.fromkeys(("path", "exists", "has_git", "is_empty", "project", "how", "key",
+                         "taken"))
 
 
 def test_a_git_dir_a_plain_one_and_a_missing_one(tmp_path, own_pool, store_path):
@@ -456,7 +461,7 @@ def test_a_git_dir_a_plain_one_and_a_missing_one(tmp_path, own_pool, store_path)
     plain = tmp_path / "plain"
     plain.mkdir()
     assert at_path(repo) == {"path": str(repo), "exists": True, "has_git": True,
-                               "project": None, "how": None, "key": "finch-scripts",
+                               "is_empty": False, "project": None, "how": None, "key": "finch-scripts",
                                "taken": False}
     assert at_path(plain)["exists"] is True and at_path(plain)["has_git"] is False
     gone = at_path(tmp_path / "not-yet")
@@ -572,6 +577,106 @@ def test_a_tilde_path_with_no_home_says_nothing(monkeypatch, own_pool, tmp_path)
     assert at_path(tmp_path)["path"] == str(tmp_path)
 
 
+def test_a_dir_that_is_missing_empty_or_has_files(tmp_path, own_pool):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "keep.txt").write_text("mine")
+    hidden = tmp_path / "hidden"
+    (hidden / ".git").mkdir(parents=True)
+    a_file = tmp_path / "a-file"
+    a_file.write_text("")
+    assert (at_path(empty)["exists"], at_path(empty)["is_empty"]) == (True, True)
+    assert (at_path(full)["exists"], at_path(full)["is_empty"]) == (True, False)
+    # A name that starts with a dot is something in it too.
+    assert at_path(hidden)["is_empty"] is False
+    missing = at_path(tmp_path / "not-yet")
+    assert (missing["exists"], missing["is_empty"]) == (False, None)
+    assert (at_path(a_file)["exists"], at_path(a_file)["is_empty"]) == (False, None)
+    # The read made nothing.
+    assert not os.path.lexists(tmp_path / "not-yet") and os.listdir(empty) == []
+
+
+def test_a_dir_whose_listing_doesnt_answer_reads_null_inside_the_bound(
+        tmp_path, own_pool, monkeypatch):
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    let_go = threading.Event()
+    asked: list[str] = []
+
+    def listing(path):
+        asked.append(path)
+        let_go.wait(30)
+        return True
+
+    monkeypatch.setattr(pagestat, "_EMPTY_POOL", pagestat.Pool(ask=listing))
+    try:
+        start = time.monotonic()
+        body = at_path(slow)
+        assert time.monotonic() - start < 2
+        assert (body["exists"], body["has_git"], body["is_empty"]) == (True, False, None)
+        assert body["key"] == "slow"
+        # The listing still out is not asked again.
+        assert at_path(slow)["is_empty"] is None and asked == [str(slow)]
+    finally:
+        let_go.set()
+
+
+def test_a_dir_that_cant_be_listed_reads_null(tmp_path, own_pool, monkeypatch):
+    shut = tmp_path / "shut"
+    shut.mkdir()
+
+    def refused_listing(path):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(pagestat.os, "scandir", refused_listing)
+    body = at_path(shut)
+    assert (body["exists"], body["is_empty"]) == (True, None)
+
+
+def test_a_dir_whose_stat_doesnt_answer_is_never_listed(tmp_path, monkeypatch):
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    let_go = threading.Event()
+    listed: list[str] = []
+
+    def stat(path):
+        if path == str(slow):
+            let_go.wait(30)
+        return os.stat(path)
+
+    monkeypatch.setattr(pagestat, "_POOL", pagestat.Pool(stat=stat))
+    monkeypatch.setattr(pagestat, "_EMPTY_POOL",
+                        pagestat.Pool(ask=lambda path: listed.append(path)))
+    try:
+        body = at_path(slow)
+        assert (body["exists"], body["is_empty"]) == (None, None) and listed == []
+    finally:
+        let_go.set()
+
+
+def test_the_listing_gets_what_the_two_stats_left_of_the_one_bound(tmp_path, monkeypatch):
+    there = tmp_path / "there"
+    there.mkdir()
+
+    def stat(path):
+        time.sleep(0.1)
+        return os.stat(path)
+
+    given: list[float] = []
+
+    class Listing:
+        def look(self, paths, *, timeout_s):
+            given.append(timeout_s)
+            return dict.fromkeys(paths, True)
+
+    monkeypatch.setattr(pagestat, "_POOL", pagestat.Pool(stat=stat))
+    monkeypatch.setattr(pagestat, "_EMPTY_POOL", Listing())
+    assert pagestat.look_dir(str(there)) == (pagestat.DIR, pagestat.MISSING, True)
+    assert len(given) == 1 and 0 <= given[0] <= pagestat.BOUND_S - 0.1
+
+
 def test_a_last_segment_that_fails_the_key_rules_gives_no_key(tmp_path, own_pool):
     for name in ("has space", "con", "ends."):
         body = at_path(tmp_path / name)
@@ -590,7 +695,7 @@ def test_a_store_that_cant_be_read_answers_the_rest(tmp_path, own_pool, store_pa
     (tmp_path / "x").mkdir()
     body = at_path(tmp_path / "x")
     assert body == {"path": str(tmp_path / "x"), "exists": True, "has_git": False,
-                    "project": None, "how": None, "key": "x", "taken": None}
+                    "is_empty": True, "project": None, "how": None, "key": "x", "taken": None}
 
 
 def test_a_path_stat_that_hangs_reads_null_inside_the_bound_and_is_not_asked_again(
@@ -954,6 +1059,170 @@ def test_a_home_that_differs_from_the_terminals_refuses_a_tilde_root(
     assert not store_path.exists()
 
 
+# -- the projects folder -----------------------------------------------------------------
+
+def projects_config():
+    return paths.Layout("projects").config_file()
+
+
+def write_projects_config(text: str) -> None:
+    file = projects_config()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_new_dir_gives_no_parent_until_one_is_set(home_dir):
+    assert read("/api/new-folder") == {"parent": None, "home": home_dir,
+                                       "separator": os.sep}
+    assert not projects_config().exists()
+
+
+def test_new_dir_gives_the_setting_with_its_tilde_expanded(home_dir):
+    write_projects_config('projects_dir = "~/projects"\n')
+    assert read("/api/new-folder")["parent"] == os.path.join(home_dir, "projects")
+    write_projects_config(f"projects_dir = {toml_string(os.path.join(home_dir, 'a', ''))}\n")
+    assert read("/api/new-folder")["parent"] == os.path.join(home_dir, "a")
+
+
+@pytest.mark.parametrize("text", ['projects_dir = "relative/projects"\n', "projects_dir = 3\n",
+                                  "not toml at all [\n"])
+def test_new_dir_gives_no_parent_while_the_config_cant_be_read(home_dir, text):
+    write_projects_config(text)
+    assert read("/api/new-folder") == {"parent": None, "home": home_dir,
+                                       "separator": os.sep}
+
+
+def test_the_projects_dir_sent_is_saved_and_given_back(home_dir, tmp_path, store_path):
+    from moxi import config
+
+    wanted = str(tmp_path / "work" / "projects")
+    body = done("/api/projects-dir", {"path": wanted})
+    assert body == {"parent": wanted, "home": home_dir, "separator": os.sep}
+    assert read("/api/new-folder") == body
+    assert settings.projects_dir() == wanted
+    assert [(r["key"], r["op"], r["by"]) for r in config.history("projects")] == [
+        ("projects_dir", "set", "ui")]
+    # The save looks at no folder and makes none, and adds no project.
+    assert not os.path.lexists(tmp_path / "work") and not store_path.exists()
+
+
+def test_a_tilde_in_the_projects_dir_sent_is_this_servers_home(home_dir):
+    assert done("/api/projects-dir", {"path": "~/projects"})["parent"] == os.path.join(
+        home_dir, "projects")
+    assert settings.projects_dir() == os.path.join(home_dir, "projects")
+    assert done("/api/projects-dir", {"path": "~"})["parent"] == home_dir
+
+
+def test_the_projects_dir_sent_is_made_normal(home_dir, tmp_path):
+    typed = os.path.join(str(tmp_path), "a", "..", "projects", "")
+    assert done("/api/projects-dir", {"path": typed})["parent"] == str(tmp_path / "projects")
+
+
+@pytest.mark.parametrize("typed", ["projects", os.path.join("code", "projects"), ".", "",
+                                   "~someone/projects", "~someone"])
+def test_a_relative_projects_dir_is_refused_and_nothing_is_written(home_dir, typed):
+    said = refused(post("/api/projects-dir", {"path": typed}))
+    assert said == (f"projects_dir cannot be the path {typed!r}; fix: give an absolute "
+                    "path, or one starting with ~/")
+    assert not projects_config().exists()
+    assert read("/api/new-folder")["parent"] is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="HOME and the user database")
+def test_a_tilde_projects_dir_with_no_home_is_refused(monkeypatch, terminal_record):
+    monkeypatch.setenv("HOME", "")
+    monkeypatch.setattr(paths, "_account_home", lambda: None)
+    terminal_record()
+    assert "projects_dir cannot be the path '~/projects'" in refused(
+        post("/api/projects-dir", {"path": "~/projects"}))
+
+
+def test_what_the_config_refuses_is_said_in_its_words_and_the_file_stays(home_dir, tmp_path):
+    write_projects_config("[chat]\nread = 3\n")
+    said = refused(post("/api/projects-dir", {"path": str(tmp_path / "projects")}))
+    assert f"{projects_config()}: key 'chat.read': " in said and "fix: " in said
+    assert projects_config().read_text() == "[chat]\nread = 3\n"
+
+
+@pytest.mark.parametrize("differs", ["store", "no-record", "home", "config"])
+def test_the_projects_dir_is_refused_by_the_comparison_before_anything_else(
+        home_dir, terminal_record, monkeypatch, tmp_path, differs):
+    if differs == "config":
+        terminal_record(terminal(MOXI_PROJECTS_CONFIG_HOME=ELSEWHERE))
+        words = (f"projects' config folder here is {projects_config().parent}, but the "
+                 f"last run in a terminal used {os.path.join(ELSEWHERE, 'projects')}")
+    else:
+        words = {"store": store_moved, "no-record": no_record,
+                 "home": home_moved}[differs](terminal_record)
+
+    def never(*args, **kwargs):
+        raise AssertionError("reached before the comparison passed")
+
+    monkeypatch.setattr(pagehandlers, "expand_tilde", never)
+    monkeypatch.setattr(moxi.config, "set_value", never)
+    for typed in ("~/projects", str(tmp_path / "projects"), "relative"):
+        said = refused(post("/api/projects-dir", {"path": typed}))
+        assert words in said, said
+    assert not projects_config().exists()
+    # The read goes on.
+    assert read("/api/new-folder")["parent"] is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
+@pytest.mark.parametrize("typed, saved", [
+    ("D:\\projects", "D:\\projects"),
+    ("d:/code/projects/", "d:\\code\\projects"),
+    ("D:\\", "D:\\"),
+    ("\\\\server\\share\\projects", "\\\\server\\share\\projects"),
+    ("\\\\server\\share\\", "\\\\server\\share\\"),
+    ("~\\projects", None),
+    ("~/projects", None),
+])
+def test_a_windows_projects_dir_is_saved_as_windows_writes_it(home_dir, typed, saved):
+    wanted = saved if saved is not None else os.path.join(home_dir, "projects")
+    body = done("/api/projects-dir", {"path": typed})
+    assert body == {"parent": wanted, "home": home_dir, "separator": "\\"}
+    assert read("/api/new-folder")["parent"] == wanted
+    assert settings.projects_dir() == wanted
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
+@pytest.mark.parametrize("typed", ["D:", "D:projects", "projects\\web", "~someone\\projects"])
+def test_a_windows_path_that_is_not_whole_is_refused(home_dir, typed):
+    assert f"projects_dir cannot be the path {typed!r}" in refused(
+        post("/api/projects-dir", {"path": typed}))
+    assert not projects_config().exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+@pytest.mark.parametrize("named", [True, False], ids=["a-git-name", "no-git-name"])
+def test_a_create_from_the_page_leaves_one_empty_commit_or_says_why_not(
+        tmp_path, monkeypatch, named):
+    config = tmp_path / "own.gitconfig"
+    config.write_text("[user]\n\tname = Jane Doe\n\temail = jane@example.com\n"
+                      if named else "")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                 "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "code" / "robotics"
+    body = done("/api/add", {"key": "robotics", "root": str(root), "create": True})
+    counted = subprocess.run(["git", "-C", str(root), "rev-list", "--count", "--all"],
+                             capture_output=True, text=True, check=False, timeout=60)
+    assert body["project"]["root"] == str(root)
+    assert body["notes"] == [f"made {tmp_path / 'code'} and ran git init in {root}"]
+    if named:
+        assert body["warnings"] == [] and counted.stdout.strip() == "1"
+    else:
+        assert counted.stdout.strip() == "0"
+        assert body["warnings"] == [
+            f"No first commit was made in {root}, because Git doesn't know your name and "
+            "email. Set them with `git config --global user.name` and `git config --global "
+            f"user.email`, then run `git -C {acts._quote(str(root))} commit --allow-empty "
+            '-m "First commit"`.']
+
+
 # -- add ------------------------------------------------------------------------------------
 
 def test_add_writes_the_row_and_notes_a_root_that_isnt_there_yet(tmp_path):
@@ -977,9 +1246,11 @@ def test_add_with_create_makes_the_root_and_runs_git_init(tmp_path, monkeypatch)
                                                           'mkdir -p "$2/.git"\nexit 0'))
     root = tmp_path / "a" / "web"
     body = done("/api/add", {"key": "web", "root": str(root), "create": True})
-    assert (root / ".git").is_dir() and log.read_text().split() == ["init", str(root)]
+    assert (root / ".git").is_dir()
+    assert log.read_text().splitlines()[0] == f"init {root}"
     assert body["project"]["root"] == str(root)
     assert body["notes"] == [f"made {tmp_path / 'a'} and ran git init in {root}"]
+    assert body["warnings"] == []
 
 
 def test_the_page_gives_git_init_20_seconds_and_the_verb_keeps_30(tmp_path, monkeypatch):
