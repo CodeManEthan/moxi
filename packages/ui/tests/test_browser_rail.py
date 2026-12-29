@@ -17,8 +17,9 @@ import re
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect
+from moxi_ui.testing import browser
 from moxi_ui.testing.browser import tab
+from playwright.sync_api import expect
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(90, method="thread")]
 
@@ -332,6 +333,29 @@ def test_the_selected_markers_word_clears_the_ring(ui_page, width, theme):
     assert label["y"] == _box(_cell(ui_page, "r-0").get_by_text("Build", exact=True))["y"]
     rail = _box(ui_page.locator("#r"))
     assert label["y"] + label["height"] <= rail["y"] + rail["height"]
+
+
+@pytest.mark.render
+@pytest.mark.timeout(300, method="thread")
+def test_the_worded_rail_renders_with_selected_and_stalled_steps(ui_page, ui_render, monkeypatch):
+    def open_worded_rail(page, module, route):
+        _place(page, [("worded-rail", {}, [
+            ({"state": "done", "settled": "", "label": "Design", "word": "Design"}, None),
+            ({"state": "failed", "open": "", "label": "Check", "word": "Check"}, None),
+            ({"state": "owed", "stalled": "", "label": "Build", "word": "Build"}, None),
+        ])])
+        rail = page.locator("#worded-rail")
+        selected = rail.get_by_role("button", name="Check", exact=True)
+        expect(selected).to_have_attribute("aria-expanded", "true")
+        expect(rail.get_by_role("button", name="Build, stalled", exact=True)).to_be_visible()
+        for word in ("Design", "Check", "Build"):
+            mark = rail.locator(f'moxi-ui-mark[word="{word}"]')
+            expect(mark.get_by_text(word, exact=True)).to_be_visible()
+            expect(mark).to_have_css("height", "46px")
+
+    # The renderer opens a fresh page for each width and theme.
+    monkeypatch.setattr(browser, "_open_page", open_worded_rail)
+    ui_render(ui_page, module="ui", route="#worded-rail")
 
 
 def test_a_small_rail_is_a_picture_of_11_px_markers_and_7_px_stretches(ui_page):
