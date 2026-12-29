@@ -1,16 +1,21 @@
 """tunnel's record read by the page with its three answers, and ui's gateway keeping its
-address when tunnel's read raises, over records a newer tunnel wrote."""
+address when tunnel's read raises, over records a newer tunnel wrote.
+
+tunnel and ui are optional modules of the connector, so the test reaches them as the code
+does: tunnel through `moxi.modules.load`, its record at the path tunnel keeps it, and ui's
+gateway by its module name."""
 
 from __future__ import annotations
 
+import importlib
 import json
 from types import SimpleNamespace
 
 import pytest
 
 from moxi import modules
+from moxi.paths import Layout
 from moxi_connector import uipagehandlers
-from moxi_tunnel import record
 
 ID = "0" * 32
 KNOWN = {"reach": "public", "provider": "tailscale", "form": "http", "host": "box.ts.net",
@@ -18,8 +23,13 @@ KNOWN = {"reach": "public", "provider": "tailscale", "form": "http", "host": "bo
          "displaced": None, "detail": None, "applied_at": None}
 
 
+#: tunnel's record, as tunnel names it.
+RECORD = ("tunnel", "applied.json")
+
+
 def write(data: object) -> None:
-    path = record.record_path()
+    assert modules.load("tunnel", interface=2).ok
+    path = Layout(RECORD[0]).state_dir() / RECORD[1]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(data if isinstance(data, str) else json.dumps(data))
 
@@ -76,7 +86,8 @@ def test_no_tunnel_is_none_and_one_that_doesnt_load_is_unreadable(monkeypatch):
 
 @pytest.mark.parametrize("name", list(RAISES))
 def test_uis_gateway_keeps_its_address_on_each_raise(name):
-    from moxi_ui.gateway import address, listener
+    address = importlib.import_module("moxi_ui.gateway.address")
+    listener = importlib.import_module("moxi_ui.gateway.listener")
 
     write(current({"ui/gateway": KNOWN}))
     read = listener.read_tunnel()
