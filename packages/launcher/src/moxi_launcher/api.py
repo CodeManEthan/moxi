@@ -25,7 +25,8 @@
     usage_state_home() -> str | None        # interface 5: queue-observed usage store
     fork_points(session_ids) -> dict        # interface 6: each fork's parent and start
     stage_jobs(ended_since) -> tuple[dict, ...]  # interface 7: open and recent queue jobs,
-                                            # each with the level the walk uses
+                                            # each with the level the walk uses, and
+                                            # from 19 its agent run ids
     leave_count(request_id, ...) -> CountAnswer  # interface 8: a queued run waits
     rejoin_count(request_id, ...) -> CountAnswer  # interface 8: it can start its work
     end_count_wait(request_id, ...) -> CountAnswer  # interface 8: its wait ended
@@ -2678,9 +2679,15 @@ def stage_jobs(ended_since: str, *, timeout_s: float = 1.0,
     are optional. A time without an offset is refused.
 
     Each dictionary holds `job_id`, `state`, `work_dir`, `round`, `stage`, `step`,
-    `ended_at` and `level`, from interface 16 `reason` and `requeues`, and from interface
-    17 `requeued` and `requeue_at`. `round`, `stage`, `step` and `ended_at` are None where
-    the job records no round step or has not ended. `reason` is the job's reason, None for
+    `ended_at` and `level`, from interface 16 `reason` and `requeues`, from interface
+    17 `requeued` and `requeue_at`, and from interface 19 `run_ids`, `brief_round` and
+    `brief_stage`. `round`, `stage`, `step` and `ended_at` are None where
+    the job records no round step or has not ended. `run_ids` are the request ids of the
+    job's agent runs, oldest first, the ids usage keeps their records by; a command job,
+    which starts no agent session, has none. `brief_round` and `brief_stage` tie a job
+    with no round step to its build by rounds' fixed line in its brief, and are None for
+    a job with a round step or with no such line: a job tied by that line alone has None
+    for `round`, `stage` and `step` and its round and stage there. `reason` is the job's reason, None for
     none: a re-queued job's reads `requeued <cause>` until the tick holds it
     `requeued-until <time>`. `requeues` is how many times the queue re-queued the job for
     a reason not its work's fault. `requeued` is True while the job waits because the
