@@ -1,0 +1,19 @@
+{
+  "tip": "8d8e01c130b6c095df769aac1979927077206ee2",
+  "base": "8f2f81ca51d6f6a94a0ed227e33869878e87007f",
+  "command": "uv run --locked moxi-dev check --base 8f2f81ca51d6f6a94a0ed227e33869878e87007f",
+  "exit": 0,
+  "packages": {
+    "tunnel": "passed",
+    "connector": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "tunnel": 0,
+    "connector": 0
+  },
+  "duration_s": 534,
+  "notes": "All static steps and the tunnel and connector suites passed, and all reader suites passed too (sessions had 1 skip). git 2.43.0 (the PPA was blocked); memory not capped (no systemd user manager)."
+}
