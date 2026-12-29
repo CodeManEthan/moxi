@@ -20,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from moxi_loadout import grok_calls
+from moxi_loadout import grok_calls, muse_calls
 
 
 @dataclass(frozen=True)
@@ -542,6 +542,8 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           presence_dirs=(".",),
           hide_absent_forms=True,
           tools=MUSE_TOOLS,
+          events=tuple(muse_calls.EVENTS),
+          event_values=muse_calls.EVENT_VALUES,
           borrows=_MUSE_BORROWS),
 )}
 

@@ -523,7 +523,8 @@ print(' '.join(sorted(set(sys.modules) - before)))
     proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True, check=True)
     loaded = proc.stdout.split()
     assert [name for name in loaded if name.startswith("moxi")] == [
-        "moxi_loadout", "moxi_loadout.grok_calls", "moxi_loadout.hook_runner"]
+        "moxi_loadout", "moxi_loadout.grok_calls", "moxi_loadout.hook_calls",
+        "moxi_loadout.hook_runner"]
     assert {"asyncio", "tomllib", "typing", "yaml"}.isdisjoint(loaded)
 
 

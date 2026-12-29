@@ -11,7 +11,7 @@ from pathlib import Path
 from moxi import paths
 from moxi.files import atomic_write
 
-from moxi_loadout import grok_calls, matchers, stores, takes
+from moxi_loadout import grok_calls, hook_calls, matchers, stores, takes
 
 SCRIPT = "moxi-loadout-hook"
 GROK_FILE = Path("hooks", "moxi-loadout.json")
@@ -44,12 +44,12 @@ def plain_command(command: str) -> str:
 
 def matchers_overlap(event: str, first: str, second: str) -> bool:
     """Whether two groups on one event could run for the same call."""
-    left, right = grok_calls.matcher_names(first), grok_calls.matcher_names(second)
-    if event in grok_calls.NO_MATCHER or not left or not right:
+    left, right = hook_calls.matcher_names(first), hook_calls.matcher_names(second)
+    if event in hook_calls.NO_MATCHER or not left or not right:
         return True
     if set(left).intersection(right):
         return True
-    if event not in grok_calls.TOOL_EVENTS:
+    if event not in hook_calls.TOOL_EVENTS:
         return False
     if {takes.CLAUDE_ALIASES.get(name, name) for name in left}.intersection(
         takes.CLAUDE_ALIASES.get(name, name) for name in right
@@ -81,13 +81,13 @@ def grok_group(hook: dict, command: str, args: list[str], *, translate: bool,
 
 def _grok_matcher(event: str, matcher: str, *, windows: bool) -> str:
     """A narrower matcher only where every selected call has a known Grok name."""
-    names = grok_calls.matcher_names(matcher)
+    names = hook_calls.matcher_names(matcher)
     if not names:
         return ""
     if event == "SessionStart":
         return "|".join(raw for raw, claude in grok_calls.EVENT_RENAMES[event].items()
                         if claude in names)
-    if event not in grok_calls.TOOL_EVENTS or matchers.means_mcp(matcher):
+    if event not in hook_calls.TOOL_EVENTS or matchers.means_mcp(matcher):
         return ""
     calls = [(own, call) for own, shapes in grok_calls.CALLS.items() for call in shapes
              if call.matching(own, names.__contains__, windows=windows)]
