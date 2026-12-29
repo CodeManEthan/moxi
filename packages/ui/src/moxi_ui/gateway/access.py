@@ -16,7 +16,10 @@ The open routes, which every caller reaches once the provider check has passed:
     POST /api/signin/begin       answer request options with a signed challenge; stores
                                  nothing
     POST /api/signin/finish      {"credential"}: check the challenge, the device and the
-                                 assertion, spend the challenge, sign in
+                                 assertion, spend the challenge, sign in. A credential
+                                 of no device that the device file's removed list holds
+                                 gets a 403 with `{"reason": "removed"}`; every other
+                                 refusal is a 403 with no body
 
 `POST /api/signout` needs the cookie and the key, and ends the session that sent it.
 
@@ -292,9 +295,6 @@ class Access:
         self.audit = audit
         self.pages = pages
         self.open_paths = OPEN_PATHS
-        #: The credential ids of devices revoked while this shell ran.
-        self._revoked: set[str] = set()
-        self._known: dict[str, Device] = {}
         self._routes: dict[tuple[str, str], Callable[..., Awaitable[Static]]] = {
             ("POST", PAIR_CHECK): self._pair_check,
             ("POST", PAIR_BEGIN): self._pair_begin,
@@ -417,23 +417,13 @@ class Access:
                     self.audit("mark-stale", {"devices": marked})
         except (OSError, ValueError):
             _log.exception("the gateway's devices can't be marked stale")
-        devices = {d.id: d for d in self.devices.all()}
-        for gone in set(self._known) - set(devices):
-            credential = self._known[gone].credential
-            if credential is not None:
-                self._revoked.add(credential)
-        self._known = devices
-        live = {d.id for d in devices.values() if not d.stale}
+        live = {d.id for d in self.devices.all() if not d.stale}
         self.store.end_owners(lambda owner: owner is None or owner not in live)
 
     def revoke(self, device_id: str) -> bool:
         """Delete a device and end its sessions at once (the desktop's revoke)."""
-        device = self.devices.get(device_id)
         if not self.devices.revoke(device_id):
             return False
-        if device is not None and device.credential is not None:
-            self._revoked.add(device.credential)
-        self._known.pop(device_id, None)
         self.store.end_owners(lambda owner: owner == device_id)
         self.audit("revoke", {"device": device_id})
         return True
@@ -524,9 +514,7 @@ class Access:
                 replaces=replaces.id if replaces else None, person=state.person)
         except Full as full_exc:
             return _json(409, {"error": str(full_exc)})
-        self._known[device.id] = device
         if replaces is not None:
-            self._known.pop(replaces.id, None)
             self.audit("re-pair", {"device": device.id, "replaces": replaces.id,
                                    "passkey": made is not None})
         else:
@@ -554,10 +542,13 @@ class Access:
         expires = self.challenges.expiry(challenge)
         if expires is None:
             return self._refuse("challenge", SIGNIN_FINISH)
-        device = self.devices.by_credential(credential_id)
+        devices, removed = self.devices.read()
+        device = next((d for d in devices if d.credential == credential_id), None)
         if device is None:
-            code = "revoked" if credential_id in self._revoked else "credential"
-            return self._refuse(code, SIGNIN_FINISH)
+            if any(entry.credential == credential_id for entry in removed):
+                self.audit("revoked", {"path": SIGNIN_FINISH})
+                return _json(403, {"reason": "removed"})
+            return self._refuse("credential", SIGNIN_FINISH)
         if (device.stale or device.host.lower() != kept.host.lower()
                 or device.provider != kept.provider):
             return self._refuse("stale", SIGNIN_FINISH, device=device.id)

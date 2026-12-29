@@ -872,12 +872,18 @@ code. No domain, no key to type.
 |---|---|
 | `pair` | prints a one-use pairing URL, good for 2 minutes, whether or not the shell runs |
 | `devices` | lists the paired devices |
-| `revoke <id>` | deletes a device; its sessions end within 2 s |
+| `revoke <id>` | deletes a device; its sessions end within 2 s, and its passkey's next sign-in is answered `removed` |
 | `log [--days N] [--json]` | prints the audit log, today and the N-1 days before |
 | `on` | checks the extras, the tunnel and the runtime directory, sets `gateway.enabled`, starts the shell, and runs `moxi tunnel add ui/gateway` when there is no entry. Turning the gateway on is for the operator at their own terminal: from any other run it is refused (exit 3) |
 | `off` | clears `gateway.enabled`, ending every phone session, and offers to remove the tunnel entry |
 
 Each verb works on files: none calls the shell, so none needs a browser session.
+
+The device file remembers the last 20 revoked devices. A sign-in with the passkey of one
+of them is refused with `{"reason": "removed"}`, whether it was revoked in Settings or by
+`revoke`, before or after the shell restarted; any other refused sign-in gets a 403 with
+no body. An older ui that writes the file drops that list, and a revoked phone is then
+refused like an unknown one.
 
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the

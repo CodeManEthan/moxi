@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A phone whose passkey was revoked is told so when it signs in: the gateway answers
+  `POST /api/signin/finish` with a 403 and `{"reason": "removed"}`. It holds after a
+  restart and for a revoke by `moxi ui gateway revoke`, because the gateway's device
+  file now keeps the last 20 revoked devices in `removed`. Every other refused sign-in
+  stays a 403 with no body.
 - The gateway answers `POST /api/pair/check` with `{"code"}` in the body: `{"live"}`
   says whether a pairing code is unspent and unexpired. The check spends nothing, so
   the code still pairs afterwards. `Tickets.is_live` is the read behind it.

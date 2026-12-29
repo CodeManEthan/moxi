@@ -26,7 +26,7 @@ from moxi_ui.gateway.access import (COOKIE, IDLE, LIMIT, MAX_AGE, PER_DEVICE,  #
                                     signin_redirect)
 from moxi_ui.gateway.address import Kept  # noqa: E402
 from moxi_ui.gateway.devices import LIMIT as DEVICE_LIMIT  # noqa: E402
-from moxi_ui.gateway.devices import Devices, devices_path  # noqa: E402
+from moxi_ui.gateway.devices import REMOVED_LIMIT, Devices, Removed, devices_path  # noqa: E402
 
 
 @pytest.fixture
@@ -339,14 +339,100 @@ def test_a_synced_passkey_with_no_count_signs_in_again(phone):
     assert phone.sign_in(authenticator, keep=False).status == 200
 
 
-def test_an_unknown_or_revoked_passkey_is_refused(phone):
-    stranger = Authenticator()
-    assert phone.sign_in(stranger).status == 403 and phone.audit.codes()[-1] == "credential"
+def test_an_unknown_passkey_is_refused_with_no_body(phone):
+    answer = phone.sign_in(Authenticator())
+    assert answer.status == 403 and answer.body == b""
+    assert phone.audit.codes()[-1] == "credential"
+
+
+@pytest.mark.parametrize("by", ["desk", "cli"])
+def test_a_revoked_passkey_is_told_it_was_removed(phone, by):
+    authenticator = Authenticator()
+    phone.pair(authenticator, keep=False)
+    (device,) = Devices.of(phone.state_dir).all()
+    if by == "desk":
+        assert phone.access.revoke(device.id)
+    else:  # Another process changes the file; the shell hasn't ticked since.
+        assert Devices.of(phone.state_dir).revoke(device.id)
+    answer = phone.sign_in(authenticator)
+    assert answer.status == 403 and answer.json() == {"reason": "removed"}
+    assert answer.header("cache-control") == ["no-store"]
+    assert phone.audit.rows[-1] == ("revoked", {"path": "/api/signin/finish"})
+    assert phone.access.challenges.spent() == 0
+
+
+def test_a_passkey_revoked_before_a_restart_is_told_it_was_removed(tmp_path):
+    first = Phone(tmp_path)
+    authenticator = Authenticator()
+    first.pair(authenticator, keep=False)
+    (device,) = Devices.of(first.state_dir).all()
+    assert first.access.revoke(device.id)
+    second = Phone(tmp_path, clock=first.clock)
+    answer = second.sign_in(authenticator)
+    assert answer.status == 403 and answer.json() == {"reason": "removed"}
+    assert second.audit.codes() == ["revoked"]
+
+
+def test_removed_is_said_before_the_assertion_is_checked_and_after_the_challenge(phone):
     authenticator = Authenticator()
     phone.pair(authenticator, keep=False)
     (device,) = Devices.of(phone.state_dir).all()
     assert phone.access.revoke(device.id)
-    assert phone.sign_in(authenticator).status == 403 and phone.audit.codes()[-1] == "revoked"
+    answer = phone.sign_in(authenticator, origin="https://other.example.test")
+    assert answer.status == 403 and answer.json() == {"reason": "removed"}
+    options = phone.request("POST", "/api/signin/begin", {}).json()["options"]
+    phone.clock.now += 61
+    late = phone.request("POST", "/api/signin/finish", {"credential": authenticator.get(options)})
+    assert late.status == 403 and late.body == b"" and phone.audit.codes()[-1] == "challenge"
+
+
+def test_every_other_refused_sign_in_has_no_body(phone):
+    authenticator = Authenticator()
+    phone.pair(authenticator, keep=False)
+    wrong = phone.sign_in(authenticator, origin="https://other.example.test")
+    assert wrong.status == 403 and wrong.body == b""
+    phone.access.mark_stale(KEPT)
+    stale = phone.sign_in(authenticator)
+    assert stale.status == 403 and stale.body == b"" and phone.audit.codes()[-1] == "stale"
+    # A device a new pairing replaced is not on the removed list.
+    again = Authenticator()
+    phone.pair(again, keep=False)
+    devices, removed = Devices.of(phone.state_dir).read()
+    assert [d.credential for d in devices] == [b64(again.credential_id)] and removed == []
+    replaced = phone.sign_in(authenticator)
+    assert replaced.status == 403 and replaced.body == b""
+    assert phone.audit.codes()[-1] == "credential"
+    # A file that can't be read says nothing either.
+    devices_path(phone.state_dir).write_text("not json")
+    unreadable = phone.sign_in(again)
+    assert unreadable.status == 403 and unreadable.body == b""
+    assert phone.audit.codes()[-1] == "credential"
+
+
+def test_a_removal_pushed_out_by_twenty_later_ones_is_refused_with_no_body(phone):
+    authenticator = Authenticator()
+    phone.pair(authenticator, keep=False)
+    (device,) = Devices.of(phone.state_dir).all()
+    assert phone.access.revoke(device.id)
+    for number in range(REMOVED_LIMIT - 1):
+        phone.pair(None, name=f"phone {number}", keep=False)
+        assert phone.access.revoke(Devices.of(phone.state_dir).all()[0].id)
+    assert phone.sign_in(authenticator).json() == {"reason": "removed"}
+    phone.pair(None, name="one more", keep=False)
+    assert phone.access.revoke(Devices.of(phone.state_dir).all()[0].id)
+    answer = phone.sign_in(authenticator)
+    assert answer.status == 403 and answer.body == b""
+    assert phone.audit.codes()[-1] == "credential"
+
+
+def test_a_phone_paired_anew_after_its_removal_signs_in(phone):
+    old = Authenticator()
+    phone.pair(old, keep=False)
+    assert phone.access.revoke(Devices.of(phone.state_dir).all()[0].id)
+    new = Authenticator()
+    phone.pair(new, keep=False)
+    assert phone.sign_in(new, keep=False).status == 200
+    assert phone.sign_in(old).json() == {"reason": "removed"}
 
 
 # --- Rule (open routes) ---------------------------------------------------------------
@@ -548,6 +634,100 @@ def test_the_device_files_marks_for_the_tunnels_change_listener(tmp_path):
     assert devices.stale_unless("GW2.example.test", "tailscale") == [a.id]
     assert devices.stale_unless("gw2.example.test", "cloudflare") == [b.id]
     assert devices.stale_unless("gw2.example.test", "cloudflare") == []
+
+
+def _add(devices, name="a", credential=None, **kwargs):
+    return devices.add(name=name, credential=credential,
+                       public_key="key" if credential else None, sign_count=0, host=HOST,
+                       provider="cloudflare", change="1", **kwargs)
+
+
+def test_revoking_notes_the_device_on_the_removed_list_in_the_same_write(tmp_path):
+    clock = Clock()
+    devices = Devices.of(tmp_path, clock=clock)
+    with_key, without = _add(devices, "a", "cred-a"), _add(devices, "b")
+    assert devices.read() == ([with_key, without], [])
+    clock.now += 5
+    assert devices.revoke(without.id)
+    clock.now += 5
+    assert devices.revoke(with_key.id) and not devices.revoke(with_key.id)
+    assert devices.read() == ([], [Removed(without.id, None, clock.now - 5),
+                                   Removed(with_key.id, "cred-a", clock.now)])
+    data = json.loads(devices_path(tmp_path).read_text())
+    assert data["format"] == 1 and sorted(data) == ["devices", "format", "removed"]
+    assert data["removed"][0] == {"device": without.id, "credential": None,
+                                  "at": clock.now - 5}
+
+
+def test_the_removed_list_keeps_the_newest_twenty(tmp_path):
+    clock = Clock()
+    devices = Devices.of(tmp_path, clock=clock)
+    ids = []
+    for number in range(REMOVED_LIMIT + 3):
+        clock.now += 1
+        ids.append(_add(devices, f"phone {number}").id)
+        assert devices.revoke(ids[-1])
+    removed = devices.read()[1]
+    assert [entry.device for entry in removed] == ids[3:]
+    assert len(json.loads(devices_path(tmp_path).read_text())["removed"]) == REMOVED_LIMIT
+
+
+def test_every_other_write_carries_the_removed_list(tmp_path):
+    devices = Devices.of(tmp_path)
+    gone = _add(devices, "gone", "cred-gone")
+    assert devices.revoke(gone.id)
+    (entry,) = devices.read()[1]
+    kept = _add(devices, "kept", "cred-kept")
+    assert devices.read()[1] == [entry]
+    devices.used(kept.id, 4)
+    assert devices.read()[1] == [entry]
+    assert devices.stale_of(HOST, "cloudflare") == [kept.id]
+    assert devices.read()[1] == [entry]
+    new = _add(devices, "kept", "cred-new", replaces=kept.id)
+    assert devices.read() == ([new], [entry])
+
+
+@pytest.mark.parametrize("removed", [
+    None, "text", {"device": "d"}, 7,
+    [None, "text", 7, [], {}, {"device": "d"}, {"device": "", "credential": None, "at": 1.0},
+     {"device": 5, "credential": None, "at": 1.0}, {"device": "d", "credential": 5, "at": 1.0},
+     {"device": "d", "credential": "", "at": 1.0}, {"device": "d", "credential": None, "at": "1"},
+     {"device": "d", "credential": None, "at": True},
+     {"device": "d", "credential": None, "at": 1.0, "more": 1}],
+])
+def test_a_malformed_removed_key_or_entry_is_dropped_and_the_devices_load(tmp_path, removed):
+    devices = Devices.of(tmp_path)
+    device = _add(devices)
+    path = devices_path(tmp_path)
+    data = json.loads(path.read_text())
+    good = {"device": "0123456789abcdef", "credential": "cred", "at": 12.5}
+    data["removed"] = [*removed, good] if isinstance(removed, list) else removed
+    path.write_text(json.dumps(data))
+    expected = [Removed(**good)] if isinstance(removed, list) else []
+    assert devices.read() == ([device], expected)
+    devices.used(device.id)
+    assert json.loads(path.read_text())["removed"] == [e.as_dict() for e in expected]
+
+
+def test_a_file_written_without_the_removed_list_loads_and_gains_it(tmp_path):
+    devices = Devices.of(tmp_path)
+    device = _add(devices, "a", "cred-a")
+    path = devices_path(tmp_path)
+    data = json.loads(path.read_text())
+    del data["removed"]
+    path.write_text(json.dumps(data))
+    assert devices.read() == ([device], [])
+    assert devices.revoke(device.id)
+    assert [entry.credential for entry in devices.read()[1]] == ["cred-a"]
+
+
+def test_a_file_that_is_missing_or_cant_be_read_gives_no_devices_and_no_list(tmp_path):
+    devices = Devices.of(tmp_path)
+    assert devices.read() == ([], []) and not devices.revoke("0" * 16)
+    device = _add(devices)
+    assert devices.revoke(device.id) and devices.read()[1]
+    devices_path(tmp_path).write_text("not json")
+    assert devices.read() == ([], []) and devices.all() == []
 
 
 def test_a_device_file_that_cant_be_read_is_never_written_over(tmp_path):
