@@ -516,8 +516,8 @@ def _identity_rows(root: str, name: str) -> Iterator[Row]:
               f"the repo's user.{key} ({have or 'unset'}) isn't secrets' author.{key} "
               f"({want}), so the push piece reads no commit as the repo's own and never "
               "refuses a leftover drop-trailer or pass-trailer key",
-              problem="The repo commits as someone other than secrets' author, so the push "
-                      "piece refuses no leftover key",
+              problem="The repo's author differs from secrets', so its pushes aren't checked "
+                      "for leftover trailer settings",
               fix_words=f"Commit here as secrets' author, or set secrets' author.{key} to "
                         "the repo's instead",
               fix_command=["git", "-C", root, "config", f"user.{key}", want])

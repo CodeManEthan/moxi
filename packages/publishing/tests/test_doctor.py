@@ -413,8 +413,8 @@ def test_with_no_author_email_the_committer_name_is_compared(repo):
                ["git", "-C", str(repo), "config", "user.name", "operator"])
 
 
-IDENTITY = ("The repo commits as someone other than secrets' author, so the push piece "
-            "refuses no leftover key")
+IDENTITY = ("The repo's author differs from secrets', so its pushes aren't checked for "
+            "leftover trailer settings")
 
 
 def test_with_no_author_every_committer_is_the_repos_own(repo):

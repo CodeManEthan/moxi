@@ -11,6 +11,7 @@ import sys
 
 import pytest
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 
 from moxi_secrets import doctor, engine, fallback
 
@@ -401,8 +402,7 @@ def test_private_names_fail_on_a_value_of_the_wrong_type(names_config):
 def assert_unreadable(row: Row) -> None:
     assert row.problem == ("The private names list cannot be read, so no scan can look for "
                            "private names")
-    assert row.fix_words == ("Check the secrets settings to see which entry is wrong, then "
-                             "correct it")
+    assert row.fix_words == "Check the secrets settings to see what is wrong, then correct it"
     assert row.fix_command == "moxi config secrets check"
 
 
@@ -441,10 +441,12 @@ def test_location_warn_inside_a_work_tree(config_home, tmp_path, git, depth):
     assert "private names list" in row.detail and "private allowlist" in row.detail
     assert row.problem == ("The secrets settings are inside a git work tree, where a repo "
                            "could publish your private names")
-    words = ("Move the config root outside every git work tree with "
-             "MOXI_SECRETS_CONFIG_HOME or MOXI_HOME, then move the file moxi config secrets "
-             "path names there")
-    assert (row.fix, row.fix_words, row.fix_command) == (words, words, None)
+    words = ("Run this command first to see where the settings file is now, then set "
+             "MOXI_SECRETS_CONFIG_HOME or MOXI_HOME to a folder outside every git work tree. "
+             "Run it again and move the file to the new path it shows")
+    command = pasted_line(["moxi", "config", "secrets", "path"])
+    assert (row.fix, row.fix_words, row.fix_command) == (f"{words}. Run: {command}", words,
+                                                         command)
 
 
 @pytest.mark.usefixtures("needs_symlinks")

@@ -175,7 +175,7 @@ def private_names_row() -> Row:
         return Row(MODULE, "private-names", "fail", str(exc),
                    problem="The private names list cannot be read, so no scan can look for "
                            "private names",
-                   fix_words="Check the secrets settings to see which entry is wrong, then "
+                   fix_words="Check the secrets settings to see what is wrong, then "
                              "correct it",
                    fix_command=["moxi", "config", "secrets", "check"])
     counts = (f"words {len(listed.words)}, anywhere {len(listed.anywhere)}, "
@@ -248,9 +248,11 @@ def private_names_location_row() -> Row:
                    "config file and a private allowlist kept beside it",
                    problem="The secrets settings are inside a git work tree, where a repo "
                            "could publish your private names",
-                   fix_words=f"Move the config root outside every git work tree with "
-                             f"{layout.prefix}CONFIG_HOME or {paths.HOME_ENV}, then move "
-                             "the file moxi config secrets path names there")
+                   fix_words="Run this command first to see where the settings file is now, "
+                             f"then set {layout.prefix}CONFIG_HOME or {paths.HOME_ENV} to a "
+                             "folder outside every git work tree. Run it again and move the "
+                             "file to the new path it shows",
+                   fix_command=["moxi", "config", "secrets", "path"])
     return Row(MODULE, "private-names-location", "ok",
                "the config file, and a private allowlist kept beside it, are outside every "
                "git work tree")
