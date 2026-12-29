@@ -44,9 +44,11 @@ The directory therefore takes the command's temporary files with it.
 
 ## Work directories
 
-Each run uses `<work_dir>/<job>-<8 hex>`. The default `work_dir` is `~/moxi-work` on the
-far machine. To choose another one for a recorded machine, edit the file printed by
-`moxi config remote path`:
+Each run uses `<work_dir>/r<8 hex>`. The `job=` line in the marker and the run's
+output show the full label from `--job` or the worktree's name, with JSON string
+escapes for characters such as newlines. The default `work_dir` is `~/moxi-work` on
+the far machine. To choose another one for a recorded machine, edit the file printed
+by `moxi config remote path`:
 
 ```toml
 [machines.build-box]

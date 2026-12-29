@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use a nine-character work folder name on every far machine, so longer job labels
+  leave room for the command's paths. Keep the full label in the marker and run output.
 - Remove remote's session start text, start count entry and `turns` extra. machines
   gets the `moxi remote run` instructions through remote's interface 1. A preset
   naming `machines` in `start_text_off` now gets no text on the machines.
