@@ -9,7 +9,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
-  packages whose tests read it, and one no table lists touches every package. The
+  packages whose tests read it, and one no table lists touches every package. A
+  package's `module.py` touches services as well, whose page and its tests draw what
+  every installed module declares; under `--with-dependents` too. The
   default scoped check also runs test files in dependents that read the touched
   packages. `--with-dependents` picks as CI does: the touched packages, every
   package that depends on one (through a dependency group, only the package that
@@ -30,7 +32,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   `moxi-dev timed` runs them. A finding whose tests are all timed counts as found, with
   a line that says so. Its last line also gives the tests' seconds, the slowest 5 %'s
   share of them and the change against the newest record on `main` (one record per
-  commit, kept under git's own directory). On Linux it runs in a memory-capped scope of
+  commit, kept under git's own directory; each write keeps the newest 50 records by
+  their last write and removes the older ones, which only stand in for a newer one the
+  comparison and the pre-check's shard plan would read first). On Linux it runs in a memory-capped scope of
   its own (see "The memory cap" below), and its last line says what memory it held.
 - `moxi-dev cap [--] CMD [ARG...]` runs one command in the same kind of memory-capped
   scope.
@@ -593,7 +597,8 @@ writes their `index.json` (the rounds README, "The render index"). It reads the 
 commits from `--since` to HEAD change and finds the pages:
 
 - a changed path under a package's `web/` or `src/<name>/web/`, or its `page.py` or
-  `pagehandlers.py`, names the package; its tests marked `render` are run, and each
+  `pagehandlers.py`, or a changed Python file under its `tests/` that holds a `render`
+  mark, names the package; its tests marked `render` are run, and each
   shoots its page through ui's `ui_render`. A changed module none of whose render tests
   shot a page is shot on an empty shell, marked `data = "empty"`;
 - a changed path under `packages/ui/web/` or `packages/ui/src/moxi_ui/web/` adds a sample
