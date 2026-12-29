@@ -11,7 +11,8 @@
     moxi connector revoke <id> | --all
 
 `on` sets the switch (the core writes and starts the daemon) and prints the next steps.
-`off` revokes every grant, then sets the switch false. `status` shows the address, the
+`off` revokes every grant, then sets the switch false (both steps are `shut`'s, which the
+connector's page takes too). `status` shows the address, the
 line for an assistant app's instructions while the process serves `startup`, the ports,
 the process, each provider with its tools and rows, the grants, the sign-ins whose
 facilitate switch is on and whether the facilitate reminder is your own, the last call
@@ -56,7 +57,7 @@ from moxi import exit as codes
 from moxi import times
 from moxi.config import ConfigError
 
-from . import calllog, checks, doctor, facilitate, instructions, probe, startup
+from . import calllog, checks, doctor, facilitate, instructions, probe, shut, startup
 from . import origin as origins
 
 MODULE = "connector"
@@ -86,7 +87,10 @@ def _set_switch(*, enabled: bool, by: str) -> list[str]:
 
     lines = io.StringIO()
     with contextlib.redirect_stdout(lines):
-        config.set_value(MODULE, "enabled", enabled, by=by)
+        if enabled:
+            config.set_value(MODULE, "enabled", value=True, by=by)
+        else:
+            shut.switch_off(by=by)
     return [line for line in lines.getvalue().splitlines() if line.strip()]
 
 
@@ -108,12 +112,13 @@ def _revoke_row(**fields: Any) -> None:
 
 
 def revoke_every_grant() -> str | None:
-    """Revoke every grant in the grants file, before `disable` sets the switch false, so no
-    grant stays valid behind a port nothing holds. Returns the line `disable` prints about
-    it. Raises when the file can't be written."""
-    count = _store().revoke_all(by="disable")
-    if count:
-        _revoke_row(all=True, by="disable", count=count)
+    """Revoke every grant in the grants file (`shut.revoke_every_grant`), before `disable`
+    sets the switch false, so no grant stays valid behind a port nothing holds. Returns
+    the line `disable` prints about it. Raises when the file can't be written."""
+    done = shut.revoke_every_grant(by="disable")
+    if done.row_error is not None:
+        print(f"The revoke couldn't be written to the call log: {done.row_error}",
+              file=sys.stderr)
     return REVOKED_ALL
 
 
