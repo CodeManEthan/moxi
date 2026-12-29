@@ -260,6 +260,54 @@ def _put(account_places, record: Display, name="work"):
         lock.publish(account_places, rec)
 
 
+def test_the_doctors_display_row_names_a_stopped_display_and_a_left_one(account_places,
+                                                                       monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(display, "status", lambda places: display.Status(
+        "xvfb", available=True, detail="stand-in"))
+    locks = account_places.state_dir / lock.LOCKS_DIR
+    locks.mkdir(parents=True)
+    names = ["home", "work"]
+    for name in names:
+        (locks / f"{name}.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(lock, "read_open", lambda places, name: SimpleNamespace(
+        display=SimpleNamespace(resources={"generation": f"g{name}", "display": ":5"})))
+    stopped = {"names": ["work"]}
+    monkeypatch.setattr(display, "probe", lambda found: "it has ended" if found.resources[
+        "generation"][1:] in stopped["names"] else "")
+    left = {"paths": []}
+    monkeypatch.setattr(display, "abandoned", lambda places, keep: left["paths"])
+
+    def parts():
+        row = doctor.check_display(account_places, None)
+        return row.state, row.problem, row.fix_words, row.fix_command
+
+    one = "The next open of work recovers it and its display"
+    assert parts() == ("warn", "A profile's separate display has stopped or no longer stays "
+                       "separate", one, None)
+    stopped["names"] = names
+    assert parts()[1:3] == ("Some profiles' separate displays have stopped or no longer stay "
+                            "separate", "The next open of each of them recovers it and its "
+                            "display")
+    stopped["names"] = []
+    stray_dir = account_places.state_dir / display.DISPLAYS_DIR / "stray"
+    left["paths"] = [stray_dir]
+    assert parts() == ("warn", "A display folder is left that no open keeps",
+                       f"Remove {stray_dir} by hand once its display has ended, as it holds only "
+                       "a used key", None)
+    left["paths"] = [stray_dir, stray_dir.with_name("other")]
+    each = ("emove each display folder the detail names by hand once its display has ended, "
+            "as each holds only a used key")
+    assert parts()[1:3] == ("Some display folders are left that no open keeps", "R" + each)
+    stopped["names"] = ["work"]
+    assert parts()[1:3] == ("A display has stopped or doesn't stay separate, and some display "
+                            "folders are left over", f"{one}; r{each}")
+    stopped["names"], left["paths"] = names, [stray_dir]
+    assert parts()[1] == ("Some displays have stopped or don't stay separate, and a display "
+                          "folder is left over")
+
+
 @LIVE
 def test_the_doctors_display_row(account_places, running):
     row = doctor.check_display(account_places, None)
