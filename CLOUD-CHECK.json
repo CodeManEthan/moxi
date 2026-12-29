@@ -1,0 +1,17 @@
+{
+  "tip": "726281453951a13dfbd9c1711c8ba73afcd8f76c",
+  "base": "5de951b9426803350347e05169db523fd9cf1114",
+  "command": "uv run --locked moxi-dev check --base \"5de951b9426803350347e05169db523fd9cf1114\"",
+  "exit": 0,
+  "packages": {
+    "statusline": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "statusline": 4
+  },
+  "duration_s": 262,
+  "notes": "statusline: 359 passed, 4 skipped. git 2.43.0 (git-core PPA blocked by sandbox); no failures from old git. Chromium 1243 symlinked as 1248."
+}
