@@ -1,0 +1,22 @@
+{
+  "tip": "732f47afb4713dffdea50ed483da7a328d61ac62",
+  "base": "838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "command": "uv run --locked moxi-dev check --base 838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 1829,
+  "notes": "Only failure was one launcher browser test (title not yet updated after Save template), which passed when rerun alone; check exit 1 came from it. git 2.43.0 (PPA blocked), Python 3.12.13, Chromium 1243 symlinked as 1248.",
+  "failure_text": {
+    "tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]": "E       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261229-0747-fresh-61 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261229-0747-fresh-61\">\u2026</button>\nE              - unexpected value \"Title: 20261229-0747-fresh-61\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261229-0747-fresh-61\"': 20261229-0747-fresh-61\n\ntests/test_browser_home_title.py:151: AssertionError\n=============================== warnings summary ===============================\ntests/test_relaunch.py::test_env\n  /home/user/moxi/.moxi-dev/env-3.12/lib/python3.12/site-packages/_pytest/python.py:171: PytestReturnNotNoneWarning: Test functions should return None, but tests/test_relaunch.py::test_env returned <class 'dict'>."
+  }
+}
