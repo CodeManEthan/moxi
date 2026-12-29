@@ -358,6 +358,26 @@ def test_work_that_raises_ends_failed_with_its_class_and_the_thread_runs_on(tabl
     until(lambda: table.holds.held() == 0)
 
 
+@pytest.mark.parametrize("exc_class", [SystemExit, KeyboardInterrupt])
+def test_base_exception_fails_the_job_and_releases_both_holds(exc_class):
+    holds = Holds()
+    table = jobs.Jobs(holds, name=NAME)
+
+    def broken(report):
+        raise exc_class()
+
+    try:
+        table.submit("bad", "stop", "web", broken)
+        table.submit("next", "stop", "web", done)
+    finally:
+        table.close(wait_s=PROC_WAIT_S)
+
+    record = table.get("bad")
+    assert (record.state, record.raised) == ("failed", exc_class.__name__)
+    assert table.get("next").state == "done"
+    assert holds.held() == 0
+
+
 @pytest.mark.parametrize(("work", "raised"), [
     (lambda report: {"state": "done"}, "TypeError"),
     (lambda report: None, "TypeError"),

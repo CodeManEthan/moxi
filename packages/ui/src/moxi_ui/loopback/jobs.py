@@ -212,7 +212,7 @@ class Jobs:
             ended = work(lambda value: self._report(job, value))
             if not isinstance(ended, Ended):
                 raise TypeError(f"a job's work returns an Ended, not {type(ended).__name__}")
-        except Exception as exc:  # noqa: BLE001 - the job's record says so, never the thread
+        except BaseException as exc:  # noqa: BLE001 - failed work belongs in its job record
             self._log.error("a page job raised (%s)", type(exc).__name__, exc_info=exc)
             return {"state": "failed", "raised": type(exc).__name__}
         return {"state": ended.state, "value": ended.value}
