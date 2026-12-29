@@ -1,8 +1,9 @@
-"""ui's interfaces 2 through 4, the module other Moxi modules reach (`moxi_ui.api`).
+"""ui's interfaces 2 through 5, the module other Moxi modules reach (`moxi_ui.api`).
 
 Interface 2 is interface 1 (the component contract) plus this module: the check a page
 part makes before it writes. Interface 3 is 2 plus `loopback`, ui's page-server base.
-Interface 4 adds the person mark a page server reads on its current request. A
+Interface 4 adds the person mark a page server reads on its current request.
+Interface 5 adds `loopback.jobs`, the thread a page's slow acts run on. A
 module whose page is optional reaches it at the point of use, through the `ui` extra it
 already declares:
 
@@ -20,6 +21,10 @@ already declares:
   server is built on, which a page module reaches as
   `moxi.modules.load("ui", interface=3).api.loopback`. The name imports the base on its
   first use, so a caller that never reads it pays nothing for it.
+* `loopback.jobs` (interface 5): the module `moxi_ui.loopback.jobs`. Its `Jobs` runs a
+  page's slow acts one at a time, apart from their requests, and keeps each one's record
+  for the page's status route. A page that uses it loads ui at interface 5, so an older
+  ui reads as too old, never as a missing name.
 * `person()` (interface 4): whether the shell marked the current request as coming from
   a browser or phone session opened from the operator's own terminal.
 * `PERSON_HEADER` (interface 4): the header the shell uses for that mark.

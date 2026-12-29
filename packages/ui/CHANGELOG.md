@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- For module authors: ui's interface 5 adds a job runner to the page library,
+  `loopback.jobs`. A page's slow act runs on one thread apart from its request, the
+  handler answers 202 at once, the status route reads the job's record as `running` and
+  then `done`, `failed` or `refused`, and a second press of the same job runs nothing.
 - Disable partial raster in the Chromium test browser so repeated shots of a still
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if
