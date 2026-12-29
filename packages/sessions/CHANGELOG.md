@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The strict reading of a tool call's shell text no longer refuses a command for the words
+  it opens with, a long PowerShell command, a long word with a `${name:-default}` or many
+  `${a[` subscripts: turns' shell reader reads each of these in time that grows with the
+  text. `strictread` drops `CHAINED`, `PS_WORDS`, `SPLIT_CHARS` and `INDEX_CHARS`. A long
+  text's start is still read before the whole, so one past a bound is refused early.
 - A cloud session made under a Claude Code account that is not the default one of the
   core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
   default first, keeps the account that held the session for later pulls, and counts "no
