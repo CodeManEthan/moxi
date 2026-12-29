@@ -1169,11 +1169,15 @@ def _catalog_diff_row(diff: catalog.Diff) -> Row:
         problem = (next(iter(faults)) if len(faults) == 1 else
                    f"{who}'s flags differ from the launcher's catalog in more than one "
                    "way")
+        if any(h.added for h in diff.helps):
+            fix_words = ("Nothing to do now: an unknown flag "
+                         + ("needs --off-posture" if catalog.passes_on(diff.harness)
+                            else "is refused"))
+        else:
+            fix_words = "Nothing to do now"
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
                    problem=problem,
-                   fix_words="Nothing to do now: an unknown flag "
-                             + ("needs --off-posture" if catalog.passes_on(diff.harness)
-                                else "is refused"))
+                   fix_words=fix_words)
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
 

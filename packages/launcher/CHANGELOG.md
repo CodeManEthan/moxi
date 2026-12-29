@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor's catalog warning now says only that there's nothing to do when a flag
+  the catalog lists is gone or takes another value shape, and mentions an unknown
+  flag only when the harness has one.
 - The doctor now explains every launcher problem in a plain sentence, with the remedy
   in words and a command you can copy when it can be run on its own. The Modules page
   shows the launcher's short line, and each of its four timers has a name and says

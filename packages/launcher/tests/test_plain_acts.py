@@ -359,6 +359,16 @@ def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
     assert row.state == "warn"
     assert row.problem == "toy has flags the launcher's catalog does not know yet"
     assert row.fix_words == hint and row.fix == hint and row.fix_command is None
+    gone_only = SimpleNamespace(command="toy --help", added=(), gone=("--old",),
+                                removed=(), mismatched=(), error=None)
+    gone_diff = SimpleNamespace(harness="toy", missing=False, errors=(),
+                                helps=(gone_only,), version=None, problems=(),
+                                not_found=False)
+    gone_row = doctor.catalog_row(gone_diff)
+    assert gone_row.problem == ("toy no longer has a flag the launcher's catalog "
+                                "lists, one no launch sets")
+    assert gone_row.fix_words == "Nothing to do now"
+    assert gone_row.fix == "Nothing to do now" and gone_row.fix_command is None
 
 
 def test_the_page_offers_no_resume_for_a_plain_launch(conn):

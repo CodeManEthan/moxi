@@ -527,15 +527,23 @@ def test_a_flag_that_differs_in_two_ways_says_so_in_one_sentence():
     gone = doctor.catalog_row(diff_of(gone=("--old",)))
     assert gone.state == "warn" and gone.problem == (
         "Codex no longer has a flag the launcher's catalog lists, one no launch sets")
+    assert gone.fix_words == "Nothing to do now"
+    assert gone.fix_command is None
     other = doctor.catalog_row(diff_of(mismatched=("--shape",)))
     assert other.problem == ("Codex takes another kind of value for a flag than the "
                              "launcher's catalog holds")
+    assert other.fix_words == "Nothing to do now"
+    assert other.fix_command is None
+    drift = doctor.catalog_row(diff_of(gone=("--old",), mismatched=("--shape",)))
+    assert drift.problem == ("Codex's flags differ from the launcher's catalog in more "
+                             "than one way")
+    assert drift.fix_words == "Nothing to do now"
+    assert drift.fix_command is None
     both = doctor.catalog_row(diff_of(gone=("--old",), added=("--new",)))
     assert both.problem == ("Codex's flags differ from the launcher's catalog in more "
                             "than one way")
-    for row in (gone, other, both):
-        assert row.fix_words == "Nothing to do now: an unknown flag needs --off-posture"
-        assert row.fix_command is None
+    assert both.fix_words == "Nothing to do now: an unknown flag needs --off-posture"
+    assert both.fix_command is None
 
 
 def test_many_flags_are_cut_to_a_count():
