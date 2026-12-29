@@ -2955,8 +2955,9 @@ check a session nobody watches:
 with `--session ID`, only of the launch whose current session is ID, and when none is,
 it says so and exits 0.
 `keep-warm --session ID` makes the keep-warm ask of that session; with `--dry-run` and
-no session, of every live launch keep-warm is on for. Each ask is the one the timer
-makes. `--dry-run` takes its reads and writes nothing, and prints each session's verdict:
+no session, of every live launch keep-warm is on for. The timer alone can ask a session
+to write a handoff before expiry. `--dry-run` takes its reads and writes nothing, and
+prints each session's verdict:
 the quiet ends as a run would end them, `blocked` with its word, or `would-clear`,
 `would-compact` or `would-nudge` where a run would act. Each exits 1 when a verdict is
 `blocked`, `failed` or `unconfirmed`.

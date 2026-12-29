@@ -11,6 +11,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1142,6 +1143,45 @@ def test_two_expiries_after_reopening_the_log_send_one_prompt(handoff_db, recycl
         if recycling == "clear":
             assert final.outcome == "cleared"
         assert [name for name, _, _ in session.commands] == [recycling]
+
+
+@pytest.mark.parametrize("brief", [None, "Continue the work."])
+def test_two_expiries_after_resume_only_get_one_new_prompt_if_given_a_brief(
+        handoff_db, monkeypatch, brief):
+    clock = HandoffClock()
+    start = store.parse_time(store.now())
+    monkeypatch.setattr(store, "now", lambda: store.stamp(start + timedelta(seconds=clock.now)))
+    session = HandoffSession(results=[ran()])
+    clock.now = 3300
+    assert from_timer(handoff_db, session, clock).outcome == "prompted"
+
+    clock.now = clock.last_request = 3420
+    with closing(store.connect(handoff_db)) as opened:
+        store.set_state(opened, "r1", "started")
+        with monkeypatch.context() as ended:
+            ended.setattr(store, "endpoint_gone", lambda endpoint: True)
+            launched(opened, request_id="r2", resume_of="r1", brief=brief,
+                     identity="lead@one", values={handoff_prompt.ROW: "on"})
+        mark = handoff_prompt.standing_mark(opened, SID)
+        assert (mark is None) == bool(brief)
+
+    session.prompts.clear()
+    clock.now = clock.last_request + 3300
+    first = from_timer(handoff_db, session, clock)
+    if brief:
+        assert first.outcome == "prompted"
+        clock.last_request = clock.now + 120
+        session.facts_seq = [facts(number=5)]
+        for age in range(3240, 3540, 60):
+            clock.now = clock.last_request + age
+            assert from_timer(handoff_db, session, clock).word == "warm"
+        assert len(session.prompts) == 1
+    else:
+        assert first.word == "warm"
+        assert session.prompts == []
+    clock.now = clock.last_request + 3600
+    assert from_timer(handoff_db, session, clock).outcome == "cleared"
+    assert [name for name, _, _ in session.commands] == ["clear"]
 
 
 @pytest.mark.parametrize("hold", [None, "review"])

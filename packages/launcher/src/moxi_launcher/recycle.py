@@ -372,7 +372,7 @@ def resolved(conn: sqlite3.Connection, session_id: str,
 
 def _expiry(conn: sqlite3.Connection, session_id: str, turns: Any, slots_api: Any,
             cache: Any, comms: Any, settings: Mapping[str, Any] | None,
-            env: Mapping[str, str], *, dry_run: bool, from_timer: bool) -> Verdict:
+            env: Mapping[str, str], *, dry_run: bool, from_timer: bool = False) -> Verdict:
     from . import exits, handoff_prompt, job
 
     row = resolved(conn, session_id, turns)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
+  write its handoff before the cache expires. New work makes the session eligible
+  again. The setting ships off.
 - Local launches with `writing_skill` ask agents to read the applicable rules before
   saving new drafts, committing, or writing to code sites with `gh` or `glab`.
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole

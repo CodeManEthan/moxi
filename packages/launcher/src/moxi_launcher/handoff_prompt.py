@@ -32,6 +32,7 @@ MINUTES_MIN = 3
 MINUTES_MAX = 6
 
 MODE = "handoff"
+LIFTED = "handoff-prompt-lifted"
 PROMPTED = "prompted"
 PROMPT = "prompt"
 
@@ -50,13 +51,48 @@ def minutes(settings: Mapping[str, Any]) -> int:
 
 
 def standing_mark(conn: sqlite3.Connection, sid: str) -> store.Run | None:
-    """The newest handoff run that may have sent a prompt to this session id."""
+    """The newest handoff run that may have sent a prompt and has yet to be lifted."""
     from . import keepwarm
 
-    return next((run for run in store.runs(conn, session_id=sid)
-                 if run.kind == keepwarm.KIND and run.mode == MODE
-                 and any(event.kind == PROMPT for event in store.run_events(conn, run.run_id))),
-                None)
+    for run in store.runs(conn, session_id=sid):
+        if run.kind != keepwarm.KIND or run.mode != MODE:
+            continue
+        if not any(event.kind == PROMPT for event in store.run_events(conn, run.run_id)):
+            continue
+        if (store.has_event_after(conn, sid, LIFTED, after=run.created_at)
+                or store.has_resume_brief_after(conn, sid, after=run.created_at)):
+            return None
+        return run
+    return None
+
+
+def on_prompt(event: Any) -> None:
+    """Lift a standing mark when the session receives work from outside the launcher."""
+    from . import listeners, notices
+
+    sid = event.session_id
+    if event.event != "prompt" or event.harness != "claude" or not sid:
+        return
+    if not event.own:
+        by = event.delivery_by
+        if not by or by == store.LAUNCHER:
+            return
+        if by == "comms" and all(sender == notices.SENDER
+                                 for sender in event.delivery_senders or ()):
+            return
+    if not listeners.event_env(event).get(listeners.REQUEST_ENV):
+        return
+    conn = listeners.open_store()
+    if conn is None:
+        return
+    try:
+        with store.writing(conn):
+            row = listeners.claim(event, conn)
+            if row is not None and (mark := standing_mark(conn, sid)) is not None:
+                store.add_event(conn, LIFTED, {"run_id": mark.run_id},
+                                request_id=row.request_id, session_id=sid)
+    finally:
+        conn.close()
 
 
 def ask(conn: sqlite3.Connection, row: store.LaunchRow, sid: str, *, turns: Any,
@@ -247,6 +283,7 @@ def _text(remaining_minutes: int, path: str | None, ending: str) -> str:
 
 __all__ = [
     # keep-sorted start
+    "LIFTED",
     "MINUTES_DEFAULT",
     "MINUTES_KEY",
     "MINUTES_MAX",
@@ -257,6 +294,7 @@ __all__ = [
     "ROW",
     "ask",
     "minutes",
+    "on_prompt",
     "standing_mark",
     # keep-sorted end
 ]
