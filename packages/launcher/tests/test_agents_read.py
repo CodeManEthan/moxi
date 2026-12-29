@@ -1,5 +1,7 @@
 """`GET /api/agents`: one list of agents from seat presets, project presets, the launch log
-and agent projects, joined by name and written nowhere."""
+and agent projects, joined by name and written nowhere. Each has `again`, the newest launch
+under its name that the reader may run again, found in SQL by the rule of
+`pagehandlers.made_again` and in as many queries however many names the log holds."""
 
 from __future__ import annotations
 
@@ -201,7 +203,7 @@ def test_the_log_read_is_one_pass_over_a_large_log(log):
         " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     log.commit()
     began = time.perf_counter()
-    found = agents_read.logged(log)
+    found = agents_read.logged(log, first.actor())
     took_s = time.perf_counter() - began
     assert len(found) == 900
     assert took_s < 2.0
@@ -240,3 +242,94 @@ def test_a_negative_limit_counts_as_none(log):
         launched(log, f"r{number}", f"2026-01-01T1{number}:00:00.000000Z", f"w-{number}")
     said = agents("limit=-2")
     assert (said["agents"], said["total"], said["more"]) == ([], 3, 3)
+
+
+#: Values of a launch that recorded where they came from, so it can be run again.
+SOURCED = {"sources": {"harness": "request"}}
+
+
+def again_launches(conn) -> dict[str, str]:
+    """Launches under `scout`, oldest first, by what each is: one that can run again, then
+    every kind that can't, each newer than it. Returns each kind's request id."""
+    me = first.actor()
+    kinds = {
+        "good": {},
+        "failed": {},
+        "relaunch": {"relaunch_of": "r-good"},
+        "resume": {"resume_of": "r-good"},
+        "fork": {"fork_of": "s-good"},
+        "scratch": {"values": {**SOURCED, "scratch": True}},
+        "other-user": {"by": f"not-{me}"},
+        "no-sources": {"values": {}},
+        "sources-no-table": {"values": {"sources": "request"}},
+    }
+    for number, (kind, more) in enumerate(kinds.items()):
+        launched(conn, f"r-{kind}", f"2026-01-01T1{number}:00:00.000000Z", "scout",
+                 **{"values": SOURCED, **more})
+    store.set_state(conn, "r-failed", "failed", reason="exited")
+    return {kind: f"r-{kind}" for kind in kinds}
+
+
+def test_again_is_the_newest_launch_that_can_run_again_past_every_kind_that_cant(log):
+    ids = again_launches(log)
+    row = named(agents())["scout"]
+    # The row's newest launch is one that can't run again; `again` is the one before them.
+    assert row["last_request"] == ids["sources-no-table"]
+    assert row["again"] == ids["good"]
+    # A newer one that can run again takes its place.
+    launched(log, "r-newer", "2026-01-02T09:00:00.000000Z", "scout", values=SOURCED)
+    assert named(agents())["scout"]["again"] == "r-newer"
+
+
+def test_again_is_null_when_no_launch_under_the_name_can_run_again(log):
+    launched(log, "r1", "2026-01-01T09:00:00.000000Z", "drifter")
+    launched(log, "r2", "2026-01-01T10:00:00.000000Z", "drifter", values=SOURCED,
+             resume_of="r1")
+    write_presets('[seat.idle]\nidentity = "idle"\n')
+    rows = named(agents())
+    assert rows["drifter"]["last_request"] == "r2"
+    assert rows["drifter"]["again"] is None
+    assert rows["idle"]["again"] is None
+
+
+def test_again_agrees_with_made_again_on_every_launch(log):
+    again_launches(log)
+    launched(log, "r-odd", "2026-01-03T09:00:00.000000Z", "scout",
+             values={**SOURCED, "scratch": 1})
+    me = first.actor()
+    rows = store.log(log, limit=100)
+    assert len(rows) == 10
+    by_rule = {row.request_id for row in rows if pagehandlers.made_again(row, me)}
+    by_sql = {request_id for (request_id,) in log.execute(
+        f"SELECT request_id FROM launches WHERE state != 'failed' AND {agents_read.AGAIN}",
+        (me,))}
+    assert by_sql == by_rule == {"r-good", "r-odd"}
+    # And the read gives the newest of them.
+    newest = max((row for row in rows if row.request_id in by_rule), key=lambda row: row.created_at)
+    assert agents_read.logged(log, me)[0].again == newest.request_id == "r-odd"
+
+
+def test_again_is_the_newest_over_every_spelling_a_row_joins(log):
+    write_presets('[seat.one]\nidentity = "Scout"\n')
+    launched(log, "r-lower", "2026-01-01T09:00:00.000000Z", "scout", values=SOURCED)
+    launched(log, "r-upper", "2026-01-01T10:00:00.000000Z", "SCOUT", values=SOURCED)
+    launched(log, "r-own", "2026-01-01T08:00:00.000000Z", "Scout", values=SOURCED)
+    launched(log, "r-late", "2026-01-01T11:00:00.000000Z", "Scout", values=SOURCED, resume_of="r-own")
+    rows = named(agents())
+    assert set(rows) == {"Scout"}
+    assert (rows["Scout"]["last_request"], rows["Scout"]["again"]) == ("r-late", "r-upper")
+
+
+@pytest.mark.parametrize("names", [3, 300])
+def test_the_log_is_read_in_as_many_queries_however_many_names_it_holds(log, names):
+    for number in range(names):
+        launched(log, f"r{number}", f"2026-01-01T10:00:00.{number:06d}Z", f"w-{number}",
+                 values=SOURCED)
+    log.commit()
+    seen: list[str] = []
+    with store.reading(timeout=1.0) as conn:
+        conn.set_trace_callback(seen.append)
+        found = agents_read.logged(conn, first.actor())
+        conn.set_trace_callback(None)
+    assert len(found) == names and all(one.again == one.request_id for one in found)
+    assert len([text for text in seen if text.lstrip().upper().startswith("SELECT")]) == 1, seen
