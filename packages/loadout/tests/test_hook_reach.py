@@ -263,3 +263,71 @@ def test_no_made_up_pattern_is_said_to_find_or_miss_what_it_doesnt():
                 if asked.search(name):
                     assert mended.search(name) and mended.search(name.replace("-", "_")), matcher
     assert min(seen.values()) > 15, seen
+
+
+def grok(matcher=None, event="PreToolUse", **options):
+    return reach("grok", {"event": event, "matcher": matcher}, **options)
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Read", "mcp__srv__ping", "mcp__two-b__.*"])
+def test_grok_runner_delivers_whole_calls(tool):
+    assert grok(tool, platform="linux") == Reach()
+
+
+@pytest.mark.parametrize("tool, gap", [
+    ("Edit", "hashline_edit"),
+    ("Write", "apply_patch"),
+    ("Glob", "no glob pattern"),
+    ("LS", "no glob pattern"),
+    ("NotebookEdit", "NotebookEdit fields"),
+    ("WebFetch", "web_fetch hook calls"),
+    ("WebSearch", "web_search hook calls"),
+])
+def test_grok_runner_names_the_calls_that_cannot_be_whole(tool, gap):
+    assert gap in grok(tool, platform="darwin").partly
+
+
+@pytest.mark.parametrize("tool, shown", [
+    ("Bash", ("run_terminal_command", "Shell", "PowerShell")),
+    ("Read", ("read_file", "Read", "hashline_read", "target_file", "path", "file_path")),
+    ("Write", ("write", "Write", "apply_patch", "contents", "content")),
+    ("Edit", ("search_replace", "StrReplace", "hashline_edit", "apply_patch", "file_path")),
+    ("Grep", ("grep", "Grep", "hashline_grep", "grep_files", "include")),
+    ("Glob", ("list_dir", "Glob", "target_directory", "dir_path", "glob_pattern")),
+    ("mcp__srv__ping", ("server__tool", "tool_input", "arguments")),
+])
+def test_windows_plain_hook_names_each_shape(tool, shown):
+    result = grok(tool, platform="win32")
+    assert not result.off
+    assert all(name in result.partly for name in shown)
+
+
+@pytest.mark.parametrize("tool", ["Monitor", "Workflow", "Monitor|Workflow"])
+def test_windows_plain_hook_skips_matchers_that_never_start(tool):
+    assert grok(tool, platform="win32").off
+    assert not grok(tool, platform="win32", runner=True).off
+
+
+@pytest.mark.parametrize("event, matcher, partly, off", [
+    ("Notification", "permission_prompt", "", ""),
+    ("PostCompact", "auto|manual", "", ""),
+    ("PostToolUse", "Bash", "tool_response still has Grok's fields", ""),
+    ("PostToolUseFailure", "Bash", "", "Only MCP errors start PostToolUseFailure in Grok"),
+    ("PostToolUseFailure", "mcp__srv__.*", "only MCP errors start this hook in Grok", ""),
+    ("PermissionRequest", None, "", "grok starts no hook on PermissionRequest"),
+    ("PreCompact", None, "Grok compacts even when the hook refuses", ""),
+    ("SessionEnd", "other", "Grok also starts this hook for each subagent", ""),
+    ("SessionStart", "startup", "Grok drops text the hook adds", ""),
+    ("Stop", "[", "", ""),
+    ("SubagentStart", "Explore", "Grok ignores a stop at subagent start", ""),
+    ("SubagentStop", "Explore", "a stop ends only the subagent in Grok", ""),
+])
+def test_grok_event_limits_follow_the_event(event, matcher, partly, off):
+    assert grok(matcher, event, platform="linux") == Reach(partly=partly, off=off)
+    if not off:
+        assert grok(matcher, event, platform="win32").partly
+
+
+def test_windows_power_shell_on_a_runner_hook_warns_about_the_commands():
+    assert grok("Bash", platform="win32", runner=True) == Reach(
+        "Grok sends PowerShell commands to the hook")

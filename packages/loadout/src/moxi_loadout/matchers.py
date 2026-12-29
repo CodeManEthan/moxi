@@ -107,6 +107,15 @@ def mcp_calls(matcher: str, written: str) -> McpCalls:
         name for (means, *found), name in answers.items() if means and not all(found)][:1])
 
 
+def means_mcp(matcher: str) -> bool:
+    """Whether any MCP tool's Claude name matches, including names with hyphens."""
+    if matcher in ("", "*"):
+        return True
+    if (names := listed(matcher)) is not None:
+        return any(map(_MCP_NAME.fullmatch, names))
+    return (True,) in patterns.answers([(_pattern(matcher), False)])
+
+
 def _finds_an_mcp_tool(matcher: str) -> bool:
     """Whether `matcher`, a list of Claude's, finds any MCP tool in a harness."""
     if _LIST.fullmatch(matcher):
@@ -125,4 +134,4 @@ def for_both(matcher: str) -> str:
 
 
 __all__ = ["McpCalls", "listed", "has_commas", "meaning", "finder", "own_name", "mcp_calls",
-           "for_both"]
+           "for_both", "means_mcp"]
