@@ -255,12 +255,9 @@ def _existing(add):
 
 
 def _press_past_questions(add) -> None:
-    """Presses Add project: the first press shows the questions the add puts and sends
-    nothing, the second sends their answers."""
-    press = add.get_by_role("button", name="Add project")
-    press.click()
-    expect(add.locator("[data-question]").first).to_be_focused()
-    press.click()
+    """Waits for the questions to show, then submits their answers."""
+    expect(add.locator("[data-question]").first).to_be_visible()
+    add.get_by_role("button", name="Add project").click()
 
 
 def _fill_new(add, parent: str, name: str) -> None:
