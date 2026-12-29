@@ -16,7 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 from moxi import files, ipc, paths, proc
+from moxi.config import ConfigError
 from moxi.doctor import Row
+from moxi.terminal import pasted_line
 from moxi_slots import (backend, doctor, health, places, registry, server, settings,
                         setup as slots_setup, support, trampoline, watcher, wezterm, worker)
 from moxi_slots.errors import Refused, TmuxError, TryAgain
@@ -67,6 +69,22 @@ def _help_run(*, omit: str | None = None):
 
 def _by_name(rows: list[Row]) -> dict[str, Row]:
     return {row.name: row for row in rows}
+
+
+def _parts(row: Row) -> tuple[str | None, str | None, str | None]:
+    """A row's sentence, its words and its command line."""
+    return row.problem, row.fix_words, row.fix_command
+
+
+#: The command line that installs slots again, and the words of the remedy that records
+#: WezTerm by it.
+INSTALL_AGAIN = pasted_line(["moxi", "install", "slots"])
+SETUP_WORDS = ("Install slots again, which runs its setup and records where WezTerm is. If "
+               "WezTerm is missing, install it first, for example with winget install "  # noqa: MX6 -- Windows
+               "wez.wezterm")
+NEWER_WORDS = (f"Install WezTerm {wezterm.FLOOR_TEXT} or newer, for example with winget "
+               "install wez.wezterm, then install slots again with moxi install slots, so its "
+               "setup records it")
 
 
 # -- backend selection & socket length ---------------------------------------------------
@@ -790,15 +808,25 @@ def test_watcher_serve_mux_answers_ping_and_stops_cleanly(fence):
 def test_health_wezterm_states(fence, monkeypatch):
     monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
     # Not set up -> fail.
-    assert health.check().state == "fail"
+    row = health.check()
+    assert row.state == "fail"
+    assert _parts(row) == ("Slots has no record of where WezTerm is", SETUP_WORDS,
+                           INSTALL_AGAIN)
 
     exe, mux = _make_fake_wezterm(fence.short / "wbin")
     record("wezterm", str(exe))
+    record("wezterm_mux_server", str(fence.short / "gone" / "wezterm-mux-server.exe"))
+    row = health.check()
+    assert row.state == "fail"
+    assert _parts(row) == ("Slots has no record of where WezTerm's mux server is",
+                           SETUP_WORDS, INSTALL_AGAIN)
     record("wezterm_mux_server", str(mux))
 
     # No server answering -> fail.
     monkeypatch.setattr(wezterm, "watcher_ping", lambda timeout_s=2.0: None)
-    assert health.check().state == "fail"
+    row = health.check()
+    assert row.state == "fail"
+    assert _parts(row) == ("The slots server does not answer", None, None)
 
     # Server answering, matching pid -> ok.
     monkeypatch.setattr(wezterm, "watcher_ping", lambda timeout_s=2.0: {
@@ -809,17 +837,39 @@ def test_health_wezterm_states(fence, monkeypatch):
 
     # Pid mismatch -> fail.
     monkeypatch.setattr(health, "expected_pid", lambda: (999, "the supervisor's"))
-    assert health.check().state == "fail"
+    row = health.check()
+    assert row.state == "fail"
+    assert _parts(row) == ("The slots server that answers is not the one slots expects", None,
+                           None)
 
     # No expected pid -> warn.
     monkeypatch.setattr(health, "expected_pid", lambda: (None, "no supervisor"))
-    assert health.check().state == "warn"
+    row = health.check()
+    assert row.state == "warn"
+    assert _parts(row) == ("A slots server answers, but slots cannot tell whether it is the "
+                           "one it expects", None, None)
 
     # Mux dead -> fail.
     monkeypatch.setattr(wezterm, "watcher_ping", lambda timeout_s=2.0: {
         "pid": 200, "wrapper_pid": 100, "started": 10.0,
         "server_id": "b:200@10000", "mux_alive": False})
-    assert health.check().state == "fail"
+    row = health.check()
+    assert row.state == "fail"
+    assert _parts(row) == ("The slots server runs, but the WezTerm mux server it holds has "
+                           "stopped", None, None)
+
+
+def test_health_wezterm_fails_on_a_socket_path_too_long(monkeypatch):
+    monkeypatch.setattr(support, "system", lambda *a: support.WINDOWS)
+
+    def too_long():
+        raise wezterm.SocketTooLong("C:/long/wezterm.sock is 200 UTF-8 bytes")
+
+    monkeypatch.setattr(wezterm, "reserved_socket", too_long)
+    row = health.check()
+    assert (row.state, row.detail) == ("fail", "C:/long/wezterm.sock is 200 UTF-8 bytes")
+    assert _parts(row) == ("The path of the slots server's socket is too long for this "
+                           "system", "Set a shorter MOXI_HOME or MOXI_SLOTS_RUNTIME_DIR", None)
 
 
 def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
@@ -899,14 +949,33 @@ def test_doctor_rows_wezterm_covers_every_windows_check(fence, monkeypatch):
     assert rows["configs"].state == "ok"
     assert rows["shell"].state == "ok"
     assert rows["run worker"].state == "warn" and "slot 1" in rows["run worker"].detail
+    assert _parts(rows["run worker"]) == (
+        "A slot's run worker has stopped",
+        "Nothing needs doing now: the next respawn in that slot makes a fresh run worker tab",
+        None)
     assert rows["jobs"].state == "warn" and "build" in rows["jobs"].detail
+    assert _parts(rows["jobs"]) == (
+        "A job's worker has stopped, but its record and tab are kept",
+        "List the jobs, which clears the kept records and their tabs",
+        pasted_line(["moxi", "slots", "jobs"]))
     assert rows["home tabs"].state == "warn" and "slot 1" in rows["home tabs"].detail
-    assert "whose home tab is gone" in rows["home tabs"].fix
+    assert _parts(rows["home tabs"]) == (
+        "A slot's home tab is gone",
+        "Make slot 1 again with moxi slots remove 1 --force, then moxi slots create 1. "
+        "Removing a slot ends whatever runs in it", None)
     assert rows["run ends"].state == "warn" and "failed home move" in rows["run ends"].detail
+    assert _parts(rows["run ends"]) == (
+        "Slots could not bring a window back to its slot's home tab after a run",
+        f"See each failure, and why, in {places.hooks_log()}", None)
 
     # Below ConPTY build fails system row.
     monkeypatch.setattr(wezterm, "windows_build_number", lambda: 17134)
-    assert wezterm.windows_system_row().state == "fail"
+    row = wezterm.windows_system_row()
+    assert row.state == "fail"
+    assert _parts(row) == (
+        f"This Windows is too old for slots, which needs Windows 10 build "
+        f"{wezterm.CONPTY_MIN_BUILD} or newer",
+        f"Upgrade to Windows 10 build {wezterm.CONPTY_MIN_BUILD} or newer", None)
 
 
 def _doctor_world(fence, monkeypatch, *, run=None, info=True):
@@ -964,6 +1033,9 @@ def test_doctor_wezterm_row_says_try_again_or_could_not_run_for_an_unanswered_pr
     _doctor_world(fence, monkeypatch, run=timeout_run, info=False)
     row = _doctor()["wezterm"]
     assert row.state == "warn" and "try again" in row.detail and "missing" not in row.detail
+    assert _parts(row) == ("WezTerm did not answer in time, so slots could not check what it "
+                           "can do", "Check slots again",
+                           pasted_line(["moxi", "doctor", "slots"]))
 
     def oserror_run(argv, timeout_s, env, stdin_data=None):
         raise PermissionError("access is denied")
@@ -972,10 +1044,94 @@ def test_doctor_wezterm_row_says_try_again_or_could_not_run_for_an_unanswered_pr
     row = _doctor()["wezterm"]
     assert row.state == "fail" and "could not be run" in row.detail
     assert "missing" not in row.detail
+    assert _parts(row) == ("Slots could not ask the recorded WezTerm what it can do",
+                           SETUP_WORDS, INSTALL_AGAIN)
 
     monkeypatch.setattr(wezterm, "_run", _help_run(omit="--no-paste"))
     row = _doctor()["wezterm"]
     assert row.state == "fail" and "send-text --no-paste" in row.detail
+    assert _parts(row) == ("The recorded WezTerm lacks commands or options slots needs",
+                           NEWER_WORDS, None)
+
+
+def test_doctor_wezterm_row_says_which_fault_its_recorded_path_has(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    record("wezterm", "wezterm.exe")
+    row = _doctor()["wezterm"]
+    assert row.state == "fail" and "not recorded" in row.detail
+    assert _parts(row) == ("Slots has no record of where WezTerm is", SETUP_WORDS,
+                           INSTALL_AGAIN)
+    record("wezterm", str(fence.short / "gone" / "wezterm.exe"))
+    row = _doctor()["wezterm"]
+    assert row.state == "fail" and "not an executable file" in row.detail
+    assert _parts(row) == ("The WezTerm that slots recorded can no longer be run", SETUP_WORDS,
+                           INSTALL_AGAIN)
+    exe, _ = _make_fake_wezterm(fence.short / "wbin")
+    record("wezterm", str(exe))
+    monkeypatch.setattr(wezterm, "version",
+                        lambda p, **kw: wezterm.Version("wezterm 20200101-000000", ok=False))
+    row = _doctor()["wezterm"]
+    assert row.state == "fail" and "20200101" in row.detail
+    assert _parts(row) == (f"Slots needs WezTerm {wezterm.FLOOR_TEXT} or newer, and the "
+                           "WezTerm it recorded is not", NEWER_WORDS, None)
+
+    monkeypatch.setattr(wezterm, "version", lambda p, **kw: wezterm.Version(
+        f"{p} --version gave no answer within 5 s", ok=False, ran=False))
+    row = _doctor()["wezterm"]
+    assert row.state == "fail" and "gave no answer" in row.detail
+    assert _parts(row) == ("The WezTerm that slots recorded did not answer when asked its "
+                           "version", SETUP_WORDS, INSTALL_AGAIN)
+
+
+def test_a_wezterm_that_does_not_answer_its_version_is_told_from_one_too_old(monkeypatch):
+    def timed_out(argv, timeout_s, env, stdin_data=None):
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+
+    def refused(argv, timeout_s, env, stdin_data=None):
+        raise PermissionError("access is denied")
+
+    def exited(argv, timeout_s, env, stdin_data=None):
+        return subprocess.CompletedProcess(argv, 1, b"", b"broken")
+
+    def old(argv, timeout_s, env, stdin_data=None):
+        return subprocess.CompletedProcess(argv, 0, b"wezterm 20200101-000000-abc", b"")
+
+    for run in (timed_out, refused, exited):
+        monkeypatch.setattr(wezterm, "_run", run)
+        found = wezterm.version("C:/w/wezterm.exe")
+        assert (found.ok, found.ran) == (False, False)
+    monkeypatch.setattr(wezterm, "_run", old)
+    found = wezterm.version("C:/w/wezterm.exe")
+    assert (found.ok, found.ran) == (False, True)
+
+
+def test_doctor_wezterm_row_hands_on_the_settings_own_fix(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+
+    def unreadable():
+        raise ConfigError("C:/c/slots.toml", None, "it is not TOML", "correct the file")
+
+    monkeypatch.setattr(settings, "current", unreadable)
+    rows = _doctor()
+    row = rows["wezterm"]
+    assert (row.state, row.problem, row.fix) == ("fail", "Slots' settings cannot be read",
+                                                 "correct the file")
+    assert (row.fix_words, row.fix_command) == (None, None)
+
+
+def test_doctor_shell_row_hands_on_the_settings_own_fix(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+
+    def unreadable():
+        raise ConfigError("C:/c/slots.toml", None, "it is not TOML", "correct the file")
+
+    monkeypatch.setattr(settings, "windows_shell", unreadable)
+    # The rows after it read the setting too, so the shell row is taken as it comes.
+    row = next(row for row in wezterm.doctor_rows_wezterm() if row.name == "shell")
+    assert row.state == "fail" and "it is not TOML" in row.detail
+    assert (row.problem, row.fix) == ("Slots' settings cannot be read, so no slot's home tab "
+                                      "can start", "correct the file")
+    assert (row.fix_words, row.fix_command) == (None, None)
 
 
 def test_doctor_mux_server_row_reads_the_recorded_path(fence, monkeypatch):
@@ -984,6 +1140,8 @@ def test_doctor_mux_server_row_reads_the_recorded_path(fence, monkeypatch):
     record("wezterm_mux_server", str(fence.short / "gone" / "wezterm-mux-server.exe"))
     row = _doctor()["mux server"]
     assert row.state == "fail" and "not an executable" in row.detail
+    assert _parts(row) == ("Slots has no record of where WezTerm's mux server is",
+                           SETUP_WORDS, INSTALL_AGAIN)
 
 
 def test_doctor_shell_row_says_a_windows_shell_is_not_found(fence, monkeypatch):
@@ -993,7 +1151,11 @@ def test_doctor_shell_row_says_a_windows_shell_is_not_found(fence, monkeypatch):
     record("windows_shell", str(missing))
     row = _doctor()["shell"]
     assert row.state == "fail" and "not found" in row.detail and str(missing) in row.detail
-    assert "windows_shell" in row.fix
+    assert _parts(row) == (
+        "The shell set for slots' home tabs cannot be started, so no home tab starts",
+        "Unset windows_shell, so slots uses COMSPEC, then cmd.exe, or set it to the full path "
+        "of a program with moxi config set slots windows_shell PATH",
+        pasted_line(["moxi", "config", "unset", "slots", "windows_shell"]))
 
 
 def test_doctor_shell_row_warns_when_slots_cannot_see_the_shells_programs(
@@ -1011,6 +1173,11 @@ def test_doctor_shell_row_warns_when_slots_cannot_see_the_shells_programs(
     assert "starts programs slots can't see" in row.detail
     assert "every home tab reads busy" in row.detail
     assert "--force" in row.detail
+    assert _parts(row) == (
+        "Slots cannot see what the home shell runs, so every home tab reads busy",
+        "Set windows_shell to the full path of cmd.exe, PowerShell or another shell slots can "
+        "read, with moxi config set slots windows_shell PATH. Until then a slot is only "
+        "removed with --force, which ends whatever runs in it", None)
 
 
 def _doctor_home_tabs_with_read(fence, monkeypatch, home_read, *, comspec=None):
@@ -1056,10 +1223,11 @@ def test_doctor_home_tabs_row_gives_an_unmatched_pane_both_ways_out(fence, monke
     assert "slot 1: no process in the mux server carries pane 7" in row.detail
     assert calls and calls[-1][0] == ServerNow(200, 10.0, "b1:200@10000")
     assert calls[-1][1:] == (("7",), "cmd.exe")
-    assert row.fix == (
-        "if slot 1's home shell has exited, run `moxi slots remove 1 --force` then "
-        "`moxi slots create 1`; if `WEZTERM_PANE` was changed in it, set it back to 7"
-    )
+    assert _parts(row) == (
+        "Slots cannot find a slot's home shell",
+        "If slot 1's home shell has exited, make the slot again with moxi slots remove 1 "
+        "--force, then moxi slots create 1, which ends whatever runs in it. If WEZTERM_PANE "
+        "was changed in that shell, set it back to 7", None)
 
 
 def test_doctor_home_tabs_row_reads_comspec(fence, monkeypatch):
@@ -1088,6 +1256,7 @@ def test_doctor_home_tabs_row_gives_an_unreadable_read_no_fix(fence, monkeypatch
     assert row.state == "warn"
     assert "slot 1: two processes carry pane 7" in row.detail
     assert row.fix is None
+    assert _parts(row) == ("Slots could not read what a slot's home shell runs", None, None)
 
 
 def test_doctor_home_tabs_row_names_busy_children_without_a_fix(fence, monkeypatch):
@@ -1101,6 +1270,27 @@ def test_doctor_home_tabs_row_names_busy_children_without_a_fix(fence, monkeypat
     assert "ssh-agent.exe, helper.exe" in row.detail
     assert "reads busy" in row.detail
     assert row.fix is None
+    assert _parts(row) == ("A slot's home shell runs programs of its own, so the slot reads "
+                           "busy", None, None)
+
+
+def test_the_home_tabs_sentence_names_each_fault_or_all_of_them():
+    assert wezterm._home_tabs_problem(2, 0, 0, 0) == "The home tabs of some slots are gone"
+    assert wezterm._home_tabs_problem(0, 2, 0, 0) == (
+        "Slots cannot find the home shells of some slots")
+    assert wezterm._home_tabs_problem(0, 0, 3, 0) == (
+        "Slots could not read what the home shells of some slots run")
+    assert wezterm._home_tabs_problem(0, 0, 0, 2) == (
+        "The home shells of some slots run programs of their own, so they read busy")
+    assert wezterm._home_tabs_problem(1, 0, 0, 1) == (
+        "The home tabs of some slots are gone or cannot be read as idle")
+    assert wezterm._home_tabs_words([], []) is None
+    assert wezterm._home_tabs_words([2, 5], [(3, "9")]) == (
+        "Make each slot whose home tab is gone again, as for slot 2 with moxi slots remove 2 "
+        "--force, then moxi slots create 2. Removing a slot ends whatever runs in it. If slot "
+        "3's home shell has exited, make the slot again with moxi slots remove 3 --force, "
+        "then moxi slots create 3, which ends whatever runs in it. If WEZTERM_PANE was "
+        "changed in that shell, set it back to 9")
 
 
 def test_doctor_server_mode_row_reads_the_supervisors_unit_state(fence, monkeypatch):
@@ -1112,8 +1302,22 @@ def test_doctor_server_mode_row_reads_the_supervisors_unit_state(fence, monkeypa
     row = _doctor()["server mode"]
     assert row.state == "warn" and "its unit is failed" in row.detail
     assert "C:/x/server.log" in row.detail
+    assert _parts(row) == ("The slots server is not running under its supervisor", None, None)
     monkeypatch.setattr(server, "unit_state", lambda: None)
-    assert _doctor()["server mode"].state == "warn"
+    row = _doctor()["server mode"]
+    assert row.state == "warn"
+    assert _parts(row) == ("Slots could not read the state of its server's unit", None, None)
+    monkeypatch.setattr(server, "unit_state",
+                        lambda: SimpleNamespace(state="missing", log=None, pid=None))
+    monkeypatch.setattr(server, "editable", lambda: False)
+    row = _doctor()["server mode"]
+    assert row.state == "warn" and "its unit is missing" in row.detail
+    assert _parts(row) == ("The slots server has no unit, so its supervisor does not run it",
+                           "Install slots again, which writes the server's unit",
+                           INSTALL_AGAIN)
+    monkeypatch.setattr(server, "editable", lambda: True)
+    row = _doctor()["server mode"]
+    assert row.state == "ok" and "an editable install writes no unit" in row.detail
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes make the directory shared")
@@ -1123,6 +1327,85 @@ def test_doctor_socket_row_fails_when_the_runtime_dir_is_not_private(fence, monk
     places.runtime_dir().chmod(0o755)
     row = _doctor()["socket"]
     assert row.state == "fail" and "not private" in row.detail
+    assert _parts(row) == (
+        "The folder that holds the slots server's socket is not private to you",
+        f"Stop the slots server, which ends every session in every slot, remove "
+        f"{places.runtime_dir()}, and start the server again: it makes the folder private",
+        None)
+
+
+def test_doctor_socket_row_fails_on_a_socket_path_too_long(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    long = places.runtime_dir() / ("x" * paths.SOCKET_MAX)
+    monkeypatch.setattr(places, "wezterm_socket", lambda: long)
+    row = _doctor()["socket"]
+    assert row.state == "fail" and "UTF-8 bytes" in row.detail
+    assert _parts(row) == ("The path of the slots server's socket is too long for this "
+                           "system", "Set a shorter MOXI_HOME or MOXI_SLOTS_RUNTIME_DIR", None)
+
+
+def test_doctor_configs_row_fails_on_a_missing_generated_config(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    places.wezterm_gui_conf().unlink()
+    row = _doctor()["configs"]
+    assert row.state == "fail" and "missing generated config" in row.detail
+    assert _parts(row) == ("A WezTerm config that slots writes is missing",
+                           "Install slots again, which runs its setup and writes it",
+                           INSTALL_AGAIN)
+    places.wezterm_server_conf().unlink()
+    row = _doctor()["configs"]
+    assert _parts(row) == ("The WezTerm configs that slots writes are missing",
+                           "Install slots again, which runs its setup and writes them",
+                           INSTALL_AGAIN)
+
+
+def test_doctor_run_worker_row_fails_without_its_script(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+
+    def missing(name):
+        raise FileNotFoundError(f"{name} is not installed in this environment")
+
+    monkeypatch.setattr(paths, "script", missing)
+    row = _doctor()["run worker"]
+    assert row.state == "fail" and "is not installed" in row.detail
+    assert _parts(row) == ("The program that runs each launch in a slot is not installed",
+                           "Install slots again, which puts its programs back", INSTALL_AGAIN)
+
+
+def test_doctor_run_ends_row_names_writes_and_moves(fence, monkeypatch):
+    _doctor_world(fence, monkeypatch)
+    log = places.hooks_log()
+    files.append_record(log, {"at": time.time(), "slot": 1, "run": "a", "error": "x"})
+    [row] = wezterm.run_end_doctor_rows()
+    assert _parts(row) == ("Slots could not record how a run ended",
+                           f"See each failure, and why, in {log}", None)
+    files.append_record(log, {"at": time.time(), "slot": 1, "run": "b", "error": "y"})
+    [row] = wezterm.run_end_doctor_rows()
+    assert row.problem == "Slots could not record how some runs ended"
+    for run in ("c", "d"):
+        files.append_record(log, {"at": time.time(), "slot": 1, "run": run, "kind": "move",
+                                  "error": "z"})
+    [row] = wezterm.run_end_doctor_rows()
+    assert "2 failed run-end write(s), 2 failed home move(s)" in row.detail
+    assert _parts(row) == ("Slots could not record how some runs ended, nor bring windows back "
+                           "to their home tabs",
+                           f"See each failure, and why, in {log}", None)
+    log.unlink()
+    for run in ("e", "f"):
+        files.append_record(log, {"at": time.time(), "slot": 1, "run": run, "kind": "move",
+                                  "error": "z"})
+    [row] = wezterm.run_end_doctor_rows()
+    assert row.problem == ("Slots could not bring windows back to their slots' home tabs after "
+                           "runs")
+
+    def unreadable(path):
+        raise ValueError("line 1 is not JSON")
+
+    monkeypatch.setattr(files, "read_records", unreadable)
+    [row] = wezterm.run_end_doctor_rows()
+    assert row.state == "warn" and "line 1 is not JSON" in row.detail
+    assert _parts(row) == ("Slots cannot read its log of failed run ends and home moves", None,
+                           None)
 
 
 def test_doctor_ipc_row_pings_each_worker_within_a_bound(fence, monkeypatch):
@@ -1130,6 +1413,20 @@ def test_doctor_ipc_row_pings_each_worker_within_a_bound(fence, monkeypatch):
     monkeypatch.setattr(worker, "_worker_ping", lambda endpoint, *, timeout_s=1.0: None)
     row = _doctor()["ipc"]
     assert row.state == "warn" and "not answering: slot 1" in row.detail
+    assert _parts(row) == (
+        "A slot's run worker does not answer",
+        "Nothing needs doing now: the next launch or respawn in that slot makes a fresh run "
+        "worker tab", None)
+    reg = registry.read()
+    reg.rows[2] = SlotRow(created=10.0, backend=BackendRow(
+        kind="wezterm", server="b1:200@10000", window_id="2", home_tab_id="2",
+        home_pane_id="2", worker_endpoint="run-2", worker_proc=ProcRef(556, 10.0)))
+    registry.write(reg)
+    row = _doctor()["ipc"]
+    assert _parts(row) == (
+        "The run workers of some slots do not answer",
+        "Nothing needs doing now: the next launch or respawn in each of those slots makes a "
+        "fresh run worker tab", None)
 
     monkeypatch.setattr(wezterm, "PING_TIMEOUT_S", 0.0)
     monkeypatch.setattr(worker, "_worker_ping",
