@@ -589,16 +589,42 @@ def let_go_after(lock, seconds):
         thread.join()
 
 
-def test_the_lock_and_sqlites_wait_at_the_open_share_one_deadline():
+def test_the_lock_and_sqlites_wait_at_the_open_share_one_deadline(monkeypatch):
     make_index(lambda conn: add(conn, "k1", "the widget"))
     n = index.current()
+    real_hold, real_connect, real_busy = index._hold, store.connect_read_only, index.set_busy_wait
+    held, sqlites = [], []
+
+    def timed_hold(n, env, wait):
+        began = time.monotonic()
+        try:
+            return real_hold(n, env, wait)
+        finally:
+            held.append((wait, time.monotonic() - began))
+
+    def noted_connect(path, *, timeout_s, **kw):
+        sqlites.append(timeout_s)
+        return real_connect(path, timeout_s=timeout_s, **kw)
+
+    def noted_busy(conn, wait_s):
+        sqlites.append(wait_s)
+        real_busy(conn, wait_s)
+
+    monkeypatch.setattr(index, "_hold", timed_hold)
+    monkeypatch.setattr(store, "connect_read_only", noted_connect)
+    monkeypatch.setattr(index, "set_busy_wait", noted_busy)
     with sqlite_locked(index.db_path(n)):
         with let_go_after(files.lock(index.lock_path(n), timeout_s=0), 0.7):
             started = time.monotonic()
             with pytest.raises(TimeoutError):
                 find_typed("widget", timeout_s=1.0)
             took = time.monotonic() - started
-    assert 1.0 <= took < 1.4, took
+    # The whole second went, and SQLite was given only what the lock's wait left of it,
+    # by the clock the search keeps: a loaded machine's late return moves neither.
+    assert took >= 1.0, took
+    [(wait, waited)] = held
+    assert wait <= 1.0
+    assert sqlites and all(left <= wait - waited + 1e-9 for left in sqlites), (held, sqlites)
     assert find("widget") == {("claude", "s1"): Typed(1.0, "the widget")}
 
 
