@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `moxi-dev shots` names a package whose changed test file holds a `render` mark, as
+  a changed page path does, so a new or changed render test is shot.
 - The check's durations records are bounded: each write keeps the newest 50 by their
   last write and removes the rest. They grew by one per checked commit before.
 - A change to a package's `module.py` picks services as well, in the check's touched
