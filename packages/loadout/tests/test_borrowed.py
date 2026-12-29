@@ -629,3 +629,105 @@ def test_project_off_row_names_the_users_shared_copy(loadout, tmp_path, harness_
         assert str(file) in _row(install.status(), "skill", "review", harness_name).reason
         file.unlink()
     assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
+
+
+def test_users_ok_agent_row_names_the_projects_raw_file_grok_runs(loadout, tmp_path):
+    root = tmp_path / "app"
+    other = tmp_path / "other"
+    other.mkdir()
+    kit.agent(loadout / "agents" / "denier.md", "denier", "disallowedTools: Bash, Write\n")
+    kit.agent(loadout / "agents" / "plain.md", "plain")
+    sections = (f'[project.{toml_string(root)}]\nagents = ["plain"]\n'
+                f'[project.{toml_string(other)}]\nagents = ["plain"]\n'
+                '[agent.denier]\nharnesses = ["claude", "grok"]\n'
+                '[agent.plain]\nharnesses = ["claude", "grok"]\n')
+    kit.manifest(loadout, '[user]\nagents = ["denier"]\n' + sections)
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert _ok(out, "agent", "denier").reason == ""
+    project = next(r.scope for r in out.rows if r.name == "plain" and str(root) in str(r.target))
+
+    raw = kit.agent(root / ".claude" / "agents" / "local.md", "denier",
+                    "disallowedTools: Bash, Write\n")
+    status = install.status()
+    reason = _ok(status, "agent", "denier").reason
+    assert reason == (f"In project {project}, Grok runs the raw Claude agent at {raw} instead of "
+                      "this one. Grok can give this agent every tool because the raw file's "
+                      "tool limits do not carry over.")
+    assert status.code == 0
+    assert all(r.reason == "" for r in status.rows if r.name == "plain")
+    assert _ok(install.install(), "agent", "denier").reason == reason
+    raw.write_text(raw.read_text(encoding="utf-8").replace(
+        "disallowedTools: Bash, Write", "tools: Read, Grep"), encoding="utf-8")
+    assert _ok(install.status(), "agent", "denier").reason == (
+        f"In project {project}, Grok runs the raw Claude agent at {raw} instead of this one.")
+
+    second = kit.agent(other / ".claude" / "agents" / "denier.md", "denier")
+    reason = _ok(install.status(), "agent", "denier").reason
+    assert str(raw) in reason and str(second) in reason
+    second.unlink()
+
+    config = harness.home("grok") / "config.toml"
+    for setting in ("[subagents]\nenabled = false\n", "[bad"):
+        config.write_text(setting, encoding="utf-8")
+        assert _ok(install.status(), "agent", "denier").reason == ""
+    config.write_text("[subagents.toggle]\ndenier = false\n", encoding="utf-8")
+    reason = _ok(install.status(), "agent", "denier").reason
+    assert "[subagents.toggle]" in reason and str(raw) not in reason
+    config.unlink()
+
+    native = kit.agent(root / ".grok" / "agents" / "mine.md", "denier", "tools: [read_file]\n")
+    assert _ok(install.status(), "agent", "denier").reason == ""
+    native.unlink()
+    assert str(raw) in _ok(install.status(), "agent", "denier").reason
+    raw.unlink()
+    assert _ok(install.status(), "agent", "denier").reason == ""
+
+
+@pytest.mark.parametrize("base", [".agents", ".claude"])
+def test_users_ok_skill_row_names_the_projects_copy_grok_reads(loadout, tmp_path, base):
+    root = tmp_path / "app"
+    kit.skill(loadout / "skills", "review")
+    kit.skill(loadout / "skills", "plain")
+    sections = (f'[project.{toml_string(root)}]\nskills = ["plain"]\n'
+                '[skill.review]\nharnesses = ["claude", "grok"]\n'
+                '[skill.plain]\nharnesses = ["grok"]\n')
+    kit.manifest(loadout, '[user]\nskills = ["review"]\n' + sections)
+    out = install.install()
+    assert out.code == 0, out.text()
+    assert _ok(out, "skill", "review").reason == ""
+    project = next(r.scope for r in out.rows if r.name == "plain")
+
+    file = kit.skill(root / base / "skills", "review", body="Another text.\n") / "SKILL.md"
+    reason = _ok(install.status(), "skill", "review").reason
+    assert reason == (f"In project {project}, Grok reads the skill of this name at {file} "
+                      "instead of this one when the project is trusted.")
+    assert all(r.reason == "" for r in install.status().rows if r.name == "plain")
+
+    config = harness.home("grok") / "config.toml"
+    config.write_text(f"[skills]\nignore = [{toml_string(file.parent)}]\n", encoding="utf-8")
+    assert _ok(install.status(), "skill", "review").reason == ""
+    config.unlink()
+    native = kit.skill(root / ".grok" / "skills", "review") / "SKILL.md"
+    assert _ok(install.status(), "skill", "review").reason == ""
+    native.unlink()
+    assert str(file) in _ok(install.status(), "skill", "review").reason
+    file.unlink()
+    assert _ok(install.status(), "skill", "review").reason == ""
+
+
+def test_users_ok_skill_row_is_silent_when_the_project_holds_the_same_skill(loadout, tmp_path):
+    root = tmp_path / "app"
+    kit.skill(loadout / "skills", "review")
+    item = '[skill.review]\nharnesses = ["claude", "grok"]\n'
+    kit.manifest(loadout, f'[user]\nskills = ["review"]\n'
+                          f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                          'disabled = ["skill:review@grok"]\n' + item)
+    out = install.install()
+    assert out.code == 0, out.text()
+    placed = root / ".claude" / "skills" / "review"
+    assert (placed / "SKILL.md").is_file()
+    user = _ok(out, "skill", "review")
+    same = (placed / "SKILL.md").resolve() == (Path(user.target) / "SKILL.md").resolve()
+    assert (user.reason == "") is same
+    assert str(placed / "SKILL.md") in _row(out, "skill", "review").reason

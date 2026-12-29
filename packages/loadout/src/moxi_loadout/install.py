@@ -205,7 +205,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     if scope.covers(USER, "global", "global"):
         sourced = _grok_global_row(plan, sourced)
-    rows = _hidden_ok(_borrowed_off(plan, [r for r, _ in sourced]))
+    rows = _hidden_ok(plan, _borrowed_off(plan, [r for r, _ in sourced]))
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
                for r in rows):
@@ -250,19 +250,36 @@ def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
     return out
 
 
-def _hidden_ok(rows: list[Row]) -> list[Row]:
-    """Say on an ok skill or agent row for Grok which line of Grok's config.toml hides it."""
-    config: Mapping | None = None
+def _hidden_ok(plan: planner.Plan, rows: list[Row]) -> list[Row]:
+    """Say on an ok skill or agent row for Grok which line of Grok's config.toml hides it,
+    and on the user's row in which project a file Grok borrows there takes its name first.
+    Nothing is said while Grok's config.toml can't be read."""
+    config: list[Mapping | None] = []
+    fields_by_file: dict[Path, dict] = {}
     out = []
     for r in rows:
         if (r.harness, r.state) == ("grok", "ok") and r.kind in ("agent", "skill"):
-            if config is None:
-                config = borrowed.read_config("grok") or {}
-            hidden = _grok_switch(r.kind, r.name, config)
-            if hidden:
-                r = replace(r, reason=f"{r.reason}. {hidden}" if r.reason else hidden)
+            if not config:
+                config.append(borrowed.read_config("grok"))
+            said = _grok_ok_reasons(plan, r, config[0], fields_by_file)
+            if said:
+                r = replace(r, reason=" ".join([f"{r.reason}." if r.reason else "", *said]).strip())
         out.append(r)
     return out
+
+
+def _grok_ok_reasons(plan: planner.Plan, r: Row, config: Mapping | None,
+                     fields_by_file: dict[Path, dict]) -> list[str]:
+    if config is None:
+        return []
+    hidden = _grok_switch(r.kind, r.name, config)
+    if hidden or r.scope != USER:
+        return [hidden] if hidden else []
+    own = Path(r.target) if r.target else None
+    said = [borrowed.grok_project_reason(r.kind, r.name, config, project=project,
+                                         root=Path(root), own=own, fields_by_file=fields_by_file)
+            for project, root in plan.roots.items()]
+    return [text for text in said if text]
 
 
 def _grok_switch(kind: str, name: str, config: Mapping) -> str:
@@ -819,7 +836,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
-    rows = _hidden_ok(_borrowed_off(plan, rows))
+    rows = _hidden_ok(plan, _borrowed_off(plan, rows))
     for name, res in plan.refused.items():
         if scope.sections() is not None and name not in scope.sections():
             continue

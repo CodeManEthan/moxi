@@ -202,20 +202,52 @@ def _grok_file_reasons(kind: str, name: str, config: Mapping, fields_by_file: di
     return [f"Grok still reads an agent of this name at {copy.file}. {advice}"]
 
 
+def grok_project_reason(kind: str, name: str, config: Mapping, *, project: str, root: Path,
+                        own: Path | None = None,
+                        fields_by_file: dict[Path, dict] | None = None) -> str:
+    """What the user's skill or agent row for Grok says of the project at `root`, or no text.
+
+    Grok takes a project's file before the user's. The sentence names `project` and the
+    file in a folder Grok borrows there that takes the name first, unless that file is
+    the user's placement `own` itself, reached through a link. `config` is Grok's, as
+    `read_config` gives it.
+    """
+    if kind not in ("agent", "skill") or (kind == "agent"
+                                          and not _grok_agent_enabled(name, config)):
+        return ""
+    fields_by_file = {} if fields_by_file is None else fields_by_file
+    copy = _find_grok_copy(kind, name, config, fields_by_file, root=root, project_only=True)
+    if copy is None or not copy.is_borrowed:
+        return ""
+    if own is not None:
+        own_file = own / copy.file.name if kind == "skill" else own
+        if os.path.realpath(own_file) == os.path.realpath(copy.file):
+            return ""
+    if kind == "skill":
+        return (f"In project {project}, Grok reads the skill of this name at {copy.file} "
+                "instead of this one when the project is trusted.")
+    return (f"In project {project}, Grok runs the raw Claude agent at {copy.file} instead of "
+            f"this one.{_grok_agent_warning(copy.fields)}")
+
+
 @dataclass(frozen=True)
 class _GrokCopy:
     file: Path
     fields: dict
     root: Path | None
+    #: The file stands in a folder Grok borrows, not in one of Grok's own.
+    is_borrowed: bool
     is_raw_agent: bool
 
 
-def _grok_locations(kind: str, config: Mapping, *,
-                    root: Path | None) -> Iterator[tuple[Path, Path | None, bool]]:
-    """Each directory in discovery order, with its project root and raw-agent flag."""
+def _grok_locations(kind: str, config: Mapping, *, root: Path | None,
+                    project_only: bool = False) -> Iterator[tuple[Path, Path | None, bool]]:
+    """Each directory in discovery order, with its project root and whether Grok borrows
+    it. With `project_only`, the directories of the project at `root` alone."""
     home = paths.home()
     subdir = takes.ROWS["grok"].place_dirs[kind]
-    for scope_root in (root, None) if root is not None else (None,):
+    scope_roots = (None,) if root is None else (root,) if project_only else (root, None)
+    for scope_root in scope_roots:
         own = [scope_root / ".grok" if scope_root is not None else hz.home("grok")]
         if scope_root is None and kind == "agent":
             # Grok also reads its default agent directory if GROK_HOME is elsewhere.
@@ -226,13 +258,14 @@ def _grok_locations(kind: str, config: Mapping, *,
         # directories in each scope, in the order of the table.
         for rule in _sources("grok", kind, project=scope_root is not None,
                              env=os.environ, config=config):
-            yield (scope_root or home) / rule.path.removeprefix("~/"), scope_root, kind == "agent"
+            yield (scope_root or home) / rule.path.removeprefix("~/"), scope_root, True
 
 
 def _find_grok_copy(kind: str, name: str, config: Mapping, fields_by_file: dict[Path, dict], *,
-                    root: Path | None) -> _GrokCopy | None:
+                    root: Path | None, project_only: bool = False) -> _GrokCopy | None:
     pattern = "*/SKILL.md" if kind == "skill" else f"*{convert.SOURCE_SUFFIX}"
-    for item_dir, scope_root, is_raw_agent in _grok_locations(kind, config, root=root):
+    for item_dir, scope_root, is_borrowed in _grok_locations(kind, config, root=root,
+                                                             project_only=project_only):
         for file in sorted(item_dir.glob(pattern)):
             fields = _frontmatter(file, fields_by_file)
             default_name = file.parent.name if kind == "skill" else None
@@ -240,7 +273,8 @@ def _find_grok_copy(kind: str, name: str, config: Mapping, fields_by_file: dict[
                 continue
             if kind == "skill" and not _skill_enabled("grok", config, name, file, root=scope_root):
                 continue
-            return _GrokCopy(file, fields, scope_root, is_raw_agent=is_raw_agent)
+            return _GrokCopy(file, fields, scope_root, is_borrowed=is_borrowed,
+                             is_raw_agent=is_borrowed and kind == "agent")
     return None
 
 
@@ -311,5 +345,5 @@ def _ignores(file: Path, part: str, *, root: Path | None) -> bool:
     return file.is_relative_to(path) or resolved_file.is_relative_to(resolved_path)
 
 
-__all__ = ["enabled", "file_reasons", "is_imported", "read_by", "read_config", "source_file",
-           "sources", "switch"]
+__all__ = ["enabled", "file_reasons", "grok_project_reason", "is_imported", "read_by",
+           "read_config", "source_file", "sources", "switch"]
