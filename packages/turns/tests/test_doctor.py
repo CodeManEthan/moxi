@@ -701,8 +701,8 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
     # A row asked only while its module is listed adds nothing while it is not.
     off = rows["start list: fleet"]
     assert off.state == "warn"
-    assert off.detail == ("fleet's start row is asked only while fleet is on start.order, "
-                          "and it is not, so it adds no start context")
+    assert off.detail == ("the start row of fleet is asked only while fleet is on "
+                          "start.order, and it is not, so it adds no start context")
     assert off.problem == ("A module's start context reaches no session because its "
                            "start row is asked only while the module is on the start list")
     assert off.fix_words == "Add fleet to start.order" and off.fix_command is None

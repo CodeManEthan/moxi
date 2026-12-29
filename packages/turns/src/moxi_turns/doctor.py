@@ -481,9 +481,9 @@ def _start_list(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
     for module, why in skipped:
         if why == listeners.SKIPPED_LISTED_ONLY:
             yield moxi_doctor.Row(MODULE, f"start list: {module}", "warn",
-                                  f"{module}'s start row is asked only while {module} is "
-                                  "on start.order, and it is not, so it adds no start "
-                                  "context",
+                                  f"the start row of {module} is asked only while "
+                                  f"{module} is on start.order, and it is not, so it adds "
+                                  "no start context",
                                   problem="A module's start context reaches no session "
                                   "because its start row is asked only while the module "
                                   "is on the start list",
