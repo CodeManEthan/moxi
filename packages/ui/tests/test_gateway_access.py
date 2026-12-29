@@ -22,8 +22,8 @@ pytest.importorskip("cryptography")
 
 from gateway_kit import HOST, KEPT, Authenticator, Clock, Phone, b64, unb64  # noqa: E402
 from moxi_ui.gateway import pairing  # noqa: E402
-from moxi_ui.gateway.access import (COOKIE, IDLE, LIMIT, MAX_AGE, PER_DEVICE,  # noqa: E402
-                                    signin_redirect)
+from moxi_ui.gateway.access import (COOKIE, ENDED_LIMIT, IDLE, LIMIT, MAX_AGE,  # noqa: E402
+                                    PER_DEVICE, signin_redirect)
 from moxi_ui.gateway.address import Kept  # noqa: E402
 from moxi_ui.gateway.devices import LIMIT as DEVICE_LIMIT  # noqa: E402
 from moxi_ui.gateway.devices import REMOVED_LIMIT, Devices, Removed, devices_path  # noqa: E402
@@ -292,6 +292,7 @@ def test_a_sign_in_begin_stores_nothing_and_a_finish_signs_in(phone):
     begun = phone.request("POST", "/api/signin/begin", {})
     options = begun.json()["options"]
     assert begun.status == 200 and options["rpId"] == HOST
+    assert begun.json() == {"options": options, "ended": None}
     assert options["allowCredentials"] == [] and options["userVerification"] == "required"
     assert phone.access.challenges.spent() == 0 and phone.access.pairings.live() == 0
     done = phone.request("POST", "/api/signin/finish",
@@ -433,6 +434,179 @@ def test_a_phone_paired_anew_after_its_removal_signs_in(phone):
     phone.pair(new, keep=False)
     assert phone.sign_in(new, keep=False).status == 200
     assert phone.sign_in(old).json() == {"reason": "removed"}
+
+
+# --- a session a revoke ended ---------------------------------------------------------
+
+
+def _ended(phone, **kwargs):
+    answer = phone.request("POST", "/api/signin/begin", {}, **kwargs)
+    assert answer.status == 200 and sorted(answer.json()) == ["ended", "options"]
+    return answer.json()["ended"]
+
+
+@pytest.mark.parametrize("passkey", [True, False])
+def test_begin_says_removed_for_a_session_the_desk_revoked(phone, passkey):
+    phone.pair(Authenticator() if passkey else None)
+    assert _ended(phone) is None
+    (device,) = Devices.of(phone.state_dir).all()
+    assert phone.access.revoke(device.id)
+    assert _ended(phone) == "removed"
+    # The cookie alone says it: begin is an open route and reads no key.
+    assert _ended(phone, key=False) == "removed"
+    assert _ended(phone, cookie=False) is None
+    assert phone.request("GET", "/m/fixture/api/read").status == 403
+
+
+def test_begin_says_removed_for_a_session_a_revoke_from_another_process_ended(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    assert Devices.of(phone.state_dir).revoke(device.id)
+    assert _ended(phone) is None  # The session is still live: nothing has ended it.
+    phone.access.tick()
+    assert _ended(phone) == "removed"
+
+
+def test_begin_says_removed_for_every_session_of_the_revoked_device_only(phone):
+    authenticator = Authenticator()
+    phone.pair(authenticator)
+    first = phone.cookie
+    phone.sign_in(authenticator)
+    second = phone.cookie
+    other = Phone.__new__(Phone)
+    other.__dict__.update(phone.__dict__)
+    other.pair(None, name="tablet")
+    device = Devices.of(phone.state_dir).by_credential(b64(authenticator.credential_id))
+    assert phone.access.revoke(device.id)
+    for cookie in (first, second):
+        phone.cookie = cookie
+        assert _ended(phone) == "removed"
+    assert _ended(other) is None and other.request("GET", "/m/fixture/api/read").status == 200
+
+
+def test_begin_says_nothing_for_an_aged_session_revoked_later(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    phone.clock.now += IDLE
+    assert phone.access.revoke(device.id)
+    assert _ended(phone) is None
+
+
+def test_begin_says_nothing_for_an_aged_session_whose_revoke_the_tick_finds(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    phone.clock.now += MAX_AGE
+    assert Devices.of(phone.state_dir).revoke(device.id)
+    phone.access.tick()
+    assert _ended(phone) is None
+
+
+def test_begin_says_nothing_for_a_signed_out_session_revoked_later(phone):
+    phone.pair(None)
+    cookie = phone.cookie
+    (device,) = Devices.of(phone.state_dir).all()
+    assert phone.request("POST", "/api/signout").status == 200
+    assert phone.access.revoke(device.id)
+    phone.access.tick()
+    phone.cookie = cookie
+    assert _ended(phone) is None
+
+
+def test_begin_says_nothing_for_a_session_of_a_stale_device(phone):
+    phone.pair(None)
+    phone.kept = Kept("r2.1", "gw2.example.test", 443, "cloudflare")
+    phone.access.tick()
+    phone.kept = KEPT
+    assert phone.request("GET", "/m/fixture/api/read").status == 403
+    assert _ended(phone) is None
+
+
+def test_begin_says_nothing_for_a_session_of_a_replaced_device(phone):
+    phone.pair(None)
+    cookie = phone.cookie
+    (old,) = Devices.of(phone.state_dir).all()
+    # The device goes stale in the file only, so its session is still live when a new
+    # pairing of the same name takes its place and the tick finds the device gone.
+    assert Devices.of(phone.state_dir).stale_of(HOST, "cloudflare") == [old.id]
+    phone.pair(None, keep=False)
+    (new,) = Devices.of(phone.state_dir).all()
+    assert new.id != old.id and phone.access.store.live() == 2
+    phone.access.tick()
+    assert phone.access.store.live() == 1
+    phone.cookie = cookie
+    assert _ended(phone) is None
+
+
+def test_begin_says_nothing_when_the_device_file_cant_be_read(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    path = devices_path(phone.state_dir)
+    data = json.loads(path.read_text())
+    data["removed"] = [{"device": device.id, "credential": None, "at": phone.clock.now}]
+    path.write_text(json.dumps(data)[:-1])
+    phone.access.tick()
+    assert phone.request("GET", "/m/fixture/api/read").status == 403
+    assert _ended(phone) is None
+
+
+def test_begin_says_nothing_for_a_cookie_no_session_ever_had(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    assert phone.access.revoke(device.id)
+    phone.cookie = "A" * 43
+    assert _ended(phone) is None
+    phone.cookie = "not a session id"
+    assert _ended(phone) is None
+
+
+def test_the_note_of_a_removed_session_lasts_as_long_as_a_session_may(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    assert phone.access.revoke(device.id)
+    phone.clock.now += MAX_AGE - 1
+    assert _ended(phone) == "removed"
+    phone.clock.now += 1
+    assert _ended(phone) is None
+    # The next note written drops the one that ended.
+    phone.pair(None, name="next")
+    assert phone.access.revoke(Devices.of(phone.state_dir).all()[0].id)
+    assert len(phone.access._removed) == 1
+
+
+def test_at_most_sixty_four_removed_sessions_are_remembered(phone):
+    cookies = []
+    for number in range(ENDED_LIMIT + 1):
+        phone.clock.now += 1
+        phone.pair(None, name=f"phone {number}")
+        cookies.append(phone.cookie)
+        assert phone.access.revoke(Devices.of(phone.state_dir).all()[0].id)
+    assert len(phone.access._removed) == ENDED_LIMIT
+    phone.cookie = cookies[0]
+    assert _ended(phone) is None
+    for cookie in (cookies[1], cookies[-1]):
+        phone.cookie = cookie
+        assert _ended(phone) == "removed"
+
+
+def test_a_removed_session_is_noted_before_its_watch_fires(phone):
+    phone.pair(None)
+    (device,) = Devices.of(phone.state_dir).all()
+    id_hash = hashlib.sha256(phone.cookie.encode("ascii")).hexdigest()
+    seen = []
+    phone.access.store.watch(id_hash, lambda: seen.append(_ended(phone)))
+    assert phone.access.revoke(device.id)
+    assert seen == ["removed"]
+
+
+def test_a_restarted_shell_says_removed_only_at_the_passkeys_tap(tmp_path):
+    first = Phone(tmp_path)
+    authenticator = Authenticator()
+    first.pair(authenticator)
+    assert first.access.revoke(Devices.of(first.state_dir).all()[0].id)
+    second = Phone(tmp_path, clock=first.clock)
+    second.cookie, second.key = first.cookie, first.key
+    assert _ended(second) is None
+    assert second.sign_in(authenticator).json() == {"reason": "removed"}
 
 
 # --- Rule (open routes) ---------------------------------------------------------------

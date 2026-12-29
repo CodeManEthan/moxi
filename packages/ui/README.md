@@ -885,6 +885,11 @@ of them is refused with `{"reason": "removed"}`, whether it was revoked in Setti
 no body. An older ui that writes the file drops that list, and a revoked phone is then
 refused like an unknown one.
 
+While the shell runs it also remembers which sessions a revoke ended, and tells the
+sign-in page so before any tap: `POST /api/signin/begin` answers `"ended": "removed"` to
+a request whose cookie names one of them. A session that ended another way, by its age,
+a sign-out, a changed address or a new pairing under the same name, gets `"ended": null`.
+
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
 shell's logon task starts it at every logon either way. Changing it never restarts a running

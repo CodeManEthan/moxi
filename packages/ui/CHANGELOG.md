@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The gateway's `POST /api/signin/begin` answers `ended` beside `options`: `"removed"`
+  when the request's cookie names a session that ended because its phone was revoked,
+  else null. The shell keeps that in memory only, so after a restart a revoked phone
+  learns it from its passkey's sign-in. `SessionStore.end_owners` takes `on_dropped`,
+  called with the `(id hash, owner)` pairs of the sessions it ended, and no longer
+  counts a session already past its age or idle limit.
 - A phone whose passkey was revoked is told so when it signs in: the gateway answers
   `POST /api/signin/finish` with a 403 and `{"reason": "removed"}`. It holds after a
   restart and for a revoke by `moxi ui gateway revoke`, because the gateway's device
