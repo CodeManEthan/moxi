@@ -36,7 +36,7 @@ TOOLS = {
     "subagent_spawn": ({"objective": "one", "task_name": "t", "subagent_type": "uk"}, "Agent",
                        {"objective": "one", "task_name": "t", "subagent_type": "uk"}),
     "monitor": ({"command": "tail -f log", "description": "d", "persistent": False,
-                 "timeout_ms": 9}, "Monitor",
+                 "timeout_ms": 9}, "Bash",
                 {"command": "tail -f log", "description": "d", "persistent": False,
                  "timeout": 9}),
     "read_skill": ({"name": "one"}, "Skill", {"name": "one"}),
@@ -142,10 +142,9 @@ def test_each_muse_tool_reaches_the_guard_in_claudes_terms(runner, own):
         assert seen["cwd"] == seen["_dir"] == str(cwd)
 
 
-@pytest.mark.parametrize("own", ["bash", "read_file", "write_file", "edit_file"])
+@pytest.mark.parametrize("own", ["read_file", "write_file", "edit_file"])
 def test_a_tool_whose_reach_is_ok_arrives_with_claudes_fields_alone(runner, own):
     start, cwd = runner
-    own = SHELL if own == "bash" else own
     raw, name, _ = TOOLS[own]
     found = reach("muse", {"event": "PreToolUse", "matcher": name}, platform="linux")
     assert not found.partly and not found.off
@@ -438,3 +437,119 @@ sys.exit(code)
     assert [name for name in loaded if name.startswith("moxi")] == [
         "moxi_loadout", "moxi_loadout.hook_calls", "moxi_loadout.hook_runner",
         "moxi_loadout.muse_calls"]
+
+
+@pytest.mark.parametrize("own", muse_calls.SHELLS["win32" if os.name == "nt" else "posix"])
+def test_a_hook_on_bash_refuses_each_shell_tool_or_its_row_says_it_doesnt(runner, own):
+    """Each of Muse's tools that runs or feeds a shell: a refusing guard on Bash refuses the
+    call, or the row of a hook on Bash names what doesn't reach it."""
+    start, cwd = runner
+    raw = TOOLS["monitor" if own == "monitor" else own if own in TOOLS else SHELL][0]
+    if own.endswith("_input"):
+        raw = {"session_id": "s", "chars": "rm -rf x\n"}
+    _, out, got = start(muse_call(own, raw, cwd), matcher="Bash", code=2, stderr="no")
+    refused = out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+    platform = "win32" if os.name == "nt" else "linux"
+    said = reach("muse", {"event": "PreToolUse", "matcher": "Bash"}, platform=platform).partly
+    if own.endswith("_input"):
+        assert not refused and not got
+        assert muse_calls.TYPED in said
+    else:
+        assert refused, own
+        assert got[0]["tool_name"] == "Bash"
+        assert "chars" not in got[0]["tool_input"]
+
+
+def test_monitor_goes_to_a_hook_on_bash_with_its_command(runner):
+    start, cwd = runner
+    raw, _, fields = TOOLS["monitor"]
+    _, out, [seen] = start(muse_call("monitor", raw, cwd), matcher="Bash")
+    assert out == {}
+    assert seen["tool_name"] == "Bash" and seen["tool_input"] == fields
+    _, _, [seen] = start(muse_call("monitor", raw, cwd), matcher="Monitor")
+    assert seen["tool_name"] == "Monitor"
+
+
+def test_typed_text_reaches_a_hook_with_no_matcher_under_muses_name(runner):
+    start, cwd = runner
+    own = muse_calls.SHELLS["win32" if os.name == "nt" else "posix"][2]
+    _, _, [seen] = start(muse_call(own, {"session_id": "s", "chars": "y\n"}, cwd))
+    assert seen["tool_name"] == own
+    assert "command" not in seen["tool_input"]
+
+
+def test_a_shell_call_whose_work_dir_is_gone_runs_the_guard_in_the_session_dir(runner):
+    start, cwd = runner
+    gone = cwd / "gone"
+    raw = dict(TOOLS[SHELL][0], workdir=str(gone))
+    _, out, [seen] = start(muse_call(SHELL, raw, cwd), code=2, stderr="no")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert seen["_dir"] == str(cwd)
+    assert seen["cwd"] == str(gone)
+
+
+def test_a_session_dir_that_is_gone_runs_the_guard_in_the_runner_dir(runner, tmp_path):
+    start, _ = runner
+    gone = tmp_path / "gone session"
+    raw = dict(TOOLS[SHELL][0], workdir=str(gone / "SUB"))
+    _, out, [seen] = start(muse_call(SHELL, raw, gone), code=2, stderr="no")
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert seen["_dir"] == os.getcwd()
+    assert seen["cwd"] == str(gone / "SUB")
+
+
+def test_a_long_network_path_keeps_its_two_backslashes():
+    assert hook_runner._muse_long("\\\\?\\UNC\\server\\share\\p") == (
+        "\\\\server\\share\\p")
+    assert hook_runner._muse_long("\\\\?\\unc\\server\\share") == "\\\\server\\share"
+
+
+_DENIED = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                  "permissionDecisionReason": "no"}}
+
+
+@pytest.mark.parametrize("answer", [
+    {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no",
+                            "updatedInput": {"command": "echo two"}}},
+    {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                            "permissionDecisionReason": "no", "additionalContext": "c"},
+     "systemMessage": "s"},
+    {"decision": "block", "reason": "no"},
+])
+def test_a_refusal_goes_to_muse_in_one_form_alone(runner, answer):
+    start, cwd = runner
+    _, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd), answer=json.dumps(answer))
+    assert out == _DENIED
+
+
+@pytest.mark.parametrize("answer, code", [("", 2), (_pre("deny"), 0),
+                                          (json.dumps({"decision": "block"}), 0)])
+def test_a_refusal_without_words_gets_a_sentence(runner, answer, code):
+    start, cwd = runner
+    _, out, _ = start(muse_call(SHELL, TOOLS[SHELL][0], cwd), answer=answer, code=code)
+    specific = out["hookSpecificOutput"]
+    assert specific["permissionDecision"] == "deny"
+    assert specific["permissionDecisionReason"] == (
+        "A hook refused the call without giving a reason")
+
+
+def _permission(decision):
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                              "decision": decision}})
+
+
+def test_permission_request_allow_with_a_changed_input_is_left_out(runner):
+    start, cwd = runner
+    body = muse_call(SHELL, TOOLS[SHELL][0], cwd, event="PermissionRequest")
+    answer = _permission({"behavior": "allow", "updatedInput": {"command": "echo two"}})
+    proc, out, got = start(body, event="PermissionRequest", answer=answer)
+    assert proc.returncode == 0 and got
+    assert out == {}
+
+
+def test_permission_request_deny_goes_on_as_it_is(runner):
+    start, cwd = runner
+    body = muse_call(SHELL, TOOLS[SHELL][0], cwd, event="PermissionRequest")
+    decision = {"behavior": "deny", "message": "no"}
+    _, out, _ = start(body, event="PermissionRequest", answer=_permission(decision))
+    assert out == json.loads(_permission(decision))

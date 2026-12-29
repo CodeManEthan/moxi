@@ -21,6 +21,8 @@ SHELLS = {
     "posix": ("bash", "monitor", "bash_input"),
     "win32": ("powershell", "monitor", "powershell_input"),
 }
+#: What a guard on Claude's shell doesn't get in Muse on any system.
+TYPED = "Text typed into a shell that is already running doesn't reach it"
 #: The prefix Muse puts before a shell call's folder on Windows.
 LONG_PATH = "\\\\?\\"
 
@@ -61,7 +63,7 @@ CALLS: dict[str, MuseCall] = {
                           claude_only=("replace_all",)),
     "edit_memory": MuseCall(),
     "get_goal": MuseCall(),
-    "monitor": MuseCall("Monitor", gap=_UNSHOWN.format("Monitor"), **_SHELL),
+    "monitor": MuseCall("Bash", "Monitor", gap=_UNSHOWN.format("Monitor"), **_SHELL),
     "nothing_to_do": MuseCall(),
     "powershell": MuseCall("Bash", "PowerShell", hits=("Bash", "PowerShell"), **_SHELL),
     "powershell_input": MuseCall(),
@@ -149,5 +151,5 @@ def mcp_names(own: str, servers: dict[str, str] | None = None) -> tuple[str, ...
 
 
 __all__ = ["CALLS", "EVENTS", "EVENT_RENAMES", "EVENT_VALUES", "LONG_PATH", "NO_HOOK",
-           "OFF_EVENTS", "REVIEWER_TOOL", "SHELLS", "SUBAGENT_FIELD", "SUBAGENT_ID", "MuseCall",
-           "mcp_names"]
+           "OFF_EVENTS", "REVIEWER_TOOL", "SHELLS", "SUBAGENT_FIELD", "SUBAGENT_ID", "TYPED",
+           "MuseCall", "mcp_names"]

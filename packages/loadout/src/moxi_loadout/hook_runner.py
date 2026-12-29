@@ -552,9 +552,16 @@ _ABSENT = object()
 
 
 def _muse_long(path: str) -> str:
+    """`path` without the long-path prefix Muse puts before it on Windows; a network path
+    keeps its two backslashes."""
     from moxi_loadout.muse_calls import LONG_PATH
 
-    return path[len(LONG_PATH):] if path.startswith(LONG_PATH) else path
+    if not path.startswith(LONG_PATH):
+        return path
+    path = path[len(LONG_PATH):]
+    if path[:4].upper() == "UNC\\":
+        return "\\\\" + path[4:]
+    return path
 
 
 def _muse_inputs(payload: dict, finders: list, cwd: str, servers: dict):
@@ -660,15 +667,17 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         try:
             if remaining_s <= 0:
                 raise TimeoutExpired(argv, timeout_s)
-            result = _run_command(argv, json.dumps(call).encode("utf-8"), call_dir, env,
-                                  remaining_s)
+            result = _run_command(argv, json.dumps(call).encode("utf-8"),
+                                  _start_dir(call_dir, cwd), env, remaining_s)
         except (OSError, SubprocessError):
             if asked is not None or changed:
                 raise Refuse("The hook gave an answer that limits the call and then failed "
                              "on another part of it") from None
             raise
         part = _answer(event, *result, None)
-        if part.get("decision") == "block" or part.get("continue") is False:
+        if part.get("decision") == "block":
+            return _muse_refusal(event, part.get("reason"))
+        if part.get("continue") is False:
             return part
         if event != "PreToolUse":
             last = part or last
@@ -677,7 +686,7 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         specific = specific if isinstance(specific, dict) else {}
         decision = specific.get("permissionDecision")
         if decision == "deny":
-            return part
+            return _muse_refusal(event, specific.get("permissionDecisionReason"))
         if decision == "defer":
             raise Refuse("The hook deferred its decision, and Muse would let the call proceed")
         if decision == "ask" and asked is None:
@@ -704,6 +713,27 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
     if changed:
         specific["updatedInput"] = _muse_rewrite(inputs[0].raw, inputs[0].call, changed)
     return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
+
+
+def _start_dir(call_dir: str, cwd: str) -> str | None:
+    """The folder a guard starts in: the call's, else the session's, else the runner's own,
+    so that a folder that is gone never keeps a guard from starting."""
+    for start_dir in (call_dir, cwd):
+        if os.path.isdir(start_dir):
+            return start_dir
+    return None
+
+
+_REFUSED = "A hook refused the call without giving a reason"
+
+
+def _muse_refusal(event: str, reason) -> dict:
+    """A refusal in the one form Muse was shown to take, with a reason that is never empty."""
+    if not isinstance(reason, str):
+        reason = ""
+    if event == "PreToolUse" and not reason.strip():
+        reason = _REFUSED
+    return _denied(event, reason)
 
 
 def _muse_rewrite(raw: dict, call, changed: dict) -> dict:
@@ -733,6 +763,8 @@ def _muse_limits(event: str, answer: dict, payload: dict) -> dict:
     reason = answer.get("stopReason") or "The hook stopped the session"
     if event == "UserPromptSubmit" and stopped and answer.get("decision") != "block":
         return {"decision": "block", "reason": reason}
+    if event == "PermissionRequest":
+        return _muse_permission(answer)
     if event != "PreToolUse":
         return answer
     if stopped:
@@ -747,6 +779,23 @@ def _muse_limits(event: str, answer: dict, payload: dict) -> dict:
     if specific.get("permissionDecision") == "allow" and specific.get("additionalContext"):
         specific.pop("permissionDecision")
         specific.pop("permissionDecisionReason", None)
+    return answer
+
+
+def _muse_permission(answer: dict) -> dict:
+    """A PermissionRequest answer without an `allow` that changes the input: the change
+    stands in Claude's names, and an `allow` holds in Muse where a hook asked, so the whole
+    decision is left out and the approval stays due."""
+    specific = answer.get("hookSpecificOutput")
+    if not isinstance(specific, dict):
+        return answer
+    decision = specific.get("decision")
+    if (isinstance(decision, dict) and decision.get("behavior") == "allow"
+            and "updatedInput" in decision):
+        specific = {key: value for key, value in specific.items() if key != "decision"}
+        answer = dict(answer, hookSpecificOutput=specific)
+        if set(specific) <= {"hookEventName"}:
+            answer.pop("hookSpecificOutput")
     return answer
 
 

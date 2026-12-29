@@ -7,6 +7,7 @@ import re
 
 import pytest
 
+from moxi_loadout import muse_calls
 from moxi_loadout.hook_reach import Reach, reach
 
 RUNNING = "text typed into a shell that is already running doesn't reach it"
@@ -390,10 +391,21 @@ def muse(matcher: str | None = None, event: str = "PreToolUse", platform: str = 
                  platform=platform)
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin"])
-@pytest.mark.parametrize("matcher", ["Bash", "Read", "Write", "Edit", "Read|Write|Edit|Bash"])
-def test_muse_shell_and_file_tools_hold_before_a_call(matcher, platform):
+@pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])
+@pytest.mark.parametrize("matcher", ["Read", "Write", "Edit", "Read|Write|Edit"])
+def test_muse_file_tools_hold_before_a_call(matcher, platform):
     assert muse(matcher, platform=platform) == Reach()
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("matcher", ["Bash", "Read|Write|Edit|Bash", "Bash|Monitor"])
+def test_muse_shell_misses_typed_text_on_every_system(matcher, platform):
+    assert muse(matcher, platform=platform).partly.startswith(muse_calls.TYPED)
+
+
+def test_muse_shell_hook_with_no_matcher_gets_typed_text_under_muses_name():
+    assert muse_calls.TYPED not in muse("").partly
+    assert muse_calls.TYPED not in muse("Bash|bash_input").partly
 
 
 @pytest.mark.parametrize("matcher, partly", [
@@ -418,8 +430,20 @@ def test_muse_todo_write_alone_is_off():
 
 
 def test_muse_shell_on_windows_is_powershell():
-    assert muse("Bash", platform="win32").partly == "Muse sends PowerShell commands to the hook"
+    assert muse("Bash", platform="win32").partly == (
+        f"Muse sends PowerShell commands to the hook. {muse_calls.TYPED}")
     assert muse("Read|Write|Edit", platform="win32") == Reach()
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_muse_monitor_reaches_a_hook_on_bash(platform):
+    """Claude runs a Bash hook on Monitor's commands too: the shell's reach says nothing of
+    the monitor, since the runner hands it over as Bash."""
+    assert "Monitor" not in muse("Bash", platform=platform).partly
+    assert "Monitor" in muse_calls.CALLS["monitor"].matching(
+        "monitor", lambda name: name == "Monitor")
+    assert muse_calls.CALLS["monitor"].matching("monitor", lambda name: name == "Bash") == (
+        "Bash",)
 
 
 @pytest.mark.parametrize("event, matcher, state", [
