@@ -263,6 +263,9 @@ every other refusal and comms' `unknown` end the send.
   `Agent`, `Owner` and `RosterRow` carry both lists, read from the claim files.
 * `CODEX_RESUME`: True when the Codex wrapper, `moxi comms codex --name N`, takes
   `--resume THREAD_ID`; a comms without it has no resume.
+* `CODEX_INSTRUCTIONS_FILE`: True when the Codex wrapper, `moxi comms codex --name N`,
+  takes `--instructions-file F` and joins F's text after its own in the thread's
+  developer instructions; a comms without it takes no file from its caller.
 * `TERMINAL_WRAPPER` (interface 10): True when `moxi comms terminal` takes `--harness`,
   `--name`, scope and director flags and the tool's command line after `--`, and starts
   the tool in the person's own terminal through turns' terminal host. Which tools that
@@ -382,6 +385,10 @@ INTERFACE = 15
 
 #: The Codex wrapper takes `--resume THREAD_ID` (with `--name`) and reports a resume.
 CODEX_RESUME = True
+
+#: The Codex wrapper takes `--instructions-file F` (with `--name`): the caller's text,
+#: after layer one in the thread's developer instructions.
+CODEX_INSTRUCTIONS_FILE = True
 
 #: `moxi comms terminal` takes `--harness`, `--name`, scope and director flags and the
 #: tool's command line after `--` (interface 10).
@@ -1649,7 +1656,7 @@ __all__ = [
     "delivered_messages",
     "ring_chat",
     "RINGING_STATES",
-    "Recipient", "Refusal", "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER",
+    "Recipient", "Refusal", "CODEX_INSTRUCTIONS_FILE", "CODEX_RESUME", "ACP_WRAPPER_FLAGS", "TERMINAL_WRAPPER",
     "WRAPPERS",
     "ENDS_ON_BIND_TIMEOUT", "BIND_WAIT",
     "HEADLESS", "parse_exit", "OUTCOMES", "DELIVERIES", "EXIT_CODES", "POSTURES", "ClaimServer", "attributed",

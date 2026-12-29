@@ -85,7 +85,9 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     `steered_by = director` gets that row's warning (`common.steering_warning`); one that
     chose `comms_tools` under a comms wrapper that takes no comms tools gets that row's
     (`common.tools_warning`). A fleet lead gets its text with the seat's instructions
-    where the composer carries them separately from the start text."""
+    where the composer carries them separately from the start text. A Codex host
+    launch's instructions file holds the seat's instructions alone, so it does not count
+    as a file that carries the writing rules: the seat listener's row gives those."""
     harness = values.get("harness") or "claude"
     fleet_warning = None
     if values.get("lead_fleet") is True:
@@ -113,7 +115,8 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
             composition, warnings=(*composition.warnings, warning))
     if ctx.writing_main is not None:
         carries_file = (composition.prompt_file is not None
-                        or composition.instructions_file is not None)
+                        or (composition.instructions_file is not None
+                            and not composition.values.get(common.INSTRUCTIONS_HOSTED)))
         given = carries_file and ctx.writing_body is not None
         composition = dataclasses.replace(
             composition, expects_writing_main=given,
@@ -141,6 +144,8 @@ def _carries_fleet_instructions(harness: str, values: Mapping[str, object],
                                          turns="turns" in ctx.modules,
                                          host_available=bool(ctx.host))
         return hosted
+    if harness == codex.HARNESS:
+        return codex.carries_instructions(values, ctx)
     return harness in ADDITIONS
 
 
@@ -449,6 +454,8 @@ def context(values: Mapping[str, object], *, request_id: str,
                    comms_codex=codex_comms and presets.comms_codex(),
                    comms_codex_resume=(codex_comms and bool((replay or {}).get("resume"))
                                        and presets.comms_codex_resume()),
+                   comms_codex_instructions=(codex_comms
+                                             and presets.comms_codex_instructions()),
                    comms_headless=comms and harness in presets.comms_headless(comms_api),
                    comms_has_policy=comms and presets.comms_has_policy(comms_api),
                    comms_steered_by=(presets.comms_steered_by(comms_api) if comms

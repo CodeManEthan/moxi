@@ -146,10 +146,14 @@ def test_a_claude_or_pi_seat_text_is_the_run_file_the_launch_writes(rig, harness
 @pytest.mark.parametrize("typed", [{}, {"identity": "worker", "scope": "acme"},
                                    {"instructions": "Build it.", "posture": "go"}])
 def test_a_codex_host_seat_text_is_the_start_rows(rig, held, typed):
+    """The start row's part is what the row gives. A seat with instructions gave them
+    to the host, so they are a part of their own on the `launch` route, never cut."""
     request = launch_request(rig, "codex", **typed)
     composition = api.preview(request)
     assert composition.mode == "host"
-    part = parts_of(request, composition)["its name and instructions"]
+    parts = parts_of(request, composition)
+    hosted = "instructions" in typed
+    part = parts[start_preview.NAME_NOTE if hosted else start_preview.SEAT_NOTE]
     conn = store.connect()
     try:
         row = row_of(composition, conn)
@@ -157,19 +161,46 @@ def test_a_codex_host_seat_text_is_the_start_rows(rig, held, typed):
         conn.close()
     assert part.route == "start-list"
     assert part.text == listen_codex.answer(start_event(row))
+    if hosted:
+        own = parts[start_preview.HOSTED_NOTE]
+        assert (own.route, own.text) == ("launch", "Build it.\n")
+        assert "Build it." not in part.text
+    else:
+        assert start_preview.HOSTED_NOTE not in parts
 
 
-def test_a_codex_seat_with_a_file_of_instructions_reads_it_as_the_start_does(rig, held):
+def test_a_codex_seat_with_a_file_of_instructions_reads_it_at_the_launch(rig, held):
     brief = rig.tmp / "seat.md"
     brief.write_text("From the file.\n", encoding="utf-8")
     request = launch_request(rig, "codex", instructions_file=str(brief))
     composition = api.preview(request)
-    part = parts_of(request, composition)["its name and instructions"]
+    parts = parts_of(request, composition)
     conn = store.connect()
     try:
         row = row_of(composition, conn)
     finally:
         conn.close()
+    assert parts[start_preview.HOSTED_NOTE].text == "From the file.\n"
+    assert parts[start_preview.NAME_NOTE].text == listen_codex.answer(start_event(row))
+    assert "From the file." not in parts[start_preview.NAME_NOTE].text
+
+
+def test_a_codex_seat_whose_comms_takes_no_file_reads_it_as_the_start_does(
+        rig, held, monkeypatch):
+    monkeypatch.setattr(presets, "comms_codex_instructions", lambda: False)
+    brief = rig.tmp / "seat.md"
+    brief.write_text("From the file.\n", encoding="utf-8")
+    request = launch_request(rig, "codex", instructions_file=str(brief),
+                             identity="worker", scope="acme")
+    composition = api.preview(request)
+    parts = parts_of(request, composition)
+    part = parts[start_preview.SEAT_NOTE]
+    conn = store.connect()
+    try:
+        row = row_of(composition, conn)
+    finally:
+        conn.close()
+    assert start_preview.HOSTED_NOTE not in parts and start_preview.NAME_NOTE not in parts
     assert part.text.endswith("From the file.") and part.text == listen_codex.answer(
         start_event(row))
 
@@ -296,9 +327,12 @@ def test_codex_previews_the_kept_answer_and_records_what_it_gives_at_each_start(
     request = launch_request(rig, "codex", writing_skill=str(main.parent),
                              instructions="Follow the brief.")
     composition = api.preview(request)
-    part = parts_of(request, composition)["its name and instructions"]
+    parts = parts_of(request, composition)
+    part = parts[start_preview.NAME_NOTE]
     assert part.kept
-    assert "Follow the brief.\n\nWhole writing page." in part.text
+    # The instructions went to the host; the row keeps the block and the writing page.
+    assert parts[start_preview.HOSTED_NOTE].text == "Follow the brief.\n"
+    assert "Follow the brief." not in part.text and "Whole writing page." in part.text
     with closing(store.connect()) as conn:
         row = row_of(composition, conn)
         assert row.values[skills.WRITING_GIVEN] is False
@@ -306,7 +340,7 @@ def test_codex_previews_the_kept_answer_and_records_what_it_gives_at_each_start(
         assert store.get(conn, row.request_id).values[skills.WRITING_GIVEN] is True
         main.write_text("x" * 6_001, encoding="utf-8")
         [answer] = listen_codex.answer(start_event(row))
-        assert "Follow the brief." in answer.text and str(main) in answer.text
+        assert "Follow the brief." not in answer.text and str(main) in answer.text
         assert "xx" not in answer.text
         assert store.get(conn, row.request_id).values[skills.WRITING_GIVEN] is False
 
@@ -328,12 +362,16 @@ def test_codex_preserves_the_childs_kept_text_and_the_seats_share(rig, monkeypat
     other_chars = sum(entry.share for entry in got.start_plan.entries if entry.name != "launcher")
     assert f"writes in my name: Codex has {other_chars:,} characters for other start entries." \
         in got.warnings
-    child_text = "c" * 700
+    # The seat's 240 characters are no longer in the row, so the child's text is that
+    # much longer (with the blank line that joined them) for the page still not to fit.
+    child_text = "c" * 942
     child = children.Child("helper", {"name": "helper", "parent_instructions": child_text},
                            children.USER)
     monkeypatch.setattr(presets, "_children_on", lambda *args, **kw: (child,))
     got = api.preview(request)
-    assert "s" * 240 in got.writing_start and str(main) in got.writing_start
+    # The seat's instructions went to the host; the row keeps the block and the rules.
+    assert got.instructions_file.text == "s" * 240 + "\n"
+    assert "s" * 240 not in got.writing_start and str(main) in got.writing_start
     assert "w" * 1_800 not in got.writing_start
     assert any("doesn't fit" in line and str(main) in line for line in got.warnings)
     entry = next(entry for entry in got.start_plan.entries if entry.name == "launcher")

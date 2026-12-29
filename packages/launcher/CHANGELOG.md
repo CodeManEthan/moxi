@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Under turns' Codex host, a Codex seat's instructions now travel as the thread's
+  developer instructions instead of in its start context, so they are no longer cut
+  there. This holds for every Codex seat, with or without a comms name; one with a
+  comms name needs a comms whose Codex wrapper takes `--instructions-file`, and is as
+  before with an older one. The start context keeps the identity block and the launch
+  lines. The instructions are read at launch, relaunch and resume, no longer at every
+  start and clear. `presets check` no longer warns such a seat at 4,500 characters.
+  With `lead_fleet` on, a Codex seat gets fleet's whole text the same way.
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes

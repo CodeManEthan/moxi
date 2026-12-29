@@ -25,10 +25,11 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
     exec         codex exec <prompt> -c check_for_update_on_startup=false -C <cwd>
                    [-m M] -s <S> [--skip-git-repo-check] [other rows] [extra flags]
     host         moxi-turns-codex-host --cwd <cwd> [--model M] --sandbox <S>
-                   [--option ...] [extra flags] [--no-window]
+                   [--option ...] [--instructions-file F] [extra flags] [--no-window]
     host, comms  moxi comms codex --name N [--scope S] [--director D ...]
                    [--no-policy-directors] [--steered-by WHO] [--lead=NAME]
                    [--comms-tools] [--model M] --sandbox <S> [--option ...]
+                   [--instructions-file F]
                    [--headless [--exit W ...] --brief <first turn>]
 
 `--steered-by` and `--lead` are who may steer the session and its lead, and
@@ -36,10 +37,24 @@ on `--brief`, and is refused where comms' wrapper takes no headless flags
 wrapper takes them (`common.wrapper_words`).
 
 The host runs with its window (a headless launch's without one: `--no-window`, or comms'
-wrapper starts it so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and instructions from
+wrapper starts it so), and applies turns' launch additions itself; the launcher passes none. A Codex session under the host gets its identity block and launch lines from
 the launcher's `start` listener, never on the argv. Without turns, or in `exec` mode, it
 gets neither, and a seat with instructions says so in one warning line; the posture line
 then goes on the opening prompt's second line.
+
+**The seat's instructions** (`carries_instructions`). Under the host they travel as the
+thread's developer instructions, the channel the host's `--instructions-file` fills: the
+composer puts them (fleet's text first, for a fleet lead) in the launch's run file
+`<runs>/<request id>.codex.md`, which the launch writes before the start, and names it
+on the host's line. A launch with a comms name gives the file to comms' wrapper, which
+writes its own text first and this file's after it. The launch then records
+`instructions_hosted` (`common.INSTRUCTIONS_HOSTED`), and the `start` listener leaves
+the instructions out of its row for it. Where comms' wrapper takes no such file
+(`Context.comms_codex_instructions` false) a launch with a comms name passes none, and
+its instructions stay in the listener's row. Every compose records the value or takes it
+out of the values it was given, so a replay of a stored launch never keeps an earlier
+launch's: its instructions are always in exactly one of the two places. A launch with no
+instructions passes no file and records nothing.
 
 In `host` mode `add_dir` and `trust_cwd` are `--option` items whose key is a TOML dotted
 key: `projects."<cwd>".trust_level` and `sandbox_workspace_write.writable_roots`; and
@@ -138,7 +153,7 @@ from moxi import harnesses as harness_table
 
 from .. import catalog, codex_trust, skills
 from . import common
-from .common import Composition, Context, NoBrief, NotYet
+from .common import Composition, Context, NoBrief, NotYet, PromptFile
 
 HARNESS = "codex"
 #: The rows in the order they are composed, per mode.
@@ -405,6 +420,22 @@ def mode(values: Mapping[str, object], ctx: Context) -> tuple[str, tuple[str, ..
     return "interactive", ()
 
 
+def carries_instructions(values: Mapping[str, object], ctx: Context) -> bool:
+    """Whether a Codex launch of `values` gives its seat's instructions to turns' host as
+    the thread's developer instructions: it runs in `host` mode, and with a comms name
+    comms' wrapper takes the file (`Context.comms_codex_instructions`). False for a
+    launch the composer refuses."""
+    try:
+        mode_, _ = mode(common.with_defaults(HARNESS, values), ctx)
+    except (catalog.Refused, ValueError):
+        return False
+    return _hosts_instructions(mode_, comms_identity(values, ctx), ctx)
+
+
+def _hosts_instructions(mode_: str, identity: str | None, ctx: Context) -> bool:
+    return mode_ == "host" and (not identity or ctx.comms_codex_instructions)
+
+
 def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     """Compose one Codex launch. Pure: reads only `values` and `ctx`."""
     values = common.with_defaults(HARNESS, values)
@@ -497,16 +528,26 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     if ctx.fork_of:
         flags += ["--fork", str(ctx.fork_of)]
 
+    instructions_file: PromptFile | None = None
+    if (_hosts_instructions(mode_, identity, ctx) and ctx.instructions
+            and ctx.instructions.strip()):
+        instructions_file = PromptFile(
+            common.codex_instructions_path(ctx.runs_dir, ctx.request_id),
+            ctx.instructions.strip() + "\n")
+    told = ([] if instructions_file is None
+            else ["--instructions-file", instructions_file.path])
+
     if identity:
         argv = [ctx.moxi, "comms", HARNESS, "--name", identity]
         if scope:
             argv += ["--scope", scope]
         argv += common.wrapper_words(values, ctx, wrapper=HARNESS)
-        argv += flags
+        argv += flags + told
         if headless:
             argv += common.headless_words(values, str(prompt))
     elif host:
-        argv = [str(ctx.host)] + flags + extra + (["--no-window"] if windowless else [])
+        argv = ([str(ctx.host)] + flags + told + extra
+                + (["--no-window"] if windowless else []))
     else:
         argv = [HARNESS] + (["exec"] if mode_ == "exec" else []) + (
             [prompt] if prompt is not None else []) + flags + extra
@@ -520,6 +561,11 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
                         granted=common.commands(values),
                         options=ctx.options(values))
     recorded = common.recorded(HARNESS, values, mode_, not_applied)
+    # Set or taken out at every compose: a replayed launch's values may hold an earlier
+    # launch's, and the listener's row gives the instructions exactly when it is absent.
+    recorded.pop(common.INSTRUCTIONS_HOSTED, None)
+    if instructions_file is not None:
+        recorded[common.INSTRUCTIONS_HOSTED] = True
     if trust is not None:
         recorded[TRUST] = trust.recorded()
     if skills_hash is not None:
@@ -529,7 +575,7 @@ def compose(values: Mapping[str, object], ctx: Context) -> Composition:
     return Composition(harness=HARNESS, mode=mode_,
                        target=str(values.get("target") or "terminal"), argv=tuple(argv),
                        env=env, values=recorded, prompt=prompt, first=first,
-                       brief=ctx.brief,
+                       brief=ctx.brief, instructions_file=instructions_file,
                        not_applied=not_applied, warnings=tuple(warnings),
                        compaction_controlled=not ctx.compaction_enabled,
                        skills_hash=skills_hash)
@@ -807,6 +853,7 @@ __all__ = [
     "NotCarried",
     "UserConfig",
     "cache_row_problem",
+    "carries_instructions",
     "comms_identity",
     "compose",
     "context_window",

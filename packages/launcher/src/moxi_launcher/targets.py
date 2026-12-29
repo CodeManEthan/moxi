@@ -136,7 +136,7 @@ from moxi.paths import Layout
 
 from . import catalog, first, identity, scratch, seed, skills, slots, startup, store
 from .compose import Composition
-from .compose.common import SETTINGS_SUFFIX
+from .compose.common import CODEX_INSTRUCTIONS_SUFFIX, SETTINGS_SUFFIX
 from .compose.plain import BRIEF_SUFFIX
 from .compose.plain import TERMINAL_WRAPPER
 
@@ -158,7 +158,7 @@ REQUEST_FILE = ".request.json"
 TURN_RESULT_FILE = ".turn.json"
 #: The suffixes of a launch's run files, after its request id.
 RUN_FILES = (".log", ".prompt.md", SETTINGS_SUFFIX, REQUEST_FILE, BRIEF_SUFFIX,
-             TURN_RESULT_FILE)
+             TURN_RESULT_FILE, CODEX_INSTRUCTIONS_SUFFIX)
 #: Reasons a row ends `failed` with when a start fails outright (exit 1).
 SPAWN_FAILED = "spawn-failed"
 NO_DELIVERER = "no-deliverer"

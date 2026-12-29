@@ -100,7 +100,9 @@ PLACE = ("cwd", "project", "scratch", "inbox", HOME)
 #: The catalog rows of `PLACE`: every place but a seat's `home`.
 PLACE_ROWS = tuple(key for key in PLACE if key != HOME)
 #: The launcher's share of Codex's start context, in characters. A Codex seat whose
-#: identity block and instructions pass it is warned about at check. turns gives the
+#: identity block and instructions pass it is warned about at check, where its
+#: instructions travel in the start context (`_codex_instructions_hosted` false). turns
+#: gives the
 #: modules that answer at a Codex session's start 9000 characters between them, an even
 #: share each, and comms answers there too, so the launcher counts on half.
 CODEX_START_CEILING = 4500
@@ -1411,7 +1413,8 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                         f"{harness}'s role files",
                                         "add the role's file to the harness's agents folder, "
                                         "or fix the name", "no-role", ERROR, codes.REFUSED))
-    if harness == "codex" and text is not None:
+    if harness == "codex" and text is not None and not _codex_instructions_hosted(
+            values, avail):
         size = _codex_start_size(values, defaults, root, text, avail, env)
         if size > CODEX_START_CEILING:
             problems.append(Problem(where, "instructions", f"the identity block and "
@@ -1421,6 +1424,17 @@ def _check_deep(preset: Preset, values: Mapping[str, object],
                                     "cuts what passes and marks the cut", "too-long",
                                     WARNING))
     return problems
+
+
+def _codex_instructions_hosted(values, avail) -> bool:
+    """Whether a Codex seat's instructions travel as the thread's developer instructions
+    here, outside the start context: turns' Codex host can start, and a seat with a comms
+    name has a comms whose wrapper takes the file (`comms_codex_instructions`). The
+    composer decides again at each launch (`compose.codex.carries_instructions`)."""
+    if not avail("turns") or codex_host() is None:
+        return False
+    named = bool(values.get("identity")) and avail("comms")
+    return not named or comms_codex_instructions()
 
 
 def _codex_start_size(values, defaults, root, text, avail, env) -> int:
@@ -3658,6 +3672,16 @@ def comms_codex_resume() -> bool:
     return api is not None and bool(getattr(api, "CODEX_RESUME", False))
 
 
+def comms_codex_instructions() -> bool:
+    """Whether comms' Codex wrapper takes its caller's instructions file
+    (`moxi comms codex --name N --instructions-file F`) and joins F's text after its own
+    in the thread's developer instructions: its API says so with
+    `CODEX_INSTRUCTIONS_FILE` set true. An older comms has no such constant, and its
+    wrapper takes no file."""
+    api = comms_api()
+    return api is not None and bool(getattr(api, "CODEX_INSTRUCTIONS_FILE", False))
+
+
 def comms_bind_wait(api: object | None) -> float | None:
     """How long, in seconds, comms' wrappers wait for their adapter to bind the name:
     `BIND_WAIT` in comms' API, the longest of their waits. None with no comms, or from a
@@ -4426,6 +4450,7 @@ __all__ = [
     "comms_api",
     "comms_bind_wait",
     "comms_codex",
+    "comms_codex_instructions",
     "comms_codex_resume",
     "comms_ends_on_bind_timeout",
     "comms_has_policy",

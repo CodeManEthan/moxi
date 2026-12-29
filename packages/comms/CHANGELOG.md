@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi comms codex --name N` takes `--instructions-file F`: your own text for the
+  thread's developer instructions, after comms' own. Moxi's launcher uses it to give a
+  Codex seat its instructions outside the start context. A roster launch refuses the
+  flag.
 - The doctor now explains every Comms problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. The Modules page
   shows Comms' short line, and the delivery daemon's entry names what it is for and
