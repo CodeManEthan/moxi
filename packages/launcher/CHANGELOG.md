@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- When you add a project on Home, the launch box shows it at once, with its lead filled
+  in as the agent's name: press the button to start the lead. A seat or a project preset
+  applied before comes off, and a name you typed there gives way to the lead; with no
+  lead it stays. What you typed in the box stays.
 - With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
   write its handoff before the cache expires. New work makes the session eligible
   again. The setting ships off.
