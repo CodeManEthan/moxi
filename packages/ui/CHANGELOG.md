@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read all Settings sections in a single helper process on requests for the full list.
 - Disable partial raster in the Chromium test browser so repeated shots of a still
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if
