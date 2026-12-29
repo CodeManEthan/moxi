@@ -473,7 +473,12 @@ def test_topics_warns_on_a_missing_dir_and_on_a_git_inside():
         "The folder of a topic holds a git repo of its own, so no snapshot takes its "
         "files",
         "Move the notes out of that repo, or remove its .git", None)
-    (topics / "gardening").rmdir()
+    (topics / "gardening" / ".git").mkdir()
+    assert said(rows()["topics"]) == (
+        "The folders of some topics hold git repos of their own, so no snapshot takes "
+        "their files",
+        "Move the notes out of that repo, or remove its .git", None)
+    shutil.rmtree(topics / "gardening")
     row = rows()["topics"]
     assert row.state == "warn" and "missing: gardening" in row.detail
     again = ("Make each folder again, or take the topic off with moxi projects remove "
@@ -567,11 +572,12 @@ def test_exports_shows_the_last_push_in_the_setting(tmp_path, monkeypatch, clock
 def test_exports_fails_on_a_clone_off_its_default_branch(tmp_path, monkeypatch):
     from moxi_notes import export
 
+    from export_kit import origin_and_clone, set_row, world
     from export_kit import row as export_row
-    from export_kit import world
 
     no_projects(monkeypatch)
-    _, _, clone = world(tmp_path)
+    _, _, clone = world(tmp_path, {"work/api/plan.md": "the plan\n",
+                                   "work/second/plan.md": "the other plan\n"})
     export.run(export_row("api"))
     sh(clone, "checkout", "-q", "-b", "side")
     found = rows()["exports"]
@@ -582,6 +588,14 @@ def test_exports_fails_on_a_clone_off_its_default_branch(tmp_path, monkeypatch):
         pasted_line(["moxi", "notes", "export", "list"]))
     assert found.fix == ("List the exports with what is wrong with each. Run: "
                          + pasted_line(["moxi", "notes", "export", "list"]))
+    _, second = origin_and_clone(tmp_path, "second")
+    set_row("second", folder="work/second", clone=str(second))
+    export.run(export_row("second"))
+    sh(second, "checkout", "-q", "-b", "side")
+    assert said(rows()["exports"]) == (
+        "Some exports cannot run as they are set up",
+        "List the exports with what is wrong with each",
+        pasted_line(["moxi", "notes", "export", "list"]))
 
 
 def test_exports_fails_on_a_table_that_cannot_be_read(tmp_path, monkeypatch):
@@ -650,6 +664,7 @@ def test_the_announcement_gives_the_short_line_and_the_timers_words():
     from moxi_notes import module as announcement
 
     assert announcement.SHORT_SUMMARY == "session notes and snapshots of the notes repo"
+    assert announcement.SHOWN_ON == {"repo": "its snapshot shows"}
     assert announcement.ANNOUNCES == 6
     timer = announcement.TIMERS["snapshot"]
     assert timer["title"] == "Notes snapshot timer"

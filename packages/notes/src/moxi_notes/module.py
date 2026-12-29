@@ -16,6 +16,8 @@ CHOICES = "moxi_notes.module:choices"
 CLI = "moxi_notes.cli:main"
 SUMMARY = 'Where each session keeps its notes, snapshots of the notes repo, and the secret gates that guard it.'
 SHORT_SUMMARY = "session notes and snapshots of the notes repo"
+#: notes has no page of its own: its snapshot commits show on repo's page.
+SHOWN_ON = {"repo": "its snapshot shows"}
 OPTIONAL = {
     "projects": "A project's own notes folder, the topic kind, and projects' remove check: "
                 "a project is not removed while that would move its notes.",
