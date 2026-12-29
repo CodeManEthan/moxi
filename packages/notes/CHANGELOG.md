@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor now explains every Notes problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Notes' short line, and the snapshot timer's entry names what it is for.
 - An export row takes `max_file_mib`: a file larger than that many MiB is left out as
   `notes/over-limit`, with a line and in the marker's count. The new setting
   `export.max_file_mib` is the limit for every row that doesn't say; `0`, its default,

@@ -53,7 +53,11 @@ def one_pass():
         places = _settings.read()
     except ConfigError as exc:
         doctor.record(_settings.MODULE, f"a snapshot could not start: {exc}", key=RECORD,
-                      fix="moxi config notes")
+                      problem="A snapshot of the notes could not start, because notes' "
+                              "settings cannot be read",
+                      fix_words="Show notes' settings to find what is wrong, then "
+                                "correct it",
+                      fix_command=["moxi", "config", "notes"])
         return CommitResult("error", str(exc), spec=_spec.NAME), None, False
     try:
         looks_after_root = _spec.agreed(places.root)
@@ -72,7 +76,12 @@ def one_pass():
                             spec=_spec.NAME), spec, False
     except (SpecError, OSError) as exc:
         doctor.record(_settings.MODULE, f"a snapshot of {spec.root} could not start: "
-                                        f"{exc}", key=RECORD, fix="moxi notes setup")
+                                        f"{exc}", key=RECORD,
+                      problem="A snapshot of the notes could not start, because its "
+                              "settings could not be saved in the notes repo",
+                      fix_words="Run notes' setup, which saves them and says what "
+                                "stops it",
+                      fix_command=["moxi", "notes", "setup"])
         return CommitResult("error", str(exc), spec=_spec.NAME), spec, False
     result = commit_saved(spec.root, _spec.NAME)
     doctor.clear(_settings.MODULE, RECORD)
@@ -215,7 +224,16 @@ class Real:
     def give_up(self, text: str) -> None:
         from moxi import doctor
 
-        doctor.record(_settings.MODULE, text, key=_settle.RECORD, fix="moxi notes snapshot")
+        push = text == _settle.PUSH_RECORD_TEXT
+        doctor.record(_settings.MODULE, text, key=_settle.RECORD,
+                      problem=("The notes repo stayed locked for 5 minutes, so a "
+                               "snapshot's push has not gone out yet" if push else
+                               "The notes repo stayed locked for 5 minutes, so the last "
+                               "edits of ended sessions are not committed"),
+                      fix_words=("Run a snapshot by hand, which pushes what waits"
+                                 if push else
+                                 "Run a snapshot by hand, which commits what waits"),
+                      fix_command=["moxi", "notes", "snapshot"])
 
     def clear_record(self) -> None:
         from moxi import doctor
