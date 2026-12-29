@@ -31,6 +31,7 @@ import time
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -205,13 +206,13 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
     expect(more.locator("[data-line=more]")).to_have_text(
-        "13 settings: memory caps, memory gate, how skills are placed, harnesses, accounts,"
-        " other environments that use moxi")
+        "14 settings: memory caps, memory gate, disk, how skills are placed, harnesses,"
+        " accounts, other environments that use moxi")
     expect(_row(view, "skills.form")).to_have_count(0)
     expect(_row(view, "memory_cap.checks")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     assert _keys(pane.locator(".set[data-key^='memory_cap.']")) == [
         "memory_cap.checks",
         "memory_cap.dev_scopes",
@@ -225,6 +226,9 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
         "memory_gate.psi_some_avg60_max",
         "memory_gate.reserve_mib",
     ]
+    assert _keys(pane.locator(".set[data-key^='disk.']")) == ["disk.min_free_gib"]
+    expect(_row(view, "disk.min_free_gib").locator("[data-line=label]")).to_have_text(
+        "Disk kept free")
     expect(_row(view, "skills.form").locator("[data-line=label]")).to_have_text("How skills are placed")
     more.get_by_role("button", name="Hide").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings")
@@ -1641,15 +1645,20 @@ def _recorded(shell) -> dict:
 
 
 def _answer_all_but_the_fixtures(shell, module="fixture") -> None:
-    """Answers every other installed module's install questions, through `moxi config
-    answer`, so `module`'s are the only ones left."""
-    listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
+    """Seed the fixture's record so only `module`'s install questions are left."""
+    listing = shell.moxi("modules", "--json")
+    assert listing.returncode == 0, listing.stderr
+    listed = json.loads(listing.stdout)["modules"]
+    path = shell.state_dir("moxi") / "questions.json"
+    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     for item in listed:
-        if item["name"] == module or item.get("state") != "present":
-            continue
-        for key in item.get("questions") or {}:
-            done = shell.moxi("config", "answer", item["name"], key, "off")
-            assert done.returncode == 0, done.stderr
+        questions = item.get("questions")
+        if item["name"] != module and item.get("state") == "present" and questions:
+            answers = records.setdefault(item["name"], {})
+            for key in questions:
+                answers.setdefault(key, {"at": "2026-11-08T14:03:00Z"})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records), encoding="utf-8")
 
 
 def _settle_choices(shell, module, choices):
@@ -1995,7 +2004,9 @@ def test_an_answer_that_can_hurt_asks_as_save_does_and_go_back_writes_nothing(
                     reason="the full install's question: launcher or slots is not installed")
 def test_the_launchers_startup_screens_are_install_choices_suggested_off(ui_shells, ui_contexts):
     shell = ui_shells()
-    _answer_all_but_the_fixtures(shell, "launcher")
+    with patch.object(shell, "moxi", wraps=shell.moxi) as moxi:
+        _answer_all_but_the_fixtures(shell, "launcher")
+        moxi.assert_called_once_with("modules", "--json")
     listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
     questions = next(item["questions"] for item in listed if item["name"] == "launcher")
     page = ui_contexts(shell).pages[0]
@@ -2262,7 +2273,7 @@ def test_a_held_change_keeps_the_save_line_at_the_windows_foot_and_the_last_row_
     page.set_viewport_size({"width": 1280, "height": 700})
     view = _settings(page, "settings/moxi/more")
     pane = view.locator("[data-part=pane][data-module=moxi]")
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     view.locator("input[data-control='time.zone']").fill("Europe/London")
     line = _save_line(view)
     expect(line.locator("[data-line=save]")).to_have_text("1 not saved · Time zone")
@@ -2292,7 +2303,7 @@ def test_the_settings_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts,
     view = _settings(page, "settings/moxi/more")
     pane = view.locator("[data-part=pane][data-module=moxi]")
     # Its sub-heads and More's rows are shown, the changed row edged.
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     expect(_row(view, "harnesses")).to_have_attribute("data-changed", "")
     ui_render(page, module="ui", route="settings/moxi/more")
     # A held change, read where it is: opening the page again would ask to leave it.

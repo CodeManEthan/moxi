@@ -451,6 +451,41 @@ def test_a_moxi_rows_approve_and_decline_go_with_the_mark(fake, relay, name, end
                 and c[0] not in ("status", "written")]
 
 
+#: A module whose one timer has no switch, declared at run time as such a timer is.
+SCRIBE = '''
+SUMMARY = "scribe"
+UNITS_FROM = "moxi_scribe.declared:units"
+'''
+SCRIBE_UNITS = '''
+def units():
+    return {"timers": {"tick": {"command": "moxi-scribe-tick", "every": "5m"}}}
+'''
+
+
+def test_the_ask_to_write_a_timer_with_no_switch_is_approved_on_the_page(fake, site):
+    site.module("scribe", SCRIBE)
+    site.write("moxi_scribe/declared.py", SCRIBE_UNITS)
+    tick = "scribe/tick"
+    # With nothing asked the row has nothing to approve, as before.
+    assert get("/api/row", f"id={tick}")[1]["approve"] is None
+    assert acts.enable(tick, caller=approvals.other(name="an agent")).code == 3
+    request = store.read_ledger().waiting(tick)
+    found = get("/api/row", f"id={tick}")[1]
+    assert found["row"]["approval"]["state"] == approvals.WAITING
+    shown = found["approve"]
+    assert (shown["request"], shown["digest"]) == (request.id, request.digest), shown
+    assert approvals.WRITE_LINE in shown["block"]
+    done = ended(accepted(act("approve", tick, request=request.id, digest=request.digest)))
+    assert done["state"] == "done", done
+    approval = standing(tick)
+    assert approval.way == approvals.WAY_PAGE and approval.digest == request.digest
+    assert approval.given_by == approvals.BY_PAGE_PERSON
+    # The press writes nothing: the asking run's own enable does, on the approval.
+    assert ("scribe", "tick") not in fake.modules
+    assert acts.enable(tick, caller=approvals.other(name="an agent")).ok
+    assert ("scribe", "tick") in fake.modules
+
+
 def test_a_moxi_rows_approve_is_refused_without_the_mark(fake, relay, monkeypatch):
     assert acts.enable(relay, caller=approvals.other(name="an agent")).code == 3
     request = store.read_ledger().waiting(relay)

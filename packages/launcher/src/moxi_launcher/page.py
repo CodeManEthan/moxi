@@ -313,7 +313,8 @@ AGENT_NAMES = {**STANDING, "comms": Out("bool"), "checked": Out("bool"),
 #: (its own agent project), `project`, `folder` or null, and `folder_missing` that its
 #: folder is gone. `running` is how many live launches carry the name, `open` the newest
 #: one's request id and `session` its claim, `<harness>/<session id>`; `last_started` and
-#: `last_request` are its newest launch's.
+#: `last_request` are its newest launch's, and `again` is the request id of the newest
+#: launch under the name that the reader may run again, or null.
 AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(nullable=True),
                seats=_texts(),
                presets=Out("list", items=_table(name=_text(), project=_text(nullable=True))),
@@ -321,7 +322,7 @@ AGENT = _table(name=_text(), settings=_text(), sources=_texts(), seat=_text(null
                works=_text(nullable=True), folder_missing=Out("bool"),
                harness=_text(nullable=True), running=Out("int"), open=_text(nullable=True),
                session=_text(nullable=True), last_started=_text(nullable=True),
-               last_request=_text(nullable=True))
+               last_request=_text(nullable=True), again=_text(nullable=True))
 #: The agents, running first: `total` counts every one, `more` the names only the launch
 #: log knows that `limit` left out; `projects` is whether projects was read, and `unread`
 #: says which source could not be read.

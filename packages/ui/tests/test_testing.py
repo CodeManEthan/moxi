@@ -1718,12 +1718,14 @@ def shot_note(ui_page):
 
 @pytest.mark.browser
 @IN_PAGE
-@pytest.mark.parametrize("options, takes_per_band", [
-    pytest.param({}, 1, id="one-take"),
-    pytest.param({"require_stable": True}, 3, id="matching-takes"),
+@pytest.mark.parametrize("options, visibility", [
+    pytest.param({}, (True,), id="one-take"),
+    pytest.param({"require_stable": True}, (True, True), id="two-matching-takes"),
+    pytest.param({"require_stable": True}, (False, True, True), id="three-takes"),
+    pytest.param({"require_stable": True}, (True, False, True, True), id="four-takes"),
 ])
 def test_page_shots_keep_a_fixture_part_after_it_returns(
-        shot_note, tmp_path, monkeypatch, options, takes_per_band):
+        shot_note, tmp_path, monkeypatch, options, visibility):
     from moxi_ui.testing import browser
 
     take_tiles = browser._tiles
@@ -1737,7 +1739,7 @@ def test_page_shots_keep_a_fixture_part_after_it_returns(
             groups.append([])
             last_band = band
         group = groups[-1]
-        show = bool(group)
+        show = visibility[len(group)]
         shot_note.evaluate("(note, show) => { note.hidden = !show; }", show)
         assert shot_note.is_visible() == show
         tiles, cut = take_tiles(page, width, height)
@@ -1749,11 +1751,14 @@ def test_page_shots_keep_a_fixture_part_after_it_returns(
                                   shots_dir=tmp_path, kept={}, **options)
 
     assert [shot["band"] for shot in shots] == ["shown", "hidden", "again"]
-    assert [len(group) for group in groups] == [takes_per_band] * 3
+    assert [len(group) for group in groups] == [len(visibility)] * 3
     files_by_first = {shot["files"][0]: shot["files"] for shot in shots if "files" in shot}
     for shot, group in zip(shots, groups, strict=True):
-        if takes_per_band == 3:
-            assert group[0] != group[1] == group[2]
+        if len(visibility) > 2:
+            assert shot["takes"] == len(visibility)
+            assert group[-3] != group[-2] == group[-1]
+        else:
+            assert "takes" not in shot
         names = shot.get("files") or files_by_first[shot["same_as"]]
         assert [(tmp_path / name).read_bytes() for name in names] == group[-1]
 

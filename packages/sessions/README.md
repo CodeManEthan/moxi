@@ -912,8 +912,8 @@ not known. Every Codex folder is read with the live root's imports file.
 
 Setup prints each archive folder and whether it answers now; `moxi doctor sessions` has an
 `archives` row, `off` with none configured, `ok` when each answers, and `warn` naming each
-that doesn't, with the fix "make it answer, or take it off
-`claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
+that doesn't, with the fix in words: make each folder answer, or take it off
+`claude.archives` or `codex.archives`. `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
 
 The index for older sessions keeps transcript details in sessions' local state directory.
@@ -1005,6 +1005,10 @@ and `CLAUDE_CONFIG_DIR` the core's terminal record holds (made by `moxi modules`
 your own terminal), with every `MOXI_*` name and a Claude Code session's own `CLAUDE*` names
 removed, so a pull from the timer finds what your terminal finds. Where the core's
 `accounts` setting has a row for Claude Code, the default account's folder is used instead.
+Where it has several, a session the default account doesn't hold is asked for under each
+of the others in turn, each try a pull like any other, and "no such session" is the pull's
+answer only when every account gave it: one of the three, however many accounts there are.
+The account that held a session is kept with it, and later pulls ask that one alone.
 
 **Never in a checkout of yours.** Claude Code copies a session that has a repository only
 into a checkout of it, and would fetch and check out its branch there. A pull runs in a

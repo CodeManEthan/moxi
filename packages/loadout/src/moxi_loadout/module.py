@@ -87,6 +87,8 @@ STORES = {
                "retention": "keep", "rebuildable": False, "lazy": True},
     "generated": {"root": "state", "path": "generated", "kind": "dir", "private": True,
                   "retention": "keep", "rebuildable": True, "lazy": True},
+    "hooks": {"root": "state", "path": "hooks.json", "kind": "file", "private": True,
+              "retention": "keep", "rebuildable": True, "lazy": True},
     "backups": {"root": "data", "path": "backups", "kind": "dir", "private": True,
                 "retention": "keep", "rebuildable": False, "lazy": True},
     "push": {"root": "state", "path": "push.json", "kind": "file", "private": True,

@@ -98,7 +98,11 @@ def test_a_start_says_in_one_line_what_interaction_guards_do_not_see(
         turns_env, home, tmp_path, capsys):
     with hosted(tmp_path):
         pass
+    # The first line names the guard that is on with no setting and names no Antigravity
+    # tool.
     assert capsys.readouterr().err.splitlines() == [
+        "moxi-turns-acp-host: turns.own-pane-keys name no Antigravity tool, so they judge "
+        "none of this session's calls",
         f"moxi-turns-acp-host: {antigravity.GUARD_NOTICE}"]
 
 

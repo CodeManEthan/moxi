@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from moxi import files, paths, proc, units
+from moxi import config, files, paths, proc, units
 from moxi.doctor import Row
 from moxi.units import UnitState
 from moxi_slots import doctor, health, places, runs, server, shell, support, tmux
@@ -49,17 +50,41 @@ def test_the_rows_on_a_system_slots_runs_on(fake_tmux, monkeypatch):
                      "launch files", "trampoline", "mismatches", "registry", "holds", "hooks"]
 
 
-def test_native_windows_slots_gives_no_memory_limit_suggestion(monkeypatch):
+@pytest.mark.parametrize("reserve_mib", [0, 4096])
+def test_native_windows_slots_uses_the_core_memory_limit_suggestion(monkeypatch, reserve_mib):
     monkeypatch.setattr(support, "system", lambda: support.WINDOWS)
+    suggested_cap = proc.suggested_cap
+    system = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(proc, "suggested_cap",
+                        lambda: suggested_cap(total_mib=32 * 1024, system=system))
+    config.set_value("moxi", "memory_gate.reserve_mib", reserve_mib, by="test")
 
-    def unsupported():
-        pytest.fail("slots cannot use the core job-object suggestion on native Windows")
-
-    monkeypatch.setattr(proc, "suggested_cap", unsupported)
     row = doctor.memory_cap_row()
     assert row.state == "off"
-    assert row.detail == "No slot memory limit can be made on native Windows."
+    assert "For this computer: 5632 MiB." in row.detail
+    assert "swap" not in row.detail
+    assert ("queue jobs may wait for it" in row.detail) == bool(reserve_mib)
+    assert row.fix == "Turn it on with `moxi config set slots memory.pane_max_mib 5632`"
+
+    record("memory.pane_swap_mib", 1024)
+    assert doctor.memory_cap_row() == row
+    record("memory.pane_max_mib", 2048)
+    row = doctor.memory_cap_row()
+    assert row.state == "ok"
+    assert "2048 MiB. Windows slot runs ignore the swap setting (1024 MiB)." in row.detail
+    assert "For this computer: 5632 MiB." in row.detail
+    assert ("queue jobs may wait for it" in row.detail) == bool(reserve_mib)
     assert row.fix is None
+
+
+def test_linux_slots_doctor_recommends_both_memory_and_swap(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap", lambda: proc.SuggestedCap(5632, 3072, 32768))
+
+    row = doctor.memory_cap_row()
+    assert row.state == "off"
+    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert row.fix == ("Turn it on with `moxi config set slots memory.pane_max_mib 5632`, "
+                       "then `moxi config set slots memory.pane_swap_mib 3072`")
 
 
 def test_slots_doctor_explains_an_unavailable_memory_limit(monkeypatch):

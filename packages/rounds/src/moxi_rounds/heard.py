@@ -108,8 +108,8 @@ def of_message(record: str) -> Heard:
                              "the ruling again")]) from exc
     if not got.found:
         raise Refused([Unmet(f"comms holds no message {number}",
-                             "check the pointer; a message past comms' retain_days is "
-                             "gone")])
+                             "check the pointer; if comms' local.retain_days was set to "
+                             "a positive number, an older message may have been trimmed")])
     if got.said is None:
         return Heard(message=number, said=None, why=got.why, fix=_cure(got))
     said = compose(got.said, got.asked)

@@ -24,18 +24,19 @@ def test_status_and_doctor_leave_a_missing_store_absent(capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["store"] == {"path": str(path), "exists": False, "private": None}
     assert result["reports"] == result["places"] == 0
-    row, = doctor.rows()
+    row, door_row = doctor.rows()
     assert row.state == "ok"
     assert "not created yet" in row.detail
+    assert (door_row.name, door_row.state, door_row.detail) == ("door", "ok", "off")
     assert not path.parent.exists()
 
 
 def test_the_empty_store_is_versioned_and_private(capsys):
     path = store.store_path()
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
     assert files.is_private(path.parent)
     assert files.is_private(path)
 
@@ -46,7 +47,7 @@ def test_the_empty_store_is_versioned_and_private(capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["store"] == {"path": str(path), "exists": True, "private": True}
     assert result["reports"] == result["places"] == 0
-    row, = doctor.rows()
+    row, _ = doctor.rows()
     assert row.state == "ok"
     assert row.detail == f"{path}: private"
     assert sorted(path.parent.iterdir()) == before

@@ -188,7 +188,7 @@ def test_headless_is_the_full_endpoint_with_its_guards_unwatched(spawn, turns_en
     # The child loads every installed module's guards; turns' are what this test sets.
     # Nobody is there to answer a question, so question mode is left out.
     assert [e["id"] for e in first["guards"] if e["id"].startswith("turns.")] == [
-        "turns.removal"]
+        "turns.removal", "turns.own-pane-keys"]
     assert first["guards_ok"] is True and first["stand_in"] == []
     assert seen.read_record()["removal"] is True
     post(first["mod_sock"], leg.PATH_REPORT, {"seq": 1, "kind": "session",
@@ -214,7 +214,7 @@ def test_in_a_hosts_run_headless_serves_the_guards_alone(spawn, turns_env, flag)
     assert first["op"] == "hello" and first["pid"] == p.pid
     assert "prompt_wait_ms" not in first and "floors" not in first
     assert [e["id"] for e in first["guards"] if e["id"].startswith("turns.")] == [
-        "turns.removal"]
+        "turns.removal", "turns.own-pane-keys"]
     _, answer = post(first["mod_sock"], leg.PATH_REPORT, {"seq": 1, "kind": "session",
                                                           "session_id": "s-hosted"})
     assert answer["ok"]

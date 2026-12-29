@@ -321,6 +321,10 @@ def test_the_sweep_removes_a_stale_run_and_the_doctor_warns_until_it_does(
     assert uploadruns.stale_runs() == [run]
     row = uploads_row()
     assert row.state == "warn" and run in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "An upload begun on the Sessions page never finished and left its files behind",
+        "Upload from the Sessions page again, which removes what the unfinished upload "
+        "left", None)
     assert uploadruns.sweep() == [run]
     assert not (uploadruns.incoming_dir() / run).exists()
     assert _entry(run)["state"] == "failed"

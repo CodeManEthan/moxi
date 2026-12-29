@@ -1691,6 +1691,17 @@ def resolve(conn: sqlite3.Connection, session_id: str) -> LaunchRow | None:
     return _row(cursor, cursor.fetchone(), newest_session_id=newest[0])
 
 
+def has_resume_brief_after(conn: sqlite3.Connection, session_id: str, *, after: str) -> bool:
+    """Whether a later resume of this session carried a brief, even across more resumes.
+
+    As in `resolve`, a launch that failed before an endpoint claimed it is skipped.
+    """
+    return any(brief.strip() for (brief,) in conn.execute(
+        "SELECT brief FROM launches WHERE session_id = ? AND resume_of IS NOT NULL "
+        "AND created_at > ? AND brief IS NOT NULL "
+        "AND NOT (state = 'failed' AND endpoint IS NULL)", (session_id, after)))
+
+
 def launch_of_process(conn: sqlite3.Connection, harness: Any) -> LaunchRow | None:
     """The newest Claude launch whose own process is `harness` (a `moxi.proc.ProcId`):
     its `pid` and `pid_started` name that one live process (`is_launch_parent`), with
@@ -2053,6 +2064,14 @@ def last_event(conn: sqlite3.Connection, request_id: str, kind: str) -> Event | 
     return Event(*found[:5], json.loads(found[5]))
 
 
+def has_event_after(conn: sqlite3.Connection, session_id: str, kind: str, *,
+                    after: str) -> bool:
+    """Whether a session has an event of this kind after the given store stamp."""
+    return conn.execute(
+        "SELECT 1 FROM events WHERE session_id = ? AND kind = ? AND at > ? LIMIT 1",
+        (session_id, kind, after)).fetchone() is not None
+
+
 def picked(conn: sqlite3.Connection, key: str) -> list[str]:
     """The paths of the handoffs filed under `key` that count as picked, newest first.
 
@@ -2192,6 +2211,13 @@ def made_by(conn: sqlite3.Connection, request_id: str) -> Run | None:
     return _run(conn.execute(f"{_SELECT_RUN} WHERE new_request_id = ? "
                              "ORDER BY created_at DESC, rowid DESC LIMIT 1",
                              (request_id,)).fetchone())
+
+
+def run_handoff_paths(conn: sqlite3.Connection, *, kind: str, mode: str) -> list[str]:
+    """Handoff paths recorded for runs of this kind and mode."""
+    return [path for (path,) in conn.execute(
+        "SELECT handoff_path FROM runs WHERE kind = ? AND mode = ? "
+        "AND handoff_path IS NOT NULL", (kind, mode))]
 
 
 def run_stale(run: Run, gone: Callable[[str], bool], now: datetime | None = None) -> bool:
@@ -3196,12 +3222,17 @@ __all__ = ["CAP", "add_values", "COLUMNS", "DECLARATION_COLUMNS", "DECLARE_KINDS
            "NoLaunchLog", "claim", "connect", "crossing_key", "cut", "drop_run", "end_blocked",
            "end_run",
            "ended_sessions",
-           "endpoint_gone", "events", "exits_log", "get", "get_run", "held_by_sibling",
+           "endpoint_gone", "events", "exits_log", "get", "get_run",
+           "has_event_after",
+           "has_resume_brief_after",
+           "held_by_sibling",
            "holds", "insert",
            "holds_log", "Candidate", "candidates", "IDS_PER_READ", "insert_run", "is_launch_parent", "kinds", "launch_of_process", "launched_by", "learn_session", "log", "log_lines",
            "made_by", "newest_session_ids", "read_together", "reading", "rows_of",
            "new_run_id",
            "now", "open_hold", "open_holds", "open_run", "parse_endpoint", "parse_time", "path",
            "picked", "places", "prune", "release_hold", "resolve", "children_of",
-           "run_events", "run_stale", "runs", "seen_at", "session_ids", "set_facts",
+           "run_events",
+           "run_handoff_paths",
+           "run_stale", "runs", "seen_at", "session_ids", "set_facts",
            "set_state", "stale_after_s", "stamp", "table", "table_lines"]

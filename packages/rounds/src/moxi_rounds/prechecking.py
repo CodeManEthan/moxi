@@ -56,9 +56,9 @@ read and to append:
    interrupts, and one past its limit, record nothing.
 
 **A build checked elsewhere.** In a queue project whose builds are checked by CI or in a
-cloud session (`checking.checked_elsewhere`), the run there is the build's check and no
-pre-check applies: `precheck` runs nothing, records nothing and gives `PASSED` with
-`not_needed` saying where the check runs.
+cloud session (`checking.checked_elsewhere`), `precheck` runs parts chosen by
+`check --if-due --early`. A plain call runs and records nothing and gives `PASSED`
+with `not_needed` saying where the check runs.
 
 **What a part is handed.** `kept` gives the `precheck.ran` events of a build at one tip
 under one merge-base and one fingerprint, in the log's order; `handed` gives each one's
@@ -319,14 +319,15 @@ class _Result:
 def precheck(name: str, stage: str, *, by: str, part: str | None = None,
              wait: bool = False, settings=None, wait_s: float = write.WAIT_S,
              at: str | None = None, env=None,
-             place: check_line.Taken | None = None) -> Ran:
+             place: check_line.Taken | None = None, early: bool = False) -> Ran:
     """Run one part of the pre-check of the build of `stage` in the round `name` at its
     tip, and record its result: `part`, the part's id, else the first one owed; with
     `wait`, read the part this worktree started detached instead. `settings` is what
     `settings.load()` gives, read now when left out. It takes no place of the machine's
     check lock itself: `place`, when given, is one the caller holds for this part, and
     the part's command runs in it as a check's does, sampled and with its tag, but what
-    it leaves running is left so.
+    it leaves running is left so. `early` lets the caller run or wait for a part it
+    chose for `check --if-due --early`, even for a build checked elsewhere.
 
     Raises `BadArgument` for no stage, and for `part` with `wait`; what `folders.home`
     raises for a round that can't be found; and `Refused` with every condition that
@@ -354,7 +355,7 @@ def precheck(name: str, stage: str, *, by: str, part: str | None = None,
     first: list[_Look] = []
     where = write.Where(home.project, home.rounds_dir, slug)
     build = builds.current(write.look(where, wait_s=wait_s, env=env).state, stage)
-    if (build is not None and build.ended is None
+    if (not early and build is not None and build.ended is None
             and checking.checked_elsewhere(settings, build.repo)):
         how = ("by CI" if checking.by_ci(settings, build.repo)
                else "in a cloud session")

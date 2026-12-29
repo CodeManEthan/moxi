@@ -1,49 +1,49 @@
 [accuracy_max_m]
 type = "int"
 default = 200
-doc = "Largest usable position error in metres. The current Tracker has no report processing."
+doc = "Largest usable position error in metres."
 read = "use"
 
 [asleep_stale_after_s]
 type = "int"
 default = 43200
-doc = "Seconds after which sleep is last known. The current Tracker has no report processing."
+doc = "Seconds after which sleep is last known."
 read = "use"
 
 [door.enabled]
 type = "bool"
 default = false
-doc = "Allow reports through the listener. Status shows this setting. The current Tracker has no listener."
+doc = "The door's switch: on, a listener on this computer takes in reports sent with a key."
 read = "use"
 
 [door.port]
 type = "int"
 default = 48763
-doc = "Loopback port for the report listener. The current Tracker has no listener."
+doc = "Loopback port the door listens on."
 read = "start"
 
 [driving_end_s]
 type = "int"
 default = 180
-doc = "Seconds of slow readings required to end driving. The current Tracker has no report processing."
+doc = "Seconds of slow readings required to end driving."
 read = "use"
 
 [driving_speed_mps]
 type = "float"
 default = 7.0
-doc = "Driving speed threshold in metres per second. The current Tracker has no report processing."
+doc = "Driving speed threshold in metres per second."
 read = "use"
 
 [driving_stale_after_s]
 type = "int"
 default = 1800
-doc = "Seconds after which driving is last known. The current Tracker has no report processing."
+doc = "Seconds after which driving is last known."
 read = "use"
 
 [keep_days]
 type = "int"
 default = 0
-doc = "Days to keep reports (0 keeps them indefinitely). The current Tracker has no report retention task."
+doc = "Days to keep reports (0 keeps them indefinitely)."
 read = "use"
 
 [lookup.daily_max]
@@ -86,5 +86,5 @@ read = "use"
 [place_stale_after_s]
 type = "int"
 default = 1800
-doc = "Seconds after which a place is last known. The current Tracker has no report processing."
+doc = "Seconds after which a place is last known."
 read = "use"

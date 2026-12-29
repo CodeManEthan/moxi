@@ -490,6 +490,45 @@ def test_the_pre_checks_new_keys_refuse_what_cant_be_read(key, value, problem):
     assert problem in error.problem
 
 
+# -- the memory figures of the scope a check's tests run in --------------------------------
+
+def test_the_scopes_memory_figures_are_keys_of_the_projects_check_alone(write_config):
+    write_config(project(check=", memory_high_mib = 512, memory_max_mib = 1024"))
+    table = settings.load()["projects"]["proj-a"]["check"]
+    assert (table["memory_high_mib"], table["memory_max_mib"]) == (512, 1024)
+    settings.check_text(project(check=", memory_high_mib = 512"))
+    settings.check_text(project(check=", memory_max_mib = 512, memory_high_mib = 512"))
+
+    error = refusal(project(local=", memory_high_mib = 512"))
+    assert error.key == "projects.proj-a.ci.local.memory_high_mib"
+    assert error.problem == "is not a key of a check"
+
+
+@pytest.mark.parametrize("text, key, problem", [
+    ("memory_high_mib = 0", "memory_high_mib", "at least 1"),
+    ("memory_max_mib = 1.5", "memory_max_mib", "at least 1"),
+    ("memory_high_mib = true", "memory_high_mib", "at least 1"),
+    ('memory_max_mib = "1G"', "memory_max_mib", "at least 1"),
+    ("memory_high_mib = 1024, memory_max_mib = 512", "memory_max_mib",
+     "under memory_high_mib (1024)"),
+])
+def test_the_scopes_memory_figures_refuse_what_cant_be_read(text, key, problem):
+    error = refusal(project(check=f", {text}"))
+    assert error.key == f"projects.proj-a.check.{key}"
+    assert problem in error.problem
+
+
+@pytest.mark.parametrize("table, words", [
+    ({"memory_high_mib": 512, "memory_max_mib": 1024, "workers": 2}, ["512", "1024", "2"]),
+    ({"memory_max_mib": 1024}, ["{memory_high_mib}", "1024", "{workers}"]),
+    ({"memory_high_mib": True}, ["{memory_high_mib}", "{memory_max_mib}", "{workers}"]),
+])
+def test_the_scopes_memory_figures_fill_their_placeholders(table, words):
+    asked = ["{memory_high_mib}", "{memory_max_mib}", "{workers}"]
+    assert settings.fill_figures(asked, table) == words
+    assert settings.fill_precheck(asked, table) == words
+
+
 @pytest.mark.parametrize("table, words", [
     ({"precheck_workers": 4, "workers": 8, "memory_mib": 512}, ["4", "512", "{part}"]),
     ({"workers": 8}, ["8", "{memory_mib}", "{part}"]),
