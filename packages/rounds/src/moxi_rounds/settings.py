@@ -2364,6 +2364,7 @@ def _unclosed(part: str) -> bool:
 #: The keys of `ci`.
 _CI_KEYS = (
     "build_workflows",
+    "cancel_landed_runs",
     "full_ref",
     "ids",
     "jobs",
@@ -2425,6 +2426,16 @@ def _check_ci(file, where, value) -> None:
         raise ConfigError(file, f"{where}.workflows",
                           "marks every workflow reads_candidates, so none reads a full run",
                           "name the full run's workflow too, with no reads_candidates key")
+    if "cancel_landed_runs" in value:
+        cancel_key = f"{where}.cancel_landed_runs"
+        _check_bool(file, cancel_key, value["cancel_landed_runs"])
+        if value["cancel_landed_runs"] and not any(
+                isinstance(entry, dict) and entry.get("reads_candidates") is True
+                for entry in workflows):
+            raise ConfigError(file, cancel_key,
+                              "needs a workflow marked reads_candidates",
+                              "mark a separate candidate workflow reads_candidates = true, "
+                              "or set cancel_landed_runs = false")
     local = value.get("local")
     if local is None:
         raise ConfigError(file, f"{where}.local", "is missing",

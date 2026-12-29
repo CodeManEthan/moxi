@@ -817,6 +817,11 @@ CHECK = 'check = { command = "make check" }\n'
     (CHECK + 'ci = { local = "none" }\n', "ci.workflows", "is missing"),
     (CHECK + 'ci = { workflows = [], local = "none" }\n', "ci.workflows",
      "names no workflow"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", '
+     'cancel_landed_runs = true }\n', "ci.cancel_landed_runs",
+     "needs a workflow marked reads_candidates"),
+    (CHECK + 'ci = { workflows = ["a.yml"], local = "none", '
+     'cancel_landed_runs = "true" }\n', "ci.cancel_landed_runs", "not a boolean"),
     (CHECK + 'ci = { workflows = ["/abs/ci.yml"], local = "none" }\n', "ci.workflows",
      "not a path inside the repo"),
     (CHECK + 'ci = { workflows = ["../ci.yml"], local = "none" }\n', "ci.workflows",
