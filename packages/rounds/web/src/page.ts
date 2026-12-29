@@ -7,7 +7,8 @@
 //   opens that round in place.
 // - The rounds: one sentence, Expand all, Collapse all and the project picker, then a row
 //   of boxes for each round with a build left. Its dependency path opens in place, and
-//   under it the round's bar of time with the longest thing named, then each build's time
+//   its header line ends in ui's pin of the round (`boxes.ts`). Under the path, the
+//   round's bar of time with the longest thing named, then each build's time
 //   on a click (`times.ts`). Beside the controls, `How long does a build usually take?`
 //   opens the box of usual times above the rows. The address `usual` opens that box,
 //   `usual/<project>` with the picker on that project, and `times/<project>/<slug>` a
