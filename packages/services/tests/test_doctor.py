@@ -350,10 +350,19 @@ def test_a_key_projects_does_not_have_warns(fake, monkeypatch):
     assert found["project:gone"].state == "warn"
     # The folder is the person's to fill in, so the remedy is words with no command.
     assert parts(found["project:gone"]) == (
-        "Some services rows name a project that projects does not have",
+        "A services row names a project that projects does not have",
         "Add it with moxi projects add gone --root DIR, giving the project's folder, or "
         "remove those rows and add them again without --project", None)
     assert found["project:gone"].fix == found["project:gone"].fix_words
+
+
+def test_a_key_two_rows_name_projects_does_not_have_warns_as_some(fake, monkeypatch):
+    add(**written("web", project="gone"))
+    add(**written("api", project="gone"))
+    monkeypatch.setattr(projects_link, "known_keys", lambda: frozenset({"studio"}))
+    row = by_name(doctor.rows())["project:gone"]
+    assert row.state == "warn"
+    assert row.problem == "Some services rows name a project that projects does not have"
 
 
 def test_projects_unreadable_warns_once(fake, monkeypatch):

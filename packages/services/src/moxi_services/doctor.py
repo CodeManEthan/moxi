@@ -371,8 +371,10 @@ def _projects(found) -> Iterator[Row]:
         elif key.casefold() not in known:
             yield Row(MODULE, f"project:{key}", "warn",
                       f"projects has no project {key}, which {names} name",
-                      problem="Some services rows name a project that projects does "
-                              "not have",
+                      problem=("A services row names a project that projects does "
+                               "not have" if len(keys[key]) == 1 else
+                               "Some services rows name a project that projects does "
+                               "not have"),
                       fix_words=f"Add it with moxi projects add {key} --root DIR, "
                                 "giving the project's folder, or remove those rows and "
                                 "add them again without --project")

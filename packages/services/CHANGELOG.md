@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The doctor's project sentence now matches how many rows name the missing project:
+  one row is one, and more are some.
 - The doctor now says what is wrong with each failing or warning Services row in one
   plain sentence, and gives the remedy in words with a command to copy where one command
   runs on its own. Services has its short line on the Modules page, and its alert timer
