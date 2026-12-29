@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A new guard, `turns.own-pane-keys`, is on in every session with no setting: it refuses
+  a shell command of an agent that sends keys or text to its own session's pane (tmux's
+  `send-keys` and `paste-buffer`, WezTerm's `wezterm cli send-text`), since keys typed
+  there read as the person's. A command aimed at another pane runs. It covers Claude
+  Code's and Pi's shell calls, not Codex's or OpenCode's, and does not run in a Claude
+  Code cloud session. `moxi config set turns guards.own_pane_keys_allowed true` turns it
+  off for sessions started after that. The README says what it cannot catch.
 - Guard judges can use `read_only_command` to recognize commands that only read the
   paths they name and `connected_tool` to read the server and tool name of an MCP call.
 - A guard may say `cloud_carried = False` (interface 19): `cloud_guards` then leaves it
