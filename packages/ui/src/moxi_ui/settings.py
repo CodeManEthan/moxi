@@ -10,10 +10,11 @@ only through `moxi config` in a fresh process.
     GET  /m/ui/api/times                 the zone and clock times are shown in now
 
 The shell imports no module's code, so it never reads a schema itself. A section is what
-`moxi config <module> show --json` printed, run as `[python(), "-P", "-m", "moxi", ...]`
-from the shell's runtime dir with the children's environment, so it is never older than
-the installed module. A write is the same kind of run of `moxi config set` or `unset`
-with `--by ui`, and the command checks the value against the schema.
+`moxi config <module> show --json` printed in a fresh Python process from the shell's
+runtime dir with the children's environment, so it is never older than the installed
+module. A request for all sections reads them in one process, as the review does.
+A write runs `moxi config set` or `unset` with `--by ui`, and the command checks the
+value against the schema.
 
 Each key comes back as a field descriptor in the shape of `moxi.config.Key` with its
 value, its source, and a mark saying when a change applies. A value travels as the
@@ -97,7 +98,6 @@ keyboard is not refused.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import os
@@ -161,8 +161,6 @@ CONFIG_TIMEOUT = 10.0
 #: Seconds one `moxi config set` or `unset` may take: past the 10 s the command waits for
 #: the file's lock, so a run waiting on it says busy before it is stopped.
 WRITE_TIMEOUT_S = 20.0
-#: How many `show` runs one read of the view runs at once, as the page reads them.
-READS_AT_ONCE = 4
 BY = "ui"
 #: The variable naming the settings the shell's pages may not change for this run.
 LOCKED_ENV = "MOXI_UI_LOCKED_SETTINGS"
@@ -1183,18 +1181,17 @@ async def read(call: Any) -> dict[str, Any]:
     by_name = {entry["name"]: entry for entry in listing}
     listed = section_modules(listing)
     module = call.query.get("module")
-    modules = listed if module is None else [name for name in listed if name == module]
     cwd, env = str(shell.layout.runtime_dir()), shell.starters.child_env()
     locked = _locked_now()
-    gate = asyncio.Semaphore(READS_AT_ONCE)
-
-    async def one(name: str) -> dict[str, Any]:
-        async with gate:
-            return await aio.offload(lambda: read_section(name, cwd=cwd, env=env,
-                                                          listing=by_name, locked=locked))
-
-    sections = await asyncio.gather(*(one(name) for name in modules))
-    return {"sections": list(sections), "listed": listed, "error": error}
+    if module is None and listed:
+        sections = await aio.offload(lambda: review_sections(
+            listed, cwd=cwd, env=env, listing=by_name, locked=locked))
+    elif module in listed:
+        sections = [await aio.offload(lambda: read_section(
+            module, cwd=cwd, env=env, listing=by_name, locked=locked))]
+    else:
+        sections = []
+    return {"sections": sections, "listed": listed, "error": error}
 
 
 async def _change(call: Any, *, unset: bool) -> dict[str, Any]:

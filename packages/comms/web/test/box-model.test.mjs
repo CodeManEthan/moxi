@@ -491,3 +491,63 @@ test("the check line names Steer only for a working address that can be steered"
                "Delivered. reviewer is working; it reads this when its turn ends. Steer hands it in between two steps.");
   assert.equal(box.view({ when }).line.text, "Delivered. reviewer reads it at its next turn boundary.");
 });
+
+const MARKED = "moxi P7 marked answered; planner told";
+const NOT_MARKED = "not marked: lock held";
+const STILL_OPEN = "What was not marked is still open.";
+
+test("the answers read reply_notes: a list's strings, and none from an answer without the key", () => {
+  assert.deepEqual(parseSendAnswer(answer("sent", "live", { reply_notes: [MARKED, NOT_MARKED] })).reply_notes,
+                   [MARKED, NOT_MARKED]);
+  assert.deepEqual(parseSendAnswer(answer("sent", "live", { reply_notes: [] })).reply_notes, []);
+  assert.deepEqual(parseSendAnswer(answer("sent", "live", { reply_notes: [MARKED, 7, null] })).reply_notes, [MARKED]);
+  const older = parseSendAnswer(answer("sent"));
+  assert.equal(older.outcome, "sent");
+  assert.equal("reply_notes" in older, false);
+  for (const value of [null, "marked", { 0: MARKED }]) {
+    const read = parseSendAnswer(answer("sent", "live", { reply_notes: value }));
+    assert.equal(read.outcome, "sent");
+    assert.equal("reply_notes" in read, false);
+  }
+});
+
+/** The line of a box that answered `owed` and got `sent` for it. */
+async function replyLine(sent) {
+  const owed = { message_id: "7301234567890000001", author: "planner@atlas", at: at("19:02"), text: "Which branch?" };
+  const stub = poster(ok(answer("would-send")), ok(sent));
+  const { box } = boxOf(stub, { reply: owed, to: "planner@atlas" });
+  await box.check();
+  box.setText("main");
+  await box.send(null);
+  assert.equal(stub.calls[1].body.reply_to, "7301234567890000001");
+  return box.view({ when }).line;
+}
+
+test("a reply's line says, after the delivery, what was said of the reply", async () => {
+  const plain = await replyLine(answer("sent"));
+  const line = await replyLine(answer("sent", "live", { reply_notes: [MARKED] }));
+  assert.equal(line.key, "Sent 19:11");
+  assert.equal(line.heavy, null);
+  assert.equal(line.text, `${plain.text} ${MARKED}.`);
+  assert.equal(line.dim, plain.dim);
+  assert.equal(line.keep, false);
+});
+
+test("a reply that marked nothing says so after the delivery, each line once and in order", async () => {
+  const plain = await replyLine(answer("sent"));
+  const line = await replyLine(answer("sent", "live", { reply_notes: [MARKED, NOT_MARKED, STILL_OPEN] }));
+  assert.equal(line.text, `${plain.text} ${MARKED}. ${NOT_MARKED}. ${STILL_OPEN}`);
+  assert.equal(line.dim, plain.dim);
+});
+
+test("an answer without reply_notes, or with none, reads as it did", async () => {
+  const plain = await replyLine(answer("sent"));
+  assert.match(plain.text, /^Delivered\. reviewer reads it at its next turn boundary\.$/);
+  assert.deepEqual(await replyLine(answer("sent", "live", { reply_notes: [] })), plain);
+  assert.deepEqual(await replyLine(answer("sent", "live", { reply_notes: ["  ", ""] })), plain);
+});
+
+test("a send that posted nothing shows no reply_notes", async () => {
+  const refused = { ...answer("refused", null), refusal: { code: "too-long" } };
+  assert.deepEqual(await replyLine({ ...refused, reply_notes: [MARKED] }), await replyLine(refused));
+});

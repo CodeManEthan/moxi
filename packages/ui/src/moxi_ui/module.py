@@ -3,8 +3,9 @@
 #: 1 is the component contract this module's shell places, and its own components are
 #: written for. 2 is 1 plus the API: the check a page part makes before it writes. 3 is 2
 #: plus `api.loopback`, the page-server base every page module is built on. 4 adds the
-#: person mark of the current page request and Settings' child hand-off.
-INTERFACES = frozenset({1, 2, 3, 4})
+#: person mark of the current page request and Settings' child hand-off. 5 adds
+#: `api.loopback.jobs`, the thread a page's slow acts run on and the record of each.
+INTERFACES = frozenset({1, 2, 3, 4, 5})
 #: The announcement schema this file is written to: 2 lets a socket daemon's `start` follow
 #: a bool setting.
 ANNOUNCES = 2

@@ -11,13 +11,14 @@ import os
 import re
 import shutil
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from moxi_dev.testing import need_symlinks
 
 from moxi_rounds import commissioning, doctor, log, opening, places, private_files
 from moxi_rounds.errors import Refused, RoundsError
-from moxi_rounds.gitreads import Git
+from moxi_rounds.gitreads import Git, GitError
 
 ROUND = "proj-a/a-round"
 SECRET = "the private notes\n"
@@ -431,6 +432,35 @@ def rows() -> dict:
     return {row.name: row for row in doctor.rows()}
 
 
+def test_the_doctor_warns_when_the_project_root_is_missing(add_project, listing):
+    root = add_project("proj-a")
+    root.rmdir()
+    listing("AGENTS.md")
+
+    (row,) = doctor._private_files()
+
+    assert (row.name, row.state) == ("private files proj-a", "warn")
+    assert str(root) in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Rounds cannot read private files because the project root is missing",
+        "Check the project's configured root in the project list",
+        "moxi projects list")
+
+
+def test_the_doctor_passes_through_a_git_error_remedy(repo, listing, monkeypatch):
+    listing("AGENTS.md")
+    error = GitError(["git", "ls-files"], "exited 128")
+    monkeypatch.setattr(private_files, "doctor_warnings", Mock(side_effect=error))
+
+    (row,) = doctor._private_files()
+
+    assert (row.name, row.state) == ("private files proj-a", "warn")
+    assert "exited 128" in row.detail
+    assert row.fix == "check that the repo is there and git can read it"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Git could not check the project's private files", None, None)
+
+
 def test_the_doctor_names_each_entry_commission_would_refuse(repo, listing):
     repo.commit("TRACKED.md", "tracked")
     exclude(repo, "TRACKED.md", "GONE.md")
@@ -444,6 +474,10 @@ def test_the_doctor_names_each_entry_commission_would_refuse(repo, listing):
     assert "GONE.md is not at" in row.detail
     assert "TRACKED.md is tracked at HEAD" in row.detail
     assert "LOOSE.md is not ignored: add the line LOOSE.md to" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The project lists private files that would block commissioning a build",
+        "Correct the listed private file entries before commissioning a build",
+        None)
 
 
 def test_the_doctor_is_fine_with_a_listed_file_commission_would_bring(repo, listing):

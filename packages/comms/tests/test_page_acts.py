@@ -4,7 +4,8 @@ rig's daemon and record.
 Each act runs the send verb's own path as the operator's lane, so these tests pin what the
 page adds: his user id (the page server's `MOXI_COMMS_OPERATOR`, else the directory's one
 operator row), the body's fields reaching the verb, `new_name` set, and answers that carry
-an outcome and a code but no text of the verb's. The rig runs on the local backend, whose
+an outcome and a code but no text of the verb's, apart from what the module that keeps
+questions said of a reply. The rig runs on the local backend, whose
 token store holds his credential; the strict app fails a value outside its declared shape.
 """
 
@@ -23,14 +24,15 @@ from claim_kit import World
 from conftest import wait_until
 from moxi import modules
 from moxi.store import transaction
-from moxi_comms import api, machine_line, page, pageacts, pagereads, store, words
+from moxi_comms import (api, asks, machine_line, page, pageacts, pagereads, sending, store,
+                        words)
 from moxi_comms.paths import comms_db
 
 from test_page import PORT, TOKEN, run, served
 from test_page_messages import MAIN, backend, set_row  # noqa: F401 -- a fixture, found by name
 
 
-KEYS = ["outcome", "message_id", "recipients", "refusal"]
+KEYS = ["outcome", "message_id", "recipients", "refusal", "reply_notes"]
 RECIPIENT = ["qualified", "delivery", "cold_at", "steers"]
 
 
@@ -81,7 +83,9 @@ def body(to=MAIN, text="hello", posture="none", *, held=False, **more) -> dict:
 def act(path: str, **fields) -> dict:
     status, answer = run(post_raw(path, json.dumps(body(**fields)).encode()))
     assert status == 200, answer
-    assert list(answer) == KEYS
+    # The page server's own refusal is made without the verb's result: no `reply_notes`.
+    assert list(answer) == (KEYS if "reply_notes" in answer else KEYS[:-1])
+    assert answer.get("reply_notes", []) == [] or answer["outcome"] == "sent"
     for r in answer["recipients"]:
         assert list(r) == RECIPIENT
     return answer
@@ -245,6 +249,94 @@ def test_reply_to_reaches_the_line(rig):
     assert line.reply_to == first
 
 
+class Marker:
+    """A stand-in for the module that keeps questions: it answers a reply as told, and
+    keeps what it was handed."""
+
+    name = "stub"
+
+    def __init__(self):
+        self.marked = {"lines": [], "failed": None, "commands": []}
+        self.replies = []
+
+    def load(self):
+        return self
+
+    def prepare(self, request):
+        return {"refusal": None, "uses_rounds": False, "block": "", "notes": [],
+                "plan": None}
+
+    def record(self, plan, message_id):
+        return {"lines": [], "failed": None, "commands": []}
+
+    def replied(self, reply):
+        self.replies.append(reply)
+        return self.marked
+
+
+@pytest.fixture
+def marker(monkeypatch):
+    found = Marker()
+    monkeypatch.setattr(asks, "_entries", lambda: [found])
+    monkeypatch.setattr(asks, "_found", [])
+    return found
+
+
+MARKED = "moxi P7 marked answered; main told"
+COMMAND = "moxi rounds rule moxi P8 --text TEXT --record comms:9"
+
+
+def test_a_send_that_answers_a_message_carries_what_was_said_of_the_reply(rig, marker):
+    first = send(text="first")["message_id"]
+    assert check(text="again", reply_to=first)["reply_notes"] == []
+    marker.marked = {"lines": [MARKED], "failed": None, "commands": []}
+    answer = send(text="again", reply_to=first)
+    assert answer["outcome"] == "sent"
+    assert answer["reply_notes"] == [MARKED]
+    assert marker.replies == [{"reply_id": answer["message_id"], "referent_id": first,
+                               "by": "operator", "cures": "cli"}]
+
+
+def test_a_reply_that_marked_nothing_says_so_and_carries_no_command(rig, marker):
+    first = send(text="first")["message_id"]
+    marker.marked = {"lines": [MARKED], "failed": "lock held", "commands": [COMMAND]}
+    answer = send(text="again", reply_to=first)
+    assert answer["outcome"] == "sent"
+    assert answer["reply_notes"] == [MARKED, "not marked: lock held", sending.STILL_OPEN]
+    assert "moxi rounds" not in json.dumps(answer)
+
+
+def test_the_page_servers_own_refusal_leaves_reply_notes_out(rig):
+    assert "reply_notes" not in pageacts.refused("request-shape")
+    assert "reply_notes" not in send(to="  ")
+    assert "reply_notes" in page.SENT
+
+
+def test_a_send_that_answers_no_message_carries_no_reply_notes(rig, marker):
+    marker.marked = {"lines": [MARKED], "failed": None, "commands": []}
+    assert send(text="first")["reply_notes"] == []
+    assert marker.replies == []
+
+
+def test_the_answer_carries_only_the_lines_about_the_reply_of_the_verbs_text(rig, marker,
+                                                                             monkeypatch):
+    marker.marked = {"lines": [MARKED], "failed": None, "commands": []}
+    first = send(text="first")["message_id"]
+    seen = []
+    real = api._page_send
+
+    def page_send(*args, **kwargs):
+        seen.append(real(*args, **kwargs))
+        return seen[-1]
+
+    monkeypatch.setattr(api, "_page_send", page_send)
+    answer = send(text="again", to="newcomer@proj-a", reply_to=first)
+    (result,) = seen
+    assert result.reply_notes == (MARKED,) and MARKED in result.notes
+    assert [note for note in result.notes if note != MARKED]
+    assert answer["reply_notes"] == [MARKED]
+
+
 def test_a_name_never_bound_is_sent_since_the_page_sets_new_name(rig):
     to = "newcomer@proj-a"
     bare = api.send(api.Sender.operator(rig.prov.operator_user_id), [to], "hi",
@@ -261,7 +353,7 @@ def test_a_refusal_answers_its_code_and_no_text(rig):
     long = "x" * 16_000
     for answer in (check(text=long), send(text=long)):
         assert answer == {"outcome": "refused", "message_id": None, "recipients": [],
-                          "refusal": {"code": "too-long"}}
+                          "refusal": {"code": "too-long"}, "reply_notes": []}
     assert newest(rig) == before
 
 
@@ -358,7 +450,7 @@ def test_inside_an_agents_session_both_acts_refuse_his_lane(rig):
         world.real("alice")          # this process is inside alice's session
         before = newest(rig)
         for answer in (check(), send()):
-            assert answer == pageacts.refused("operator-in-session")
+            assert answer == {**pageacts.refused("operator-in-session"), "reply_notes": []}
         assert newest(rig) == before
     finally:
         world.stop()
@@ -367,7 +459,7 @@ def test_inside_an_agents_session_both_acts_refuse_his_lane(rig):
 def test_an_agents_claim_beside_his_lane_is_operator_and_claim(rig, monkeypatch):
     monkeypatch.setenv("MOXI_COMMS_NAME", "alice")
     for answer in (check(), send()):
-        assert answer == pageacts.refused("operator-and-claim")
+        assert answer == {**pageacts.refused("operator-and-claim"), "reply_notes": []}
 
 
 # --- the body ------------------------------------------------------------------------------

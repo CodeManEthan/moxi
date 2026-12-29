@@ -238,6 +238,8 @@ def test_devices_lists_and_revoke_deletes_and_writes_its_row(clock, stamp):
     assert f"paired {stamp}, last used {stamp}" in said[0]
     assert_no_raw_times("\n".join(said), clock)
     verbs.cmd_revoke(_ns(id=one.id), said.append)
+    assert [(entry.device, entry.credential) for entry in Devices.of(state).read()[1]] == [
+        (one.id, one.credential)]
     assert Devices.of(state).get(one.id) is None
     rows = [r for r in read_rows(state) if r.get("kind") == "revoke"]
     assert rows and rows[-1]["device"] == one.id

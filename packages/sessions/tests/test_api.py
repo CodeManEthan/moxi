@@ -38,7 +38,7 @@ def test_the_announcement_offers_interfaces_2_to_22():
 
 
 def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
-    assert module.ANNOUNCES == 1
+    assert module.ANNOUNCES == 6
     assert module.STORES == {
         "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
                          "private": True, "retention": "keep", "rebuildable": False,
@@ -65,6 +65,9 @@ def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.TIMERS == {"cloud": {
         "command": "moxi-sessions-cloud", "args": ["--due"], "every": "5m",
         "switch": "cloud.enabled",
+        "title": "Cloud sessions pull",
+        "purpose": "Copies the transcripts of your cloud Claude Code sessions onto this "
+                   "machine every five minutes.",
         "doc": "pull the transcripts of the due cloud Claude Code sessions into the store"}}
     assert metadata.entry_points(group="console_scripts", name="moxi-sessions-cloud")
     assert module.CONFIG_CHECK == "moxi_sessions.settings:check_text"
@@ -76,6 +79,21 @@ def test_the_announcement_declares_its_doctor_its_stores_and_the_cloud_timer():
     assert module.DOCTOR == "moxi_sessions.doctor:rows"
     for name in ("DAEMONS", "HEALTH", "BUDGETS"):
         assert not hasattr(module, name)
+
+
+def test_the_announcement_gives_the_short_line_and_the_timers_words():
+    from moxi import units
+
+    assert module.SHORT_SUMMARY == "reads each harness's session records"
+    timer = module.TIMERS["cloud"]
+    assert modules.words_schema_problem("TIMERS['cloud']", "timer", timer,
+                                        module.ANNOUNCES) is None
+    assert "needed_by" not in timer
+    # The words ride along: no unit file and no digest changes with them.
+    bare = {k: v for k, v in timer.items() if k not in ("title", "purpose")}
+    assert units.digest(timer) == units.digest(bare)
+    found = modules.load("sessions")
+    assert found.ok and found.announces == 6
 
 
 def test_the_package_is_version_0_2():

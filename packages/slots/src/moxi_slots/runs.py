@@ -84,6 +84,8 @@ MEMORY_JOURNAL_TIMEOUT_S = 2.0
 #: The journal stamps when it receives a line, which can be after the process ends.
 MEMORY_END_GRACE_S = 5.0
 MEMORY_JOURNAL_RETRY_S = 0.2
+#: Exit status the Windows job sets when its memory limit ends the whole job.
+JOB_MEMORY_EXIT = 0xC0000017
 #: The size at which the hooks log moves to `hooks.log.1` and starts again.
 HOOKS_LOG_BYTES = 100_000
 
@@ -405,15 +407,30 @@ def _memory_journal(deadline: float, *args: str) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
-def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
-    """The words for a capped pane's end when the journal names its process or unit."""
-    from moxi import proc
-
+def _memory_limit_words(last: Last, figure: str, *, windows_job: bool = False) -> str:
     from .shell import MAX_KEY
 
+    session = (last.meta or {}).get("session_id")
+    resume = (f" Go on with it: moxi launcher run --resume {shlex.quote(session)}."
+              if last.label.startswith("launcher:") and isinstance(session, str)
+              and session else "")
+    whole_job = " Windows ended the whole session." if windows_job else ""
+    return (f"ended: it reached its memory limit{figure}.{whole_job}"
+            f"{resume} Change the limit: moxi config set slots {MAX_KEY} N")
+
+
+def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
+    """Explain a pane's end using its job's exit status or its scope's journal evidence."""
+    from moxi import proc
+
     scope, ended = last.scope, last.ended
-    if (scope is None or ended is None or ended.settled is not None
-            or ended.signal not in (None, 9)
+    if scope is None or ended is None or ended.settled is not None:
+        return None
+    if scope.unit == "":
+        if scope.max_mib and ended.signal is None and ended.status == JOB_MEMORY_EXIT:
+            return _memory_limit_words(last, f" ({scope.max_mib} MiB)", windows_job=True)
+        return None
+    if (ended.signal not in (None, 9)
             or (ended.signal is None and ended.status is not None)):
         return None
     until = ended.at + MEMORY_END_GRACE_S
@@ -447,12 +464,7 @@ def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
         if kill.cap == "own":
             figure = (f" ({scope.max_mib} MiB and {scope.swap_mib} MiB of swap)"
                       if scope.max_mib is not None else "")
-            session = (last.meta or {}).get("session_id")
-            resume = (f" Go on with it: moxi launcher run --resume {shlex.quote(session)}."
-                      if last.label.startswith("launcher:") and isinstance(session, str)
-                      and session else "")
-            return (f"ended: it reached its memory limit{figure}."
-                    f"{resume} Change the limit: moxi config set slots {MAX_KEY} N")
+            return _memory_limit_words(last, figure)
         return "ended: the computer ran out of memory. Its own limit wasn't the cause."
     if found.by_oomd:
         return "ended by the system because memory was short."

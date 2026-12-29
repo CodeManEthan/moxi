@@ -129,7 +129,8 @@ NONE = "none"
 #: The default command that lists a commit's CI runs, and the one that maps workflow
 #: files to ids. A run's `attempt` tells a rerun of it (`queue_ci.Read.attempts`).
 STATUS = ("gh", "run", "list", "--commit", "{tip}", "--json",
-          "attempt,databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url",
+          "attempt,databaseId,workflowDatabaseId,headSha,status,conclusion,createdAt,url,"
+          "headBranch,event",
           "--limit", "100")
 IDS = ("gh", "workflow", "list", "--all", "--json", "id,path")
 #: The built-in command that lists one run's latest-attempt jobs in pages of at most 50;
@@ -235,7 +236,8 @@ class Declared:
     project's check by CI reads (empty when it names none), `systems`, each target
     system with the job names and patterns of the full run that test it (empty when it
     names none), `systems_reference`, the branch of the target's reference run for
-    them (None when it names none), and its queued-job `move` (None when absent)."""
+    them (None when it names none), its queued-job `move` (None when absent), and
+    whether to `cancel_landed_runs` while another batch runs or a build waits."""
 
     workflows: tuple[Workflow, ...]
     local: tuple[str, ...] | None
@@ -257,6 +259,7 @@ class Declared:
     systems: tuple[tuple[str, tuple[str, ...]], ...] = ()
     systems_reference: str | None = None
     move: Move | None = None
+    cancel_landed_runs: bool = False
 
     def system_jobs(self, system: str) -> tuple[str, ...] | None:
         """The job names and patterns `systems` gives `system`, or None where it gives
@@ -329,7 +332,8 @@ def declared(settings, repo: str) -> Declared | None:
         systems=tuple((str(system), tuple(str(one) for one in jobs))
                       for system, jobs in (found.get("systems") or {}).items()),
         systems_reference=found.get("systems_reference"),
-        move=_move_of(found))
+        move=_move_of(found),
+        cancel_landed_runs=found.get("cancel_landed_runs", False))
 
 
 def _move_of(found: Mapping) -> Move | None:
@@ -820,12 +824,13 @@ def read(found: Declared, *, values: Mapping[str, str], cwd) -> Reading:
 @gh_auth.group()
 def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
               is_candidate: bool = False,
-              is_build: bool = False) -> tuple[Reading, tuple[dict, ...]]:
+              is_build: bool = False,
+              pushed_ref: str | None = None) -> tuple[Reading, tuple[dict, ...]]:
     """`read`'s reading, by the candidate's workflows with `is_candidate`
     (`Declared.candidate_workflows`), or by a build's checked by CI with `is_build`
     (`Declared.build_workflows`), and the runs at the tip that each workflow read
     (`run_of`: the newest of its file's runs there), as the `status` command printed
-    them."""
+    them. With `pushed_ref`, only a push to that branch supplies a run."""
     status = tuple(checking.fill(found.status, values))
     ids = tuple(checking.fill(found.ids, values))
     runs = _runs(status, _json(status, cwd=cwd, timeout_s=found.status_timeout_s))
@@ -851,6 +856,12 @@ def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
 
     flows = (found.candidate_workflows if is_candidate
              else found.build_workflows if is_build else found.full_workflows)
+    if pushed_ref is not None:
+        flow_ids = {by_path.get(flow.path) for flow in flows}
+        runs = [run for run in runs
+                if run.get("headSha") == values["tip"]
+                and run.get("workflowDatabaseId") in flow_ids
+                and _from_push(found, run, pushed_ref, cwd=cwd)]
     each, whole = reading(flows, by_path, runs, values["tip"], jobs_of=jobs_of,
                           picked_of=picked_of)
     read_by: list[dict] = []
@@ -860,6 +871,25 @@ def read_runs(found: Declared, *, values: Mapping[str, str], cwd,
             read_by.append(run)
     return (Reading(values["tip"], status, ids, each, whole, tuple(jobs_argvs)),
             tuple(read_by))
+
+
+def _from_push(found: Declared, run: dict, ref: str, *, cwd) -> bool:
+    """Whether this run came from a push to the recorded batch ref."""
+    if (run.get("databaseId") is None or run.get("headBranch", ref) != ref
+            or run.get("event", "push") != "push"):
+        return False
+    if "headBranch" not in run or "event" not in run:
+        # Custom status commands may omit the source of the run.
+        argv = ("gh", "run", "view", str(run["databaseId"]), "--json", "headBranch,event",
+                *gh_repo(found))
+        try:
+            source = json.loads(_output(argv, cwd=cwd, timeout_s=found.status_timeout_s))
+        except ValueError:
+            raise ReadFailed(argv, "printed something that is not JSON") from None
+        if not isinstance(source, dict):
+            raise ReadFailed(argv, "printed JSON that is not an object")
+        run = source
+    return run.get("headBranch") == ref and run.get("event") == "push"
 
 
 def picks_in(argv: Sequence[str], log: str) -> dict[str | None, list[str]]:

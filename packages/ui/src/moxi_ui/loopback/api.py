@@ -57,6 +57,12 @@ read a page as data without importing handler code.
   body, streamed to a new owner-only file in that folder under the module's state
   directory, and its handler gets it as `call.upload`, an `Upload` with its `path` and
   `size_bytes`.
+* Jobs (ui's interface 5): `jobs`, the module `moxi_ui.loopback.jobs`. `jobs.Jobs(busy,
+  name=...)` runs a page's slow acts one at a time on a thread of their own and keeps
+  each one's record: a handler calls `submit(job, act, ident, work)`, answers
+  `Accepted(...)` at once, and its status route reads `get(job)`. The work returns
+  `jobs.Ended(state, value)`; a job id sent again for another act raises
+  `jobs.JobReused`.
 * The fixed header set: `response_headers(...)` for a response of the caller's own, with
   `policy="gateway"` on the phone's listener, and `complete(headers)` to add whatever is
   missing from it.
@@ -75,6 +81,7 @@ import json
 import secrets
 from typing import Any
 
+from . import jobs
 from .check import (
     Profile,
     Refusal,
@@ -181,6 +188,8 @@ __all__ = [
     "guard",
     "prove",
     "serve",
+    # Jobs.
+    "jobs",
     # The fixed header set.
     "complete",
     "response_headers",

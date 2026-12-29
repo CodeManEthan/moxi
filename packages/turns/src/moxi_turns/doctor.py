@@ -25,7 +25,9 @@ The guard rows read the list as an endpoint would, in the doctor's own process (
 on, its step, what turned it on and where it runs on each harness; `guard <id>` is `off`
 for an available guard nobody turned on, with the command that turns it on, except for one
 of turns' own guards that only a launch turns on (a `sessions` function and no switch: the
-tool list and the run limit), whose line says so and offers none; `fail` for one on the
+tool list and the run limit), whose line says so and offers none, and for the
+own-pane-keys guard, which is off only by its setting: its line names the setting and
+offers the command that sets it false; `fail` for one on the
 list that does not load, whose judge does not import or whose `match` does not compile,
 and for a switch that fails the core's check or a `sessions` function that reads off,
 listed or not, and `warn` for one on the list whose module is not installed, whose import
@@ -622,7 +624,12 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
             continue
         detail = f.guard.doc or "available and off"
         fix: str | None
-        if _launch_only(f):
+        if f.id == _OWN_PANE_KEYS:
+            from .guards.own_pane import ALLOWED_KEY
+
+            fix = f"moxi config set {MODULE} {ALLOWED_KEY} false"
+            detail = f"{detail.rstrip('.')}; off because {ALLOWED_KEY} is true"
+        elif _launch_only(f):
             fix = None
             detail = (f"{detail.rstrip('.')}; a launch turns it on, in each session it "
                       "stamps")
@@ -653,10 +660,11 @@ def _guards(settings, *, claude_version=None) -> Iterator[moxi_doctor.Row]:
 def _launch_only(found) -> bool:
     """Whether `found` is one of turns' own guards that only a launch turns on: it has a
     `sessions` function that reads the launch's stamp and no switch (the tool list, the
-    run limit). Such a guard does nothing in a session its launch didn't stamp, so the
-    doctor offers no command that turns it on."""
+    run limit; not own-pane-keys, whose function reads a setting). Such a guard does
+    nothing in a session its launch didn't stamp, so the doctor offers no command that
+    turns it on."""
     return (found.module == MODULE and bool(found.guard.sessions)
-            and not found.guard.switch)
+            and not found.guard.switch and found.id != _OWN_PANE_KEYS)
 
 
 def _left_out(harness: str, on) -> str | None:
@@ -687,8 +695,9 @@ def _guard_coverage_row() -> moxi_doctor.Row:
 
 
 def _off_fix(on) -> list[str] | None:
-    """The command that turns guard `on` off: off the list, else its switch off; None when
-    only its `sessions` function turned it on."""
+    """The command that turns guard `on` off: off the list, else its switch off, else,
+    for the own-pane-keys guard, its setting true; None when only a launch's `sessions`
+    function turned it on."""
     from .guards import ON_KEY
 
     found = on.found
@@ -696,9 +705,16 @@ def _off_fix(on) -> list[str] | None:
         return ["moxi", "config", "set", MODULE, ON_KEY, "--remove", found.path or found.id]
     if "switch" in on.by and found.module and found.guard.switch:
         return ["moxi", "config", "set", found.module, found.guard.switch, "false"]
+    if found.id == _OWN_PANE_KEYS:
+        from .guards.own_pane import ALLOWED_KEY
+
+        return ["moxi", "config", "set", MODULE, ALLOWED_KEY, "true"]
     return None
 
 
+#: The guard that is on in every session and off only by a setting of turns
+#: (`guards.own_pane.GUARD_ID`).
+_OWN_PANE_KEYS = "turns.own-pane-keys"
 #: How the `guards` row says what turned a guard on.
 _BY = {"list": "guards.run", "switch": "its switch", "sessions": "its sessions function"}
 

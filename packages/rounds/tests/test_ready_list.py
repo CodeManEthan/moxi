@@ -722,7 +722,9 @@ def test_main_refuses_an_unknown_argument_takes_help_and_runs_the_pass_with_none
     assert module.TIMERS == {"notices": {
         "command": "moxi-rounds-notices", "args": [], "every": "15m",
         "switch": "notices.timer",
-        "doc": "retry queue notices and tell the owner about stalled rounds"}}
+        "doc": "retry queue notices and tell the owner about stalled rounds",
+        "title": "Rounds notices",
+        "purpose": "Advances rounds when their next step is due, retries queue notices and reports stalls."}}
 
 
 # -- on real rounds ----------------------------------------------------------------------

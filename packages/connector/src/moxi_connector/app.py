@@ -54,7 +54,10 @@ set from O too: O's host as the one allowed host and O as the one allowed `Origi
   and client, the first 64 characters of the user agent, the `X-Forwarded-For` value as an
   untrusted hint, `dropped` when the caller hung up, `facilitate` (`on` or `off`) for a
   call of the switch that was saved, `reminded` when the answer carried the facilitate
-  reminder, and the fields the tool added through `ctx.log`.
+  reminder, `refusal` when a tool call's answer was a refusal (the answer's own code,
+  whichever tool or check gave it), `refused_grant` and `refused_why` when the token
+  presented at `/mcp` was refused and belongs to a grant the grants file holds
+  (`moxi_connector.oauth`), and the fields the tool added through `ctx.log`.
 
 The tool learns its call through a context variable set just before the SDK's app runs.
 """
@@ -305,7 +308,7 @@ def to_mcp(result: Result, *, reminder: str | None = None,
     provider's own value of that key; both get the same scrubbed string."""
     structured = dict(result.structured) if result.structured is not None else None
     if result.is_error:
-        structured = {**(structured or {}), "refusal": result.refusal or "tool-error",
+        structured = {**(structured or {}), "refusal": _refusal_code(result),
                       "message": result.text}
     text = result.text
     for key, line in (reply_lines or {}).items():
@@ -323,6 +326,11 @@ def to_mcp(result: Result, *, reminder: str | None = None,
         structured = scrub_value(structured)
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)],
                                 structured_content=structured, is_error=result.is_error)
+
+
+def _refusal_code(result: Result) -> str:
+    """The code an error answer carries: the result's own, or `tool-error` without one."""
+    return result.refusal or "tool-error"
 
 
 def _refused(text: str, refusal: str | None = None) -> Result:
@@ -396,11 +404,21 @@ class Tools:
         whose facilitate switch is on gets the reminder (`to_mcp`), its words read now
         (`facilitate.Reminder.text`), while `facilitate` is served; a withheld
         `facilitate` reads as off, whatever the switch file holds. A call refused for want
-        of its context, or cut off by its caller's hang-up, gets nothing."""
+        of its context, or cut off by its caller's hang-up, gets nothing.
+
+        The call's row holds `refusal` exactly when the answer is a refusal, with the
+        code the answer carries: a value the tool logged under that name is replaced on
+        a refusal and taken out on any other answer. The row of a caller that hung up is
+        written when its request ends, which may be before this returns: that row says
+        `dropped`, and holds the code only when the answer was made first."""
         call = CALL.get(None)
         if call is None:
             return await self._no_context(params.name)
         result = await self._answer(call, params)
+        if result.is_error:
+            call.fields["refusal"] = _refusal_code(result)
+        else:
+            call.fields.pop("refusal", None)
         if result is _HUNG_UP:
             return to_mcp(result)
         registry = self.host.registry
@@ -895,8 +913,12 @@ class Front:
         status = call.status or 0
         # A caller without a token can make any route answer as often as it likes, so
         # every row without a grant is collapsed, by route and status; a route's first
-        # rows each minute are still written whole.
-        collapse = None if call.grant is not None else f"{call.route}-{status}"
+        # rows each minute are still written whole. A call refused under a grant the file
+        # holds collapses apart from a stranger's, by its cause as well.
+        collapse = None
+        if call.grant is None:
+            why = call.fields.get("refused_why")
+            collapse = f"{call.route}-{status}" + (f"-{why}" if why else "")
         durable = call.tool is not None and call.grant is not None
         await write(self.host.calllog, call.row(), durable=durable, collapse=collapse)
 

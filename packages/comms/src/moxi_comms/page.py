@@ -33,7 +33,8 @@ which the page words a day against. The topic leaves that date out and includes 
 record's latest message id when there is one, so it can signal a change to the feed even
 when the roster rows and waiting mail stay the same. The acts run the send verb's own
 path as the operator's lane in the page server's process (`pageacts`). They answer with
-the outcome and refusal code. No act is the gateway's. `/api/mail` is the one route the gateway
+the outcome and refusal code, and a send that answers a message with what the module that
+keeps questions said of that reply (`reply_notes`). No act is the gateway's. `/api/mail` is the one route the gateway
 reaches: it holds names, counts and times, and no message text or path, so it
 carries no mark. Every message's `text` is marked `redact`.
 
@@ -365,9 +366,12 @@ SEND_BODY_CAP_BYTES = 128 * 1024
 #: `cold_at`, line zero's time its cache goes or went cold in epoch seconds, or null, and
 #: `steers` (`api.Recipient.steers`) on a body with `steer` true: true where the daemon
 #: said the message may go into the recipient's running turn and it is delivered now,
-#: false where it said it can't, null where comms can't say and on every other body; and
-#: `refusal`, the code of why nothing was posted, or null. No answer carries the verb's
-#: text.
+#: false where it said it can't, null where comms can't say and on every other body;
+#: `refusal`, the code of why nothing was posted, or null; and `reply_notes`, the lines
+#: the module that keeps questions answered about a posted reply
+#: (`api.SendResult.reply_notes`), empty on every other answer made from the verb's
+#: result and left out of a refusal the page server gives itself (`pageacts.refused`).
+#: No answer carries any other text of the verb's.
 SENT = {
     "outcome": lb.Out("string"),
     "message_id": lb.Out("string", nullable=True),
@@ -378,6 +382,7 @@ SENT = {
         "steers": lb.Out("bool", nullable=True),
     })),
     "refusal": lb.Out("table", nullable=True, items={"code": lb.Out("string")}),
+    "reply_notes": lb.Out("list", items=lb.Out("string")),
 }
 
 #: What `/api/take-back` answers: the verb's `outcome` (`deleted`, `refused`, `offline`,
