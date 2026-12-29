@@ -337,7 +337,7 @@ class Teller:
         # Each send has one recipient. Leave half the cap for the routing line and tags.
         budget_chars = cap_chars // 2
         if summary is not None or len(text) > budget_chars:
-            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
             path = queue_file.queue_dir(self.repo, self.env) / "notices" / f"{digest}.txt"
             if not path.is_file():
                 files.atomic_write(path, text + "\n")

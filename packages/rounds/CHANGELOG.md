@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The lander uses shorter notice filenames to leave room for the temporary file suffix
+  within Windows path limits.
 - The lander cancels only CI started by a batch's own push. Target runs finish before
   the lander reruns them. Red notices link to the full text, and failed short retries
   appear in the queue and doctor.

@@ -5,7 +5,9 @@ recorded when comms is offline, refuses or raises, or when there is nobody to te
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1120,6 +1122,30 @@ def test_a_refusal_is_final_while_a_sender_error_remains_retryable(
     assert any(line.startswith("  landed: lead-a: error (the socket broke); coder: "
                                "refused (never-bound: ") for line in said)
     assert not any(line.startswith("director:") for line in said)
+
+
+def test_red_notice_temp_name_fits(comms, monkeypatch):
+    notices_dir = queue_file.queue_dir("proj-a") / "notices"
+    opened = []
+    open_fd = os.open
+
+    def open_notice(path, flags, *args, **kwargs):
+        if isinstance(path, Path) and path.parent == notices_dir and flags & os.O_EXCL:
+            assert len(path.name) <= 34
+            opened.append(path)
+        return open_fd(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_notice)
+    text = "Full description of a failed batch"
+    teller = telling.Teller("proj-a", comms=comms)
+    row, = teller.tell_many(["lead-a"], "red", "red:batch", text, summary="Batch failed")
+
+    assert len(opened) == 1
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    path = notices_dir / f"{digest}.txt"
+    message, = comms.to("lead-a")
+    assert Path(message.rpartition("Full notice: ")[2]) == Path(row["notice_file"]) == path
+    assert path.read_text(encoding="utf-8") == text + "\n"
 
 
 def test_a_large_red_batch_notice_names_its_builds_failures_and_full_text(
