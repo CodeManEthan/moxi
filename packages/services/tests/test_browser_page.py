@@ -399,7 +399,8 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     expect(moxi).to_have_attribute("data-group", "moxi")
     expect(moxi.locator('[data-line="group"]')).to_have_text("Moxi")
     # By module then name, the rows switched off last.
-    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off", r["module"], r["name"]))
+    want = sorted(mine, key=lambda r: (r["verdict"]["cause"] == "switched-off",
+                                       r["module"], r["title"] or r["name"]))
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')
@@ -1139,7 +1140,8 @@ def confirm_of(part):
 
 
 def name_of(shell, ident: str) -> str:
-    return {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]["name"]
+    listed = {r["id"]: r for r in get(shell, "api/rows")["rows"]}[ident]
+    return listed["title"] or listed["name"]
 
 
 def done_after(page, press) -> dict:

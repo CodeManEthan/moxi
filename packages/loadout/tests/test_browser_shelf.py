@@ -728,7 +728,40 @@ def with_disabled_grok_agent(world):
     kit.moxi(world.shell, "loadout", "install", "--user", check=False)
 
 
-# The shelf and reading pane with long names, off reasons and issues that need action.
+def with_a_hook_codex_cannot_take(world) -> None:
+    """A hook listed for Codex alone, whose matcher Codex has no form for."""
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
+    manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
+                        'matcher = "mcp__a-b__.*"\ncommand = "true"\n'
+                        'harnesses = ["codex"]\n', encoding="utf-8")
+
+
+def with_grok_switch_hidden_agent(world) -> None:
+    """A user agent placed for Grok and hidden by a switch in Grok's config."""
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'agents = ["code-reviewer"', 'agents = ["code-reviewer", "release-reader"', 1)
+    loadout_kit.agent(world.dir / "agents" / "release-reader.md", "release-reader")
+    manifest.write_text(text + '\n[agent.release-reader]\nharnesses = ["grok"]\n',
+                        encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
+    with (world.home / ".grok" / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write("\n[subagents.toggle]\nrelease-reader = false\n")
+
+
+def test_note_names_the_harness_an_item_is_not_for_once(world):
+    with_a_hook_codex_cannot_take(world)
+    panel = kit.open_page(world.page)
+    hook = kit.shelf_row(panel, "guard-server")
+    expect(hook).to_contain_text("Not for Codex")
+    expect(hook).not_to_contain_text("Codex only")
+    # An item listed for more than the harness that can't take it keeps both halves.
+    expect(kit.shelf_row(panel, "review-diff")).to_contain_text("Claude Code and Codex only")
+
+
+# The shelf and reading pane with long names, placement reasons and issues that need action.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
@@ -736,23 +769,27 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     with_a_limited_agent(world)
     with_long_names(world)
     with_disabled_grok_agent(world)
+    with_grok_switch_hidden_agent(world)
+    with_a_hook_codex_cannot_take(world)
     manifest = world.dir / "loadout.toml"
     text = manifest.read_text(encoding="utf-8").replace(
-        'hooks = ["guard-rm"]',
+        'hooks = ["guard-rm", "guard-server"]',
         'hooks = ["guard-rm", "guard-server", "guard-shell", "guard-edit"]')
-    manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
-                        'matcher = "mcp__a-b__.*"\ncommand = "true"\n'
-                        'harnesses = ["codex"]\n'
-                        '\n[hook.guard-shell]\nevent = "PreToolUse"\nmatcher = "Bash"\n'
+    manifest.write_text(text + '\n[hook.guard-shell]\nevent = "PreToolUse"\nmatcher = "Bash"\n'
                         'command = "python3 {source}/hooks/guard_rm.py shell"\n'
                         'harnesses = ["claude", "grok"]\n'
                         '\n[hook.guard-edit]\nevent = "PreToolUse"\nmatcher = "Edit"\n'
                         'command = "python3 {source}/hooks/guard_rm.py edit"\n'
                         'harnesses = ["claude", "grok"]\n', encoding="utf-8")
     kit.moxi(world.shell, "loadout", "install", "--user", check=False)
-    [hook] = [row for row in kit.status(world.shell)["rows"] if row["name"] == "guard-server"]
+    rows = kit.status(world.shell)["rows"]
+    [hook] = [row for row in rows if row["name"] == "guard-server"]
     assert (hook["harness"], hook["state"], hook["mendable"]) == ("codex", "off", True)
     assert "mcp__a[-_]b__.*" in hook["reason"]
+    [release_reader] = [row for row in rows if row["scope"] == "user"
+                        and row["kind"] == "agent" and row["name"] == "release-reader"
+                        and row["harness"] == "grok"]
+    assert release_reader["state"] == "ok", release_reader
 
     panel = kit.open_page(world.page)
     needs = panel.locator('[data-group="placed"]')
@@ -795,11 +832,24 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     picker.select_option("grok")
     expect(world.page).to_have_url(re.compile(r"/item/user/agent/site-reader/as/grok$"))
     expect(picker).to_have_value("grok")
+
+    release_reader_route = "item/user/agent/release-reader"
+    # At this width the open pane takes the shelf's place.
+    world.page.goto(f"/m/loadout/{release_reader_route}")
+    expect(pane.get_by_role("heading", name="release-reader", exact=True)).to_be_visible()
+    lane = pane.locator('[data-lane="grok"]')
+    expect(lane.get_by_text("generated", exact=True)).to_be_visible()
+    expect(lane.get_by_text(
+        'Grok\'s own switch hides this agent: "release-reader" = false under [subagents.toggle] '
+        "in Grok's config.toml. Remove that line to let Grok run the agent.",
+        exact=True)).to_be_visible()
+
     ui_render(world.page, module="loadout")
     ui_render(world.page, module="loadout", route="stray/grok/loose-agent")
     ui_render(world.page, module="loadout", route="item/user/agent/site-reader")
     ui_render(world.page, module="loadout", route="item/user/hook/guard-server")
     ui_render(world.page, module="loadout", route="item/user/agent/agent-denier")
+    ui_render(world.page, module="loadout", route=release_reader_route)
     for name, word in (("guard-shell", "placed"), ("guard-edit", "holds partly")):
         route = f"item/user/hook/{name}"
         world.page.set_viewport_size({"width": 1280, "height": 900})

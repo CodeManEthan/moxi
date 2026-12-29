@@ -191,8 +191,9 @@ the `comms` extra the watch keeps the record and prints what it would tell.
 
 ## The start line
 
-With turns installed and `machines` on turns' `start.order`, every session turns gives
-start context to reads one paragraph and then one line per machine. This example is
+With turns installed, every session turns gives start context to reads one paragraph and
+then one line per machine, whether `machines` is on turns' `start.order` or not: the
+list only sets the line's place among the start texts. This example is
 from Linux with remote installed and two test machines reached by ssh.
 
 ```
@@ -228,8 +229,10 @@ from turns. A lead that sends one to run a check puts the machines in its brief:
 
 ### Getting onto the start list
 
-turns' default `start.order` holds `machines`, so if you never set the list, the line is
-there. If you set it, the first install of machines in a home adds `machines` to your list
+The start list, turns' `start.order`, only sets the line's place: a listed module's text
+comes in the list's order, and one the list leaves out comes after the listed entries.
+turns' default `start.order` holds `machines`, so if you never set the list, the line has
+its place there. If you set it, the first install of machines in a home adds `machines` to your list
 (after `memory`, or at the end when `memory` isn't on it) and prints one line saying so
 and how to take it off. A marker in machines' state directory says the step has run; from
 then on the list is yours, and later installs and upgrades leave it alone, whether you
@@ -239,10 +242,17 @@ the next install tries again. `moxi uninstall machines --purge` asks before remo
 marker, because it can't be rebuilt: say yes and the next install counts as a first one;
 a no keeps it.
 
-To put machines on the list at any time:
+To give the line a place on the list at any time:
 
 ```sh
 moxi config set turns start.order --add machines
+```
+
+Taking `machines` off the list does not take the line from a start. turns' setting
+`start.left_out` names the modules whose start text no session on the computer gets:
+
+```sh
+moxi config set turns start.left_out --add machines
 ```
 
 ## The doctor
@@ -254,10 +264,13 @@ moxi config set turns start.order --add machines
 - `ssh client`: whether the ssh client of every machine reached by ssh is found here;
   `warn` naming the machines whose client is missing, with the fix. `off` when no machine
   is reached by ssh.
-- `start line`: with turns installed and a machine recorded, whether turns' start list
-  holds machines; `warn` with `moxi config set turns start.order --add machines` when it
-  doesn't, and `warn` naming `moxi doctor turns` when turns is installed but broken.
-  `off` without turns or without a machine.
+- `start line`: with turns installed and a machine recorded, `ok` when turns' start plan
+  holds machines or says only that it is not on `start.order`, since every session's
+  start names the machines either way and the list only sets the line's place. `warn`
+  when the plan skips machines for another reason, in the plan's words, with
+  `moxi install machines` as the fix where the reason is machines' listener
+  registration, and `warn` naming `moxi doctor turns` when turns is installed but
+  broken. `off` without turns or without a machine.
 
 ## The library
 

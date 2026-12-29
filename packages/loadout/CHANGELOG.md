@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The shelf's note names a harness once. An item listed for one harness that can't
+  take it reads `Not for Codex`, where it read `Codex only · not for Codex`, and
+  `Claude Code only · Off for Codex` where the `only` half named Codex too.
+- Your own skill or agent that is in place for Grok names each project of the loadout
+  where Grok takes another file of that name first, and the file: a project's
+  `.claude/agents` file, say, which Grok can run with more tools than yours.
+- A project's skill switched off for Codex, OpenCode or Pi names the copy in your own
+  shared folder (`~/.agents/skills`, for OpenCode `~/.claude/skills` too) when the
+  harness still reads that one in the project.
+- A skill or agent that is in place for Grok says so when a line of your own in Grok's
+  `config.toml` hides it: its name in `[skills] disabled`, or `false` under
+  `[subagents.toggle]`. The row names the line. Loadout never writes it.
 - A one-hook install warns when an overlapping shared hook can run twice for one
   call. Status marks the shared hook stale and gives the command to update it.
 - Keep Grok hook refusals when child processes outlive the guard or its answer

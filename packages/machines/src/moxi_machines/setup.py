@@ -2,10 +2,12 @@
 `--setup-only`: its one step puts `machines` on a turns start list the user set, once per
 home.
 
-turns' default `start.order` already names `machines`, so a user who never set the list
-needs nothing. A user who set it keeps their own list, and the first install of machines
-in a home adds `machines` to it. From then on the list is the user's: a later install or
-upgrade leaves it alone, and only `moxi doctor machines`' `start line` row speaks of it.
+The list only sets the start line's place among the start texts: turns asks machines
+for the line with `machines` on the list or off it, and an unlisted module's text comes
+after the listed entries'. turns' default `start.order` already names `machines`, so a
+user who never set the list needs nothing. A user who set it keeps their own list, and
+the first install of machines in a home adds `machines` to it. From then on the list is
+the user's: a later install or upgrade leaves it alone.
 
 "Once" is kept by a marker, `start-list.json` in machines' state directory (the
 announcement's `start-list` store), holding when the step finished and whether it added

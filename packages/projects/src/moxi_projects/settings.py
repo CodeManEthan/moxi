@@ -1,7 +1,8 @@
 """projects' config, read through `moxi.config` at each use: which projects the chat
 apps may read through the connector, and what they may not read in each; the agents
-folder, where a new agent's own folder goes (`agents_dir()`); and the projects folder,
-where a new project's folder goes (`projects_dir()`).
+folder, where a new agent's own folder goes (`agents_dir()`); the projects folder,
+where a new project's folder goes (`projects_dir()`); and, per project, the packages
+its agents aren't told about (`packages.left_out_by_project`).
 
 The schema is `settings.toml` beside this file. `check_text(text)` is the module's whole
 loader over a config text, the announcement's `CONFIG_CHECK`: the schema's check, then
@@ -17,7 +18,17 @@ the rules the schema can't say (`chat`):
 - no two keys of `chat.blocked`, or of `chat.unblock`, name one project: keys are matched
   ignoring case, as projects matches them;
 - each of `browse.roots` is a non-empty string with no NUL, an absolute path on this
-  system or one starting with `~/` (`~\\` too on Windows), or `~` alone.
+  system or one starting with `~/` (`~\\` too on Windows), or `~` alone;
+- `packages.left_out_by_project` maps a project key to a list of package names, each spelled as a
+  module name, and no two of its keys name one project.
+
+**`packages.left_out_by_project` is the operator's.** `left_out_changed`, the announcement's
+`CONFIG_FENCE`, says so, and `moxi config set` by anyone else becomes a request the
+operator answers (`moxi._operator_change`). Two writers here change it without asking,
+through `moxi.config`: the page's route, for a request with ui's person mark
+(`write_left_out`), and a project's remove, which takes the removed project's entry out
+(`clear_left_out`). Each changes one project's entry over the file as it read it, and
+tries again when the file changed meanwhile.
 
 Standard library only at import; `moxi.config` is light.
 """
@@ -25,7 +36,7 @@ Standard library only at import; `moxi.config` is light.
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from moxi.config import ConfigError, Schema
@@ -40,6 +51,12 @@ GLOB_MAX_CHARS = 200
 #: (`filekit.LIFTABLE`), and projects' connector tests hold the two equal.
 LIFTABLE = frozenset({"node_modules", "__pycache__", "site-packages", "venv", "dist",
                       "build", "target"})
+
+#: The key that holds, per project, the packages its agents aren't told about.
+LEFT_OUT_KEY = "packages.left_out_by_project"
+#: How often a write of one project's entry reads the file again after it changed under
+#: the write.
+_WRITE_TRIES = 3
 
 _schema: Schema | None = None
 
@@ -97,6 +114,7 @@ def check_text(text: str) -> None:
     settings = config.check_text(MODULE, schema(), text)
     chat(settings)
     browse_roots(settings)
+    packages_left_out(settings)
 
 
 def read_browse_roots() -> tuple[str, ...]:
@@ -186,6 +204,115 @@ def chat(settings) -> Chat:
     return Chat(tuple(keys), blocked, unblock)
 
 
-__all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "agents_dir", "browse_roots",
-           "chat", "check_text", "glob_fault", "projects_dir", "read", "read_browse_roots",
-           "schema"]
+def packages_left_out(settings) -> dict[str, tuple[str, ...]]:
+    """`packages.left_out_by_project` of `settings`, each project key (as written) to its package
+    names, checked by the rules the schema can't say. Raises `ConfigError`."""
+    from moxi import names
+
+    found = _lists(settings, LEFT_OUT_KEY, "package names")
+    for name, items in found.items():
+        for i, item in enumerate(items):
+            if not names.is_module_name(item):
+                raise ConfigError(settings.file, LEFT_OUT_KEY,
+                                  f"{name!r} item {i + 1} is {item!r}, which no package "
+                                  "is named", "name each package as `moxi modules` "
+                                              "lists it, such as machines")
+    return found
+
+
+def read_packages_left_out() -> dict[str, tuple[str, ...]]:
+    """`packages.left_out_by_project` from projects' config now, checked. Raises
+    `moxi.config.ConfigError`."""
+    from moxi import config
+
+    return packages_left_out(config.load(MODULE, schema()))
+
+
+def left_out_of(table: Mapping[str, tuple[str, ...]], key: str) -> tuple[str, ...]:
+    """The package names `table` (a checked `packages.left_out_by_project`) holds for project `key`,
+    matched ignoring case as projects matches keys, each once and in the order written;
+    empty when it holds none."""
+    wanted = key.casefold()
+    for name, items in table.items():
+        if name.casefold() == wanted:
+            return tuple(dict.fromkeys(items))
+    return ()
+
+
+def left_out_changed(now, after) -> str | None:
+    """What a change of projects' config from the settings `now` to `after` does that
+    only the person at the keyboard may: any change of `packages.left_out_by_project`. None when it
+    leaves that key as it was. The announcement's `CONFIG_FENCE` names this."""
+    if now[LEFT_OUT_KEY] == after[LEFT_OUT_KEY]:
+        return None
+    return (f"Changing `{LEFT_OUT_KEY}`, which packages a project's agents are told "
+            "about,")
+
+
+def write_left_out(key: str, names: Iterable[str], *, by: str) -> bool:
+    """Make `names` the packages project `key`'s agents aren't told about, in projects'
+    config: the one entry for `key` (matched ignoring case, written as `key` is given),
+    each name once; no names leaves no entry. Every other project's entry stays as it
+    is. Whether the file changed: an entry that already holds those names writes
+    nothing, and makes no file. `by` names who makes the change in the core's settings
+    history. It asks nobody: the caller has settled that the change is the operator's.
+    Raises `moxi.config.ConfigError`, for a name no package is named and for a file that
+    can't be read or stayed locked among the rest."""
+    from moxi import config
+
+    wanted = list(dict.fromkeys(names))
+    refused: ConfigError | None = None
+    for _ in range(_WRITE_TRIES):
+        text, stamp = config.draft_text(MODULE, [])
+        held = packages_left_out(config.check_text(MODULE, schema(), text))
+        table = {name: list(items) for name, items in held.items()
+                 if name.casefold() != key.casefold()}
+        if wanted:
+            table[key] = wanted
+        if table == {name: list(items) for name, items in held.items()}:
+            return False
+        try:
+            config.set_many(MODULE, [(LEFT_OUT_KEY, table)], by=by, base=stamp)
+        except config.ConfigChanged as exc:
+            refused = exc
+            continue
+        return True
+    assert refused is not None
+    raise refused
+
+
+def clear_left_out(key: str, *, by: str) -> bool:
+    """Take project `key`'s entry out of `packages.left_out_by_project`, as `write_left_out` with
+    no names: whether there was one. Raises `moxi.config.ConfigError`."""
+    return write_left_out(key, (), by=by)
+
+
+def clear_command(key: str) -> str:
+    """The command the operator runs to take project `key`'s entry out of
+    `packages.left_out_by_project` by hand: a `moxi config set` of the table without it, as one
+    line for this system's shell, or the check of the file when the table can't be read
+    now. Never raises."""
+    from moxi import terminal
+
+    try:
+        held = read_packages_left_out()
+    except ConfigError:
+        return (f"moxi config {MODULE} check, then take {key} out of {LEFT_OUT_KEY} in "
+                "the file it names")
+    rest = ", ".join(f"{_toml_text(name)} = [{', '.join(map(_toml_text, items))}]"
+                     for name, items in held.items() if name.casefold() != key.casefold())
+    return terminal.pasted_line(["moxi", "config", "set", MODULE, LEFT_OUT_KEY,
+                                 "{" + rest + "}"])
+
+
+def _toml_text(text: str) -> str:
+    """`text` as a TOML basic string."""
+    import json
+
+    return json.dumps(text, ensure_ascii=False)
+
+
+__all__ = ["Chat", "GLOB_MAX_CHARS", "LEFT_OUT_KEY", "LIFTABLE", "MODULE", "agents_dir",
+           "browse_roots", "chat", "check_text", "clear_command", "clear_left_out",
+           "glob_fault", "left_out_changed", "left_out_of", "packages_left_out", "projects_dir",
+           "read", "read_browse_roots", "read_packages_left_out", "schema", "write_left_out"]

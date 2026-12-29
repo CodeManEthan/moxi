@@ -42,6 +42,74 @@ agent with Launcher installed can request your approval and use it for the
 exact removal. `moxi tracker status` shows the store path, privacy, counts
 and switch settings. `moxi doctor tracker` checks the store's permissions.
 
+## The door
+
+The door lets a phone send reports while you are away from home. It is a small
+listener on this computer, off as shipped. Reports still arrive through
+`moxi tracker add` without it.
+
+```sh
+moxi tracker key add phone
+moxi config set tracker door.enabled true
+moxi tunnel add tracker/door-public
+```
+
+`moxi tracker key add NAME` prints a key once at your own terminal. Tracker keeps
+only its hash. When a switched-on agent adds a key with your approval, the
+text and JSON output tell you to run `moxi tracker key claim NAME` at your
+own terminal. That command creates the credential and shows it once. If
+the agent used `--take`, the facts move when the agent adds the key. The
+sender can report with the new key after you claim it.
+The sender gives the key as a bearer token, or as the password of Basic
+sign-in with any user name. `moxi tracker key list` shows each key, the facts
+it gives and its last report. `moxi tracker key remove NAME` ends a key. Add,
+remove and `--take` need your own terminal, or your approval through Launcher
+when a switched-on agent asks.
+
+Each of the three facts comes from at most one key. `--gives place,driving,asleep`
+names the facts a key gives, and all three when left out. A fact another key
+gives is refused unless you add `--take`, which moves it over. A report keeps
+the facts its key gave when it arrived, so removing a key or moving a fact
+changes nothing already stored. `report list` shows which facts a door report
+counts for. Reports added with the command count for every fact. If a key
+was stolen, remove it and then run
+`moxi tracker report remove --sender NAME --since TIME`.
+
+With `door.enabled` on, Moxi runs the door as a service that listens on the
+loopback port `door.port`. Systemd and launchd hold that port while the service
+restarts. On Windows or in a manual run, the door binds it when it starts.
+The computer must be on to hear a report. The door
+takes a POST to `/` of one report, or a list of up to 500, in the JSON form
+`moxi tracker add` reads, and answers `200` with `[]`. It also takes the
+OwnTracks app's `location` and `transition` messages, and accepts and drops
+that app's other message types. It answers nothing else to anyone: a key can
+add reports and read nothing.
+
+Each key is admitted for 120 calls a minute. Calls without a valid key share
+one budget of 30 a minute and get `401`. Past a budget the answer is `429`
+with `Retry-After`. A body over 256 KiB is refused. No caller is shut out by
+address, and calls without a key never use up a key's budget. When all 32
+connection slots are busy, the door sends an empty `429` with `Retry-After: 1`
+and closes the connection before reading the key. `moxi tracker status` counts
+refusals after a key check, by key and for calls with no valid key. The door
+notices a key you add or remove within a second.
+
+The door is reachable on this computer only until you give it an address.
+With Tunnel installed, `moxi tunnel add tracker/door` gives it an address on
+your private network, and `moxi tunnel add tracker/door-public` gives it one
+on the internet. Turn on one of them. To change, run `moxi tunnel remove` for
+the one and then `moxi tunnel add` for the other. The private way delivers
+late while the phone runs another VPN. The address is the door's whole URL.
+
+No phone app has been tried against the door on a real phone. OwnTracks'
+HTTP mode is the form the door was written for, from that app's own
+documents. Whether it delivers a backlog one message per call, and what an
+iPhone sends while locked, are not known here. An OwnTracks location with no
+`acc` is refused, since Tracker cannot judge a fix without its accuracy.
+
+`moxi doctor tracker` shows whether the door is listening and when each key
+last reported.
+
 ## Agent access
 
 Launched agents need the launcher's `tracker_access` setting switched on.
@@ -60,5 +128,5 @@ agent's model provider can also see what it reads.
 
 Run `moxi config tracker` to see the settings. With Launcher installed, Moxi
 asks for your approval when an agent tries to change a setting you control.
-The report listener, address lookup and notifications are unavailable in this
-version.
+`door.port` is not among them. Address lookup and notifications are
+unavailable in this version.

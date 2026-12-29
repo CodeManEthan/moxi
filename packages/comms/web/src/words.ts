@@ -161,12 +161,15 @@ export interface Recipient {
   steers?: boolean | null;
 }
 
-/** What `check` and `send` answer. */
+/** What `check` and `send` answer. `reply_notes`, on a send that answered a message: the
+ * lines the module that keeps questions said of that reply, in its own words; absent from
+ * an older page server's answer, which reads as none. */
 export interface SendAnswer {
   outcome: string;
   message_id: string | null;
   recipients: Recipient[];
   refusal: { code: string } | null;
+  reply_notes?: string[];
 }
 
 /** What `take-back` answers. */
@@ -303,6 +306,8 @@ export function checkWords(answer: SendAnswer, when: (at: number) => string, to:
  * The line after Send's or Steer's answer. `sent` gives `Sent <time>` as the lead and the
  * delivery in the table's words. When Steer's answer confirms steering for a live or
  * unchecked delivery, it says the recipient can read it between two steps of its turn.
+ * After the delivery come the answer's `reply_notes`, each as it was written and ended
+ * with a full stop where it has no end mark: the one text here the page didn't word.
  * After a hold, it says how many messages now wait for the recipient, once the page
  * reads its queue (`waiting`). Where the page offers `Take back` (`offersTakeBack`),
  * it says you can take the message back until the recipient reads it. The box empties
@@ -319,7 +324,7 @@ export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number)
     if (recipient.delivery === "live") return `Delivered. ${steerText}`;
     if (recipient.delivery === "unchecked") return `${delivery} ${steerText}`;
     return delivery;
-  }).filter((phrase): phrase is string => phrase !== null).join(" ");
+  }).filter((phrase): phrase is string => phrase !== null).concat(replyNotes(answer)).join(" ");
   const dim: string[] = [];
   if (waiting !== null && waiting > 0 && answer.recipients.some((recipient) => HELD.has(recipient.delivery))) {
     dim.push(waiting === 1 ? "1 message now waits for it." : `${waiting} messages now wait for it.`);
@@ -327,6 +332,13 @@ export function sendWords(answer: SendAnswer, sentAt: number, when: (at: number)
   const names = answer.recipients.map((recipient) => nameOf(recipient.qualified));
   if (offersTakeBack && names.length > 0) dim.push(`You can take a message back until ${namesWords(names)} has read it.`);
   return said(null, text, { key: `Sent ${when(sentAt)}`, dim: dim.length > 0 ? dim.join(" ") : null });
+}
+
+/** An answer's `reply_notes` as sentences: each trimmed, an empty one left out, and one
+ * that ends in no end mark given a full stop, so the next starts apart from it. */
+function replyNotes(answer: SendAnswer): string[] {
+  return (answer.reply_notes ?? []).map((note) => note.trim()).filter((note) => note !== "")
+    .map((note) => (/[.!?:]$/.test(note) ? note : `${note}.`));
 }
 
 /** The line after `Take back`'s answer. */
