@@ -180,6 +180,18 @@ label = "Start context limit"
 line = "0, or more than the harness allows, means the harness's own ceiling."
 unit = "characters"
 
+# The names whose start text no session on this computer gets: a package named here is
+# still asked at a start, and its text, its line and its facts are dropped. The names add
+# to the ones a launch leaves out, and a launch can't bring one back.
+[start.left_out]
+type = "list"
+items = "str"
+default = []
+doc = "The names whose start text no session on this computer gets, as start.order writes them; a package named here is still asked at each start."
+read = "use"
+label = "Packages that say nothing at a start"
+line = "Names whose start text no agent on this computer gets, such as machines."
+
 [claude.endpoint]
 type = "path"
 default = ""
