@@ -22,6 +22,7 @@ import types
 import pytest
 from moxi import files, modules, paths
 from moxi import git as core_git
+from moxi.terminal import pasted_line
 from test_notesedits import _make_writable
 
 from moxi_cloud import cli, doctor, marker, notesedits, notesgate, notestree, session, watch
@@ -1531,7 +1532,12 @@ def test_the_row_is_ok_while_notes_come_home(tmp_path, clock, said):
 def test_the_row_warns_while_no_watcher_runs(tmp_path, monkeypatch):
     _, clone = export(tmp_path)
     passes(clone)
-    assert doctor.notes_watcher_row().state == "warn"
+    found = doctor.notes_watcher_row()
+    assert found.state == "warn" and "notes watcher: off (not running)" in found.detail
+    assert found.problem == ("The notes watcher is not running, so notes written here stay "
+                             "in this session")
+    assert found.fix_words == "Start the notes watcher"
+    assert found.fix_command == pasted_line(["moxi", "cloud", "watch"])
     monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
     assert doctor.notes_watcher_row().state == "ok"
     available = modules.available
@@ -1541,6 +1547,11 @@ def test_the_row_warns_while_no_watcher_runs(tmp_path, monkeypatch):
     found = doctor.notes_watcher_row()
     assert found.state == "warn" and "off (secrets is not installed" in found.detail
     assert "pushes from watched clones can't be checked" in found.detail
+    assert found.problem == ("The notes watcher is off, so notes written here stay in this "
+                             "session")
+    assert found.fix_words == ("Install the module the detail names, then start the notes "
+                               "watcher again with moxi cloud watch")
+    assert found.fix_command is None
 
 
 @pytest.mark.parametrize("written", [True, False])
@@ -1560,6 +1571,11 @@ def test_the_row_warns_of_a_last_pass_a_minute_ago(tmp_path, clock, said, monkey
     clock.at += 1
     state, lines = said()
     assert state == "warn" and any("the last pass ended" in line for line in lines)
+    found = doctor.notes_watcher_row()
+    assert found.problem == "Something keeps notes written in this session from being saved"
+    assert found.fix_words == ("Mend what each warning in the detail names, and the watcher "
+                               "saves those notes on a later pass")
+    assert found.fix_command is None
     if written:
         passes(clone)
         assert said()[0] == "ok"
