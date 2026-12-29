@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `moxi doctor memory`'s `start` row no longer warns when `memory` is not on turns'
+  `start.order`: turns asks memory at every start, and the list only sets the place of
+  its start line and lists. The row is `ok` there and says so, and its fix
+  `moxi config set turns start.order --add memory` is gone. It warns only for a harness
+  whose start plan skips memory for another reason, and gives that reason in the plan's
+  words. The README names turns' `start.left_out` as the way to turn memory's start
+  text off (`moxi config set turns start.left_out --add memory`), and says memory is
+  still asked at each start, so it still records the session.
 - `moxi install memory` can ask one question, and only you: whether to turn Claude Code's
   own auto memory off, which changes a file that was yours before Moxi. You are asked
   when you type the install at your own terminal, the first time memory is set up here,
