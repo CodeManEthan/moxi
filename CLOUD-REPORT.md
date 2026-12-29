@@ -207,7 +207,7 @@ No switch was added. There is no deploy step.
   - The venv sync: 4 s.
   - Chromium: Playwright wants revision 1248; I linked the preinstalled 1243
     (`chromium-1248`, `chromium_headless_shell-1248`, `ffmpeg-1011`) under
-    `/home/checker/.cache/ms-playwright`. About 1 minute.
+    the test user's `~/.cache/ms-playwright`. About 1 minute.
   - `--static` reads `main`, and the local `main` was old: I moved the local-only ref
     to the base for that run and back after. About 1 minute.
   - The base run's stall made the "before" proof cost about 77 minutes of wall time,
