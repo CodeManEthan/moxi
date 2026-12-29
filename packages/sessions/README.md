@@ -912,8 +912,8 @@ not known. Every Codex folder is read with the live root's imports file.
 
 Setup prints each archive folder and whether it answers now; `moxi doctor sessions` has an
 `archives` row, `off` with none configured, `ok` when each answers, and `warn` naming each
-that doesn't, with the fix "make it answer, or take it off
-`claude.archives`/`codex.archives`". `retention()` names each harness's archive folders in
+that doesn't, with the fix in words: make each folder answer, or take it off
+`claude.archives` or `codex.archives`. `retention()` names each harness's archive folders in
 `archive_dirs` without touching them.
 
 The index for older sessions keeps transcript details in sessions' local state directory.
