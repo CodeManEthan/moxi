@@ -43,6 +43,11 @@ STAGE_BUILD_INTERFACE = 7
 STEP_SCRATCH_INTERFACE = 8
 #: The settings key and launch row value that marks a round step's job or launch.
 ROUND_STEP = "round_step"
+#: The settings key `queue add --counts-for` writes: the build a job no round step or
+#: rounds brief line ties names for its runs' label.
+COUNTS_FOR = "counts_for"
+#: The part a run of a job named by `COUNTS_FOR` has in its build.
+COUNTS_FOR_PART = "other"
 #: The settings key holding a round step job's tier and its models, as last read.
 ROUND_TIER = "round_tier"
 NO_TIER_MODEL = "no-tier-model"
@@ -101,8 +106,10 @@ class RunLabel(NamedTuple):
 def run_label(job: Any) -> RunLabel | None:
     """The label of a queue run of `job`: from its round step on a stage, whose part is
     the step's role and step (`<role>/<step>`, the step alone where the step names no
-    role); else from rounds' fixed brief line, whose part is the line's role. None for a
-    round's own step, which is no build's, and for a job with neither."""
+    role); else from rounds' fixed brief line, whose part is the line's role; else from
+    the build `queue add --counts-for` named (`COUNTS_FOR`), whose part is
+    `COUNTS_FOR_PART`. None for a round's own step, which is no build's, and for a job
+    with none of them."""
     mark = job.settings.get(ROUND_STEP)
     if isinstance(mark, Mapping):
         found_round, stage, step = mark.get("round"), mark.get("stage"), mark.get("step")
@@ -113,6 +120,9 @@ def run_label(job: Any) -> RunLabel | None:
     fixed = brief_round(job.brief or "")
     if fixed is not None:
         return RunLabel(f"{fixed.round}:{fixed.stage}", fixed.role)
+    named = job.settings.get(COUNTS_FOR)
+    if isinstance(named, str) and named:
+        return RunLabel(named, COUNTS_FOR_PART)
     return None
 
 
@@ -284,7 +294,7 @@ def no_tier_model(found: Step, harness: str) -> StepRefused:
                        "table, give --model, or name another harness", row="model")
 
 
-__all__ = ["BriefRound", "NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD",
+__all__ = ["BriefRound", "COUNTS_FOR", "COUNTS_FOR_PART", "NO_TIER_MODEL", "PLACE_ROWS", "ROUNDS_INTERFACE", "ROUND_CWD",
            "ROUND_STEP", "ROUND_TIER", "RunLabel", "STAGE_BUILD_INTERFACE",
            "STEP_SCRATCH_INTERFACE", "Step", "StepRefused",
            "brief_round", "facts",
