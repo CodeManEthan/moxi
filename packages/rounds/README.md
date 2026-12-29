@@ -6449,7 +6449,10 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
 - **Rounds.** One sentence (`N of M builds are done. K are left.`), then `Expand all`,
   `Collapse all`, a project picker and `Key`. Each round that still has a build is one
   row: its name, one box per planned build (a done box filled, with a check), and how
-  many are left, or `all done`. A row opens in place. Until the path is drawn, the open
+  many are left, or `all done`. Its line ends in `Pin`, which shows while the line is
+  hovered or holds the focus and pins the round to Home's left side without opening or
+  closing the row; a pinned round's line says `Pinned`, and a press there unpins it. A
+  round that can't be read has no `Pin`. A row opens in place. Until the path is drawn, the open
   part is today's lines of the round, codes included, in one frame with the row. There
   is no labels row. The door starts with `<slug>: all details`, which opens the card.
   `Expand all` opens every row that has a build left. `Collapse all` closes them,

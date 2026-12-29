@@ -6,7 +6,8 @@
 //   its build's current step under it, with its stage's steps as tabs. `Show its round`
 //   opens that round in place.
 // - The rounds: one sentence, Expand all, Collapse all and the project picker, then a row
-//   of boxes for each round with a build left. Its dependency path opens in place.
+//   of boxes for each round with a build left. Its dependency path opens in place, and
+//   its header line ends in ui's pin of the round (`boxes.ts`).
 //   Rounds with nothing left share two lines. The closed rounds stay in one fold.
 // - The foot: when it was read, the parked questions, and what an address named that is
 //   no longer open.
