@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The refusal for a comms message that isn't held says an older message may have been
+  trimmed only where `local.retain_days` was set to a positive number.
 - The guard's docs say the install settles the watched-paths switch, off by default, and
   lists it, asking nothing.
 - Rounds can be pinned on Home's left side. The `round-pin` component, the kind of pin

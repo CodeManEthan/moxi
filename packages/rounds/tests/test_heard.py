@@ -76,8 +76,9 @@ def test_no_such_message_is_refused_naming_the_pointer_to_check(real_heard):
     with pytest.raises(Refused) as refused:
         heard.of_message("comms:9")
 
-    assert reason(refused.value) == ("comms holds no message 9 | check the pointer; a "
-                                     "message past comms' retain_days is gone")
+    assert reason(refused.value) == (
+        "comms holds no message 9 | check the pointer; if comms' local.retain_days was "
+        "set to a positive number, an older message may have been trimmed")
 
 
 @pytest.mark.parametrize("raised, said, cure", [
