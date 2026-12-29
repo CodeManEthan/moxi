@@ -523,9 +523,30 @@ print(' '.join(sorted(set(sys.modules) - before)))
     proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True, check=True)
     loaded = proc.stdout.split()
     assert [name for name in loaded if name.startswith("moxi")] == [
+        "moxi_loadout", "moxi_loadout.hook_calls", "moxi_loadout.hook_runner"]
+    assert {"asyncio", "tomllib", "typing", "yaml"}.isdisjoint(loaded)
+
+
+def test_a_grok_call_loads_only_groks_table(tmp_path):
+    table = tmp_path / "t.json"
+    table.write_text(json.dumps({"hooks": {"g": {"event": "PreToolUse", "command": "exit 0",
+                                                 "matcher": "", "timeout": 5}}}))
+    body = json.dumps(call("write", {"file_path": "x", "content": ""}, tmp_path))
+    probe = f"""
+import io, sys
+before = set(sys.modules)
+sys.argv = ['moxi-loadout-hook', 'grok', {str(table)!r}, 'g']
+sys.stdin = io.TextIOWrapper(io.BytesIO({body.encode()!r}))
+from moxi_loadout.hook_runner import main
+code = main()
+sys.stderr.write(' '.join(sorted(set(sys.modules) - before)))
+sys.exit(code)
+"""
+    proc = subprocess.run([sys.executable, "-P", "-c", probe], text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+    assert [name for name in proc.stderr.split() if name.startswith("moxi")] == [
         "moxi_loadout", "moxi_loadout.grok_calls", "moxi_loadout.hook_calls",
         "moxi_loadout.hook_runner"]
-    assert {"asyncio", "tomllib", "typing", "yaml"}.isdisjoint(loaded)
 
 
 def test_timeout_ends_the_hook_and_its_child(runner):
