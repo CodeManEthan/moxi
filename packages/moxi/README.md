@@ -618,6 +618,11 @@ answer says when the log could not be read (this user may not read the kernel's 
 `journalctl` did not answer within 10 seconds) and when the log starts later than the
 time asked for, since the kernel's lines are read for this start of the computer only.
 On macOS and Windows it says that there is no such log and reads nothing.
+Given `ended_at`, the time the module saw the process end, it keeps to that end and 5
+seconds after it (`moxi.proc.MEMORY_END_GRACE_S`), because the log stamps a line when it
+receives it: the ended process's own record, or systemd-oomd's line for the unit, can
+come after the end. A kill stamped after the end counts only where it is that process's,
+and the reader waits for one no longer than those 5 seconds.
 
 `moxi.proc.suggested_cap()` gives the memory limit to suggest for one agent session on
 this machine, so that every module suggests the same: a sixth of the machine's memory, at

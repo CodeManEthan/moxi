@@ -81,8 +81,6 @@ WINDOW_S = 120.0
 JOURNAL_TIMEOUT_S = 10.0
 #: Time an interactive memory journal read gets apart from the wait for a new record.
 MEMORY_JOURNAL_TIMEOUT_S = 2.0
-#: The journal stamps when it receives a line, which can be after the process ends.
-MEMORY_END_GRACE_S = 5.0
 MEMORY_JOURNAL_RETRY_S = 0.2
 #: Exit status the Windows job sets when its memory limit ends the whole job.
 JOB_MEMORY_EXIT = 0xC0000017
@@ -433,33 +431,14 @@ def memory_end_words(last: Last, *, log: KillLog | None = None) -> str | None:
     if (ended.signal not in (None, 9)
             or (ended.signal is None and ended.status is not None)):
         return None
-    until = ended.at + MEMORY_END_GRACE_S
-    if ended.at == int(ended.at):
-        # Include the last microsecond of the whole second tmux gives as pane_dead_time.
-        until = max(until, ended.at + 0.999999)
-    wait_s = max(0.0, min(MEMORY_END_GRACE_S, until - time.time()))
     if log is None:
-        journal_deadline = time.monotonic() + wait_s + MEMORY_JOURNAL_TIMEOUT_S
+        journal_deadline = time.monotonic() + proc.MEMORY_END_GRACE_S + MEMORY_JOURNAL_TIMEOUT_S
         log = proc.KillLog(journal=lambda *args: _memory_journal(journal_deadline, *args))
-    deadline = log.clock() + wait_s
-
-    def journal(*args: str) -> tuple[int, str]:
-        if "--user" in args:
-            args += (f"--since=@{last.at:.6f}",)
-        if "short-unix" in args:
-            args += (f"--until=@{until:.6f}",)
-        return log.journal(*args)
-
-    bounded_log = replace(log, journal=journal)
-    while True:
-        found = proc.memory_kills(scope.cgroup or "", last.at, unit=scope.unit, log=bounded_log)
-        kill = next((item for item in reversed(found.kills)
-                     if item.pid == scope.pid and item.task_memcg == scope.cgroup
-                     and item.at is not None and last.at <= item.at <= until), None)
-        left_s = deadline - log.clock()
-        if kill is not None or found.by_oomd or found.log != "read" or left_s <= 0:
-            break
-        log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
+    found = proc.memory_kills(scope.cgroup or "", last.at, unit=scope.unit, pid=scope.pid,
+                              ended_at=ended.at, wait_s=proc.MEMORY_END_GRACE_S,
+                              retry_s=MEMORY_JOURNAL_RETRY_S, log=log)
+    kill = next((item for item in reversed(found.kills)
+                 if item.pid == scope.pid and item.task_memcg == scope.cgroup), None)
     if kill is not None:
         if kill.cap == "own":
             figure = (f" ({scope.max_mib} MiB and {scope.swap_mib} MiB of swap)"

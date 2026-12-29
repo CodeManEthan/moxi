@@ -64,7 +64,8 @@ class Journal:
         return (said, "") if isinstance(said, int) else (0, said)
 
 
-def kill_log(journal, tmp_path, *, booted_at=STARTED - 86400, platform="linux"):
+def kill_log(journal, tmp_path, *, booted_at=STARTED - 86400, platform="linux",
+             now=FIVE_PM + 3600):
     stat = tmp_path / "stat"
     if booted_at is not None:
         stat.write_text(f"cpu  1 2 3\nbtime {int(booted_at)}\nprocesses 5\n")
@@ -74,7 +75,7 @@ def kill_log(journal, tmp_path, *, booted_at=STARTED - 86400, platform="linux"):
         clock[0] = round(clock[0] + seconds, 6)
 
     return _kills.KillLog(journal=journal, platform=platform, stat=stat,
-                          clock=lambda: clock[0], sleeper=pause)
+                          clock=lambda: clock[0], sleeper=pause, now=lambda: now)
 
 
 def read(tmp_path, journal, **kwargs):
@@ -243,6 +244,66 @@ def test_with_a_pid_the_wait_goes_on_past_another_processs_kill(tmp_path):
     assert [kill.pid for kill in found.kills] == [398112] and log.clock() == 0.0
 
 
+@pytest.mark.parametrize(("at", "pid", "task_memcg", "kept"), [
+    pytest.param(FIVE_PM + 1, AGENT_PID, PANE, True, id="own-stamped-after-the-end"),
+    pytest.param(FIVE_PM + 5.001, AGENT_PID, PANE, False, id="own-past-the-grace"),
+    pytest.param(FIVE_PM + 1, 398112, PANE, False, id="another-process-after-the-end"),
+    pytest.param(FIVE_PM + 1, AGENT_PID, f"{PANE}/child", False, id="own-pid-in-a-child"),
+    pytest.param(FIVE_PM - 1, 398112, PANE, True, id="another-process-before-the-end"),
+    pytest.param(STARTED - 1, AGENT_PID, PANE, False, id="before-the-start"),
+])
+def test_with_an_end_a_record_counts_within_the_grace_only_for_the_ended_process(
+        tmp_path, at, pid, task_memcg, kept):
+    journal = Journal(oom_line(PANE, at=at, task="claude", pid=pid, task_memcg=task_memcg))
+    found = read(tmp_path, journal, pid=AGENT_PID, ended_at=FIVE_PM)
+    assert [kill.at for kill in found.kills] == ([at] if kept else [])
+    until = f"--until=@{FIVE_PM + _kills.MEMORY_END_GRACE_S:.6f}"
+    assert journal.asked == [
+        ("-k", "-b", "-n", "1"),
+        ("-k", "-o", "short-unix", f"--since=@{STARTED:.6f}", until),
+        ("--user", f"--unit={UNIT}", "-o", "short-unix", f"--since=@{STARTED:.6f}", until)]
+
+
+@pytest.mark.parametrize(("ago_s", "waited_s"), [(4.0, 1.0), (0.0, 5.0), (6.0, 0.0)])
+def test_with_an_end_the_wait_lasts_no_longer_than_the_grace(tmp_path, ago_s, waited_s):
+    journal = Journal("")
+    log = kill_log(journal, tmp_path, now=FIVE_PM + ago_s)
+    found = proc.memory_kills(PANE, STARTED, unit=UNIT, pid=AGENT_PID, ended_at=FIVE_PM,
+                              wait_s=10.0, log=log)
+    assert found.kills == () and log.clock() == pytest.approx(waited_s)
+    log = kill_log(Journal(""), tmp_path, now=FIVE_PM)
+    proc.memory_kills(PANE, STARTED, pid=AGENT_PID, ended_at=FIVE_PM, wait_s=2.0, log=log)
+    assert log.clock() == pytest.approx(2.0)
+
+
+def test_with_an_end_the_wait_ends_at_the_processs_record_or_the_units_oomd_line(tmp_path):
+    browser = oom_line(PANE, at=FIVE_PM - 2, task="chrome-headless", pid=398112)
+    own = oom_line(PANE, at=FIVE_PM + 1, task="claude", pid=AGENT_PID)
+    journal = Journal([browser, browser, browser + own])
+    log = kill_log(journal, tmp_path, now=FIVE_PM)
+    found = proc.memory_kills(PANE, STARTED, unit=UNIT, pid=AGENT_PID, ended_at=FIVE_PM,
+                              wait_s=5.0, log=log)
+    assert [kill.pid for kill in found.kills] == [398112, AGENT_PID]
+    assert log.clock() == pytest.approx(0.4)
+    assert len([a for a in journal.asked if "--user" in a]) == 3
+    journal = Journal("", user=OOMD_LINE.replace(f"{FIVE_PM:.6f}", f"{FIVE_PM + 1:.6f}"))
+    log = kill_log(journal, tmp_path, now=FIVE_PM)
+    found = proc.memory_kills(PANE, STARTED, unit=UNIT, pid=AGENT_PID, ended_at=FIVE_PM,
+                              wait_s=5.0, log=log)
+    assert found.by_oomd is True and found.kills == () and log.clock() == 0.0
+
+
+def test_with_an_end_a_log_that_cannot_be_read_is_not_waited_for(tmp_path):
+    log = kill_log(Journal("", code=1, readable=""), tmp_path, now=FIVE_PM)
+    found = proc.memory_kills(PANE, STARTED, pid=AGENT_PID, ended_at=FIVE_PM, wait_s=5.0,
+                              log=log)
+    assert found.log == "unread" and log.clock() == 0.0
+    log = kill_log(Journal(""), tmp_path, platform="darwin", now=FIVE_PM)
+    found = proc.memory_kills(PANE, STARTED, pid=AGENT_PID, ended_at=FIVE_PM, wait_s=5.0,
+                              log=log)
+    assert found.log == "absent" and log.clock() == 0.0
+
+
 def test_a_log_that_starts_after_the_time_asked_for_is_not_whole(tmp_path):
     kernel = oom_line(PANE, at=FIVE_PM, task="node", pid=5)
     for booted_at, is_whole in ((STARTED - 1, True), (STARTED, True), (STARTED + 1, False),
@@ -297,3 +358,4 @@ def test_proc_gives_the_names():
     assert proc.memory_kills is _kills.memory_kills
     assert (proc.MemoryKill, proc.MemoryKills, proc.KillLog) == (
         _kills.MemoryKill, _kills.MemoryKills, _kills.KillLog)
+    assert proc.MEMORY_END_GRACE_S == _kills.MEMORY_END_GRACE_S == 5.0
