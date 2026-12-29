@@ -146,9 +146,9 @@ var Ft=globalThis,Vt=Ft.ShadowRoot&&(Ft.ShadyCSS===void 0||Ft.ShadyCSS.nativeSha
       <span class="grow"></span>
       <button type="button" class="btn" @click=${()=>n.onExpand()}>Expand all</button>
       <button type="button" class="btn" @click=${()=>n.onCollapse()}>Collapse all</button>
-      <select aria-label="Project" .value=${n.project??""} @change=${s=>{let i=s.target.value;n.onProject(i===""?null:i)}}>
-        <option value="">${Ss}</option>
-        ${n.projects.map(s=>u`<option value=${s}>${s}</option>`)}
+      <select aria-label="Project" @change=${s=>{let i=s.target.value;n.onProject(i===""?null:i)}}>
+        <option value="" .selected=${n.project===null}>${Ss}</option>
+        ${n.projects.map(s=>u`<option value=${s} .selected=${s===n.project}>${s}</option>`)}
       </select>
     </div>
     <div class="board"><div class="inner">

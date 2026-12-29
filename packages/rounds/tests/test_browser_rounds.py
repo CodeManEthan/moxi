@@ -569,6 +569,12 @@ def test_the_box_of_usual_times_opens_and_closes_by_keyboard_alone(times_shell, 
     expect(link).to_be_focused()
 
 
+def test_a_project_usual_times_address_selects_the_project(times_shell, times_page):
+    panel = time_panel(times_page(times_shell), "usual/osprey")
+    expect(panel.get_by_text("Too few builds have finished to say.", exact=True)).to_be_visible()
+    expect(panel.get_by_role("combobox", name="Project")).to_have_value("osprey")
+
+
 def test_an_open_round_keeps_its_bar_and_its_place_when_a_board_arrives(
         ui_shells, ui_shell_options, times_page):
     own = ui_shells(**ui_shell_options)
