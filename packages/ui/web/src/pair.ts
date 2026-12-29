@@ -4,10 +4,9 @@
 // makes a passkey and finishes with it, or, on a browser with no platform authenticator,
 // offers to pair without one. Each step is a tap, so the passkey prompt runs in a gesture.
 
-import { el, post, say, signedIn, style } from "./gateway-page.ts";
-import {
-  creationOptions, credentialJson, defaultName, NAME_MAX, PAIR_AGAIN, pairRefusal, passkeyFailure,
-} from "./passkey.ts";
+import { el, frame, post, show, signedIn, style } from "./gateway-page.ts";
+import { type Line, PAIR_AGAIN, pairRefusal, plain, said } from "./gate-model.ts";
+import { creationOptions, credentialJson, defaultName, NAME_MAX, passkeyFailure } from "./passkey.ts";
 
 const NO_PASSKEY_NOTE = "Without a passkey this phone signs in again only by a new QR pairing.";
 
@@ -33,18 +32,22 @@ async function platformPasskey(): Promise<boolean> {
 async function start(): Promise<void> {
   style();
   const main = document.getElementById("moxi-pair") as HTMLElement;
-  const line = el("p");
+  frame(main, "Pair this phone");
+  const host = location.hostname;
+  const line = el("div", undefined, "lines");
   line.setAttribute("role", "status");
+  const say = (box: HTMLElement, lines: Line[] | string): void => show(box, typeof lines === "string" ? [plain(lines)] : lines);
   const code = new URLSearchParams(location.hash.slice(1)).get("c");
   // The code never stays in the address, the history or a bookmark.
   history.replaceState(null, "", location.pathname);
   if (!code) {
     main.append(line);
-    say(line, `This page needs the pairing code the computer's QR code carries. ${PAIR_AGAIN}`, true);
+    say(line, said(`This page needs the pairing code the computer's QR code carries. ${PAIR_AGAIN}`));
     return;
   }
 
-  const label = el("label", "A name for this phone");
+  const label = el("label");
+  label.append(el("span", "A name for this phone"));
   const name = el("input");
   name.maxLength = NAME_MAX;
   name.required = true;
@@ -65,14 +68,14 @@ async function start(): Promise<void> {
     const answer = await post("/api/pair/finish", { pairing, credential });
     if (answer.status === 200 && signedIn(answer.data)) return;
     buttons.replaceChildren();
-    say(line, answer.status === 200 ? "This browser keeps no data for this page, so it can't stay signed in."
-                                    : pairRefusal("finish", answer.status, answer.data), true);
+    say(line, answer.status === 200 ? said("This browser keeps no data for this page, so it can't stay signed in.")
+                                    : pairRefusal("finish", answer.status, host));
   };
 
   next.addEventListener("click", async () => {
     const chosen = name.value.trim();
     if (!chosen) {
-      say(line, "Give the phone a name.", true);
+      say(line, said("Give the phone a name."));
       return;
     }
     next.disabled = name.disabled = true;
@@ -82,7 +85,7 @@ async function start(): Promise<void> {
       // A refused name can be fixed here; a spent or expired code can't.
       const retry = answer.status === 400;
       next.disabled = name.disabled = !retry;
-      say(line, pairRefusal("begin", answer.status, answer.data), true);
+      say(line, pairRefusal("begin", answer.status, host));
       return;
     }
     pairing = answer.data.pairing;
@@ -104,12 +107,12 @@ async function start(): Promise<void> {
           made = await navigator.credentials.create({ publicKey: options as PublicKeyCredentialCreationOptions });
         } catch (error) {
           make.disabled = false;
-          say(line, passkeyFailure(error), true);
+          say(line, said(passkeyFailure(error)));
           return;
         }
         if (made === null) {
           make.disabled = false;
-          say(line, passkeyFailure(null), true);
+          say(line, said(passkeyFailure(null)));
           return;
         }
         await finish(credentialJson(made as PublicKeyCredential));
