@@ -173,12 +173,16 @@ def test_alive_is_on_interface_5():
 # -- what a read of the live launches reads ------------------------------------------------
 
 
-def _ended_pids(count: int) -> list[int]:
-    """`count` pids no process has now: past the highest the system lists."""
+@pytest.fixture
+def only_running_process(monkeypatch) -> proc.ProcId:
+    """A process table with one process, the same for the listing and each lookup."""
     import psutil
 
-    top = max(psutil.pids())
-    return [top + 1000 + 4 * n for n in range(count)]
+    running = proc.ProcId(100, 1_000.0)
+    monkeypatch.setattr(psutil, "pids", lambda: [running.pid])
+    monkeypatch.setattr(proc, "identity", lambda pid: running if pid == running.pid else None)
+    monkeypatch.setattr(proc, "alive", lambda process: process == running)
+    return running
 
 
 def _with_endpoint(conn, request_id: str, endpoint: str) -> None:
@@ -186,12 +190,11 @@ def _with_endpoint(conn, request_id: str, endpoint: str) -> None:
                  (endpoint, request_id))
 
 
-def mixed(conn) -> None:
+def mixed(conn, me: proc.ProcId) -> None:
     """Live, ended and failed launches; one with an endpoint and no pid, one with no start
     time, one whose endpoint can't be read and one whose endpoint ended."""
-    me = proc.identity(os.getpid())
     launched(conn, "live-old", pid=me.pid, pid_started=me.started)
-    launched(conn, "ended", pid=_ended_pids(1)[0], pid_started=1.0)
+    launched(conn, "ended", pid=me.pid + 1, pid_started=1.0)
     launched(conn, "reused", pid=me.pid, pid_started=me.started - 1000)
     launched(conn, "failed", state="failed", pid=me.pid, pid_started=me.started)
     launched(conn, "endpoint")
@@ -221,8 +224,8 @@ def live_as_read_whole(conn) -> list[store.LaunchRow]:
     return found
 
 
-def test_live_gives_what_a_read_of_every_whole_row_gives(conn):
-    mixed(conn)
+def test_live_gives_what_a_read_of_every_whole_row_gives(conn, only_running_process):
+    mixed(conn, only_running_process)
     found = live.live(conn)
     assert found == live_as_read_whole(conn)
     assert [(row.request_id, row.newest_session_id) for row in found] == [
@@ -245,10 +248,11 @@ def counted_rows(monkeypatch) -> list[str]:
     return made
 
 
-def test_live_reads_whole_only_the_rows_of_the_live_launches(conn, monkeypatch):
-    for n, pid in enumerate(_ended_pids(50)):
-        launched(conn, f"ended-{n}", pid=pid, pid_started=1.0)
-    me = proc.identity(os.getpid())
+def test_live_reads_whole_only_the_rows_of_the_live_launches(conn, monkeypatch,
+                                                           only_running_process):
+    me = only_running_process
+    for n in range(50):
+        launched(conn, f"ended-{n}", pid=me.pid + 1 + n, pid_started=1.0)
     launched(conn, "live-1", pid=me.pid, pid_started=me.started)
     launched(conn, "live-2", pid=me.pid, pid_started=me.started)
     made = counted_rows(monkeypatch)
@@ -278,13 +282,15 @@ def asked_pids(monkeypatch) -> list[int]:
     return asked
 
 
-def test_no_ended_launch_whose_pid_the_system_lacks_is_asked_about(conn, monkeypatch):
+def test_no_ended_launch_whose_pid_the_system_lacks_is_asked_about(conn, monkeypatch,
+                                                                 only_running_process):
     import psutil
 
-    ended = _ended_pids(50)
+    first_ended = only_running_process.pid + 2
+    ended = range(first_ended, first_ended + 50)
     for n, pid in enumerate(ended):
         launched(conn, f"ended-{n}", pid=pid, pid_started=1.0 if n % 2 else None)
-    mixed(conn)
+    mixed(conn, only_running_process)
     want = live_as_read_whole(conn)
     asked = asked_pids(monkeypatch)
     assert live.live(conn) == want
