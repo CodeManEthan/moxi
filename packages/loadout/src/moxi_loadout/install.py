@@ -64,8 +64,9 @@ it placed); 75 a lock held past its wait, or projects busy.
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -214,7 +215,7 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                 run.lines.append(line)
     blocks = planner.muse_agent_blocks(plan)
     sourced = [(_muse_agent_row(r, blocks), src) for r, src in sourced]
-    rows = _borrowed_off(plan, [planner.read_project_skill(plan, r) for r, _ in sourced])
+    rows = _hidden_ok(plan, _borrowed_off(plan, [planner.read_project_skill(plan, r) for r, _ in sourced]))
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
                for r in rows):
@@ -265,6 +266,57 @@ def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
             r = replace(r, reason=f"{r.reason}. {' '.join(reasons)}", borrowed=True)
         out.append(r)
     return out
+
+
+def _hidden_ok(plan: planner.Plan, rows: list[Row]) -> list[Row]:
+    """Say on an ok skill or agent row for Grok which line of Grok's config.toml hides it,
+    and on the user's row in which project a file Grok borrows there takes its name first.
+    Nothing is said while Grok's config.toml can't be read."""
+    config: list[Mapping | None] = []
+    fields_by_file: dict[Path, dict] = {}
+    out = []
+    for r in rows:
+        if r.harness == "grok" and r.state == "ok" and r.kind in ("agent", "skill"):
+            if not config:
+                config.append(borrowed.read_config("grok"))
+            said = _grok_ok_reasons(plan, r, config[0], fields_by_file)
+            if said:
+                r = replace(r, reason=" ".join([f"{r.reason}." if r.reason else "", *said]).strip())
+        out.append(r)
+    return out
+
+
+def _grok_ok_reasons(plan: planner.Plan, r: Row, config: Mapping | None,
+                     fields_by_file: dict[Path, dict]) -> list[str]:
+    if config is None:
+        return []
+    hidden = _grok_switch(r.kind, r.name, config)
+    if hidden or r.scope != USER:
+        return [hidden] if hidden else []
+    own = Path(r.target) if r.target else None
+    said = [borrowed.grok_project_reason(r.kind, r.name, config, project=project,
+                                         root=Path(root), own=own, fields_by_file=fields_by_file)
+            for project, root in plan.roots.items()]
+    return [text for text in said if text]
+
+
+def _grok_switch(kind: str, name: str, config: Mapping) -> str:
+    """The sentence on the line of Grok's own that hides the item named, or no text."""
+    if kind == "skill":
+        skills = config.get("skills")
+        disabled = skills.get("disabled") if isinstance(skills, Mapping) else None
+        if isinstance(disabled, list) and name in disabled:
+            return (f"Grok's own switch hides this skill: {json.dumps(name)} is in disabled "
+                    "under [skills] in Grok's config.toml. Remove the name there to let Grok "
+                    "read the skill.")
+        return ""
+    subagents = config.get("subagents")
+    toggle = subagents.get("toggle") if isinstance(subagents, Mapping) else None
+    if isinstance(toggle, Mapping) and toggle.get(name) is False:
+        return (f"Grok's own switch hides this agent: {json.dumps(name)} = false under "
+                "[subagents.toggle] in Grok's config.toml. Remove that line to let Grok run "
+                "the agent.")
+    return ""
 
 
 def _removal(src: tuple[str, object]) -> bool:
@@ -884,7 +936,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     notes += _drop_generated(plan, data, say)
     blocks = planner.muse_agent_blocks(plan)
     rows = [_muse_agent_row(r, blocks) for r in rows]
-    rows = _borrowed_off(plan, [planner.read_project_skill(plan, r) for r in rows])
+    rows = _hidden_ok(plan, _borrowed_off(plan, [planner.read_project_skill(plan, r) for r in rows]))
     for name, res in plan.refused.items():
         if scope.sections() is not None and name not in scope.sections():
             continue
