@@ -1,0 +1,28 @@
+{
+  "tip": "0eb14ae401de7eaa9b9b9bb85832d911a0cd6dd0",
+  "base": "5de951b9426803350347e05169db523fd9cf1114",
+  "command": "uv run --locked moxi-dev check --base 5de951b9426803350347e05169db523fd9cf1114",
+  "exit": 1,
+  "packages": {
+    "moxi": "passed",
+    "launcher": "passed",
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]",
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "moxi": 254,
+    "launcher": 10,
+    "slots": 0
+  },
+  "duration_s": 2624,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]": ">       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261230-0136-fresh-5 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261230-0136-fresh-5\">\u2026</button>\nE              - unexpected value \"Title: 20261230-0136-fresh-5\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261230-0136-fresh-5\"': 20261230-0136-fresh-5\n\ntests/test_browser_home_title.py:148: AssertionError",
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts": ">       assert placed.dead_status == 127\nE       assert None == 127\nE        +  where None = Placed(slot=1, pane_id='%1', window_id='@1', exec='failed', exec_line=\"failed: argv[0]: no-such-program-here is not found on the launch's PATH\", dead_status=None, made_new=False).dead_status\n\ntests/test_live_launch.py:298: AssertionError"
+  },
+  "notes": "Check exited 1 only for two tests that each passed when rerun alone (flaky); all static steps and readers passed, browser tests ran. git 2.43.0 (git-core PPA blocked by proxy); no old-git failures seen."
+}
