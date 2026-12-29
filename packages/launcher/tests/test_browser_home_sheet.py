@@ -21,7 +21,6 @@ A names line that arrives after the Name field took the focus leaves the caret t
 from __future__ import annotations
 
 import re
-import sys
 import tomllib
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -33,9 +32,7 @@ import launcher_page_kit as kit
 from moxi_launcher import presets
 from test_browser_start_cost import COUNT, TEXTS, _count, _row, _texts
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="projects' picker is checked in a browser on Linux")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 DESK = {"width": 1280, "height": 900}
 PHONE = {"width": 390, "height": 844}

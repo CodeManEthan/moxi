@@ -32,9 +32,7 @@ from moxi_launcher import presets
 
 _copying = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="the place menu is checked in a browser on Linux")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 SENTENCE = "Nothing needs you."
 PREVIEW = "/m/launcher/api/preview"
@@ -331,7 +329,7 @@ def test_a_topic_picked_reads_topic_and_launches_in_its_root(page, shell):
     assert body["values"]["project"] == "gardening", body
     expect(piece.locator('[data-line="started"]')).to_be_visible()
     row = kit.newest_launch(shell)
-    assert row.project_key == "gardening" and row.cwd.endswith("/topics/gardening"), row
+    assert row.project_key == "gardening" and Path(row.cwd).parts[-2:] == ("topics", "gardening"), row
 
 
 def test_a_kept_inbox_one_off_picked_reads_as_it(page, shell):
@@ -341,7 +339,7 @@ def test_a_kept_inbox_one_off_picked_reads_as_it(page, shell):
     expect(where(piece)).to_have_attribute("data-word", "One-off")
     expect(where(piece).locator(".face")).to_contain_text("inbox/2026-11-20-tax-forms")
     body = previewed(page, piece)
-    assert body["values"]["cwd"].endswith("/inbox/2026-11-20-tax-forms"), body
+    assert Path(body["values"]["cwd"]).parts[-2:] == ("inbox", "2026-11-20-tax-forms"), body
     expect(piece.locator('[data-line="started"]')).to_be_visible()
 
 
@@ -370,7 +368,7 @@ def test_a_new_inbox_one_off_is_named_from_the_brief_and_made_by_notes_at_launch
     expect(piece.locator('[data-line="started"]')).to_be_visible()
     row = kit.newest_launch(shell)
     assert row.values["inbox"] == slug and row.project_key is None, row
-    assert row.cwd.endswith(f"/inbox/{slug}") and Path(row.cwd).is_dir(), row
+    assert Path(row.cwd).parts[-2:] == ("inbox", slug) and Path(row.cwd).is_dir(), row
 
 
 @pytest.mark.parametrize("width", [1280, 390])
@@ -413,6 +411,8 @@ def scratch_made():
             pass
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="the scratch folder is /tmp/scratch-<uid> where there is a uid")
 def test_scratch_picked_on_the_line_is_the_launchs_one_place_and_a_dir_turns_it_off(
         page, shell, scratch_made):
     piece = kit.open_home(page)

@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import uuid
 from pathlib import Path
 
@@ -37,9 +36,7 @@ from playwright.sync_api import expect
 import launcher_page_kit as kit
 from moxi_launcher import presets
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="projects' picker is checked in a browser on Linux")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 PREVIEW = "/m/launcher/api/preview"
 DESK = {"width": 1280, "height": 900}

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -33,9 +32,7 @@ from moxi_launcher import presets, scratch
 
 fetch_read = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").fetch_read
 
-pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread"),
-              pytest.mark.skipif(not sys.platform.startswith("linux"),
-                                 reason="projects' picker is checked in a browser on Linux")]
+pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
 PREVIEW = "/m/launcher/api/preview"
 CATALOG = "/m/launcher/api/catalog"
