@@ -57,7 +57,6 @@ caller that names the session by its id and holds no `Delivery`.
 from __future__ import annotations
 
 import concurrent.futures
-import contextlib
 import logging
 import math
 import threading
@@ -496,6 +495,24 @@ class Session:
     def facts(self) -> Facts:
         """One observation of the session. Raises `TurnsError`."""
         return self._value(self._read(self._reads, "facts", LIVE_READ_S), "facts", Facts)
+
+    def relaunch_ask(self, session_id: str) -> float | None:
+        """The epoch seconds of the person's standing relaunch request, or None.
+
+        Names the session explicitly because an endpoint can move to another id.
+        An unreachable or older endpoint raises `TurnsError`.
+        """
+        if not isinstance(session_id, str) or not session_id:
+            raise ValueError("session_id is a non-empty string")
+        answer = self._read(self._short, "relaunch.ask", READ_S, {"session_id": session_id})
+        if isinstance(answer, dict) and "asked_at" in answer:
+            at = answer["asked_at"]
+            if at is None:
+                return None
+            if type(at) in (int, float) and 0 < at < math.inf:
+                return float(at)
+        raise TurnsError(f"the endpoint at {self.address} answered relaunch.ask "
+                         "with something turns cannot read", why="unreadable")
 
     def agents(self) -> Agents:
         """The session's subagents as the harness records them. Raises `TurnsError`."""

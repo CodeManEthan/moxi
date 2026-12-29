@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Opening a turns endpoint clears relaunch request files older than a day. Claude
+  Code's `/relaunch` reports launcher timeouts and unreadable replies directly.
+- Claude Code's `/relaunch` passes a terminal request to turns. Interface 22 lets the
+  launcher read that request and the command names the launcher version it needs.
 - A start row may answer `PartedText(text, parts, instead)` (interface 21) for a text
   that repeats what other packages' lines say. The text gets the room plain text gets;
   after the room is shared turns takes out the piece of each package whose line stands
