@@ -313,6 +313,27 @@ def test_open_draws_the_ring_and_aria_expanded_and_keeps_the_focus(ui_page):
     assert _focused(ui_page) == "r-0"
 
 
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_selected_markers_word_clears_the_ring(ui_page, width, theme):
+    ui_page.set_viewport_size({"width": width, "height": 780})
+    ui_page.evaluate("(theme) => { document.documentElement.dataset.theme = theme; }", theme)
+    _place(ui_page, [("r", {}, [
+        ({"state": "done", "key": "build", "word": "Build"}, None),
+        ({"state": "failed", "key": "check", "word": "Check", "open": ""}, None),
+    ])])
+    cell = _cell(ui_page, "r-1")
+    button = cell.get_by_role("button")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    word = cell.get_by_text("Check", exact=True)
+    expect(word).to_be_visible()
+    ring, label = _box(button), _box(word)
+    assert label["y"] >= ring["y"] + ring["height"]
+    assert label["y"] == _box(_cell(ui_page, "r-0").get_by_text("Build", exact=True))["y"]
+    rail = _box(ui_page.locator("#r"))
+    assert label["y"] + label["height"] <= rail["y"] + rail["height"]
+
+
 def test_a_small_rail_is_a_picture_of_11_px_markers_and_7_px_stretches(ui_page):
     _place(ui_page, [("r", {"size": "small"}, [
         ({"state": "done", "settled": "", "word": "v8", "label": "design"}, None),
