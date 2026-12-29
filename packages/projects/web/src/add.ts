@@ -3,9 +3,11 @@
 // drawn): "Where it goes", the parent folder, filled from `projects_dir` in `~` form and
 // changed for this project alone, with "Make this my default" while it holds a whole path
 // that isn't the saved one; then "Name", the folder's name and the project's at once. Under
-// "One I already have" the path is typed and the project takes its folder's name. More
-// settings holds the kind (starting at `kind` when it is listed), a different name in Moxi,
-// the lead and, while notes is installed, the notes folder. `/api/folder` is read for the
+// "One I already have" the path is typed and the project takes its folder's name. "Lead
+// agent" comes right under: until someone types in it, it holds the project's name and
+// `-lead`, so the lead's questions are read for it as for a typed one; cleared, it stays
+// empty. More settings holds the kind (starting at `kind` when it is listed), a different
+// name in Moxi and, while notes is installed, the notes folder. `/api/folder` is read for the
 // parent and for the folder the add makes or takes: a parent that isn't there will be made
 // too; a new folder that is there with files in it holds the add, with `Use that folder`;
 // a name Moxi can't use, or one a project has, is said under the box that gave it. A folder
@@ -53,8 +55,8 @@ import { BASE } from "./styles.ts";
 import {
   actedOf, addBody, addSaid, brokenLines, createLine, createOf, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
   emptyForm, failureLine, filledLine, folderHint, folderNameLine, folderNameRefused, keyOf, kindLabel, makesLine,
-  missingLine, NAME_RULE, NAME_SAYS, newNameLine, OTHER_NAME_SAYS, otherNameLine, parentLine, parseNewDir, rootOf, shownForm,
-  startKind,
+  folderFilled, LEAD_SAYS, leadTyped, missingLine, NAME_RULE, NAME_SAYS, nameTyped, newNameLine, OTHER_NAME_SAYS,
+  otherNameLine, otherNameTyped, parentLine, parseNewDir, rootOf, shownForm, startKind, withLead,
 } from "./views.ts";
 import type { AddForm, AddSaid, NewDir } from "./views.ts";
 import { homeForm } from "./words.ts";
@@ -176,11 +178,6 @@ class FolderLook {
   /** The answer for `typed`, or null while it is out, or for another value. */
   answer(typed: string): AtPath | null {
     return typed === this.#typed ? this.#answer : null;
-  }
-
-  /** Whether the read for `typed` is still out. */
-  waiting(typed: string): boolean {
-    return typed === this.#typed && this.#pending !== null;
   }
 
   /** Waits for the read for `typed`, set off at once when it is still waiting to start. */
@@ -343,7 +340,7 @@ export class ProjectsAdd extends LitElement {
     const form = this.#now();
     if (!form.create) return true;
     const root = this.#root(form);
-    if (root === "" || this.#rootLook.waiting(root)) return false;
+    if (root === "") return false;
     const answer = this.#rootLook.answer(root);
     return newNameLine(form, answer, this.#keys) !== NAME_RULE && filledLine(form, answer, root) === null;
   }
@@ -385,13 +382,18 @@ export class ProjectsAdd extends LitElement {
         </label>
       </div>` : nothing}
       ${form.create ? this.#newFields(form, kinds, root, answer) : this.#existingFields(form, kinds, answer)}
+      <div class="fd" data-part="lead">
+        <label class="lb" for="add-lead">Lead agent</label>
+        <input id="add-lead" type="text" name="lead" autocomplete="off" spellcheck="false"
+          .value=${live(form.lead)} @input=${this.#lead}>
+        <p class="dim">${LEAD_SAYS}</p>
+      </div>
       <button type="button" class="fold" data-action="more" aria-expanded=${this.moreOpen ? "true" : "false"}
         @click=${() => { this.moreOpen = !this.moreOpen; }}>
         <moxi-ui-icon name="chevron" class=${this.moreOpen ? "chev open" : "chev"}></moxi-ui-icon>
         <span class="ft">
           <b>More settings</b>
-          <span class="dim">${notes ? "Kind, a different name, lead agent, notes folder"
-            : "Kind, a different name, lead agent"}</span>
+          <span class="dim">${notes ? "Kind, a different name, notes folder" : "Kind, a different name"}</span>
         </span>
       </button>
       ${this.moreOpen ? html`<div class="more" data-part="more">
@@ -403,13 +405,10 @@ export class ProjectsAdd extends LitElement {
         <div class="fd">
           <label class="fld" for="add-other"><span>A different name in Moxi (optional)</span></label>
           <input id="add-other" type="text" name="other_name" autocomplete="off" spellcheck="false"
-            .value=${live(form.otherName)} @input=${this.#field("otherName")}>
+            .value=${live(form.otherName)} @input=${this.#otherName}>
           <p class="dim">${OTHER_NAME_SAYS}</p>
           ${otherLine !== null ? html`<p class="problem" data-line="other-name">${otherLine}</p>` : nothing}
         </div>
-        <label class="fld"><span>Lead agent (optional)</span>
-          <input type="text" name="lead" autocomplete="off" spellcheck="false"
-            .value=${live(form.lead)} @input=${this.#lead}></label>
         ${notes ? html`<label class="fld"><span>Notes folder (optional)</span>
           <input type="text" name="notes_root" autocomplete="off" spellcheck="false"
             .value=${live(form.notesRoot)} @input=${this.#field("notesRoot")}></label>` : nothing}
@@ -455,7 +454,7 @@ export class ProjectsAdd extends LitElement {
       <div class="fd">
         <label class="lb" for="add-name">Name</label>
         <input id="add-name" type="text" name="name" autocomplete="off" spellcheck="false"
-          .value=${live(form.name)} @input=${this.#field("name")}>
+          .value=${live(form.name)} @input=${this.#name}>
         <p class="dim">${NAME_SAYS}</p>
         ${makes !== null ? html`<p class="dim" data-line="makes">${makes}</p>` : nothing}
         ${nameLine !== null ? html`<p class="problem" data-line="name">${nameLine}</p>` : nothing}
@@ -600,7 +599,7 @@ export class ProjectsAdd extends LitElement {
     event.preventDefault();
     const kinds = this.#feed?.value ?? null;
     const shown = shownForm(this.form, kinds);
-    this.form = shown.create ? { ...this.form, parent: this.#tilde(path) } : { ...shown, folder: path, made: "" };
+    this.form = shown.create ? { ...this.form, parent: this.#tilde(path) } : folderFilled(shown, path, kinds);
     this.#closeBrowse();
   }
 
@@ -611,29 +610,41 @@ export class ProjectsAdd extends LitElement {
     this.#closeBrowse();
   };
 
-  #field(name: "kind" | "name" | "notesRoot" | "otherName" | "parent") {
+  #field(name: "kind" | "notesRoot" | "parent") {
     return (event: Event): void => {
       const value = (event.target as HTMLInputElement | HTMLSelectElement).value;
-      this.form = { ...this.form, [name]: value };
+      this.form = withLead({ ...this.form, [name]: value }, this.#feed?.value ?? null);
     };
   }
 
+  static #typed(event: Event): string {
+    return (event.target as HTMLInputElement).value;
+  }
+
+  #name = (event: Event): void => {
+    this.form = nameTyped(this.form, ProjectsAdd.#typed(event), this.#feed?.value ?? null);
+  };
+
+  #otherName = (event: Event): void => {
+    this.form = otherNameTyped(this.form, ProjectsAdd.#typed(event), this.#feed?.value ?? null);
+  };
+
   /** A changed path takes the mark of Make it off. */
   #folder = (event: Event): void => {
-    this.form = { ...this.form, folder: (event.target as HTMLInputElement).value, made: "" };
+    this.form = folderFilled(this.form, ProjectsAdd.#typed(event), this.#feed?.value ?? null);
   };
 
   #lead = (event: Event): void => {
-    this.form = { ...this.form, lead: (event.target as HTMLInputElement).value, leadTyped: true };
+    this.form = leadTyped(this.form, ProjectsAdd.#typed(event));
   };
 
   #setCreate(create: boolean): void {
-    this.form = { ...this.form, create };
+    this.form = withLead({ ...this.form, create }, this.#feed?.value ?? null);
   }
 
   /** Goes over to "One I already have" with `root`, the new folder found with files in it. */
   #useFolder(root: string): void {
-    this.form = { ...this.form, create: false, folder: root, made: "" };
+    this.form = folderFilled({ ...this.form, create: false }, root, this.#feed?.value ?? null);
     void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>('input[name="root"]')?.focus());
   }
 
@@ -695,13 +706,10 @@ export class ProjectsAdd extends LitElement {
     this.#reviewing = true;
     let press;
     try {
-      const form = this.#now();
-      if (!form.create) {
-        await this.#rootLook.settled(form.folder);
-        if (!this.isConnected || this.#held()) {
-          await this.#toMakeIt();
-          return;
-        }
+      await this.#rootLook.settled(this.#root());
+      if (!this.isConnected || this.#held() || !this.#ready()) {
+        await this.#toMakeIt();
+        return;
       }
       const route = this.#questionsRoute();
       press = await this.#preview.press(route);

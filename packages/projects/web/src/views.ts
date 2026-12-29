@@ -197,6 +197,39 @@ export function keyOf(form: AddForm): string {
   return form.create ? form.name.trim() : lastPart(form.folder);
 }
 
+/** `form` with its lead as the rule has it: until someone types in the lead box, the
+ * project's name and `-lead`, or empty while there is no name; once typed, as typed,
+ * cleared included. The name is the one `form` adds as it counts for `kinds`. */
+export function withLead(form: AddForm, kinds: Kinds | null): AddForm {
+  if (form.leadTyped) return form;
+  const key = keyOf(shownForm(form, kinds));
+  return { ...form, lead: key === "" ? "" : `${key}-lead` };
+}
+
+/** `form` after the new folder's name was typed as `name`, its lead already following. */
+export function nameTyped(form: AddForm, name: string, kinds: Kinds | null): AddForm {
+  return withLead({ ...form, name }, kinds);
+}
+
+/** `form` after the different name in Moxi was typed as `otherName`, its lead following. */
+export function otherNameTyped(form: AddForm, otherName: string, kinds: Kinds | null): AddForm {
+  return withLead({ ...form, otherName }, kinds);
+}
+
+/** `form` after the path of one that exists became `folder`, by typing, Browse or Use that
+ * folder: the mark of Make it comes off, and the lead follows the folder's name. */
+export function folderFilled(form: AddForm, folder: string, kinds: Kinds | null): AddForm {
+  return withLead({ ...form, folder, made: "" }, kinds);
+}
+
+/** `form` after someone typed `lead` in the lead box: kept, whatever the name becomes. */
+export function leadTyped(form: AddForm, lead: string): AddForm {
+  return { ...form, lead, leadTyped: true };
+}
+
+/** The line under the lead box. */
+export const LEAD_SAYS = "The agent in charge of it. Clear this for a project with no lead.";
+
 /** The line for a name Moxi can't use. */
 export const NAME_RULE = "Use letters, digits, '.', '_' and '-', and start with a letter or digit.";
 

@@ -13,7 +13,10 @@ tests verify:
   folder` goes over to the folder with the lead kept; a name with a space and a taken name
   say so; a question asked yes or no with a suggestion is a tick box; a folder you have
   that is missing sends nothing until `Make it`, which shows the questions for a made
-  folder first and makes it with its Git repo, and one that didn't answer goes ahead;
+  folder first and makes it with its Git repo, and one that didn't answer goes ahead; the
+  lead box under the name holds the name and `-lead` until typed in, a cleared one stays
+  empty, a press right after the name is typed sends nothing until the prefilled lead's
+  questions show, and a lead cleared while its read is out drops them;
 - `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
   ones left out and names that differ by case alone kept apart, opens a folder and goes
   back up its path, and `Use this folder` fills the parent box; it works by
@@ -459,8 +462,7 @@ def test_a_new_root_with_files_in_it_stops_and_use_that_one_goes_over(desk_shell
     _dialog, add = _add_dialog(desk_page)
     press = add.get_by_role("button", name="Add project", exact=True)
     add.get_by_label("Where it goes", exact=True).fill("~/code")
-    add.get_by_role("button", name=re.compile(r"More settings")).click()
-    add.get_by_label("Lead agent (optional)").fill("kept-lead")
+    add.get_by_label("Lead agent", exact=True).fill("kept-lead")
     # An empty folder is taken as a new one.
     add.get_by_label("Name", exact=True).fill("left-empty")
     expect(press).to_be_enabled()
@@ -472,7 +474,7 @@ def test_a_new_root_with_files_in_it_stops_and_use_that_one_goes_over(desk_shell
     filled.get_by_role("button", name="Use that folder").click()
     expect(add.get_by_role("radio", name=re.compile(r"One I already have"))).to_be_checked()
     expect(add.get_by_label("Its folder", exact=True)).to_have_value("~/code/has-files")
-    expect(add.get_by_label("Lead agent (optional)")).to_have_value("kept-lead")
+    expect(add.get_by_label("Lead agent", exact=True)).to_have_value("kept-lead")
     expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it has-files.")
     expect(press).to_be_enabled()
 
@@ -519,7 +521,7 @@ def _open_home_add(page, *, root: str = f"~/{kit.LOOSE}"):
 def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contexts, gesture):
     page = ui_contexts(questions_shell).pages[0]
     dialog = _open_home_add(page)
-    lead = dialog.get_by_label("Lead agent (optional)")
+    lead = dialog.get_by_label("Lead agent", exact=True)
     add = dialog.get_by_role("button", name="Add project", exact=True)
     held = []
     posts = []
@@ -581,7 +583,7 @@ def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_cont
     else:
         dialog = _open_home_add(page)
         page.route("**/m/projects/api/questions?*", lambda route: route.fulfill(status=500, json={}))
-    dialog.get_by_label("Lead agent (optional)").fill("fern-lead")
+    dialog.get_by_label("Lead agent", exact=True).fill("fern-lead")
     dialog.get_by_role("button", name="Add project", exact=True).click()
     expect(dialog.get_by_role("status")).to_contain_text(
         "Not asked: fixture asks: Set up how fern-lead starts?")
@@ -660,6 +662,149 @@ def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, de
         desk_page.unroute("**/m/projects/api/folder?*")
 
 
+def test_the_lead_box_follows_the_name_until_typed_in_and_a_cleared_one_stays_empty(desk_page):
+    _dialog, add = _add_dialog(desk_page)
+    name = add.get_by_label("Name", exact=True)
+    lead = add.get_by_label("Lead agent", exact=True)
+    expect(add.get_by_text("The agent in charge of it. Clear this for a project with no lead.")).to_be_visible()
+    # No name yet: no lead.
+    expect(lead).to_have_value("")
+    name.fill("robotics")
+    expect(lead).to_have_value("robotics-lead")
+    name.fill("robots")
+    expect(lead).to_have_value("robots-lead")
+    add.get_by_role("button", name=re.compile(r"More settings")).click()
+    other = add.get_by_label("A different name in Moxi (optional)")
+    other.fill("bots")
+    expect(lead).to_have_value("bots-lead")
+    other.fill("")
+    expect(lead).to_have_value("robots-lead")
+    name.fill("")
+    expect(lead).to_have_value("")
+    # A typed lead stays, whatever the name becomes.
+    name.fill("robotics")
+    lead.fill("chief")
+    name.fill("robots")
+    expect(lead).to_have_value("chief")
+    # A cleared one stays empty, and none comes back.
+    lead.fill("")
+    name.fill("robotics")
+    expect(lead).to_have_value("")
+    other.fill("bots")
+    expect(lead).to_have_value("")
+
+
+def _hold_lead_questions(page, lead: str) -> list:
+    held = []
+
+    def hold(route) -> None:
+        if f"lead={lead}" in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/m/projects/api/questions?*", hold)
+    return held
+
+
+def _held(page, held: list) -> None:
+    """Waits for the route's handler to hold a request it has seen."""
+    for _ in range(400):
+        if held:
+            return
+        page.wait_for_timeout(25)
+    raise AssertionError("no questions request was held")
+
+
+def _record_adds(page) -> list:
+    posts = []
+    page.on("request", lambda request: posts.append(request.post_data_json)
+            if request.method == "POST" and request.url.endswith("/m/projects/api/add") else None)
+    return posts
+
+
+@pytest.mark.parametrize("gesture", ["enter", "click"])
+def test_a_press_right_after_the_name_sends_nothing_until_the_prefilled_leads_questions_show(
+        questions_shell, ui_contexts, gesture):
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    held = _hold_lead_questions(page, "robotics-lead")
+    posts = _record_adds(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name = add.get_by_label("Name", exact=True)
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "lead=robotics-lead" in req.url):
+        name.fill("robotics")
+        if gesture == "enter":
+            name.press("Enter")
+        else:
+            add.get_by_role("button", name="Add project", exact=True).click()
+    _held(page, held)
+    assert "key=robotics" in held[0].request.url and "create=true" in held[0].request.url
+    assert posts == []
+    held[0].continue_()
+    first = add.get_by_label("Set up how robotics-lead starts?")
+    expect(first).to_be_focused()
+    expect(first).to_be_checked()
+    assert posts == []
+    add.get_by_role("button", name="Add project", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert len(posts) == 1
+    assert posts[0]["lead"] == "robotics-lead" and posts[0]["root"] == "~/code/robotics"
+    assert "fixture.start=yes" in posts[0]["answers"]
+    assert ["robotics", "start", "yes"] in kit.answers(questions_shell)
+
+
+def test_a_lead_cleared_while_its_questions_are_read_drops_them_and_sends_no_lead(
+        questions_shell, ui_contexts):
+    page = ui_contexts(questions_shell).pages[0]
+    page.goto("/m/ui/")
+    _dialog, add = _add_dialog(page)
+    held = _hold_lead_questions(page, "robotics-lead")
+    posts = _record_adds(page)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "lead=robotics-lead" in req.url):
+        add.get_by_label("Name", exact=True).fill("robotics")
+    _held(page, held)
+    lead = add.get_by_label("Lead agent", exact=True)
+    lead.fill("")
+    tidy = add.get_by_label("Keep this folder tidy?")
+    expect(tidy).to_be_visible()
+    held[0].continue_()
+    # The answer for the cleared lead comes back and is dropped.
+    with page.expect_response(lambda res: "lead=robotics-lead" in res.url):
+        pass
+    expect(add.get_by_label("Set up how robotics-lead starts?")).to_have_count(0)
+    expect(tidy).to_be_visible()
+    with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/add")):
+        add.get_by_role("button", name="Add project", exact=True).click()
+    assert len(posts) == 1 and "lead" not in posts[0]
+    expect(add.get_by_label("Set up how robotics-lead starts?")).to_have_count(0)
+
+
+@pytest.mark.render
+def test_home_add_of_a_new_root_with_its_lead_renders_at_phone_and_desktop_widths(
+        questions_shell, ui_contexts, ui_render, monkeypatch):
+    browser = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed")
+
+    def open_new_root(page, _module, _route):
+        page.goto("/m/ui/")
+        _dialog, add = _add_dialog(page)
+        add.get_by_label("Where it goes", exact=True).fill("~/code")
+        add.get_by_label("Name", exact=True).fill("robotics")
+        expect(add.get_by_label("Lead agent", exact=True)).to_have_value("robotics-lead")
+        expect(add.locator('[data-line="makes"]')).to_have_text("Makes ~/code/robotics, with a Git repo in it.")
+        expect(add.get_by_label("May robotics-lead write a handoff and relaunch?")).to_be_checked()
+        expect(add.get_by_role("button", name="Make this my default")).to_be_visible()
+        add.get_by_role("button", name="Add project", exact=True).scroll_into_view_if_needed()
+
+    monkeypatch.setattr(browser, "_open_page", open_new_root)
+    monkeypatch.setattr(browser, "_flip_band", lambda _page, *, show: None)
+    page = ui_contexts(questions_shell, viewport={"width": 1280, "height": 900}).pages[0]
+    ui_render(page, module="ui", route="#projects-add-new")
+
+
 @pytest.mark.render
 def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
         questions_shell, ui_contexts, ui_render, monkeypatch):
@@ -667,7 +812,7 @@ def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
 
     def open_home_add(page, _module, _route):
         dialog = _open_home_add(page)
-        dialog.get_by_label("Lead agent (optional)").fill("fern-lead")
+        dialog.get_by_label("Lead agent", exact=True).fill("fern-lead")
         expect(dialog.get_by_label("May fern-lead write a handoff and relaunch?")).to_be_checked()
         dialog.get_by_role("button", name="Add project", exact=True).scroll_into_view_if_needed()
 

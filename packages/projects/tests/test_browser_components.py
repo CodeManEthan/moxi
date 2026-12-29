@@ -254,9 +254,23 @@ def _existing(add):
     return add.get_by_label("Its folder", exact=True)
 
 
+def _press_past_questions(add) -> None:
+    """Presses Add project: the first press shows the questions the add puts and sends
+    nothing, the second sends their answers."""
+    press = add.get_by_role("button", name="Add project")
+    press.click()
+    expect(add.locator("[data-question]").first).to_be_focused()
+    press.click()
+
+
 def _fill_new(add, parent: str, name: str) -> None:
+    """Fills a new folder's parent and name, and clears the lead they fill, so no lead's
+    questions stand before the add."""
     add.get_by_label("Where it goes", exact=True).fill(parent)
     add.get_by_label("Name", exact=True).fill(name)
+    lead = add.get_by_label("Lead agent", exact=True)
+    expect(lead).to_have_value(f"{name}-lead")
+    lead.fill("")
 
 
 def test_the_add_form_takes_the_name_of_a_root_that_exists(seeded, ui_shell, ui_page,
@@ -296,7 +310,7 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
     where = root(ui_shell, "fresh")
     _fill_new(add, str(Path(where).parent), "fresh")
     expect(add.locator('[data-line="makes"]')).to_have_text(f"Makes {where}, with a Git repo in it.")
-    add.get_by_role("button", name="Add project").click()
+    _press_past_questions(add)
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
     expect(said).to_contain_text(f"Added fresh at {where}.")
@@ -330,7 +344,7 @@ def test_the_add_form_past_a_contribution_that_wont_load_adds_with_its_warning(
     expect(add.locator('[data-line="broken"]')).to_contain_text("broken:")
     where = root(shell, "skipping")
     _fill_new(add, str(Path(where).parent), "skipping")
-    add.get_by_role("button", name="Add project").click()
+    _press_past_questions(add)
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
     expect(said).to_contain_text(f"Added skipping at {where}.")
