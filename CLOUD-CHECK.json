@@ -1,0 +1,17 @@
+{
+  "tip": "5293aef7ab037fbc351de6617e1e6bb64b9ec0a0",
+  "base": "d19ec98dafc193edccc01f9bc73f50f4f78b837a",
+  "command": "uv run --locked moxi-dev check --base d19ec98dafc193edccc01f9bc73f50f4f78b837a",
+  "exit": 0,
+  "packages": {
+    "remote": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "remote": 7
+  },
+  "duration_s": 295,
+  "notes": "All steps and the remote suite passed (167 passed, 7 skipped); readers suite machines passed. git 2.43.0 (git-core PPA blocked by proxy), older than 2.54; Playwright chromium 1248 symlinked to preinstalled 1243."
+}
