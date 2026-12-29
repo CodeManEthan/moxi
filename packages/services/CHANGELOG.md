@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Services' page announces `phone_needs`, an empty list: it says the page is one a paired
+  phone reads, and that its phone screen is made of no module but services. A browser UI
+  shell that doesn't read the field shows the page as before.
 - The background-shell reminder now says it is not carried into a Claude Code cloud
   session, so a cloud setup script no longer installs services for it alone. Under a
   turns without that option the other three guards load and the reminder is absent.

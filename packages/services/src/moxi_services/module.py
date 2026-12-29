@@ -96,9 +96,12 @@ PAGE = "moxi_services.page:PAGE"
 #: The page; the block the shell's home places: how many rows are ok, warn, fail and
 #: off, linking to the page; and the facts the Projects page places, which report each
 #: project's failed services and warnings and the opened project's `Services` row.
+#: The page's `phone_needs` says it is a page for a paired phone, and lists the other
+#: modules its phone screen is made of: none, since that screen reads and acts through
+#: services' own routes alone.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Services", "contract": 1, "place": "page",
-             "group": "setup", "order": 30,
+             "group": "setup", "order": 30, "phone_needs": [],
              "doc": "Every daemon and timer on the machine, grouped by project, with "
                     "its verdict, the acts on it, and add"},
     "summary": {"script": "summary.js", "title": "Services", "contract": 1,
