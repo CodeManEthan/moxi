@@ -66,7 +66,9 @@ both readings' times and percents, and the reset time passed over. A reading wit
 percent, or an earlier one with no reset time, decides nothing, and so does an
 unattributed reading. Readings already stored are never checked again. The rows are
 pruned with the readings, and `unattribute_span` removes those observed inside the span
-it opens. `unscheduled_resets` and `stored_unscheduled_resets` read them.
+it opens. `unscheduled_resets` and `stored_unscheduled_resets` read them. A fall that
+stops above `RESET_TO_PERCENT` is no reset and gets no row here: `limits` tells a large
+one of a Claude window from the readings themselves.
 
 Claude Code's direct limits answers live in `claude_answers`. They update the
 displayed limits and room, and do not enter the session readings or their write path.
