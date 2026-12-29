@@ -1,0 +1,17 @@
+{
+  "tip": "08a968f5a3598ebc49895e5db24a034bca0b507a",
+  "base": "5de951b9426803350347e05169db523fd9cf1114",
+  "command": "uv run --locked moxi-dev check --base 5de951b9426803350347e05169db523fd9cf1114",
+  "exit": 0,
+  "packages": {
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 28
+  },
+  "duration_s": 449,
+  "notes": "Check passed; projects suite 1084 passed, 28 skipped, browser tests ran (Chromium 1243 linked as 1248). git 2.43.0 (PPA blocked), older than 2.54; npm ci ok."
+}
