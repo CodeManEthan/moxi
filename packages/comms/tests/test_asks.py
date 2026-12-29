@@ -621,17 +621,53 @@ def test_a_provider_that_reads_no_cures_marks_as_before(rig, stub, planner):
         "reply_id": str(posted(rig)[-1].id), "referent_id": str(ask), "by": "operator"})]
 
 
-def test_a_reply_that_raises_in_the_provider_says_so_at_every_door(rig, stub, planner):
+@pytest.mark.parametrize("door", ["api", "connector", "page"])
+def test_a_reply_that_raises_in_the_provider_says_so_at_every_door(
+        rig, stub, planner, door):
     def replied(reply):
         raise RuntimeError("no lock")
 
     stub.replied = replied
+    failure = "not marked: RuntimeError: no lock"
+    reply_notes = [failure, "What was not marked is still open."]
+    if door == "connector":
+        pytest.importorskip("moxi_connector")
+        from moxi_comms.connector.link import Link
+
+        from test_connector_tools import ME, call, fast, make_tools
+
+        link = Link(ME, backoff=fast, held_retry=0.2)
+        link.start()
+        try:
+            assert wait_until(lambda: link.bound)
+            ask = rig.post_as("planner", [ME], "Which branch?").id
+            got, _ = call(make_tools(rig, link, 5), "send",
+                          {"to": "planner", "text": "main", "reply_to": str(ask)})
+        finally:
+            link.stop()
+        assert not got.is_error, got.text
+        shown = got.text.splitlines()
+        at = shown.index(failure)
+        assert shown[at:at + 2] == reply_notes
+        assert [shown.count(line) for line in reply_notes] == [1, 1]
+        assert "moxi rounds" not in got.text
+        return
+
     code, out = send(rig, "operator", "--ask", "Which branch?")
+    assert code == 0, out
     ask = posted(rig)[-1].id
+    if door == "page":
+        from test_page_acts import send as page_send
+
+        answer = page_send(to="planner", text="main", reply_to=str(ask))
+        assert answer["outcome"] == "sent"
+        assert answer["reply_notes"] == reply_notes
+        return
+
     got = api.send(api.Sender.operator("900001"), None, "main", posture=None,
                    reply_to=str(ask))
     assert got.outcome == "sent" and got.exit_code == 0, got.lines()
-    assert got.notes[-1] == "not marked: RuntimeError: no lock"
+    assert got.notes[-1] == failure
 
 
 def test_what_a_send_says_of_a_reply_names_a_command_only_where_one_can_run():

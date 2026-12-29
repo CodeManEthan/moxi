@@ -54,9 +54,9 @@ tools, which run no command), so the provider can word what it answers for that 
 It answers `lines`, `failed` and `commands` as `record` does. Every line is in the
 answer the sender gets: printed at the terminal, among the send's notes in comms'
 tools and the chat's, and on the comms page after the words of the delivery
-(`SendResult.reply_notes`). A failure says `not marked` with the reason and, where the
-sender can run one, each command; the chat and the comms page get no command, and read
-instead that what was not marked is still open. It never changes the send's outcome.
+(`SendResult.reply_notes`). A failure says `not marked` with the reason. The terminal
+and comms' tools then list each command. The chat and the comms page follow the reason
+with "What was not marked is still open." A failure leaves the reply posted.
 
 An exception from `prepare` refuses a send that names questions, and lets a send the
 gate only had to decide post with a NOTE. An exception from `record` or `replied` is

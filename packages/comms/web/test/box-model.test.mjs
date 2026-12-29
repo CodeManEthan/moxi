@@ -494,7 +494,7 @@ test("the check line names Steer only for a working address that can be steered"
 
 const MARKED = "moxi P7 marked answered; planner told";
 const NOT_MARKED = "not marked: lock held";
-const STILL_OPEN = "What was not marked is still open, and the agent that asked has been told.";
+const STILL_OPEN = "What was not marked is still open.";
 
 test("the answers read reply_notes: a list's strings, and none from an answer without the key", () => {
   assert.deepEqual(parseSendAnswer(answer("sent", "live", { reply_notes: [MARKED, NOT_MARKED] })).reply_notes,

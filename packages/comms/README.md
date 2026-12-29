@@ -548,9 +548,8 @@ answer to that send wherever it was sent from: `moxi comms reply` prints it, com
 `reply_to` shows it among its notes, and the Comms page's send box shows it after the
 words of the delivery. When the module could not mark a question, the answer says `not
 marked` and why. The terminal and comms' tools then print the command that records the
-answer by hand. The chat and the Comms page, where no command can be run, name none:
-they say that what was not marked is still open and that the agent that asked has been
-told. Without such a module, or with `person_answers = "off"`,
+answer by hand. The chat and the Comms page follow the reason with "What was not marked
+is still open." Without such a module, or with `person_answers = "off"`,
 `--ask` and `--asks` are refused and nothing is checked. While one answers, comms'
 context block, the `send` and `reply` tools' descriptions and `moxi comms send --help`
 carry the line that teaches the options.
@@ -803,10 +802,10 @@ turns at each check. Send stays an outline until there is text and the last chec
 said it would go; then it is the one control on the page in the accent colour. It is
 pressed once, and its answer is final: `Sent <time>`, how it was delivered, how many
 messages now wait, and that you can take it back until it has been read; a refusal keeps
-your text. When the box answered a message that put questions to you, the line also says,
-after the delivery, what the module that keeps questions made of your reply, in that
-module's words: which question it marked answered, or that one was not marked and is
-still open. Send waits for the recipient's turn to end. `Steer`, an outline directly left
+your text. When the box answered a message that put questions to you, the line also says
+what the module that keeps questions made of your reply. If a mark failed, the line
+gives the reason and says "What was not marked is still open." Send waits for the
+recipient's turn to end. `Steer`, an outline directly left
 of Send, is there only while the last check says the message would go and that the address
 can take it in the middle of its turn (its setting lets you in and its session takes
 messages mid-turn), and `Deliver` isn't at its next turn; it can be pressed when Send can,

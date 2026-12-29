@@ -1997,9 +1997,8 @@ SEE_UNREAD = ("{see}: the module that records questions doesn't take references 
 #: A failure after the post.
 NOT_RECORDED = "NOT recorded: {why}"
 NOT_MARKED = "not marked: {why}"
-#: What follows `NOT_MARKED` where the sender can run no command (the chat, the comms
-#: page), in place of the provider's commands.
-STILL_OPEN = "What was not marked is still open, and the agent that asked has been told."
+#: What follows `NOT_MARKED` in the chat and on the Comms page.
+STILL_OPEN = "What was not marked is still open."
 
 
 def _listed(args, field_name) -> list:
