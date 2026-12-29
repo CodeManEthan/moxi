@@ -391,6 +391,27 @@ def test_the_cli_reads_claude_without_turns(stand_in, capsys):
     assert limits.readings("claude", "plan", WEEK, now=NOW).used_percent == 47
 
 
+def test_a_window_claude_reports_no_longer_does_not_age_the_line(stand_in):
+    rows()
+    later = NOW + 1800
+    session(("seven_day", 48), at=later - 60)
+    result = limits.limits(harness="claude", now=later, pull=False)
+    by_label = {row.label: row for row in result.rows}
+    assert (by_label["5h"].reason, by_label["5h"].age_s) == (claude_limits.NO_WINDOW, 1830)
+    line = cli.limits_lines(result)[0]
+    assert "5h Claude reports no such window for this account now" in line
+    assert "7d 48% used, resets " in line
+    assert line.endswith("   as of 1m00s ago")
+
+
+def test_a_line_of_only_windows_claude_reports_no_longer_keeps_its_age(stand_in):
+    stand_in.prepare(body={"rate_limits_available": True,
+                           "rate_limits": {"five_hour": None, "seven_day": None}})
+    result = limits.limits(harness="claude", now=NOW, pull=True)
+    assert {row.reason for row in result.rows} == {claude_limits.NO_WINDOW}
+    assert cli.limits_lines(result)[0].endswith("   as of 30s ago")
+
+
 def test_direct_answers_leave_plan_rates_job_boundaries_resets_and_projections_alone(
         stand_in, monkeypatch):
     start = NOW - 1600
