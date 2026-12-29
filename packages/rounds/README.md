@@ -6463,6 +6463,26 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
   opens that row. `card/` opens the card, and the row stays open, so closing the card
   returns to the round. A closed round's `round/` link opens its card. `switch/` still
   opens the card.
+- **Time.** An open round shows its time under its path: one bar from the round's start
+  until now, or until its last landing once every build is done (`Has taken 5d 4h so
+  far`, `Took 3h, done 17d ago`). The longest single thing in it is marked and named:
+  `Longest: launch-box, 1d 13h`, `Longest: no build was running for 2d`. The things are
+  the design, each build from its first record to its end, a stage that is a round of
+  its own, and each stretch in which none of those was going on, which reads `waiting
+  for your answer` while a question or decision that holds builds up was open. Under
+  the bar stand the lines of the builds still with their builder. `Show each build's
+  time` opens a bar for the design and each started build, the longest first on one
+  scale, each with its longest stretch named (`Longest: waiting for its check, 14h`). A
+  stuck build's time since its last record is a stretch apart, `nothing has happened`,
+  and a build whose longest stretch nobody recorded says `Its steps weren't recorded`.
+  Beside the controls, `How long does a build usually take?` opens a box above the
+  rows: the middle time of the newest 40 landed builds of the projects the picker
+  shows, and of each of a build's five parts, the slowest marked. A part needs 5 builds
+  and says `not known yet` below that. With fewer than 5 landed builds the box says
+  only `Too few builds have finished to say.` The address `usual` opens the box,
+  `usual/<project>` opens it with the picker on that project, and
+  `times/<project>/<slug>` opens a round with each build's time shown. Opening any of
+  these by a click is kept in the page only, until a reload.
 
 No text on the board, the strip or the phone is cut. The lines share one grid, whose
 name, stage and where-it-is columns share the board's width: each is as wide as its
