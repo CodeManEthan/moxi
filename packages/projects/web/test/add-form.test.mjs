@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  defaultShown, drawnAsTick, emptyForm, filledLine, folderNameLine, folderNameRefused, keyOf, lastPart, makesLine,
-  NAME_RULE, nameRefused, newNameLine, otherNameLine, parentLine, parseNewDir, PARENT_MISSING, PICK_PARENT, rootOf,
-  shownForm, wholePath,
+  addBody, createOf, defaultShown, drawnAsTick, emptyForm, filledLine, folderNameLine, folderNameRefused, keyOf,
+  lastPart, makesLine, missingLine, NAME_RULE, nameRefused, newNameLine, otherNameLine, parentLine, parseNewDir,
+  PARENT_MISSING, PICK_PARENT, rootOf, shownForm, wholePath,
 } from "../src/views.ts";
 
 const KINDS = {
@@ -133,4 +133,40 @@ test("the new-folder answer parses, and one out of shape doesn't", () => {
   for (const bad of [null, {}, { parent: 1, home: null, separator: "/" }, { parent: null, home: null, separator: "" }]) {
     assert.equal(parseNewDir(bad), null);
   }
+});
+
+test("a folder that exists read as missing holds the add, and Make it marks it to be made", () => {
+  const form = had({ folder: "~/projcts/robotics" });
+  const gone = said({ path: "/home/you/projcts/robotics", exists: false });
+  assert.deepEqual(missingLine(form, gone, KINDS), { line: "That folder doesn't exist. Make it?", make: true, held: true });
+  assert.equal(createOf(form, KINDS), false);
+  const marked = { ...form, made: form.folder };
+  assert.equal(createOf(marked, KINDS), true);
+  assert.deepEqual(missingLine(marked, gone, KINDS),
+                   { line: "It will be made, with a Git repo in it.", make: false, held: false });
+  assert.deepEqual(addBody(marked, { kinds: KINDS, notes: false, separator: "/" }),
+                   { key: "robotics", root: "~/projcts/robotics", kind: "project", create: true });
+  // A changed path takes the mark off.
+  const changed = { ...marked, folder: "~/projects/robotics" };
+  assert.equal(createOf(changed, KINDS), false);
+  assert.equal(addBody(changed, { kinds: KINDS, notes: false, separator: "/" }).create, undefined);
+});
+
+test("a plain folder's line leaves out Git, and a kind Moxi may not make a folder for has no button", () => {
+  const gone = said({ exists: false });
+  const topic = had({ kind: "topic", folder: "~/t", made: "~/t" });
+  assert.equal(missingLine(topic, gone, KINDS).line, "It will be made.");
+  const shelf = had({ kind: "shelf", folder: "~/s" });
+  assert.deepEqual(missingLine(shelf, gone, KINDS),
+                   { line: "That folder doesn't exist. Make it yourself, then add it.", make: false, held: true });
+  assert.equal(createOf({ ...shelf, made: "~/s" }, KINDS), false);
+});
+
+test("a folder that didn't answer, is there, or can't be read isn't missing", () => {
+  const form = had({ folder: "~/slow" });
+  assert.equal(missingLine(form, said({ exists: null }), KINDS), null);
+  assert.equal(missingLine(form, said({ exists: true }), KINDS), null);
+  assert.equal(missingLine(form, said({ path: null, exists: null }), KINDS), null);
+  assert.equal(missingLine(form, null, KINDS), null);
+  assert.equal(missingLine(fresh({ name: "x" }), said({ exists: false }), KINDS), null);
 });

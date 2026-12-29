@@ -11,7 +11,9 @@ tests verify:
   default`, and makes the named folder in it with its Git repo, a project that then
   appears first in the row; a new folder with files in it stops the add and `Use that
   folder` goes over to the folder with the lead kept; a name with a space and a taken name
-  say so; a question asked yes or no with a suggestion is a tick box;
+  say so; a question asked yes or no with a suggestion is a tick box; a folder you have
+  that is missing sends nothing until `Make it`, which shows the questions for a made
+  folder first and makes it with its Git repo, and one that didn't answer goes ahead;
 - `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
   ones left out and names that differ by case alone kept apart, opens a folder and goes
   back up its path, and `Use this folder` fills the parent box; it works by
@@ -381,13 +383,17 @@ def _add_dialog(page):
     return dialog, add
 
 
+def _git_name(shell) -> None:
+    (kit.home(shell) / ".gitconfig").write_text(
+        "[user]\n\tname = Pat Example\n\temail = pat@example.com\n", encoding="utf-8")
+
+
 @pytest.fixture
 def bare_shell(ui_shells, tmp_path):
     """A desk shell of its own, with no projects folder set, whose Git has a name and email."""
     shell = ui_shells(**_desk_options(tmp_path / "bare"))
     kit.record_terminal(shell)
-    (kit.home(shell) / ".gitconfig").write_text(
-        "[user]\n\tname = Pat Example\n\temail = pat@example.com\n", encoding="utf-8")
+    _git_name(shell)
     _seed_timed(shell)
     return shell
 
@@ -536,6 +542,11 @@ def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contex
             lead.press("Enter")
         else:
             add.click()
+    # The request is seen before its route's handler runs: wait for the handler to hold it.
+    for _ in range(400):
+        if held:
+            break
+        page.wait_for_timeout(25)
     pending = held[0]
     assert "key=finch-scripts" in pending.request.url
     assert posts == []
@@ -575,6 +586,78 @@ def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_cont
     expect(dialog.get_by_role("status")).to_contain_text(
         "Not asked: fixture asks: Set up how fern-lead starts?")
     assert kit.answers(questions_shell) == []
+
+
+def test_home_add_of_a_missing_root_stops_is_made_and_shows_its_new_questions_first(
+        questions_shell, ui_contexts):
+    _git_name(questions_shell)
+    page = ui_contexts(questions_shell).pages[0]
+    posts = []
+    page.on("request", lambda request: posts.append(request.post_data_json)
+            if request.method == "POST" and request.url.endswith("/m/projects/api/add") else None)
+    dialog = _open_home_add(page, root="~/code/projcts-robotics")
+    path_box = dialog.get_by_label("Its folder", exact=True)
+    missing = dialog.locator('[data-line="missing"]')
+    press = dialog.get_by_role("button", name="Add project", exact=True)
+    expect(missing).to_have_text(re.compile(r"~/code/projcts-robotics\s*That folder doesn't exist\. Make it\?"))
+    # A press sends nothing: the focus goes to Make it.
+    make = missing.get_by_role("button", name="Make it")
+    for gesture in ("enter", "click"):
+        path_box.focus()
+        if gesture == "enter":
+            path_box.press("Enter")
+        else:
+            press.click()
+        expect(make).to_be_focused()
+    assert posts == []
+
+    # Make it goes through the same press: the questions for a made folder show first.
+    with page.expect_request(lambda req: "/api/questions?" in req.url and "create=true" in req.url):
+        make.click()
+    readme = dialog.get_by_label("Put a README in the new folder?")
+    expect(readme).to_be_visible()
+    expect(readme).not_to_be_checked()
+    expect(dialog.locator("[data-question]").first).to_be_focused()
+    expect(missing).to_have_text(re.compile(r"It will be made, with a Git repo in it\."))
+    assert posts == []
+
+    # A changed path takes the mark off.
+    path_box.fill("~/code/projcts-robots")
+    expect(missing).to_contain_text("That folder doesn't exist. Make it?")
+    expect(readme).to_have_count(0)
+    path_box.fill("~/code/projcts-robotics")
+    missing.get_by_role("button", name="Make it").click()
+    expect(readme).to_be_visible()
+    readme.check()
+    press.click()
+    expect(page.get_by_role("dialog", name="Add a project")).to_have_count(0)
+    assert len(posts) == 1
+    assert posts[0]["create"] is True and posts[0]["root"] == "~/code/projcts-robotics"
+    assert "fixture.readme=yes" in posts[0]["answers"]
+    made = kit.home(questions_shell) / "code" / "projcts-robotics"
+    assert (made / ".git").is_dir()
+    assert ["projcts-robotics", "readme", "yes"] in kit.answers(questions_shell)
+
+
+def test_home_add_of_a_root_that_didnt_answer_goes_ahead_as_it_is(desk_shell, desk_page):
+    where = str(kit.home(desk_shell) / "code" / "slow-disk")
+
+    def slow(route) -> None:
+        route.fulfill(status=200, json={"path": where, "exists": None, "has_git": None, "is_empty": None,
+                                        "project": None, "how": None, "key": "slow-disk", "taken": False})
+
+    desk_page.route("**/m/projects/api/folder?*", slow)
+    try:
+        _dialog, add = _add_dialog(desk_page)
+        add.get_by_role("radio", name=re.compile(r"One I already have")).check()
+        add.get_by_label("Its folder", exact=True).fill(where)
+        expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it slow-disk.")
+        with desk_page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/add")) as sent:
+            add.get_by_role("button", name="Add project", exact=True).click()
+        assert "create" not in sent.value.post_data_json
+        expect(add.locator('[data-line="missing"]')).to_have_count(0)
+    finally:
+        desk_page.unroute("**/m/projects/api/folder?*")
 
 
 @pytest.mark.render

@@ -8,7 +8,11 @@
 // the lead and, while notes is installed, the notes folder. `/api/folder` is read for the
 // parent and for the folder the add makes or takes: a parent that isn't there will be made
 // too; a new folder that is there with files in it holds the add, with `Use that folder`;
-// a name Moxi can't use, or one a project has, is said under the box that gave it. While a
+// a name Moxi can't use, or one a project has, is said under the box that gave it. A folder
+// of one that exists that the read says is missing holds the add: `Make it` marks it to be
+// made, with its Git repo, and goes through the same press as Add project, so the
+// questions for a made folder show before anything is sent; for a kind whose folder Moxi
+// may not make, it says to make it first. A press while the read is out waits for it. While a
 // contribution won't load, it says which: an add of a kind that module may declare is
 // refused, and any other add goes ahead without it.
 //
@@ -47,9 +51,9 @@ import { FOLDER_WAIT_MS, folderRoute, parseAtPath, questionId, QuestionPreview, 
 import type { AtPath } from "./panel-model.ts";
 import { BASE } from "./styles.ts";
 import {
-  actedOf, addBody, addSaid, brokenLines, createLine, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
+  actedOf, addBody, addSaid, brokenLines, createLine, createOf, createShown, defaultShown, DEFAULT_SAVED, drawnAsTick,
   emptyForm, failureLine, filledLine, folderHint, folderNameLine, folderNameRefused, keyOf, kindLabel, makesLine,
-  NAME_RULE, NAME_SAYS, newNameLine, OTHER_NAME_SAYS, otherNameLine, parentLine, parseNewDir, rootOf, shownForm,
+  missingLine, NAME_RULE, NAME_SAYS, newNameLine, OTHER_NAME_SAYS, otherNameLine, parentLine, parseNewDir, rootOf, shownForm,
   startKind,
 } from "./views.ts";
 import type { AddForm, AddSaid, NewDir } from "./views.ts";
@@ -330,7 +334,7 @@ export class ProjectsAdd extends LitElement {
     const form = this.#now();
     const canCreate = createShown(this.#feed?.value ?? null, form.kind);
     return questionsRoute({ folder: this.#root(form), name: keyOf(form), kind: form.kind, lead: form.lead,
-                            create: form.create }, { canCreate });
+                            create: createOf(form, this.#feed?.value ?? null) }, { canCreate });
   }
 
   #ready(): boolean {
@@ -464,16 +468,22 @@ export class ProjectsAdd extends LitElement {
   /** The path of a folder that exists, and the name Moxi will call it. */
   #existingFields(form: AddForm, kinds: Kinds | null, answer: AtPath | null) {
     const nameLine = folderNameLine(form, answer, this.#keys);
+    const missing = missingLine(form, answer, kinds);
     const hint = folderHint(kinds, form.kind);
     return html`<div class="fd">
       <label class="lb" for="add-root">Its folder</label>
       <div class="pick">
         <input id="add-root" type="text" name="root" autocomplete="off" spellcheck="false"
-          .value=${live(form.folder)} @input=${this.#field("folder")}>
+          .value=${live(form.folder)} @input=${this.#folder}>
         <button type="button" data-action="browse" aria-expanded=${this.browseOpen ? "true" : "false"}
           aria-controls="add-browse" @click=${this.#toggleBrowse}>Browse</button>
       </div>
       ${this.browseOpen ? this.#browsePanel() : nothing}
+      ${missing !== null ? html`<div class="row" data-line="missing" data-held=${missing.held ? "true" : "false"}>
+        <p class=${missing.held ? "problem" : "dim"}><span class="path">${form.folder}</span><br>${missing.line}</p>
+        ${missing.make ? html`<button type="button" data-action="make-it" ?disabled=${this.sending}
+          @click=${this.#makeIt}>Make it</button>` : nothing}
+      </div>` : nothing}
       ${nameLine !== null ? html`<p class="dim" data-line="name">${nameLine}</p>` : nothing}
       ${hint !== null ? html`<p class="dim" data-line="folder-hint">${hint}</p>` : nothing}
     </div>`;
@@ -590,7 +600,7 @@ export class ProjectsAdd extends LitElement {
     event.preventDefault();
     const kinds = this.#feed?.value ?? null;
     const shown = shownForm(this.form, kinds);
-    this.form = shown.create ? { ...this.form, parent: this.#tilde(path) } : { ...shown, folder: path };
+    this.form = shown.create ? { ...this.form, parent: this.#tilde(path) } : { ...shown, folder: path, made: "" };
     this.#closeBrowse();
   }
 
@@ -601,12 +611,17 @@ export class ProjectsAdd extends LitElement {
     this.#closeBrowse();
   };
 
-  #field(name: "folder" | "kind" | "name" | "notesRoot" | "otherName" | "parent") {
+  #field(name: "kind" | "name" | "notesRoot" | "otherName" | "parent") {
     return (event: Event): void => {
       const value = (event.target as HTMLInputElement | HTMLSelectElement).value;
       this.form = { ...this.form, [name]: value };
     };
   }
+
+  /** A changed path takes the mark of Make it off. */
+  #folder = (event: Event): void => {
+    this.form = { ...this.form, folder: (event.target as HTMLInputElement).value, made: "" };
+  };
 
   #lead = (event: Event): void => {
     this.form = { ...this.form, lead: (event.target as HTMLInputElement).value, leadTyped: true };
@@ -618,7 +633,7 @@ export class ProjectsAdd extends LitElement {
 
   /** Goes over to "One I already have" with `root`, the new folder found with files in it. */
   #useFolder(root: string): void {
-    this.form = { ...this.form, create: false, folder: root };
+    this.form = { ...this.form, create: false, folder: root, made: "" };
     void this.updateComplete.then(() => this.renderRoot.querySelector<HTMLInputElement>('input[name="root"]')?.focus());
   }
 
@@ -647,13 +662,48 @@ export class ProjectsAdd extends LitElement {
     this.dispatchEvent(new Event(CANCEL_EVENT, { bubbles: true, composed: true }));
   };
 
-  #submit = async (event: Event): Promise<void> => {
+  /** Make it: marks the missing folder to be made, then presses Add project. */
+  #makeIt = async (): Promise<void> => {
+    this.form = { ...this.form, made: this.form.folder };
+    await this.updateComplete;
+    await this.#press();
+  };
+
+  #submit = (event: Event): void => {
     event.preventDefault();
+    void this.#press();
+  };
+
+  /** Puts the focus on Make it, when the form offers it. */
+  async #toMakeIt(): Promise<void> {
+    await this.updateComplete;
+    if (this.isConnected) this.renderRoot.querySelector<HTMLElement>('[data-action="make-it"]')?.focus();
+  }
+
+  /** Whether the folder of one that exists was read as missing, and isn't marked to be made. */
+  #held(): boolean {
+    const form = this.#now();
+    return missingLine(form, this.#rootLook.answer(form.folder), this.#feed?.value ?? null)?.held === true;
+  }
+
+  async #press(): Promise<void> {
     if (this.sending || this.#reviewing || !this.#ready()) return;
-    const route = this.#questionsRoute();
+    if (this.#held()) {
+      await this.#toMakeIt();
+      return;
+    }
     this.#reviewing = true;
     let press;
     try {
+      const form = this.#now();
+      if (!form.create) {
+        await this.#rootLook.settled(form.folder);
+        if (!this.isConnected || this.#held()) {
+          await this.#toMakeIt();
+          return;
+        }
+      }
+      const route = this.#questionsRoute();
       press = await this.#preview.press(route);
       if (press.action === "show") {
         await this.updateComplete;
@@ -661,10 +711,10 @@ export class ProjectsAdd extends LitElement {
           this.renderRoot.querySelector<HTMLElement>("[data-question]")?.focus();
         }
       }
+      if (press.action !== "send" || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     } finally {
       this.#reviewing = false;
     }
-    if (press.action !== "send" || !this.isConnected || route !== this.#questionsRoute() || !this.#ready()) return;
     const kinds = this.#feed?.value ?? null;
     const body = addBody(this.form, { kinds, notes: installed("notes"), separator: this.#newDir?.separator ?? "/" });
     const created = body.create === true;
@@ -696,7 +746,7 @@ export class ProjectsAdd extends LitElement {
     } finally {
       this.sending = false;
     }
-  };
+  }
 }
 
 if (!customElements.get(TAG)) customElements.define(TAG, ProjectsAdd);
