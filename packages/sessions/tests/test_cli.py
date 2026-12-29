@@ -176,7 +176,9 @@ def test_root_names_claude_config_dir(env, capsys, monkeypatch, tmp_path):
         "detail": "CLAUDE_CONFIG_DIR/projects",
         "archives": [],
         "roots": [{"root": claude_root, "held_in": "live",
-                   "from": "CLAUDE_CONFIG_DIR/projects"}],
+                   "from": "CLAUDE_CONFIG_DIR/projects"},
+                  {"root": str(env / ".claude" / "projects"), "held_in": "live",
+                   "from": "the harness's default folder"}],
     }
 
 
@@ -195,7 +197,9 @@ def test_root_names_codex_home_and_xdg_data_home(env, capsys, monkeypatch, tmp_p
         "root": codex_root,
         "source": "environment", "detail": "CODEX_HOME/sessions",
         "archives": [],
-        "roots": [{"root": codex_root, "held_in": "live", "from": "CODEX_HOME/sessions"}],
+        "roots": [{"root": codex_root, "held_in": "live", "from": "CODEX_HOME/sessions"},
+                  {"root": str(env / ".codex" / "sessions"), "held_in": "live",
+                   "from": "the harness's default folder"}],
     }
     assert data["opencode"] == {
         "root": oc_root,
