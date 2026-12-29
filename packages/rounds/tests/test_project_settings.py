@@ -85,7 +85,7 @@ def test_an_empty_config_gives_a_build_a_local_merge_and_no_check():
                        ".mypy_cache", "node_modules", "*.egg-info"]}
 
 
-def test_an_empty_config_passes_the_check_and_ranks_the_three_built_in_flows():
+def test_an_empty_config_passes_the_check_and_ranks_the_built_in_flows():
     assert settings.check_text("") is None
     assert settings.load()["tiers"] == ["track", "fix", "small", "full"]
 
