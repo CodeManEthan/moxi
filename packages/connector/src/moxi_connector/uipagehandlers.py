@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -396,6 +397,172 @@ def calls(call: Any) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - the page answers, whatever failed
         _log_once("/api/calls", exc)
         return _answer(FAILED.format(type(exc).__name__), day=day, calls=[], earlier=[])
+
+
+# -- /api/refused ------------------------------------------------------------------------
+
+#: The statuses a refused kind leaves out: a call to another host name, and a slowed one,
+#: which is `slowed`.
+OTHER_HOST = 421
+SLOWED = 429
+#: The classes of calls from sign-ins that are over. An `expired` one is an app's hourly
+#: renewal and is counted nowhere.
+ENDED_CLASSES = frozenset({"mcp-401-ended", "mcp-401-revoked", "mcp-401-stale"})
+#: The fewest calls without a sign-in in one minute that make it the busiest.
+BUSIEST_FROM = 10
+#: The most callbacks listed.
+CALLBACKS_SHOWN = 5
+
+
+def parse_class(name: str) -> tuple[str, int | None, str | None]:
+    """A collapsed class as `(route, status, why)`: `mcp-401-ended` is `("mcp", 401,
+    "ended")`, `register` is `("register", None, None)`."""
+    route, _, rest = name.partition("-")
+    status, _, why = rest.partition("-")
+    return route, int(status) if status.isdigit() else None, why or None
+
+
+def _counts(found: list[digests.Day], start: float, end: float) -> Counter:
+    """The rows without a grant of `[start, end)`, by class: each minute's count, and each
+    hourly summary whose hour starts in it."""
+    out: Counter = Counter()
+    for day in found:
+        for (name, minute), n in day.minutes.items():
+            if start <= minute * 60 < end:
+                out[name] += n
+        for (name, hour), n in day.hours.items():
+            if start <= hour < end:
+                out[name] += n
+    return out
+
+
+def _events(found: list[digests.Day], start: float, end: float,
+            *kinds: str) -> list[tuple[float, dict[str, Any]]]:
+    return sorted(((t, row) for day in found for t, row in day.events
+                   if row.get("kind") in kinds and start <= t < end), key=lambda e: e[0])
+
+
+def _busiest(found: list[digests.Day], start: float, end: float) -> dict[str, Any] | None:
+    per: Counter = Counter()
+    for day in found:
+        for (name, minute), n in day.minutes.items():
+            if name == "mcp-401" and start <= minute * 60 < end:
+                per[minute] += n
+    if not per:
+        return None
+    minute, n = max(per.items(), key=lambda item: (item[1], -item[0]))
+    return {"at": float(minute * 60), "count": n} if n >= BUSIEST_FROM else None
+
+
+def _kinds(counts: Counter, *, checks: int, misses: int) -> dict[str, int]:
+    no_sign_in = bad = turned = slowed = 0
+    for name, n in counts.items():
+        route, status, why = parse_class(name)
+        if status is None:
+            continue
+        if status == SLOWED:
+            slowed += n
+        elif status == OTHER_HOST or not 400 <= status < 500:
+            continue
+        elif route == "mcp" and status == 401 and why is None:
+            no_sign_in += n
+        elif route in ("authorize", "token"):
+            bad += n
+        elif route == "register":
+            turned += n
+    return {"no-sign-in": max(no_sign_in - checks, 0), "bad-sign-in": max(bad - misses, 0),
+            "turned-away": turned, "slowed": slowed}
+
+
+def _codes(misses: list[tuple[float, dict[str, Any]]], data: dict[str, Any],
+           rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Wrong codes by client, the client named and never its id, newest first."""
+    by: dict[Any, list[float]] = {}
+    for t, row in misses:
+        by.setdefault(row.get("client"), []).append(t)
+    live = {row.get("client") for row in rows if row["state"] == "live"}
+    out = []
+    for client, ts in by.items():
+        known = data["clients"].get(client) if isinstance(client, str) else None
+        meta = (known or {}).get("metadata") or {}
+        out.append({"client_name": grants._shown(meta.get("client_name")),
+                    "registered": _number((known or {}).get("registered")),
+                    "signed_in": client in live, "misses": len(ts), "first": ts[0],
+                    "last": ts[-1]})
+    out.sort(key=lambda c: c["last"], reverse=True)
+    return out
+
+
+def _callbacks(registers: list[tuple[float, dict[str, Any]]]) -> list[dict[str, Any]]:
+    """The return addresses registrations were refused for, one per client name and
+    address, newest first, `CALLBACKS_SHOWN` at most."""
+    newest: dict[tuple[Any, str], float] = {}
+    for t, row in registers:
+        dropped = row.get("dropped")
+        if row.get("kept") != 0 or not isinstance(dropped, list):
+            continue
+        name = row.get("client_name") if isinstance(row.get("client_name"), str) else None
+        for address in dropped:
+            if isinstance(address, str) and address:
+                newest[(name, address)] = max(t, newest.get((name, address), t))
+    pairs = sorted(newest.items(), key=lambda item: item[1], reverse=True)
+    return [{"client_name": name, "app_address": address, "at": t}
+            for (name, address), t in pairs[:CALLBACKS_SHOWN]]
+
+
+def _checks_refused(found: list[digests.Day], start: float, end: float) -> int:
+    return sum(1 for day in found for t in day.unsigned_refused if start <= t < end)
+
+
+def _holds_a_refusal(found: list[digests.Day], start: float, end: float) -> bool:
+    counts = _counts(found, start, end)
+    misses = len(_events(found, start, end, "code-miss"))
+    kinds = _kinds(counts, checks=_checks_refused(found, start, end), misses=misses)
+    return (any(kinds.values()) or misses > 0
+            or any(counts[name] for name in ENDED_CLASSES)
+            or bool(_events(found, start, end, "code-burned"))
+            or bool(_callbacks(_events(found, start, end, "register"))))
+
+
+def read_refused(day: str) -> dict[str, Any]:
+    """`/api/refused`' answer for `day` (`refused`)."""
+    values = read_settings()
+    data = read_grants()
+    rows = listed(data, resource=None, days=int(values["refresh_days"]))
+    days = digests.shared().refresh()
+    zone = times.zone()
+    start, end = digests.bounds(day, zone)
+    found = [days[name] for name in digests.files_of(start, end) if name in days]
+    counts = _counts(found, start, end)
+    misses = _events(found, start, end, "code-miss")
+    return _answer(
+        day=day,
+        kinds=_kinds(counts, checks=_checks_refused(found, start, end), misses=len(misses)),
+        ended_calls=sum(counts[name] for name in ENDED_CLASSES),
+        busiest=_busiest(found, start, end),
+        codes=_codes(misses, data, rows),
+        callbacks=_callbacks(_events(found, start, end, "register")),
+        earlier=earlier(days, day, zone, _holds_a_refusal))
+
+
+def _no_refused(detail: str, day: str) -> dict[str, Any]:
+    return _answer(detail, day=day, kinds=None, ended_calls=None, busiest=None, codes=[],
+                   callbacks=[], earlier=[])
+
+
+def refused(call: Any) -> dict[str, Any]:
+    """`GET /api/refused?day=`: what the door turned away on `day`, by kind, each request
+    once and none of the door's own check; the calls from sign-ins that are over; the
+    busiest minute; wrong codes by client; the return addresses registrations were refused
+    for; and the kept days before it that hold a refusal."""
+    day = asked_day(call)
+    try:
+        return read_refused(day)
+    except Unreadable as exc:
+        return _no_refused(str(exc), day)
+    except Exception as exc:  # noqa: BLE001 - the page answers, whatever failed
+        _log_once("/api/refused", exc)
+        return _no_refused(FAILED.format(type(exc).__name__), day)
 
 
 # -- /api/door ---------------------------------------------------------------------------
@@ -789,11 +956,12 @@ def door(call: Any) -> dict[str, Any]:
         return _door_answer(FAILED.format(type(exc).__name__))
 
 
-__all__ = ["ANSWERS", "BY_HAND", "CALL_FIELDS", "DOOR_SETTINGS", "Door", "ENABLE", "ENTRY",
-           "FAILED", "FAULTS", "GRANTS_UNREADABLE", "NOBODY", "NONE", "NOT_REFUSALS",
-           "NOT_SENT", "REINSTALL", "RESTART", "SENDS", "SETTINGS_UNREADABLE", "TUNNEL_ADD",
+__all__ = ["ANSWERS", "BUSIEST_FROM", "BY_HAND", "CALLBACKS_SHOWN", "CALL_FIELDS",
+           "DOOR_SETTINGS", "Door", "ENABLE", "ENDED_CLASSES", "ENTRY", "FAILED", "FAULTS",
+           "GRANTS_UNREADABLE", "NOBODY", "NONE", "NOT_REFUSALS", "NOT_SENT", "OTHER_HOST",
+           "REINSTALL", "RESTART", "SENDS", "SETTINGS_UNREADABLE", "SLOWED", "TUNNEL_ADD",
            "TUNNEL_DOCTOR", "TUNNEL_REMOVE", "TUNNEL_REPAIR", "UNKNOWN", "UNREADABLE",
            "Unreadable", "ask_server", "asked_day", "calls", "door", "earlier", "elsewhere",
-           "ending", "faults", "installed", "listed", "oldest_kept", "places", "read_calls",
-           "read_door", "read_grants", "read_settings", "sent", "set_origin", "signins",
-           "tunnel_read"]
+           "ending", "faults", "installed", "listed", "oldest_kept", "parse_class", "places",
+           "read_calls", "read_door", "read_grants", "read_refused", "read_settings",
+           "refused", "sent", "set_origin", "signins", "tunnel_read"]
