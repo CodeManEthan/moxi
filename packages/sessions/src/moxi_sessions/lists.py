@@ -126,7 +126,7 @@ import ntpath
 import os
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -545,58 +545,50 @@ def _archive_row(row: archived.Session, work_dir: str | None,
     return out
 
 
-def archived_rows(snapshot: archived.Snapshot, *, before: str | None = None,
+def archived_rows(keys: Sequence[archived.ArchiveKey], *,
+                  live: Set[tuple[str, str]] = frozenset(), before: str | None = None,
                   kind: str = MAIN, harness: str | None = None, since: float | None = None,
                   until: float | None = None, work_dir: str | None = None,
                   find: str | None = None, project: str | None = None,
-                  for_paths: Any = None,
-                  typed: Mapping[tuple[str, str], Any] | None = None) -> dict[str, Any]:
+                  projects: Mapping[str, str | None] | None = None,
+                  typed: Mapping[tuple[str, str], Any] | None = None
+                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...]]:
     """Filter and page the stored facts without consulting the archive folders."""
-    f = _filters(harness, since, until, work_dir, find, project, for_paths, typed)
+    f = _filters(harness, since, until, work_dir, find, project, projects, typed)
     if kind not in (MAIN, PROGRAM):
         raise ValueError(f"kind is {MAIN} or {PROGRAM}, not {kind!r}")
     place = None if before is None else parse_position(before)
-    matches = f.typed or {}
-    selected: list[tuple[archived.Session, str | None]] = []
-    for row in snapshot.rows:
-        file = row.file
-        if f.harness is not None and row.key.harness != f.harness:
-            continue
-        if (f.since is not None and file.at < f.since
-                or f.until is not None and file.at >= f.until):
-            continue
-        raw_where = _work_dir(file.work_dir)
-        where = raw_where if file.work_dir_exists else None
+    typed_matches = f.typed or {}
+    project_keys = projects or {}
+
+    def matches(harness: str, session: str, at: float, work_dir: str | None,
+                exists: int | None, name: str | None) -> bool:
+        if f.harness is not None and harness != f.harness:
+            return False
+        if f.since is not None and at < f.since or f.until is not None and at >= f.until:
+            return False
+        raw_where = _work_dir(work_dir)
+        where = raw_where if exists else None
         if f.work_dir is not None and where != f.work_dir:
-            continue
-        if (f.find is not None and (row.key.harness, file.session_id) not in matches
-                and not _matches_name(file.session_id, raw_where, file.name, f.find)):
-            continue
-        selected.append((row, where))
-    if f.project is not None:
-        work_dirs = sorted({where for _, where in selected if where})
-        keys = f.for_paths(work_dirs) if work_dirs else {}
-        selected = [(row, where) for row, where in selected if where and
-                    keys.get(where) == f.project]
-    program = sum(bool(row.file.by_program) for row, _ in selected)
-    want_program = kind == PROGRAM
-    selected = [(row, where) for row, where in selected
-                if bool(row.file.by_program) == want_program]
-    count = len(selected)
-    oldest = selected[-1][0].file.at if selected else None
-    if place is not None:
-        selected = [(row, where) for row, where in selected if _archive_order(row) > place]
-    shown = selected[:MORE_ROWS]
+            return False
+        if f.project is not None and (where is None or project_keys.get(where) != f.project):
+            return False
+        return (f.find is None or (harness, session) in typed_matches
+                or _matches_name(session, raw_where, name, f.find))
+
+    page = archived.read_page(keys, live=live, matches=matches,
+                              program=kind == PROGRAM, after=place, limit=MORE_ROWS)
     next_before = None
-    if len(selected) > len(shown):
-        negative_ns, harness, session = _archive_order(shown[-1][0])
+    if page.has_more:
+        negative_ns, harness, session = _archive_order(page.rows[-1])
         next_before = f"{-negative_ns}:{harness}:{session}"
+    rows = [_archive_row(row, _work_dir(row.file.work_dir) if row.file.work_dir_exists else None,
+                         f.typed) for row in page.rows]
     return {
-        "count": count, "oldest": oldest,
-        "rows": [_archive_row(row, where, f.typed) for row, where in shown],
-        "before": next_before, "compressed": len(snapshot.compressed),
-        "program": {"count": program},
-    }
+        "count": page.count, "oldest": page.oldest, "rows": rows,
+        "before": next_before, "compressed": page.compressed,
+        "program": {"count": page.program},
+    }, page.archives
 
 
 def _catalog(cat: Catalog | None) -> Catalog:

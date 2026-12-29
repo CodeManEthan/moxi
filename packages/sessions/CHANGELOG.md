@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Serve older sessions from configured archive folders on opted-in Sessions page
+  requests, with filtering, prompt matches and paging from the local index. Open
+  their threads, subagents and recorded shells with a bounded wait on separate
+  readers.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.

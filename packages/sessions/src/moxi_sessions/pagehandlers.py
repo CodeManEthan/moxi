@@ -81,7 +81,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence, Set
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -587,26 +587,36 @@ def _archive_list_inputs(query: Any, started: float) -> tuple:
     try:
         archivewalk.start_due(keys)
         last = catalog.shared().refresh_gather(max_age_s=60.0) if keys else None
-        snapshot = archived.read_snapshot(keys, live=() if last is None else last.live_ids())
+        live = set() if last is None else last.live_ids()
+        dirs = ()
+        if filters.get("project") is not None:
+            snapshot = archived.read_snapshot(keys, live=live)
+            dirs = tuple(sorted({where for row in snapshot.rows if row.file.work_dir_exists
+                                 and (where := lists._work_dir(row.file.work_dir))}))
     except (sqlite3.Error, StoreError) as exc:
         _log_once(exc, _ARCHIVE_STORE_UNREADABLE)
         raise lb.Refused(_ARCHIVE_STORE_UNREADABLE) from None
-    return snapshot, filters, late
+    return keys, live, dirs, filters, late
 
 
-def _archive_rows(snapshot: archived.Snapshot, filters: dict[str, Any]) -> dict[str, Any]:
+def _archive_rows(keys: Sequence[archived.ArchiveKey], live: Set[tuple[str, str]],
+                  filters: dict[str, Any]
+                  ) -> tuple[dict[str, Any], tuple[archived.ArchiveState, ...]]:
     try:
-        return lists.archived_rows(snapshot, **filters)
+        return lists.archived_rows(keys, live=live, **filters)
+    except (sqlite3.Error, StoreError) as exc:
+        _log_once(exc, _ARCHIVE_STORE_UNREADABLE)
+        raise lb.Refused(_ARCHIVE_STORE_UNREADABLE) from None
     except ValueError as exc:
         raise lb.Refused(str(exc)) from None
 
 
-def _archive_progress(snapshot: archived.Snapshot) -> list[dict[str, Any]]:
+def _archive_progress(states: Sequence[archived.ArchiveState]) -> list[dict[str, Any]]:
     now = time.time()
     return [{"root": row.key.root, "harness": row.key.harness, "state": state,
              "reason": reason, "read": row.read_count, "at": row.finished_at,
              "unreadable": row.unreadable_count}
-            for row in snapshot.archives for state, reason in (row.status(now),)]
+            for row in states for state, reason in (row.status(now),)]
 
 
 async def archived_listing(call: Any) -> dict[str, Any]:
@@ -614,22 +624,19 @@ async def archived_listing(call: Any) -> dict[str, Any]:
     if call.query.get("archived") != ARCHIVED_ASKED:
         raise lb.Refused("Ask for older sessions with archived=1.")
     started = time.monotonic()
-    snapshot, filters, late = await aio.offload(_archive_list_inputs, call.query, started)
+    keys, live, dirs, filters, late = await aio.offload(_archive_list_inputs, call.query, started)
     project = filters.get("project")
-    if project is not None and snapshot.rows:
+    if project is not None:
         # Projects can inspect old working folders and linked worktree metadata.
-        dirs = sorted({where for row in snapshot.rows if row.file.work_dir_exists
-                       and (where := lists._work_dir(row.file.work_dir))})
-        lookup = filters["for_paths"]
+        lookup = filters.pop("for_paths")
         try:
-            matched = await archivepool.shared.read(
-                ("filter projects", tuple(dirs)), snapshot.archives[0].key.root,
+            filters["projects"] = await archivepool.shared.read(
+                ("filter projects", dirs), keys[0].root,
                 lambda _: lookup(dirs), deadline=started + archivepool.shared.wait_s,
             ) if dirs else {}
         except archivepool.Slow as exc:
             raise lb.Refused(f"{exc} is slow to answer. Try again in a moment.") from None
-        filters["for_paths"] = lambda _: matched
-    answer = await aio.offload(_archive_rows, snapshot, filters)
+    answer, states = await aio.offload(_archive_rows, keys, live, filters)
     rows = answer["rows"]
     for row in rows:
         row["project"] = project
@@ -643,7 +650,7 @@ async def archived_listing(call: Any) -> dict[str, Any]:
 
         try:
             matched = await archivepool.shared.read(
-                ("decorate projects", dirs), snapshot.archives[0].key.root, place,
+                ("decorate projects", dirs), keys[0].root, place,
                 deadline=started + _ARCHIVE_LIST_S,
             )
         except archivepool.Slow:
@@ -651,7 +658,7 @@ async def archived_listing(call: Any) -> dict[str, Any]:
         else:
             for row in rows:
                 row["project"] = matched.get(row["folder"])
-    return {**answer, "folders": _archive_progress(snapshot), **late}
+    return {**answer, "folders": _archive_progress(states), **late}
 
 
 def more(call: Any) -> dict[str, Any]:

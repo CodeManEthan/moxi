@@ -21,6 +21,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -1322,3 +1323,190 @@ def test_an_unreadable_archive_index_refuses_the_archive_list_only(older, monkey
     monkeypatch.setattr(pagehandlers.archivewalk, "start_due", busy)
     assert "couldn't read its list of older sessions" in refused("/api/archived", "archived=1")
     assert read("/api/list")["total"] == 0
+
+
+@pytest.mark.parametrize("held_at", ["answer", "probe", "read"])
+def test_four_older_reads_leave_every_live_route_free_and_the_fifth_waits(
+        older, roots, monkeypatch, held_at):
+    from moxi_sessions import archivepool, find as finding
+
+    pool = archivepool.Pool(wait_s=0.9)
+    monkeypatch.setattr(archivepool, "shared", pool)
+    live_catalog = catalog.Catalog()
+    monkeypatch.setattr(catalog, "shared", lambda: live_catalog)
+    old = claude_turns(older)
+    old.write()
+    _index_transcript(older, old)
+    live = ClaudeTranscript(roots["claude"], session_id="0190b000-0000-7000-8000-00000000c1a1")
+    live.user("still here")
+    live.assistant("still answering")
+    live.write()
+    now_query = f"harness=claude&session={live.session_id}"
+    old_query = f"harness=claude&session={old.session_id}&archived=1"
+    live_paths = [("/api/list", "")] + [(f"/api/{route}", now_query) for route in _OLDER_READS]
+    all_held, release = threading.Event(), threading.Event()
+    calls = []
+    lock = threading.Lock()
+
+    def hold():
+        with lock:
+            calls.append(threading.current_thread())
+            if len(calls) == 4:
+                all_held.set()
+        assert release.wait(0.95), "archive reader was never released"
+
+    def answer(path, **kwargs):
+        if held_at == "answer":
+            hold()
+            return core_archives.ArchiveAnswer(path, ok=False, reason="no answer")
+        return _answers(path)
+
+    def pause(obj, name, is_older):
+        method = getattr(obj, name)
+
+        def wrapped(*args, **kwargs):
+            if is_older(*args):
+                hold()
+            return method(*args, **kwargs)
+
+        monkeypatch.setattr(obj, name, wrapped)
+
+    if held_at == "probe":
+        pause(finding, "_probe_one", lambda _, target, __: target.path == older)
+    if held_at == "read":
+        def old_source(source):
+            return Path(source.path).is_relative_to(older)
+
+        pause(pagehandlers, "read_window", old_source)
+        pause(pagehandlers, "_listing", old_source)
+        pause(catalog.Catalog, "details", lambda _, entry: old_source(entry.listed.source))
+        pause(pagehandlers.shell_records.ShellCatalog, "_scan",
+              lambda _, source: old_source(source))
+
+    async def exercise():
+        app = served()
+        baseline = [await _send(app, *request) for request in live_paths]
+        assert all(status == 200 for status, _ in baseline), baseline
+        requests = [asyncio.create_task(_send(app, f"/api/{route}", old_query))
+                    for route in _OLDER_READS]
+        try:
+            assert await asyncio.to_thread(all_held.wait, 0.7), "four archive reads did not start"
+            waiting = asyncio.Event()
+            read_pool = pool.read
+
+            async def queue(*args, **kwargs):
+                waiting.set()
+                return await read_pool(*args, **kwargs)
+
+            monkeypatch.setattr(pool, "read", queue)
+            fifth = asyncio.create_task(_send(app, "/api/window", old_query + "&turns=1"))
+            requests.append(fifth)
+            await asyncio.wait_for(waiting.wait(), 0.5)
+            assert len(calls) == 4
+            assert all(worker.daemon for worker in calls)
+            actual = await asyncio.wait_for(
+                asyncio.gather(*(_send(app, *request) for request in live_paths)), 0.3)
+            for (status, body), (_, original) in zip(actual, baseline, strict=True):
+                assert status == 200, body
+                body.pop("now", None)
+                original.pop("now", None)
+                assert body == original
+            assert not fifth.done()
+        finally:
+            release.set()
+            results = await asyncio.wait_for(asyncio.gather(*requests), 0.9)
+        assert len(calls) == 5 and len(set(calls)) == 4
+        expected = 422 if held_at == "answer" else 200
+        assert [status for status, _ in results] == [expected] * 5
+
+    with core_archives.held_tests(stand_in=answer):
+        asyncio.run(exercise())
+
+
+def test_timed_out_archive_read_joins_the_late_answer(older, monkeypatch):
+    from moxi_sessions import archivepool
+
+    pool = archivepool.Pool(wait_s=0.25)
+    monkeypatch.setattr(archivepool, "shared", pool)
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+    release = threading.Event()
+    calls = []
+    original = pagehandlers.read_window
+
+    def read_late(*args, **kwargs):
+        calls.append(args[0])
+        assert release.wait(0.9), "archive reader was never released"
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(pagehandlers, "read_window", read_late)
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    with core_archives.held_tests(stand_in=_answers):
+        try:
+            assert refused("/api/window", query) == (
+                f"{older} is slow to answer. Try again in a moment.")
+            assert len(calls) == 1
+        finally:
+            release.set()
+        assert read("/api/window", query)["archive_root"] == str(older)
+        assert read("/api/window", query)["archive_root"] == str(older)
+        assert len(calls) == 1
+
+
+@pytest.mark.timed
+@pytest.mark.parametrize("held", [False, True])
+def test_ten_thousand_older_rows_are_listed_and_found_within_three_tenths(
+        older, roots, monkeypatch, held, timed_reading):
+    t = claude_turns(roots["claude"])
+    t.write()
+    clock = [10.0]
+    cat = catalog.Catalog(clock=lambda: clock[0])
+    cat.gather()
+    monkeypatch.setattr(catalog, "shared", lambda: cat)
+    key = archived.ArchiveKey("claude", str(older))
+    records = [archived.FileRecord(f"project/old-{n}.jsonl", f"old-{n}", 100, n,
+                                   started=float(n), name="old needle")
+               for n in range(9_999)]
+    records.append(archived.FileRecord("project/live-copy.jsonl", t.session_id, 100, 0,
+                                      started=1.0, name="old needle"))
+    _save_index(key, records)
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    if held:
+        clock[0] += 61.0
+        gather = cat.gather
+
+        def wait():
+            started.set()
+            try:
+                assert release.wait(0.95), "live gather was never released"
+                return gather()
+            finally:
+                finished.set()
+
+        monkeypatch.setattr(cat, "gather", wait)
+
+    async def exercise():
+        app = served()
+        readings = []
+        for find in ("", "&find=needle"):
+            before = time.perf_counter()
+            status, body = await _send(app, "/api/archived", "archived=1" + find)
+            elapsed_s = time.perf_counter() - before
+            readings.append(elapsed_s)
+            assert status == 200, body
+            assert elapsed_s < 0.3, f"older sessions took {elapsed_s:.3f}s"
+            assert body["count"] == 9_999 and len(body["rows"]) == 30
+            assert body["rows"][0]["session"] == "old-9998"
+        return readings
+
+    try:
+        listed_s, found_s = asyncio.run(exercise())
+        print(f"/api/archived: list {listed_s:.3f}s, find {found_s:.3f}s (live gather held: {held})")
+        timed_reading(max(listed_s, found_s), 0.3, "s")
+        assert started.is_set() == held
+        assert not finished.is_set()
+    finally:
+        release.set()
+        if started.is_set():
+            assert finished.wait(0.8), "live gather did not finish"
