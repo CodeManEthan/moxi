@@ -7,7 +7,6 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
-from moxi_ui.testing.browser import settled
 from playwright.sync_api import expect
 
 from test_browser_acp import (
@@ -28,6 +27,7 @@ pytestmark = [
     pytest.mark.skipif(not all(has(name) for name in ("launcher", "turns")), reason="needs launcher and turns"),
 ]
 
+settled = pytest.importorskip("moxi_ui.testing.browser", reason="ui is not installed").settled
 _SEND_INTERACTIONS = _SEND_SESSIONS.replace("turns.sessions", "turns.interactions").replace(
     "sendTurnsSessions", "sendTurnsInteractions")
 _LONG = "p" * 80
