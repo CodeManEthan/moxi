@@ -1,4 +1,4 @@
-// Right now, drawn: the three lists at the top of the Rounds page (what waits on the
+// Right now, drawn: the three lists at the top of the Rounds page, under its header (what waits on the
 // operator, what is stuck, what is running), then the sentence on the builds waiting
 // their turn. The page hands in what a click does; the words come from now-model.ts.
 
@@ -9,8 +9,8 @@ import type { Board, Doing, Job } from "./feed.ts";
 import { itemsOf, type Lengths, type Motion, slugOf, WALK_BUTTON } from "./model.ts";
 import {
   ALSO_JOB, type Ask, askButton, asksOf, ASKS_HEAD, holderWords, holdsLine, NO_ASKS, NO_RUNNING, NO_STUCK,
-  NOBODY_ON_IT, RUNNING_HEAD, RUNNING_MEANS, RUNNING_WIDE, runningOf, SHOWN, STILL_READING, STUCK_HEAD,
-  stuckOf, stuckSentence, stepWords, SUBTITLE, turnsOf, turnWords, buildName,
+  NOBODY_ON_IT, nowCounts, type NowCounts, RUNNING_HEAD, RUNNING_MEANS, RUNNING_WIDE, runningOf, SHOWN, STILL_READING,
+  STUCK_HEAD, stuckOf, stuckSentence, stepWords, turnsOf, turnWords, buildName,
 } from "./now-model.ts";
 
 /** What the page gives the lists: what a click does, and what it knows of sessions. */
@@ -41,7 +41,6 @@ export interface NowHands {
 }
 
 export const NOW_STYLES = css`
-  .nowsub { margin: -4px 0 18px; }
   .now { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.3fr); gap: 28px;
          align-items: start; margin-bottom: 24px; }
   .now.wide { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -122,9 +121,9 @@ function head(n: number | null, words: string, title: string | null = null,
 export const askKey = (ask: Pick<Ask, "kind" | "holder" | "id">): string => `ask:${ask.kind}:${ask.holder}:${ask.id}`;
 export const doingKey = (one: Pick<Doing, "round" | "stage">): string => `doing:${one.round}:${one.stage ?? ""}`;
 
-function asksView(board: Board, hands: NowHands): TemplateResult {
+function asksView(board: Board, counts: NowCounts, hands: NowHands): TemplateResult {
   const asks = asksOf(board);
-  const count = asks.length === 0 && hands.reading ? null : asks.length;
+  const count = counts.asks;
   const walk = !hands.phone && itemsOf(board).length >= 2
     ? html`<button type="button" class="walk" @click=${() => hands.onWalk()}>${WALK_BUTTON}</button>` : nothing;
   return html`<section class="nowlist nowasks" aria-label=${ASKS_HEAD}>
@@ -159,10 +158,10 @@ function nameView(board: Board, one: Doing, hands: NowHands): TemplateResult {
 const roundView = (round: string, hands: NowHands): TemplateResult =>
   html`<button type="button" class="link dim" data-now-round=${round} @click=${() => hands.onRound(round)}>${slugOf(round)}</button>`;
 
-function stuckView(board: Board, hands: NowHands): TemplateResult {
+function stuckView(board: Board, counts: NowCounts, hands: NowHands): TemplateResult {
   const stuck = board.doing === null ? null : stuckOf(board.doing);
   return html`<section class="nowlist nowstuck" aria-label=${STUCK_HEAD}>
-    ${head(stuck === null ? null : stuck.length, STUCK_HEAD)}
+    ${head(counts.stuck, STUCK_HEAD)}
     ${stuck !== null && stuck.length === 0 ? html`<p class="dim nowempty">${NO_STUCK}</p>` : nothing}
     ${stuck === null ? nothing : shown("stuck", stuck, hands).map((one) => {
       const key = doingKey(one);
@@ -184,10 +183,10 @@ function stuckView(board: Board, hands: NowHands): TemplateResult {
   </section>`;
 }
 
-function runningView(board: Board, hands: NowHands): TemplateResult {
+function runningView(board: Board, counts: NowCounts, hands: NowHands): TemplateResult {
   const running = board.doing === null ? null : runningOf(board.doing);
   return html`<section class="nowlist running" aria-label=${RUNNING_HEAD}>
-    ${head(running === null ? null : running.length, RUNNING_HEAD, RUNNING_MEANS)}
+    ${head(counts.running, RUNNING_HEAD, RUNNING_MEANS)}
     ${running !== null && running.length === 0 ? html`<p class="dim nowempty">${NO_RUNNING}</p>` : nothing}
     ${running === null || running.length === 0 ? nothing : html`<div class="runbox" ${ref(watchColumns)}>${running.map((one) => {
       const motion = hands.motionOf(one);
@@ -216,15 +215,15 @@ function turnsView(board: Board, hands: NowHands): TemplateResult | typeof nothi
   </div>`;
 }
 
-/** Right now: the subtitle, the three lists, then the sentence on the builds waiting their
- * turn. With more than twelve running, the running list stands under the other two, over
+/** Right now: the three lists, then the sentence on the builds waiting their turn. Each
+ * list's heading has its number from `nowCounts`, as the page's summary line does. With more than twelve running, the running list stands under the other two, over
  * the whole width, in columns; it is never folded. */
 export function nowView(board: Board, hands: NowHands): TemplateResult {
   const running = board.doing === null ? 0 : runningOf(board.doing).length;
   const layout = hands.phone ? "phone" : running > RUNNING_WIDE ? "wide" : "";
-  return html`<p class="dim nowsub">${SUBTITLE}</p>
-    <div class="now ${layout}" data-now-lists>
-      ${asksView(board, hands)}${stuckView(board, hands)}${runningView(board, hands)}
+  const counts = nowCounts(board, hands.reading);
+  return html`<div class="now ${layout}" data-now-lists>
+      ${asksView(board, counts, hands)}${stuckView(board, counts, hands)}${runningView(board, counts, hands)}
     </div>
     ${turnsView(board, hands)}`;
 }

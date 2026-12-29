@@ -2194,3 +2194,118 @@ def test_live_work_and_session_links_follow_the_installed_modules(install, insta
         phone_box.locator("[data-card-for]").click()
         expect(small.locator(".sheet")).to_be_visible()
 
+
+
+# --- the page's frame and header ---------------------------------------------------------
+
+
+def summary_of(panel):
+    return panel.locator('.moxi-header [data-line="summary"]')
+
+
+def list_numbers(panel) -> list[str]:
+    """The three lists' heading numbers, in the summary line's order."""
+    return [panel.locator(f"{part} .nowhead .n").inner_text()
+            for part in (".nowasks", ".nowstuck", ".running")]
+
+
+def expect_title(panel) -> None:
+    title = panel.get_by_role("heading", name="Rounds", exact=True, level=1)
+    expect(title).to_be_visible()
+    assert title.evaluate("el => getComputedStyle(el).fontSize") == "24px"
+
+
+def test_the_page_opens_under_its_title_with_each_lists_number_for_the_picked_project(shell, ui_page):
+    panel = open_panel(ui_page)
+    expect_title(panel)
+    summary = summary_of(panel)
+    expect(summary).to_have_text(re.compile(r"^\d+ open · \d+ waiting on you · \d+ stuck · \d+ running$"))
+    expect(panel.locator(".moxi-header .nowsub")).to_have_text(
+        "A round is one piece of work: first a design, then the builds that make it.")
+    numbers = summary.locator("b")
+    assert numbers.all_inner_texts()[1:] == list_numbers(panel)
+    whole_open = int(numbers.first.inner_text())
+    panel.get_by_label("Project").select_option("osprey")
+    expect(summary).to_have_text(re.compile(r"^1 open · "))
+    assert numbers.all_inner_texts()[1:] == list_numbers(panel)
+    panel.get_by_label("Project").select_option("")
+    expect(numbers.first).to_have_text(str(whole_open))
+    assert numbers.all_inner_texts()[1:] == list_numbers(panel)
+
+
+def test_the_title_stands_while_the_board_reads_and_the_counts_still_read_are_left_out(
+        ui_shells, ui_shell_options, ui_contexts):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = ui_contexts(own).pages[0]
+    held = {"on": True}
+
+    def answer(route):
+        if not held["on"]:
+            route.continue_()
+            return
+        whole = route.fetch().json()
+        so_far = {key: whole[key] for key in ("today", "columns", "waiting", "counted", "closed", "notices")}
+        so_far["rounds"] = []
+        route.fulfill(json={"mark": "0f0f0f0f.0", "behind": False, "now": time.time(),
+                            "reading": {"done": 0, "of": 1}, "so_far": so_far})
+
+    page.route(BOARD_ROUTE, answer)
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator('[data-line="reading"]')).to_be_visible()
+    expect_title(panel)
+    # The asks are read; where each build stands and the open rounds are not yet.
+    expect(summary_of(panel)).to_have_text(re.compile(r"^\d+ waiting on you$"))
+    held["on"] = False
+    expect(summary_of(panel)).to_have_text(re.compile(r"^\d+ open · \d+ waiting on you · \d+ stuck · \d+ running$"))
+    expect_title(panel)
+
+
+def test_a_board_that_cant_be_read_is_the_kits_failure_notice_under_the_title(ui_shells, ui_shell_options,
+                                                                             ui_contexts):
+    own = own_shell(ui_shells, ui_shell_options)
+    page = ui_contexts(own).pages[0]
+    page.route(BOARD_ROUTE, lambda route: route.fulfill(status=500, json={"error": "broken"}))
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    notice = panel.locator('moxi-ui-notice[data-line="cant-read"]')
+    expect(notice).to_have_attribute("kind", "failure")
+    expect(notice).to_have_attribute("summary", "Moxi can't read rounds")
+    expect(notice).to_have_attribute("cause", "rounds' page server answered 500")
+    expect(notice.get_by_text("Moxi can't read rounds")).to_be_visible()
+    expect(notice.locator("moxi-ui-icon[name=problem]")).to_have_count(1)
+    expect_title(panel)
+    expect(summary_of(panel)).to_have_count(0)
+
+
+@pytest.mark.timeout(600, method="thread")
+def test_no_round_open_is_the_kits_empty_state_under_the_title_and_cuts_off_nothing(
+        ui_shells, ui_shell_options, ui_contexts, ui_clip_check):
+    own = ui_shells(**ui_shell_options)
+    with page_kit.under(own):
+        page_kit.add_project("kestrel", page_kit.shell_home(own) / "notes")
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    empty = panel.locator('moxi-ui-empty[data-part="empty"]')
+    expect(empty).to_have_attribute("icon", "round")
+    expect(empty).to_have_attribute("line", "No round is open")
+    expect(empty.get_by_text("No round is open")).to_be_visible()
+    expect(empty.get_by_text(re.compile(r"^A round opens when a lead runs"))).to_be_visible()
+    expect_title(panel)
+    expect(summary_of(panel)).to_have_text(re.compile(r"^0 open · 0 waiting on you · 0 stuck · 0 running$"))
+    ui_clip_check(page, module="rounds")
+
+
+@pytest.mark.timeout(600, method="thread")
+def test_the_busy_board_with_no_round_open_cuts_off_nothing_at_any_width(ui_shells, ui_shell_options,
+                                                                         ui_contexts, ui_clip_check):
+    own = ui_shells(**ui_shell_options)
+    seed_busy_board(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator(".roundrow").first).to_be_visible()
+    expect(panel.locator(".roundrow[data-open]")).to_have_count(0)
+    expect_title(panel)
+    ui_clip_check(page, module="rounds")
