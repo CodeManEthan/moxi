@@ -14,7 +14,7 @@ from moxi import store as sqlite_store
 from moxi import times
 from moxi.config import ConfigError
 
-from . import access, answers, reports, settings, store
+from . import access, answers, removal, reports, settings, store, views
 from .module import SUMMARY
 
 
@@ -43,7 +43,29 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
     place_add.add_argument("--lat", type=float)
     place_add.add_argument("--lon", type=float)
     place_add.add_argument("--radius-m", type=float)
-    places.add_parser("list", help="List named places")
+    _read_flags(places.add_parser("list", help="List named places"))
+    place_remove = places.add_parser("remove", help="Remove a named place")
+    place_remove.add_argument("name")
+    _removal_flags(place_remove)
+
+    _read_flags(commands.add_parser("now", help="Show the latest facts"))
+    history = commands.add_parser("history", help="List changes in the facts")
+    history.add_argument("--since", type=_time)
+    history.add_argument("--until", type=_time)
+    _read_flags(history)
+    report = commands.add_parser("report", help="List or remove stored reports")
+    report_commands = report.add_subparsers(dest="report_command", required=True)
+    report_list = report_commands.add_parser("list", help="List stored reports and their senders")
+    report_list.add_argument("--since", type=_time)
+    _read_flags(report_list)
+    report_remove = report_commands.add_parser("remove", help="Remove stored reports")
+    select = report_remove.add_mutually_exclusive_group(required=True)
+    select.add_argument("report_id", metavar="ID", nargs="?", type=int)
+    select.add_argument("--before", type=_time, help="Remove reports before this event time")
+    select.add_argument("--sender", help="Remove reports from this sender")
+    select.add_argument("--all", action="store_true", help="Remove every report")
+    report_remove.add_argument("--since", type=_time, help="With --sender, limit by arrival time")
+    _removal_flags(report_remove)
     args = parser.parse_args(argv)
 
     try:
@@ -54,7 +76,19 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
         if args.command == "place":
             if args.place_command == "add":
                 return _add_place(args)
-            return _list_places()
+            if args.place_command == "remove":
+                return _remove_place(args, caller.caller)
+            return _list_places(args)
+        if args.command in ("now", "history"):
+            return _read_facts(args)
+        if args.command == "report":
+            if args.report_command == "remove":
+                return _remove_reports(args, caller.caller)
+            return _list_reports(args)
+    except removal.Withheld as exc:
+        label = "refused: " if exc.exit_code == codes.REFUSED else ""
+        print(f"{prog}: {label}{' '.join(str(exc).splitlines())}", file=sys.stderr)
+        return exc.exit_code
     except (ConfigError, sqlite_store.StoreError, OSError, sqlite3.Error, ValueError) as exc:
         print(f"{prog} {args.command}: {exc}", file=sys.stderr)
         return getattr(exc, "exit_code", codes.USAGE if isinstance(exc, ValueError) else codes.ERROR)
@@ -62,9 +96,23 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
     return codes.OK
 
 
+def _read_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--coordinates", action="store_true", help="Include coordinates")
+    parser.add_argument("--json", action="store_true", help="Write JSON")
+
+
+def _removal_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", help="Write JSON")
+    parser.add_argument("--request", help="Use the person's approval of this removal")
+
+
 def _time(text: str) -> float:
     try:
-        return reports.number(times.read_local(text), "time")
+        try:
+            value = float(text)
+        except ValueError:
+            value = times.read_local(text)
+        return reports.number(value, "time")
     except (ValueError, OverflowError) as exc:
         raise argparse.ArgumentTypeError(str(exc)) from None
 
@@ -119,17 +167,83 @@ def _add_place(args: argparse.Namespace) -> int:
     return codes.OK
 
 
-def _list_places() -> int:
+def _list_places(args: argparse.Namespace) -> int:
     with store.reading() as conn:
         places = store.read_places(conn)
-    for place in places.values():
-        if place.position is None:
-            print(f"{place.name} (events only)")
-        else:
-            print(f"{place.name} ({place.radius_m:g} m radius)")
-    if not places:
-        print("No named places")
-    return codes.OK
+    rows = [views.place_view(place, coordinates=args.coordinates) for place in places.values()]
+    lines = [views.place_line(row) for row in rows] if not args.json else []
+    return views.show(rows, lines or ["No named places"], as_json=args.json)
+
+
+def _read_facts(args: argparse.Namespace) -> int:
+    limits = settings.current()
+    with store.reading() as conn:
+        stored = store.read_reports(conn)
+        places = store.read_places(conn)
+    if args.command == "now":
+        latest = answers.replay(stored, places, limits)
+        now = time.time()
+        facts = {name: views.fact_view(name, fact, places, now=now,
+                                      limit_s=limits[f"{name}_stale_after_s"],
+                                      coordinates=args.coordinates)
+                 for name, fact in latest.facts.items()}
+        lines = [] if args.json else [f"{name:9} {views.fact_line(name, data)}"
+                                     for name, data in facts.items()]
+        return views.show(facts, lines, as_json=args.json)
+    if args.since is not None and args.until is not None and args.since > args.until:
+        raise ValueError("--since must be at or before --until")
+    latest = answers.replay(stored, places, limits, until=args.until)
+    rows = []
+    lines = []
+    for change in latest.changes:
+        at = change.fact.changed
+        if args.since is not None and at < args.since:
+            continue
+        name = change.name
+        fact = views.fact_view(name, change.fact, places, now=at,
+                               limit_s=limits[f"{name}_stale_after_s"], coordinates=args.coordinates)
+        rows.append({"at": at, "fact": name, **fact})
+        if not args.json:
+            lines.append(f"{times.moment(at, show_seconds=True)}  {name:9} {views.fact_line(name, fact)}")
+    return views.show(rows, lines or ["No changes in that span"], as_json=args.json)
+
+
+def _list_reports(args: argparse.Namespace) -> int:
+    with store.reading() as conn:
+        stored = store.read_reports(conn)
+    rows = [views.report_view(item, coordinates=args.coordinates) for item in stored
+            if args.since is None or item.report.at >= args.since]
+    lines = [views.report_line(row) for row in rows] if not args.json else []
+    return views.show(rows, lines or ["No reports in that span"], as_json=args.json)
+
+
+def _remove_place(args: argparse.Namespace, caller: access.Caller) -> int:
+    name = reports.place_name(args.name)
+    option_end = ("--",) if name.startswith("-") else ()
+    change = removal.Removal(("place", "remove", *option_end, name), name=name)
+    count = removal.run(change, caller, args.request)
+    return views.show({"removed": count}, [f"Removed {count} {'place' if count == 1 else 'places'}"],
+                      as_json=args.json)
+
+
+def _remove_reports(args: argparse.Namespace, caller: access.Caller) -> int:
+    if args.since is not None and args.sender is None:
+        raise ValueError("--since needs --sender")
+    if args.report_id is not None:
+        selector = (str(args.report_id),)
+    elif args.before is not None:
+        selector = ("--before", str(args.before))
+    elif args.sender is not None:
+        selector = ("--sender=" + args.sender,)
+        if args.since is not None:
+            selector += ("--since", str(args.since))
+    else:
+        selector = ("--all",)
+    change = removal.Removal(("report", "remove", *selector), report_id=args.report_id,
+                             before=args.before, sender=args.sender, since=args.since)
+    count = removal.run(change, caller, args.request)
+    return views.show({"removed": count}, [f"Removed {count} {'report' if count == 1 else 'reports'}"],
+                      as_json=args.json)
 
 
 def _status(*, as_json: bool) -> int:
@@ -139,9 +253,15 @@ def _status(*, as_json: bool) -> int:
     exists = path.is_file()
     problem = store.privacy_issue(path)
     private = False if problem else True if exists else None
+    report_count = place_count = 0
+    if exists and private:
+        with store.reading() as conn:
+            if conn is not None:
+                report_count = conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
+                place_count = conn.execute("SELECT COUNT(*) FROM places").fetchone()[0]
     if as_json:
         print(json.dumps({"store": {"path": str(path), "exists": exists, "private": private},
-                          "reports": 0, "places": 0, "switches": switches}))
+                          "reports": report_count, "places": place_count, "switches": switches}))
     else:
         print(f"Store: {path}")
         if problem:
@@ -150,8 +270,8 @@ def _status(*, as_json: bool) -> int:
             print("  Private")
         else:
             print("  Not created yet")
-        print("Reports: 0")
-        print("Places:  0")
+        print(f"Reports: {report_count}")
+        print(f"Places:  {place_count}")
         for key, enabled in switches.items():
             print(f"{key}: {'on' if enabled else 'off'}")
     return 0

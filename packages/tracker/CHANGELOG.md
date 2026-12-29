@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show current and last-known facts, their history and stored reports. Removing reports or
+  places requires your terminal or your approval through Launcher.
 - Add phone reports and named places. Replay reports to work out place, driving and sleep.
 - Tracker checks how the command was started before it shows any status. A direct
   terminal and a hand-opened agent can read it. Moxi launches need tracker access.

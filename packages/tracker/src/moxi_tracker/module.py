@@ -10,8 +10,10 @@ INTERNAL_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
 }
 OPTIONAL = {
-    "launcher": "Names the launch that added a report. Without launcher, a report uses "
-                "the agent identity stamp or identifies the launch by request.",
+    "launcher": "Names the launch that added a report and carries requests for your "
+                "approval to remove reports and places. Without launcher, reports use "
+                "the agent identity stamp or launch request, and you remove them from "
+                "your own terminal.",
 }
 SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
