@@ -951,7 +951,7 @@ def test_worker_starts_no_child_for_a_withdrawn_launch_and_records_its_child(fen
     sid = "b1:962@100000"
     spawned: list[list[str]] = []
 
-    def fake_spawn(argv, cwd, env):
+    def fake_spawn(argv, *, lifeline, cwd, env):
         spawned.append(list(argv))
         return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
 
@@ -1250,7 +1250,7 @@ def test_worker_starts_no_child_when_the_watcher_does_not_take_the_run(fence, tm
 
     rw = worker.RunWorker(endpoint="run-1-unreg", server_id=sid, slot=1, pane_id="20",
                           pane_env={}, watcher_call_fn=watcher_call,
-                          spawn_fn=lambda argv, cwd, env: spawned.append(argv))
+                          spawn_fn=lambda argv, **options: spawned.append(argv))
     registry.write(_launch_row(sid))
     ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
     assert ans["status"] == "failed" and "did not take the run" in ans["line"]
@@ -1268,7 +1268,7 @@ def test_worker_keeps_a_started_child_whose_record_could_not_be_written(
         order.append(method)
         return {"ok": True}
 
-    def fake_spawn(argv, cwd, env):
+    def fake_spawn(argv, *, lifeline, cwd, env):
         order.append("spawn")
         return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
 
@@ -1339,23 +1339,127 @@ def test_worker_pings_busy_while_a_launch_is_being_handled(fence, tmp_path):
 def test_the_run_worker_flushes_console_input_then_spawns_under_a_watch_lifeline(
         fence, tmp_path, monkeypatch):
     places.runtime_dir(create=True)
+    record("memory.pane_max_mib", 0)
+    record("memory.pane_swap_mib", 0)
     sid = "b1:970@100000"
     order: list[object] = []
 
     def fake_spawn(argv, *, lifeline, cwd, env):
-        order.append(("spawn", lifeline))
+        order.append(("spawn", argv, lifeline, cwd, env))
         return subprocess.Popen([sys.executable, "-c", "pass"])
 
     monkeypatch.setattr(worker, "flush_console_input", lambda: order.append("flush"))
     monkeypatch.setattr(proc, "spawn", fake_spawn)
+    monkeypatch.setattr(worker, "resolve_command", lambda argv0, cwd, env: argv0)
     rw = worker.RunWorker(endpoint="run-1-spawn", server_id=sid, slot=1, pane_id="20",
                           pane_env={}, watcher_call_fn=lambda m, p: {"ok": True})
     registry.write(_launch_row(sid))
     ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
     assert ans["status"] == "started"
-    assert order == ["flush", ("spawn", "watch")]
+    assert order == ["flush", ("spawn", [sys.executable], "watch", str(tmp_path),
+                              _launch_payload(sid, tmp_path)["env"])]
     for thread in rw._wait_threads:
         thread.join(5.0)
+
+
+class _ExitedChild:
+    pid = 12345
+
+    def __init__(self, status):
+        self.status = status
+
+    def wait(self):
+        return self.status
+
+
+@pytest.mark.parametrize("status", [0xC0000017, 1])
+def test_slot_worker_records_its_job_limit_and_end(tmp_path, status):
+    sid = "b1:981@100000"
+    record("memory.pane_max_mib", 256)
+    record("memory.pane_swap_mib", 128)
+    registry.write(_launch_row(sid))
+    cap_calls = []
+
+    def spawn(argv, *, lifeline, cwd, env, cap):
+        assert lifeline == "watch"
+        cap_calls.append(cap)
+        return _ExitedChild(status)
+
+    rw = worker.RunWorker(endpoint="job-cap", server_id=sid, slot=1, pane_id="20",
+                          watcher_call_fn=lambda m, p: {"ok": True}, spawn_fn=spawn)
+    assert rw._handle_launch_sync(_launch_payload(sid, tmp_path))["status"] == "started"
+    for thread in rw._wait_threads:
+        thread.join(5.0)
+        assert not thread.is_alive()
+
+    assert cap_calls == [proc.Cap(256, 128, group="sessions", kind="job",
+                                  name="pane", waiter=False)]
+    last = registry.read().rows[1].last
+    assert last.ended.status == status
+    record("memory.pane_max_mib", 512)
+    if status == 0xC0000017:
+        assert runs.memory_end_words(last) == (
+            "ended: it reached its memory limit (256 MiB). Windows ended the whole session. "
+            "Change the limit: moxi config set slots memory.pane_max_mib N"
+        )
+    else:
+        assert runs.memory_end_words(last) is None
+
+
+@pytest.mark.parametrize("error", [proc.CapError("cannot assign the job"), OSError("denied")])
+@pytest.mark.parametrize("required", [False, True])
+def test_slot_worker_retries_without_a_failed_job_limit_only_when_optional(
+        tmp_path, capsys, error, required):
+    sid = "b1:982@100000"
+    record("memory.pane_max_mib", 256)
+    config.set_value("moxi", "memory_cap.required", value=required, by="test")
+    registry.write(_launch_row(sid))
+    spawns = []
+
+    def spawn(argv, *, lifeline, cwd, env, **kwargs):
+        spawns.append(kwargs)
+        if kwargs:
+            raise error
+        return _ExitedChild(0xC0000017)
+
+    rw = worker.RunWorker(endpoint="job-cap", server_id=sid, slot=1, pane_id="20",
+                          watcher_call_fn=lambda m, p: {"ok": True}, spawn_fn=spawn)
+    ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
+    for thread in rw._wait_threads:
+        thread.join(5.0)
+        assert not thread.is_alive()
+
+    assert spawns[0]["cap"].max_mib == 256
+    assert spawns[0]["cap"].swap_max_mib == 0
+    assert runs.memory_end_words(registry.read().rows[1].last) is None
+    why = f"no memory limit could be made here: {error}"
+    if required:
+        assert ans["status"] == "cap-error"
+        assert "this machine requires a memory cap (memory_cap.required)" in ans["words"]
+        assert why in ans["words"]
+        assert len(spawns) == 1
+        assert capsys.readouterr().err == ""
+    else:
+        assert ans["status"] == "started"
+        assert spawns[1:] == [{}]
+        assert capsys.readouterr().err.splitlines() == [f"moxi-slots-run: {why}"]
+
+
+def test_slot_worker_requires_a_memory_figure_when_the_policy_is_on(tmp_path):
+    sid = "b1:983@100000"
+    record("memory.pane_swap_mib", 128)
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    registry.write(_launch_row(sid))
+
+    def spawn(*args, **kwargs):
+        pytest.fail("required memory limit is missing")
+
+    rw = worker.RunWorker(endpoint="job-cap", server_id=sid, slot=1, pane_id="20",
+                          watcher_call_fn=lambda m, p: {"ok": True}, spawn_fn=spawn)
+    ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
+    assert ans["status"] == "cap-error"
+    assert "requires a memory cap" in ans["words"]
+    assert "set memory.pane_max_mib" in ans["words"]
 
 
 # -- waiting for a run's end -------------------------------------------------------------
@@ -1671,11 +1775,11 @@ def test_run_job_takes_the_launch_rules_from_its_worker(fence, tmp_path, monkeyp
 
 # -- the pane cap on WezTerm -------------------------------------------------------------
 
-def test_a_pane_cap_refuses_every_wezterm_launch_before_any_tab_or_token(
+def test_the_pane_cap_still_refuses_detached_wezterm_jobs_before_any_tab_or_token(
         fence, tmp_path, monkeypatch):
     sid = "b1:980@100000"
     calls: list[tuple[str, ...]] = []
-    be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref(), calls=calls)
+    _one_slot_world(monkeypatch, sid, worker_proc=_live_ref(), calls=calls)
     monkeypatch.setattr(worker, "_worker_script", lambda: "moxi-slots-run")
     reg = registry.read()
     reg.rows[1].last = Last(at=1.0, label="old", run="tok-old", server=sid,
@@ -1683,34 +1787,23 @@ def test_a_pane_cap_refuses_every_wezterm_launch_before_any_tab_or_token(
     registry.write(reg)
     before = registry.read()
     argv = [sys.executable, "-c", "pass"]
-    launches = {
-        "start": lambda: be.start_run(1, argv, env={"PATH": ""}, cwd=str(tmp_path),
-                                      label="l", meta=None, hold=None, create=False,
-                                      status_trusted=True),
-        "respawn": lambda: be.respawn_run(1, argv, env={"PATH": ""}, cwd=str(tmp_path),
-                                          label="l", meta=None, hold=None,
-                                          status_trusted=True),
-        "run_job": lambda: worker.run_job("build", argv, env={"PATH": ""},
-                                          cwd=str(tmp_path)),
-    }
+    def place():
+        return worker.run_job("build", argv, env={"PATH": ""}, cwd=str(tmp_path))
 
     # The pane figures on, where the only cap plan is a Windows job object.
     record("memory.pane_swap_mib", 2560)
     monkeypatch.setattr(proc, "cap_plan",
                         lambda cap, env=None: proc.CapPlan(cap, "job", "a job object"))
-    for name, place in launches.items():
-        with pytest.raises(PaneCapError, match="its job backend makes no pane cap"):
-            place()
-        assert calls == [] and registry.read() == before, name
+    with pytest.raises(PaneCapError, match="its job backend makes no pane cap"):
+        place()
+    assert calls == [] and registry.read() == before
 
-    # With the pane cap off and a cap required, no cap holds the pane, so every launch
-    # is refused the same way.
+    # A detached job still needs a cap when the core requires one.
     record("memory.pane_swap_mib", 0)
     config.set_value("moxi", "memory_cap.required", value=True, by="test")
-    for name, place in launches.items():
-        with pytest.raises(PaneCapError, match=r"requires a memory cap .* no cap above"):
-            place()
-        assert calls == [] and registry.read() == before, name
+    with pytest.raises(PaneCapError, match=r"requires a memory cap .* no cap above"):
+        place()
+    assert calls == [] and registry.read() == before
 
     # With the pane cap off and none required, a launch's argv is left as it is.
     config.set_value("moxi", "memory_cap.required", value=False, by="test")

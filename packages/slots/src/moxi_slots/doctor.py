@@ -75,10 +75,9 @@ def memory_cap_row() -> Row:
         reserve_mib = proc.cap_policy().reserve_mib
         gate = (" With the queue's memory gate on, each session also holds the part of its "
                 "limit it doesn't use, and queue jobs may wait for it." if reserve_mib > 0 else "")
-        if support.system() == support.WINDOWS:
-            return _row(name, "off", f"No slot memory limit can be made on native Windows.{gate}")
+        windows_job = support.system() == support.WINDOWS
         suggestion = proc.suggested_cap()
-        cap = shell.pane_cap()
+        cap = shell.pane_cap(windows_job=windows_job)
     except (ConfigError, OSError, PaneCapError, ValueError) as exc:
         return _row(name, "warn", f"Slot memory limits could not be checked. {exc}")
     if suggestion.max_mib is None:
@@ -86,8 +85,10 @@ def memory_cap_row() -> Row:
     suggested_words = (f"For this computer: {suggestion.max_mib} MiB, "
                        f"and {suggestion.swap_max_mib} MiB of swap.{gate}")
     if cap is not None and cap.max_mib:
-        return _row(name, "ok", f"Slots have a configured memory limit of {cap.max_mib} MiB and "
-                    f"{cap.swap_max_mib} MiB of swap. {suggested_words}")
+        swap_words = (f" (swap setting {cap.swap_max_mib} MiB)" if windows_job
+                      else f" and {cap.swap_max_mib} MiB of swap")
+        return _row(name, "ok", f"Slots have a configured memory limit of {cap.max_mib} MiB"
+                    f"{swap_words}. {suggested_words}")
     return Row(MODULE, name, "off", f"Slots have no memory limit. {suggested_words}",
                fix_words=f"Turn it on with `moxi config set {MODULE} {shell.MAX_KEY} "
                          f"{suggestion.max_mib}`, then `moxi config set {MODULE} "
