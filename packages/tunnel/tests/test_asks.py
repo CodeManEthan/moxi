@@ -13,6 +13,7 @@ import pytest
 import moxi_tunnel
 from fake_tailscale import HOST
 from moxi import files, paths
+from moxi.terminal import pasted_line
 from moxi_tunnel import acts, api, cloudflare, confirm as warn, declare, doctor, module
 from moxi_tunnel import record, uninstall
 from moxi_tunnel.errors import NotReady, Refused
@@ -142,10 +143,28 @@ def test_a_unix_entry_is_applied_matched_checked_and_answers(beta, tailscale, ye
                                      clock=lambda: 0)
         return row
     assert answers().state == "warn" and path in answers().detail
+    row = answers()
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Nothing answers on the socket this address forwards to",
+        "See why beta is not serving it", pasted_line(["moxi", "doctor", "beta"]))
     with socket.socket(socket.AF_UNIX) as sock:
         sock.bind(path)
         sock.listen()
         assert answers().state == "ok"
+
+
+@UNIX_UPSTREAM
+def test_a_unix_entry_where_the_system_has_no_unix_sockets_is_not_called_silent(
+        beta, tailscale, yes, monkeypatch):
+    acts.add(GW, ask=yes)
+    entries = dict(record.read().entries)
+    monkeypatch.delattr(doctor.socket, "AF_UNIX")
+    (row,) = doctor._answer_rows(entries, connect_wait=1, deadline=1e18, budget=1,
+                                 clock=lambda: 0)
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Tunnel can't check this target's socket, as this system has no Unix sockets",
+        None, None)
 
 
 @UNIX_UPSTREAM

@@ -21,6 +21,7 @@ import pytest
 import moxi.modules
 from fake_tailscale import HOST
 from moxi import files, paths
+from moxi.terminal import pasted_line
 from moxi_tunnel import acts, cloudflare, doctor, locks, record, uninstall
 from moxi_tunnel.errors import Refused
 from moxi_tunnel.record import State
@@ -405,7 +406,11 @@ def test_after_purge_the_live_entries_read_as_foreign_and_repair_turns_the_switc
         acts.add("alpha/gateway", port=8461, ask=yes)
     assert "--replace" in f"{caught.value.reason} {caught.value.fix}"
     row = {r.name: r for r in doctor.rows()}["cloudflare in step"]
-    assert (row.state, row.fix) == ("warn", "moxi tunnel repair")
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Tunnel's Cloudflare switch is still on with no Cloudflare address recorded",
+        "Turn the switch off, which stops and removes the cloudflared unit",
+        pasted_line(["moxi", "tunnel", "repair"]))
     assert acts.repair(ask=lambda lines: True).code == 0
     assert not cloudflare.switch_on() and units.unit is None
     assert cloudflare.agreement()[0] == "ok"
