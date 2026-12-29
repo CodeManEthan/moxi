@@ -109,7 +109,8 @@ def test_the_declarations_match_the_design():
     assert q.judge == "moxi_turns.guards.question:judge"
     assert q.deadline_ms == 3000
     assert guards.LISTENERS == ((("prompt",), "moxi_turns.guards.question:on_prompt"),
-                                (("start",), "moxi_turns.startline:answer"))
+                                (("start",), "moxi_turns.startline:answer",
+                                 {"listed_only": True}))
 
 
 def test_question_modes_deadline_is_clamped_by_max_wait():
