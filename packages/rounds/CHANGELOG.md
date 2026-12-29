@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `drive --dry-run` reads row 1 as the self-start's pass reads it: a parked stage says
+  it is parked, with its hold, and is passed over, where the dry run said the self-start
+  would commission it.
 - `verdict` refuses a report named `round-note.md` or `retro.md` in the round's folder,
   and names another name to give it: rounds writes those files itself, and a
   retrospective kept as `retro.md` was written over by the round's numbers at its
