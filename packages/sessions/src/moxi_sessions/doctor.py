@@ -188,10 +188,13 @@ def _absent(harness: str, path: Path, *, configured: bool) -> Row | None:
         return Row(MODULE, name, "warn", f"{key} names {path}, which does not exist",
                    problem=f"Sessions' settings name a {kept} for {label} that does not "
                            f"exist, so no {label} session is shown",
-                   fix_words=f"Remove the setting {key}, so Moxi looks where {label} "
-                             f"keeps its sessions by default, or set it to the {kept} "
-                             "that holds them",
-                   fix_command=["moxi", "config", "unset", MODULE, key])
+                   # No command: the path may be on a drive that isn't connected, and
+                   # `config unset` would then throw away a setting that is right.
+                   fix_words=f"If that {kept} is on a drive that is not connected, connect "
+                             f"the drive. If it has moved, set {key} in sessions' "
+                             f"settings to the {kept} that holds them, or remove the "
+                             f"setting so that Moxi looks where {label} keeps its "
+                             "sessions by default")
     return Row(MODULE, name, "off", f"no {what} at {path}, and no config key names one")
 
 

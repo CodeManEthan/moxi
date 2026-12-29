@@ -393,18 +393,23 @@ def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
     assert said(rows["claude"]) == (
         "Sessions' settings name a folder for Claude Code that does not exist, so no "
         "Claude Code session is shown",
-        "Remove the setting claude.projects, so Moxi looks where Claude Code keeps its "
-        "sessions by default, or set it to the folder that holds them",
-        "moxi config unset sessions claude.projects")
+        "If that folder is on a drive that is not connected, connect the drive. If it "
+        "has moved, set claude.projects in sessions' settings to the folder that holds "
+        "them, or remove the setting so that Moxi looks where Claude Code keeps its "
+        "sessions by default",
+        None)
     assert said(rows["opencode"]) == (
         "Sessions' settings name a database for OpenCode that does not exist, so no "
         "OpenCode session is shown",
-        "Remove the setting opencode.database, so Moxi looks where OpenCode keeps its "
-        "sessions by default, or set it to the database that holds them",
-        "moxi config unset sessions opencode.database")
-    assert rows["pi"].fix_command == "moxi config unset sessions pi.root"
-    assert rows["claude"].fix == (f"{rows['claude'].fix_words}. Run: "
-                                  "moxi config unset sessions claude.projects")
+        "If that database is on a drive that is not connected, connect the drive. If it "
+        "has moved, set opencode.database in sessions' settings to the database that holds "
+        "them, or remove the setting so that Moxi looks where OpenCode keeps its "
+        "sessions by default",
+        None)
+    assert "set pi.root in sessions' settings" in rows["pi"].fix_words
+    assert {rows[name].fix_command for name in ("claude", "codex", "opencode", "grok",
+                                                "pi", "copilot")} == {None}
+    assert rows["claude"].fix == rows["claude"].fix_words
 
 
 def test_a_root_that_is_not_a_dir_warns(home):
