@@ -1,0 +1,19 @@
+{
+  "tip": "af8ef5649883711b1936baa6a4b9a01b56fc3fc0",
+  "base": "2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "command": "uv run --locked moxi-dev check --base 2dbba37c86cf6ade5350fac62686fef6db8a4c91",
+  "exit": 0,
+  "packages": {
+    "services": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1,
+    "ui": 24
+  },
+  "duration_s": 1511,
+  "notes": "All static steps and both suites passed (services 2385 passed, ui 2788 passed, browser tests included). git 2.43.0 (git-core PPA blocked by proxy); Python 3.12.13."
+}
