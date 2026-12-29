@@ -56,6 +56,14 @@ Then one row per window, a window being `(harness, limit_id, window_minutes)`:
   one of `period`'s, so a reset time that drifts during the period keeps it. A row with
   no period, its reading giving no reset time or no length, takes a reset observed no
   earlier than one window before that reading, or any when the length is unknown.
+* **A fall.** A Claude row carries `fall`, the newest large fall of its window in the
+  row's period that was no reset, or None. Two consecutive readings of the period make
+  one when the later is `FALL_POINTS` or more under the earlier, above
+  `readings.RESET_TO_PERCENT` (at or under it the fall is an unscheduled reset's) and
+  observed before the earlier one's reset time. A fall counts only when it was observed
+  no later than the row's reading, and when it stands: no reading of the period in the
+  `TIE_WINDOW_S` after it is back within `FALL_POINTS` of the earlier percent, as a
+  session that lags another's reports would have it.
 
 Readings older than `limits.history_days` are pruned here when the last prune is over an
 hour old. `room()` answers whether a harness has room under a limit rule, from these
@@ -95,7 +103,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from moxi_sessions.api import UNKNOWN
 
@@ -130,6 +138,9 @@ DAY_S = 86_400.0
 #: An older reading never wins on percent, since a counter can be cleared mid-window
 #: without its reset time moving.
 TIE_WINDOW_S = 15 * 60.0
+#: Percent points a Claude window's share falls by, or more, between two consecutive
+#: readings of one period for the row to tell the fall (module doc, A fall).
+FALL_POINTS = 20.0
 #: Where a key splits into words: an underscore, a hyphen, or a lower-case letter
 #: followed by a capital.
 _WORDS = re.compile(r"[_-]|(?<=[a-z])(?=[A-Z])")
@@ -142,6 +153,18 @@ NOT_REPORTED = ("not reported since the last reading: newer readings of this lim
 
 
 # --- results --------------------------------------------------------------------------
+
+class Fall(NamedTuple):
+    """A large fall of a window before its reset that was no reset (the module doc gives
+    the rule): the earlier reading's time and percent, the later reading's, and the reset
+    time the earlier reading named, which the later one came before."""
+
+    before_observed_at: float
+    before_percent: float
+    observed_at: float
+    used_percent: float
+    scheduled_reset_at: float
+
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Row:
@@ -164,7 +187,8 @@ class Row:
     was wanted.
     `extra` holds what else the reading said (a spend limit's dollars, say);
     `dollars(extra)` picks the dollar figures out of it. `unscheduled_reset` is the
-    reset of the row's period that came ahead of schedule, or None (module doc).
+    reset of the row's period that came ahead of schedule, or None (module doc). `fall`
+    is the large fall of the row's period that was no reset, or None (module doc).
     """
 
     harness: str
@@ -194,6 +218,7 @@ class Row:
     plan_epoch_id: int | None = None
     signin_state: str | None = None
     unscheduled_reset: store.UnscheduledReset | None = None
+    fall: Fall | None = None
 
     @property
     def window(self) -> tuple[str, str, Any]:
@@ -226,6 +251,7 @@ class Row:
             "plan_epoch_id": self.plan_epoch_id,
             "signin_state": self.signin_state,
             "unscheduled_reset": _reset_dict(self.unscheduled_reset),
+            "fall": _reset_dict(self.fall),
         }
         unknown = [name for name, value in out.items() if value is UNKNOWN]
         for name in unknown:
@@ -235,7 +261,7 @@ class Row:
         return out
 
 
-def _reset_dict(reset: store.UnscheduledReset | None) -> dict[str, Any] | None:
+def _reset_dict(reset: store.UnscheduledReset | Fall | None) -> dict[str, Any] | None:
     if reset is None:
         return None
     return {"observed_at": iso(reset.observed_at), "used_percent": reset.used_percent,
@@ -532,6 +558,7 @@ def limits(*, harness: str | None = None, now: float | None = None, pull: bool =
     if resets:
         rows = [_with_unscheduled_reset(row, resets, found.get(row.usage_account_id, []),
                                         now=now) for row in rows]
+    rows = [_with_fall(row, found.get(row.usage_account_id, []), now=now) for row in rows]
     return Limits(now=now, rows=tuple(rows), pull=pulled, notes=tuple(notes),
                   projection_minutes=projection_minutes)
 
@@ -561,6 +588,35 @@ def _with_unscheduled_reset(row: Row, resets: list[store.UnscheduledReset],
     if not seen:
         return row
     return replace(row, unscheduled_reset=max(seen, key=lambda reset: reset.observed_at))
+
+
+def _with_fall(row: Row, found: list[Reading], *, now: float) -> Row:
+    """``row`` with the newest fall of its period (module doc); ``found`` is the stored
+    readings of the row's account. Only a Claude row with a reading of its own, a length
+    and a reset time takes one."""
+    if (row.harness != CLAUDE or row.source == store.CLAUDE_USAGE
+            or any(value is UNKNOWN
+                   for value in (row.observed_at, row.window_minutes, row.resets_at))):
+        return row
+    group = [reading for reading in found if reading.window == row.window]
+    if not group:
+        return row
+    said = [reading for reading in period(group, pick(row.harness, group, now))
+            if reading.used_percent is not None and reading.observed_at <= row.observed_at]
+    for position in range(len(said) - 1, 0, -1):
+        before, after = said[position - 1], said[position]
+        if (before.used_percent - after.used_percent < FALL_POINTS
+                or after.used_percent <= store.RESET_TO_PERCENT
+                or after.observed_at >= before.resets_at):
+            continue
+        back = before.used_percent - FALL_POINTS
+        if any(later.used_percent > back for later in said[position + 1:]
+               if later.observed_at <= after.observed_at + TIE_WINDOW_S):
+            continue
+        return replace(row, fall=Fall(before.observed_at, before.used_percent,
+                                      after.observed_at, after.used_percent,
+                                      before.resets_at))
+    return row
 
 
 def _first_timed(found: list[Reading], *, since: float) -> list[Reading]:
@@ -795,6 +851,23 @@ def _line(basis: str, start: float, start_percent: float, winner: Reading, *,
             full_at, reason = None, "resets first"
     return Pace(basis=basis, start_from="newest", start=start, per_hour=per_hour,
                 at_reset=at_reset, full_at=full_at, fitted=fitted, reason=reason)
+
+
+def fall_words(row: Row, *, now: float) -> str | None:
+    """A row's fall in words, or None: `7d fell to 19% used at 19:01, 68% used before,
+    ahead of its reset at Tue 00:52`. The two times name their days as
+    `unscheduled_reset_words` has them."""
+    fall = row.fall
+    if fall is None:
+        return None
+    from moxi import times
+
+    seen, scheduled = fall.observed_at, fall.scheduled_reset_at
+    named = times.day(seen) != times.day(scheduled)
+    return (f"{row.label} fell to {fall.used_percent:.0f}% used at "
+            f"{times.near(seen, now=now, say_today=named)}, "
+            f"{fall.before_percent:.0f}% used before, ahead of its reset at "
+            f"{times.near(scheduled, now=now, say_today=named)}")
 
 
 def harness_rows(harness: str, found: list[Reading], *, now: float, days: float,
@@ -2369,7 +2442,7 @@ def _room_answer(harness: str, *, has_room: bool, reason: str,
 
 
 __all__ = ["limits", "window", "readings", "current", "Limits", "Window", "Readings", "Pace",
-           "Current", "Row", "Pull", "pick", "row_state",
+           "Current", "Row", "Fall", "FALL_POINTS", "fall_words", "Pull", "pick", "row_state",
            "project", "period", "opened", "label", "dollars", "harness_rows", "window_row",
            "FRESH", "RESET", "UNAVAILABLE", "NOT_REPORTED", "Rule", "LimitMark",
            "RuleError", "rule",

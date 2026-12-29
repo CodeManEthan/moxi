@@ -73,13 +73,11 @@ from . import export as _export
 from .errors import BadSlug, NotesError, Refused
 from .export import FORMAT, MARKER, Export, Exported
 from .inbox import Inbox, inbox_dir, inbox_list, make_inbox, rename_inbox
-from .resolve import Resolution, notes_dir, notes_root_for, under
+from .resolve import NOTES_DIR_ENV, Resolution, notes_dir, notes_root_for, under
 from .tree import TreeAt
 
 #: The folder under a notes directory that holds a project's handoffs.
 HANDOFFS = "handoffs"
-#: The launch override read by notes' CLI and listener.
-NOTES_DIR_ENV = "MOXI_NOTES_DIR"
 
 
 def _env_override() -> str | None:

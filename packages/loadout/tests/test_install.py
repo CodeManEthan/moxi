@@ -240,6 +240,8 @@ def test_codex_skills_leave_the_old_agents_dirs_at_the_next_install(lo, tmp_path
     assert kit.placed(kit.codex_skills() / "review", lo / "skills" / "review")
     assert kit.placed(root / ".codex" / "skills" / "deploy")
     assert not os.path.lexists(old_user / "review")
+    assert os.path.lexists(old_project / "deploy")
+    assert install.install().code == 0
     assert not os.path.lexists(old_project / "deploy")
     assert (theirs / "SKILL.md").is_file()
     targets = {Path(t) for t in kit.core_ledger()["loadout"]["placed"]}
@@ -277,16 +279,17 @@ def test_codex_skills_moved_by_hand_before_the_install_are_taken_over(lo):
     assert set(states(install.status()).values()) == {"ok"}
 
 
-def test_a_codex_project_dir_set_by_hand_is_kept(lo, tmp_path):
+@pytest.mark.parametrize("skills_dir", [".agents/skills", ".codex/team/skills"])
+def test_a_codex_project_dir_set_by_hand_is_kept(lo, tmp_path, skills_dir):
     from moxi import config
 
     root = project(tmp_path)
     kit.manifest(lo, f'[project.{toml_string(root)}]\nskills = ["review"]\n')
-    config.set_value("loadout", PROJECT_DIRS,
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
+    config.set_value("loadout", PROJECT_DIRS, {"codex": {"skills": skills_dir}}, by="test")
     assert install.install().code == 0
-    assert kit.placed(root / ".agents" / "skills" / "review")
-    assert not os.path.lexists(root / ".codex")
+    assert kit.placed(root / skills_dir / "review")
+    assert not os.path.lexists(root / (".codex" if skills_dir == ".agents/skills"
+                                       else ".codex/skills"))
     assert set(states(install.status()).values()) == {"ok"}
 
 

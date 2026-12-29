@@ -1,7 +1,9 @@
 """The functions behind notes' turns listeners: the start line and the snapshot trigger.
 
 turns imports this module in a listener thread of the session's endpoint, at a function's
-first ask. It imports nothing of repo: a pass runs in a process of its own.
+first ask. It imports nothing of repo: a pass runs in a process of its own. Of notes it
+imports the resolver and the settings alone before a call, never `moxi_notes.api`, whose
+import costs several times the start line's own work.
 
 `start(event)` answers a `start` with "Notes directory: <path>", or None when the session
 has no notes directory. The session's folder is `event.cwd` when the event carries one
@@ -29,7 +31,7 @@ from __future__ import annotations
 
 import os
 
-from .api import NOTES_DIR_ENV
+from .resolve import NOTES_DIR_ENV
 
 #: The start line's words before the path.
 LINE = "Notes directory: "

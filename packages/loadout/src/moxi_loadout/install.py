@@ -64,16 +64,18 @@ it placed); 75 a lock held past its wait, or projects busy.
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from moxi import times
 from moxi.exit import ERROR, REFUSED, TEMPFAIL
 
-from moxi_loadout import (adoption, borrowed, codex_skills, displaced, entries, grok_global, homes,
-                          ignores, ledger, planner, presence, repo_link, stores, takes)
+from moxi_loadout import (adoption, borrowed, codex_skills, displaced, entries, globalfile,
+                          grok_global, homes, ignores, ledger, planner, presence, repo_link,
+                          stores, takes)
 from moxi_loadout import harness as hz
 from moxi_loadout import strays as strays_mod
 from moxi_loadout.manifest import USER, ManifestError, parse_id
@@ -204,7 +206,16 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                    for r, src in sourced]
     if scope.covers(USER, "global", "global"):
         sourced = _grok_global_row(plan, sourced)
-    rows = _borrowed_off(plan, [r for r, _ in sourced])
+        sourced = [(_muse_global_row(r, plan.manifest.global_file), src) for r, src in sourced]
+        if any(r.harness == "muse" and r.kind == "global"
+               and r.state == "missing" for r, _ in sourced):
+            if fallback := _muse_personal_fallback(plan.ledger):
+                line = _muse_global_warning(fallback)
+                run.global_lines.append(("warn", line))
+                run.lines.append(line)
+    blocks = planner.muse_agent_blocks(plan)
+    sourced = [(_muse_agent_row(r, blocks), src) for r, src in sourced]
+    rows = _hidden_ok(plan, _borrowed_off(plan, [planner.read_project_skill(plan, r) for r, _ in sourced]))
     code = 0 if all(r.state in FINE for r in rows) else ERROR
     if not any((r.state, r.kind, r.harness) == ("stale", "permissions", "opencode")
                for r in rows):
@@ -221,6 +232,14 @@ def status_plan(scope: Scope = Scope(), *, loadout_dir=None, resolver=planner.re
                               if _stray_shown(scope, s)],
                       codex_skills=codex_skills.find() if _user_shown(scope) else [])
     return Status(plan, run, outcome, [src for _, src in sourced])
+
+
+def _muse_agent_row(r: Row, blocks: dict[tuple[str, str], str]) -> Row:
+    if r.harness == "muse" and r.kind == "agent" and r.state not in ("blocked", "off"):
+        if reason := blocks.get((r.scope, r.name)):
+            return replace(r, state="blocked", reason=reason, code=REFUSED,
+                           replaceable=False, mendable=False)
+    return r
 
 
 def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
@@ -247,6 +266,57 @@ def _borrowed_off(plan: planner.Plan, rows: list[Row]) -> list[Row]:
             r = replace(r, reason=f"{r.reason}. {' '.join(reasons)}", borrowed=True)
         out.append(r)
     return out
+
+
+def _hidden_ok(plan: planner.Plan, rows: list[Row]) -> list[Row]:
+    """Say on an ok skill or agent row for Grok which line of Grok's config.toml hides it,
+    and on the user's row in which project a file Grok borrows there takes its name first.
+    Nothing is said while Grok's config.toml can't be read."""
+    config: list[Mapping | None] = []
+    fields_by_file: dict[Path, dict] = {}
+    out = []
+    for r in rows:
+        if r.harness == "grok" and r.state == "ok" and r.kind in ("agent", "skill"):
+            if not config:
+                config.append(borrowed.read_config("grok"))
+            said = _grok_ok_reasons(plan, r, config[0], fields_by_file)
+            if said:
+                r = replace(r, reason=" ".join([f"{r.reason}." if r.reason else "", *said]).strip())
+        out.append(r)
+    return out
+
+
+def _grok_ok_reasons(plan: planner.Plan, r: Row, config: Mapping | None,
+                     fields_by_file: dict[Path, dict]) -> list[str]:
+    if config is None:
+        return []
+    hidden = _grok_switch(r.kind, r.name, config)
+    if hidden or r.scope != USER:
+        return [hidden] if hidden else []
+    own = Path(r.target) if r.target else None
+    said = [borrowed.grok_project_reason(r.kind, r.name, config, project=project,
+                                         root=Path(root), own=own, fields_by_file=fields_by_file)
+            for project, root in plan.roots.items()]
+    return [text for text in said if text]
+
+
+def _grok_switch(kind: str, name: str, config: Mapping) -> str:
+    """The sentence on the line of Grok's own that hides the item named, or no text."""
+    if kind == "skill":
+        skills = config.get("skills")
+        disabled = skills.get("disabled") if isinstance(skills, Mapping) else None
+        if isinstance(disabled, list) and name in disabled:
+            return (f"Grok's own switch hides this skill: {json.dumps(name)} is in disabled "
+                    "under [skills] in Grok's config.toml. Remove the name there to let Grok "
+                    "read the skill.")
+        return ""
+    subagents = config.get("subagents")
+    toggle = subagents.get("toggle") if isinstance(subagents, Mapping) else None
+    if isinstance(toggle, Mapping) and toggle.get(name) is False:
+        return (f"Grok's own switch hides this agent: {json.dumps(name)} = false under "
+                "[subagents.toggle] in Grok's config.toml. Remove that line to let Grok run "
+                "the agent.")
+    return ""
 
 
 def _removal(src: tuple[str, object]) -> bool:
@@ -370,6 +440,65 @@ def opencode_reads_claude(plan: planner.Plan, run: entries.Run, *,
              "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1 for OpenCode")]
 
 
+def _muse_global_row(row: Row, source: Path | None) -> Row:
+    """Describe limits of the installed Muse global file."""
+    if row.harness != "muse" or row.kind != "global" or row.state != "ok" or source is None:
+        return row
+    try:
+        text = Path(row.target).read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return row
+    except (OSError, UnicodeDecodeError):
+        return replace(row, state="partly", reason=f"Loadout can't read {row.target} as UTF-8")
+    reasons = [globalfile.muse_trim(text)]
+    for path in globalfile.reads(source, "muse") if not row.reason else ():
+        try:
+            if grok_global.has_import(globalfile.read(path), path.parent):
+                reasons.append(f"Muse leaves @ imports in {path.name} as text")
+        except (OSError, UnicodeDecodeError):
+            continue
+    reason = ". ".join(filter(None, reasons))
+    return replace(row, state="partly", reason=". ".join(filter(None, (row.reason, reason)))) \
+        if reason else row
+
+
+def _muse_personal_fallback(data: dict) -> Path | None:
+    """The first file Muse reads without AGENTS.md, if it holds personal text."""
+    from moxi import place
+
+    target = hz.global_file("muse")
+    if target.exists():
+        return None
+    candidates = [target.with_name("CLAUDE.md")]
+    candidates.extend(hz.global_file("codex") if rule.owner == "codex"
+                      else hz._home(None) / rule.path.removeprefix("~/")
+                      for rule in borrowed.sources("muse", "global"))
+    fallback = next((path for path in candidates if path.is_file()), None)
+    if fallback is None:
+        return None
+    key = place.target_key(fallback)
+    if any(str(p.path) == key and p.state != "modified" for p in place.status(planner.OWNER)):
+        return None
+    try:
+        text = globalfile.read(fallback)
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = set()
+    for record in data.get("entries", ()):
+        if record.get("file") != str(fallback) or record.get("prior"):
+            continue
+        written = record.get("written")
+        if record.get("kind") == "global-line":
+            lines.add(written)
+        elif record.get("kind") == "global-block" and isinstance(written, str):
+            text = text.replace(written.replace("\r\n", "\n"), "", 1)
+    return fallback if any(line.strip() and line not in lines for line in text.splitlines()) else None
+
+
+def _muse_global_warning(fallback: Path) -> str:
+    return f"Muse stops reading your text in {fallback} once {hz.global_file('muse')} is in place"
+
+
 def _check_placed(plan: planner.Plan, git: ignores.Git) -> list[str]:
     """The would-commit check over every target the plan places or keeps, for `status`:
     a target git would commit reads `would-commit`; so does a placement already made
@@ -491,6 +620,7 @@ def global_preview_of(plan: planner.Plan, run: entries.Run) -> dict:
             row = planner.row(w)
             if w.harness == "grok":
                 row = _grok_global_row(plan, [(row, ("want", w))])[0][0]
+            row = _muse_global_row(row, shared)
             state, reason = row.state, row.reason
             step = w.step
             left = step is not None and step.action == "refuse" \
@@ -639,6 +769,9 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     ran: list[entries.Run] = []
     # Asked once, before anything is written: what the run writes shows no harness.
     absent = _absent(data)
+    muse_fallback = (_muse_personal_fallback(data) if "muse" not in absent
+                     and found.global_mode != "off" and scope.covers(USER, "global", "global")
+                     else None)
 
     def harness_entries() -> None:
         run = entries.plan(found, machine.source, data, claims=claims, scope=scope,
@@ -685,6 +818,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
 
     mine = {str(p.path) for p in place.status(planner.OWNER)}
     plain, forced, seeded = [], [], []
+    left = []
     replaced: set[int] = set()   # the seeded wants `--replace` places over an occupant
     for want in in_scope:
         step = want.step
@@ -692,6 +826,10 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
             continue
         state, _, _ = planner.state_of(want)
         if want.state is not None or step is None:
+            rows.append(planner.row(want))
+            continue
+        if planner.holds_project_skill(step):
+            # The plan knows the skill stands here. Applying this keep would claim it.
             rows.append(planner.row(want))
             continue
         in_the_way = step.action == "refuse" and step.cause == "occupant"
@@ -710,7 +848,10 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
                 or want.same_as_source):
             forced.append(step)
         else:
-            rows.append(planner.row(want))
+            left.append(want)
+    plain = list(dict.fromkeys(plain))
+    forced = list(dict.fromkeys(forced))
+    rows.extend(planner.row(w) for w in left if w.step not in forced)
     touched |= _cover(in_scope, plain, forced, seeded, place.status(planner.OWNER), data,
                       rows, say)
     removes = [s for s in plan.removals if _remove_in_scope(plan, s, scope)]
@@ -739,6 +880,7 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
             continue
         rows.append(planner.row(want, "ok", ""))
 
+    reported = set()
     for want in in_scope:
         step = want.step
         if want is early:
@@ -751,9 +893,10 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         if step in plain or step in forced:
             target = str(step.target)
             if target in done:
-                if step.action != "keep":
+                if step.action != "keep" and target not in reported:
                     verb = "updated" if step.action == "update" else "placed"
                     say(f"{verb} {want.label()} ({target})")
+                    reported.add(target)
                 rows.append(planner.placed_row(want) if want.commit is None
                             else planner.row(want))
             else:
@@ -776,6 +919,13 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
     rows += written
     if scope.covers(USER, "global", "global"):
         rows = [r for r, _ in _grok_global_row(plan, [(r, ("applied", None)) for r in rows])]
+        if found.global_mode != "off":
+            rows = [_muse_global_row(r, found.global_file) for r in rows]
+        if muse_fallback and any(r.harness == "muse" and r.kind == "global"
+                                 and r.state in ("ok", "partly") for r in rows):
+            line = _muse_global_warning(muse_fallback)
+            said.append(("warn", line))
+            lines.append(line)
     rows += [r for r in _ignore_rows(data) if _shown(scope, r)]
     unclaimed = [c for c in claims if not claims[c]]
     for text in unclaimed:
@@ -784,7 +934,9 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         lines.extend(_behind_servers(plan))
     _write_ledger(plan, data, machine.source, done, seeded_done, removes, now)
     notes += _drop_generated(plan, data, say)
-    rows = _borrowed_off(plan, rows)
+    blocks = planner.muse_agent_blocks(plan)
+    rows = [_muse_agent_row(r, blocks) for r in rows]
+    rows = _hidden_ok(plan, _borrowed_off(plan, [planner.read_project_skill(plan, r) for r in rows]))
     for name, res in plan.refused.items():
         if scope.sections() is not None and name not in scope.sections():
             continue
@@ -794,6 +946,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         rows.append(Row(name, "section", name, "*", "blocked", res.line, None, res.code))
     codes = [r.code for r in rows if r.state not in FINE] + [REFUSED] * bool(
         unclaimed or refused)
+    if ran[0].hook_table_failed:
+        codes.append(ERROR)
     for level, line in opencode_reads_claude(plan, ran[0], after=True):
         said.append((level, line))
         lines.append(line)
@@ -1055,7 +1209,8 @@ def _placer_moves(plan, forced, seeded, removes, keeper: displaced.Keeper):
     run places and its removes: another want for the same target, refused as a duplicate,
     would name the wrong item and way back."""
     steps = {id(step) for step in forced}
-    wants = [w for w in plan.wants if w.step is not None and id(w.step) in steps]
+    wants = [w for w in plan.wants if w.step is not None and id(w.step) in steps
+             and w.item is w.step.item]
     over = {str(want.step.target): want for want in wants + seeded}
     gone = {}
     for step in removes:
@@ -1189,6 +1344,10 @@ def _drop_generated(plan: planner.Plan, data: dict, say) -> list[str]:
 def _remove_in_scope(plan: planner.Plan, step, scope: Scope) -> bool:
     record = plan.record(step)
     if record is None:
+        if project := plan.skill_project(step):
+            root, name = project
+            return any(Path(path).resolve() == root and scope.covers(section, "skill", name)
+                       for section, path in plan.roots.items())
         return scope.whole and plan.resolved_all
     return scope.covers(record.get("section"), record.get("kind"), record.get("item"))
 
@@ -1197,7 +1356,7 @@ def _write_ledger(plan, data, source, done, seeded_done, removes, now) -> None:
     placed = data["placed"]
     for want in plan.wants:
         step = want.step
-        if step is None or want.item is None:
+        if step is None or want.item is not step.item:
             continue
         target = str(step.target)
         if target not in done and target not in seeded_done:

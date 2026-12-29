@@ -68,6 +68,55 @@ def test_no_push_commits_and_a_later_pass_pushes(tmp_path):
     assert pushed(origin) == {"notes/plan.md", export.MARKER}
 
 
+def commits(repo_dir) -> list[int]:
+    """How many paths each commit of `repo_dir`'s `HEAD` holds, oldest first."""
+    out = []
+    for sha in sh(repo_dir, "rev-list", "--reverse", "HEAD").stdout.split():
+        names = sh(repo_dir, "show", "--name-only", "--format=", sha).stdout
+        out.append(len([line for line in names.splitlines() if line]))
+    return out
+
+
+def test_more_paths_than_one_commit_takes_are_committed_whole_before_the_push(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr("moxi_repo.committer.ADD_PASS_PATHS", 3)
+    notes = {f"work/api/n{i}.md": f"note {i}\n" for i in range(7)}
+    _, origin, clone = world(tmp_path, notes)
+    ran = export.run(row("api"))
+    assert ran.state == "done", ran.reason
+    assert ran.line == "exported api: 7 files, 0 left out, pushed"
+    whole = {f"notes/n{i}.md" for i in range(7)} | {export.MARKER}
+    assert pushed(origin) == whole
+    assert commits(origin) == [3, 3, 2]
+    assert sh(clone, "status", "--porcelain").stdout == ""
+    assert ran.commit == sh(origin, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_no_push_commits_more_paths_than_one_commit_takes_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr("moxi_repo.committer.ADD_PASS_PATHS", 3)
+    _, origin, clone = world(tmp_path, {f"work/api/n{i}.md": f"note {i}\n"
+                                        for i in range(7)})
+    ran = export.run(row("api"), push=False)
+    assert (ran.state, ran.line.endswith("committed, not pushed")) == ("done", True)
+    assert commits(clone) == [3, 3, 2]
+    assert sh(clone, "status", "--porcelain").stdout == ""
+    assert sh(origin, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode != 0
+
+
+def test_paths_still_left_after_the_most_commits_are_never_pushed(tmp_path, monkeypatch):
+    monkeypatch.setattr("moxi_repo.committer.ADD_PASS_PATHS", 3)
+    monkeypatch.setattr(export, "COMMIT_PASSES", 2)
+    _, origin, _ = world(tmp_path, {f"work/api/n{i}.md": f"note {i}\n" for i in range(7)})
+    ran = export.run(row("api"))
+    assert ran.state == "failed"
+    assert ran.reason == ("paths were still left to commit after 2 commits, so nothing "
+                          "was pushed; run moxi notes export api again")
+    assert sh(origin, "rev-parse", "-q", "--verify", "HEAD", check=False).returncode != 0
+    ran = export.run(row("api"))
+    assert ran.state == "done", ran.reason
+    assert len(pushed(origin)) == 8
+
+
 def test_a_plant_is_left_out_with_a_line_and_never_pushed(tmp_path):
     _, origin, _ = world(tmp_path, {"work/api/plan.md": "plan\n",
                                     "work/api/keys.md": "key = " + token() + "\n"})
@@ -207,6 +256,34 @@ def test_the_prepare_step_judges_a_hand_edit_in_the_clone(tmp_path):
     assert left["stray.md"] == "dropped: notes/not-exported"
     assert result.files == ("notes/new.md",)
     assert "plan" in sh(origin, "show", "HEAD:notes/plan.md").stdout
+
+
+def test_a_file_over_the_rows_limit_has_its_line_and_a_lowered_limit_names_the_history(
+        tmp_path):
+    mib = 1024 * 1024
+    _, origin, clone = world(tmp_path, {"work/api/plan.md": "plan\n",
+                                        "work/api/over.md": "x" * (mib + 1)})
+    ran = export.run(row("api"))
+    assert ran.line == "exported api: 2 files, 0 left out, pushed"
+    set_row("api", folder="work/api", clone=str(clone), max_file_mib=1)
+    ran = export.run(row("api"))
+    assert ran.line == "exported api: 1 files, 1 left out, pushed"
+    assert "left out: over.md (notes/over-limit)" in ran.lines
+    assert any(line.startswith("history: 1 files taken out") for line in ran.lines)
+    assert pushed(origin) == {"notes/plan.md", export.MARKER}
+
+
+def test_the_prepare_step_drops_a_hand_made_file_over_the_rows_limit(tmp_path):
+    from moxi_repo.api import commit
+
+    _, origin, clone = world(tmp_path)
+    set_row("api", folder="work/api", clone=str(clone), max_file_mib=1)
+    export.run(row("api"))
+    write(clone, "notes/big.md", "x" * (1024 * 1024 + 1))
+    write(clone, "notes/small.md", "fine\n")
+    result = commit(export.export_spec(row("api"), settings.read().settings))
+    assert dict(result.left) == {"notes/big.md": "dropped: notes/over-limit"}
+    assert pushed(origin) == {"notes/plan.md", "notes/small.md", export.MARKER}
 
 
 def test_the_prepare_step_reads_no_blob_the_cache_holds(tmp_path):

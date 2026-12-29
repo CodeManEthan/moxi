@@ -11,13 +11,16 @@ The folders themselves come from the core's harness rows (`moxi_loadout.harness`
 harness of the user's own, with a row in the core's `harnesses` setting and none here,
 gets skills and Markdown agent files as they are, and nothing else.
 
-Plain data: this module imports nothing of loadout's.
+Grok's hook calls are separate from its agent tools, since its hook payload changes
+with the tool set.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+
+from moxi_loadout import grok_calls
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,11 @@ CLAUDE_ALIASES: Mapping[str, str] = {
 #: The values Claude gives an event that a row's `event_values` names, by its hooks reference
 #: (code.claude.com/docs/en/hooks) as read on 2026-12-26.
 CLAUDE_VALUES: Mapping[str, tuple[str, ...]] = {
+    "Notification": ("auth_success", "elicitation_dialog", "idle_prompt", "permission_prompt"),
+    "PostCompact": ("auto", "manual"),
+    "PreCompact": ("auto", "manual"),
     "SessionEnd": ("clear", "resume", "logout", "prompt_input_exit", "other"),
+    "SessionStart": ("startup", "resume", "clear", "compact", "fork"),
 }
 
 #: Claude's tools that no harness here has a tool for, beside those a row's tools name. With
@@ -240,6 +247,35 @@ GROK_TOOLS = (
     Tool(("use_tool",), (MCP,), "use_tool", (MCP,), allowed_by="use_tool"),
 )
 
+#: The shell tools Muse's agent file accepts on each system.
+MUSE_SHELL = {
+    "posix": ("bash", "bash_input", "monitor"),
+    "win32": ("powershell", "powershell_input", "monitor"),
+}
+_MUSE_SHELL_NAMES = tuple(dict.fromkeys(MUSE_SHELL["posix"] + MUSE_SHELL["win32"]))
+
+#: Muse's child tools. The shell names are selected for the system at conversion time.
+MUSE_TOOLS = (
+    Tool(("add_memory",), allowed_by="add_memory"),
+    Tool(_MUSE_SHELL_NAMES, ("Bash",), allowed_by="bash"),
+    Tool(_MUSE_SHELL_NAMES, ("BashOutput", "KillShell", "Monitor"), part=True, allowed_by="bash"),
+    Tool(("edit_file",), ("Edit",), allowed_by="edit_file"),
+    Tool(("edit_memory",), allowed_by="edit_memory"),
+    Tool(("mcp__<server>__<tool>",), (MCP,)),
+    Tool(("read_file",), ("Read",), allowed_by="read_file"),
+    Tool(("read_memory",), allowed_by="read_memory"),
+    Tool(("read_skill",), ("Skill",), allowed_by="read_skill"),
+    Tool(("search",), ("Glob", "Grep"), allowed_by="search"),
+    Tool(("subagent_cancel",), ("TaskStop",)),
+    Tool(("subagent_read_result", "subagent_status", "subagent_wait"), ("TaskOutput",)),
+    Tool(("subagent_send_message",), ("SendMessage",)),
+    Tool(("subagent_spawn",), ("Agent",)),
+    Tool(("web_fetch",), ("WebFetch",), allowed_by="web_fetch"),
+    Tool(("web_search",), ("WebSearch",), allowed_by="web_search"),
+    Tool(("work_status",)),
+    Tool(("write_file",), ("Write",), allowed_by="write_file"),
+)
+
 #: Claude tool names that Grok 1.0.116 accepted in raw agent files without lifting
 #: the allowlist, in headless turns on Linux and macOS. Named agents and MCP tools
 #: can also appear in the list. NotebookEdit broadens the allowed edit.
@@ -266,7 +302,8 @@ class Borrows:
     is empty for a shared location. `evidence` names what established the read and
     the version checked. `compat_key` is a Grok key under `[compat.<owner>]`, with
     the variable in `env_switches` taking precedence. OpenCode's switches are
-    independent opt-outs. `hint` names an item-level switch or import setting."""
+    independent opt-outs. `context_key` is a Muse key under `context` in its
+    settings. `hint` names an item-level switch or import setting."""
 
     path: str
     evidence: str
@@ -275,6 +312,7 @@ class Borrows:
     env_switches: tuple[str, ...] = ()
     imported_stops: bool = False
     hint: str = ""
+    context_key: str = ""
 
 
 _CODEX_SKILL_HINT = "set enabled = false for the skill in [[skills.config]] in Codex's config.toml"
@@ -340,6 +378,25 @@ _GROK_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
     ),
 }
 
+_MUSE_RUN = "Muse Code 1.5.5 run"
+PROJECT_SHARED_SKILLS = ".agents/skills"
+_MUSE_BORROWS: Mapping[str, tuple[Borrows, ...]] = {
+    "global": (
+        Borrows("~/.claude/CLAUDE.md", _MUSE_RUN, "claude",
+                context_key="foreign_personal_rules"),
+        Borrows("~/.codex/AGENTS.md", _MUSE_RUN, "codex",
+                context_key="foreign_personal_rules"),
+    ),
+    "skill": (
+        Borrows("~/.agents/skills", _MUSE_RUN),
+        Borrows("~/.claude/skills", _MUSE_RUN, "claude", context_key="foreign_personal_skills"),
+        Borrows("~/.codex/skills", _MUSE_RUN, "codex", context_key="foreign_personal_skills"),
+        Borrows(PROJECT_SHARED_SKILLS, _MUSE_RUN),
+        Borrows(".codex/skills", _MUSE_RUN, "codex"),
+        Borrows(".claude/skills", _MUSE_RUN, "claude"),
+    ),
+}
+
 
 @dataclass(frozen=True)
 class Takes:
@@ -361,6 +418,7 @@ class Takes:
     `presence_dirs` names the folders, from its home, that show whether the harness is
     here (`moxi_loadout.presence`): while none holds anything but loadout's own things, it
     gets only the items that name it. None named: it gets every item with no list.
+    `hide_absent_forms` hides the item's pane for an absent harness with no row for it.
 
     `tools` is every tool the harness gives an agent, for a harness that gets a file made
     from Claude's, and `by_shell` those of Claude's whose work it does through its shell.
@@ -386,6 +444,7 @@ class Takes:
     scan_strays: bool = False
     source_suffixes: Mapping[str, str] = field(default_factory=dict)
     presence_dirs: tuple[str, ...] = ()
+    hide_absent_forms: bool = False
     tools: tuple[Tool, ...] = ()
     by_shell: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
@@ -462,19 +521,44 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           )}),
     Takes("grok", "config.toml", "AGENTS.md",
           agent=Kind("grok-markdown", own_keys=()),
-          hook=Kind(None, "loadout doesn't place hooks for Grok yet"),
+          hook=Kind("grok-hooks"),
           permissions=Kind("grok-lists", own_keys=("allow", "deny", "ask")),
           mcp=Kind("grok-servers"),
           place_dirs={"skill": "skills", "agent": "agents"},
           scan_strays=True,
           presence_dirs=(".",),
+          hide_absent_forms=True,
           tools=GROK_TOOLS,
+          events=tuple(grok_calls.EVENTS),
+          event_values=grok_calls.EVENT_VALUES,
           borrows=_GROK_BORROWS),
+    Takes("muse", "settings.json", "AGENTS.md",
+          agent=Kind("muse-markdown", own_keys=()),
+          hook=Kind(None, "loadout doesn't place hooks for Muse yet"),
+          permissions=Kind(None, "Muse has no permission rules that hold in every project"),
+          mcp=Kind("muse-servers", own_keys=()),
+          place_dirs={"agent": "agents", "skill": "skills"},
+          scan_strays=True,
+          presence_dirs=(".",),
+          hide_absent_forms=True,
+          tools=MUSE_TOOLS,
+          borrows=_MUSE_BORROWS),
 )}
 
 #: The harness a `.toml` agent source is placed for, the only one that reads one.
 TOML_HARNESS = next(row.name for row in ROWS.values()
                     if row.source_suffixes.get("agent") == ".toml")
+
+#: Harnesses that substitute the shared skill for their usual project placement.
+PROJECT_SHARED_SKILL_ALIASES = frozenset(("antigravity", "codex", "muse"))
+#: Harnesses that read a copy here, including ones that keep their own placements.
+PROJECT_SHARED_SKILL_READERS = PROJECT_SHARED_SKILL_ALIASES | {
+    name for name, row in ROWS.items()
+    if any(rule.path == PROJECT_SHARED_SKILLS for rule in row.borrows.get("skill", ()))
+}
+#: Muse's project skill folders following the shared folder, in discovery order.
+MUSE_PROJECT_SKILL_DIRS = {rule.owner: rule.path for rule in _MUSE_BORROWS["skill"]
+                          if not rule.path.startswith("~/") and rule.owner}
 
 
 def names(table: Iterable[str]) -> list[str]:

@@ -1347,7 +1347,7 @@ DUE = ("proj-a: 1 group of small fixes is due (fix-a, fix-b, fix-c of pkg-a), an
 def due_rows():
     from moxi_rounds import doctor
 
-    return [(one.name, one.state, one.fix) for one in doctor._small_fixes()]
+    return list(doctor._small_fixes())
 
 
 def test_with_the_timer_off_the_list_and_the_doctor_name_a_due_group(project, capsys,
@@ -1361,7 +1361,12 @@ def test_with_the_timer_off_the_list_and_the_doctor_name_a_due_group(project, ca
     assert capsys.readouterr().out.splitlines()[-1] == DUE
     assert main(["list", PROJ]) == 0
     assert capsys.readouterr().out == f"no round of {PROJ} is open\n{DUE}\n"
-    assert due_rows() == [("small fixes proj-a", "warn", "moxi rounds fix group proj-a --open")]
+    [row] = due_rows()
+    assert (row.name, row.state) == ("small fixes proj-a", "warn")
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Small fixes are due for grouping and the notice timer is off",
+        "Open the groups of small fixes that are due for this project",
+        "moxi rounds fix group proj-a --open")
     assert log.project_log(project.rounds).read_bytes() == before
 
     # The command makes it, and nothing is said after that.

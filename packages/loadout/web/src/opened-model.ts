@@ -152,7 +152,8 @@ export function rowWords(row: ViewRow, home: string | null, { refused = false } 
                  why: "A file now stands where loadout's link was, so loadout leaves it alone." };
       }
       return { word: "in the way", where: target,
-               why: "Something that isn't loadout's is there, so loadout leaves it alone." };
+               why: (!row.replaceable && row.reason) ||
+                 "Something that isn't loadout's is there, so loadout leaves it alone." };
     case "stale": return { word: "out of date", where: target, why: "Install places the new version." };
     case "would-commit": return { word: "would be committed", where: target, why: row.reason || null };
     case "bad-source": return { word: "can't be read", where: null, why: row.reason || null };

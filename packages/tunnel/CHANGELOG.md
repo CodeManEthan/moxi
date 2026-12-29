@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `address` raises `Refused`, with `upgrade moxi-tunnel` as its fix, for an entry a newer
+  tunnel wrote and for a record of a newer format in which it finds no entry for the
+  target, where it gave None. None now means only that the record was read and holds no
+  entry. An entry it knows is given whatever the record's format.
+
 ## 0.2.2 (2026-12-24)
 
 - Tunnel's lock no longer gives up a few milliseconds before its timeout on Windows

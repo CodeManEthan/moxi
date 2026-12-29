@@ -16,7 +16,8 @@ The core's own rows already show every loadout placement that isn't ok. These ad
 - global: the global mode, and its state per harness with the files it reads; the
   global file's notes (a mistyped part) and warns (Codex's `AGENTS.override.md`, harness
   files that are one file, an OpenCode `instructions` entry naming the global text,
-  OpenCode reading Claude's file while loadout's block isn't in its `AGENTS.md`).
+  OpenCode reading Claude's file while loadout's block isn't in its `AGENTS.md`,
+  and Muse's global text limits).
 - hooks: each hook's program resolves (`warn` when one doesn't).
 - projects: a section named by key while projects is absent (`warn`); else the link,
   `off`, needing projects, without projects.
@@ -133,7 +134,7 @@ def rows() -> Iterator[Row]:
         yield _global(found, outcome)
         yield from _skipped(outcome)
         yield from _orphans(outcome)
-    yield _hooks(found, machine.source)
+    yield _hooks(found, machine.source, outcome)
     yield _projects(found, outcome)
     yield _git_hook(machine)
     yield _push()
@@ -275,7 +276,8 @@ def _global(found, outcome) -> Row:
         if h == "grok" and row.reason and row.target == str(grok_global.claude_file()):
             return f" ({row.reason})"
         parts = ", ".join(p.name for p in globalfile.reads(found.global_file, h))
-        reason = f". {row.reason}" if h == "grok" and row.reason else ""
+        show_reason = h == "grok" or (h == "muse" and row.state == "partly")
+        reason = f". {row.reason}" if show_reason and row.reason else ""
         return f" ({parts}){reason}"
 
     detail = f"mode {mode}" + (": " + ", ".join(
@@ -343,9 +345,21 @@ def _orphans(outcome) -> Iterator[Row]:
               fix_command=["moxi", "loadout", "install"])
 
 
-def _hooks(found, source) -> Row:
+def _hooks(found, source, outcome) -> Row:
+    from moxi_loadout import hook_files
     from moxi_loadout.manifest import expand_command
 
+    missing = [r for r in (outcome.rows if outcome is not None else ())
+               if r.kind == "hook" and r.harness == "grok" and r.state == "missing"
+               and r.reason.startswith((hook_files.RUNNER_MISSING, "The Loadout hook table"))]
+    if missing:
+        runner_missing = any(r.reason == hook_files.RUNNER_MISSING for r in missing)
+        return Row(MODULE, "hooks", "warn", _listing(missing),
+                   problem="A Grok hook is missing its runner or table entry",
+                   fix_words=("Restore the hook runner in this Moxi installation, then run "
+                              "moxi loadout install" if runner_missing
+                              else "Rebuild the hook table from the manifest and ledger"),
+                   fix_command=None if runner_missing else ["moxi", "loadout", "install"])
     names = found.user.names("hook") if found.exists else []
     if not names:
         return Row(MODULE, "hooks", "off", "no hooks listed")

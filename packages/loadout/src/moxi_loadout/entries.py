@@ -101,7 +101,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import borrowed, globalfile, grok_config
 from moxi_loadout import harness as hz
-from moxi_loadout import hook_reach, opencode_rules, takes
+from moxi_loadout import hook_files, hook_reach, muse_servers, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -113,7 +113,7 @@ _MISSING = object()
 #: The kinds whose entry is one member of a list (or a line of a text file).
 MEMBERS = ("permission", "instructions", "global-line")
 #: The kinds whose entry is an MCP server that loadout writes into the harness's file itself.
-SERVERS = ("grok-mcp", "opencode-mcp", "pi-mcp")
+SERVERS = ("grok-mcp", muse_servers.KIND, "opencode-mcp", "pi-mcp")
 #: Each permission list and its decision in the Codex and OpenCode forms.
 DECISIONS = {"allow": ("allow", "allow"), "ask": ("prompt", "ask"),
              "deny": ("forbidden", "deny")}
@@ -144,9 +144,11 @@ class Entry:
     value: object
     sent: object = None
     by: tuple = ()   # the items' names behind a whole-file entry (the Codex rules file)
-    was: list | None = None   # the key an older loadout wrote this entry under
+    was: list | None = None   # the key loadout last wrote this entry under
     partly: str = ""   # what of it doesn't hold in its harness however well it stands
     mendable: bool = False   # and whether the person can mend some of that in their source
+    note: str = ""
+    runner_hook: dict | None = None
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -220,6 +222,9 @@ class Run:
     #: Pi server names registered through turns, read at most once per plan. None means
     #: turns has not been asked yet; an empty dict means turns is not installed.
     pi_mcp_names: dict[str, str] | None = None
+    #: Shared hooks that can run alongside an installed plain copy of the same command.
+    overlapping_hooks: set[str] = field(default_factory=set)
+    hook_table_failed: bool = False
 
     def note_item(self, item: str, harness: str, code: str) -> None:
         kind, _, name = item.partition(":")
@@ -263,7 +268,7 @@ def wanted(manifest, loadout_dir, rows: dict, run: Run, records=(),
                     run.rows.append(Row(USER, kind, name, h, "off", how.off,
                                         unsupported=True))
                     continue
-                if kind == "hook" and (found := hook_reach.reach(h, table)).off:
+                if kind == "hook" and (found := hook_reach.reach(h, table, runner=True)).off:
                     run.rows.append(Row(USER, kind, name, h, "off", found.off,
                                         mendable=found.mendable, unsupported=True))
                     continue
@@ -296,6 +301,10 @@ class _Reject(Exception):
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
     """The entries of one item for harness `h`, by the writer its row names."""
     write = WRITERS[takes.ROWS[h].kind(kind).form]
+    if kind == "mcp" and write is not _muse_mcp:
+        for key, value in table.get("env", {}).items():
+            if not isinstance(value, str):
+                raise _Carry(f"mcp {name}: quote the value of {key} in env for {h}")
     return write(f"{kind}:{name}", name, table, h, loadout_dir, run)
 
 
@@ -309,6 +318,19 @@ def _hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
     return [Entry(item, h, str(hz.settings_file(h)), "hook",
                   [table["event"], matcher or "", handler["command"]], group,
                   partly=found.partly, mendable=found.mendable)]
+
+
+def _grok_hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    home = hz.home(h)
+    if not home.is_dir():
+        run.rows.append(Row(USER, "hook", name, h, "missing", "Grok's home is missing",
+                            str(home)))
+        return []
+    data = hook_files.hook_data(table["event"], table.get("matcher") or "",
+                                expand_command(table["command"], loadout_dir),
+                                table.get("timeout"))
+    return [Entry(item, h, str(home / hook_files.GROK_FILE), "hook", [data["event"]], {},
+                  runner_hook=data)]
 
 
 def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
@@ -376,7 +398,8 @@ def _grok_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
 def _server(table, loadout_dir) -> tuple:
     """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
-    env = {k: expand(v, loadout_dir) for k, v in (table.get("env") or {}).items()}
+    env = {k: expand(v, loadout_dir) if isinstance(v, str) else json.dumps(v)
+           for k, v in (table.get("env") or {}).items()}
     return (table.get("command"), args, env, table.get("url"),
             dict(table.get("headers") or {}))
 
@@ -420,6 +443,15 @@ def _grok_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
     return [Entry(item, h, str(hz.settings_file(h)), "grok-mcp", ["mcp_servers", name], value)]
 
 
+def _muse_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    try:
+        value, note = muse_servers.entry(table.get(h, {}), *_server(table, loadout_dir))
+    except ValueError as exc:
+        raise _Carry(f"mcp {name}: {exc}") from None
+    return [Entry(item, h, str(hz.settings_file(h)), muse_servers.KIND,
+                  [muse_servers.SERVERS_KEY, name], value, note=note)]
+
+
 def _opencode_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
     command, args, env, url, headers = _server(table, loadout_dir)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
@@ -439,6 +471,8 @@ WRITERS = {
     "codex-cli": _codex_mcp,
     "grok-lists": _grok_permissions,
     "grok-servers": _grok_mcp,
+    "grok-hooks": _grok_hook,
+    "muse-servers": _muse_mcp,
     "opencode-servers": _opencode_mcp,
     "pi-servers": _pi_mcp,
 }
@@ -472,7 +506,7 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
     `managed` always, otherwise when loadout has a record in it to remove."""
     mode = manifest.global_mode
     path = manifest.global_file
-    every = [h for h in given if h in hz.HARNESSES]
+    every = [h for h in given if h in takes.ROWS and takes.ROWS[h].global_form]
     if mode != "off" and path is not None:
         for p in globalfile.mistyped(path, rows):
             _say(run, "note", f"{p} is named like a part of the global file but isn't "
@@ -537,7 +571,10 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
         else:
             # The others read no imports: one block of the assembled text in their own
             # `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
-            block = globalfile.block(files, globalfile.assemble(texts))
+            assembled = globalfile.assemble(texts)
+            if h == "muse" and not assembled:
+                continue
+            block = globalfile.block(files, assembled)
             out.append(Entry("global:global", h, target, "global-block", ["block"], block))
     return out
 
@@ -594,6 +631,8 @@ def read_file(path: Path, kind: str):
     """The harness file at `path` as read, for entries of `kind` that loadout writes itself."""
     if kind in ("global-line", "global-block", "rules"):
         return hz.Doc(path, "text")
+    if kind == muse_servers.KIND:
+        return muse_servers.Settings(path)
     return TomlDoc(path) if path.suffix == ".toml" else hz.Doc(path, "json")
 
 
@@ -661,15 +700,15 @@ def _set(doc, kind: str, key: list, value) -> None:
         value = value.replace("\r\n", "\n").replace("\n", nl)
         found = _block(doc.data)
         if found is None:
-            sep = "" if not doc.data or doc.data.endswith(nl * 2) else (
-                nl if doc.data.endswith(nl) else nl * 2)
-            doc.data = doc.data + sep + value + nl
+            doc.data = doc.data + _block_separator(doc.data) + value + nl
         else:
             doc.data = doc.data[:found[0]] + value + doc.data[found[1]:]
         return
     if kind == "rules":
         doc.data = value
         return
+    if kind == muse_servers.KIND and doc.raw is None:
+        doc.data.update(muse_servers.SCHEMA)
     _container(doc, key[:-1], dict)[key[-1]] = value
 
 
@@ -686,7 +725,14 @@ def _container(doc, path: list, last: type):
     return node
 
 
-def _delete(doc, kind: str, key: list) -> None:
+def _block_separator(text: str) -> str:
+    nl = _newline(text)
+    if not text or text.endswith(nl * 2):
+        return ""
+    return nl if text.endswith(nl) else nl * 2
+
+
+def _delete(doc, kind: str, key: list, *, separator: str | None = None) -> None:
     if kind == "global-block":
         found = _block(doc.data)
         if found is not None:
@@ -695,9 +741,13 @@ def _delete(doc, kind: str, key: list) -> None:
             if doc.data.startswith(nl, end):
                 end += len(nl)
             head = doc.data[:start]
-            while head.endswith(nl):
-                head = head[:-len(nl)]
-            doc.data = head + (nl if head.strip() else "") + doc.data[end:]
+            if separator is None:
+                while head.endswith(nl):
+                    head = head[:-len(nl)]
+                head += nl if head.strip() else ""
+            elif separator:
+                head = head.removesuffix(nl * separator.count("\n"))
+            doc.data = head + doc.data[end:]
         return
     if kind == "rules":
         doc.data = ""
@@ -803,6 +853,18 @@ def _command(group) -> str | None:
     return hooks[0].get("command") if hooks and isinstance(hooks[0], dict) else None
 
 
+def _hook_text(group) -> str:
+    """A found group as shown to the person who wrote the hook."""
+    handlers = group.get("hooks")
+    if not isinstance(handlers, list):
+        return json.dumps(group)
+    return json.dumps({**group, "hooks": [
+        {**handler, "command": hook_files.plain_command(handler["command"])}
+        if isinstance(handler, dict) and isinstance(handler.get("command"), str) else handler
+        for handler in handlers
+    ]})
+
+
 def _plain(value):
     """An MCP value as compared: no `type`, no empty lists or tables."""
     if not isinstance(value, dict):
@@ -839,11 +901,13 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     records = [r for r in records if not any(r is x for x in away)]
     records = _in_use(opencode_rules.by_pattern(records))
     want, carried = wanted(manifest, loadout_dir, table, run, records, absent)
+    claims = {} if claims is None else claims
+    want = _grok_hooks(run, want, records, away, carried, claims, scope)
+    _hook_keys(want, records)
     records, left = _apart(records, want)
     left += away
     want = opencode_rules.strictest_first(want, records)
     _open_bash(run, want, records)
-    claims = {} if claims is None else claims
     for where in want + [r for r in records
                          if (r.get("item"), r.get("harness")) not in carried]:
         _check_shape(run, where)
@@ -918,8 +982,214 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     run.actions += [Action(None, r, "stand") for r in left]
     _mark_hooks(run)
     _mark_grok_permissions(run)
+    _mark_muse_servers(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
+
+
+def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried: set,
+                claims: dict, scope: Scope | None) -> list[Entry]:
+    """Pair Grok's entries with the Claude groups it can read before planning edits."""
+    from moxi.accounts import path_key
+
+    grok = [e for e in want if e.runner_hook is not None]
+    kept = {r["item"] for r in away if r["harness"] == "grok" and r.get("runner_hook")}
+    if not (grok or kept or any(r.get("runner_hook") for r in records)):
+        return want
+    source = borrowed.source_file("grok", "hook")
+    standing = _standing_claude_hooks(run, source, records + away)
+    run.overlapping_hooks = {shared for shared, _ in _shared_hook_overlaps(standing)}
+    outside = [r for r in standing if scope is not None
+               and not scope.covers(USER, "hook", r["item"].removeprefix("hook:"))]
+    claude = {e.item: e for e in want if e.kind == "hook" and e.harness == "claude"
+              and source is not None and path_key(e.file) == path_key(source)}
+    windows = sys.platform == "win32"
+    out = [e for e in want if e.runner_hook is None]
+    claude_hooks = [(e, e.key[0], e.key[1], e.key[2]) for e in claude.values()]
+    for item in kept - {e.item for e in grok}:
+        if owner := claude.get(item):
+            _keep_shared_hook(owner, _recorded_hook(owner, records))
+    for e in grok:
+        _, name = e.ident()
+        data = e.runner_hook
+        event, plain = data["event"], data["command"]
+        owner = claude.get(e.item)
+        prior = False
+        duplicate = False
+        argv = None
+        if owner is not None:
+            _check_shape(run, owner)
+            doc = run.docs.get(owner.file)
+            if doc is None:
+                run.rows.append(Row(USER, "hook", name, "grok", "blocked",
+                                    "Grok reads Claude's settings, which Loadout can't write",
+                                    e.file, REFUSED))
+                continue
+            rec = _recorded_hook(owner, records)
+            claimed = _claimed(claims, owner.ident(), owner.harness)
+            before = _one(owner, rec, doc, records, claimed=claimed)
+            if before.op == "modified" and not windows and rec and not rec.get("prior"):
+                try:
+                    argv = hook_files.invocation(name)
+                except FileNotFoundError:
+                    pass
+                if argv is not None:
+                    # An interrupted write can leave the new group and the old ledger.
+                    command = hook_files.shared_command(plain, argv)
+                    value = _with_command(owner, command)
+                    if (value in _groups(doc, owner.key)
+                            and rec["written"] not in _groups(doc, rec["key"])):
+                        before = Action(owner, rec, "ok")
+            if before.op in ("modified", "blocked"):
+                run.rows.append(Row(USER, "hook", name, "grok", "partly",
+                                    "Grok reads the edited hook in Claude's settings",
+                                    owner.file))
+                continue
+            prior = before.prior and not before.over
+            duplicate = _shares_hook_call(owner, plain, claude_hooks, doc, records) or any(
+                r["item"] != owner.item and _same_hook_call(owner.key, r["key"]) for r in outside
+            )
+        translate = owner is None or not (prior or duplicate or windows)
+        reach = hook_reach.reach("grok", data, runner=translate)
+        if reach.off:
+            run.rows.append(Row(USER, "hook", name, "grok", "off", reach.off,
+                                mendable=reach.mendable, unsupported=True))
+            continue
+        command, args = plain, []
+        if translate:
+            try:
+                argv = argv or hook_files.invocation(name)
+            except FileNotFoundError:
+                carried.add((e.item, e.harness))
+                run.rows.append(Row(USER, "hook", name, "grok", "missing",
+                                    hook_files.RUNNER_MISSING, e.file, ERROR))
+                if owner is not None:
+                    _keep_shared_hook(owner, rec)
+                continue
+            if owner is None:
+                command, *args = argv
+            else:
+                command = hook_files.shared_command(plain, argv)
+        e.value = hook_files.grok_group(data, command, args, translate=translate, windows=windows)
+        e.key = [event, e.value.get("matcher") or "", command, *args]
+        e.partly, e.mendable = reach.partly, reach.mendable
+        if duplicate and not windows:
+            detail = reach.partly.partition(". ")[0]
+            e.partly = ". ".join(filter(None, (
+                "Grok gets the plain command because another Claude hook uses it for the same call",
+                detail)))
+        elif prior:
+            detail = reach.partly.partition(". ")[0]
+            e.partly = ". ".join(filter(None, (
+                "Grok reads the plain command in Claude's settings", detail)))
+        if not translate:
+            e.runner_hook = None
+        _check_shape(run, e)
+        if owner is not None and translate and e.file not in run.refused:
+            owner.value["hooks"][0]["command"] = command
+            owner.key[-1] = command
+            owner.runner_hook = data
+        out.append(e)
+    return out
+
+
+def _standing_claude_hooks(run: Run, source: Path | None, records: list) -> list:
+    """The recorded Claude hook groups that Grok can still read."""
+    from moxi.accounts import path_key
+
+    if source is None:
+        return []
+    target = path_key(source)
+    hooks = [r for r in records if r.get("kind") == "hook" and r.get("harness") == "claude"
+             and r.get("file") and path_key(r["file"]) == target]
+    if not any(r.get("runner_hook") for r in hooks):
+        return []
+    doc = _doc(run, str(source), "hook")
+    return [r for r in hooks if r["written"] in _groups(doc, r["key"])] if doc else []
+
+
+def _same_hook_call(first: list, second: list) -> bool:
+    event, matcher, command = first
+    other_event, other_matcher, other_command = second
+    return (event == other_event
+            and hook_files.plain_command(command) == hook_files.plain_command(other_command)
+            and hook_files.matchers_overlap(event, matcher, other_matcher))
+
+
+def _shared_hook_overlaps(hooks: list) -> set[tuple[str, str]]:
+    plain = [r for r in hooks if not r.get("runner_hook")]
+    return {(shared["item"], other["item"]) for shared in hooks if shared.get("runner_hook")
+            for other in plain if _same_hook_call(shared["key"], other["key"])}
+
+
+def _hook_overlap_reason(names: list[str]) -> str:
+    hooks = ", ".join(names)
+    subject = f"Hook {hooks}'s command" if len(names) == 1 else f"Hooks {hooks}"
+    return f"{subject} may run twice for one call. Run moxi loadout install."
+
+
+def _shares_hook_call(owner: Entry, plain: str, claude_hooks: list, doc, records: list) -> bool:
+    event, matcher, _ = owner.key
+    if any(e is not owner and other_event == event and command == plain
+           and hook_files.matchers_overlap(event, matcher, other)
+           for e, other_event, other, command in claude_hooks):
+        return True
+    managed = []
+    for r in records:
+        if (r.get("file") == owner.file and r.get("kind") == "hook" and r["key"][0] == event
+                and not r.get("prior") and r["written"] not in managed):
+            managed.append(r["written"])
+    for group in _groups(doc, owner.key):
+        if group in managed:
+            managed.remove(group)
+            continue
+        if not isinstance(group, dict):
+            continue
+        handlers = group.get("hooks")
+        if isinstance(handlers, list) and any(
+            isinstance(handler, dict) and handler.get("command") == plain for handler in handlers
+        ) and hook_files.matchers_overlap(event, matcher, group.get("matcher") or ""):
+            return True
+    return False
+
+
+def _with_command(entry: Entry, command: str) -> dict:
+    return {**entry.value, "hooks": [{**entry.value["hooks"][0], "command": command}]}
+
+
+def _keep_shared_hook(owner: Entry, record: dict | None) -> None:
+    """Keep the shared command while the managed Grok hook is carried."""
+    if not record or not record.get("runner_hook"):
+        return
+    command = _command(record["written"])
+    if (command and hook_files.plain_command(command) == _command(owner.value)
+            and owner.key[:2] == record["key"][:2]
+            and _with_command(owner, command) == record["written"]):
+        owner.value, owner.key = record["written"], record["key"]
+        owner.runner_hook = record["runner_hook"]
+
+
+def _recorded_hook(e: Entry, records: list) -> dict | None:
+    return next((r for r in records if _same(r, e)), None) or next(
+        (r for r in records if (r.get("item"), r.get("harness"), r.get("file"), r.get("kind"))
+         == (e.item, e.harness, e.file, "hook") and r["key"][0] == e.key[0]), None)
+
+
+def _hook_keys(want: list[Entry], records: list) -> None:
+    """A change of runner or command replaces the recorded group where it stands."""
+    for e in want:
+        if e.kind != "hook" or e.harness not in ("claude", "grok"):
+            continue
+        rec = _recorded_hook(e, records)
+        if rec is None or rec.get("prior") or rec["key"] == e.key:
+            continue
+        if e.harness == "claude":
+            old = _command(rec.get("written")) or ""
+            new = _command(e.value) or ""
+            if rec["key"][1] != e.key[1] or (
+                    hook_files.plain_command(old) == old and hook_files.plain_command(new) == new):
+                continue
+        e.was = rec["key"]
 
 
 def _away(record: dict, manifest, scope, absent) -> bool:
@@ -1034,9 +1304,10 @@ def _reached(record: dict) -> bool:
 
 
 def _account_dir(file: str | os.PathLike) -> Path:
-    """The folder of the account `file` is in: Codex's rules file is one folder down."""
+    """The folder of the account `file` is in, above a rules or hooks subfolder."""
     path = Path(file)
-    return path.parents[1] if path.name == hz.rules_file().name else path.parent
+    nested = path.name in (hz.rules_file().name, hook_files.GROK_FILE.name)
+    return path.parents[1] if nested else path.parent
 
 
 def _check_shape(run: Run, where: Entry | dict) -> None:
@@ -1047,6 +1318,9 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
     file, kind, key = get("file") or "", get("kind") or "", get("key") or []
     doc = _doc(run, file, kind)
     if doc is None or doc.kind == "text":
+        return
+    if kind == muse_servers.KIND and (problem := muse_servers.settings_problem(doc)):
+        _refuse_shape(run, file, f"{doc.path}: {problem}")
         return
     if kind == "hook":
         path, last = ["hooks", key[0]] if key else [], list
@@ -1067,10 +1341,14 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
                 "a table" if doc.kind == "toml" else "an object"
             line = (f"{doc.path}: {'.'.join(map(str, path[:i + 1]))} is not {shape}; "
                     "loadout leaves it, so its entries for this harness are not written")
-            run.refused[file] = line, None
-            run.lines.append(line)
-            run.docs.pop(file, None)
+            _refuse_shape(run, file, line)
             return
+
+
+def _refuse_shape(run: Run, file: str, line: str) -> None:
+    run.refused[file] = line, None
+    run.lines.append(line)
+    run.docs.pop(file, None)
 
 
 def _same(record: dict, e: Entry) -> bool:
@@ -1121,6 +1399,17 @@ def _one_or_swap(e: Entry, rec, doc, records, want, *, claimed: bool) -> Action:
     `modified`, and the entry isn't written beside it. One the user had first stays."""
     if e.was is None or (rec is not None and rec.get("key") == e.key):
         return _one(e, rec, doc, records, claimed=claimed)
+    if e.kind == "hook":
+        if rec is None:
+            return _one(e, None, doc, records, claimed=claimed)
+        groups = _groups(doc, e.was)
+        if rec.get("written") not in groups and e.value in groups:
+            return Action(e, rec, "ok", prior=False)
+        previous = replace(e, key=e.was)
+        action = _one(previous, rec, doc, records, claimed=claimed)
+        if any(x.file == e.file and x.kind == "hook" and x.key == e.was for x in want):
+            return replace(_one(e, None, doc, records, claimed=claimed), record=rec)
+        return replace(action, entry=e, drops=e.was)
     found = _get(doc, e.kind, e.was)
     olds = [r for r in records if (r.get("file"), r.get("kind"), r.get("key"))
             == (e.file, e.kind, e.was) and not r.get("prior")]
@@ -1156,6 +1445,11 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         return Action(e, rec, "add")
     if e.kind == "hook":
         groups = _groups(doc, e.key)
+        if e.runner_hook is not None and e.value in groups and (
+            rec is None or rec.get("written") not in groups
+        ):
+            # The prepared runner table and group can reach disk before the ledger.
+            return Action(e, rec, "ok")
         if rec is not None:
             if rec.get("written") in groups:
                 same = rec["written"] == e.value
@@ -1165,17 +1459,19 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
             near = _near(groups, e.key[1], None, _other_groups(records, rec))
             if near is not None:
                 if not claimed:
-                    return Action(e, rec, "modified", f"edited; found {json.dumps(near)}")
+                    return Action(e, rec, "modified", f"edited; found {_hook_text(near)}")
                 held = _near(groups, e.key[1], _command(rec.get("written")))
                 return Action(e, rec, "update", replace=held if held is not None
                               else _MISSING, over=True)
         if e.value in groups:
-            return Action(e, rec, "ok", prior=_shared_prior(records, e))
+            # Grok's moxi-loadout.json is ours, including a group that reached disk
+            # before an interrupted install could record it.
+            return Action(e, rec, "ok", prior=e.harness != "grok" and _shared_prior(records, e))
         near = _near(groups, e.key[1], _command(e.value))
         if near is not None:
             if not claimed:
                 return Action(e, rec, "blocked", f"a group like it is there: "
-                              f"{json.dumps(near)}; --replace takes it over")
+                              f"{_hook_text(near)}; --replace takes it over")
             return Action(e, rec, "update", replace=near, over=True)
         return Action(e, rec, "add")
     found = _get(doc, e.kind, e.key)
@@ -1238,7 +1534,7 @@ def _gone(r: dict, doc, records: list, held: list, *, claimed: bool, want=()) ->
         if near is None:
             return Action(None, r, "end")
         if not claimed:
-            return Action(None, r, "modified", f"edited; found {json.dumps(near)}")
+            return Action(None, r, "modified", f"edited; found {_hook_text(near)}")
         held = _near(groups, key[1], _command(written))
         return Action(None, r, "remove", replace=held, over=True) if held is not None \
             else Action(None, r, "end")
@@ -1441,6 +1737,25 @@ def _mark_grok_permissions(run: Run, *, platform: str = sys.platform) -> None:
                             "bypass it on Windows")
 
 
+def _mark_muse_servers(run: Run, file: str | None = None) -> None:
+    """Mark Muse entries while a server in the same file prevents them from loading."""
+    problems = {}
+    for a in run.actions:
+        e = a.entry
+        if (e is None or e.kind != muse_servers.KIND or e.file not in run.docs
+                or file not in (None, e.file)):
+            continue
+        if e.file not in problems:
+            servers = run.docs[e.file].data.get(muse_servers.SERVERS_KEY, {})
+            problems[e.file] = " ".join(
+                f"Muse cannot load its servers. In {name!r}, {problem}."
+                for name, value in servers.items()
+                if (problem := muse_servers.server_problem(value))
+            )
+        a.partly = problems[e.file]
+        a.mendable = bool(a.partly)
+
+
 #: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.
 _UNTRUSTED = {
     "untrusted": "{0} skips it until you trust it: start {0} in a terminal, type /hooks and "
@@ -1577,9 +1892,17 @@ def row(a: Action) -> Row:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
     reason = "" if a.done else a.reason
+    if (a.op == "ok" and not a.done and a.entry and a.entry.harness == "grok"
+            and a.entry.runner_hook is not None and a.record
+            and a.record.get("runner_hook") != a.entry.runner_hook):
+        state, code = "stale", ERROR
+        reason = "The hook changed in the manifest. Run moxi loadout install"
     partly = state == "ok" and a.entry is not None and bool(a.partly)
     if partly:
         state, reason = "partly", a.partly
+    if (a.entry is not None and a.entry.note and state in ("ok", "partly", "missing", "stale")
+            and not (partly and a.entry.kind == muse_servers.KIND)):
+        reason = " ".join(filter(None, (reason, a.entry.note)))
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
     return Row(USER, kind, name, get("harness"), state, reason, get("file"), code,
@@ -1593,13 +1916,39 @@ def rows(run: Run) -> list[Row]:
 def sourced_rows(run: Run) -> list[tuple[Row, Action | None]]:
     """`rows`, each with the action it was read from (None for a row the run states
     without one: an item switched off, or one that can't be built)."""
-    return [(_with_borrowed(run, r), None) for r in run.rows] + [(row(a), a) for a in run.actions if _shown(a)]
+    actions = [a for a in run.actions if _shown(a)]
+    rows = _hook_table_rows(actions)
+    for i, (r, a) in enumerate(rows):
+        if (r.kind == "hook" and r.harness in ("claude", "grok")
+                and f"hook:{r.name}" in run.overlapping_hooks
+                and r.state in ("ok", "partly", "stale")):
+            rows[i] = (replace(r, state="stale", reason=_hook_overlap_reason([r.name]),
+                               code=ERROR, mendable=False), a)
+    return [(_with_borrowed(run, r), None) for r in run.rows] + rows
+
+
+def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
+    """A translated Grok hook can only work if the installed table has its command."""
+    rows = [(row(a), a) for a in actions]
+    checked = [
+        (i, r, a) for i, (r, a) in enumerate(rows)
+        if r.harness == "grok" and r.state in ("ok", "partly")
+        and a.entry is not None and a.entry.runner_hook is not None
+    ]
+    problems = hook_files.table_problems({r.name: a.entry.runner_hook for _, r, a in checked})
+    for i, r, a in checked:
+        if reason := problems.get(r.name):
+            rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
+    return rows
 
 
 def _with_borrowed(run: Run, r: Row) -> Row:
     """`r`, a row the run states without an action. Where its harness takes no item of the
     kind and yet runs the copy loadout placed for another one, the reason says so."""
-    if not r.unsupported or not (borrows := borrowed.read_by(r.harness, r.kind)):
+    hook_disabled = r.kind == "hook" and r.reason == "disabled"
+    if r.kind == "hook" and not hook_disabled:
+        return r
+    if not (r.unsupported or hook_disabled) or not (borrows := borrowed.read_by(r.harness, r.kind)):
         return r
     file = hz.settings_file(borrows.owner)
     for a in run.actions:
@@ -1607,6 +1956,10 @@ def _with_borrowed(run: Run, r: Row) -> Row:
         if e is not None and e.item == f"{r.kind}:{r.name}" and e.harness == borrows.owner \
                 and place.target_key(e.file) == place.target_key(file) \
                 and row(a).state in ("ok", "partly"):
+            if hook_disabled:
+                return replace(r, reason=(
+                    "Disabled in Loadout. Grok still reads the command from Claude's settings, "
+                    f"unless you {borrowed.switch(borrows)}"))
             return replace(r, reason=f"{r.reason}, but {r.harness} runs the copy in "
                                      f"{borrows.owner}'s {file.name} by itself")
     return r
@@ -1715,6 +2068,13 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
 
         keeper = Keeper()
     todo, followers = _todo(run, scope)
+    wanted_hooks = {a.entry.item.removeprefix("hook:"): a.entry.runner_hook
+                    for a in todo if a.entry and a.entry.runner_hook is not None}
+    try:
+        hook_files.prepare_table(data, wanted_hooks)
+    except OSError as exc:
+        _hook_table_error(run, exc)
+        return _applied_rows(run, scope)
     for a in todo:
         if (a.where.kind if a.entry else a.record.get("kind")) == "mcp" \
                 and a.op in ("add", "update", "remove"):
@@ -1730,13 +2090,14 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     for file in rule_files:   # the rules' order is put right whatever the scope
         by_file.setdefault(file, [])
     done = {id(a) for a in todo} | {id(a) for a, _ in followers}
+    muse_created = _created_muse_settings(run)
     for file, actions in by_file.items():
         doc = run.docs[file]
         first = actions[0].where if actions else None
         harness = "opencode" if first is None else first.harness \
             if isinstance(first, Entry) else first.get("harness")
         others = _others(run, doc, file) if takes.ROWS[harness].hook_trust else []
-        _edit_all(doc, actions)
+        removed_muse_settings = _edit_all(doc, actions, created_file=file in muse_created)
         moved = _put_in_order(run, doc, file, done) if file in rule_files else set()
         if not actions and not moved:
             continue
@@ -1744,6 +2105,13 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             (a.entry.kind if a.entry else a.record.get("kind")) in ("global-block", "rules",
                                                                     "global-line")
             for a in actions)
+        if removed_muse_settings:
+            empty = True
+        elif harness == "muse":
+            empty = empty and not doc.data and any(
+                a.record and a.record.get("created_file") for a in actions)
+        elif harness == "grok" and Path(file).name == hook_files.GROK_FILE.name:
+            empty = True
         copy = None
         if any(a.over for a in actions):
             def copy(path, now, harness=harness):
@@ -1751,7 +2119,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         try:
             problem = hz.write(doc, harness, keep, remove_empty=empty,
                                keep_copy=copy) if doc.changed else None
-        except hz.Refused as exc:
+        except (hz.Refused, OSError) as exc:
             problem = str(exc)
             if isinstance(doc, TomlDoc):
                 for a in actions:
@@ -1764,6 +2132,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         if file in rule_files:
             _mark_partly(run, doc, file, done)
         _mark_hooks(run, file)
+        _mark_muse_servers(run, file)
         for a in actions:
             a.done = True
             say(_said(a))
@@ -1774,7 +2143,35 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     for a, lead in followers:
         a.done, a.written = lead.done, lead.written
     _record(run, data, scope)
-    return [row(a) for a in run.actions if covers(scope, a) and _shown(a)] + [
+    try:
+        hook_files.write_table(data)
+    except OSError as exc:
+        _hook_table_error(run, exc)
+    if scope.item is not None and scope.item[0] == "hook" and scope.covers(USER, *scope.item):
+        _note_scoped_hook_overlap(run, scope.item[1], data["entries"])
+    return _applied_rows(run, scope)
+
+
+def _note_scoped_hook_overlap(run: Run, name: str, records: list) -> None:
+    source = borrowed.source_file("grok", "hook")
+    # Read the written file. A write that failed can leave the plan's document ahead of it.
+    standing = _standing_claude_hooks(Run(), source, records)
+    item = f"hook:{name}"
+    carried = {shared.removeprefix("hook:") for shared, plain in _shared_hook_overlaps(standing)
+               if plain == item and shared != item}
+    if carried:
+        run.notes.append(_hook_overlap_reason(sorted(carried)))
+
+
+def _hook_table_error(run: Run, exc: OSError) -> None:
+    run.hook_table_failed = True
+    run.lines.append(f"Loadout can't update its hook table ({exc}). Run moxi loadout install again")
+
+
+def _applied_rows(run: Run, scope) -> list[Row]:
+    return [r for r, _ in _hook_table_rows(
+        [a for a in run.actions if covers(scope, a) and _shown(a)]
+    )] + [
         _with_borrowed(run, r) for r in run.rows if _row_covered(scope, r)]
 
 
@@ -1819,7 +2216,7 @@ def _said(a: Action) -> str:
     return f"{verb} {item.replace(':', ' ', 1)} for {harness} ({file})"
 
 
-def _edit_all(doc, actions: list[Action]) -> None:
+def _edit_all(doc, actions: list[Action], *, created_file: bool = False) -> bool:
     """Every action's edit. A dropped item's OpenCode rule isn't taken out where another
     item's is written in its place."""
     written = [a.entry.key for a in actions if a.entry is not None and a.op != "remove"
@@ -1829,6 +2226,10 @@ def _edit_all(doc, actions: list[Action]) -> None:
                 and a.record.get("key") in written:
             continue
         _edit(doc, a)
+    if created_file and actions and muse_servers.only_schema(doc.data):
+        doc.data.clear()
+        return True
+    return False
 
 
 def _edit(doc, a: Action) -> None:
@@ -1859,7 +2260,11 @@ def _edit(doc, a: Action) -> None:
             _prune(doc, ["hooks", key[0]])
         return
     if a.op == "remove":
-        _delete(doc, kind, key)
+        separator = r.get("separator", "") if (
+            kind == "global-block" and r.get("harness") == "muse") else None
+        _delete(doc, kind, key, separator=separator)
+        if kind == muse_servers.KIND and r.get("keeps_empty_mcp"):
+            doc.data.setdefault(muse_servers.SERVERS_KEY, {})
     else:
         _set(doc, kind, key, e.value)
     if a.drops is not None:
@@ -1958,6 +2363,11 @@ def _add_argv(exe, harness, name, sent) -> list[str]:
     return argv + ["--", sent["command"], *sent.get("args", ())]
 
 
+def _created_muse_settings(run: Run) -> set[str]:
+    return {a.record["file"] for a in run.actions if a.record
+            and a.record.get("kind") == muse_servers.KIND and a.record.get("created_file")}
+
+
 def _record(run: Run, data: dict, scope) -> None:
     """The ledger's `entries` after the run: a record per entry written, kept or taken,
     none for one removed or ended. Actions not applied keep their records as they were,
@@ -1984,6 +2394,15 @@ def _record(run: Run, data: dict, scope) -> None:
                "prior": bool(a.prior) if a.op == "ok" or a.keeps_prior else False}
         if e.kind == "mcp":
             rec["sent"] = e.sent
+        if e.runner_hook is not None:
+            rec["runner_hook"] = e.runner_hook
+        if e.harness == "muse" and e.kind == "global-block":
+            doc = run.docs[e.file]
+            if doc.raw is None or (r and r.get("created_file")):
+                rec["created_file"] = True
+            before = (doc.raw or b"").decode("utf-8", "surrogateescape")
+            rec["separator"] = (_block_separator(before) if _block(before) is None
+                                else (r or {}).get("separator", ""))
         out.append(rec)
     # A dropped item's record of an entry another item still wants goes once that item
     # holds a record of it, so the entry is never left with none (the next run would
@@ -2001,6 +2420,22 @@ def _record(run: Run, data: dict, scope) -> None:
              and covers(scope, a) and a.entry.kind == OPENCODE_RULE]
     data["entries"] = [r for r in out if not any(
         _locates(r, e) and r.get("written") != e.value for e in wrote)]
+    created = _created_muse_settings(run) | {
+        a.entry.file for a in run.actions
+        if a.entry is not None and a.entry.kind == muse_servers.KIND and a.done
+        and a.op in ("add", "update") and run.docs[a.entry.file].raw is None}
+    muse_records = [a.record for a in run.actions if a.record
+                    and a.record.get("kind") == muse_servers.KIND]
+    known = {r["file"] for r in muse_records}
+    keeps_empty = {r["file"] for r in muse_records if r.get("keeps_empty_mcp")} | {
+        file for file, doc in run.docs.items()
+        if file not in known and isinstance(doc, muse_servers.Settings) and doc.had_servers}
+    for rec in data["entries"]:
+        if rec.get("kind") == muse_servers.KIND:
+            if rec.get("file") in created:
+                rec["created_file"] = True
+            if rec.get("file") in keeps_empty:
+                rec["keeps_empty_mcp"] = True
     for file, doc in run.docs.items():
         if isinstance(doc, TomlDoc):
             for a in run.actions:
@@ -2044,8 +2479,11 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
         if id(a) in edits:
             by_file.setdefault(file, []).append(a)
     touched, rule_files = set(by_file), _rule_files(run)
+    removed_muse_settings = set()
+    muse_created = _created_muse_settings(run)
     for file, (_, doc) in out.items():
-        _edit_all(doc, by_file.get(file, []))
+        if _edit_all(doc, by_file.get(file, []), created_file=file in muse_created):
+            removed_muse_settings.add(file)
         if file in rule_files and _put_in_order(run, doc, file, done):
             touched.add(file)
     shown = {}
@@ -2054,7 +2492,12 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
             shown[f] = (now, now)
         else:
             try:
-                shown[f] = (now, b"" if d.kind == "text" and d.empty else d.dumps())
+                removes_empty = d.kind == "text" and d.empty and any(
+                    (a.entry.harness if a.entry else a.record.get("harness")) != "muse"
+                    for a in by_file.get(f, ()))
+                removes_grok = d.empty and Path(f).name == hook_files.GROK_FILE.name
+                shown[f] = (now, b"" if removes_empty or removes_grok or f in removed_muse_settings
+                            else d.dumps())
             except hz.Refused:   # `apply` leaves the file as it stands
                 shown[f] = (now, now)
     return shown

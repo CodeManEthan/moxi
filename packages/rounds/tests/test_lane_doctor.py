@@ -9,6 +9,7 @@ doesn't reach gets a warn row with its fix, and with machines absent one `lanes`
 from __future__ import annotations
 
 import atexit
+import hashlib
 import json
 import os
 import shlex
@@ -199,6 +200,11 @@ def test_the_far_check_locks_holder_is_named_with_the_machine_it_came_from(far):
             "0 waiting") in row.detail
 
 
+
+def assert_remedy(row, problem, words=None, command=None):
+    assert (row.problem, row.fix_words, row.fix_command) == (problem, words, command)
+
+
 # -- each warn -----------------------------------------------------------------------------
 
 def test_no_ssh_client_here_is_a_warn_naming_it(far):
@@ -209,6 +215,7 @@ def test_no_ssh_client_here_is_a_warn_naming_it(far):
     assert row.state == "warn"
     assert row.detail.startswith("no ssh client here: 'no-such-ssh-client-anywhere'")
     assert row.fix.endswith("or moxi machines set far --ssh <the client's path>")
+    assert_remedy(row, "Rounds cannot find the SSH client configured for this lane")
     assert far.relayed() == []
 
 
@@ -222,6 +229,7 @@ def test_a_host_not_reached_is_a_warn_with_ssh_s_words(far):
                           "far-test port 22: timed out")
     assert row.fix == ("check that ssh far-test works here with no prompt, or moxi "
                        "machines set far --host <host>")
+    assert_remedy(row, "The lane did not return a usable response to the test over SSH")
 
 
 def test_serve_missing_there_is_a_warn_with_the_fix(far):
@@ -233,6 +241,7 @@ def test_serve_missing_there_is_a_warn_with_the_fix(far):
     assert row.detail.startswith("lane far: moxi rounds serve is missing on far-test")
     assert row.fix == ("install Moxi on far-test, or moxi machines set far --moxi <the "
                        "command that runs it there>")
+    assert_remedy(row, "The lane did not return a usable response to the test over SSH")
 
 
 def test_serve_failing_to_start_there_gives_its_last_stderr_lines(far):
@@ -244,6 +253,7 @@ def test_serve_failing_to_start_there_gives_its_last_stderr_lines(far):
     assert row.detail.startswith("lane far: moxi rounds serve failed to start on far-test")
     assert "ImportError: cannot import name 'frames'" in row.detail
     assert row.fix == serving.fix_line("far-test")
+    assert_remedy(row, "The lane did not return a usable response to the test over SSH")
 
 
 def test_serve_of_another_version_there_is_a_warn_naming_both(far, monkeypatch):
@@ -256,6 +266,21 @@ def test_serve_of_another_version_there_is_a_warn_naming_both(far, monkeypatch):
     assert row.detail.startswith("lane far: far-test refused the probe: ")
     assert str(frames.VERSION) in row.detail and str(frames.VERSION - 1) in row.detail
     assert row.fix == serving.fix_line(serving.host_name())
+    assert_remedy(row, "The lane did not return a usable response to the test over SSH")
+
+
+def test_a_session_that_passes_too_few_bytes_is_a_warn(far, monkeypatch):
+    far.configure()
+    monkeypatch.setattr(sending, "probe", Mock(return_value={"length": 255}))
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert "the far side read 255 bytes of the 256 sent" in row.detail
+    assert_remedy(row, "The lane received a different amount of input than SSH sent",
+                  "Use an SSH client and server for far-test that pass input unchanged and "
+                  "signal its end, or set the client's words with moxi machines set far "
+                  "--ssh followed by the SSH command words")
 
 
 def test_a_session_that_changes_a_byte_is_a_warn(far):
@@ -267,8 +292,10 @@ def test_a_session_that_changes_a_byte_is_a_warn(far):
     assert row.detail.startswith("the ssh session here does not carry binary stdin or its "
                                  "end: the 256 bytes the far side read differ from those "
                                  "sent; ")
-    assert row.fix == ("use an ssh client and server for far-test that pass stdin as it "
-                       "is and pass on its end, or moxi machines set far --ssh <words>")
+    assert_remedy(row, "The input reached the lane with different bytes than were sent over SSH",
+                  "Use an SSH client and server for far-test that pass input unchanged and "
+                  "signal its end, or set the client's words with moxi machines set far "
+                  "--ssh followed by the SSH command words")
 
 
 def test_a_session_that_does_not_pass_on_stdin_s_end_is_a_warn(far):
@@ -280,6 +307,10 @@ def test_a_session_that_does_not_pass_on_stdin_s_end_is_a_warn(far):
     assert row.detail.startswith("the ssh session here does not carry binary stdin or its "
                                  "end: the far side did not see stdin's end after the "
                                  "payload; ")
+    assert_remedy(row, "The lane did not see the end of its input over SSH",
+                  "Use an SSH client and server for far-test that pass input unchanged and "
+                  "signal its end, or set the client's words with moxi machines set far "
+                  "--ssh followed by the SSH command words")
 
 
 def test_no_git_there_is_a_warn(far):
@@ -290,6 +321,8 @@ def test_no_git_there_is_a_warn(far):
     assert row.state == "warn"
     assert row.detail.startswith(f"no git on {serving.host_name()}, which a lane's run "
                                  "needs there; ")
+    assert_remedy(row, "Git is missing from the lane's SSH session",
+                  f"Install Git on {serving.host_name()} and put it on the PATH used by SSH sessions")
 
 
 def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far, git_repo):
@@ -303,7 +336,31 @@ def test_a_failing_preflight_line_is_a_warn_naming_the_project_and_line(far, git
     assert row.detail.startswith(f"project proj-a's preflight fails on "
                                  f"{serving.host_name()}: the preflight line {failing!r} "
                                  "exited 3; its output ended: node is missing")
-    assert row.fix.endswith("[projects.proj-a.lanes.far]'s preflight")
+    assert_preflight_remedy(row)
+
+
+def assert_preflight_remedy(row):
+    assert_remedy(row, "A project's preflight check failed on this lane",
+                  f"Fix the reported problem on {serving.host_name()} or correct the preflight "
+                  "line under [projects.proj-a.lanes.far]")
+
+
+def test_a_missing_preflight_result_is_a_warn(far, monkeypatch):
+    far.configure(preflight=["run the preflight"])
+    monkeypatch.setattr(sending, "probe", Mock(return_value={
+        "length": len(sending.PROBE_PAYLOAD),
+        "sha256": hashlib.sha256(sending.PROBE_PAYLOAD).hexdigest(),
+        "eof": True,
+        "git": "git version 2.50.0",
+    }))
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert "it gave no result for this project's lines" in row.detail
+    assert_remedy(row, "The lane did not report the result of a project's preflight check",
+                  "Fix the reported problem on far-test or correct the preflight "
+                  "line under [projects.proj-a.lanes.far]")
 
 
 def test_a_preflight_a_check_got_through_there_lately_is_not_run_again(far, git_repo):
@@ -385,6 +442,7 @@ def test_a_preflight_line_whose_program_is_missing_is_still_a_warn(far):
                                  f"{serving.host_name()}: the preflight line {missing!r} "
                                  "could not start: ")
     assert "it ran in an empty folder there, as the lane holds none yet; " in row.detail
+    assert_preflight_remedy(row)
 
 
 def test_a_failing_line_in_the_lanes_tree_names_the_private_files_it_lacks(far, git_repo):
@@ -397,6 +455,7 @@ def test_a_failing_line_in_the_lanes_tree_names_the_private_files_it_lacks(far, 
     assert row.state == "warn"
     assert ("; it ran in a tree of its branch main there, which holds none of the "
             "private files a check brings; ") in row.detail
+    assert_preflight_remedy(row)
 
 
 @pytest.mark.parametrize("failed", [None, {"reason": "the preflight line 'x' exited 3",
@@ -425,6 +484,7 @@ def test_an_answer_of_an_older_far_side_reads_as_before(far, monkeypatch, failed
         assert row.detail.startswith(f"project proj-a's preflight fails on "
                                      f"{serving.host_name()}: the preflight line 'x' "
                                      f"exited 3; {serving.host_name()}: version ")
+        assert_preflight_remedy(row)
 
 
 # -- several lanes --------------------------------------------------------------------------
@@ -616,9 +676,14 @@ def test_the_core_doctor_keeps_rounds_rows_with_an_unanswered_lane(
     assert slow["state"] == failed["state"] == "warn"
     assert "had not answered yet" in slow["detail"]
     assert "whether the lane works" in slow["detail"]
-    assert "moxi doctor rounds" in slow["fix"] and "ssh <host>" in slow["fix"]
+    assert (slow["problem"], slow["fix_words"], slow["fix_command"]) == (
+        "The lane had not answered when the doctor stopped waiting",
+        "Try the rounds checks again. If this persists, test SSH to the lane's host from this machine",
+        "moxi doctor rounds")
     assert "Connection refused" in failed["detail"]
     assert "had not answered yet" not in failed["detail"]
+    assert failed["problem"] == "The lane did not return a usable response to the test over SSH"
+    assert failed.get("fix_words") is None and failed.get("fix_command") is None
 
 
 @pytest.mark.parametrize("error", [ZeroDivisionError, UnfencedTest])
@@ -738,6 +803,7 @@ def test_a_lane_whose_machine_the_record_lacks_is_a_warn_with_the_fix(far):
 
     assert (row.state, row.detail, row.fix) == (
         "warn", "the machines record has no machine far", "moxi machines add far")
+    assert_remedy(row, "The lane has no machine that Rounds can use over SSH")
     assert far.relayed() == []
 
 
@@ -749,6 +815,22 @@ def test_a_lane_on_a_machine_not_reached_is_a_warn_with_the_fix(far):
 
     assert row.state == "warn" and "reach none" in row.detail
     assert row.fix == "moxi machines set far --reach ssh --host <host>"
+    assert_remedy(row, "The lane has no machine that Rounds can use over SSH")
+
+
+def test_a_lane_with_an_unreadable_machines_record_warns_with_the_fix(far):
+    far.configure(recorded=False)
+    MachinesRecord().write_text('[machines.far]\nos = "plan9"\n')
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert row.detail.startswith("the machines record can't be read: ")
+    assert "plan9" in row.detail
+    assert_remedy(row, "Rounds could not read the machines record, so it cannot use this lane",
+                  "Check the machines configuration and correct the reported error",
+                  "moxi config machines check")
+    assert far.relayed() == []
 
 
 def test_with_machines_absent_one_lanes_row_warns(far, machines_absent):
@@ -756,7 +838,9 @@ def test_with_machines_absent_one_lanes_row_warns(far, machines_absent):
 
     [row] = lane_rows()
 
-    assert (row.name, row.state, row.fix) == ("lanes", "warn", "moxi install machines")
+    assert (row.name, row.state) == ("lanes", "warn")
+    assert_remedy(row, "Rounds cannot use the configured lanes without the machines module",
+                  "Install the machines module to use the lanes", "moxi install machines")
     assert row.detail == "machines isn't installed, so no lane is used (the projects name far)"
 
 

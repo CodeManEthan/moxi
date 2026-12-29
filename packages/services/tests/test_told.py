@@ -297,6 +297,10 @@ def test_without_comms_the_message_stays_owed_and_the_doctor_fails(fake, clock, 
     said = rows.pop(f"message:{owed()[0].id}")
     assert said.state == "fail"
     assert said.detail == "the operator hasn't been told that services/x was turned off"
+    assert (said.problem, said.fix_words, said.fix_command) == (
+        "A message from services has not reached the operator yet",
+        "Check whether comms can deliver it; the next moxi services command or pass of "
+        "the approval watch sends it again", "moxi doctor comms")
     assert [(name, r.state) for name, r in rows.items()] == [(doctor.WATCH_ROW, "fail")]
 
 

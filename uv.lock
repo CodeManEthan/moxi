@@ -1069,6 +1069,9 @@ secrets = [
 tunnel = [
     { name = "moxi-tunnel" },
 ]
+ui = [
+    { name = "moxi-ui" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1083,6 +1086,7 @@ dev = [
     { name = "moxi-rounds" },
     { name = "moxi-secrets", extra = ["personal-data", "re2"] },
     { name = "moxi-sessions" },
+    { name = "moxi-tunnel" },
     { name = "moxi-ui", extra = ["testing"] },
     { name = "moxi-usage" },
     { name = "playwright" },
@@ -1096,10 +1100,11 @@ requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-secrets", extras = ["personal-data"], marker = "extra == 'secrets'", editable = "packages/secrets" },
     { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
+    { name = "moxi-ui", marker = "extra == 'ui'", editable = "packages/ui" },
     { name = "starlette", specifier = ">=1.10,<2" },
     { name = "uvicorn", specifier = ">=0.54,<1" },
 ]
-provides-extras = ["tunnel", "secrets"]
+provides-extras = ["tunnel", "secrets", "ui"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1114,6 +1119,7 @@ dev = [
     { name = "moxi-rounds", editable = "packages/rounds" },
     { name = "moxi-secrets", extras = ["personal-data", "re2"], editable = "packages/secrets" },
     { name = "moxi-sessions", editable = "packages/sessions" },
+    { name = "moxi-tunnel", editable = "packages/tunnel" },
     { name = "moxi-ui", extras = ["testing"], editable = "packages/ui" },
     { name = "moxi-usage", editable = "packages/usage" },
     { name = "playwright", specifier = ">=1.56,<2" },
@@ -2098,6 +2104,14 @@ dependencies = [
     { name = "moxi" },
 ]
 
+[package.optional-dependencies]
+launcher = [
+    { name = "moxi-launcher" },
+]
+tunnel = [
+    { name = "moxi-tunnel" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "moxi-dev" },
@@ -2105,7 +2119,12 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "moxi", editable = "packages/moxi" }]
+requires-dist = [
+    { name = "moxi", editable = "packages/moxi" },
+    { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
+    { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
+]
+provides-extras = ["launcher", "tunnel"]
 
 [package.metadata.requires-dev]
 dev = [

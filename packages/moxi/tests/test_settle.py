@@ -1547,14 +1547,58 @@ def test_with_services_a_held_switched_timer_names_the_approval_path(
         assert out == WAITS_SERVICES + "\n"
 
 
-def test_with_services_a_switchless_timer_still_asks_the_operator(w, capsys):
+#: The hold of a timer with no switch, with services installed: its approval path, and
+#: the operator's own run beside it.
+WAITS_SWITCHLESS = ("demo/tick would run as changed. Run `moxi services enable demo/tick`, "
+                    "which asks the operator's approval and then writes it, or ask the "
+                    "operator to run `moxi install demo --units-only` in their own "
+                    "terminal.")
+
+
+@pytest.mark.parametrize("who", ["nobody", "an agent"])
+def test_with_services_a_held_switchless_timer_names_the_approval_path(
+        w, capsys, monkeypatch, who):
     w.site.module("services")
     moxi.modules.reset()
     w.module(units_from=SWITCHLESS)
+    if who == "an agent":
+        an_agent_at_a_terminal(monkeypatch)
     code, out = units_only(capsys)
     assert code == 3
+    assert out == WAITS_SWITCHLESS + "\n"
+    # The step itself writes and records nothing: the write waits for the approval.
+    assert not (w.root / TICK_FILE).exists()
+    assert units.written("demo", "tick") is None
+
+
+def test_with_services_a_person_s_own_run_of_a_switchless_timer_is_as_before(
+        w, capsys, monkeypatch):
+    w.site.module("services")
+    moxi.modules.reset()
+    w.module(units_from=SWITCHLESS)
+    asked = at_terminal(monkeypatch, "y")
+    monkeypatch.setattr("moxi._install_person.person", lambda: True)
+    code, out = units_only(capsys)
+    assert code == 0, out
+    assert asked == ["demo/tick: tick, every 5 minutes. It runs when demo reads it "
+                     "on; write it? [Y/n] "]
+    assert "moxi services" not in out
+    assert (w.root / TICK_FILE).exists()
+    assert units.written("demo", "tick").person is True
+
+
+def test_with_services_a_replace_over_a_foreign_switchless_file_is_the_operators(
+        w, capsys, monkeypatch):
+    w.site.module("services")
+    moxi.modules.reset()
+    w.module(units_from=SWITCHLESS)
+    (w.root / TICK_FILE).write_text("[Timer]\nOnCalendar=daily\n")
+    an_agent_at_a_terminal(monkeypatch)
+    code, out = units_only(capsys, replace=True)
+    assert code == 3
     assert out == ("demo/tick would run as changed; ask the operator to run `moxi "
-                   "install demo --units-only` in their own terminal.\n")
+                   "install demo --units-only --replace` in their own terminal.\n")
+    assert (w.root / TICK_FILE).read_text() == "[Timer]\nOnCalendar=daily\n"
 
 
 def test_automatic_timer_writes_are_not_approved(w, capsys, monkeypatch):

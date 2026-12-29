@@ -32,9 +32,9 @@ import pytest
 import moxi.modules
 from moxi import modules, paths
 from moxi_dev.testing import (PROC_WAIT_S, console_script, need_symlinks, timed_slack,
-                              wait_for)
+                              toml_string, wait_for)
 from moxi_projects import (acts, api, cli, page, pagecheck, pagehandlers, pagestat, rules,
-                           store)
+                           settings, store)
 
 TOKEN = "T" * 43
 SERVER_ID = "0123456789abcdef0123456789abcdef"
@@ -77,8 +77,11 @@ def served():
 
 
 async def _send(app, method: str, path: str, *, query: str = "", body: dict | None = None,
-                key: str | None = None) -> tuple[int, dict | None]:
+                key: str | None = None, marked: bool = False) -> tuple[int, dict | None]:
     headers = [(b"host", b"127.0.0.1:%d" % PORT), (b"x-moxi-token", TOKEN.encode())]
+    if marked:
+        # The shell's mark of a page opened from the operator's own terminal.
+        headers.append((b"x-moxi-person", b"1"))
     raw = b""
     if method == "POST":
         headers.append((b"content-type", b"application/json"))
@@ -112,19 +115,21 @@ async def _send(app, method: str, path: str, *, query: str = "", body: dict | No
     return sent["status"], json.loads(sent["body"]) if sent["body"] else None
 
 
-def get(path: str, query: str = "", app=None) -> tuple[int, dict | None]:
-    return asyncio.run(_send(app or served(), "GET", path, query=query))
+def get(path: str, query: str = "", app=None, *,
+        marked: bool = False) -> tuple[int, dict | None]:
+    return asyncio.run(_send(app or served(), "GET", path, query=query, marked=marked))
 
 
-def read(path: str, query: str = "") -> dict:
-    status, body = get(path, query)
+def read(path: str, query: str = "", *, marked: bool = False) -> dict:
+    status, body = get(path, query, marked=marked)
     assert status == 200, body
     return body
 
 
 def post(path: str, body: dict | None = None, *, key: str | None = None,
-         app=None) -> tuple[int, dict | None]:
-    return asyncio.run(_send(app or served(), "POST", path, body=body, key=key))
+         app=None, marked: bool = False) -> tuple[int, dict | None]:
+    return asyncio.run(_send(app or served(), "POST", path, body=body, key=key,
+                             marked=marked))
 
 
 def done(path: str, body: dict) -> dict:
@@ -194,9 +199,11 @@ def test_the_page_declares_its_reads_and_acts_none_the_gateways():
     routes = {r["path"]: r for r in LB.export(page.PAGE)["routes"]}
     assert {p for p, r in routes.items() if r["kind"] == "read"} == {
         "/api/projects", "/api/project", "/api/github", "/api/folder", "/api/browse", "/api/kinds",
-        "/api/questions", "/api/where", "/api/remove-check", "/api/remove-status"}
+        "/api/new-folder", "/api/questions", "/api/where", "/api/packages", "/api/remove-check",
+        "/api/remove-status"}
     assert {p for p, r in routes.items() if r["kind"] == "act"} == {
-        "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/remove"}
+        "/api/add", "/api/set", "/api/agents-add", "/api/agents-remove", "/api/projects-dir",
+        "/api/packages-set", "/api/remove"}
     assert {p for p, r in routes.items() if r.get("confirmed")} == set()
     assert not any(r["gateway"] or r["stream"] for r in routes.values())
 
@@ -231,7 +238,9 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
     assert {k for k, v in marks.items() if v == "path"} == roots | {
         "/api/projects home", "/api/folder path", "/api/where store", "/api/where git",
         "/api/browse roots[].path", "/api/browse path", "/api/browse root",
-        "/api/browse crumbs[].path", "/api/browse folders[].path"}
+        "/api/browse crumbs[].path", "/api/browse folders[].path",
+        "/api/new-folder parent", "/api/new-folder home",
+        "/api/projects-dir parent", "/api/projects-dir home"}
     assert {k for k, v in marks.items() if v == "redact"} == {
         "/api/kinds broken[].reason", "/api/add notes[]", "/api/add warnings[]",
         "/api/add asked[]", "/api/questions questions[].text",
@@ -240,7 +249,9 @@ def test_every_root_is_marked_path_and_every_sentence_redact():
         "/api/remove-check refusals[].sentence", "/api/remove-check refusals[].fix",
         "/api/remove-status reason", "/api/remove-status fix",
         "/api/remove-status sentences[]", "/api/remove reason", "/api/remove fix",
-        "/api/remove sentences[]", "/api/browse note", "/api/browse problem",
+        "/api/remove sentences[]", "/api/remove warnings[]",
+        "/api/remove-status warnings[]", "/api/packages note",
+        "/api/browse note", "/api/browse problem",
         "/api/browse crumbs[].name", "/api/browse folders[].name"}
 
 
@@ -447,7 +458,8 @@ def at_path(path) -> dict:
     return read("/api/folder", f"path={quote(str(path), safe='')}")
 
 
-NOTHING = dict.fromkeys(("path", "exists", "has_git", "project", "how", "key", "taken"))
+NOTHING = dict.fromkeys(("path", "exists", "has_git", "is_empty", "project", "how", "key",
+                         "taken"))
 
 
 def test_a_git_dir_a_plain_one_and_a_missing_one(tmp_path, own_pool, store_path):
@@ -456,7 +468,7 @@ def test_a_git_dir_a_plain_one_and_a_missing_one(tmp_path, own_pool, store_path)
     plain = tmp_path / "plain"
     plain.mkdir()
     assert at_path(repo) == {"path": str(repo), "exists": True, "has_git": True,
-                               "project": None, "how": None, "key": "finch-scripts",
+                               "is_empty": False, "project": None, "how": None, "key": "finch-scripts",
                                "taken": False}
     assert at_path(plain)["exists"] is True and at_path(plain)["has_git"] is False
     gone = at_path(tmp_path / "not-yet")
@@ -572,6 +584,106 @@ def test_a_tilde_path_with_no_home_says_nothing(monkeypatch, own_pool, tmp_path)
     assert at_path(tmp_path)["path"] == str(tmp_path)
 
 
+def test_a_dir_that_is_missing_empty_or_has_files(tmp_path, own_pool):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    full = tmp_path / "full"
+    full.mkdir()
+    (full / "keep.txt").write_text("mine")
+    hidden = tmp_path / "hidden"
+    (hidden / ".git").mkdir(parents=True)
+    a_file = tmp_path / "a-file"
+    a_file.write_text("")
+    assert (at_path(empty)["exists"], at_path(empty)["is_empty"]) == (True, True)
+    assert (at_path(full)["exists"], at_path(full)["is_empty"]) == (True, False)
+    # A name that starts with a dot is something in it too.
+    assert at_path(hidden)["is_empty"] is False
+    missing = at_path(tmp_path / "not-yet")
+    assert (missing["exists"], missing["is_empty"]) == (False, None)
+    assert (at_path(a_file)["exists"], at_path(a_file)["is_empty"]) == (False, None)
+    # The read made nothing.
+    assert not os.path.lexists(tmp_path / "not-yet") and os.listdir(empty) == []
+
+
+def test_a_dir_whose_listing_doesnt_answer_reads_null_inside_the_bound(
+        tmp_path, own_pool, monkeypatch):
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    let_go = threading.Event()
+    asked: list[str] = []
+
+    def listing(path):
+        asked.append(path)
+        let_go.wait(30)
+        return True
+
+    monkeypatch.setattr(pagestat, "_EMPTY_POOL", pagestat.Pool(ask=listing))
+    try:
+        start = time.monotonic()
+        body = at_path(slow)
+        assert time.monotonic() - start < 2
+        assert (body["exists"], body["has_git"], body["is_empty"]) == (True, False, None)
+        assert body["key"] == "slow"
+        # The listing still out is not asked again.
+        assert at_path(slow)["is_empty"] is None and asked == [str(slow)]
+    finally:
+        let_go.set()
+
+
+def test_a_dir_that_cant_be_listed_reads_null(tmp_path, own_pool, monkeypatch):
+    shut = tmp_path / "shut"
+    shut.mkdir()
+
+    def refused_listing(path):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(pagestat.os, "scandir", refused_listing)
+    body = at_path(shut)
+    assert (body["exists"], body["is_empty"]) == (True, None)
+
+
+def test_a_dir_whose_stat_doesnt_answer_is_never_listed(tmp_path, monkeypatch):
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    let_go = threading.Event()
+    listed: list[str] = []
+
+    def stat(path):
+        if path == str(slow):
+            let_go.wait(30)
+        return os.stat(path)
+
+    monkeypatch.setattr(pagestat, "_POOL", pagestat.Pool(stat=stat))
+    monkeypatch.setattr(pagestat, "_EMPTY_POOL",
+                        pagestat.Pool(ask=lambda path: listed.append(path)))
+    try:
+        body = at_path(slow)
+        assert (body["exists"], body["is_empty"]) == (None, None) and listed == []
+    finally:
+        let_go.set()
+
+
+def test_the_listing_gets_what_the_two_stats_left_of_the_one_bound(tmp_path, monkeypatch):
+    there = tmp_path / "there"
+    there.mkdir()
+
+    def stat(path):
+        time.sleep(0.1)
+        return os.stat(path)
+
+    given: list[float] = []
+
+    class Listing:
+        def look(self, paths, *, timeout_s):
+            given.append(timeout_s)
+            return dict.fromkeys(paths, True)
+
+    monkeypatch.setattr(pagestat, "_POOL", pagestat.Pool(stat=stat))
+    monkeypatch.setattr(pagestat, "_EMPTY_POOL", Listing())
+    assert pagestat.look_dir(str(there)) == (pagestat.DIR, pagestat.MISSING, True)
+    assert len(given) == 1 and 0 <= given[0] <= pagestat.BOUND_S - 0.1
+
+
 def test_a_last_segment_that_fails_the_key_rules_gives_no_key(tmp_path, own_pool):
     for name in ("has space", "con", "ends."):
         body = at_path(tmp_path / name)
@@ -590,7 +702,7 @@ def test_a_store_that_cant_be_read_answers_the_rest(tmp_path, own_pool, store_pa
     (tmp_path / "x").mkdir()
     body = at_path(tmp_path / "x")
     assert body == {"path": str(tmp_path / "x"), "exists": True, "has_git": False,
-                    "project": None, "how": None, "key": "x", "taken": None}
+                    "is_empty": True, "project": None, "how": None, "key": "x", "taken": None}
 
 
 def test_a_path_stat_that_hangs_reads_null_inside_the_bound_and_is_not_asked_again(
@@ -954,6 +1066,170 @@ def test_a_home_that_differs_from_the_terminals_refuses_a_tilde_root(
     assert not store_path.exists()
 
 
+# -- the projects folder -----------------------------------------------------------------
+
+def projects_config():
+    return paths.Layout("projects").config_file()
+
+
+def write_projects_config(text: str) -> None:
+    file = projects_config()
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(text)
+
+
+def test_new_dir_gives_no_parent_until_one_is_set(home_dir):
+    assert read("/api/new-folder") == {"parent": None, "home": home_dir,
+                                       "separator": os.sep}
+    assert not projects_config().exists()
+
+
+def test_new_dir_gives_the_setting_with_its_tilde_expanded(home_dir):
+    write_projects_config('projects_dir = "~/projects"\n')
+    assert read("/api/new-folder")["parent"] == os.path.join(home_dir, "projects")
+    write_projects_config(f"projects_dir = {toml_string(os.path.join(home_dir, 'a', ''))}\n")
+    assert read("/api/new-folder")["parent"] == os.path.join(home_dir, "a")
+
+
+@pytest.mark.parametrize("text", ['projects_dir = "relative/projects"\n', "projects_dir = 3\n",
+                                  "not toml at all [\n"])
+def test_new_dir_gives_no_parent_while_the_config_cant_be_read(home_dir, text):
+    write_projects_config(text)
+    assert read("/api/new-folder") == {"parent": None, "home": home_dir,
+                                       "separator": os.sep}
+
+
+def test_the_projects_dir_sent_is_saved_and_given_back(home_dir, tmp_path, store_path):
+    from moxi import config
+
+    wanted = str(tmp_path / "work" / "projects")
+    body = done("/api/projects-dir", {"path": wanted})
+    assert body == {"parent": wanted, "home": home_dir, "separator": os.sep}
+    assert read("/api/new-folder") == body
+    assert settings.projects_dir() == wanted
+    assert [(r["key"], r["op"], r["by"]) for r in config.history("projects")] == [
+        ("projects_dir", "set", "ui")]
+    # The save looks at no folder and makes none, and adds no project.
+    assert not os.path.lexists(tmp_path / "work") and not store_path.exists()
+
+
+def test_a_tilde_in_the_projects_dir_sent_is_this_servers_home(home_dir):
+    assert done("/api/projects-dir", {"path": "~/projects"})["parent"] == os.path.join(
+        home_dir, "projects")
+    assert settings.projects_dir() == os.path.join(home_dir, "projects")
+    assert done("/api/projects-dir", {"path": "~"})["parent"] == home_dir
+
+
+def test_the_projects_dir_sent_is_made_normal(home_dir, tmp_path):
+    typed = os.path.join(str(tmp_path), "a", "..", "projects", "")
+    assert done("/api/projects-dir", {"path": typed})["parent"] == str(tmp_path / "projects")
+
+
+@pytest.mark.parametrize("typed", ["projects", os.path.join("code", "projects"), ".", "",
+                                   "~someone/projects", "~someone"])
+def test_a_relative_projects_dir_is_refused_and_nothing_is_written(home_dir, typed):
+    said = refused(post("/api/projects-dir", {"path": typed}))
+    assert said == (f"projects_dir cannot be the path {typed!r}; fix: give an absolute "
+                    "path, or one starting with ~/")
+    assert not projects_config().exists()
+    assert read("/api/new-folder")["parent"] is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="HOME and the user database")
+def test_a_tilde_projects_dir_with_no_home_is_refused(monkeypatch, terminal_record):
+    monkeypatch.setenv("HOME", "")
+    monkeypatch.setattr(paths, "_account_home", lambda: None)
+    terminal_record()
+    assert "projects_dir cannot be the path '~/projects'" in refused(
+        post("/api/projects-dir", {"path": "~/projects"}))
+
+
+def test_what_the_config_refuses_is_said_in_its_words_and_the_file_stays(home_dir, tmp_path):
+    write_projects_config("[chat]\nread = 3\n")
+    said = refused(post("/api/projects-dir", {"path": str(tmp_path / "projects")}))
+    assert f"{projects_config()}: key 'chat.read': " in said and "fix: " in said
+    assert projects_config().read_text() == "[chat]\nread = 3\n"
+
+
+@pytest.mark.parametrize("differs", ["store", "no-record", "home", "config"])
+def test_the_projects_dir_is_refused_by_the_comparison_before_anything_else(
+        home_dir, terminal_record, monkeypatch, tmp_path, differs):
+    if differs == "config":
+        terminal_record(terminal(MOXI_PROJECTS_CONFIG_HOME=ELSEWHERE))
+        words = (f"projects' config folder here is {projects_config().parent}, but the "
+                 f"last run in a terminal used {os.path.join(ELSEWHERE, 'projects')}")
+    else:
+        words = {"store": store_moved, "no-record": no_record,
+                 "home": home_moved}[differs](terminal_record)
+
+    def never(*args, **kwargs):
+        raise AssertionError("reached before the comparison passed")
+
+    monkeypatch.setattr(pagehandlers, "expand_tilde", never)
+    monkeypatch.setattr(moxi.config, "set_value", never)
+    for typed in ("~/projects", str(tmp_path / "projects"), "relative"):
+        said = refused(post("/api/projects-dir", {"path": typed}))
+        assert words in said, said
+    assert not projects_config().exists()
+    # The read goes on.
+    assert read("/api/new-folder")["parent"] is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
+@pytest.mark.parametrize("typed, saved", [
+    ("D:\\projects", "D:\\projects"),
+    ("d:/code/projects/", "d:\\code\\projects"),
+    ("D:\\", "D:\\"),
+    ("\\\\server\\share\\projects", "\\\\server\\share\\projects"),
+    ("\\\\server\\share\\", "\\\\server\\share\\"),
+    ("~\\projects", None),
+    ("~/projects", None),
+])
+def test_a_windows_projects_dir_is_saved_as_windows_writes_it(home_dir, typed, saved):
+    wanted = saved if saved is not None else os.path.join(home_dir, "projects")
+    body = done("/api/projects-dir", {"path": typed})
+    assert body == {"parent": wanted, "home": home_dir, "separator": "\\"}
+    assert read("/api/new-folder")["parent"] == wanted
+    assert settings.projects_dir() == wanted
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows paths")
+@pytest.mark.parametrize("typed", ["D:", "D:projects", "projects\\web", "~someone\\projects"])
+def test_a_windows_path_that_is_not_whole_is_refused(home_dir, typed):
+    assert f"projects_dir cannot be the path {typed!r}" in refused(
+        post("/api/projects-dir", {"path": typed}))
+    assert not projects_config().exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on PATH")
+@pytest.mark.parametrize("named", [True, False], ids=["a-git-name", "no-git-name"])
+def test_a_create_from_the_page_leaves_one_empty_commit_or_says_why_not(
+        tmp_path, monkeypatch, named):
+    config = tmp_path / "own.gitconfig"
+    config.write_text("[user]\n\tname = Jane Doe\n\temail = jane@example.com\n"
+                      if named else "")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                 "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    root = tmp_path / "code" / "robotics"
+    body = done("/api/add", {"key": "robotics", "root": str(root), "create": True})
+    counted = subprocess.run(["git", "-C", str(root), "rev-list", "--count", "--all"],
+                             capture_output=True, text=True, check=False, timeout=60)
+    assert body["project"]["root"] == str(root)
+    assert body["notes"] == [f"made {tmp_path / 'code'} and ran git init in {root}"]
+    if named:
+        assert body["warnings"] == [] and counted.stdout.strip() == "1"
+    else:
+        assert counted.stdout.strip() == "0"
+        assert body["warnings"] == [
+            f"No first commit was made in {root}, because Git doesn't know your name and "
+            "email. Set them with `git config --global user.name` and `git config --global "
+            f"user.email`, then run `git -C {acts._quote(str(root))} commit --allow-empty "
+            '-m "First commit"`.']
+
+
 # -- add ------------------------------------------------------------------------------------
 
 def test_add_writes_the_row_and_notes_a_root_that_isnt_there_yet(tmp_path):
@@ -977,9 +1253,11 @@ def test_add_with_create_makes_the_root_and_runs_git_init(tmp_path, monkeypatch)
                                                           'mkdir -p "$2/.git"\nexit 0'))
     root = tmp_path / "a" / "web"
     body = done("/api/add", {"key": "web", "root": str(root), "create": True})
-    assert (root / ".git").is_dir() and log.read_text().split() == ["init", str(root)]
+    assert (root / ".git").is_dir()
+    assert log.read_text().splitlines()[0] == f"init {root}"
     assert body["project"]["root"] == str(root)
     assert body["notes"] == [f"made {tmp_path / 'a'} and ran git init in {root}"]
+    assert body["warnings"] == []
 
 
 def test_the_page_gives_git_init_20_seconds_and_the_verb_keeps_30(tmp_path, monkeypatch):
@@ -1112,7 +1390,7 @@ def test_a_remove_answers_its_outcome_at_once(golden_copy):
         api.get("gamma")
     assert body == {"job": JOB, "project": "gamma", "created": body["created"],
                     "state": "removed", "key": "gamma", "reason": None, "fix": None,
-                    "sentences": [], "exit_code": None}
+                    "sentences": [], "exit_code": None, "warnings": []}
 
 
 def test_a_project_with_agents_is_refused_and_the_refusal_kept(golden_copy):
@@ -1288,6 +1566,354 @@ def test_a_status_read_of_a_version_1_store_answers_no_such_request(v1_copy, sto
 def test_the_store_the_page_acts_on_is_the_verbs(golden_copy):
     assert read("/api/where")["store"] == api._store_path()
     assert shutil.which("git") == read("/api/where")["git"]
+
+
+# -- the packages a project's agents are told about -----------------------------------------
+
+LEFT_OUT_KEY = "packages.left_out_by_project"
+
+
+def left_out() -> dict[str, tuple[str, ...]]:
+    from moxi_projects import settings
+
+    return settings.read_packages_left_out()
+
+
+def write_left_out_by_hand(text: str) -> None:
+    path = paths.Layout("projects").config_dir() / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def config_history() -> list[dict]:
+    from moxi import config
+
+    return [row for row in config.history("projects") if row["key"] == LEFT_OUT_KEY]
+
+
+def a_package(site, name: str, *, summary: str, short: str | None = None) -> None:
+    """A fake Moxi module `name` whose announcement says `summary` and, when given,
+    `short`."""
+    package = f"moxi_{name}"
+    site.write(f"{package}/__init__.py", "")
+    site.write(f"{package}/module.py", f"SUMMARY = {summary!r}\n"
+               + (f"SHORT_SUMMARY = {short!r}\n" if short is not None else ""))
+    site.distribution(f"moxi-{name}", {"moxi.modules": {name: f"{package}.module"}})
+
+
+def a_start_plan(monkeypatch, entries=(), skipped=(), *, broken: bool = False):
+    """turns as installed, its start plan naming `entries`, `(name, kind)` each, and
+    `skipped`, `(name, why)` each; `broken` makes the plan raise."""
+    from types import SimpleNamespace
+
+    asked: list[str] = []
+
+    def start_plan(harness, env=None, **kwargs):
+        asked.append(harness)
+        if broken:
+            raise RuntimeError("the start list can't be read")
+        return SimpleNamespace(
+            entries=tuple(SimpleNamespace(name=name, kind=kind) for name, kind in entries),
+            skipped=tuple(skipped))
+
+    turns = SimpleNamespace(state=modules.PRESENT, ok=True, reason=None,
+                            api=SimpleNamespace(start_plan=start_plan))
+    load, available = modules.load, modules.available
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        turns if name == "turns" else load(name, **kw)))
+    monkeypatch.setattr(modules, "available", lambda name: (
+        True if name == "turns" else available(name)))
+    return asked
+
+
+def test_without_turns_there_is_no_list(monkeypatch):
+    available = modules.available
+    monkeypatch.setattr(modules, "available", lambda name: (
+        False if name == "turns" else available(name)))
+    assert read("/api/packages") == {"packages": [], "changeable": False,
+                                     "note": pagehandlers.NO_MARK}
+
+
+def test_a_turns_that_wont_load_gives_no_list(monkeypatch):
+    from types import SimpleNamespace
+
+    load, available = modules.load, modules.available
+    monkeypatch.setattr(modules, "available", lambda name: (
+        True if name == "turns" else available(name)))
+    monkeypatch.setattr(modules, "load", lambda name, **kw: (
+        SimpleNamespace(ok=False, state="broken", api=None, reason="it won't import")
+        if name == "turns" else load(name, **kw)))
+    assert read("/api/packages")["packages"] == []
+
+
+def test_the_list_is_the_packages_turns_says_have_a_text_at_a_start(site, monkeypatch):
+    a_package(site, "recall", summary="Search past sessions: an index of every transcript.")
+    a_package(site, "boxes", summary="A record of your machines.", short="your machines")
+    a_package(site, "jots", summary="Notes kept beside each project.")
+    a_package(site, "launcher", summary="Starts agents.")
+    asked = a_start_plan(monkeypatch, entries=[
+        ("jots", "listener"), ("/home/you/start.md", "file"), ("launcher", "listener"),
+        ("!/home/you/bin/say", "run"), ("recall", "listener")],
+        skipped=[("boxes", pagehandlers.OFF_ORDER), ("comms", "not installed"),
+                 ("secrets", "registers no start row"),
+                 ("jots", "listed twice; the first counts")])
+    body = read("/api/packages")
+    assert asked == [pagehandlers.PLAN_HARNESS]
+    assert body["packages"] == [
+        {"name": "boxes", "short_summary": "your machines",
+         "summary": "A record of your machines.", "ticked": True},
+        {"name": "jots", "short_summary": "", "summary": "Notes kept beside each project.",
+         "ticked": True},
+        {"name": "recall", "short_summary": "",
+         "summary": "Search past sessions: an index of every transcript.", "ticked": True}]
+
+
+def test_a_plan_that_cant_be_read_lists_nothing(monkeypatch):
+    a_start_plan(monkeypatch, broken=True)
+    assert read("/api/packages")["packages"] == []
+
+
+def test_a_package_a_projects_list_leaves_out_is_not_ticked_in_any_case_of_the_key(
+        site, monkeypatch):
+    a_package(site, "recall", summary="Search past sessions.")
+    a_package(site, "boxes", summary="A record of your machines.")
+    a_start_plan(monkeypatch, entries=[("recall", "listener"), ("boxes", "listener")])
+    write_left_out_by_hand('[packages.left_out_by_project]\nRobotics = ["boxes", "audio"]\n')
+
+    def ticked(query: str) -> dict[str, bool]:
+        return {row["name"]: row["ticked"] for row in read("/api/packages", query)["packages"]}
+
+    for key in ("robotics", "ROBOTICS", "Robotics"):
+        assert ticked(f"key={key}") == {"boxes": False, "recall": True}
+    assert ticked("key=other") == {"boxes": True, "recall": True}
+    assert ticked("") == {"boxes": True, "recall": True}
+
+
+def test_the_list_says_whether_this_page_may_change_it():
+    assert read("/api/packages", marked=True) == {"packages": [], "changeable": True,
+                                                  "note": None}
+    unmarked = read("/api/packages")
+    assert unmarked["changeable"] is False
+    assert "isn't the operator's own terminal" in unmarked["note"]
+    assert "moxi ui open" in unmarked["note"]
+
+
+def test_a_list_whose_config_cant_be_read_is_a_422_naming_the_fix():
+    write_left_out_by_hand('[packages.left_out_by_project]\nrobotics = "machines"\n')
+    said = refused(get("/api/packages", "key=robotics"))
+    assert "can't be read" in said and "fix:" in said
+    assert read("/api/packages")["packages"] == []
+
+
+def test_a_page_with_the_mark_changes_a_projects_list(golden_copy):
+    body = {"key": "GAMMA", "left_out": ["machines", "memory", "machines"]}
+    status, answer = post("/api/packages-set", body, marked=True)
+    assert (status, answer) == (200, {"key": "gamma", "left_out": ["machines", "memory"]})
+    assert left_out() == {"gamma": ("machines", "memory")}
+    assert api.packages_left_out("Gamma") == ("machines", "memory")
+    assert [row["by"] for row in config_history()] == [pagehandlers.PAGE_BY]
+    status, answer = post("/api/packages-set", {"key": "gamma", "left_out": []}, marked=True)
+    assert (status, answer) == (200, {"key": "gamma", "left_out": []})
+    assert left_out() == {}
+
+
+def test_a_change_keeps_every_other_projects_list(golden_copy):
+    write_left_out_by_hand('[packages.left_out_by_project]\nBeta = ["notes"]\n')
+    done_marked = post("/api/packages-set", {"key": "gamma", "left_out": ["machines"]},
+                       marked=True)
+    assert done_marked[0] == 200, done_marked
+    assert left_out() == {"Beta": ("notes",), "gamma": ("machines",)}
+
+
+def test_a_page_without_the_mark_is_refused_and_nothing_is_written(golden_copy):
+    said = refused(post("/api/packages-set", {"key": "gamma", "left_out": ["machines"]}))
+    assert said == pagehandlers.NO_MARK
+    assert left_out() == {} and config_history() == []
+
+
+def test_a_mark_that_is_not_exactly_the_shells_is_no_mark(golden_copy):
+    async def forged():
+        app = served()
+        headers = [(b"host", b"127.0.0.1:%d" % PORT), (b"x-moxi-token", TOKEN.encode()),
+                   (b"content-type", b"application/json"),
+                   (b"x-moxi-person", b"1"), (b"x-moxi-person", b"1")]
+        raw = json.dumps({"key": "gamma", "left_out": ["machines"]}).encode()
+        headers.append((b"content-length", str(len(raw)).encode()))
+        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+                 "http_version": "1.1", "server": ("127.0.0.1", PORT),
+                 "client": ("127.0.0.1", 50000), "scheme": "http", "method": "POST",
+                 "root_path": "", "path": "/api/packages-set",
+                 "raw_path": b"/api/packages-set", "query_string": b"", "headers": headers,
+                 "state": {}}
+        sent = {"status": 0, "body": b""}
+        told = [False]
+
+        async def receive():
+            if not told[0]:
+                told[0] = True
+                return {"type": "http.request", "body": raw, "more_body": False}
+            await asyncio.sleep(3600)
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                sent["status"] = message["status"]
+            elif message["type"] == "http.response.body":
+                sent["body"] += message.get("body", b"")
+
+        await app(scope, receive, send)
+        return sent["status"], json.loads(sent["body"])
+
+    assert refused(asyncio.run(forged())) == pagehandlers.NO_MARK
+    assert left_out() == {}
+
+
+def test_a_ui_too_old_for_the_mark_counts_as_no_mark(golden_copy, monkeypatch):
+    """The page itself runs on ui's interface 3; the mark is asked of interface 4, and a
+    ui that doesn't offer it reads as no mark, for the write and for the list."""
+    from types import SimpleNamespace
+
+    load, asked = modules.load, []
+
+    def older_ui(name, **kwargs):
+        if name == "ui" and kwargs.get("interface") == pagehandlers.UI_MARK_INTERFACE:
+            asked.append(kwargs["interface"])
+            return SimpleNamespace(ok=False, state="broken", api=None,
+                                   reason="ui offers interfaces 1, 2, 3")
+        return load(name, **kwargs)
+
+    monkeypatch.setattr(modules, "load", older_ui)
+    said = refused(post("/api/packages-set", {"key": "gamma", "left_out": ["machines"]},
+                        marked=True))
+    assert said == pagehandlers.NO_MARK and asked == [4]
+    assert left_out() == {}
+    assert read("/api/packages", marked=True)["changeable"] is False
+    # Every other route of the page goes on with interface 3.
+    assert done("/api/set", {"key": "gamma", "lead": "lead-b"})["project"]["lead"] == "lead-b"
+
+
+def test_a_mark_that_cant_be_read_counts_as_no_mark(golden_copy, monkeypatch):
+    found = modules.load("ui", interface=pagehandlers.UI_MARK_INTERFACE)
+    assert found.ok, found.reason
+
+    def broken():
+        raise RuntimeError("no request here")
+
+    monkeypatch.setattr(found.api, "person", broken)
+    said = refused(post("/api/packages-set", {"key": "gamma", "left_out": ["machines"]},
+                        marked=True))
+    assert said == pagehandlers.NO_MARK and left_out() == {}
+
+
+def test_a_mark_that_is_not_true_counts_as_no_mark(golden_copy, monkeypatch):
+    found = modules.load("ui", interface=pagehandlers.UI_MARK_INTERFACE)
+    monkeypatch.setattr(found.api, "person", lambda: "yes")
+    assert refused(post("/api/packages-set", {"key": "gamma", "left_out": []},
+                        marked=True)) == pagehandlers.NO_MARK
+
+
+def test_the_comparison_comes_before_the_mark(golden_copy, terminal_record):
+    store_moved(terminal_record)
+    body = {"key": "gamma", "left_out": ["machines"]}
+    assert refused(post("/api/packages-set", body)) == pagecheck.line()
+    assert refused(post("/api/packages-set", body, marked=True)) == pagecheck.line()
+    assert left_out() == {}
+
+
+def test_a_list_for_no_such_project_or_no_such_name_is_refused(golden_copy):
+    said = refused(post("/api/packages-set", {"key": "nowhere", "left_out": ["machines"]},
+                        marked=True))
+    assert "no project is named 'nowhere'" in said
+    said = refused(post("/api/packages-set", {"key": "gamma", "left_out": ["Not One"]},
+                        marked=True))
+    assert "which no package is named" in said and "fix:" in said
+    assert left_out() == {}
+    status, _ = post("/api/packages-set", {"key": "gamma"}, marked=True)
+    assert status == 400
+
+
+def test_a_config_file_that_keeps_changing_is_a_409(golden_copy, monkeypatch):
+    from moxi import config
+
+    def always_changed(module, changes, *, by, base=None):
+        raise config.ConfigChanged("config.toml", None, "has changed since it was read",
+                                   "read it again")
+
+    monkeypatch.setattr(config, "set_many", always_changed)
+    status, body = post("/api/packages-set", {"key": "gamma", "left_out": ["machines"]},
+                        marked=True)
+    assert status == 409, body
+
+
+ON_REMOVED = '''
+INTERFACE = 3
+TOLD = []
+
+def on_removed(project):
+    TOLD.append((project.key, project.root))
+    return {answer}
+'''
+
+
+def test_a_remove_clears_the_projects_list_and_tells_the_links(site, golden_copy):
+    target = site.contribution("rounds", ON_REMOVED.format(answer="None"))
+    write_left_out_by_hand('[packages.left_out_by_project]\nGamma = ["machines"]\nBeta = ["notes"]\n')
+    body = removing("GAMMA")
+    assert body["state"] == "removed" and body["warnings"] == []
+    assert left_out() == {"Beta": ("notes",)}
+    assert [row["by"] for row in config_history()] == [acts.REMOVE_BY]
+    told = sys.modules[target].TOLD
+    assert told == [("gamma", os.path.join(golden_copy, "gamma"))]
+    # A new project of that name starts with every package told about.
+    done("/api/add", {"key": "gamma", "root": os.path.join(golden_copy, "gamma")})
+    assert api.packages_left_out("gamma") == ()
+
+
+def test_a_remove_stands_when_the_list_cant_be_cleared_and_says_how(site, golden_copy):
+    target = site.contribution("rounds", ON_REMOVED.format(answer="None"))
+    write_left_out_by_hand('[packages.left_out_by_project]\ngamma = "machines"\n')
+    status, body = post("/api/remove", {"key": "gamma", "job": JOB})
+    assert status == 200 and body["state"] == "removed", body
+    with pytest.raises(api.NotFound):
+        api.get("gamma")
+    warning, = body["warnings"]
+    assert "its entry in projects' setting packages.left_out_by_project could not be cleared" in warning
+    assert "fix: run `moxi config projects check" in warning
+    # The links are told all the same, and the kept outcome carries no warning.
+    assert sys.modules[target].TOLD == [("gamma", os.path.join(golden_copy, "gamma"))]
+    assert status_of()["warnings"] == []
+    assert post("/api/remove", {"key": "gamma", "job": JOB})[1]["warnings"] == []
+
+
+def test_a_remove_stands_when_a_link_cant_let_go_and_says_so(site, golden_copy):
+    site.contribution("rounds", ON_REMOVED.format(
+        answer="'gamma stays on tracked_projects; run `moxi config set rounds "
+               "tracked_projects --remove gamma`'"))
+    site.contribution("svc", '''
+INTERFACE = 3
+def on_removed(project):
+    raise RuntimeError("the list is locked")
+''')
+    write_left_out_by_hand('[packages.left_out_by_project]\ngamma = ["machines"]\n')
+    status, body = post("/api/remove", {"key": "gamma", "job": JOB})
+    assert status == 200 and body["state"] == "removed", body
+    with pytest.raises(api.NotFound):
+        api.get("gamma")
+    assert left_out() == {}
+    first, second = body["warnings"]
+    assert first == ("gamma stays on tracked_projects; run `moxi config set rounds "
+                     "tracked_projects --remove gamma`")
+    assert second.startswith("svc could not be told that project 'gamma' was removed "
+                             "(RuntimeError: the list is locked)")
+    assert "moxi uninstall svc" in second
+
+
+def test_a_refused_remove_clears_nothing_and_tells_no_link(site, golden_copy):
+    target = site.contribution("rounds", ON_REMOVED.format(answer="None"))
+    write_left_out_by_hand('[packages.left_out_by_project]\nalpha = ["machines"]\n')
+    status, body = post("/api/remove", {"key": "alpha", "job": JOB})
+    assert status == 200 and body["state"] == "refused" and body["warnings"] == []
+    assert left_out() == {"alpha": ("machines",)}
+    assert target not in sys.modules or sys.modules[target].TOLD == []
 
 
 # --- the terminal comparison ----------------------------------------------------------------

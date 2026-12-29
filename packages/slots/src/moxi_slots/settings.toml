@@ -52,10 +52,10 @@ line = "Optional absolute executable path for the home shell on native Windows. 
 [memory.pane_max_mib]
 type = "int"
 default = 0
-doc = "The MemoryMax, in MiB, of the job scope each slots pane runs in, while memory.pane_swap_mib turns the scopes on; past it the kernel ends the scope's largest process. 0 sets none."
+doc = "In MiB, the MemoryMax of a Linux pane's job scope when memory.pane_swap_mib turns the scope on, or the job memory limit of a native Windows slot's run. Windows ends the whole job at its limit. 0 sets none."
 read = "use"
 label = "A pane's cap"
-line = "In MiB; past it the kernel ends the pane's largest process. 0 sets none."
+line = "In MiB, a Linux pane scope's MemoryMax or a Windows slot run's job memory limit. 0 sets none."
 group = "Memory caps"
 unit = "MiB"
 
@@ -65,6 +65,6 @@ default = 0
 doc = "The MemorySwapMax, in MiB, of the job scope each slots pane runs in, a slot's shell windows and jobs included; above 0 it turns the scopes on, Linux with a systemd user manager only. 0 runs panes as before."
 read = "use"
 label = "A pane's swap cap"
-line = "In MiB; above 0 every pane runs in a capped scope of its own. 0 runs panes as before."
+line = "In MiB. On Linux with a systemd user manager, above 0 puts each pane in a job scope. 0 keeps scopes off."
 group = "Memory caps"
 unit = "MiB"

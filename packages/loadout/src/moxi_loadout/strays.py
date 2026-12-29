@@ -108,6 +108,8 @@ def find(plan, git=None) -> list[Stray]:
              if w.step is not None and w.step.target is not None}
     held |= {place.target_key(w.item.dest) for w in plan.wants
              if w.item is not None and getattr(w.item, "dest", None) is not None}
+    held |= {place.target_key(w.item.source) for w in plan.wants
+             if w.harness == "muse" and w.kind == "skill" and w.item is not None and w.item.held}
     seen: set[str] = set()
     out: list[Stray] = []
     for section, harness, kind, place_dir in place_dirs(plan):

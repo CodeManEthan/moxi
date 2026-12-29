@@ -61,6 +61,11 @@ FIRST_READING_S = 10 * 60
 #: The restart of the watcher: by services where it runs the watcher, else by hand.
 RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
            "and start it again")
+#: The restart as a row's fix in parts: `RESTART`'s first way is the command, and the
+#: words name the other.
+_RESTART_WORDS = ("Restart the cache watcher; without services, stop moxi cache watch and "
+                  "start it again")
+_RESTART_COMMAND = ("moxi", "services", "restart", f"{MODULE}/{WATCHER}")
 #: The rest of the fix when the watcher can't list Claude's sessions: on a system with no
 #: Claude Code it never can, so the row fails until the watcher stops.
 NO_CLAUDE_CODE = ("where Claude Code isn't used the watcher has nothing to list: stop it "
@@ -286,11 +291,24 @@ def check(now: float | None = None) -> Row:
     state = records.watching(reading, found, now)
     if state.outcome == records.NOT_READING:
         unit = _unit()
-        log = unit.log if unit is not None and unit.log else "moxi cache doctor"
+        problem = ("The cache watcher runs but cannot list Claude's sessions, so their "
+                   "clocks stand still")
+        if unit is not None and unit.log:
+            # The unit's log is a command on systemd and a path elsewhere, so it is named
+            # in the words, which keep the whole remedy for a reader of `fix` alone.
+            return Row(MODULE, ROW_NAME, "fail", watcher_line(found, reading, now),
+                       problem=problem,
+                       fix_words=f"Read the watcher's log to see why: {unit.log}; "
+                                 f"{NO_CLAUDE_CODE}")
         return Row(MODULE, ROW_NAME, "fail", watcher_line(found, reading, now),
-                   f"{log}; {NO_CLAUDE_CODE}")
+                   problem=problem,
+                   fix_words=f"Run cache's own checks to see why; {NO_CLAUDE_CODE}",
+                   fix_command=["moxi", "cache", "doctor"])
     if state.outcome == records.STOPPED:
-        return Row(MODULE, ROW_NAME, "fail", watcher_line(found, reading, now), RESTART)
+        return Row(MODULE, ROW_NAME, "fail", watcher_line(found, reading, now),
+                   problem="The cache watcher has stopped, so session clocks stand still "
+                           "and nothing acts when a cache expires",
+                   fix_words=_RESTART_WORDS, fix_command=list(_RESTART_COMMAND))
     if state.outcome == records.NO_READING:
         started = _started(_unit())
         if started is None:
@@ -302,7 +320,9 @@ def check(now: float | None = None) -> Row:
             return Row(MODULE, ROW_NAME, "warn",
                        f"the watcher has been active for {times.duration(age)} and has "
                        f"written no reading under {records.reading_path().parent}",
-                       RESTART)
+                       problem="The cache watcher has run for a while without writing "
+                               "what it reads, so it may be stuck",
+                       fix_words=_RESTART_WORDS, fix_command=list(_RESTART_COMMAND))
         return Row(MODULE, ROW_NAME, "ok",
                    f"the watcher started {times.duration(age)} ago and has written no "
                    "reading yet")
@@ -320,11 +340,44 @@ def check(now: float | None = None) -> Row:
         detail = (f"{len(old)} live session(s) started {OLD_S // 60} minutes ago or more "
                   f"and none has a clock ({', '.join(codes)}), so the timer asks nothing "
                   f"about them: {sessions}")
+        first = min(r["session"] for r in old)
         return Row(MODULE, ROW_NAME, "fail" if len(old) >= 2 else "warn",
                    _joined([detail, unread, uncovered]),
-                   _joined([f"moxi cache read {min(r['session'] for r in old)}", *fixes]))
+                   problem=("Two long-running sessions have no cache clock, so "
+                            "nothing keeps them warm or acts at expiry"
+                            if len(old) == 2 else
+                            "Several long-running sessions have no cache clock, so "
+                            "nothing keeps them warm or acts at expiry"
+                            if len(old) > 2 else
+                            "A long-running session has no cache clock, so nothing "
+                            "keeps it warm or acts at expiry"),
+                   fix_words=_joined([f"Read the clock record of {first} to see why it "
+                                      "has no clock", *fixes]),
+                   fix_command=["moxi", "cache", "read", first])
     if unread is not None or uncovered is not None:
-        return Row(MODULE, ROW_NAME, "warn", _joined([unread, uncovered]), _joined(fixes))
+        unread_count = len((reading or {}).get(records.UNREAD) or ())
+        uncovered_count = len((reading or {}).get(records.UNCOVERED) or ())
+        if uncovered is None:
+            problem = ("The cache watcher cannot list one watched account's live "
+                       "sessions, so their clocks stand still" if unread_count == 1 else
+                       f"The cache watcher cannot list {unread_count} watched accounts' "
+                       "live sessions, so their clocks stand still")
+        elif unread is None:
+            problem = ("A live Claude session runs in an account the cache watcher does "
+                       "not watch, so it has no clock" if uncovered_count == 1 else
+                       "Live Claude sessions are in no watched account, so they have "
+                       "no clock")
+        else:
+            unread_part = ("one account's sessions" if unread_count == 1 else
+                           f"{unread_count} accounts' sessions")
+            uncovered_part = ("one session runs in an account it does not watch"
+                              if uncovered_count == 1 else
+                              "some sessions run in no watched account")
+            problem = (f"The cache watcher cannot list {unread_part}, and "
+                       f"{uncovered_part}")
+        words = _joined(fixes)
+        return Row(MODULE, ROW_NAME, "warn", _joined([unread, uncovered]),
+                   problem=problem, fix_words=words[:1].upper() + words[1:])
     return Row(MODULE, ROW_NAME, "ok",
                f"{len(live)} live clock record(s), {clocks} with a clock")
 

@@ -8,6 +8,19 @@
   requests, with filtering, prompt matches and paging from the local index. Open
   their threads, subagents and recorded shells with a bounded wait on separate
   readers.
+- A cloud session made under a Claude Code account that is not the default one of the
+  core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
+  default first, keeps the account that held the session for later pulls, and counts "no
+  such session" once when every account gave it. The same spending stop applies to every
+  account. If a try uses a model, it leaves the stop in place and Moxi asks no account
+  until the stop is cleared.
+- The doctor gives both remedies when Cowork or Codex has two faults, names the path
+  when a sessions folder is a file, and advises updating Moxi when an older sessions
+  index was written by a newer version.
+- The doctor now explains every Sessions problem in a plain sentence, with the remedy in
+  words and a command you can copy when it can be run on its own. The Modules page
+  shows Sessions' short line, and the timer that pulls cloud sessions has a name and
+  says what it is for.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.

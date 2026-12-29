@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from moxi import paths
+from moxi import harnesses as harness_table
 
 from moxi_loadout import convert, limits, takes
 from moxi_loadout import harness as hz
@@ -48,7 +49,10 @@ def enabled(harness: str, kind: str,
     if row is None or kind not in ("global", "hook") or not (rules := row.borrows.get(kind)):
         return None
     rule = rules[0]
-    config = read_config(harness, env) if harness == "grok" else {}
+    config = _borrowing_config(harness, env)
+    # Grok's primary-file comparison uses the defaults for an unreadable config.
+    if config is None and harness != "grok":
+        return None
     return rule if _switched_on(harness, rule, env, config or {}) else None
 
 
@@ -62,7 +66,7 @@ def sources(harness: str, kind: str, *, project: bool = False,
             env: Mapping[str, str] | None = None) -> tuple[takes.Borrows, ...]:
     """Rules for this scope whose source switches allow discovery."""
     env = os.environ if env is None else env
-    config = read_config(harness, env) if harness == "grok" else {}
+    config = _borrowing_config(harness, env)
     return _sources(harness, kind, project=project, env=env, config=config)
 
 
@@ -84,7 +88,8 @@ def _switched_on(harness: str, borrows: takes.Borrows, env: Mapping[str, str],
     if borrows.imported_stops and is_imported(config):
         return False
     if not borrows.compat_key:
-        return True
+        return (not borrows.context_key
+                or _table(config, "context").get(borrows.context_key) is not False)
     word = env.get(borrows.env_switches[0], "").strip().lower()
     if word in _ON | _OFF:
         return word in _ON
@@ -96,16 +101,28 @@ def is_imported(config: Mapping) -> bool:
 
 
 def read_config(harness: str, env: Mapping[str, str] | None = None) -> Mapping | None:
-    """Read the harness's TOML. A missing file uses defaults, an unreadable file is unknown."""
-    return _read_toml(hz.home(harness, env) / "config.toml")
+    """Read the harness's switch file. Missing uses defaults, unreadable is unknown."""
+    home_dir = hz.home(harness, env)
+    if harness == "muse":
+        return _read_config(home_dir / takes.ROWS[harness].settings_name, json.loads)
+    return _read_toml(home_dir / "config.toml")
+
+
+def _borrowing_config(harness: str, env: Mapping[str, str]) -> Mapping | None:
+    return read_config(harness, env) if harness in ("grok", "muse") else {}
 
 
 def _read_toml(file: Path) -> Mapping | None:
+    return _read_config(file, tomllib.loads)
+
+
+def _read_config(file: Path, loads) -> Mapping | None:
     try:
-        return tomllib.loads(file.read_text(encoding="utf-8"))
+        data = loads(file.read_text(encoding="utf-8"))
+        return data if isinstance(data, Mapping) else None
     except FileNotFoundError:
         return {}
-    except (LookupError, OSError, ValueError):
+    except (LookupError, OSError, ValueError, RecursionError):
         return None
 
 
@@ -121,13 +138,15 @@ def switch(rule: takes.Borrows) -> str:
                 f"config.toml or set {rule.env_switches[0]}=false")
     if rule.env_switches:
         return " or ".join(f"set {name}=1" for name in rule.env_switches)
+    if rule.context_key:
+        return f"set context.{rule.context_key} to false in Muse's settings.json"
     return rule.hint
 
 
 def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
                  fields_by_file: dict[Path, dict] | None = None) -> list[str]:
     """Files in the vendor's discovery locations for an off skill or agent row."""
-    config = read_config(harness) if harness in ("grok", "codex") else {}
+    config = read_config(harness) if harness in ("codex", "grok", "muse") else {}
     if config is None:
         return []
     fields_by_file = {} if fields_by_file is None else fields_by_file
@@ -135,15 +154,25 @@ def file_reasons(harness: str, kind: str, name: str, *, root: Path | None,
         return _grok_file_reasons(kind, name, config, fields_by_file, root=root)
     if kind != "skill":
         return []
-    rules = _sources(harness, kind, project=root is not None, env=os.environ, config=config)
+    if harness == "muse":
+        return _muse_file_reasons(name, config, fields_by_file, root=root)
+    # A project row asks the user's locations too: the harness reads them in every project.
+    bases = (None,) if root is None else (root, None)
     home = paths.home()
     reasons = []
-    for rule in rules:
-        file = (root or home) / rule.path.removeprefix("~/") / name / "SKILL.md"
-        fields = _frontmatter(file, fields_by_file)
-        if (fields.get("description") and fields.get("name", name) == name
-                and _skill_enabled(harness, config, name, file, root=root)):
-            when = " in a trusted project" if root is not None and harness == "pi" else ""
+    files = set()
+    for base in bases:
+        for rule in _sources(harness, kind, project=base is not None, env=os.environ,
+                             config=config):
+            file = (base or home) / rule.path.removeprefix("~/") / name / "SKILL.md"
+            if file in files:
+                continue
+            files.add(file)
+            fields = _frontmatter(file, fields_by_file)
+            if not (fields.get("description") and fields.get("name", name) == name
+                    and _skill_enabled(harness, config, name, file, root=root)):
+                continue
+            when = " in a trusted project" if base is not None and harness == "pi" else ""
             hint = switch(rule)
             reason = f"{harness} still reads a copy at {file}{when}."
             if hint:
@@ -160,6 +189,72 @@ def _frontmatter(file: Path, fields_by_file: dict[Path, dict]) -> dict:
             fields = {}
         fields_by_file[file] = fields
     return fields_by_file[file]
+
+
+def skill_has_description(fields: Mapping) -> bool:
+    description = fields.get("description")
+    return isinstance(description, str) and bool(description.strip())
+
+
+def _muse_locations(config: Mapping, *, root: Path | None
+                    ) -> Iterator[tuple[Path, str, Path | None]]:
+    env = os.environ
+    home = paths.home()
+    if root is not None:
+        for rule in _sources("muse", "skill", project=True, env=env, config=config):
+            yield root / rule.path, rule.path, root
+    yield hz.home("muse") / "skills", "$CONFIG_DIR/skills", None
+    for rule in _sources("muse", "skill", project=False, env=env, config=config):
+        if rule.owner == "codex" and env.get(harness_table.built_in()["codex"].own_dir_env):
+            yield hz.codex_home() / "skills", "$CODEX_HOME/skills", None
+        else:
+            relative = rule.path.removeprefix("~/")
+            yield home / relative, f"$HOME/{relative}", None
+
+
+def _muse_activation(config: Mapping, root: Path | None) -> tuple[Mapping, str]:
+    activation = _table(_table(config, "skills"), "activation")
+    if root is None:
+        return _table(activation, "user"), "skills.activation.user"
+    project = str(root)
+    if os.name == "nt" and not project.startswith("\\\\?\\"):
+        project = ("\\\\?\\UNC\\" + project[2:] if project.startswith("\\\\")
+                   else "\\\\?\\" + project)
+    return _table(_table(activation, "projects"), project), (
+        f"skills.activation.projects under {json.dumps(project)}")
+
+
+def _muse_file_reasons(name: str, config: Mapping, fields_by_file: dict[Path, dict], *,
+                       root: Path | None) -> list[str]:
+    for item_dir, prefix, scope_root in _muse_locations(config, root=root):
+        for file in sorted(item_dir.glob("*/SKILL.md")):
+            fields = _frontmatter(file, fields_by_file)
+            if fields.get("name", file.parent.name) != name or not skill_has_description(fields):
+                continue
+            values, location = _muse_activation(config, scope_root)
+            key = f"{prefix}/{file.parent.name}/SKILL.md"
+            if values.get(key) == "off":
+                return []
+            when = " when started in this trusted project" if scope_root is not None else ""
+            return [f"Muse still reads a skill of this name at {file}{when}. To hide the "
+                    f"name, set {json.dumps(key)} to \"off\" in {location} in Muse's "
+                    "settings.json. Muse skips the other copies too."]
+    return []
+
+
+def muse_skill_off(file: Path, *, root: Path | None = None) -> str:
+    """The switch hiding a native Muse skill, when set for this path."""
+    config = read_config("muse")
+    if not config:
+        return ""
+    for item_dir, prefix, scope_root in _muse_locations(config, root=root):
+        if file.parent.parent != item_dir:
+            continue
+        values, location = _muse_activation(config, scope_root)
+        key = f"{prefix}/{file.parent.name}/SKILL.md"
+        if values.get(key) == "off":
+            return f"Muse hides this skill through {json.dumps(key)} in {location}."
+    return ""
 
 
 def _grok_agent_enabled(name: str, config: Mapping) -> bool:
@@ -194,20 +289,52 @@ def _grok_file_reasons(kind: str, name: str, config: Mapping, fields_by_file: di
     return [f"Grok still reads an agent of this name at {copy.file}. {advice}"]
 
 
+def grok_project_reason(kind: str, name: str, config: Mapping, *, project: str, root: Path,
+                        own: Path | None = None,
+                        fields_by_file: dict[Path, dict] | None = None) -> str:
+    """What the user's skill or agent row for Grok says of the project at `root`, or no text.
+
+    Grok takes a project's file before the user's. The sentence names `project` and the
+    file in a folder Grok borrows there that takes the name first, unless that file is
+    the user's placement `own` itself, reached through a link. `config` is Grok's, as
+    `read_config` gives it.
+    """
+    if kind not in ("agent", "skill") or (kind == "agent"
+                                          and not _grok_agent_enabled(name, config)):
+        return ""
+    fields_by_file = {} if fields_by_file is None else fields_by_file
+    copy = _find_grok_copy(kind, name, config, fields_by_file, root=root, project_only=True)
+    if copy is None or not copy.is_borrowed:
+        return ""
+    if own is not None:
+        own_file = own / copy.file.name if kind == "skill" else own
+        if os.path.realpath(own_file) == os.path.realpath(copy.file):
+            return ""
+    if kind == "skill":
+        return (f"In project {project}, Grok reads the skill of this name at {copy.file} "
+                "instead of this one when the project is trusted.")
+    return (f"In project {project}, Grok runs the raw Claude agent at {copy.file} instead of "
+            f"this one.{_grok_agent_warning(copy.fields)}")
+
+
 @dataclass(frozen=True)
 class _GrokCopy:
     file: Path
     fields: dict
     root: Path | None
+    #: The file stands in a folder Grok borrows, not in one of Grok's own.
+    is_borrowed: bool
     is_raw_agent: bool
 
 
-def _grok_locations(kind: str, config: Mapping, *,
-                    root: Path | None) -> Iterator[tuple[Path, Path | None, bool]]:
-    """Each directory in discovery order, with its project root and raw-agent flag."""
+def _grok_locations(kind: str, config: Mapping, *, root: Path | None,
+                    project_only: bool = False) -> Iterator[tuple[Path, Path | None, bool]]:
+    """Each directory in discovery order, with its project root and whether Grok borrows
+    it. With `project_only`, the directories of the project at `root` alone."""
     home = paths.home()
     subdir = takes.ROWS["grok"].place_dirs[kind]
-    for scope_root in (root, None) if root is not None else (None,):
+    scope_roots = (None,) if root is None else (root,) if project_only else (root, None)
+    for scope_root in scope_roots:
         own = [scope_root / ".grok" if scope_root is not None else hz.home("grok")]
         if scope_root is None and kind == "agent":
             # Grok also reads its default agent directory if GROK_HOME is elsewhere.
@@ -218,13 +345,14 @@ def _grok_locations(kind: str, config: Mapping, *,
         # directories in each scope, in the order of the table.
         for rule in _sources("grok", kind, project=scope_root is not None,
                              env=os.environ, config=config):
-            yield (scope_root or home) / rule.path.removeprefix("~/"), scope_root, kind == "agent"
+            yield (scope_root or home) / rule.path.removeprefix("~/"), scope_root, True
 
 
 def _find_grok_copy(kind: str, name: str, config: Mapping, fields_by_file: dict[Path, dict], *,
-                    root: Path | None) -> _GrokCopy | None:
+                    root: Path | None, project_only: bool = False) -> _GrokCopy | None:
     pattern = "*/SKILL.md" if kind == "skill" else f"*{convert.SOURCE_SUFFIX}"
-    for item_dir, scope_root, is_raw_agent in _grok_locations(kind, config, root=root):
+    for item_dir, scope_root, is_borrowed in _grok_locations(kind, config, root=root,
+                                                             project_only=project_only):
         for file in sorted(item_dir.glob(pattern)):
             fields = _frontmatter(file, fields_by_file)
             default_name = file.parent.name if kind == "skill" else None
@@ -232,7 +360,8 @@ def _find_grok_copy(kind: str, name: str, config: Mapping, fields_by_file: dict[
                 continue
             if kind == "skill" and not _skill_enabled("grok", config, name, file, root=scope_root):
                 continue
-            return _GrokCopy(file, fields, scope_root, is_raw_agent=is_raw_agent)
+            return _GrokCopy(file, fields, scope_root, is_borrowed=is_borrowed,
+                             is_raw_agent=is_borrowed and kind == "agent")
     return None
 
 
@@ -303,5 +432,5 @@ def _ignores(file: Path, part: str, *, root: Path | None) -> bool:
     return file.is_relative_to(path) or resolved_file.is_relative_to(resolved_path)
 
 
-__all__ = ["enabled", "file_reasons", "is_imported", "read_by", "read_config", "source_file",
-           "sources", "switch"]
+__all__ = ["enabled", "file_reasons", "grok_project_reason", "is_imported", "read_by",
+           "read_config", "source_file", "sources", "switch"]

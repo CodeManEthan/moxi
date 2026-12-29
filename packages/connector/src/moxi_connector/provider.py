@@ -316,7 +316,7 @@ FORBIDDEN = frozenset({
 HOST_FIELDS = frozenset({
     "at", "kind", "request", "method", "route", "rpc", "tool", "provider", "status", "ms",
     "grant", "client", "user_agent", "forwarded_for_untrusted", "dropped", "facilitate",
-    "reminded",
+    "reminded", "refused_grant", "refused_why",
 })
 
 

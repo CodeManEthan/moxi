@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- The shelf's note names a harness once. An item listed for one harness that can't
+  take it reads `Not for Codex`, where it read `Codex only · not for Codex`, and
+  `Claude Code only · Off for Codex` where the `only` half named Codex too.
+- Your own skill or agent that is in place for Grok names each project of the loadout
+  where Grok takes another file of that name first, and the file: a project's
+  `.claude/agents` file, say, which Grok can run with more tools than yours.
+- A project's skill switched off for Codex, OpenCode or Pi names the copy in your own
+  shared folder (`~/.agents/skills`, for OpenCode `~/.claude/skills` too) when the
+  harness still reads that one in the project.
+- A skill or agent that is in place for Grok says so when a line of your own in Grok's
+  `config.toml` hides it: its name in `[skills] disabled`, or `false` under
+  `[subagents.toggle]`. The row names the line. Loadout never writes it.
+- A one-hook install warns when an overlapping shared hook can run twice for one
+  call. Status marks the shared hook stale and gives the command to update it.
+- Keep Grok hook refusals when child processes outlive the guard or its answer
+  contains cut text, and report which hook calls reach a guard.
+- Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared
+  with Claude Code gets the same command in both settings files so Grok runs it
+  once. The hook pane shows your manifest command and what each harness can
+  enforce. Shared Windows hooks receive Grok's own input and show their limits.
+- If you use Muse, the next `moxi loadout install` places your skills, agents,
+  global instructions and MCP servers for it. The Loadout page and `status`
+  show what Muse reads and which agent limits only hold in part, including
+  MCP tools a Muse override gives the agent beyond its source limits. Use
+  `moxi loadout disable KIND:NAME@muse` to remove an item's Muse
+  placement, or list the harnesses you want in the item's `harnesses` setting.
+  If Muse still reads a skill from another folder, status gives you the Muse
+  setting that hides it.
+- If an older Loadout put a project skill in `.agents/skills` for Codex alone
+  and you use the default folders, the first install places it in `.codex/skills`
+  and the second removes the old copy, so Codex may list it twice in between.
 - Doctor warnings and failures say what is wrong in one sentence, and separate
   the instructions from the command. The module has a short summary.
 - Loadout installs without asking about the global file. The file starts off unless

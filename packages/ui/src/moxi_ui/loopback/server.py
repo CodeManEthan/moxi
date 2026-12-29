@@ -643,6 +643,8 @@ def _view(scope: Mapping[str, Any]) -> RequestView:
 # --- guard and prove -----------------------------------------------------------------
 
 _guard_log = logging.getLogger("moxi.ui.loopback.guard")
+#: The header on the gateway profile's gate 4 refusal: the session was refused.
+_REFUSED_SESSION = ("Moxi-Refused", "session")
 
 
 def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable[..., Any]:
@@ -650,7 +652,9 @@ def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable
 
     `profile()` is read once per request, so a listener that replaces its profile checks
     each request against the one current when it arrived. A refusal is answered here
-    with its status, an empty body and the fixed header set. A request `check` passed
+    with its status, an empty body and the fixed header set. On a `gateway` profile, gate
+    4's 403 also carries `Moxi-Refused: session`, and no other refusal does: the phone's
+    page tells by it that its session ended. A request `check` passed
     goes to `inner` with the scope key `CHECKED` set. The request's hand-off count, if
     any, is settled first, in the request's first step.
     """
@@ -661,7 +665,8 @@ def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable
         if scope.get("type") != "http":
             return
         try:
-            refusal = check(_view(scope), profile())
+            standing = profile()
+            refusal = check(_view(scope), standing)
         except Exception:
             _guard_log.exception("the request check failed")
             await _response(500)(scope, receive, send)
@@ -669,7 +674,9 @@ def guard(inner: Callable[..., Any], profile: Callable[[], Profile]) -> Callable
         if refusal is not None:
             _guard_log.debug("%s refused at gate %d: %d", scope.get("method"), refusal.gate,
                              refusal.status)
-            await _response(refusal.status)(scope, receive, send)
+            marked = refusal.gate == 4 and standing.kind == "gateway"
+            extra = [_REFUSED_SESSION] if marked else []
+            await _response(refusal.status, extra=extra)(scope, receive, send)
             return
         await inner({**scope, CHECKED: True}, receive, send)
 

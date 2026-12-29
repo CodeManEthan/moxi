@@ -415,6 +415,35 @@ def test_the_strip_is_one_tab_stop_and_its_arrows_wrap(ui_page):
     assert _shows(ui_page)["needs"] is True
 
 
+def test_a_strip_entry_without_an_icon_shows_its_titles_first_letter(ui_page):
+    """A collapsed strip draws the title's first letter when an entry names no icon."""
+    _open(ui_page, 1280)
+    ui_page.evaluate("""() => window.dispatchEvent(new CustomEvent("moxi-panel-sections", {detail: {
+      sections: [
+        {side: "right", id: "fixture-bare", title: "Comms", order: 0},
+        {side: "right", id: "fixture-marked", title: "Rounds", icon: "start", order: 1}
+      ]
+    }}))""")
+    strip = ui_page.locator("#moxi-side-right .moxi-strip")
+    bare = strip.get_by_role("button", name="Comms", exact=True)
+    expect(bare).to_be_visible()
+    expect(bare.locator("moxi-ui-icon, .moxi-panel-diamond")).to_have_count(0)
+    letter = bare.locator("span:not(.moxi-strip-count)")
+    expect(letter).to_have_text("C")
+    expect(letter).to_have_css("font-size", "12px")
+    expect(letter).to_have_css("font-weight", "600")
+    marked = strip.get_by_role("button", name="Rounds", exact=True)
+    expect(marked.locator('moxi-ui-icon[name="start"]')).to_be_attached()
+    empty = ui_page.evaluate("""() => [...document.querySelectorAll("#moxi-side-right .moxi-strip button")]
+      .filter((button) => {
+        if (button.querySelector("moxi-ui-icon, .moxi-panel-diamond, moxi-ui-mark")) return false;
+        const text = [...button.querySelectorAll("span:not(.moxi-strip-count)")]
+          .map((span) => span.textContent.trim()).join("");
+        return text === "";
+      }).map((button) => button.getAttribute("aria-label"))""")
+    assert empty == []
+
+
 def test_the_separator_moves_16_px_and_a_double_click_restores_the_width(ui_page):
     _open(ui_page, 1440)
     _seed(ui_page, 0)

@@ -7,18 +7,25 @@ opens the card and the row. The keyboard opens a row, and Escape leaves it open.
 project picker narrows Right now and the rows, and leaves the strip and the foot's
 parked questions. Expand all, when it sits below the fold, is wheeled into view before
 it is pressed.
+
+An open round shows its bar of time under its path, with the longest thing named, and
+each build's time on a click, in both themes at desk and phone width, for a round with
+one, six and twelve builds. The box of usual times opens and closes by keyboard alone.
+The bar, each build's time and the box stay open and in place when a board arrives.
 """
 
 from __future__ import annotations
 
 import re
+import time
 
+import design_kit
 import pytest
 from playwright.sync_api import expect
 
 import page_kit
 from moxi import modules
-from moxi_rounds import asking, opening, ruling
+from moxi_rounds import asking, freezing, log, opening, ruling, verdicts
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(120, method="thread")]
 
@@ -237,6 +244,9 @@ def test_the_keyboard_opens_a_row_and_escape_leaves_it_open(shell, ui_page):
     ui_page.keyboard.press("Enter")
     expect(billing).to_have_attribute("aria-expanded", "true")
     expect(ui_page).to_have_url(re.compile(r"/m/rounds/$"))
+    # The row's pin follows its button in the header line, then the open part.
+    ui_page.keyboard.press("Tab")
+    expect(panel.get_by_role("button", name="Pin billing-export", exact=True)).to_be_focused()
     ui_page.keyboard.press("Tab")
     expect(panel.locator(f'[data-card-for="{BUSY}"]')).to_be_focused()
     ui_page.keyboard.press("Escape")
@@ -290,3 +300,335 @@ def test_expand_all_below_the_fold_is_wheeled_into_view_before_it_is_pressed(she
     expect(expand).to_be_in_viewport()
     expand.click()
     expect(panel.locator(f'[data-round-btn="{BUSY}"]')).to_have_attribute("aria-expanded", "true")
+
+
+# --- the time parts ---------------------------------------------------------------------
+
+ONE_BUILD = "kestrel/time-one"
+SIX_BUILDS = "kestrel/time-six"
+TWELVE_BUILDS = "kestrel/time-twelve"
+FEW_BUILDS = "osprey/time-few"
+HOUR_S = 3600
+#: Each round's builds: `landed` ones, each commissioned an hour after the one before
+#: it and landed six hours later; then one commissioned three days ago with nothing
+#: recorded since (`stuck`); then one a builder claimed a while ago (`running`); the rest
+#: of `planned` are not started. `opened` is how many hours ago the round opened.
+TIME_BOARD = {
+    ONE_BUILD: {"planned": 1, "landed": 0, "stuck": False, "running": True, "opened": 30},
+    SIX_BUILDS: {"planned": 6, "landed": 3, "stuck": True, "running": True, "opened": 124},
+    TWELVE_BUILDS: {"planned": 12, "landed": 10, "stuck": False, "running": True, "opened": 200},
+    FEW_BUILDS: {"planned": 2, "landed": 1, "stuck": False, "running": False, "opened": 50},
+}
+
+
+def seed_times(own) -> None:
+    """`TIME_BOARD` under `own`'s home, every record at a time of its own before now,
+    half a minute past its minute so a read in the next half minute words it the same.
+    Each landed build took five and a half hours from its builder's claim."""
+    now = time.time() - 30
+
+    def at(hours_ago: float) -> str:
+        return log.stamp(now - hours_ago * HOUR_S)
+
+    with page_kit.under(own):
+        home = page_kit.shell_home(own)
+        for project in ("kestrel", "osprey"):
+            page_kit.add_project(project, home / f"{project}-notes")
+        for name, plan in TIME_BOARD.items():
+            project, slug = name.split("/")
+            opened = plan["opened"]
+            opening.open_round(name, description="a round with times", by="planner", flow="full",
+                               at=at(opened))
+            round_dir = home / f"{project}-notes" / "rounds" / slug
+            (round_dir / "design.md").write_text(design_kit.with_rows(design_kit.with_round_line(
+                "# A design\n\n```toml rounds\n" + "\n".join(
+                    f'[[stage]]\nid = "B{n}"\nrepo = "{project}"\nbranch = "{slug}-build-{n}"\n'
+                    f'done_when = "tests"\nafter = {["B1"] if n > 3 else []!r}\n'.replace("'", '"')
+                    for n in range(1, plan["planned"] + 1)) + "```\n")), encoding="utf-8")
+            freezing.freeze(name, by="lead", at=at(opened - 3))
+            report = round_dir / "report-1.md"
+            report.write_text('# Report\n\n```toml rounds\nverdict = "publishable"\npass = "full"\n'
+                              'by = "checker"\nmodel = "m"\nkind = "design"\ndesign = 1\n'
+                              'exists = "searched"\n```\n', encoding="utf-8")
+            verdicts.record(name, report, by="checker", at=at(opened - 4))
+            path = log.round_log(round_dir)
+
+            def record(event_type, hours_ago, fields, path=path):
+                log.append(path, event_type, fields, by="lead", at=at(hours_ago))
+
+            def commission(n, hours_ago, record=record, project=project, slug=slug):
+                record("build.commissioned", hours_ago, {
+                    "stage": f"B{n}", "repo": project, "branch": f"{slug}-build-{n}",
+                    "base": page_kit.BASE, "target": "main", "builder": "builder-1",
+                    "build": f"{n:016x}", "worktree": f"/w/{slug}-{n}"})
+
+            def claim(n, hours_ago, role, record=record):
+                record("build.claimed", hours_ago, {"stage": f"B{n}", "build": f"{n:016x}",
+                                                    "role": role, "act": f"act-{role}-{n}"})
+
+            n = 0
+            for n in range(1, plan["landed"] + 1):
+                start = opened - 5 - n
+                stage = f"B{n}"
+                # A tip of its own: the wait to be merged starts at the landed tip's check.
+                tip = f"{n:040x}"
+                commission(n, start)
+                claim(n, start - 0.5, "builder")
+                record("build.handed_in", start - 2.5, {"stage": stage, "state": "done",
+                                                        "block": "state: done", "tip": tip})
+                record("check.ran", start - 3.5, {
+                    "stage": stage, "step": "check", "commit": tip, "argv": ["true"],
+                    "exit_code": 0, "duration_s": HOUR_S // 2, "output": "/scratch/check.log"})
+                claim(n, start - 3.75, "checker")
+                record("verdict.recorded", start - 4.25, {
+                    "kind": "build", "verdict": "publishable", "stage": stage,
+                    "head": tip, "by": "checker", "model": "m", "report": "report-2.md"})
+                record("finish.done", start - 6, {"stage": stage, "tip": tip})
+            if plan["stuck"]:
+                n += 1
+                commission(n, 72)
+            if plan["running"]:
+                n += 1
+                commission(n, 3)
+                claim(n, 2, "builder")
+
+
+def time_panel(page, route):
+    page.goto(f"/m/rounds/{route}")
+    return page.locator("#moxi-panel > moxi-rounds-page")
+
+
+#: Whether the page scrolls sideways, and each time part that runs past its round's row.
+FITS = """(panel) => {
+  const root = panel.shadowRoot;
+  const wide = [];
+  for (const row of root.querySelectorAll("[data-round-row][data-open]")) {
+    const frame = row.getBoundingClientRect();
+    for (const one of row.querySelectorAll(".tround, .teach, .tline, .tname, .ttook, .tlongest")) {
+      const box = one.getBoundingClientRect();
+      if (box.left < frame.left - 0.5 || box.right > frame.right + 0.5) wide.push(one.className);
+    }
+  }
+  const page = document.scrollingElement;
+  return { sideways: page.scrollWidth - page.clientWidth, wide };
+}"""
+
+#: The round bar's track and marked part: their heights, tops and colours.
+MARKED = """(bar) => {
+  const track = bar.querySelector(".ttrack").getBoundingClientRect();
+  const mark = bar.querySelector(".tpart.mark");
+  const box = mark.getBoundingClientRect();
+  const parts = [...bar.querySelectorAll(".tpart:not(.mark)")].map((one) => one.getBoundingClientRect());
+  return {
+    taller: box.height - track.height, above: track.top - box.top,
+    inside: box.left >= track.left - 0.5 && box.right <= track.right + 0.5,
+    filled: getComputedStyle(mark).backgroundColor,
+    pale: getComputedStyle(bar.querySelector(".ttrack")).backgroundColor,
+    text: getComputedStyle(bar).color,
+    covered: parts.reduce((sum, one) => sum + one.width, 0) - track.width,
+  };
+}"""
+
+
+@pytest.fixture(scope="module")
+def times_shell(ui_shells, ui_shell_options):
+    """A shell holding only `TIME_BOARD`, shared by the tests that write nothing."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    return own
+
+
+@pytest.mark.timeout(300, method="thread")
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_an_open_round_shows_its_bar_and_each_builds_time_on_a_click(times_shell, times_page,
+                                                                     theme, width, height):
+    page = times_page(times_shell, viewport={"width": width, "height": height})
+    for name, plan in TIME_BOARD.items():
+        if name == FEW_BUILDS:
+            continue
+        panel = time_panel(page, f"round/{name}")
+        page.emulate_media(color_scheme=theme)
+        row = panel.locator(f'[data-round-row="{name}"]')
+        bar = row.locator("[data-round-time]")
+        expect(bar).to_be_visible()
+        # Work is left in each, so the bar runs to now: 30 hours, 124 and 200.
+        opened = plan["opened"]
+        took = f"{opened // 24}d {opened % 24}h" if opened % 24 else f"{opened // 24}d"
+        expect(bar.locator(".ttook")).to_have_text(f"Has taken {took} so far")
+        longest = bar.locator(".tlongest")
+        expect(longest).to_have_text(re.compile(r"^Longest: \S.*\d(m|h|d)$"))
+        expect(bar.get_by_role("img")).to_have_attribute(
+            "aria-label", re.compile(rf"^{took}\. Longest: .+\.$"))
+
+        marked = bar.evaluate(MARKED)
+        # The longest thing is filled with the text colour, 4 px taller than the bar.
+        assert abs(marked["taller"] - 4) < 0.6 and abs(marked["above"] - 2) < 0.6, marked
+        assert marked["inside"] and abs(marked["covered"]) < 1.5, marked
+        assert marked["filled"] == marked["text"] != marked["pale"], marked
+
+        # Under the path: the bar, then the builds still with their builder, then the door
+        # to each build's time.
+        each = row.locator("[data-each-time]")
+        show = each.get_by_role("button", name="Show each build's time")
+        usual = row.locator(".path-usual")
+        expect(usual.locator("p")).to_have_count(plan["stuck"] + plan["running"])
+        expect(usual).to_contain_text(re.compile(r"started 2h( \d\dm)? ago"))
+        tops = [one.bounding_box()["y"] for one in (row.locator(".path-frame"), bar, usual, show)]
+        assert tops == sorted(tops), tops
+
+        expect(show).to_have_attribute("aria-expanded", "false")
+        expect(each.locator(".trow")).to_have_count(0)
+        show.click()
+        hide = each.get_by_role("button", name="Hide each build's time")
+        expect(hide).to_have_attribute("aria-expanded", "true")
+        started = plan["landed"] + plan["stuck"] + plan["running"]
+        rows = each.locator(".trow")
+        # The design and each started build, the longest first, on one scale.
+        expect(rows).to_have_count(started + 1)
+        widths = rows.evaluate_all(
+            "(found) => found.map((one) => one.querySelector('.ttrack').getBoundingClientRect().width)")
+        assert widths == sorted(widths, reverse=True) and widths[0] > widths[-1], widths
+        slug = name.split("/")[1]
+        expect(each.locator('[data-time-of="design"] .tname')).to_have_text("the design")
+        for n in range(1, started + 1):
+            expect(each.locator(f'[data-time-of="B{n}"] .tname')).to_have_text(f"{slug}-build-{n}")
+        if plan["landed"]:
+            first = each.locator('[data-time-of="B1"]')
+            expect(first.locator(".ttook")).to_have_text("6h")
+            expect(first.locator(".tlongest")).to_have_text(re.compile(r"^Longest: \S.*, \d"))
+            expect(first.locator(".tpart.mark")).to_have_count(1)
+        if plan["stuck"]:
+            stuck = each.locator(f'[data-time-of="B{plan["landed"] + 1}"]')
+            expect(stuck.locator(".ttook")).to_have_text("3d")
+            expect(stuck.locator(".tlongest")).to_have_text("Longest: nothing has happened, 3d")
+            expect(stuck.locator('.tpart[data-part="quiet"]')).to_have_count(1)
+
+        fits = panel.evaluate(FITS)
+        assert fits == {"sideways": 0, "wide": []}, (name, fits)
+        hide.click()
+        expect(show).to_have_attribute("aria-expanded", "false")
+        expect(each.locator(".trow")).to_have_count(0)
+        expect(bar).to_be_visible()
+
+
+def test_the_box_of_usual_times_opens_and_closes_by_keyboard_alone(times_shell, times_page):
+    page = times_page(times_shell, viewport={"width": 1280, "height": 800})
+    panel = time_panel(page, "")
+    link = panel.get_by_role("button", name="How long does a build usually take?")
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute("aria-expanded", "false")
+    box = panel.locator(".usualbox")
+    expect(box).to_have_count(0)
+    # It stands beside the sentence and its controls, before them for the keyboard.
+    expand = panel.get_by_role("button", name="Expand all")
+    assert abs(link.bounding_box()["y"] - expand.bounding_box()["y"]) < 12
+    panel.locator(".running").first.wait_for()
+    page.locator("body").press("Tab")
+    for _press in range(200):
+        if link.evaluate("(el) => el.getRootNode().activeElement === el"):
+            break
+        page.keyboard.press("Tab")
+    expect(link).to_be_focused()
+
+    page.keyboard.press("Enter")
+    hide = panel.get_by_role("button", name="Hide how long a build usually takes")
+    expect(hide).to_have_attribute("aria-expanded", "true")
+    expect(hide).to_be_focused()
+    expect(box).to_be_visible()
+    expect(box).to_have_attribute("data-usual", "known")
+    expect(box.locator(".usuallead")).to_have_text(
+        "A build usually takes about 5h 30m. The slowest part is waiting to be merged.")
+    expect(box.locator(".trow .tname")).to_have_text([
+        "Being built", "Waiting for its check", "Being checked", "Being fixed", "Waiting to be merged"])
+    expect(box.locator('[data-usual-part="building"] .ttook')).to_have_text("2h")
+    expect(box.locator('[data-usual-part="fixing"] .ttook')).to_have_text("not known yet")
+    expect(box.locator('[data-usual-part="merging"] .ttook')).to_have_text("2h 30m")
+    expect(box.locator(".trow.slow")).to_have_count(1)
+    expect(box.locator(".trow.slow .tname")).to_have_text("Waiting to be merged")
+    expect(box.locator(".usualfrom")).to_contain_text("From the newest 14 builds that landed.")
+    # The box stands above the rows, under the sentence.
+    tops = [one.bounding_box()["y"] for one in (
+        panel.locator(".roundsbar"), box, panel.locator("[data-round-row]").first)]
+    assert tops == sorted(tops), tops
+
+    # The picker narrows it to one project: osprey has one landed build, too few to say.
+    picker = panel.get_by_label("Project")
+    picker.focus()
+    picker.select_option("osprey")
+    expect(box).to_have_attribute("data-usual", "few")
+    expect(box).to_have_text("Too few builds have finished to say.")
+    expect(box.locator(".trow")).to_have_count(0)
+    picker.select_option("kestrel")
+    expect(box.locator(".usualfrom")).to_contain_text("From the newest 13 builds that landed.")
+
+    hide.focus()
+    page.keyboard.press("Space")
+    expect(box).to_have_count(0)
+    expect(link).to_have_attribute("aria-expanded", "false")
+    expect(link).to_be_focused()
+
+
+def test_a_project_usual_times_address_selects_the_project(times_shell, times_page):
+    panel = time_panel(times_page(times_shell), "usual/osprey")
+    expect(panel.get_by_text("Too few builds have finished to say.", exact=True)).to_be_visible()
+    expect(panel.get_by_role("combobox", name="Project")).to_have_value("osprey")
+
+
+def test_an_open_round_keeps_its_bar_and_its_place_when_a_board_arrives(
+        ui_shells, ui_shell_options, times_page):
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    page = times_page(own, viewport={"width": 1280, "height": 800})
+    panel = time_panel(page, "usual")
+    box = panel.locator(".usualbox")
+    expect(box).to_have_attribute("data-usual", "known")
+    button = panel.locator(f'[data-round-btn="{SIX_BUILDS}"]')
+    button.click()
+    expect(button).to_have_attribute("aria-expanded", "true")
+    row = panel.locator(f'[data-round-row="{SIX_BUILDS}"]')
+    each = row.locator("[data-each-time]")
+    each.get_by_role("button", name="Show each build's time").click()
+    hide = each.get_by_role("button", name="Hide each build's time")
+    expect(each.locator(".trow")).to_have_count(6)
+    page.wait_for_function(
+        """(el) => { el.scrollIntoView({ block: "center" }); return window.scrollY > 0; }""",
+        arg=hide.element_handle())
+    hide.focus()
+    top = hide.evaluate("(el) => el.getBoundingClientRect().top")
+
+    asks = panel.locator(".nowasks .nowhead .n")
+    expect(asks).to_have_text("0")
+    with page_kit.under(own):
+        asking.ask(ONE_BUILD, "Which build comes first?", by="scout", origin="comms:1")
+        asking.ask(SIX_BUILDS, "Which lantern ships first?", by="scout", origin="comms:2")
+    expect(asks).to_have_text("2", timeout=20_000)
+
+    # The round, its bar, each build's time and the box are all still open, and what was
+    # focused has not moved on the screen.
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(row.locator("[data-round-time] .ttook")).to_have_text("Has taken 5d 4h so far")
+    expect(each.locator(".trow")).to_have_count(6)
+    expect(hide).to_be_focused()
+    expect(box).to_have_attribute("data-usual", "known")
+    assert abs(hide.evaluate("(el) => el.getBoundingClientRect().top") - top) <= 1
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_the_time_parts_cut_off_no_text_at_any_width(ui_shells, ui_shell_options, ui_contexts,
+                                                     ui_render, pytestconfig):
+    """The render test of the time parts: each build's time for a round with one, six and
+    twelve builds, and the box of usual times with enough builds and with too few."""
+    own = ui_shells(**ui_shell_options)
+    seed_times(own)
+    page = ui_contexts(own, viewport={"width": 1280, "height": 900}).pages[0]
+    panel = time_panel(page, f"times/{SIX_BUILDS}")
+    expect(panel.locator(f'[data-round-row="{SIX_BUILDS}"] [data-each-time] .trow')).to_have_count(6)
+    selected = set(pytestconfig.getoption("--ui-shot-pages").split(",")) - {""}
+    shots = bool(pytestconfig.getoption("--ui-shots"))
+    for route in (*(f"times/{name}" for name in (ONE_BUILD, SIX_BUILDS, TWELVE_BUILDS)),
+                  "usual", "usual/osprey"):
+        if shots and selected and f"rounds:{route}" not in selected:
+            continue
+        ui_render(page, module="rounds", route=route)

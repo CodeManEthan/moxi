@@ -22,6 +22,7 @@ import types
 import pytest
 from moxi import files, modules, paths
 from moxi import git as core_git
+from test_notesedits import _make_writable
 
 from moxi_cloud import cli, doctor, marker, notesedits, notesgate, notestree, session, watch
 from moxi_cloud.gitpieces import NOTES_GATE
@@ -1320,7 +1321,7 @@ def test_the_index_of_a_gone_clone_is_removed(tmp_path):
     _, clone = export(tmp_path)
     watch.one_pass(cwd=str(clone))
     assert repo.indexed_at(clone)
-    shutil.rmtree(clone)
+    shutil.rmtree(clone, onexc=_make_writable)
     watch.one_pass(cwd=str(tmp_path))
     assert not repo.indexed_at(clone)
 
@@ -2232,7 +2233,7 @@ def test_trees_removed_with_the_state_leave_a_clone_that_is_saved(tmp_path):
     write(clone, "one.md")
     first = row(passes(clone), clone)["id"]
     lose_state("missing")
-    shutil.rmtree(notestree.trees_dir())
+    shutil.rmtree(notestree.trees_dir(), onexc=_make_writable)
     assert first in git("worktree", "list", cwd=clone)
     write(clone, "two.md")
     info = row(passes(clone), clone)
@@ -2244,7 +2245,7 @@ def test_trees_removed_with_the_state_leave_a_clone_that_is_saved(tmp_path):
 def test_a_tree_lost_before_its_commit_is_filled_again(tmp_path, clock):
     bare, clone = export(tmp_path)
     write(clone, "one.md")
-    shutil.rmtree(tree_of(passes(clone, settle=True), clone))
+    shutil.rmtree(tree_of(passes(clone, settle=True), clone), onexc=_make_writable)
     passes(clone)
     assert on_remote(bare) == {"notes/a.md", "notes/one.md"}
 
@@ -2275,7 +2276,7 @@ def test_a_lost_tree_is_made_again(tmp_path, how):
     state = passes(clone)
     tree, branch = tree_of(state, clone), watch.BRANCH_PREFIX + row(state, clone)["id"]
     if how == "the folder":
-        shutil.rmtree(tree)
+        shutil.rmtree(tree, onexc=_make_writable)
     elif how == "half made":
         (notestree.find(tree).git_dir / notestree.ABOUT_FILE).unlink()
         git("read-tree", "--empty", cwd=tree)
@@ -2455,7 +2456,7 @@ def test_a_lost_tree_is_filled_again_by_a_later_pass(tmp_path, clock, monkeypatc
     tree = tree_of(passes(clone), clone)
     write(clone, "two.md")
     passes(clone, settle=True)
-    shutil.rmtree(tree)
+    shutil.rmtree(tree, onexc=_make_writable)
     back(bare)
     if cut == "the look does not count":
         lock = clone / ".git" / "index.lock"

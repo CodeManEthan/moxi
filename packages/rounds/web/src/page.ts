@@ -6,7 +6,13 @@
 //   its build's current step under it, with its stage's steps as tabs. `Show its round`
 //   opens that round in place.
 // - The rounds: one sentence, Expand all, Collapse all and the project picker, then a row
-//   of boxes for each round with a build left. Its dependency path opens in place.
+//   of boxes for each round with a build left. Its dependency path opens in place, and
+//   its header line ends in ui's pin of the round (`boxes.ts`). Under the path, the
+//   round's bar of time with the longest thing named, then each build's time
+//   on a click (`times.ts`). Beside the controls, `How long does a build usually take?`
+//   opens the box of usual times above the rows. The address `usual` opens that box,
+//   `usual/<project>` with the picker on that project, and `times/<project>/<slug>` a
+//   round with each build's time shown.
 //   Rounds with nothing left share two lines. The closed rounds stay in one fold.
 // - The foot: when it was read, the parked questions, and what an address named that is
 //   no longer open.
@@ -75,6 +81,8 @@ import type { NowHands } from "./now.ts";
 import type { Ask } from "./now-model.ts";
 import { PATH_STYLES, roundPath } from "./path.ts";
 import { roundSteps } from "./path-model.ts";
+import { timeAddress } from "./time-model.ts";
+import { roundTimes, TIME_STYLES, usualSection } from "./times.ts";
 import { sendDrafts } from "./answers-model.ts";
 import type { TrayHost } from "./tray-view.ts";
 
@@ -134,7 +142,7 @@ function browserStore(): Store | null {
 export class RoundsPage extends LitElement {
   static properties = { route: { type: String } };
 
-  static styles = [NOW_STYLES, BOX_STYLES, PATH_STYLES, css`
+  static styles = [NOW_STYLES, BOX_STYLES, PATH_STYLES, TIME_STYLES, css`
     :host { display: block; font: var(--moxi-font-size, 13px) var(--moxi-font-sans); color: var(--moxi-text);
             --moxi-rail-cell: 56px; position: relative; overflow-anchor: none; }
     button { font: inherit; color: inherit; }
@@ -296,6 +304,10 @@ export class RoundsPage extends LitElement {
   #project: string | null = null;
   /** Rounds open in place, by name, until a reload or until the round leaves the board. */
   #openNames = new Set<string>();
+  /** The open rounds whose each build's time is shown, by name, until a reload. */
+  #eachTimes = new Set<string>();
+  /** Whether the box of usual times is open, until a reload. */
+  #usualOpen = false;
   /** Expand all pressed before the first whole board, with any rows closed since. */
   #expandWhenRead: { project: string | null; closed: Set<string> } | null = null;
   /** Row order while a round or a record is open; null sorts again. */
@@ -386,7 +398,14 @@ export class RoundsPage extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     this.#capturePin();
     if (changed.has("route")) {
-      this.#address = parseAddress(this.route);
+      // The time parts' addresses open what a click opens, on the round's own address.
+      const time = timeAddress(this.route);
+      if (time?.kind === "usual") {
+        this.#usualOpen = true;
+        this.#project = time.project;
+      }
+      if (time?.kind === "times") this.#eachTimes.add(time.round);
+      this.#address = time?.kind === "times" ? { kind: "round", round: time.round } : parseAddress(this.route);
       this.#anchor = { kind: "board" };
       this.#roundShown = null;
       if (this.#feed?.value) this.#openFromAddress(this.#feed.value);
@@ -1105,6 +1124,7 @@ export class RoundsPage extends LitElement {
   #pruneOpen(value: Board): void {
     const names = new Set(value.rounds.map((one) => one.name));
     for (const name of [...this.#openNames]) if (!names.has(name)) this.#openNames.delete(name);
+    for (const name of [...this.#eachTimes]) if (!names.has(name)) this.#eachTimes.delete(name);
   }
 
   /** While a round or a record is open, keep the row order and append a round that arrives. */
@@ -1195,15 +1215,29 @@ export class RoundsPage extends LitElement {
       onSession: (route) => navigate("sessions", route),
       body: (name) => {
         const round = value.rounds.find((one) => one.name === name);
-        return round ? roundPath(round, value, {
+        if (!round) return nothing;
+        return html`${roundPath(round, value, {
           times, lengths: this.#lengths(), hasSessions: installed("sessions"),
           onSession: (route) => navigate("sessions", route),
           onRecord: (column, stage) => this.#toggle({ kind: "step", round: name, column, stage }),
-        }) : nothing;
+        })}${roundTimes(round, value, {
+          lengths: this.#lengths(),
+          each: this.#eachTimes.has(name),
+          onEach: () => {
+            if (!this.#eachTimes.delete(name)) this.#eachTimes.add(name);
+            this.requestUpdate();
+          },
+        })}`;
       },
       closed: this.#closedFold(value),
     };
-    return roundsSection(view, hands);
+    return html`<div class="roundsarea">${usualSection(value, {
+      lengths: this.#lengths(), open: this.#usualOpen, project: this.#project, reading,
+      onToggle: () => {
+        this.#usualOpen = !this.#usualOpen;
+        this.requestUpdate();
+      },
+    })}${roundsSection(view, hands)}</div>`;
   }
 
   #flip(key: string): void {

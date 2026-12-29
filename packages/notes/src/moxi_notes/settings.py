@@ -9,8 +9,8 @@ read.
 `check_text(text)` is the module's whole loader over a config text, the announcement's
 `CONFIG_CHECK`: the schema's check, then the rules the schema can't say. `prefix` is a
 relative folder that stays under the root (no `..`, no drive, not absolute), each
-`exclude` entry is an absolute path once `~` is expanded, and `types` is a file under the
-root, by the same rule as `prefix`.
+`exclude` entry is an absolute path once `~` is expanded, `types` is a file under the
+root, by the same rule as `prefix`, and `export.max_file_mib` is 0 or more.
 
 Standard library only at import; `moxi.config` is light and `pathlib` is imported inside
 the calls that build paths.
@@ -27,6 +27,8 @@ MODULE = "notes"
 SCHEMA_RESOURCE = "settings.toml"
 #: The config key that names the secrets sets every notes judge scans with.
 SETS = "sets"
+#: The config key for the largest file an export takes when its row doesn't say.
+EXPORT_MAX_FILE_MIB = "export.max_file_mib"
 
 #: The folder names under the base that hold topics, inbox one-offs and the handoffs the
 #: Claude apps file (`moxi_notes.connector.handoff`).
@@ -88,6 +90,16 @@ def check_text(text: str) -> None:
     exclude_paths(settings["exclude"], None)
     types_file(settings["types"], None)
     sets_names(settings[SETS], None, known=_secrets_sets())
+    export_max_file_mib(settings[EXPORT_MAX_FILE_MIB], None)
+
+
+def export_max_file_mib(value, file) -> int:
+    """`value`, the `export.max_file_mib` key, or `ConfigError`: 0, for no limit of the
+    export's own, or a whole number of MiB above it."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ConfigError(file, EXPORT_MAX_FILE_MIB, f"is {value!r}",
+                          "give a whole number of MiB, or 0 for no limit")
+    return value
 
 
 def sets_names(value, file, *, known) -> tuple[str, ...]:
@@ -155,5 +167,5 @@ def exclude_paths(entries, file) -> tuple[str, ...]:
     return tuple(out)
 
 
-__all__ = ["MODULE", "SETS", "TOPICS", "INBOX", "CHAT_HANDOFFS", "Places", "schema",
-           "read", "check_text", "sets_names"]
+__all__ = ["MODULE", "SETS", "EXPORT_MAX_FILE_MIB", "TOPICS", "INBOX", "CHAT_HANDOFFS",
+           "Places", "schema", "read", "check_text", "sets_names", "export_max_file_mib"]

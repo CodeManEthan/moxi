@@ -1,5 +1,5 @@
 """The repository's three check workflows: ci.yml, the check of every push but one to a
-`ci/` branch other than `ci/main`; queue.yml, the check of a merge queue's candidate on a
+`ci/` branch other than `ci/main` or to a `claude/` branch; queue.yml, the check of a merge queue's candidate on a
 `ci/queue-` branch; and check.yml, the scoped check of a branch's tip pushed to any other
 `ci/` branch but `ci/main`; the table of ci.yml's and queue.yml's shared pick,
 `tools/ci/pick.py`, which maps packages to jobs; and files.yml, which runs the test files
@@ -173,8 +173,9 @@ def test_every_job_puts_the_same_uv_in_and_none_without_its_checksum():
                     "download-from-astral-mirror"} & step["with"].keys()
 
 
-def test_ci_runs_on_every_branch_but_a_ci_one_and_on_ci_main():
-    assert on_push("ci.yml") == '  push:\n    branches: ["**", "!ci/**", "ci/main"]\n'
+def test_ci_runs_on_every_branch_but_a_ci_or_claude_one_and_on_ci_main():
+    assert on_push("ci.yml") == (
+        '  push:\n    branches: ["**", "!ci/**", "ci/main", "!claude/**"]\n')
 
 
 def test_queue_runs_only_on_a_candidate_s_branch():

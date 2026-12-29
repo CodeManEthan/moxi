@@ -257,8 +257,11 @@ def _reading(*, require_current: bool = False) -> Iterator[sqlite3.Connection | 
     with closing(conn):
         conn.execute("BEGIN")
         version = _version(conn)
-        if require_current and version != SCHEMA:
-            raise store.StoreError("the next walk rebuilds the index for this version of Moxi")
+        if require_current:
+            if version > SCHEMA:
+                raise store.StoreTooNew(str(path()), version, SCHEMA)
+            if version < SCHEMA:
+                raise store.StoreError("the next walk rebuilds the index for this version of Moxi")
         yield conn if version == SCHEMA else None
 
 
@@ -272,7 +275,8 @@ def read_archives(keys: Sequence[ArchiveKey], *,
                   require_current: bool = False) -> tuple[ArchiveState, ...]:
     """Read folder progress without opening transcripts or making a store.
 
-    With `require_current`, report a missing or out-of-date store as a `StoreError`.
+    With `require_current`, report a missing or out-of-date store as a `StoreError`
+    and a store from a newer version as a `StoreTooNew`.
     """
     if not keys:
         return ()

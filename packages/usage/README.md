@@ -390,6 +390,14 @@ seen since its last read, so a reading filed under the wrong account, which can 
 a reset, is taken off it with its reset and nobody is told. With no such row nobody is
 told.
 
+A fall that stops above 1% is no reset, and no row fires for it. `moxi usage limits` tells
+a Claude window's fall of 20 percent points or more between two consecutive readings of
+its current period, seen before the earlier one's reset time, under the account's line
+(`7d fell to 19% used at 7:01 PM, 68% used before, ahead of its reset at Thu 7:21 PM`),
+and its `--json` gives it as the row's `fall`. A fall is left out when a reading of the
+15 minutes after it is back within 20 points of the earlier percent, as when one session
+lags another's reports.
+
 `to` names comms recipients. `tell_live_agents` adds every live agent holding a session,
 `tell_directors` adds comms' policy directors, and `tell_queue_owner` adds comms' queue
 owner (`[policy] queue_owner`, the one name set to handle the queue); at least one of the
@@ -625,6 +633,32 @@ profile.
 check.
 A run cut off in its last prompt can read a little low, since that prompt's tokens may
 never have been written.
+
+A run's record can carry a label: a `group`, the piece of work the run was made for, and
+a `part`, what the run did in it. Both are short texts another module gives usage
+(`begin_job` at the run's start, or `label_run` later, by the run's id, for a run that has
+none); usage stores them and reads no meaning into them. A group is opened and closed
+(`open_group`, `close_group`), and can be opened again after it closed: a run belongs to
+the opening that was open when it started, so the runs of work that was given up and
+started again stay apart. `moxi usage points group GROUP` prints each opening, oldest
+first: the whole and each part, with the runs counted and not counted and the cost on
+each account's window that has a figure.
+
+A run is counted when it has ended and every token class of its requests is known and
+priced. An ended run with no recorded tokens, one that left a class out, one on a model
+with no price and one with no end recorded are not counted, and the figure of their part
+and of the whole then reads `at least`: unknown is never counted as nothing. A run that
+started no turn, by the rule for work profiles above, spent nothing and is neither. An
+opening is complete only when it closed as finished, at least one of its runs is counted,
+none is uncounted or expired, and whoever closed it named no run usage has no record
+of (`missing_runs`). The line names any reason the opening is incomplete. A part's
+share of the whole is given only when no figure of the opening is a lower bound.
+
+Ended runs are deleted after `points.history_days`. A labelled run that belongs to an
+opening still open is kept until that opening closes, so long work is not short of its
+early runs when it ends. A labelled run whose group has no open opening is deleted like
+any other. Once a run that can affect an opening's usage expires, the remaining sums
+for the opening are reported as lower bounds.
 
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
@@ -1424,6 +1458,7 @@ until it has.
     moxi usage points [--usage-account ID] [--harness H] [--window 5h|7d]
         [--no-pull] [--no-pass] [--json]
     moxi usage points jobs [--work LABEL] [--since WHEN] [--json]
+    moxi usage points group GROUP [--json]
     moxi usage room HARNESS [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go]
         [--min-usage-points-left POINTS] [--when-usage-points-unknown wait|go]
@@ -2336,9 +2371,17 @@ api.is_mark("95%"), api.is_mark("3x")          # False, False
 
 # interface 22: modules.load("usage", interface=22)
 api.fetch_unknown_prices(["claude-opus-5-9"])  # PriceFetch: state, tried, priced, lacking
+
+# interface 23: modules.load("usage", interface=23)
+api.open_group("example/work-1", opened_at)    # GroupOpening
+api.begin_job(run_id, entry, "claude", account.usage_account_id, work, model, started_at,
+              group="example/work-1", part="build")
+api.label_run(other_run_id, "example/work-1", "check")  # RunLabel, or None: no record
+api.close_group("example/work-1", closed_at)   # outcome=api.GROUP_FINISHED, missing_runs=0
+api.group_usage_points("example/work-1")       # GroupUsagePoints: whole, parts, runs
 ```
 
-usage offers interfaces 1 to 22. Interface 2 is interface 1 plus those four: a limits
+usage offers interfaces 1 to 23. Interface 2 is interface 1 plus those four: a limits
 row's `opened`, `report`'s `folder` filter, the `projects` report by folder, and `saving`
 on a `terms` total. Interface 3 adds the multiple marks (`<k>x`, read by `cost_multiple`)
 and the stop's stamp names. Interface 4 adds `session_restart_point`, a session's own
@@ -2391,6 +2434,11 @@ Interface 22 adds `fetch_unknown_prices` and its `PriceFetch`: with `prices.fetc
 on, the price table fetched for models it lacks, at most once a day per model (see
 Commands). Its `state` is `off`, `nothing`, `not-due`, `busy`, `fetched`, `failed` or
 `refused`; `text()` says it in one line.
+Interface 23 is interface 19 plus the labels of runs and their groups (see Usage points):
+`group` and `part` on `begin_job`, `label_run` with its `RunLabel`, `open_group`,
+`close_group` and `group_openings` with `GroupOpening`, `GROUP_FINISHED` and
+`GROUP_DROPPED`, and `group_usage_points` with `GroupUsagePoints`, `GroupPartPoints` and
+`GroupRun`.
 Interface 1's `threshold(model, mark, population)` and `restart_point()`
 answered from the measure of past sessions, which is retired: `threshold` is always
 unavailable with that reason, and `restart_point()` has no measure and no rows. A module

@@ -359,12 +359,35 @@ def persons_turn(fake: Fake, sid: str, reached: threading.Event,
     until(over, what="the person's turn over in Grok")
 
 
+def listing(way, monkeypatch) -> None:
+    """Give the way's list the test's wait, `WAIT_S`, in place of the deadline it is
+    asked with: the list comes back on any machine, and the wait for the host's thread
+    after it keeps the product's deadline."""
+    real = way._list
+
+    def listed(*, deadline):
+        return real(deadline=max(deadline, time.monotonic() + WAIT_S))
+    monkeypatch.setattr(way, "_list", listed)
+
+
+def late_list(fake: Fake) -> threading.Timer:
+    """The fake holds the next list and answers it past the product's wait for it,
+    `host.LIST_WAIT_S`, as a slow machine may. The test joins the timer it gives."""
+    fake.control.ask(control="hold_list")
+    timer = threading.Timer(host.LIST_WAIT_S + 0.5, fake.control.ask,
+                            kwargs={"control": "release_list"})
+    timer.start()
+    return timer
+
+
+@pytest.mark.parametrize("listed", ["now", "late"])
 @pytest.mark.parametrize("at", ["first", "chunk"])
 @pytest.mark.parametrize("chunk", ["whole", "no-index", "split"])
 def test_a_copy_the_host_has_not_read_yet_refuses_the_text(start, fake, monkeypatch,
-                                                           chunk, at):
+                                                           chunk, at, listed):
     """The person's copy of the same words is in Grok and not yet read by the host's
-    thread, which stays held: nothing is written, and the text is refused `no-answer`."""
+    thread, which stays held: nothing is written, and the text is refused `no-answer`.
+    Grok's list comes back first, answered at once or late."""
     running = start()
     sid = shown_session(running)
     way = running.host.way
@@ -372,9 +395,18 @@ def test_a_copy_the_host_has_not_read_yet_refuses_the_text(start, fake, monkeypa
     reached, gate = hold(way, monkeypatch, at)
     persons_turn(fake, sid, reached)
     fake.control.case(prompt="hold")
+    listing(way, monkeypatch)
+
+    def put_now(*args) -> PutIn:
+        timer = late_list(fake) if listed == "late" else None
+        try:
+            return put(running, *args)
+        finally:
+            if timer is not None:
+                timer.join()
     try:
-        first = put(running, "same words", "r1")
-        asked = put(running)
+        first = put_now("same words", "r1")
+        asked = put_now()
     finally:
         gate.set()
     drained(running)

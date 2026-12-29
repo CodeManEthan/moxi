@@ -2,10 +2,10 @@
 
     moxi fleet show [--json]
 
-`show` prints exactly what a fleet lead started here would read at its start: the role
-and the task paths for the modules installed, then the tool list, read fresh. With
-`--json` it prints the same parts as one object, `role` and `tools`, each the text the
-start row gives, and `text`, the two joined as the row joins them.
+`show` prints the fleet lead's text for this computer: the role and the task paths for
+the modules installed, then the whole tool list, read fresh. At a start, turns can
+remove the summary of a package whose line it places. With `--json`, `show` prints
+the complete `role` and `tools` and the two joined in `text`.
 """
 
 from __future__ import annotations
@@ -23,9 +23,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi fleet") -> int:
     verbs = parser.add_subparsers(dest="verb", metavar="VERB")
     verbs.required = True
     show = verbs.add_parser(
-        "show", help="print what a fleet lead started here would read",
-        description="Print the start text a fleet lead started here would read: its role "
-                    "and task paths for the modules installed, then the tool list.")
+        "show", help="print the fleet lead's text, with every module listed",
+        description="Print the fleet lead's text here: its role and task paths for the "
+                    "modules installed, then the tool list with every module. At a "
+                    "start, turns can remove summaries for package lines it places.")
     show.add_argument("--json", action="store_true",
                       help="print the parts as one JSON object: role, tools and text")
     show.set_defaults(run=_show)
