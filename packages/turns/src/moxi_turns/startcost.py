@@ -20,8 +20,9 @@ A preview that raises, is late, does not load, or answers anything but a list of
 well-formed `StartPart`s is unknown, with a short reason; it never spoils another's row.
 
 A part's `kind` is `text`, `tools` or `skill`. `route` is `start-list` (the default) for
-text that comes through the start list, which counts only while the module is on
-`start.order`, is shared out with the rest and may be cut; or `launch` for text the
+text that comes through a `start` row, which counts while a start asks the module's
+rows (on `start.order` or not, unless the rows are asked only while listed), is shared
+out with the rest and may be cut; or `launch` for text the
 package puts in some other way, which counts in the total, takes no room and does not
 depend on the start list. Tools and skills count in the total and take no room either.
 
@@ -31,15 +32,22 @@ again:
     parts = start_parts(PreviewRequest("claude", cwd, settings={"model": m}, env=env))
     cost = start_cost(parts, off=("notes",))
     cost.as_dict()                   # plain JSON: rows, total, room, later, unlisted,
-                                     # own_files
+                                     # no_room, left_out, own_files
 
 `start_parts` asks every package at once, each in a daemon thread (its import included),
-and waits `wait_s` for all together. It reads the start list from turns' config of the
-request's environment, the start list's files as a start reads them, and the sizes of the
-last real start (`start_sizes`), which stand in for a module with a `start` row and no
-preview and for a run entry. `start_cost` shares the room as the start does
-(`listeners.share_pieces`): the pieces it counts, joined, are the start's text for the
-same texts.
+and waits `wait_s` for all together. It reads the start list and `start.left_out` from
+turns' config of the request's environment, everything a start asks besides the list
+(`listeners.asked`), the constant line each package announces, the start list's files as
+a start reads them, and the sizes of the last real start (`start_sizes`), which stand in
+for a listed module with a `start` row and no preview and for a run entry. `start_cost`
+gives the room through the code the start itself shares with
+(`listeners.share_start_pieces`), in the start's four steps: the texts it counts, joined,
+are the start's text for the same texts. A package the start list does not name has a row
+like a listed one, its text counted in what the listed entries leave; a constant line is
+counted by turns from the announcement, as the block of package lines writes it. The
+count names each package that would get no room at all or lose its line (`no_room`), as
+the line at the end of a start names them, also where that line itself would not fit. A
+name in `start.left_out` is off in every count, as one its launch turns off is.
 
 Counting changes nothing: it starts no agent, calls no listener, runs no program on the
 list, writes no file, logs nothing and uses no network. What is not known is unknown
@@ -168,8 +176,8 @@ class _Answer:
 
 @dataclass(frozen=True)
 class _Listed:
-    """One entry of the effective start list: `listener` (a module's `start` rows),
-    `file` or `run`."""
+    """One entry a start asks: `listener` (a module's `start` rows), `file`, `run` or
+    `line` (a package that gives its constant line alone)."""
 
     name: str
     kind: str
@@ -185,7 +193,8 @@ class StartParts:
     #: The room: `start.limit_chars`, at most the harness's ceiling (`start_total`).
     room_chars: int
     listed: tuple[_Listed, ...]
-    #: Modules with start-list text that are not on the start list.
+    #: Modules with start-list text that no start gives while they are off the start
+    #: list: their `start` rows are asked only while listed, or they have none.
     unlisted: tuple[str, ...]
     answers: Mapping[str, _Answer]
     #: Each file entry's text as a start reads it, or None when it cannot be read now.
@@ -196,12 +205,21 @@ class StartParts:
     #: The instruction files of the person's own the tool reads at the start
     #: (`own_files.find_own_files`), sizes and paths alone.
     own_files: OwnFiles
+    #: What a start asks besides the list's entries, by name: the modules the list does
+    #: not name whose `start` rows are asked, and the unlisted packages that only
+    #: announce a line.
+    by_itself: tuple[_Listed, ...] = ()
+    #: The constant line each package announces (`START_LINE`), by the package's name.
+    lines: Mapping[str, str] = field(default_factory=dict)
+    #: The names of turns' setting `start.left_out`: off for every launch.
+    left_out: frozenset[str] = frozenset()
 
     def __repr__(self) -> str:
         known = sorted(name for name, a in self.answers.items() if a.reason is None)
         unknown = sorted(name for name, a in self.answers.items() if a.reason is not None)
         return (f"StartParts(harness={self.harness!r}, room_chars={self.room_chars}, "
-                f"listed={[e.name for e in self.listed]!r}, previews={known!r}, "
+                f"listed={[e.name for e in self.listed]!r}, "
+                f"by_itself={[e.name for e in self.by_itself]!r}, previews={known!r}, "
                 f"unknown={unknown!r}, sized={sorted(self.sizes)!r})")
 
 
@@ -216,7 +234,10 @@ class StartCostRow:
     now. `later_chars` and `later_tokens` are what comes after the start. `most_chars` and
     `most_tokens` the most it grows to, or None. `sized_at` is the time of the earlier
     start a size comes from (`time.time()` seconds), and `sized_elsewhere` whether that
-    start was in another directory."""
+    start was in another directory. `is_unlisted` is true for start-list text of a
+    package the start list does not name, which has the room the list's entries leave.
+    `has_no_room` is true for such text that gets no room at all, and for a package
+    whose line the block of package lines leaves out: the count's `no_room` names it."""
 
     name: str
     kind: str | None
@@ -237,6 +258,8 @@ class StartCostRow:
     if_off: str
     sized_at: float | None = None
     sized_elsewhere: bool = False
+    is_unlisted: bool = False
+    has_no_room: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -247,7 +270,8 @@ class StartCostRow:
             "later_chars": self.later_chars, "later_tokens": self.later_tokens,
             "most_chars": self.most_chars, "most_tokens": self.most_tokens,
             "note": self.note, "if_off": self.if_off, "sized_at": self.sized_at,
-            "sized_elsewhere": self.sized_elsewhere,
+            "sized_elsewhere": self.sized_elsewhere, "is_unlisted": self.is_unlisted,
+            "has_no_room": self.has_no_room,
         }
 
 
@@ -261,11 +285,21 @@ class StartCost:
     bound. `room_chars` is the start list's room (`start_total`) and `used_chars` how much
     of it the start-list text uses, separators included. `later_chars` and
     `later_tokens` are what comes after the start, in sum. `unlisted` names the modules
-    with start-list text that are not on the start list: they have no row and are off for
-    every agent. `reached` is false for a launch no start text reaches: its start-list
+    with start-list text that no start gives while they are off the start list, because
+    their `start` rows are asked only while listed: they have no row and are off for
+    every agent. A package off the list whose rows are asked has rows like any other.
+    `reached` is false for a launch no start text reaches: its start-list
     rows count nothing. `own_files` is the instruction files of the person's own the
     tool reads at the start (`OwnFiles`): outside the rows, the total, the room and
-    `at_least`, and the same whatever `off` and `reached` say."""
+    `at_least`, and the same whatever `off` and `reached` say.
+
+    `no_room` names, sorted, each package that comes by itself and would get no room at
+    all or lose its line, as the line at the end of a start names them
+    (`[turns: no room for ...]`); `no_room_line_chars` is that line's length where it is
+    in the start, counted in `used_chars`, and 0 where there is no such package or the
+    line itself would not fit. `left_out` names the rows' packages and entries that
+    turns' setting `start.left_out` turns off: each such row is off, as one the launch
+    turns off, and no launch brings it back."""
 
     harness: str
     rows: tuple[StartCostRow, ...]
@@ -279,6 +313,9 @@ class StartCost:
     unlisted: tuple[str, ...]
     reached: bool
     own_files: OwnFiles
+    no_room: tuple[str, ...] = ()
+    no_room_line_chars: int = 0
+    left_out: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, object]:
         """The count as plain JSON: sizes, names and short notes, never a text."""
@@ -289,6 +326,8 @@ class StartCost:
             "used_chars": self.used_chars, "later_chars": self.later_chars,
             "later_tokens": self.later_tokens, "unlisted": list(self.unlisted),
             "reached": self.reached, "own_files": self.own_files.as_dict(),
+            "no_room": list(self.no_room), "no_room_line_chars": self.no_room_line_chars,
+            "left_out": list(self.left_out),
         }
 
 
@@ -307,10 +346,11 @@ def rounded_tokens(chars: int, harness: str) -> int:
 
 def start_parts(request: PreviewRequest, *, wait_s: float = WAIT_S) -> StartParts:
     """Ask every package of the preview group about `request`, at once, each in a daemon
-    thread, and wait `wait_s` for them together; read the start list from turns' config of
-    `request.env`, its files as a start reads them, and the last start's sizes. Changes
-    nothing; never raises for a package's fault. Raises `TypeError` for a request that is
-    not a `PreviewRequest`."""
+    thread, and wait `wait_s` for them together; read the start list and `start.left_out`
+    from turns' config of `request.env`, what a start asks besides the list, the packages'
+    announced lines, the list's files as a start reads them, and the last start's sizes.
+    Changes nothing; never raises for a package's fault. Raises `TypeError` for a request
+    that is not a `PreviewRequest`."""
     if not isinstance(request, PreviewRequest):
         raise TypeError(f"start_parts takes a PreviewRequest, not a "
                         f"{type(request).__name__}")
@@ -322,14 +362,14 @@ def start_parts(request: PreviewRequest, *, wait_s: float = WAIT_S) -> StartPart
     reads = _SettingsReads()
     own = own_files._started(request, deadline, reads)
     answers, asked = _ask(modules.extensions(GROUP), request)
-    order, limit = _start_settings(request.env)
+    order, limit, left_out = _start_settings(request.env)
     registry = listeners.load(order=listeners.default_order() if order is None else order,
                               limit=limit, quiet=True)
     the_plan = listeners.plan(registry, present=modules.present)
     room = listeners.start_total(registry, request.harness)
-    listed = tuple(_Listed(e.entry, "run" if e.program is not None
-                           else "file" if e.path is not None else "listener")
-                   for e in the_plan.entries)
+    every, _ = listeners.asked(registry, the_plan)
+    listed = tuple(_Listed(one.name, one.kind) for one in every if one.listed)
+    by_itself = tuple(_Listed(one.name, one.kind) for one in every if not one.listed)
     files: dict[str, str | None] = {}
     for e in the_plan.entries:
         if e.path is not None:
@@ -343,24 +383,32 @@ def start_parts(request: PreviewRequest, *, wait_s: float = WAIT_S) -> StartPart
     answers.update(_collected(asked, deadline, wait_s))
     found_own = own_files._collected(own, deadline, wait_s)
     on_list = set(registry.start_order())
-    unlisted = set(the_plan.off_list) | {
+    # A module off the list that no start asks: its rows are asked only while listed, or
+    # it has none and only its preview says it has start-list text.
+    asked = {one.name for one in every}
+    unlisted = {name for name in the_plan.off_list if name not in asked} | {
         name for name, answer in answers.items()
-        if name not in on_list and any(_start_list_text(p) for p in answer.parts)}
+        if name not in on_list and name not in asked
+        and any(_start_list_text(p) for p in answer.parts)}
     return StartParts(request.harness, request.cwd, room, listed, tuple(sorted(unlisted)),
                       MappingProxyType(answers), MappingProxyType(files),
-                      MappingProxyType(sizes), tool_search, found_own)
+                      MappingProxyType(sizes), tool_search, found_own, by_itself,
+                      MappingProxyType(dict(registry.constant_lines())), left_out)
 
 
-def _start_settings(env: Mapping[str, str]) -> tuple[tuple[str, ...] | None, int]:
-    """The start list and its limit from turns' config of `env`; the default list and the
-    ceiling when it cannot be read. Logs nothing."""
-    from . import config
+def _start_settings(env: Mapping[str, str]) -> tuple[tuple[str, ...] | None, int,
+                                                     frozenset[str]]:
+    """The start list, its limit and the names of `start.left_out` from turns' config of
+    `env`; the default list, the ceiling and no name when it cannot be read. Logs
+    nothing."""
+    from . import config, listeners
 
     try:
         settings = config.load(env)
-        return tuple(settings["start.order"]), int(settings["start.limit_chars"])
+        return (tuple(settings["start.order"]), int(settings["start.limit_chars"]),
+                frozenset(settings[listeners.LEFT_OUT_KEY]))
     except Exception:  # noqa: BLE001 - a config that does not read counts the default
-        return None, 0
+        return None, 0, frozenset()
 
 
 def _ask(entries: Iterable, request: PreviewRequest) -> tuple[dict[str, _Answer], list]:
@@ -467,7 +515,9 @@ def _start_list_text(part: StartPart) -> bool:
 
 @dataclass
 class _Listing:
-    """One start-list entry's texts for the count, or why they are unknown."""
+    """One asked entry's texts for the count, or why they are unknown. `line` is the
+    constant line its package announces; `is_unlisted` whether the start list leaves it
+    out."""
 
     name: str
     kept: str = ""
@@ -476,33 +526,36 @@ class _Listing:
     parts: tuple[StartPart, ...] = ()
     sized_at: float | None = None
     sized_elsewhere: bool = False
+    line: str = ""
+    is_unlisted: bool = False
 
 
 def start_cost(parts: StartParts, *, off: Iterable[str] = (),
                reached: bool = True) -> StartCost:
-    """Count `parts` for a launch. `off` names the start list's entries whose text the
+    """Count `parts` for a launch. `off` names the entries whose text the
     launch goes without, as its caller gives them (the stamp in the environment is never
     read): for a package it takes away the text of both routes, never its tools or skills,
-    and its row stays, with what the agent misses. `reached=False` is a launch no start
-    text reaches: its start-list rows count nothing, the unknown ones too. What a package
+    and its row stays, with what the agent misses. The names of `start.left_out`
+    (`parts.left_out`) are off as well, whatever `off` says. `reached=False` is a launch
+    no start text reaches: its start-list rows count nothing, the unknown ones too, and
+    it names no package without room. What a package
     puts in another way (`launch`) still counts: whether the launch gets it is that
     package's preview to say. Asks no package again; changes nothing."""
-    from . import listeners
-
-    text_off = frozenset(off)
-    listings = [_listing(parts, entry) for entry in parts.listed]
-    now = {p.entry: p for p in _shared(parts, text_off, listings)}
-    whole = {p.entry: p for p in _shared(parts, (), listings)}
-    texts = [t for p in now.values() for t in (p.kept, p.plain) if t]
-    used = (sum(map(len, texts)) + len(listeners.JOIN) * max(0, len(texts) - 1)
-            if reached else 0)
+    text_off = frozenset(off) | parts.left_out
+    listings = ([_listing(parts, entry) for entry in parts.listed]
+                + [_listing(parts, entry, is_unlisted=True) for entry in parts.by_itself])
+    now = _shared(parts, text_off, listings)
+    whole = _shared(parts, parts.left_out, listings)
+    used = now.chars() if reached else 0
+    lost = frozenset(now.lost) if reached else frozenset()
     rows: list[StartCostRow] = []
     for one in listings:
-        if one.reason is None and not (one.kept or one.plain):
+        if one.reason is None and not (one.kept or one.plain or one.line):
             continue
-        rows.append(_listed_row(parts.harness, one, now.get(one.name), whole.get(one.name),
-                                is_off=one.name in text_off, reached=reached))
-    on_list = {e.name for e in parts.listed}
+        rows.append(_listed_row(parts.harness, one, now, whole,
+                                is_off=one.name in text_off, reached=reached,
+                                has_no_room=one.name in lost))
+    on_list = {e.name for e in parts.listed} | {e.name for e in parts.by_itself}
     rank = {e.name: i for i, e in enumerate(parts.listed)}
     for name in sorted(parts.answers, key=lambda n: (rank.get(n, len(rank)), n)):
         answer = parts.answers[name]
@@ -527,68 +580,81 @@ def start_cost(parts: StartParts, *, off: Iterable[str] = (),
     return StartCost(parts.harness, tuple(rows), total, rounded_tokens(total, parts.harness),
                      any(not row.is_known for row in rows), parts.room_chars, used, later,
                      rounded_tokens(later, parts.harness), parts.unlisted, reached,
-                     parts.own_files)
+                     parts.own_files, tuple(sorted(lost)),
+                     len(now.no_room) if reached else 0,
+                     tuple(sorted(one.name for one in listings
+                                  if one.name in parts.left_out)))
 
 
-def _listing(parts: StartParts, entry: _Listed) -> _Listing:
+def _listing(parts: StartParts, entry: _Listed, *, is_unlisted: bool = False) -> _Listing:
     from . import listeners
 
     name = entry.name
+    about = {"line": parts.lines.get(name, ""), "is_unlisted": is_unlisted}
     if entry.kind == "file":
         text = parts.files.get(name)
         if text is None:
             return _Listing(name, reason="the file cannot be read now")
         return _Listing(name, plain=text)
+    if entry.kind == listeners.LINE_KIND:
+        return _Listing(name, **about)
     answer = parts.answers.get(name) if entry.kind == "listener" else None
     if answer is not None:
         if answer.reason is not None:
-            return _Listing(name, reason=answer.reason)
+            return _Listing(name, reason=answer.reason, **about)
         own = tuple(p for p in answer.parts if _start_list_text(p))
         return _Listing(name, kept=listeners.JOIN.join(p.text for p in own if p.kept),
                         plain=listeners.JOIN.join(p.text for p in own if not p.kept),
-                        parts=own)
+                        parts=own, **about)
     size = parts.sizes.get(name)
     if size is None:
-        return _Listing(name, reason=NO_SIZE)
+        return _Listing(name, reason=NO_SIZE, **about)
     # Stand-in text of the recorded lengths: the count shares room by length alone.
     return _Listing(name, kept="x" * size.kept_chars, plain="x" * (size.chars - size.kept_chars),
                     sized_at=size.at,
-                    sized_elsewhere=size.cwd is not None and size.cwd != parts.cwd)
+                    sized_elsewhere=size.cwd is not None and size.cwd != parts.cwd, **about)
 
 
 def _shared(parts: StartParts, off: Iterable[str],
-            listings: list[_Listing] | None = None) -> list:
-    """The start list's pieces (`listeners.SharePiece`) for a launch that goes without
-    `off`'s texts, shared as the start shares them; an entry whose text is unknown is
-    left out. Joined with `listeners.JOIN`, they are the start's text."""
+            listings: list[_Listing] | None = None):
+    """The start of a launch that goes without `off`'s texts, as the start's own code
+    fits it in the room (`listeners.share_start_pieces`, a `listeners.StartShared`): the
+    list's entries first, then what comes by itself. An entry whose text is unknown is
+    left out, and so is its package's line. Its texts joined with `listeners.JOIN` are
+    the start's text."""
     from . import listeners
 
     text_off = frozenset(off)
     if listings is None:
-        listings = [_listing(parts, entry) for entry in parts.listed]
-    shared = [one for one in listings if one.reason is None and (one.kept or one.plain)
-              and one.name not in text_off]
-    return listeners.share_pieces([(one.name, one.plain or None) for one in shared],
-                                  parts.room_chars,
-                                  kept={one.name: one.kept for one in shared if one.kept})
+        listings = ([_listing(parts, entry) for entry in parts.listed]
+                    + [_listing(parts, entry, is_unlisted=True)
+                       for entry in parts.by_itself])
+    said = [listeners.StartSaid(one.name, listed=not one.is_unlisted, kept=one.kept,
+                                plain=one.plain, line=one.line)
+            for one in listings if one.reason is None and one.name not in text_off
+            and (one.kept or one.plain or one.line)]
+    return listeners.share_start_pieces(said, parts.room_chars)
 
 
-def _piece_chars(piece) -> tuple[int, int]:
-    """A piece's characters as the agent gets them, and before a cut, its own separator
-    between kept and plain text included."""
+def _uncut_chars(one: _Listing) -> int:
+    """What `one` would have in a start with room for all, counted as
+    `listeners.StartShared.chars_of` counts what it has."""
     from . import listeners
 
-    inner = len(listeners.JOIN) if piece.kept and piece.plain else 0
-    whole_inner = len(listeners.JOIN) if piece.kept_chars and piece.plain_chars else 0
-    return (len(piece.kept) + len(piece.plain) + inner,
-            piece.kept_chars + piece.plain_chars + whole_inner)
+    line = len(listeners.block_line(one.name, one.line)) if one.line else 0
+    if one.is_unlisted and one.line:
+        # Beside a line, an unlisted package's plain text stands under it as its facts.
+        return len(one.kept) + line + len(listeners._facts(one.plain))
+    inner = len(listeners.JOIN) if one.kept and one.plain and not one.is_unlisted else 0
+    return len(one.kept) + len(one.plain) + inner + line
 
 
 def _row(harness: str, name: str, kind: str | None, route: str | None, *, chars: int | None,
          uncut_chars: int | None = None, reason: str | None = None, is_off: bool = False,
          is_cut: bool = False, whole_by_off: bool = False, later_chars: int = 0,
          most: int | None = None, note: str = "", if_off: str = NO_IF_OFF,
-         sized_at: float | None = None, sized_elsewhere: bool = False) -> StartCostRow:
+         sized_at: float | None = None, sized_elsewhere: bool = False,
+         is_unlisted: bool = False, has_no_room: bool = False) -> StartCostRow:
     """A row, its tokens rounded from its characters; known unless it has a `reason`."""
     return StartCostRow(
         name=name, kind=kind, route=route, is_known=reason is None, reason=reason,
@@ -596,35 +662,38 @@ def _row(harness: str, name: str, kind: str | None, route: str | None, *, chars:
         is_cut=is_cut, whole_by_off=whole_by_off, later_chars=later_chars,
         later_tokens=rounded_tokens(later_chars, harness), most_chars=most,
         most_tokens=_tokens(most, harness),
-        note=note, if_off=if_off, sized_at=sized_at, sized_elsewhere=sized_elsewhere)
+        note=note, if_off=if_off, sized_at=sized_at, sized_elsewhere=sized_elsewhere,
+        is_unlisted=is_unlisted, has_no_room=has_no_room)
 
 
-def _listed_row(harness: str, one: _Listing, piece, whole_piece, *, is_off: bool,
-                reached: bool) -> StartCostRow:
-    from . import listeners
-
+def _listed_row(harness: str, one: _Listing, now, whole, *, is_off: bool,
+                reached: bool, has_no_room: bool = False) -> StartCostRow:
+    """The start-list text row of one asked entry: `now` and `whole` are the start as
+    shared for this launch and with nothing off but what `start.left_out` names."""
     note, if_off, most = _about(one.parts)
     if one.sized_at is not None:
         note = note or "the size of the last start"
+    if one.line and not one.parts:
+        note = note or "its line among the package lines"
     about = {"most": most, "note": note, "if_off": if_off, "sized_at": one.sized_at,
-             "sized_elsewhere": one.sized_elsewhere}
+             "sized_elsewhere": one.sized_elsewhere, "is_unlisted": one.is_unlisted}
     if one.reason is not None:
         if is_off or not reached:
             return _row(harness, one.name, "text", START_LIST, chars=0, is_off=is_off, **about)
         return _row(harness, one.name, "text", START_LIST, chars=None, reason=one.reason,
                     **about)
-    inner = len(listeners.JOIN) if one.kept and one.plain else 0
-    uncut = len(one.kept) + len(one.plain) + inner
-    if is_off or piece is None:
+    uncut = _uncut_chars(one)
+    if is_off:
         return _row(harness, one.name, "text", START_LIST, chars=0, uncut_chars=uncut,
                     is_off=is_off, **about)
-    chars, _ = _piece_chars(piece)
+    chars = now.chars_of(one.name)
     is_cut = chars < uncut
-    was_cut = whole_piece is not None and _piece_chars(whole_piece)[0] < uncut
+    was_cut = whole.chars_of(one.name) < uncut
     if not reached:
         chars, is_cut = 0, False
     return _row(harness, one.name, "text", START_LIST, chars=chars, uncut_chars=uncut,
-                is_cut=is_cut, whole_by_off=reached and was_cut and not is_cut, **about)
+                is_cut=is_cut, whole_by_off=reached and was_cut and not is_cut,
+                has_no_room=has_no_room, **about)
 
 
 def _part_row(parts: StartParts, name: str, kind: str, route: str,

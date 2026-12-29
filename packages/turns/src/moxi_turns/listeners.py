@@ -147,10 +147,12 @@ them, and after them what is asked besides the list, running nothing: no listene
 no run entry. The kept lengths it accounts, and the entries it leaves out as off for a
 launch, are its caller's; the names of `start.left_out` it reads itself.
 
-`share_pieces` works the sharing out and logs nothing; `share_out` joins its pieces and
-logs their cuts. The start count (`startcost`) shares with it too, over the texts each
-package's preview says it would give, so its pieces joined are the start's text for the
-same texts. At the end of each start that asks the list, turns records each answering
+`share_pieces` works the sharing of one step out and logs nothing; `share_out` joins
+its pieces and logs their cuts. `share_start_pieces` works the four steps out and logs
+nothing (`StartShared`); the start joins its texts and logs what it said. The start count
+(`startcost`) shares through it too, over the texts each package's preview says it would
+give and the lines the packages announce, so its texts joined are the start's text for
+the same texts. At the end of each start that asks the list, turns records each answering
 entry's sizes, never its text, on a thread of its own (`start_sizes`); the count reads
 them for an entry with no preview.
 
@@ -1422,7 +1424,7 @@ def _block(lines: list[tuple[str, str]], facts: Mapping[str, str]) -> str:
         return ""
     out = [BLOCK_HEADER]
     for name, line in lines:
-        out.append(_BLOCK_LINE.format(name=name, line=line))
+        out.append(block_line(name, line))
         if facts.get(name):
             out.append(facts[name])
     return "\n".join(out)
@@ -1439,7 +1441,7 @@ class _ByItself:
     room at all or whose line is out."""
 
     own: tuple[SharePiece, ...] = ()
-    lines: tuple[tuple[str, str], ...] = ()
+    lines: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     facts: tuple[SharePiece, ...] = ()
     lost: tuple[str, ...] = ()
 
@@ -1462,7 +1464,7 @@ def _by_itself(own: list[tuple[str, str]], lines: list[tuple[str, str]],
     held = len(BLOCK_HEADER)
     into: list[tuple[str, str]] = []
     for name, line in lines:
-        more = 1 + len(_BLOCK_LINE.format(name=name, line=line))
+        more = 1 + len(block_line(name, line))
         if held + more > left:
             break
         held += more
@@ -1479,13 +1481,80 @@ def _no_room_line(names: Iterable[str]) -> str:
     return _NO_ROOM_LINE.format(names=", ".join(sorted(names)))
 
 
-def _share_start(parts: list[StartSaid], total: int) -> str | None:
-    """The start context of `parts`, in list order and then by name, within `total`
-    characters. A package's line goes into the block of lines. A listed package's plain
-    text stays its own entry at its place; plain text an unlisted package gives beside a
-    line stands under the line as its facts, and without a line is an entry of its own.
-    The block stands at the place of the first listed package with a line, and last where
-    the list names none.
+def block_line(name: str, line: str) -> str:
+    """A package's line as it stands in the block of package lines."""
+    return _BLOCK_LINE.format(name=name, line=line)
+
+
+@dataclass(frozen=True)
+class StartShared:
+    """A start's parts as `share_start_pieces` fits them in the room: `ahead` the
+    unlisted packages' kept text that is in, `pieces` the listed entries' pieces, `rest`
+    what comes by itself, `no_room` the line that names the packages with no room ("" for
+    none, or where it does not fit) and `lost` those packages, whether the line is in or
+    not. `listed` names the listed parts in order and `block_at` the listed entry the
+    block of lines stands ahead of, None for last. `said` holds the log lines of the cuts
+    and of what was left out, each a format and its arguments, or None."""
+
+    ahead: tuple[SharePiece, ...] = ()
+    pieces: tuple[SharePiece, ...] = ()
+    rest: _ByItself = _ByItself()
+    no_room: str = field(default="", repr=False)
+    lost: tuple[str, ...] = ()
+    listed: tuple[str, ...] = ()
+    block_at: str | None = None
+    said: tuple[tuple | None, ...] = field(default=(), repr=False)
+
+    def texts(self) -> list[str]:
+        """The start's texts in their order; joined with `JOIN` they are the start
+        context."""
+        block = _block(list(self.rest.lines),
+                       {piece.entry: piece.plain for piece in self.rest.facts if piece.plain})
+        by_entry = {piece.entry: piece for piece in self.pieces}
+        out = [piece.kept for piece in self.ahead]
+        for name in self.listed:
+            if block and name == self.block_at:
+                out.append(block)
+            piece = by_entry.get(name)
+            if piece is not None:
+                out += [text for text in (piece.kept, piece.plain) if text]
+        out += [piece.plain for piece in self.rest.own if piece.plain]
+        if block and self.block_at is None:
+            out.append(block)
+        if self.no_room:
+            out.append(self.no_room)
+        return out
+
+    def chars(self) -> int:
+        """The start context's length, separators included; 0 for none."""
+        return len(JOIN.join(self.texts()))
+
+    def chars_of(self, name: str) -> int:
+        """What the entry or package `name` has in the start, in characters: its kept
+        and plain text, with the separator between the two where a listed entry has
+        both, its line as the block writes it and its facts as they stand under it. The
+        block's header, its line breaks and the separators between entries are no
+        one's."""
+        held = 0
+        for piece in self.pieces:
+            if piece.entry == name:
+                held += len(piece.kept) + len(piece.plain) + (
+                    len(JOIN) if piece.kept and piece.plain else 0)
+        held += sum(len(piece.kept) for piece in self.ahead if piece.entry == name)
+        held += sum(len(piece.plain) for piece in self.rest.own + self.rest.facts
+                    if piece.entry == name)
+        held += sum(len(block_line(name, line)) for package, line in self.rest.lines
+                    if package == name)
+        return held
+
+
+def share_start_pieces(parts: list[StartSaid], total: int) -> StartShared:
+    """What `_share_start` works out for `parts`, in list order and then by name, within
+    `total` characters, logging nothing. A package's line goes into the block of lines.
+    A listed package's plain text stays its own entry at its place; plain text an
+    unlisted package gives beside a line stands under the line as its facts, and without
+    a line is an entry of its own. The block stands at the place of the first listed
+    package with a line, and last where the list names none.
 
     The room goes in four steps. Kept text first and whole: an unlisted package's stands
     ahead of everything, and takes its room off the total after the listed entries' kept
@@ -1508,7 +1577,7 @@ def _share_start(parts: list[StartSaid], total: int) -> str | None:
     said: list[tuple | None] = []
     # Step 1, for the unlisted packages: their kept text, whole while it fits beside the
     # listed entries' kept text.
-    ahead: list[str] = []
+    ahead: list[SharePiece] = []
     unlisted_kept = {part.name: part.kept for part in unlisted if part.kept}
     if unlisted_kept:
         holds = [piece.kept for piece in share_pieces(answers, total, kept=kept)
@@ -1518,12 +1587,13 @@ def _share_start(parts: list[StartSaid], total: int) -> str | None:
                                   kept=unlisted_kept):
             said.append(piece.kept_said)
             if piece.kept:
-                ahead.append(piece.kept)
-    taken = len(JOIN.join(ahead)) + len(JOIN) if ahead else 0
+                ahead.append(piece)
+    taken = len(JOIN.join(piece.kept for piece in ahead)) + len(JOIN) if ahead else 0
     # Steps 1 and 2 for the list's entries.
     pieces = share_pieces(answers, total - taken, kept=kept)
     said += [piece.kept_said for piece in pieces] + [piece.plain_said for piece in pieces]
-    out = ahead + [text for piece in pieces for text in (piece.kept, piece.plain) if text]
+    out = [piece.kept for piece in ahead] + [text for piece in pieces
+                                             for text in (piece.kept, piece.plain) if text]
     left = total - len(JOIN.join(out))
     # Steps 3 and 4.
     rest = _by_itself(own, lines, facts, left, has_text_before=bool(out))
@@ -1544,25 +1614,19 @@ def _share_start(parts: list[StartSaid], total: int) -> str | None:
         said.append(("start context has no room for %s%s", ", ".join(sorted(rest.lost)),
                      "" if no_room else ", nor for the line that names them"))
     said += [piece.plain_said for piece in rest.own + rest.facts]
-    for line in said:
+    return StartShared(tuple(ahead), tuple(pieces), rest, no_room,
+                       tuple(sorted(rest.lost)), tuple(part.name for part in listed),
+                       next((part.name for part in listed if part.line), None), tuple(said))
+
+
+def _share_start(parts: list[StartSaid], total: int) -> str | None:
+    """The start context of `parts` within `total` characters, as `share_start_pieces`
+    fits them, with its cuts and what it left out logged."""
+    shared = share_start_pieces(parts, total)
+    for line in shared.said:
         if line is not None:
             log.warning(*line)
-    block = _block(list(rest.lines),
-                   {piece.entry: piece.plain for piece in rest.facts if piece.plain})
-    first = next((part.name for part in listed if part.line), None)
-    by_entry = {piece.entry: piece for piece in pieces}
-    out = list(ahead)
-    for part in listed:
-        if block and part.name == first:
-            out.append(block)
-        piece = by_entry.get(part.name)
-        if piece is not None:
-            out += [text for text in (piece.kept, piece.plain) if text]
-    out += [piece.plain for piece in rest.own if piece.plain]
-    if block and first is None:
-        out.append(block)
-    if no_room:
-        out.append(no_room)
+    out = shared.texts()
     return JOIN.join(out) if out else None
 
 
@@ -2074,6 +2138,7 @@ class Floors:
 
 __all__ = ["GROUP", "EVENTS", "RESERVED", "OPTIONS", "CONTEXT_EVENTS", "JOIN",
            "Asked", "asked", "LINE_KIND", "SKIPPED_LEFT_OUT", "SKIPPED_LISTED_ONLY",
+           "StartSaid", "StartShared", "block_line", "share_pieces", "share_start_pieces",
            "AFTER_WORKERS", "AFTER_TOOL", "START_CEILINGS", "DEFAULT_CEILING", "SMALLEST_START_CHARS",
            "START_TEXT_OFF_ENV", "start_text_off",
            "Listener",

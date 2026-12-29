@@ -121,8 +121,7 @@ def _start_text(harness, order, *, limit=0, off=(), cwd=None):
 
 
 def _joined(parts, off=()):
-    pieces = startcost._shared(parts, off)
-    return listeners.JOIN.join(t for p in pieces for t in (p.kept, p.plain) if t)
+    return listeners.JOIN.join(startcost._shared(parts, off).texts())
 
 
 def _lines(tag, count, width=34):
@@ -548,7 +547,8 @@ def test_turns_preview_is_its_start_line_and_counts_only_on_the_list(launch, tur
     (found,) = [ep for ep in metadata.entry_points(group=startcost.GROUP)
                 if ep.name == "turns"]
     assert found.value == "moxi_turns.startline:preview"
-    launch["listeners"] = [Listed("turns", [("start", "moxi_turns.startline:answer")])]
+    launch["listeners"] = [Listed("turns", [("start", "moxi_turns.startline:answer",
+                                             {"listed_only": True})])]
     launch["previews"] = [Preview("turns", startline.preview)]
     from conftest import write_config
 
@@ -587,7 +587,7 @@ def test_no_text_is_in_the_answer_or_any_repr(launch, turns_env):
     cost = startcost.start_cost(parts, off=("alpha",))
     assert cost.rows and all(row.is_known for row in cost.rows)
     shown = [json.dumps(cost.as_dict()), repr(cost), repr(parts), repr(request),
-             *map(repr, cost.rows), *map(repr, startcost._shared(parts, ())),
+             *map(repr, cost.rows), repr(startcost._shared(parts, ())),
              *(repr(p) for answer in parts.answers.values() for p in answer.parts)]
     assert all(MARK not in text for text in shown)
     assert json.loads(json.dumps(cost.as_dict())) == cost.as_dict()
