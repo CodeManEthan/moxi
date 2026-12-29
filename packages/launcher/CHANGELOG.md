@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add the off-by-default `tracker_access` launch setting and carry the launch marks
+  into Codex tool shells, including under readable include-only policies.
+
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes

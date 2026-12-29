@@ -1453,6 +1453,22 @@ wherever usage is installed, not by the harness. So the row needs no module.
 The stamp is a guard on honest agents, not a security boundary: an agent can change its
 own environment.
 
+### Tracker access
+
+`tracker_access` defaults to false. Set it to true in a seat or preset, or pass
+`--tracker-access` for one launch. A fork made by hand starts with access off, and a
+child fork can opt in through its child preset. The launcher stamps the launch when
+Tracker is installed, and queued jobs get no Tracker stamp.
+
+Codex tool shells receive the Moxi start mark, the launch request id, and the Tracker
+stamp. If Codex uses an include-only shell environment policy, the launcher adds the
+marks to the allowlist for that launch. It warns when it cannot read a policy layer.
+If the process view is blocked and no marks reach the tool shell, Tracker can treat
+that shell as hand-opened. This can happen in a session that showed the warning or
+started before the launcher preserved the marks. Relaunch after fixing the policy
+or updating the launcher. The switch guides honest agents. A launched agent runs
+under your account and can open the Tracker store directly.
+
 ### Start texts left out
 
 `start_text_off` names start texts an agent goes without. It is empty by default, so a
