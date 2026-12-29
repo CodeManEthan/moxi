@@ -1,0 +1,22 @@
+{
+  "tip": "2655c52163320d525c7735a694a603b4451b1961",
+  "base": "5194f7fe8d5a109912af94e7653d90a2f95b13c0",
+  "command": "uv run --locked moxi-dev check --base 5194f7fe8d5a109912af94e7653d90a2f95b13c0",
+  "exit": 1,
+  "packages": {
+    "notes": "passed"
+  },
+  "failed_ids": [
+    "packages/turns/tests/test_install_without_claude.py::test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "notes": 8
+  },
+  "duration_s": 557,
+  "failure_text": {
+    "packages/turns/tests/test_install_without_claude.py::test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup": "    def test_a_plain_wheel_install_of_notes_shows_no_fail_before_setup(box):\n        b = box(\"plain\")\n        b.pip(*_required(MEMBERS, \"moxi-notes\"))\n        notes = b.doctor(\"notes\")\n        assert not failing(notes)\n        root = row(notes, \"notes\", \"root\")\n>       assert (root[\"state\"], root[\"fix\"]) == (\"warn\", \"moxi install notes\")\nE       AssertionError: assert ('warn', 'Ins...nstall notes') == ('warn', 'moxi install notes')\nE         \nE         At index 1 diff: 'Install notes, which runs its setup and makes the folder. Run: moxi install notes' != 'moxi install notes'\nE         Use -v to get more diff\n\ntests/test_install_without_claude.py:249: AssertionError"
+  },
+  "notes": "Static steps and the notes suite passed; reader turns failed 1 test (rerun alone also failed): it expects notes' doctor root fix 'moxi install notes' but gets the new longer wording. git 2.43.0 (PPA blocked); Chromium 1243 linked as 1248, browser tests ran."
+}
