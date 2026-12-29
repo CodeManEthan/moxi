@@ -1,0 +1,19 @@
+{
+  "tip": "fe715732b38b1df0581997e5c786bd7c1bda2790",
+  "base": "0495bbb9de36e5404db827014c92781629dfd2f2",
+  "command": "uv run --locked moxi-dev check --base 0495bbb9de36e5404db827014c92781629dfd2f2",
+  "exit": 0,
+  "packages": {
+    "memory": "passed",
+    "machines": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "memory": 9,
+    "machines": 0
+  },
+  "duration_s": 729,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy); Playwright chromium 1248 symlinked to preinstalled 1243. Memory not capped (no systemd user manager)."
+}
