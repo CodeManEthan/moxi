@@ -11,6 +11,7 @@ INTERFACES = frozenset({1})
 API = None
 #: What `moxi publishing` runs, in process, as `main(argv, prog="moxi publishing")`.
 CLI = "moxi_publishing.cli:main"
+SHORT_SUMMARY = "keeps private text out of public repos"
 SUMMARY = "Keep private text out of a public git repo, and release its packages."
 OPTIONAL = {
     "projects": "The questions moxi projects add puts for a new project in a git repo: "
@@ -39,4 +40,6 @@ SETUP = None
 SEGMENT = None
 #: The doctor's rows for each repo carrying the public flag.
 DOCTOR = "moxi_publishing.doctor:rows"
+#: Its pieces show on repo's Git hooks page.
+SHOWN_ON = {"repo": "its git hook pieces show"}
 ANNOUNCES = 1
