@@ -26,7 +26,7 @@ from conftest import LAUNCHES, wait_for_queue, wait_until, write_config
 import bind_kit
 from moxi import modules
 from moxi import exit as moxi_exit
-from moxi_comms import adapter, api, chat_address, cli, module, name_holders, sending
+from moxi_comms import adapter, api, chat_address, cli, module, name_holders, record, sending
 from moxi_comms.api import tokens as api_tokens
 from moxi_comms.claimhold import ClaimServer
 from moxi_dev.testing import toml_string
@@ -256,11 +256,13 @@ def test_interface_2_holds_its_names():
         "chat_link", "ChatLink", "operator_words", "OperatorWords",
         "keeps_person_mark", "end_replies", "keeps_marked_replies",
         "leaves_start_text_out",
+        "MAX_CONTENT_LENGTH",
         "LEAD_ENV", "MESSAGE_FILE_DIR_ENV", "message_file_dir", "STEERED_BY", "STEERED_BY_ENV", "STEERED_BY_WRAPPERS",
         "COMMS_TOOLS_WRAPPERS"}
     for name in api.__all__:
         assert hasattr(api, name), name
     assert api.ClaimServer is ClaimServer
+    assert api.MAX_CONTENT_LENGTH == record.MAX_CONTENT_LENGTH
     assert api.GLOBAL == "global" and api.qualify("lead", "proj-a") == "lead@proj-a"
     assert api.split_tag("lead@proj-a") == ("lead", "proj-a")
     assert api.NAME_RE.match("lead") and not api.NAME_RE.match("a b")

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The lander uses shorter notice filenames to leave room for the temporary file suffix
+  within Windows path limits.
+- The lander cancels only CI started by a batch's own push. Target runs finish before
+  the lander reruns them. Red notices link to the full text, and failed short retries
+  appear in the queue and doctor.
 - The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
   `first-red/<batch>.json` in the repo's queue folder names each failed job with its
   link, the tests its log names as failed and their error lines, and the batch's `rerun`
