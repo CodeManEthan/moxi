@@ -6485,18 +6485,27 @@ With the `ui` extra (`moxi-ui` 0.2.10 or later, Moxi's browser UI shell), rounds
 page in the shell, at `/m/rounds/`, listed as Rounds among the daily pages. It shows
 each round that still has a build as a row of boxes. A row opens in place, and until
 the path is drawn the open part is that round's lines of steps. Reading it writes
-nothing; at a desk the operator answers from it (see Acting from the page). Top to bottom:
+nothing; at a desk the operator answers from it (see Acting from the page). It stands in
+the ui kit's page column. Top to bottom:
 
-- **Right now**, three lists under the line `A round is one piece of work: first a
-  design, then the builds that make it.` Each heading is a number and its words.
+- **The title** `Rounds`, in every state of the page: while the first board reads, when
+  it can't be read and with no round open. Under it one summary line, `75 open · 5
+  waiting on you · 2 stuck · 12 running`, for the project the picker shows: the open
+  rounds, those that can't be read included, then the numbers of the three lists'
+  headings, from the same counts. A list that still says `still reading` is left out,
+  and so are the open rounds until the board is whole. Under it the line `A round is
+  one piece of work: first a design, then the builds that make it.` No round open
+  draws the kit's empty state, `No round is open`; a board that can't be read draws the
+  kit's failure notice, `Moxi can't read rounds`, with its cause.
+- **Right now**, three lists. Each heading is a number and its words.
   - **Waiting on you**: every question, decision, job and switch that waits on the
-    operator, each a card with its own words, its round, what it holds (`holds
+    operator, each a card with the amber diamond before its own words, its round, what it holds (`holds
     phone-layout`, `holds 4 builds`) and a button: `Answer`, `Decide` or `Open`, whose
     popover hangs from the card. A switch opens its round's card at that switch. The
     order: questions that hold a build, decisions, other questions, jobs, switches,
     oldest first in each. A decision that `list --waiting` says is not put to the
     operator is left out. With two or more questions, decisions or jobs, `Go through
-    in order` walks that same list and leaves switches out: a switch has no answer
+    in order`, the page's primary button beside the heading, walks that same list and leaves switches out: a switch has no answer
     form, and opens the round's card. Use the arrow keys or `j`/`k` to move and Esc
     to close. When the walk ends while a switch is still in the list, the foot does
     not say that nothing waits. When the full board has no asks, it says
@@ -6522,7 +6531,7 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
   your answer`, `waits for another round`, `waits for its design`, `parked`).
   A child round counts once until it has planned builds. Those builds count individually
   while the child round is open.
-- **Last acted on.** The ten builds with the newest recorded step, across projects and
+- **Last acted on**, a section with the time icon and its caption beside the heading: the ten builds with the newest recorded step, across projects and
   closed rounds, each with a small rail of its stage and the step its build is on, with
   that step's state: `check owed`, `verify waits`, `finish not due`, or `landed` or
   `dropped` once the build has ended. An owed step shows how long it has been due in
@@ -6531,8 +6540,9 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
   mark. A card opens its build's current step, with the stage's five steps as tabs, and
   `Show its round`, which opens that round in place.
 - **Unresolved queue notices and draft answers** appear below the strip when present.
-- **Rounds.** One sentence (`N of M builds are done. K are left.`), then `Expand all`,
-  `Collapse all`, a project picker and `Key`. Each round that still has a build is one
+- **Rounds**, a section whose heading is one sentence (`N of M builds are done. K are
+  left.`) with the round icon; at its right, wrapping whole, `How long does a build
+  usually take?`, `Expand all`, `Collapse all` and a project picker. Each round that still has a build is one
   row: its name, one box per planned build (a done box filled, with a check), and how
   many are left, or `all done`. Its line ends in `Pin`, which shows while the line is
   hovered or holds the focus and pins the round to Home's left side without opening or
@@ -6562,14 +6572,22 @@ nothing; at a desk the operator answers from it (see Acting from the page). Top 
   scale, each with its longest stretch named (`Longest: waiting for its check, 14h`). A
   stuck build's time since its last record is a stretch apart, `nothing has happened`,
   and a build whose longest stretch nobody recorded says `Its steps weren't recorded`.
-  Beside the controls, `How long does a build usually take?` opens a box above the
-  rows: the middle time of the newest 40 landed builds of the projects the picker
+  Beside the controls, `How long does a build usually take?` opens a box under the
+  heading, above the rows: the middle time of the newest 40 landed builds of the projects the picker
   shows, and of each of a build's five parts, the slowest marked. A part needs 5 builds
   and says `not known yet` below that. With fewer than 5 landed builds the box says
   only `Too few builds have finished to say.` The address `usual` opens the box,
   `usual/<project>` opens it with the picker on that project, and
   `times/<project>/<slug>` opens a round with each build's time shown. Opening any of
   these by a click is kept in the page only, until a reload.
+
+The page's boxes and buttons are the ui kit's: the running list's box, the strip's cards,
+each round's frame, the box of usual times and the tray of answers have its strong edge
+and large corners; the waiting and stuck cards and the box of queue notices keep the
+colour of their edges and take the corners. The plain buttons in the page, its popovers
+and its tray are the kit's button, and those filled with the accent its primary. The
+project and To pickers and the popovers' fields are the kit's 36 px field; a text box
+keeps its height. The answers block draws the tray's rows as before.
 
 No text on the board, the strip or the phone is cut. The lines share one grid, whose
 name, stage and where-it-is columns share the board's width: each is as wide as its
@@ -6592,14 +6610,13 @@ in full, and a stage's own line leaves out its stage id.
 
 Each step is a marker of one of eight states, drawn by the shell's rail element. Three
 of them have a colour, each with a shape of its own so it also reads in greyscale:
-green for done, amber for waiting on the operator, red for failed or sent back. `Key`
-lists them all, and every where-it-is code with its words. A marker opens its step's record in place: a build's CI, the checks run
+green for done, amber for waiting on the operator, red for failed or sent back. A marker opens its step's record in place: a build's CI, the checks run
 and their output files, verdicts and their open findings, finish gates, what the step
 waits on and the command that clears it, and the newest events. A marker that waits on
 the operator opens the question, decision or job, with the answers it takes. A round
 line's where-it-is codes open its card, which counts what the finishes of its builds left
 behind (`left at finish`) when they left anything; `moxi rounds show` lists each one.
-A card, a step's record, the walk and the key are in the page's address, so a link
+A card, a step's record and the walk are in the page's address, so a link
 reopens one and Back closes it. A row opened from its button is not. An
 address that names something no longer open says so at the foot. A round's card lists
 the round's switches that wait on the operator: what each is, how it is done and the

@@ -141,7 +141,7 @@ export function usualSection(board: Board, hands: UsualHands): TemplateResult | 
 
 export const TIME_STYLES = css`
   .usualbox { box-sizing: border-box; min-width: 0; margin: 0 0 12px; padding: 10px 12px; background: var(--moxi-bg-raised);
-              border: 1px solid var(--moxi-border); border-radius: 8px; }
+              border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); }
   .usuallead { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
   .usualfrom { margin: 6px 0 0; color: var(--moxi-text-dim); overflow-wrap: anywhere; }
   .usualbox .trow { border: 0; padding: 3px 0; }

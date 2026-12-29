@@ -193,7 +193,8 @@ def test_a_parked_question_opens_from_the_foot_and_is_unparked(shell, ui_page, u
     expect(parked).to_be_visible()
     viewport = ui_page.viewport_size
     ui_page.mouse.move(viewport["width"] / 2, viewport["height"] / 2)
-    ui_page.mouse.wheel(0, viewport["height"])
+    # The foot is the page's last line: a wheel of several screens leaves the page at its end.
+    ui_page.mouse.wheel(0, 4 * viewport["height"])
     expect(parked).to_be_in_viewport(ratio=1)
     ui_press(parked)
     expect(parked).to_have_attribute("aria-expanded", "true")

@@ -55,7 +55,7 @@ export const NOW_STYLES = css`
   .nowhead .n { font-size: 26px; font-weight: 600; line-height: 1; }
   .nowhead .words { font-size: 16px; font-weight: 600; }
   .nowhead .walk { margin-left: auto; }
-  .nowcard { display: flex; align-items: flex-start; gap: 10px; border-radius: 8px; padding: 10px 14px;
+  .nowcard { display: flex; align-items: flex-start; gap: 10px; border-radius: var(--moxi-radius-lg); padding: 10px 14px;
              margin-bottom: 8px; border: 1px solid var(--moxi-border); background: var(--moxi-bg-raised); }
   .nowcard.ask { background: var(--moxi-state-yours-soft); border-color: var(--moxi-state-yours); }
   .nowcard.stuck { border: 2px solid var(--moxi-state-failed); }
@@ -65,7 +65,7 @@ export const NOW_STYLES = css`
   .asktext { font-weight: 600; }
   /* The amber diamond before an ask's words, level with their first line. */
   .nowcard > .diamond { flex: none; margin-top: 4px; }
-  .runbox { border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
+  .runbox { border: 1px solid var(--moxi-border-strong); border-radius: var(--moxi-radius-lg); background: var(--moxi-bg-raised);
             padding: 4px 14px; }
   .nowrow { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; break-inside: avoid;
             border-bottom: 1px solid var(--moxi-border); }
@@ -143,7 +143,7 @@ function asksView(board: Board, counts: NowCounts, hands: NowHands): TemplateRes
         <div class="grow"><span class="asktext">${ask.text}</span>
           <span class="dim">${holderWords(ask.holder)}</span>
           ${holds ? html`<span>${holds}</span>` : nothing}</div>
-        ${hands.phone ? nothing : html`<button type="button" class="btn" aria-expanded=${open ? "true" : "false"}
+        ${hands.phone ? nothing : html`<button type="button" class="btn moxi-button" aria-expanded=${open ? "true" : "false"}
           @click=${() => hands.onAsk(ask, key)}>${askButton(ask.kind)}</button>`}
       </div>`;
     })}
@@ -181,7 +181,7 @@ function stuckView(board: Board, counts: NowCounts, hands: NowHands): TemplateRe
             @click=${() => hands.onJob(job, key)}>${ALSO_JOB}</button>`
                 : nothing}
           <span>${roundView(one.round, hands)}</span></div>
-        <button type="button" class="btn" aria-expanded=${control === "open" ? "true" : "false"}
+        <button type="button" class="btn moxi-button" aria-expanded=${control === "open" ? "true" : "false"}
           @click=${() => hands.onStuck(one, key)}>Open</button>
       </div>`;
     })}

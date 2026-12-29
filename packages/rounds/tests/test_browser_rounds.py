@@ -632,3 +632,52 @@ def test_the_time_parts_cut_off_no_text_at_any_width(ui_shells, ui_shell_options
         if shots and selected and f"rounds:{route}" not in selected:
             continue
         ui_render(page, module="rounds", route=route)
+
+
+# --- the kit's boxes, buttons and pickers -----------------------------------------------
+
+#: Each of a style's values with the page's tokens read through a probe in its shadow root.
+TOKEN = """(panel, [prop, value]) => {
+  const probe = document.createElement("div");
+  probe.style.setProperty(prop, value);
+  panel.shadowRoot.append(probe);
+  const read = getComputedStyle(probe).getPropertyValue(prop);
+  probe.remove();
+  return read;
+}"""
+
+
+def style(locator, prop: str) -> str:
+    return locator.evaluate("(el, prop) => getComputedStyle(el).getPropertyValue(prop)", prop)
+
+
+def test_the_pages_boxes_buttons_and_pickers_have_the_kits_look(shell, ui_page):
+    panel = panel_of(ui_page)
+    expand = panel.get_by_role("button", name="Expand all")
+    expect(expand).to_be_visible()
+    strong = panel.evaluate(TOKEN, ["border-top-color", "var(--moxi-border-strong)"])
+    large = panel.evaluate(TOKEN, ["border-top-left-radius", "var(--moxi-radius-lg)"])
+    for box in (panel.locator(".runbox"), panel.locator("[data-round-row]").first, panel.locator(".strip .card").first):
+        expect(box).to_be_visible()
+        assert style(box, "border-top-color") == strong, box
+        assert style(box, "border-top-left-radius") == large, box
+    # The waiting cards, as the stuck ones, keep the colour of their edges and take the corners.
+    ask = panel.locator(".nowcard.ask").first
+    assert style(ask, "border-top-color") == panel.evaluate(TOKEN, ["border-top-color", "var(--moxi-state-yours)"])
+    assert style(ask, "border-top-left-radius") == large
+    # The plain buttons are the kit's, beside their own class; the picker is the kit's field.
+    for button in (expand, panel.get_by_role("button", name="Collapse all"),
+                   ask.get_by_role("button", name="Answer")):
+        expect(button).to_have_class(re.compile(r"\bbtn\b.*\bmoxi-button\b"))
+        assert style(button, "min-height") == "32px"
+        assert style(button, "border-top-color") == strong
+    picker = panel.get_by_label("Project")
+    assert picker.bounding_box()["height"] == 36
+    assert style(picker, "border-top-color") == strong
+    # In a popover: the act filled with the accent is the kit's primary.
+    ask.get_by_role("button", name="Answer").click()
+    pop = panel.locator(".pop")
+    pop.get_by_role("button", name=re.compile(r"^old")).click()
+    add = pop.get_by_role("button", name="Add to answers")
+    expect(add).to_have_class(re.compile(r"\bmoxi-primary\b"))
+    assert style(add, "background-color") == panel.evaluate(TOKEN, ["background-color", "var(--moxi-accent)"])
