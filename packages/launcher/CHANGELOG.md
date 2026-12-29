@@ -45,6 +45,9 @@
   Moxi leaves saved untrusted folders and unreadable trust records to Grok.
 - The launcher can warn a comms receiver when memory runs short or a session keeps growing.
   The timer ships off. `moxi launcher memory` shows its last saved reading and shortage update.
+- Home's right side shows Ended today and live updates for launches, queued jobs
+  and ended sessions.
+
 - Installing the launcher with slots records the three startup screen choices at their
   current values. Change them in Settings or with `moxi config set`.
 - In Home's Pinned list, session names have their own line and wrap as needed.
