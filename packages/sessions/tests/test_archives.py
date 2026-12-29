@@ -497,7 +497,8 @@ def test_the_doctor_archives_row(home, own_config):
     assert row.state == "warn" and missing in row.detail and row.fix == doctor.ARCHIVES_FIX
     configure(own_config, home, claude=[], codex=[])
     assert doctor.archives_row().state == "off"
-    assert [row.name for row in doctor.rows()][9] == "archives"
+    names = [row.name for row in doctor.rows()]
+    assert names[names.index("cowork") + 1] == "archives"
 
 
 def test_retention_names_each_archive_and_touches_none(home, spawned, monkeypatch):

@@ -754,7 +754,7 @@ def cloud_row(env=None, *, saved=None) -> Row:
 
 
 def rows() -> Iterator[Row]:
-    """One row per harness root, in the order Claude Code, Codex, OpenCode, then
+    """One row per harness root in `HARNESSES` order, then
     `cowork`, `archives`, the older sessions index and walk, `retention`, `shell tails`,
     `uploads`, `guard`, `cut list` and `cloud`."""
     for harness in HARNESSES:

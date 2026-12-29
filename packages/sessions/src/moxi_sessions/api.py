@@ -320,7 +320,7 @@ from typing import Any
 #: (`claude`, `codex`, `opencode`, `testing`, `cloud`) is that module.
 _HOMES: dict[str, str] = {
     **dict.fromkeys(("cloud",), ""),
-    **dict.fromkeys(("claude", "codex", "opencode", "muse", "grok", "antigravity",
+    **dict.fromkeys(("chat", "claude", "codex", "opencode", "muse", "grok", "antigravity",
                     "pi", "testing"), ""),
     **dict.fromkeys(("projects_root",), "claude"),
     **dict.fromkeys(("save_description", "descriptions"), "descriptions"),

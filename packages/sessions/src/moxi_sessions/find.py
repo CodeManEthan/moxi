@@ -1563,6 +1563,11 @@ def corpus(harness: str, *, since: Any = None, heads: bool = True) -> tuple[List
     cut = configured_cut()
     if cut is not None:
         return _cut_corpus(cut, harness, since, heads=heads)
+    if harness == CHAT:
+        path = default_root(CHAT)
+        listing, _ = _list_dir(CHAT, path, since=_since_of(since, str(path)),
+                               heads=heads, imports=None, shadow=frozenset(), held_in=UPLOADED)
+        return (listing,)
     all_roots = harness_roots(harness)
     live = all_roots[0].path
     later = all_roots[1:]

@@ -13,7 +13,7 @@ from moxi import modules
 from moxi_sessions import api
 
 from moxi_memory import api as memory_api
-from moxi_memory import index, ingest, links, rows, state, table
+from moxi_memory import index, ingest, links, roots, rows, state, table
 
 T = api.testing
 both = pytest.mark.parametrize("harness", ["grok", "muse"])
@@ -30,6 +30,42 @@ def config(**over):
 def run(mode="walk", harness=None, sid=None, **over):
     return ingest.run(mode, harness, sid, config=config(**over),
                       launcher=links.Link(links.NONE), then=lambda args: None)
+
+
+def test_absent_chat_store_allows_first_read_and_is_listed_after_an_upload(tmp_path, monkeypatch):
+    root = api.root("chat")
+    assert not root.exists()
+    assert run(harnesses=["chat"]).finished_first_read
+    with index.open_read() as reader:
+        record, = roots.read(reader.conn, "chat")
+        assert record.answered and record.held_in == "uploaded"
+        assert not record.listed_whole
+
+    monkeypatch.setattr("moxi_sessions.uploads._tell_stored", lambda result: None)
+    export = T.ChatExport(tmp_path / "conversations.json")
+    prompt = export.message("prompt", "human", {"type": "text", "text": "Bird count"})
+    reply = export.message("reply", "assistant", {"type": "text", "text": "Counted two"},
+                            parent="prompt", at="2026-01-02T03:05:05Z")
+    export.conversation("birds", prompt, reply)
+    assert api.upload_files([export.write()]).ok
+    run(harnesses=["chat"])
+    with index.open_read() as reader:
+        record, = roots.read(reader.conn, "chat")
+        assert record.answered and record.listed_whole
+        assert reader.conn.execute("SELECT key, text FROM rows ORDER BY time").fetchall() == [
+            ("chat|claude:birds|prompt|0", "Bird count"),
+            ("chat|claude:birds|reply|0", "Counted two"),
+        ]
+
+    export.conversations.clear()
+    export.conversation("birds", prompt,
+                        updated_at="2026-01-02T03:06:05Z")
+    assert api.upload_files([export.write()]).counts["updated"] == 1
+    run("turn", "chat", "claude:birds", harnesses=["chat"])
+    with index.open_read() as reader:
+        assert reader.conn.execute("SELECT key, text FROM rows").fetchall() == [
+            ("chat|claude:birds|prompt|0", "Bird count"),
+        ]
 
 
 class AntigravitySession:

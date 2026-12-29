@@ -461,6 +461,11 @@ WHOLE_READ = {"grok": 13, "muse": 13, "antigravity": 15, "copilot": 21}
 AGENT_FILES = {"claude": "audit.jsonl", "copilot": "events.jsonl"}
 
 
+def _primary_root(harness: str, held_in: str) -> bool:
+    """Whether a root counts toward the first read of its harness."""
+    return held_in == "live" or (harness == "chat" and held_in == "uploaded")
+
+
 def _api():
     """sessions' API at `SESSIONS_INTERFACE`. Raises `RuntimeError` when the sessions
     installed doesn't offer it."""
@@ -1193,6 +1198,9 @@ class Ingest:
         stored = self.conn.execute("SELECT cursor FROM sources WHERE harness = ? AND "
                                    "source = ?", (src.harness, skey)).fetchone()
         cursor = None if self.fresh or from_start or stored is None else stored[0]
+        if src.harness == "chat" and stored is not None and cursor is None:
+            return self._read_whole(item, src, skey, header, role, reuse=reuse,
+                                    reuse_known=reuse_known, held_in=held_in)
         at_start = cursor is None
         self.touched.add((src.harness, skey))
         secret = {r[0] for r in self.conn.execute(
@@ -1215,6 +1223,10 @@ class Ingest:
                 self._unread(src, role.main, why)
                 ok = False
                 break
+            if src.harness == "chat" and cursor is not None and batch.reset:
+                # A newer export can replace the chat with a different branch.
+                return self._read_whole(item, src, skey, header, role, reuse=reuse,
+                                        reuse_known=reuse_known, held_in=held_in)
             read_any = True
             # A Pi fork's copy of its parent's entries lands once, under the parent.
             records = [r for r in batch.records if not api.pi.is_carried(r)] \
@@ -1328,13 +1340,15 @@ class Ingest:
         the stored rows and tails of the lines `got` left out as old, each row under the
         session and agent the source has now."""
         self._keep_left_out(got.left_out)
+        session_id = role.main if harness == "chat" else None
         self.report.rows += _put_exactly(
             self.conn, "rows", harness, skey,
-            [{**vars(r), "held_in": held_in} for r in got.rows], keep=got.left_out)
+            [{**vars(r), "held_in": held_in} for r in got.rows], keep=got.left_out,
+            session_id=session_id)
         self.report.tails += _put_exactly(
             self.conn, "tails", harness, skey,
             [{**vars(t), "failed": int(t.failed), "held_in": held_in} for t in got.tails],
-            keep=got.left_out)
+            keep=got.left_out, session_id=session_id)
         self.conn.executemany(
             "UPDATE rows SET session_id = ?, agent_id = ? WHERE key = ? "
             "AND (session_id IS NOT ? OR agent_id IS NOT ?)",
@@ -1507,7 +1521,7 @@ class Ingest:
             if hit.compressed:
                 self.note_compressed(hit.source)
                 continue
-            reuse = _reuse_now(hit.source) if harness == "copilot" else None
+            reuse = _reuse_now(hit.source) if harness in ("chat", "copilot") else None
             header = self.header_of(hit.source)
             if header is None:
                 self.report.unreadable += 1
@@ -1519,7 +1533,7 @@ class Ingest:
             if harness == "copilot":
                 self.read_copilot(hit.source, header, role, reuse=reuse, held_in=held_in)
                 continue
-            self.read_source(hit.source, header, role, held_in=held_in)
+            self.read_source(hit.source, header, role, reuse=reuse, held_in=held_in)
             if self.subagents and role.agent is None:
                 self.read_subagents(hit.source, role, held_in=held_in)
 
@@ -1601,7 +1615,7 @@ class Ingest:
         read_paths: set[str] = set()
         for listing in listings:
             held_in = getattr(listing, "held_in", "archive" if listing.is_archive else "live")
-            is_live = held_in == "live"
+            primary = _primary_root(harness, held_in)
             seen = Seen(listing.root, is_archive=listing.is_archive, held_in=held_in,
                         whole=since is None or listing.root not in since)
             run[listing.root] = seen
@@ -1609,13 +1623,13 @@ class Ingest:
             if not listing.ok:
                 # OpenCode's database listing does not set `absent`.
                 absent = listing.absent or (
-                    is_live and harness == "opencode" and _top_now(listing.root)[0] == "absent")
-                if absent and is_live:
+                    primary and harness == "opencode" and _top_now(listing.root)[0] == "absent")
+                if absent and primary:
                     seen.absent = True
                     seen.empty = _lists_nothing(roots.held(self.prior, harness, listing.root),
                                                 held_at.get(listing.root))
                     if seen.empty is None:
-                        seen.listed = True  # no live root: it holds nothing
+                        seen.listed = True
                 else:
                     seen.offline = listing.reason or "it can't be listed"
                 continue
@@ -1747,7 +1761,7 @@ class Ingest:
                                             f"{getattr(answer, 'reason', None)}")
                         continue
                     top = "empty" if answer.empty else "entries"
-                elif s.held_in == "live":
+                elif _primary_root(harness, s.held_in):
                     top, reason = _top_now(s.path)
                     if reason is not None:
                         s.offline = f"couldn't be listed at the test before the decision: {reason}"
@@ -1771,7 +1785,7 @@ class Ingest:
 
     def _record(self) -> None:
         """Write each folder's answer to this run, its last walk and what failed, into
-        `meta`. An empty or missing live root doesn't hold the first read open, even
+        `meta`. An empty or missing primary root doesn't hold the first read open, even
         when its earlier contents mean it hasn't answered."""
         first_read_ready = True
         for harness in self.harnesses:
@@ -1794,14 +1808,15 @@ class Ingest:
                 roots.write(self.conn, harness, recs)
                 continue
             run = self.run.get(harness, {})
-            live_ready = []
+            primary_ready = []
             for path, s in run.items():
                 prev = old.pop(path, None)
                 rec = self._carried(path, prev, held_in=s.held_in)
                 if s.held_entries:          # answered or not; the last walk is apart
                     rec.held_entries_at = self.began[harness]
                 failed = bool(s.errors) and s.offline is None and s.empty is None
-                if s.held_in == "live" and (s.absent or s.empty is not None):
+                primary = _primary_root(harness, s.held_in)
+                if primary and (s.absent or s.empty is not None):
                     # A restored folder can have files older than its former last walk.
                     rec.last_walk_at = None
                     rec.listed_whole = False
@@ -1809,8 +1824,8 @@ class Ingest:
                     rec.last_walk_at = self.began[harness]
                     if s.whole:
                         rec.listed_whole = True
-                if s.held_in == "live":
-                    live_ready.append(s.offline is None and (
+                if primary:
+                    primary_ready.append(s.offline is None and (
                         s.absent or s.empty is not None or rec.listed_whole))
                 if s.answered:
                     rec.answered, rec.since_at = True, None
@@ -1825,15 +1840,15 @@ class Ingest:
                     rec.first_error = next(iter(s.errors.items()))
                     rec.retry = tuple(s.errors)
                 recs.append(rec)
-            first_read_ready &= bool(live_ready) and all(live_ready)
+            first_read_ready &= bool(primary_ready) and all(primary_ready)
             if not self.rebuilding:
                 for prev in old.values():   # left until a rebuild leaves it out
                     prev.in_config = False
                     recs.append(prev)
             roots.write(self.conn, harness, recs)
-            live = next((r for r in recs if r.held_in == "live"), None)
-            if live is not None and live.last_walk_at is not None:
-                index.meta_set(self.conn, f"last_walk.{harness}", live.last_walk_at)
+            primary_rec = next((r for r in recs if _primary_root(harness, r.held_in)), None)
+            if primary_rec is not None and primary_rec.last_walk_at is not None:
+                index.meta_set(self.conn, f"last_walk.{harness}", primary_rec.last_walk_at)
         self.first_read_ready = first_read_ready
 
     def _carried(self, path: str, prev: roots.Root | None, *,
@@ -2466,7 +2481,9 @@ def _stored(conn, table_name: str, where: str, params) -> list[dict[str, Any]]:
 def _named_source(key: str) -> str | None:
     """The source a row's key names (`<harness>|<source>@line:N|<place>`, or
     `@offset:N`), or None for a key that names the line by the harness's own id."""
-    _, _, rest = key.partition("|")
+    harness, _, rest = key.partition("|")
+    if harness == "chat":
+        return None
     line, _, _ = rest.rpartition("|")
     source, sep, place = line.rpartition("@")
     if sep and source and (place.startswith("line:") or place.startswith("offset:")):
@@ -2486,16 +2503,21 @@ def key_range(harness: str, skey: str) -> tuple[str, str]:
 
 def _put_exactly(conn, table_name: str, harness: str, skey: str,
                  wanted: list[dict[str, Any]], *,
-                 keep: set[str] | frozenset[str] = frozenset()) -> int:
+                 keep: set[str] | frozenset[str] = frozenset(),
+                 session_id: str | None = None) -> int:
     """Leave `table_name` (`rows` or `tails`) holding for one source exactly `wanted`, each
     a row's columns by name: delete each stored one whose key is neither among them nor in
     `keep`, and write each that is new or differs in any column. Returns how many it
-    wrote."""
+    wrote. A chat uses its session id to select its rows."""
     given = {row["key"] for row in wanted}
-    gone = [(key,) for (key,) in conn.execute(
-        f"SELECT key FROM {table_name} WHERE key >= ? AND key < ?",
-        key_range(harness, skey)) if key not in given and key not in keep
-        and _named_source(key) == skey]
+    if session_id is None:
+        keys = (key for (key,) in conn.execute(
+            f"SELECT key FROM {table_name} WHERE key >= ? AND key < ?",
+            key_range(harness, skey)) if _named_source(key) == skey)
+    else:
+        keys = (key for (key,) in conn.execute(
+            f"SELECT key FROM {table_name} WHERE {_OF_SESSION}", (harness, session_id)))
+    gone = [(key,) for key in keys if key not in given and key not in keep]
     conn.executemany(f"DELETE FROM {table_name} WHERE key = ?", gone)
     if not wanted:
         return 0

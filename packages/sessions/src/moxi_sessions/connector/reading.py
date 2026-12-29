@@ -71,13 +71,13 @@ from typing import Any
 
 from moxi import times
 
-from .. import cloud, view
+from .. import chat, cloud, view
 from ..claude import SAFE_ID_RE
 from ..errors import Unreadable
 from ..find import UNREADABLE, subagents
 from ..locate import locate
 from ..pathcut import cut_local
-from ..shape import CLAUDE, HARNESSES, PI, Record, one_line
+from ..shape import CHAT, CLAUDE, HARNESSES, PI, Record, one_line
 from ..view import fits, harness_label
 from ..writer import (CHANNEL, COORDINATOR, HARNESS, HOOK, MODEL, PEER, PERSON, SUMMARY,
                       TASK, UNKNOWN_WRITER, opening, opens_with_output, opens_with_tag,
@@ -573,7 +573,10 @@ class Reader:
         except Off:
             return refused("redaction-off", OFF_TEXT)
         session = args.get("session")
-        if not isinstance(session, str) or not SAFE_ID_RE.match(session):
+        harness = args.get("harness")
+        valid = chat.valid_key(session) if harness in (None, CHAT) else (
+            isinstance(session, str) and SAFE_ID_RE.fullmatch(session) is not None)
+        if not valid:
             return refused("bad-session", "session is not a session id.")
         agent = args.get("agent")
         if agent is not None and (not isinstance(agent, str) or not SAFE_ID_RE.match(agent)):
@@ -589,9 +592,9 @@ class Reader:
         turns = int(args.get("turns", TURNS_DEFAULT))
         thoughts = args.get("thoughts") is True
 
-        found = self.locate(args.get("harness"), session)
+        found = self.locate(harness, session)
         if found.source is None:
-            return self._not_found(session, args.get("harness"), found, redact)
+            return self._not_found(session, harness, found, redact)
         harness = found.harness
         log["harness"] = harness
         source = found.source
