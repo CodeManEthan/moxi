@@ -12,6 +12,7 @@ API = "moxi_fleet.api"
 CLI = "moxi_fleet.cli:main"
 SUMMARY = ("A fleet lead: a session over the other agents, given its role, its task paths "
            "and the Moxi modules installed, with its launch instructions or at start")
+SHORT_SUMMARY = "a lead session over your other agents"
 OPTIONAL = {}
 GATED = {}
 SESSION_ENV = {"MOXI_FLEET_LEAD": "makes the session the fleet lead"}
