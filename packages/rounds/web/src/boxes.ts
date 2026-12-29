@@ -7,7 +7,7 @@ import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 
 import { doneLine, type BoxesView, type PlanRow, type SharedName } from "./boxes-model.ts";
-import { ALL_PROJECTS, KEY_TITLE, UNREADABLE_LEAD, unreadableWords } from "./model.ts";
+import { ALL_PROJECTS, UNREADABLE_LEAD, unreadableWords } from "./model.ts";
 import type { SessionLink } from "./model.ts";
 
 /** What the page does with a row, kept out of the model so this file only draws. */
@@ -16,18 +16,16 @@ export interface BoxHands {
   showDone: boolean;
   project: string | null;
   projects: readonly string[];
-  keyOpen: boolean;
   onToggle: (name: string) => void;
   onExpand: () => void;
   onCollapse: () => void;
   onProject: (project: string | null) => void;
-  onKey: () => void;
   onOpenName: (name: string) => void;
   onShowDone: () => void;
   onCard: (name: string) => void;
   sessionOf: (name: string) => SessionLink | null;
   onSession: (route: string) => void;
-  /** The round's lines, drawn under the door when the row is open. */
+  /** The round's path, drawn under the door when the row is open. */
   body: (name: string) => TemplateResult | typeof nothing;
   /** The closed rounds, drawn under the shared lines. */
   closed: TemplateResult | typeof nothing;
@@ -116,8 +114,6 @@ export function roundsSection(view: BoxesView, hands: BoxHands): TemplateResult 
         <option value="">${ALL_PROJECTS}</option>
         ${hands.projects.map((name) => html`<option value=${name}>${name}</option>`)}
       </select>
-      <button type="button" class="keybtn" aria-expanded=${hands.keyOpen ? "true" : "false"}
-        @click=${() => hands.onKey()}>${KEY_TITLE}</button>
     </div>
     <div class="board"><div class="inner">
       ${repeat(view.rows, (row) => row.name, (row) => planRow(row, hands))}
@@ -144,15 +140,11 @@ export const BOX_STYLES = css`
               --row-room: calc(var(--board-room, 100%) - 2px); }
   .roundrow.open { border-color: var(--moxi-border-strong); }
   .roundrow > .span, .door, .door > *, .shared { grid-column: 1 / -1; }
-  /* A spanning block must not size the line columns: the open lines do that. */
   .roundrow > .span, .door > .span, .shared { min-width: 0; }
-  /* When the line grid is wider than the board, the heading, the door and a shared line
-   * stay in the shown width. A set width would size the grid, so this only caps it. */
   .roundrow > h3.span, .doorhead, .shared, .unrow { position: sticky; left: 0; min-width: 0;
     max-width: var(--board-room, 100%); box-sizing: border-box; }
   .roundrow > h3.span, .doorhead, .unrow { max-width: var(--row-room); }
   .door { display: grid; grid-template-columns: subgrid; padding: 0 0 8px; }
-  .door .box { border: 0; margin: 0; }
   .door .onhold, .door .stall { margin: 0; flex-basis: 100%; }
   .rowbtn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; width: 100%;
             background: none; border: 0; padding: 8px 10px; cursor: pointer; text-align: left; color: inherit;
@@ -178,10 +170,4 @@ export const BOX_STYLES = css`
   h3 { margin: 0; font: inherit; font-weight: inherit; }
   .phone .bxrow { flex-basis: 100%; order: 4; }
   .phone .leftw { margin-left: auto; }
-  /* The desk line grid cannot fit a phone without its marks sitting past the board.
-   * The row keeps its door and its boxes; the steps are on the sheet. */
-  .phone .board .inner { grid-template-columns: minmax(0, 1fr); }
-  .phone .board .line { display: none; }
-  .phone .board .foldin, .phone .board .usualin { grid-column: 1 / -1; padding-inline: 10px; }
-  .phone .door .foldin moxi-ui-rail { display: none; }
 `;

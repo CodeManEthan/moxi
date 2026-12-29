@@ -73,7 +73,11 @@ def test_a_token_this_process_cant_read_leaves_a_record_for_the_doctor(
     record = doctor_records()[key]
     assert "comms can't read pager's token for the scoped sender word digest" in \
         record["text"]
-    assert record["fix"] == "moxi comms reserved renew --word digest"
+    assert record["problem"] == "A process could not send because it has no usable scoped sender token"
+    assert record["fix"] == (
+        "From the environment that sends under digest, run moxi comms reserved renew --word digest"
+    )
+    assert "fix_command" not in record
     reserved.renew_word("digest", chain=secrets.from_config())
     assert key not in doctor_records()
     TokenStore().write_secret(reserved.owner("pager"), scoped.secret_id("digest"), "nope")

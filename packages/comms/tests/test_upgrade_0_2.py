@@ -219,7 +219,17 @@ def test_the_replay_keys_draw_one_doctor_row_once_the_files_have_moved(soon):
     found = [r for r in checks.doctor_rows() if r.name == "setting replay"]
     assert len(found) == 1 and found[0].state == "warn"
     assert "replay.hours is set" in found[0].detail
-    assert found[0].fix == "moxi config unset comms replay.hours"
+    assert found[0].problem == "A replay setting is left over from the Comms store upgrade"
+    assert found[0].fix_command == "moxi config unset comms replay.hours"
+
+    write_config(None, "[replay]\nhours = 48\nmessages = 100\n")
+    (replay,) = [row for row in upgrade_0_2.doctor_rows() if row.name == "setting replay"]
+    assert replay.problem == "Replay settings are left over from the Comms store upgrade"
+    assert replay.fix_command == "moxi config unset comms replay.messages"
+    assert replay.fix_words == (
+        "Remove the unused replay message limit, then remove the time limit with "
+        "moxi config unset comms replay.hours"
+    )
     write_config(None, "")
     assert not [r for r in checks.doctor_rows() if r.name == "setting replay"]
 
@@ -353,10 +363,13 @@ def test_a_live_0_2_daemon_is_refused():
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     paths.old_daemon_socket().parent.mkdir(parents=True, exist_ok=True)
     s.bind(str(paths.old_daemon_socket()))
-    s.listen(1)
+    s.listen(2)
     try:
         e = _refused("still answers")
         assert isinstance(e, upgrade_0_2.DaemonLive)
+        (row,) = upgrade_0_2.doctor_rows()
+        assert row.problem == "The old Comms delivery daemon is still using the files that need to move"
+        assert row.fix_command == "moxi comms migrate --dry-run"
     finally:
         s.close()
 
@@ -484,13 +497,35 @@ def test_migrate_exits_error_on_a_refusal(capsys):
 
 def test_the_doctor_rows_follow_the_move(soon):
     zero_two_home()
-    rows_now = upgrade_0_2.doctor_rows()
-    assert [(r.state, r.detail) for r in rows_now] == [
-        ("warn", "comms' 0.2 files aren't moved yet; they move at the daemon's next start")]
+    (pending,) = upgrade_0_2.doctor_rows()
+    assert pending.state == "warn"
+    assert pending.detail == "comms' 0.2 files aren't moved yet; they move at the daemon's next start"
+    assert pending.problem == "The Comms store upgrade is waiting for the old files to move"
+    assert pending.fix_command == "moxi comms migrate"
+    assert cli._store_rows(None) == [
+        f"NOT OK  {pending.detail} (fix: Move the old files now. Run: moxi comms migrate)"
+    ]
     store.open_write().close()
-    found = {r.detail for r in upgrade_0_2.doctor_rows()}
-    assert upgrade_0_2.FENCED_LINE.format(name="planner") in found
-    assert any(d.startswith("comms 0.2's moved files are still here") for d in found)
+    found = {r.detail: r for r in upgrade_0_2.doctor_rows()}
+    waiting = found[upgrade_0_2.FENCED_LINE.format(name="planner")]
+    assert waiting.problem == "Mail is waiting for a session that started before the upgrade"
+    assert waiting.fix_words == "Relaunch that session to receive its mail"
+    assert waiting.fix_command is None
+    (leftovers,) = [row for detail, row in found.items()
+                    if detail.startswith("comms 0.2's moved files are still here")]
+    assert leftovers.problem == "Copies of the old Comms files are still on disk"
+    assert leftovers.fix_command is None
     # A refusal the move would give is a fail row.
     paths.record_db().write_bytes(b"")
-    assert [r.state for r in upgrade_0_2.doctor_rows()][0] == "fail"
+    refused = upgrade_0_2.doctor_rows()[0]
+    assert refused.state == "fail"
+    assert refused.problem == "The Comms store upgrade cannot proceed"
+    assert refused.fix_command == "moxi comms migrate --dry-run"
+
+
+def test_the_store_output_accepts_a_row_without_a_fix(monkeypatch):
+    from moxi.doctor import Row
+
+    monkeypatch.setattr(upgrade_0_2, "doctor_rows",
+                        lambda env: [Row("comms", "store", "warn", "store detail")])
+    assert cli._store_rows(None) == ["NOT OK  store detail"]

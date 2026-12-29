@@ -100,7 +100,8 @@ def test_the_doctor_row_names_a_stale_core_module(alpha, prefix):
     row = bytecode_row(["alpha"])
     assert row.state == "warn"
     assert "moxi.config" in row.detail
-    assert row.fix == "moxi install statusline"
+    assert row.problem == "The status line recompiles some of its code each time it runs"
+    assert row.fix_command == "moxi install statusline"
 
 
 def test_the_doctor_row_names_a_stale_segment_file(alpha, prefix):
@@ -109,6 +110,8 @@ def test_the_doctor_row_names_a_stale_segment_file(alpha, prefix):
     row = bytecode_row(["alpha"])
     assert row.state == "warn"
     assert str(Path("moxi_alpha", "helper.py")) in row.detail
+    assert row.problem == "The status line recompiles some of its code each time it runs"
+    assert row.fix_command == "moxi install statusline"
     assert bytecode_row([]).state == "ok"
 
 

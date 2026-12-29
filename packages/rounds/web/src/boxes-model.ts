@@ -5,7 +5,8 @@
 import type { Board, Column, Round as FeedRound, Stall } from "./feed.ts";
 import { count, holdLines, slugOf, switchesOf } from "./model.ts";
 import { asksOf } from "./now-model.ts";
-import { LANDED, splitRound, type Build, type Round } from "./row-model.ts";
+import { designSettled, buildDone, layoutPath, roundDone } from "./path-model.ts";
+import { LANDED, splitRound, type Round } from "./row-model.ts";
 
 /** One box of a row: the build's stage, and whether that build is done. */
 export interface Box {
@@ -109,84 +110,15 @@ export function boardForProject(board: Board, project: string | null): Board {
   };
 }
 
-/** Whether the design is settled. Once `doing` is served, a design still under way is an
- * entry with no stage; before that first board, an unsettled design cell says so, and a
- * column the flow doesn't have counts as settled. */
-export function designSettled(round: FeedRound, board: Board): boolean {
-  if (board.doing !== null && board.doing !== undefined) {
-    return !board.doing.some((one) => one.round === round.name && one.stage === null);
-  }
-  const design = splitRound(asRound(round), board.columns).design;
-  for (const id of ["design", "verify-design"]) {
-    const cell = design.get(id);
-    if (cell && !cell.settled) return false;
-  }
-  return true;
-}
-
-/** Whether a round of its own is done: it closed, or it is open with a settled design, at
- * least one planned build and none left. A round met again while it is already being
- * followed is not done, so two rounds that name each other stop. */
-export function roundDone(name: string, board: Board, seen: Set<string> = new Set()): boolean {
-  if (seen.has(name)) return false;
-  const next = new Set(seen);
-  next.add(name);
-  if (board.closed.some((one) => one.name === name)) return true;
-  if (board.unreadable.some((one) => one.name === name)) return false;
-  const round = board.rounds.find((one) => one.name === name);
-  if (!round) return false;
-  const builds = splitRound(asRound(round), board.columns).builds;
-  if (!designSettled(round, board) || builds.length === 0) return false;
-  return builds.every((build) => buildDone(build, board, next));
-}
-
-function buildDone(build: Build, board: Board, seen: Set<string>): boolean {
-  // A stage that is a round of its own is one box, done when that round is done.
-  if (build.line.round) return roundDone(build.line.round, board, seen);
-  return build.status === LANDED;
-}
-
-/** The column a build sits in: 1 when nothing in the plan comes before it, otherwise one
- * past the furthest build it waits for. A line that would close a loop is left out. */
-function columnOf(builds: readonly Build[]): Map<string, number> {
-  const ids = new Set(builds.map((one) => one.id));
-  const byId = new Map(builds.map((one) => [one.id, one]));
-  const memo = new Map<string, number>();
-  const visiting = new Set<string>();
-  const column = (id: string): number => {
-    const known = memo.get(id);
-    if (known !== undefined) return known;
-    visiting.add(id);
-    const after = (byId.get(id)?.line.after ?? []).filter((one) => ids.has(one));
-    let furthest = 0;
-    let any = false;
-    for (const earlier of after) {
-      // Still walking toward this build: the edge closes a loop, so it adds no column.
-      if (visiting.has(earlier) && !memo.has(earlier)) continue;
-      any = true;
-      furthest = Math.max(furthest, column(earlier));
-    }
-    visiting.delete(id);
-    const made = any ? furthest + 1 : 1;
-    memo.set(id, made);
-    return made;
-  };
-  for (const build of builds) column(build.id);
-  return memo;
-}
-
-/** Done boxes first, then the ones left, each group in path order. Within a column the
- * plan's own order stands; the path's crossing sort is not this row. */
+/** Done boxes first, then the ones left, each group in dependency order. */
 function boxesOfRound(round: FeedRound, board: Board): Box[] {
   const builds = splitRound(asRound(round), board.columns).builds;
-  const columns = columnOf(builds);
-  const seen = new Set<string>([round.name]);
-  const ordered = builds.map((build, at) => ({ build, at, column: columns.get(build.id) ?? 1 }))
-    .sort((a, b) => a.column - b.column || a.at - b.at)
-    .map((one) => one.build);
-  const done = (build: Build): boolean => buildDone(build, board, new Set(seen));
-  return [...ordered.filter(done), ...ordered.filter((build) => !done(build))]
-    .map((build) => ({ stage: build.id, done: done(build) }));
+  const { columns } = layoutPath(builds);
+  const seen = new Set([round.name]);
+  const byId = new Map(builds.map((build) => [build.id, build]));
+  const boxes = columns.slice(1).flatMap((column) => column.flatMap((lane) => lane.kind === "build"
+    ? [{ stage: lane.key, done: buildDone(byId.get(lane.key)!, board, seen) }] : []));
+  return [...boxes.filter((box) => box.done), ...boxes.filter((box) => !box.done)];
 }
 
 /** What nobody has picked up, in the open part's words. */

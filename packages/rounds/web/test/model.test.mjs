@@ -4,14 +4,14 @@ import test from "node:test";
 import { duration, noRawTimes, timesFor } from "../../../ui/web/src/times.ts";
 
 import {
-  addressRoute, ageWord, arrange, cellTimes, KEY_COLUMNS, KEY_HERE, lineAge, markWord, stepCell, timesSection, failedWords, KEY_CODES, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, readingWords, holdLines, holdOf, isOpenNow,
-  currentWorker, headingWorker, isShown, itemMarker, itemsOf, itemView, lineMotion, linesShown, liveMotion, markAttributes,
+  addressRoute, ageWord, arrange, cellTimes, lineAge, markWord, stepCell, timesSection, failedWords, onWords, partCode, cardView, cellLabel, chips, closedWords, foldsOf, footWords, readingWords, holdLines, holdOf, isOpenNow,
+  currentWorker, headingWorker, isShown, itemsOf, itemView, lineWorker, linesShown, liveMotion, markAttributes,
   markKey, moreLabel, noLongerOpen,
   parseAddress, parseMarkKey, switchesOf, lineBreak, passageText, phoneWaiting, phraseParts, pointerPath, popoverWidth,
   recentMotion, recordQuery, revealing, roundSession, rulingQuery, seeWords, sessionRoute, sinceWords, sheetMarks,
   sheetQuestions,
   stepHead, stepSections, stripCard, stripKey, stripStep,
-  timeWord, usualAll, usualWords, waitingCounts, walkFoot, walkStep, phoneUsual, KEY_USUAL,
+  timeWord, usualWords, waitingCounts, walkFoot, walkStep,
 } from "../src/model.ts";
 
 /** The shared forms pinned to UTC and a 24-hour clock. */
@@ -123,14 +123,6 @@ test("a part shows its code, and its words only where it has no code", () => {
   assert.equal(partCode({ text: "check owed (builder)", code: "", weight: "moves" }), "check owed (builder)");
 });
 
-test("the key lists every code with its words", () => {
-  assert.deepEqual(KEY_CODES.map((one) => one.code), [
-    "21Q", "2D", "9J", "design back", "design changed", "B2 CI red", "B2 back", "B2 check failed", "B2 waits",
-    "B7 start L", "3 start L", "check B", "B3 verify C", "3 check", "-",
-  ]);
-  assert.ok(KEY_CODES.every((one) => one.words.length > 0));
-});
-
 test("a name over forty characters breaks once, after the hyphen nearest its middle", () => {
   assert.deepEqual(lineBreak("billing-export"), ["billing-export"]);
   assert.deepEqual(lineBreak("a".repeat(40)), ["a".repeat(40)]);
@@ -232,12 +224,10 @@ test("the walk's order: rounds in the board's order, each its questions, decisio
     "question:kestrel/a:Q1", "question:kestrel/a:Q2", "decision:kestrel/a:B1.M1",
     "question:kestrel:Q9",
   ]);
-  assert.equal(items[5].round, null);
+  assert.deepEqual(items.map((one) => one.round), [
+    "kestrel/b", "kestrel/b", "kestrel/a", "kestrel/a", "kestrel/a", null,
+  ]);
   assert.deepEqual(itemsOf(waitingBoard(), ["kestrel/a", "kestrel/b"]).map((one) => one.id).slice(0, 2), ["Q1", "Q2"]);
-  assert.deepEqual(itemMarker(items[0]), { round: "kestrel/b", key: "docket" });
-  assert.deepEqual(itemMarker(items[4]), { round: "kestrel/a", key: "ratify" });
-  assert.deepEqual(itemMarker(items[1]), { round: "kestrel/b", key: "close" });
-  assert.equal(itemMarker(items[5]), null);
   assert.equal(walkFoot(0, 38), "1 of 38");
   assert.equal(walkStep(0, -1, 7), 0);
   assert.equal(walkStep(5, 1, 7), 6);
@@ -314,6 +304,13 @@ test("an address's record query, and what the foot says when it is no longer ope
   assert.equal(isOpenNow({ kind: "walk", item: null }, board()), false);
   // A ruling is on no list of what waits: its address opens, and its record says if it is there.
   assert.equal(isOpenNow({ kind: "ruling", holder: "kestrel/a", id: "C9" }, board()), true);
+});
+
+test("a former Key address is closed and has a foot line", () => {
+  const address = parseAddress("key/");
+  assert.deepEqual(address, { kind: "key" });
+  assert.equal(isOpenNow(address, waitingBoard()), false);
+  assert.equal(noLongerOpen(address), "The key is no longer open");
 });
 
 test("a step record's sections in order, with CI red first and green folded", () => {
@@ -650,22 +647,22 @@ test("moving and stalled read only the owing role's known current worker", () =>
     workers: [worker()],
   });
   owed.cells[5] = cell("owed", { here: true, by: "builder" });
-  assert.equal(lineMotion(owed, COLUMNS, [session()]), "moving");
+  assert.equal(liveMotion(lineWorker(owed, COLUMNS), [session()]), "moving");
   const otherRole = line("build", "B1", stageCells(["done", "done", "owed", "todo", "todo"]), {
     workers: [worker({ role: "checker" })],
   });
   otherRole.cells[5] = cell("owed", { here: true, by: "builder" });
-  assert.equal(lineMotion(otherRole, COLUMNS, [session()]), null);
+  assert.equal(liveMotion(lineWorker(otherRole, COLUMNS), [session()]), null);
   const notOwed = line("build", "B1", stageCells(["done", "done", "failed", "todo", "todo"]), {
     workers: [worker()],
   });
   notOwed.cells[5] = cell("failed", { here: true, by: "builder" });
-  assert.equal(lineMotion(notOwed, COLUMNS, [session()]), null);
+  assert.equal(liveMotion(lineWorker(notOwed, COLUMNS), [session()]), null);
   const waiting = line("build", "B1", stageCells(["done", "done", "waiting", "todo", "todo"]), {
     workers: [worker()],
   });
   waiting.cells[5] = cell("waiting", { here: true, by: "builder" });
-  assert.equal(lineMotion(waiting, COLUMNS, [session()]), null);
+  assert.equal(liveMotion(lineWorker(waiting, COLUMNS), [session()]), null);
 
   const recent = (more = {}) => ({ round: "k/a", project: "k", stage: "B1", build: 1, closed: false,
     act_at: null, act: "claimed", on: { step: "check", state: "ready" }, builder: null, branch: null,
@@ -910,11 +907,6 @@ test("the phone's sheet names each mark's state, so waiting, failed and owed ste
   assert.deepEqual(labels, ["design: waiting for 3h", "verify: failed for 1h", "docket: owed by builder for 14m"]);
 });
 
-test("the key says what the here mark's time and the age column mean", () => {
-  assert.match(KEY_HERE, /On an owed step it shows how long the line has been on it/);
-  assert.match(KEY_COLUMNS, /since its commission/);
-});
-
 test("parked stages are said once for each thing that parks them, with its pointer", () => {
   const held = (stage, whose, record) => ({ stage, whose, record, by: "planner", at: null,
                                             said: `${whose === "stage" ? "own" : `${whose}'s`} mark, record ${record}` });
@@ -975,18 +967,6 @@ test("the words' title says what the range is, too few builds, and what a guess 
   assert.equal(title({ moxi: GUESS }), "moxi shows a usual time after 20 builds; it has 7. Until then this is a guess "
     + "for a project of its size, not from its own builds.");
   assert.equal(usualWords(building(180, 30), { moxi: RANGE }, COLUMNS, LENGTHS).title, "");
-  assert.match(KEY_USUAL, /guess/);
-});
-
-test("the phone lists up to three builds' words, then how many more", () => {
-  const lines = (n) => round("moxi/many", "moving", {
-    lines: [line("round", null, stageCells([])), ...Array.from({ length: n }, () => building(20))] });
-  const usual = { moxi: RANGE };
-  assert.equal(phoneUsual(lines(3), usual, COLUMNS, LENGTHS).length, 3);
-  assert.deepEqual(phoneUsual(lines(4), usual, COLUMNS, LENGTHS).slice(3), ["and 1 more build"]);
-  assert.deepEqual(phoneUsual(lines(5), usual, COLUMNS, LENGTHS).slice(3), ["and 2 more builds"]);
-  assert.equal(usualAll(lines(5), usual, COLUMNS, LENGTHS).length, 5);
-  assert.deepEqual(phoneUsual(lines(0), usual, COLUMNS, LENGTHS), []);
 });
 
 test("a build claimed for its builder with no session gives no link and neither mark", () => {
@@ -995,7 +975,7 @@ test("a build claimed for its builder with no session gives no link and neither 
   owed.workers = [{ role: "builder", harness: null, session: null, agent: null, known: false, at: ago(20), ended: null }];
   const live = [{ harness: "codex", session_id: "host", facts: { turn_open: true }, agents: { complete: true, entries: [] } }];
   assert.equal(sessionRoute(headingWorker(owed.workers)), null);
-  assert.equal(lineMotion(owed, COLUMNS, live), null);
+  assert.equal(liveMotion(lineWorker(owed, COLUMNS), live), null);
   assert.equal(usualWords(owed, { moxi: RANGE }, COLUMNS, LENGTHS).text, "B2 started 20m ago, usually built in 10m to 2h 30m");
 });
 

@@ -4,6 +4,7 @@ only the clock is the test's own."""
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import importlib
 import json
@@ -22,7 +23,8 @@ import pytest
 from moxi import files, modules, paths
 from moxi import git as core_git
 
-from moxi_cloud import cli, doctor, marker, notesedits, notestree, session, watch
+from moxi_cloud import cli, doctor, marker, notesedits, notesgate, notestree, session, watch
+from moxi_cloud.gitpieces import NOTES_GATE
 
 IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
 posix_stop = pytest.mark.skipif(
@@ -35,9 +37,9 @@ def git(*args, cwd):
     return done.stdout.decode().strip()
 
 
-def token():
+def token(seed=7):
     """A made-up credential the scan finds."""
-    rng = random.Random(7)
+    rng = random.Random(seed)
     letters = string.ascii_letters + string.digits
     return "".join(("gh", "p_", *(rng.choice(letters) for _ in range(36))))
 
@@ -515,6 +517,814 @@ def test_a_retry_leaves_a_held_file_behind(tmp_path, clock):
         ("notes/held.md", "dropped: credentials/github-pat")]
 
 
+def test_the_row_warns_where_git_runs_no_gate(tmp_path, monkeypatch):
+    repo = modules.load("repo", interface=1).api
+    bare, clone = export(tmp_path)
+    hooks_dir = tmp_path / "outside-hooks"
+    hooks_dir.mkdir()
+    git("config", "core.hooksPath", str(hooks_dir), cwd=clone)
+    repo.add(clone, mode="shim")
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    watch.one_pass(cwd=str(clone))
+
+    write(clone, "agent.md", token())
+    commit(clone)
+    git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert remote_text(bare, "agent.md", "agent") == token()
+
+    lines = [line.text for line in watch.report() if line.warns]
+    assert any(str(clone) in line and "Git doesn't run the notes push gate" in line
+               and "pre-push" in line for line in lines), lines
+
+
+def test_the_shim_keeps_the_existing_hook_and_covers_linked_trees(tmp_path):
+    repo = modules.load("repo", interface=1).api
+    bare, clone = export(tmp_path)
+    repo.add(clone, mode="shim")
+    hook(clone, "pre-push", "echo existing-hook >&2; exit 1")
+    watch.one_pass(cwd=str(clone))
+    linked_dir = tmp_path / "linked"
+    git("worktree", "add", "-qb", "agent", str(linked_dir), cwd=clone)
+    write(linked_dir, "two.md")
+    commit(linked_dir)
+
+    status, = repo.status(linked_dir)
+    assert status["events"]["pre-push"]["via"] == "shim"
+    assert NOTES_GATE in status["events"]["pre-push"]["pieces"]
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "agent", cwd=linked_dir)
+    assert b"existing-hook" in refused.value.stderr
+    assert not git("branch", "--list", "agent", cwd=bare)
+
+
+@pytest.mark.parametrize(("where", "place"), [
+    ("older file", b"notes/agent.md:1"),
+    ("message", b"message line 1"),
+    ("name and text", b"path "),
+])
+def test_the_notes_push_gate_refuses_a_new_credential(tmp_path, where, place):
+    repo = modules.load("repo", interface=6).api
+    bare, clone = export(tmp_path)
+    repo.add(clone, mode="shim")
+    watch.one_pass(cwd=str(clone))
+    git("checkout", "-qb", "notes-cloud/agent", cwd=clone)
+
+    if where == "message":
+        write(clone, "agent.md")
+        commit(clone, token())
+    elif where == "older file":
+        write(clone, "agent.md", token())
+        commit(clone)
+        write(clone, "agent.md")
+        commit(clone)
+    else:
+        write(clone, f"{token()}.md", token())
+        commit(clone)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "HEAD:refs/heads/notes-cloud/agent", cwd=clone)
+    assert b"The push would carry a credential. Nothing was pushed." in refused.value.stderr
+    assert place in refused.value.stderr
+    assert b"credentials/github-pat" in refused.value.stderr
+    assert token().encode() not in refused.value.stderr
+    assert not git("branch", "--list", "notes-cloud/agent", cwd=bare)
+    history_dir = clone / ".git" / "moxi-repo" / "hook-history"
+    kept = b"".join(path.read_bytes() for path in history_dir.rglob("*") if path.is_file())
+    assert b'"secret"' in kept
+    assert token().encode() not in kept
+    assert token().encode() not in watch.state_path().read_bytes()
+
+
+def test_config_hook_refuses_with_an_external_hooks_dir(tmp_path):
+    repo = modules.load("repo", interface=6).api
+    version = git("version", cwd=tmp_path).split()[2].split(".")
+    if tuple(map(int, version[:2])) < (2, 54):
+        pytest.skip("Git 2.54 or newer is needed for config hooks")
+    bare, clone = export(tmp_path)
+    hooks_dir = tmp_path / "outside-hooks"
+    hooks_dir.mkdir()
+    git("config", "core.hooksPath", str(hooks_dir), cwd=clone)
+    repo.add(clone, mode="config")
+    watch.one_pass(cwd=str(clone))
+    status, = repo.status(clone)
+    assert status["events"]["pre-push"]["via"] == "config entry"
+    write(clone, "agent.md", token())
+    commit(clone)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert b"credentials/github-pat" in refused.value.stderr
+    assert not git("branch", "--list", "agent", cwd=bare)
+
+
+def test_gate_judges_without_a_known_default_branch(tmp_path):
+    bare, clone = export(tmp_path)
+    unknown_default(tmp_path, bare, clone)
+    write(clone, "agent.md", token())
+    commit(clone)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert b"credentials/github-pat" in refused.value.stderr
+    assert b"reset --soft" not in refused.value.stderr
+    git("reset", "--hard", "HEAD^", cwd=clone)
+    write(clone, "agent.md")
+    commit(clone)
+    git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert remote_text(bare, "agent.md", "agent") == "written"
+
+
+@pytest.mark.parametrize("reason", ["read", "no-answer", "missing", "raised", "incomplete"])
+def test_the_notes_push_gate_refuses_when_it_cannot_judge(tmp_path, monkeypatch, reason):
+    repo = modules.load("repo", interface=6).api
+    secrets = modules.load("secrets", interface=1).api
+    ctx = repo.HookContext("pre-push", ("origin", str(tmp_path / "bare")),
+                           b"refs/heads/main 123 refs/heads/main 000\n")
+
+    def unreadable(*args, **kwargs):
+        if reason == "no-answer":
+            raise repo.Unanswered("bare", "couldn't connect", "git ls-remote bare")
+        raise repo.ReadError(token())
+
+    def scan(_git, _commits, _address, judge):
+        if reason == "raised":
+            judge("nothing", "@message")
+        return types.SimpleNamespace(incomplete=True)
+
+    load = modules.load
+
+    def missing(name, **kwargs):
+        return types.SimpleNamespace(ok=False) if name == "secrets" else load(name, **kwargs)
+
+    def raised(*args, **kwargs):
+        raise RuntimeError(token())
+
+    monkeypatch.setattr(repo, "outgoing", unreadable if reason in ("read", "no-answer")
+                        else lambda *args, **kwargs: repo.Outgoing(("123",)))
+    monkeypatch.setattr(repo, "scan_push", scan)
+    if reason == "missing":
+        monkeypatch.setattr(modules, "load", missing)
+    if reason == "raised":
+        monkeypatch.setattr(secrets, "scan", raised)
+    answer = notesgate.pre_push(ctx)
+    assert answer.kind == "refuse"
+    assert answer.reason == {"read": "unreadable", "no-answer": "no-answer"}.get(
+        reason, "scan-unavailable")
+    assert token() not in "\n".join(answer.lines)
+    assert "Nothing was pushed." in answer.lines
+    assert ("git ls-remote" in "\n".join(answer.lines)) == (reason == "no-answer")
+
+
+def test_the_gate_refuses_every_push_on_a_repo_without_its_interface(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    write(clone, "agent.md")
+    commit(clone)
+    tip = git("rev-parse", "HEAD", cwd=clone)
+    api, load = modules.load("repo", interface=6).api, modules.load
+
+    def older(name, *, interface=None):
+        if name == "repo" and interface == 6:
+            return types.SimpleNamespace(ok=False)
+        return load(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", older)
+    monkeypatch.chdir(clone)
+
+    def push(local_ref, local_sha):
+        line = f"{local_ref} {local_sha} refs/heads/agent {'0' * 40}\n"
+        return notesgate.pre_push(api.HookContext("pre-push", ("origin", str(bare)),
+                                                  line.encode()))
+
+    answer = push("refs/heads/main", tip)
+    assert (answer.kind, answer.reason) == ("refuse", "scan-unavailable")
+    assert "Update moxi-repo" in answer.lines[0] and "Nothing was pushed." in answer.lines
+    assert push("(delete)", "0" * 40).kind == "ok"
+
+
+@pytest.mark.parametrize("by", ["gate", "watcher"])
+def test_a_text_the_scanner_answers_unscanned_goes_nowhere(tmp_path, monkeypatch, by):
+    # A note the export has with the same text allows nothing: nobody scanned that one either.
+    bare, clone = export(tmp_path, text="too hard\n")
+    repo = modules.load("repo", interface=6).api
+    secrets = modules.load("secrets", interface=1).api
+    scan = secrets.scan
+    hit, = scan(token(), ("credentials",), path="notes/x.md")
+
+    def unfinished(text, sets, *, path=None):
+        if "too hard" in text:
+            return [type(hit)("credentials", "unscanned", "not scanned", 0, len(text), 1,
+                              "sha256:0")]
+        return scan(text, sets, path=path)
+
+    monkeypatch.setattr(secrets, "scan", unfinished)
+    write(clone, "hard.md", "too hard\n")
+    write(clone, "clean.md")
+    if by == "watcher":
+        info = row(passes(clone), clone)
+        assert [(held["path"], held["rule"]) for held in info["held"]] == [
+            ("notes/hard.md", "dropped: credentials/unscanned")]
+        assert on_remote(bare) == {"notes/a.md", "notes/clean.md"}
+        return
+    commit(clone)
+    monkeypatch.chdir(clone)
+    line = f"refs/heads/main {git('rev-parse', 'HEAD', cwd=clone)} refs/heads/agent {'0' * 40}\n"
+    answer = notesgate.pre_push(repo.HookContext("pre-push", ("origin", str(bare)),
+                                                 line.encode()))
+    assert (answer.kind, answer.reason) == ("refuse", "scan-unavailable")
+    assert "The credentials scan couldn't finish." in answer.lines
+
+
+@pytest.mark.parametrize("change", ["quoted", "edited", "renamed", "renamed and edited", "new"])
+def test_the_gate_uses_the_default_branch_notes_as_its_allowance(tmp_path, change):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    repo = modules.load("repo", interface=6).api
+    repo.add(clone, mode="shim")
+    passes(clone)
+    name = "a.md"
+    if change.startswith("renamed"):
+        name = "moved.md"
+        (clone / "notes" / "a.md").rename(clone / "notes" / name)
+    if change == "quoted":
+        write(clone, "quoted.md", text)
+    elif change != "renamed":
+        write(clone, name, text + (f"token = {token(8)}\n" if change == "new" else "edit\n"))
+    commit(clone)
+
+    if change == "new":
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+        assert b"notes/a.md:2 credentials/github-pat" in refused.value.stderr
+        assert b"notes/a.md:1 credentials/github-pat" not in refused.value.stderr
+    else:
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+        assert remote_text(bare, "quoted.md" if change == "quoted" else name, "agent").startswith(
+            text.strip())
+
+
+@pytest.mark.parametrize("mode", ["another remote", "pushurl", "multiple"])
+def test_the_allowance_only_applies_to_one_origin_address(tmp_path, mode):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    elsewhere = bare.with_name("elsewhere.git")
+    shutil.copytree(bare, elsewhere)
+    if mode == "another remote":
+        git("remote", "add", "elsewhere", str(elsewhere), cwd=clone)
+    else:
+        git("remote", "set-url", "--push", "origin",
+            str(bare if mode == "multiple" else elsewhere), cwd=clone)
+        if mode == "multiple":
+            git("remote", "set-url", "--add", "--push", "origin", str(elsewhere), cwd=clone)
+    passes(clone)
+    write(clone, "quoted.md", text)
+    commit(clone)
+    remote = "elsewhere" if mode == "another remote" else "origin"
+
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", remote, "HEAD:refs/heads/agent", cwd=clone)
+    assert b"notes/quoted.md:1 credentials/github-pat" in refused.value.stderr
+    assert not git("branch", "--list", "agent", cwd=elsewhere)
+    assert not git("branch", "--list", "agent", cwd=bare)
+    if mode != "another remote":
+        write(clone, "clean.md")
+        info = row(passes(clone), clone)
+        assert any("matching fetch and push address" in line for line in info["push_gate"]["lines"])
+        assert "notes/clean.md" in on_remote(elsewhere)
+        assert "notes/quoted.md" not in on_remote(elsewhere)
+
+
+@pytest.mark.parametrize("new_repo", ["empty", "a main of its own", "behind"])
+@pytest.mark.parametrize("who", ["agent", "watcher"])
+def test_a_new_origin_address_gets_no_credential_the_old_one_had(tmp_path, clock, new_repo, who):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path)
+    write(clone, "first.md")
+    passes(clone)
+    made = bare.with_name("api-made")
+    write(made, "b.md", text)
+    commit(made)
+    git("push", "-q", "origin", "main", cwd=made)
+    git("fetch", "-q", "origin", cwd=clone)
+    if new_repo == "a main of its own":
+        other, _ = export(tmp_path, name="other")
+    else:
+        other = bare.with_name("other.git")
+        git("init", "-q", "--bare", "--template=", "-b", "main", str(other), cwd=tmp_path)
+        if new_repo == "behind":
+            git("push", "-q", str(other), "main^:refs/heads/main", cwd=made)
+    git("remote", "set-url", "origin", str(other), cwd=clone)
+
+    write(clone, "quoted.md", text)
+    if who == "agent":
+        commit(clone)
+        with pytest.raises(subprocess.CalledProcessError) as refused:
+            git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+        assert b"notes/quoted.md:1 credentials/github-pat" in refused.value.stderr
+        assert not git("branch", "--list", "agent", cwd=other)
+    else:
+        clock.at += 61
+        info = row(passes(clone), clone)
+        assert "The push would carry a credential" in info["push_error"]
+        assert not branches(other)
+    # The same push goes to the repository the text came from.
+    git("remote", "set-url", "origin", str(bare), cwd=clone)
+    if who == "agent":
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    else:
+        clock.at += 61
+        passes(clone)
+    assert remote_text(bare, "quoted.md", "agent" if who == "agent" else None) == text.strip()
+
+
+@pytest.mark.parametrize("silent", ["at first", "when asked for the default tip", "never"])
+def test_an_address_that_gives_no_answer_gets_no_allowance(tmp_path, monkeypatch, silent):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    write(clone, "quoted.md", text)
+    commit(clone)
+    tip = git("rev-parse", "HEAD", cwd=clone)
+    repo = modules.load("repo", interface=6).api
+    asked = []
+
+    def outgoing(_git, _remote, updates, **how):
+        asked.append([update.local_sha for update in updates])
+        if len(asked) == 1:
+            return repo.Outgoing((tip,), "no answer" if silent == "at first" else None)
+        if silent != "never":
+            raise repo.Unanswered("bare", "no answer", "git ls-remote bare")
+        return repo.Outgoing(())
+
+    monkeypatch.setattr(repo, "outgoing", outgoing)
+    monkeypatch.chdir(clone)
+    line = f"refs/heads/main {tip} refs/heads/agent {'0' * 40}\n"
+    answer = notesgate.pre_push(repo.HookContext("pre-push", ("origin", str(bare)),
+                                                 line.encode()))
+    assert answer.kind == ("ok" if silent == "never" else "refuse")
+    default = git("rev-parse", "origin/main", cwd=clone)
+    assert asked == ([[tip]] if silent == "at first" else [[tip], [default]])
+
+
+@pytest.mark.parametrize("by", ["watcher", "gate"])
+def test_a_new_credential_costs_the_same_reads_however_many_notes_there_are(
+        tmp_path, monkeypatch, by):
+    repo = modules.load("repo", interface=6).api
+    secrets = modules.load("secrets", interface=1).api
+    seen_through, init = secrets.seen_through, subprocess.Popen.__init__
+    started, judged = [], []
+
+    def start(self, args, *more, **kwargs):
+        if "cat-file" in args:
+            started.append(args)
+        init(self, args, *more, **kwargs)
+
+    def judge(c):
+        judged.append(c)
+        return seen_through(c)
+
+    counts = []
+    for name, more in (("few", 2), ("many", 300)):
+        bare, clone = export(tmp_path, name, more=tuple(f"n{n}.md" for n in range(more)))
+        passes(clone)
+        for n in range(3):
+            write(clone, f"held{n}.md", token(n))
+        commit(clone)
+        tip = git("rev-parse", "HEAD", cwd=clone)
+        line = f"refs/heads/main {tip} refs/heads/agent {'0' * 40}\n"
+        started.clear()
+        judged.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess.Popen, "__init__", start)
+            patch.setattr(secrets, "seen_through", judge)
+            if by == "watcher":
+                assert len(row(passes(clone), clone)["held"]) == 3
+            else:
+                patch.chdir(clone)
+                assert notesgate.pre_push(repo.HookContext(
+                    "pre-push", ("origin", str(bare)), line.encode())).kind == "refuse"
+        assert len(judged) == len(set(judged))
+        counts.append(len(started))
+    assert counts[0] == counts[1] > 0
+
+
+def test_the_watcher_allows_a_known_credential_on_a_repo_without_the_batch_read(
+        tmp_path, monkeypatch):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    repo = modules.load("repo", interface=1).api
+    older = types.SimpleNamespace(**{name: getattr(repo, name) for name in repo.__all__
+                                     if name != "blob_contents"})
+    monkeypatch.setattr(watch, "_repo_api", lambda: older)
+    write(clone, "quoted.md", text)
+    write(clone, "new.md", token(8))
+    info = row(passes(clone), clone)
+    assert [held["path"] for held in info["held"]] == ["notes/new.md"]
+    assert remote_text(bare, "quoted.md") == text.strip()
+
+
+def test_a_note_over_the_size_cap_is_held_alone(tmp_path, clock, said):
+    bare, clone = export(tmp_path)
+    write(clone, "big.md", "plain words\n" * 1_000_000)
+    write(clone, "small.md")
+    info = row(passes(clone), clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/small.md"}
+    assert "push_error" not in info
+    _, lines = said()
+    assert f"{clone}: notes/big.md is held, not saved (over 10485760 bytes)" in lines
+    write(clone, "big.md", "shorter\n")
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/big.md", "notes/small.md"}
+
+
+def test_the_gate_checks_a_file_of_any_size(tmp_path):
+    bare, clone = export(tmp_path)
+    passes(clone)
+    write(clone, "big.md", "plain words\n" * 1_000_000 + token())
+    commit(clone)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "origin", "HEAD:refs/heads/agent", cwd=clone)
+    assert b"notes/big.md:1000001 credentials/github-pat" in refused.value.stderr
+    assert not git("branch", "--list", "agent", cwd=bare)
+
+
+def test_the_watcher_names_held_notes_by_number_and_explains_pending_deletions(
+        tmp_path, clock, said):
+    bare, clone = export(tmp_path, more=("b.md",))
+    passes(clone)
+    path = f"{token()}.md"
+    write(clone, path, "held\n")
+    write(clone, "clean.md", "also saved\n")
+    (clone / "notes" / "b.md").unlink()
+
+    info = row(passes(clone), clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/b.md", "notes/clean.md"}
+    assert f"notes/{path}" in {held["path"] for held in info["held"]}
+    assert token().encode() in watch.state_path().read_bytes()
+    # The copy, waiting and lost-clone lines also use the locator if they name it.
+    info["memory"]["made"] = [f"notes/{path}"]
+    info["lost"] = True
+    for lines in (watch._of_row(info), watch._of_clone(info), watch._of_retired(info)):
+        shown = watch._hide_held_names(info, lines)
+        assert any("held note 1" in line.text for line in shown)
+        assert all(token() not in line.text for line in shown)
+    _, lines = said()
+    assert any(str(clone) in line and "rename the note" in line and "next save" in line
+               for line in lines)
+    assert all(token() not in line for line in lines)
+    (clone / "notes" / path).rename(clone / "notes" / "renamed.md")
+    passes(clone)
+    assert on_remote(bare) == {"notes/a.md", "notes/clean.md", "notes/renamed.md"}
+
+
+def test_an_existing_watcher_ref_needs_no_extra_remote_read(tmp_path, clock):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    write(clone, "first.md")
+    passes(clone)
+    # Hold the watcher's push after it judges the note against the old tip.
+    away(bare)
+    write(clone, "second.md", text)
+    info = row(passes(clone), clone)
+    assert not info["held"]
+    back(bare)
+    made = bare.with_name("api-made")
+    write(made, "a.md", "removed\n")
+    commit(made)
+    git("push", "origin", "main", cwd=made)
+    git("fetch", "origin", cwd=clone)
+    git("config", "remote.origin.uploadpack", "missing-upload-pack", cwd=clone)
+    clock.at += 61
+    passes(clone)
+    assert remote_text(bare, "second.md") == text.strip()
+
+
+def test_a_note_of_the_export_held_for_its_text_shows_no_name_with_a_finding(
+        tmp_path, clock, said):
+    names = (f"{token()}.md", f"{token(9)}.copy-2.md")
+    bare, clone = export(tmp_path, more=names)
+    for name in names:
+        write(clone, name, token(8))
+    write(clone, "a.md", token(8))
+    info = row(passes(clone), clone)
+    assert {held["path"] for held in info["held"]} == {
+        "notes/a.md", *(f"notes/{name}" for name in names)}
+    info["memory"]["made"] = [f"notes/{names[1]}"]
+    watch._write_state(None, {**watch.read_state(), "clones": {str(clone): info}})
+    _, lines = said()
+    held = [line for line in lines if "is held, not saved (dropped: credentials/github-pat)" in line]
+    assert len(held) == 3 and any(": notes/a.md is held" in line for line in held)
+    assert sum(": held note " in line for line in held) == 2
+    assert any("is a second copy of held note" in line for line in lines)
+    for part in (token(), token(9), "copy-2"):
+        assert not any(part in line for line in lines)
+
+
+@pytest.mark.parametrize("reads", ["hang", "fail"])
+def test_a_first_push_whose_address_answers_no_read_holds_up_no_other_in_the_last_pass(
+        tmp_path, monkeypatch, reads):
+    (silent, stuck), (bare, clone) = (export(tmp_path, name) for name in ("api", "web"))
+    # The clone the watcher runs in is found first. Its address takes a push all the same.
+    monkeypatch.chdir(stuck)
+    git("config", "remote.origin.uploadpack",
+        "sleep 25; git-upload-pack" if reads == "hang" else "missing-upload-pack", cwd=stuck)
+    assert list(passes(stuck)["clones"]) == [os.path.realpath(each) for each in (stuck, clone)]
+    for each in (stuck, clone):
+        write(each, "one.md")
+    monkeypatch.setattr(watch, "STOP_PASS_TIMEOUT_S", 20.0)
+    watch._stop_pass(None, "test", str(stuck))
+    assert "notes/one.md" in on_remote(bare)
+    assert on_remote(silent) == set()
+    if reads == "fail":
+        assert "The push address didn't say which commits it has" in row(
+            watch.read_state(), stuck)["push_error"]
+    git("config", "--unset", "remote.origin.uploadpack", cwd=stuck)
+    passes(stuck, last=True)
+    assert "notes/one.md" in on_remote(silent)
+
+
+def move_default_branch(bare):
+    """Give the export a newer snapshot, which its clones don't have."""
+    made = bare.with_name(f"{bare.stem}-made")
+    write(made, "newer.md")
+    commit(made)
+    git("push", "-q", "origin", "main", cwd=made)
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_slow_first_push_gets_home_in_any_pass_but_the_last(tmp_path, monkeypatch, last):
+    """The gate judges the slow clone's push in this process, in the environment its git
+    hook would get, on a clock where each of its reads of the address takes 3 s."""
+    (slow, slow_clone), (bare, clone) = (export(tmp_path, name) for name in ("api", "web"))
+    passes(slow_clone)
+    move_default_branch(slow)
+    for each in (slow_clone, clone):
+        write(each, "one.md")
+    repo = modules.load("repo", interface=6).api
+    ticks, reads = [0.0], []
+
+    class SlowReads(repo.HookContext):
+        def git(self, *args, timeout_s=None, **how):
+            for read in {"--heads", "fetch"}.intersection(args):
+                reads.append(read)
+                ticks[0] += min(3.0, timeout_s)
+                if timeout_s < 3.0:
+                    raise subprocess.TimeoutExpired(["git", read], timeout_s)
+            return super().git(*args, timeout_s=timeout_s, **how)
+
+    committer = importlib.import_module("moxi_repo.committer")
+    run = committer._g
+
+    def run_git(state, *args, **how):
+        tree = state.where.top
+        if args[0] == "push" and git("remote", "get-url", "origin", cwd=tree) == str(slow):
+            ref = args[-1].partition(":")[2]
+            line = f"{ref} {git('rev-parse', ref, cwd=tree)} {ref} {'0' * 40}\n"
+            with contextlib.chdir(tree):
+                answer = notesgate.pre_push(SlowReads("pre-push", ("origin", str(slow)),
+                                                      line.encode()))
+            if answer.kind != "ok":
+                return subprocess.CompletedProcess(args, 1, "", f"repo: {answer.lines[0]}\n")
+        return run(state, *args, **how)
+
+    monkeypatch.setattr("moxi_repo.outgoing._clock", lambda: ticks[0])
+    monkeypatch.setattr(committer, "_g", run_git)
+    info = row(passes(slow_clone, last=last), slow_clone)
+    assert reads == ["--heads", "fetch"]
+    assert "notes/one.md" in on_remote(bare)
+    if last:
+        assert "didn't say which commits it has" in info["push_error"]
+        assert on_remote(slow) == set() and ticks[0] <= notesgate.LAST_PASS_ASK_S
+    else:
+        assert "push_error" not in info and "notes/one.md" in on_remote(slow)
+
+
+def test_only_the_last_passes_pushes_carry_its_mark(tmp_path, monkeypatch):
+    _, clone = export(tmp_path)
+    seen = tmp_path / "seen"
+    hook(clone, "pre-push", f'echo "${{MOXI_CLOUD_LAST_PASS-none}}" >> "{seen.as_posix()}"')
+    monkeypatch.setenv("MOXI_CLOUD_LAST_PASS", "1")
+    for name, last in (("one.md", False), ("two.md", True), ("three.md", False)):
+        write(clone, name)
+        passes(clone, last=last)
+        assert "MOXI_CLOUD_LAST_PASS" not in os.environ
+    assert seen.read_text().split() == ["none", "1", "none"]
+
+
+@pytest.mark.parametrize("mark, budget_s", [
+    (None, None), ("", None), ("0", None), ("yes", None), ("1", 5.0)])
+def test_the_gate_has_a_short_budget_only_for_the_last_passes_push(
+        tmp_path, monkeypatch, mark, budget_s):
+    bare, clone = export(tmp_path)
+    away(bare)
+    write(clone, "one.md")
+    tree = tree_of(passes(clone), clone)
+    back(bare)
+    if mark is None:
+        monkeypatch.delenv("MOXI_CLOUD_LAST_PASS", raising=False)
+    else:
+        monkeypatch.setenv("MOXI_CLOUD_LAST_PASS", mark)
+    repo = modules.load("repo", interface=6).api
+    outgoing, budgets = repo.outgoing, []
+
+    def ask(*args, **how):
+        budgets.append(how.get("budget_s"))
+        return outgoing(*args, **how)
+
+    monkeypatch.setattr(repo, "outgoing", ask)
+    monkeypatch.chdir(tree)
+    tip = git("rev-parse", "HEAD", cwd=tree)
+    ref = git("symbolic-ref", "HEAD", cwd=tree)
+    for remote_ref in (ref, "refs/heads/agent"):
+        line = f"{ref} {tip} {remote_ref} {'0' * 40}\n"
+        assert notesgate.pre_push(repo.HookContext(
+            "pre-push", ("origin", str(bare)), line.encode())).kind == "ok"
+    # An agent's push has repo's own budget whatever the mark says.
+    assert budgets == [budget_s, None]
+
+
+def test_the_gate_asks_once_about_a_first_push_and_ends_before_the_push_does(
+        tmp_path, monkeypatch):
+    text = f"token = {token()}\n"
+    bare, clone = export(tmp_path, text=text)
+    away(bare)
+    write(clone, "quoted.md", text)
+    tree = tree_of(passes(clone), clone)
+    # An address that lacks the base and the default tip leaves the most to find out.
+    other, _ = export(tmp_path, name="other")
+    git("remote", "set-url", "origin", str(other), cwd=clone)
+    repo = modules.load("repo", interface=6).api
+    asked = []
+
+    class Reads(repo.HookContext):
+        def git(self, *args, **how):
+            if "--heads" in args:
+                asked.append(how["timeout_s"])
+            return super().git(*args, **how)
+
+    monkeypatch.chdir(tree)
+    tip = git("rev-parse", "HEAD", cwd=tree)
+    ref = git("symbolic-ref", "HEAD", cwd=tree)
+    answer = notesgate.pre_push(Reads("pre-push", ("origin", str(other)),
+                                      f"{ref} {tip} {ref} {'0' * 40}\n".encode()))
+    assert answer.kind == "refuse" and notesgate.NOT_THERE in answer.lines[0]
+    timeout_s, = asked
+    committer = importlib.import_module("moxi_repo.committer")
+    assert notesgate.LAST_PASS_ASK_S < timeout_s < committer.PUSH_TIMEOUT
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_the_gate_judges_an_old_base_that_the_address_no_longer_has(tmp_path, said, rewrite):
+    bare, clone = export(tmp_path, text=f"token = {token()}\n")
+    made = bare.with_name("api-made")
+    write(made, "a.md", "removed\n")
+    commit(made)
+    git("push", "origin", "main", cwd=made)
+    git("pull", "--ff-only", cwd=clone)
+    passes(clone)
+    other, _ = export(tmp_path, name="other")
+    if rewrite:
+        git("fetch", str(other), "main", cwd=bare)
+        git("update-ref", "refs/heads/main", "FETCH_HEAD", cwd=bare)
+        git("fetch", "--prune", "origin", cwd=clone)
+    else:
+        git("remote", "set-url", "origin", str(other), cwd=clone)
+    write(clone, "clean.md")
+    info = row(passes(clone), clone)
+    assert ("The push would carry a credential the push address doesn't have. Nothing was "
+            "pushed.") in info["push_error"]
+    assert not branches(other) and not branches(bare)
+    line, = (line for line in said()[1] if "push refused since" in line)
+    assert line.startswith(f"{clone}: ") and token() not in line
+    for part in ("history was rewritten or origin's address changed", f"are still in {clone}.",
+                 "set it back", "fresh clone of the export"):
+        assert part in line
+    # The way on the row gives.
+    if rewrite:
+        fresh = clone.with_name("fresh")
+        git("clone", "-q", str(bare), str(fresh), cwd=tmp_path)
+        shutil.copy(clone / "notes" / "clean.md", fresh / "notes")
+        passes(fresh)
+    else:
+        git("remote", "set-url", "origin", str(bare), cwd=clone)
+        passes(clone, last=True)
+    assert "notes/clean.md" in on_remote(bare)
+
+
+def test_the_row_of_a_gone_clone_says_where_its_refused_notes_are(tmp_path, clock, said):
+    bare, clone = export(tmp_path, text=f"token = {token()}\n")
+    other, _ = export(tmp_path, name="other")
+    helper = linked(clone)
+    write(helper, "clean.md")
+    away(bare)
+    tree = tree_of(passes(clone), helper)
+    git("remote", "set-url", "origin", str(other), cwd=clone)
+    git("worktree", "remove", "--force", str(helper), cwd=clone)
+    clock.at += 61
+    passes(clone)
+    line, = (line for line in said()[1] if "push refused since" in line)
+    assert f"are still in {tree}." in line and (tree / "notes" / "clean.md").exists()
+
+
+@pytest.mark.parametrize("amend", [False, True])
+def test_the_gate_checks_the_agents_commits_on_the_watchers_branch(tmp_path, amend):
+    bare, clone = export(tmp_path)
+    write(clone, "first.md")
+    info = passes(clone)
+    tree = tree_of(info, clone)
+    branch = branches(bare)[0]
+    tip = git("rev-parse", branch, cwd=bare)
+    message = f"token {token()}"
+    args = ["--amend"] if amend else ["--allow-empty"]
+    git("commit", "-qm", message, *args, cwd=tree)
+
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        git("push", "--force", "origin", branch, cwd=tree)
+    assert b"message line 1" in refused.value.stderr
+    assert git("rev-parse", branch, cwd=bare) == tip
+
+
+def test_the_gate_is_replaced_or_repaired_but_stays_disabled(tmp_path, clock, monkeypatch):
+    repo = modules.load("repo", interface=1).api
+    _, clone = export(tmp_path)
+    repo.add(clone, mode="shim")
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    watch.one_pass(cwd=str(clone))
+    repo.remove(clone, NOTES_GATE)
+    watch.one_pass(cwd=str(clone))
+    assert not repo.status(clone)[0]["pieces"]
+
+    clock.at += 61
+    watch.one_pass(cwd=str(clone))
+    shim = clone / ".git" / "hooks" / "pre-push"
+    assert shim.exists()
+    shim.unlink()
+    clock.at += 61
+    watch.one_pass(cwd=str(clone))
+    assert shim.exists()
+
+    repo.disable(clone, NOTES_GATE)
+    clock.at += 61
+    watch.one_pass(cwd=str(clone))
+    assert not repo.status(clone)[0]["pieces"][0]["enabled"]
+    assert any(str(clone) in line.text and "gate is disabled" in line.text
+               for line in watch.report() if line.warns)
+
+
+@pytest.mark.parametrize("call", ["status", "indexed_at"])
+def test_a_clone_whose_git_hangs_in_the_hook_registration_stops_no_other(
+        tmp_path, clock, monkeypatch, said, call):
+    made = [export(tmp_path, name) for name in ("api", "web")]
+    clones = [clone for _, clone in made]
+    passes(clones[0])
+    repo = modules.load("repo", interface=1).api
+    real, hung = getattr(repo, call), []
+
+    def hang(path):
+        if str(clones[0]) in str(path):
+            hung.append(path)
+            raise subprocess.TimeoutExpired(["git", "config"], 30.0)
+        return real(path)
+
+    monkeypatch.setattr(repo, call, hang)
+    if call == "indexed_at":
+        remove_clone(clones[0])
+    left = made[1:] if call == "indexed_at" else made
+    for _, clone in left:
+        write(clone, "one.md")
+    clock.at += 61
+    passes(clones[1])
+    assert hung
+    for bare, _ in left:
+        assert "notes/one.md" in on_remote(bare)
+    if call == "status":
+        assert any(line.startswith(f"{clones[0]}: the notes push gate couldn't be registered or "
+                                   "checked (Git took longer than 30 s)") for line in said()[1])
+
+
+def test_the_watcher_saves_on_older_repo_and_warns(tmp_path, monkeypatch):
+    bare, clone = export(tmp_path)
+    load = modules.load
+
+    def older(name, *, interface=None):
+        if name == "repo" and interface == 6:
+            return types.SimpleNamespace(ok=False)
+        return load(name, interface=interface)
+
+    monkeypatch.setattr(modules, "load", older)
+    monkeypatch.setattr(watch, "watcher_running", lambda env=None: True)
+    write(clone, "two.md")
+    watch.one_pass(cwd=str(clone))
+    assert "notes/two.md" in on_remote(bare)
+    assert any(str(clone) in line.text and "moxi-repo is too old" in line.text
+               for line in watch.report() if line.warns)
+
+
+def test_the_index_of_a_gone_clone_is_removed(tmp_path):
+    repo = modules.load("repo", interface=1).api
+    _, clone = export(tmp_path)
+    watch.one_pass(cwd=str(clone))
+    assert repo.indexed_at(clone)
+    shutil.rmtree(clone)
+    watch.one_pass(cwd=str(tmp_path))
+    assert not repo.indexed_at(clone)
+
+
 def headless(clone):
     """Take from the clone what says which branch is origin's default."""
     git("remote", "set-head", "origin", "--delete", cwd=clone)
@@ -728,7 +1538,8 @@ def test_the_row_warns_while_no_watcher_runs(tmp_path, monkeypatch):
                         lambda name: name != "secrets" and available(name))
     passes(clone)
     found = doctor.notes_watcher_row()
-    assert found.state == "warn" and "off (secrets is not installed)" in found.detail
+    assert found.state == "warn" and "off (secrets is not installed" in found.detail
+    assert "pushes from watched clones can't be checked" in found.detail
 
 
 @pytest.mark.parametrize("written", [True, False])
@@ -1005,9 +1816,14 @@ def test_notes_come_home_from_an_agents_own_branch(tmp_path, clock):
     git("checkout", "-q", "-b", "claude/x", cwd=clone)
     write(clone, "one.md", "first\n")
     commit(clone)
-    config = (clone / ".git" / "config").read_bytes()
+    before = set(git("config", "--local", "--list", cwd=clone).splitlines())
     head = git("rev-parse", "HEAD", cwd=clone)
     passes(clone)
+    assert before <= set(git("config", "--local", "--list", cwd=clone).splitlines())
+    repo = modules.load("repo", interface=1).api
+    status, = repo.status(clone)
+    assert NOTES_GATE in status["events"]["pre-push"]["pieces"]
+    config = (clone / ".git" / "config").read_bytes()
     assert remote_text(bare, "one.md") == "first"
     git("checkout", "-q", "main", cwd=clone)
     write(clone, "two.md")
@@ -1018,7 +1834,7 @@ def test_notes_come_home_from_an_agents_own_branch(tmp_path, clock):
     assert held_texts(bare) == {branches(bare)[0]: {
         "a.md": "hello", "one.md": "last", "two.md": "written"}}
     assert row(state, clone)["waiting"] == {}
-    # The clone is as the agent left it.
+    # After registration, saving uses the watcher's tree alone.
     assert (clone / ".git" / "config").read_bytes() == config
     assert git("rev-parse", "HEAD", cwd=clone) == head
     assert git("symbolic-ref", "--short", "HEAD", cwd=clone) == "claude/x"
@@ -1789,7 +2605,7 @@ def test_a_note_whose_text_git_cannot_give_is_held(tmp_path, monkeypatch):
     run = core_git.run
 
     def refuses(root, *args, **how):
-        if args[:2] == ("cat-file", "-p"):
+        if args[:3] == ("--no-replace-objects", "cat-file", "-p"):
             return core_git.Answer(("git", *args), core_git.FAILED, -9, b"", b"",
                                    how["timeout_s"])
         return run(root, *args, **how)
@@ -1898,7 +2714,7 @@ def test_a_commit_git_makes_on_the_branch_by_a_hook_is_not_pushed(tmp_path, cloc
         assert branches(bare) == [] and list(info["waiting"]) == ["notes/one.md"]
 
 
-def test_a_second_copy_is_scanned_against_its_note(tmp_path, clock):
+def test_a_second_copy_can_reuse_a_credential_already_in_another_note(tmp_path, clock):
     allowed = f"token = {token()}\n"
     bare, clone = export(tmp_path, text=allowed)
     git("branch", "older", cwd=clone)
@@ -1911,7 +2727,8 @@ def test_a_second_copy_is_scanned_against_its_note(tmp_path, clock):
     write(clone, "other.copy-2.md", allowed)
     info = row(passes(clone), clone)
     assert remote_text(bare, "a.copy-2.md").endswith("mine")
-    assert [held["path"] for held in info["held"]] == ["notes/other.copy-2.md"]
+    assert remote_text(bare, "other.copy-2.md") == allowed.strip()
+    assert info["held"] == []
 
 
 def test_a_held_file_is_scanned_again_once_a_minute_or_when_it_changes(tmp_path, clock,

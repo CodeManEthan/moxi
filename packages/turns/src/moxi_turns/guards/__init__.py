@@ -56,6 +56,9 @@ raises or answers something other than a bool reads off and is a problem, listed
 A custom file has no module and is on the list already, so a `switch` or `sessions` there
 is refused.
 
+A guard may say `cloud_carried = False`: `moxi_turns.claude_cloud.cloud_guards` then
+leaves it out of a Claude Code cloud session altogether, and it does not run there.
+
 A harness may give one tool another name in another version. `TOOL_NAMES` holds, per
 harness, each tool's names, a pair going in only once a run or the harness's own source
 showed it: OpenCode's shell tool is `bash` on 1.x and `shell` on 2.x, its tool that starts
@@ -266,7 +269,9 @@ class Deny:
 @dataclass(frozen=True)
 class Guard:
     """One guard, as plain data. Building one checks nothing: `problems()` says what is
-    wrong with it, and the loader refuses a guard with any."""
+    wrong with it, and the loader refuses a guard with any. `cloud_carried` is the one
+    option about where the guard runs rather than what it judges: False keeps the guard
+    out of a Claude Code cloud session altogether (see `moxi_turns.claude_cloud`)."""
 
     #: Lower-case letters, digits and `-`; unique within its module.
     name: str
@@ -301,6 +306,10 @@ class Guard:
     #: `call` (before a tool call runs) or `ask` (when the harness puts a call to the person
     #: for approval). At the ask step a guard can refuse the ask and never approve it.
     step: str = "call"
+    #: Whether `cloud_guards` carries this guard into a Claude Code cloud session. True,
+    #: the default, carries it as today; False leaves it out of the cloud script and its
+    #: expectations altogether, and the guard does not run in a cloud session.
+    cloud_carried: bool = True
 
     def problems(self, source: str = "module") -> list[str]:
         """What is wrong with this guard, in plain words; empty when nothing is.
@@ -699,6 +708,8 @@ def _problems(g: Guard, source: str) -> list[str]:
             out.append(f'sessions {g.sessions!r} must be "package.module:function"')
     if not isinstance(g.doc, str) or "\n" in g.doc:
         out.append("doc must be one line")
+    if not isinstance(g.cloud_carried, bool):
+        out.append(f"cloud_carried {g.cloud_carried!r} must be True or False")
     if g.step not in STEPS:
         out.append(f"step {g.step!r} must be \"call\" or \"ask\"")
     elif g.step == "ask" and isinstance(g.calls, Mapping):

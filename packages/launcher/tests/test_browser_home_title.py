@@ -339,6 +339,8 @@ def test_a_long_title_and_the_chips_cut_off_nothing_at_any_width(page, shell, wo
     piece.locator(".opt").click()
     # At 390 px nothing scrolls sideways and every control of the box can be pressed.
     page.set_viewport_size({"width": 390, "height": 900})
+    # The shell releases its desktop side panels when it handles the resize.
+    expect(page.locator("#moxi-shell[data-panels]")).to_have_count(0)
     expect(tools_chip(piece)).to_be_visible()
     assert not page.evaluate(SIDEWAYS)
     controls = presses(piece)

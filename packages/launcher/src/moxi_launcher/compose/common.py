@@ -48,6 +48,7 @@ from .. import skills
 from ..catalog import COMMS_TOOLS, STEERED_BY, TAKES_POLICY
 from ..codex_trust import Trust
 from ..folder_trust import GitDirs
+from ..grok_config import GROK_CONFIG_ENV, Overlay
 from ..listeners import RELAUNCH_ENV, REQUEST_ENV
 from ..queue_foreground import QUEUE_JOB_ENV
 from ..scratch import SCRATCH_ENV
@@ -298,6 +299,8 @@ class Context:
     isn't over ACP, else None.
     `grok_trust_hold` is the line explaining why a saved no or unreadable record
     leaves the folder's trust to Grok, read for a Grok launch outside ACP, else None.
+    `grok_overlay` is the read of Grok's shell exclusions for a launch that sets its
+    trust variable, including the line the launcher can show.
     `is_windows` picks the command line limit.
 
     A replay of a stored launch sets the rest. `posture` is the start posture the
@@ -393,6 +396,7 @@ class Context:
     pi_leg: bool | None = None
     grok_points: Mapping[str, object] | None = None
     grok_trust_hold: str | None = None
+    grok_overlay: Overlay | None = field(default=None, kw_only=True)
     windows: bool = os.name == "nt"
     posture: str | None = None
     resume: bool = False
@@ -493,7 +497,8 @@ class Composition:
     planned Codex host answer for the seat's instructions and writing rules.
     `launch_start` is what the launcher's start preview reads of the launch
     (`start_preview.LaunchStart`), which only `preview` fills; it is kept out of the
-    `repr`.
+    `repr`. `grok_config` is the size-checked Grok config overlay. Only `child_env`
+    adds it to the environment.
     """
 
     harness: str
@@ -522,6 +527,7 @@ class Composition:
     launch_start: Any = field(default=None, repr=False)
     #: The memory snapshot seat the launch runs in (`memory_seat.Seat`), None for none.
     seat: Any = None
+    grok_config: str | None = field(default=None, repr=False, kw_only=True)
 
 
 # -- values -----------------------------------------------------------------------------
@@ -1269,15 +1275,17 @@ def stamps(request_id: str, *, turns: bool = False, additions: Additions | None 
 def child_env(caller_env: Mapping[str, str], composition: Composition,
                 session_env: frozenset[str] | set[str] = frozenset(), *,
                 is_windows: bool = os.name == "nt") -> dict[str, str]:
-    """The whole environment the child gets: `environ` scrubbed, then the launch's
-    stamps, less every name the composition takes out (`unset_env`). On Windows,
-    stamps replace caller values and removals match without regard to case."""
+    """Scrub the caller's environment, add the stamps and Grok overlay, and drop
+    `unset_env`. On Windows, replacements and removals match without regard to case."""
     configured = launch_env(composition.values, caller_env, is_windows=is_windows)
     env = scrub(configured, session_env, is_windows=is_windows)
+    stamps = dict(composition.env)
+    if composition.grok_config is not None:
+        stamps[GROK_CONFIG_ENV] = composition.grok_config
     if is_windows:
-        stamped = {name.upper() for name in composition.env}
+        stamped = {name.upper() for name in stamps}
         env = {name: value for name, value in env.items() if name.upper() not in stamped}
-    env.update(composition.env)
+    env.update(stamps)
     if composition.unset_env:
         norm = str.upper if is_windows else (lambda name: name)
         dropped = {norm(name) for name in composition.unset_env}
