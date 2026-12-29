@@ -173,7 +173,9 @@ commands:
   (a no leaves a switched timer written off, and a switchless one unwritten). With no
   one at the keyboard, or inside an agent's session, such a timer is left unwritten with
   one line naming the command to run in your own terminal, and a timer whose switch
-  other units share waits while that switch reads on. It exits 1 when a unit failed,
+  other units share waits while that switch reads on. With services installed, the line
+  for a timer with no switch also names `moxi services enable <module>/<timer>`, which
+  asks your approval and then writes that timer's unit. It exits 1 when a unit failed,
   else 3 when it left a timer for the person, else 0.
   `--set KEY=VALUE` sets one of the module's settings before its setup runs, so setup
   already goes by it: `moxi install memory --set recall.max_points=3`. Give it once per

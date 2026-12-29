@@ -45,6 +45,16 @@ supervisor holds it (`moxi.units.definition`) and `launches_session`; a module r
 declarations of every unit its switch turns on here. The block (`Digest.block`) is
 rendered from the same, with each value on one printed line (`escape`).
 
+A module's timer that declares no switch has no on and off, so no turn-on (`applies`).
+What an approval covers there is the write of its unit (`writes`): the core writes such a
+timer at `moxi install MODULE --units-only` only for the person at the keyboard, and
+`enable` of the row is the same write for a run that isn't theirs. It takes the rule
+above: the person's own run writes at once, any other needs a standing approval of the
+row's digest now (`_write_digest`: that one timer's declaration), given by any of the
+ways above but the launcher's, and without one records a request and is refused. The
+approval is used once: the write ends it (`ENDED_WRITTEN`), so a later write of the same
+timer asks again. It covers that row alone, and turns no switch.
+
 What can't be read is a no: a digest that can't be made, a ledger or a message that can't
 be read never turns anything on.
 """
@@ -149,6 +159,7 @@ ENDED_DECLINED = "declined"
 ENDED_APPROVED = "approved"
 ENDED_REMOVED = "the row was removed"
 ENDED_SWITCHED = "the row's switch was changed outside moxi services since the request"
+ENDED_WRITTEN = "its unit was written"
 
 
 # --- who asks -----------------------------------------------------------------------------
@@ -260,6 +271,14 @@ def applies(row) -> bool:
     return isinstance(row, UserRow) and row.kind in ("daemon", "timer")
 
 
+def writes(row) -> bool:
+    """Whether what an approval of `row` covers is the write of its unit (module doc): a
+    module's timer that declares no switch. services' own module rows are never such a
+    row: services writes its own units."""
+    return (isinstance(row, ModuleRow) and row.kind == "timer" and row.switch is None
+            and row.module != MODULE)
+
+
 def covered(row) -> list[str]:
     """The row ids an approval of `row` stands for: a module row's every row behind the
     same switch, which one turn-on turns on together; else the row alone."""
@@ -350,6 +369,8 @@ def read_digest(row, *, decline: store.Decline | None = None) -> Digest:
     (an adopted unit the supervisor can't give, a module whose declarations fail) is
     `Digest(None, problem=...)`."""
     try:
+        if writes(row):
+            return _write_digest(row, decline)
         if isinstance(row, ModuleRow):
             return _module_digest(row, decline)
         if row.form == "adopted":
@@ -576,23 +597,46 @@ def _module_digest(row: ModuleRow, decline) -> Digest:
     for n, (ident, kind, entry) in enumerate(first + rest):
         if n == 1:
             lines.append(f"  its switch {escape(row.switch)} also turns on:")
-        lines.append(f"{escape(ident)}, {_kind_word(kind)}")
-        argv = entry.get("argv") or [entry.get("command", "?"), *(entry.get("args") or ())]
-        lines.append(_line("runs", _join(argv)))
-        if entry.get("cwd"):
-            lines.append(_line("in", entry["cwd"]))
-        if kind == "timer":
-            at, days = entry.get("at"), entry.get("days")
-            text = rows.schedule_text(SimpleNamespace(
-                every=entry.get("every"), at=tuple(at) if at else None,
-                days=tuple(days) if days else None))
-            lines.append(_line("when", text or "no schedule declared"))
-        else:
-            lines.append(_line("when", DAEMON_WHEN))
+        lines += _unit_lines(ident, kind, entry)
         if ident in drifted:
             lines += drifted[ident].lines()
     lines += _tail(decline, launches_session=False)
     return Digest(_sha(body), tuple(lines), unread=tuple(unread))
+
+
+def _unit_lines(ident: str, kind: str, entry: Mapping) -> list[str]:
+    """A module unit's lines of a block: what it is, what it runs, where and when."""
+    lines = [f"{escape(ident)}, {_kind_word(kind)}"]
+    argv = entry.get("argv") or [entry.get("command", "?"), *(entry.get("args") or ())]
+    lines.append(_line("runs", _join(argv)))
+    if entry.get("cwd"):
+        lines.append(_line("in", entry["cwd"]))
+    if kind == "timer":
+        at, days = entry.get("at"), entry.get("days")
+        text = rows.schedule_text(SimpleNamespace(
+            every=entry.get("every"), at=tuple(at) if at else None,
+            days=tuple(days) if days else None))
+        lines.append(_line("when", text or "no schedule declared"))
+    else:
+        lines.append(_line("when", DAEMON_WHEN))
+    return lines
+
+
+#: The line of a block that says what is approved is a unit's write.
+WRITE_LINE = "  it has no switch: once its unit is written, it runs as scheduled"
+
+
+def _write_digest(row: ModuleRow, decline) -> Digest:
+    """The digest and block of the write of a timer with no switch (`writes`): that one
+    timer's declaration here, and nothing of any other unit or module."""
+    entry = units.declarations(row.module).timers.get(row.name)
+    platforms = None if entry is None else entry.get("platforms")
+    if entry is None or (platforms and sys.platform not in platforms):
+        return Digest(None, problem=f"{row.id}: its module no longer declares it here")
+    body = {"form": "write", "unit": row.id, "kind": "timer", "digest": units.digest(entry)}
+    lines = [*_unit_lines(row.id, "timer", entry), WRITE_LINE,
+             *_tail(decline, launches_session=False)]
+    return Digest(_sha(body), tuple(lines))
 
 
 # --- the code and the phrase -------------------------------------------------------------
@@ -709,7 +753,8 @@ def refusal(row, block: Sequence[str], how: Sequence[str], *,
     from . import told
 
     linked = chat_linked() if chat is None else chat
-    return [f"{row.id} is not approved to turn on from here. The operator approves it once.",
+    act = "be written" if writes(row) else "turn on"
+    return [f"{row.id} is not approved to {act} from here. The operator approves it once.",
             "Put this to them exactly as it stands, block and all:",
             "",
             *block,
@@ -813,7 +858,7 @@ def message_refusal(message: dict | None, request: store.Request | None,
 def unit_digests(row) -> dict[str, str] | None:
     """A module row's digest of each unit its switch turns on here, by row id, for its
     approval's record; None for any other row, or when the declarations can't be read."""
-    if not isinstance(row, ModuleRow):
+    if not isinstance(row, ModuleRow) or writes(row):
         return None
     try:
         return {ident: units.digest(entry) for ident, _kind, entry in _module_units(row)}
@@ -1081,7 +1126,7 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
     on and off of its own. `digest` is called only when a standing approval or a decline
     needs it."""
     if not applies(row):
-        return None
+        return _write_state(row, ledger, digest) if writes(row) else None
     digest = _once(digest)
     standing = ledger.standing(row.id)
     waiting = ledger.waiting(row.id)
@@ -1116,6 +1161,25 @@ def state_of(row, ledger: store.Ledger, *, flag: bool | None, st,
     if last is not None and last.end_reason != ENDED_REMOVED:
         return State(ENDED, None, last, None, last.end_reason)
     return State(NONE)
+
+
+def _write_state(row, ledger: store.Ledger, digest: Callable[[], Digest]) -> State | None:
+    """The state of a timer with no switch (`writes`): that of its unit's write, read
+    from the ledger alone. None while nothing of it is on record, as for every row with
+    no on and off of its own."""
+    standing = ledger.standing(row.id)
+    waiting = ledger.waiting(row.id)
+    decline = ledger.decline(row.id)
+    if standing is not None:
+        value = digest().value
+        if value is not None and value != standing.digest:
+            return State(CHANGED, waiting, standing, decline, ENDED_CHANGED)
+        return State(APPROVED, waiting, standing, decline)
+    if waiting is not None:
+        return State(WAITING, waiting, None, decline)
+    if decline is not None:
+        return State(DECLINED, None, None, decline)
+    return None
 
 
 def _install_yes_state(row, ledger: store.Ledger, digest: Callable[[], Digest], waiting,
@@ -1451,6 +1515,7 @@ __all__ = [
     "WAY_PAGE",
     "WAY_TERMINAL",
     "WORDS",
+    "WRITE_LINE",
     "acted_change",
     "applies",
     "approved_lines",
@@ -1495,5 +1560,6 @@ __all__ = [
     "unit_digests",
     "ways",
     "words_of",
+    "writes",
     # keep-sorted end
 ]
