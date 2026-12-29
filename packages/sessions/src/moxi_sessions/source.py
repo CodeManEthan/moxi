@@ -953,15 +953,45 @@ def _same_archive_text(one: str | os.PathLike, two: str | os.PathLike) -> bool:
     return moxi_archives.archive_below(os.fspath(one), os.fspath(two)) == ()
 
 
+def _default_env(harness: str, env: Mapping[str, str]) -> dict[str, str] | None:
+    """`env` without the home variable of `harness`, when the harness's default folder is
+    one sessions reads beside the folder that variable names: for Claude Code and Codex,
+    while the variable is set and not empty and no root setting (`claude.projects`,
+    `codex.sessions`) names the root. None otherwise. Raises `moxi.config.ConfigError`
+    when the config file cannot be read."""
+    if harness not in (CLAUDE, CODEX):
+        return None
+    variable = harness_table.built_in()[harness].own_dir_env
+    if not env.get(variable) or _configured(harness) is not None:
+        return None
+    return {name: value for name, value in env.items() if name != variable}
+
+
+def _default_root(harness: str, env: Mapping[str, str]) -> Path | None:
+    """The root `harness` uses with its home variable unset, when sessions reads it beside
+    the one that variable names (`_default_env`), whether or not it exists; None otherwise,
+    and when no home places it. Raises `moxi.config.ConfigError` as `_default_env` does."""
+    default_env = _default_env(harness, env)
+    if default_env is None:
+        return None
+    try:
+        return root(harness, default_env)
+    except LookupError:
+        return None
+
+
 def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
               existing_only: bool = True,
               include_archives: bool = True,
               with_cut: bool = True) -> tuple[HarnessRoot, ...]:
-    """The harness's own roots, in shadowing order. Archive folders are included unless
+    """The harness's own roots, in shadowing order: the reading process's, each configured
+    account's, then the root the harness uses with its home variable unset
+    (`_default_root`) when it exists, all live. Archive folders are included unless
     `include_archives` is false. With `with_cut`, each folder of the configured cut list
     (`configured_cut`) that is none of them follows as kind `cut`, so a guard covers
     both. A cut list that can't be read adds no folder here. With `existing_only` false,
-    each Cowork root and each of sessions' own stores is given whether or not it exists."""
+    each Cowork root, each of sessions' own stores and the default root is given whether
+    or not it exists."""
     from . import archives, cloud, cowork
 
     if harness not in HARNESSES:
@@ -992,6 +1022,9 @@ def _roots_of(harness: str, env: Mapping[str, str] | None = None, *,
             else:
                 account_env[name] = value
         add(root(harness, account_env), LIVE)
+    default_root = _default_root(harness, roots_env)
+    if default_root is not None and (not existing_only or default_root.is_dir()):
+        add(default_root, LIVE)
     if harness == CLAUDE:
         cowork_roots = (cowork.cowork_dirs(env) if existing_only
                         else cowork.cowork_candidate_dirs(env))
@@ -1039,6 +1072,10 @@ def roots(harness: str, env: Mapping[str, str] | None = None) -> tuple[HarnessRo
 
     * every harness: the reading process's live root, then each configured account in the
       core `accounts` list, deduplicated by the core account path rule;
+    * `claude` and `codex`: the default folder's root (`~/.claude/projects`,
+      `~/.codex/sessions`) when it exists, live, while `CLAUDE_CONFIG_DIR` or `CODEX_HOME`
+      names another folder and no root setting (`claude.projects`, `codex.sessions`) names
+      the root, so a default folder in use is live whether or not the variable is set;
     * `claude`: each existing Cowork root when `cowork.enabled` is true, then the store of
       pulled cloud sessions (`cloud.store_root()`) when it exists;
     * `claude`, `codex` and `opencode` (`UPLOAD_PARTS`): the upload store's root for the

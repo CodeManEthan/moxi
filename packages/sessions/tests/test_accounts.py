@@ -125,6 +125,7 @@ def test_account_homes_expand_tilde_from_the_handed_env(accounts):
     assert roots(CLAUDE, env) == (
         HarnessRoot(accounts["third"] / "projects", LIVE),
         HarnessRoot(accounts["other"] / "projects", LIVE),
+        HarnessRoot(accounts["own"] / "projects", LIVE),
     )
     assert (CLAUDE, str(accounts["other"] / "projects")) in readguard.transcript_roots(env)
 

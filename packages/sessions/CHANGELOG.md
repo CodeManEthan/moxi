@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set in the shell that starts the reading
+  process, the harness's default folder (`~/.claude`, `~/.codex`) stays a live root when
+  it exists, so its sessions no longer leave the Sessions page or read as an archive.
+  The retention lines read that folder too, and `moxi sessions root` names it. A root
+  setting (`claude.projects`, `codex.sessions`) that names the root leaves it out.
 - Sessions threads show the quotes and questions carried by Comms messages.
 - Sessions has a local index for older sessions and a read-only walk per archive folder.
   Walks reuse completed reads and keep entries when a folder goes offline. `moxi doctor
