@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fleet's announcement gains its short line for the Modules page.
 - fleet's start row carries turns' row option `listed_only`, so the lead's start text
   stays on the switch of turns' `start.order` now that turns asks every other package's
   start row whether listed or not. Update fleet together with turns. A turns that does

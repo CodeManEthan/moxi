@@ -47,3 +47,7 @@ def test_a_file_past_the_check_or_unreadable_reads_as_empty():
 def test_the_announcement_names_the_check():
     assert module.CONFIG_CHECK == "moxi_fleet.settings:check"
     assert module.SETTINGS == "settings.toml"
+
+
+def test_the_announcement_gives_its_short_line():
+    assert module.SHORT_SUMMARY == "a lead session over your other agents"
