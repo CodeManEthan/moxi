@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Your own skill or agent that is in place for Grok names each project of the loadout
+  where Grok takes another file of that name first, and the file: a project's
+  `.claude/agents` file, say, which Grok can run with more tools than yours.
 - A project's skill switched off for Codex, OpenCode or Pi names the copy in your own
   shared folder (`~/.agents/skills`, for OpenCode `~/.claude/skills` too) when the
   harness still reads that one in the project.
