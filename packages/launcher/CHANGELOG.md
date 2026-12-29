@@ -9,6 +9,15 @@
 - With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
   write its handoff before the cache expires. New work makes the session eligible
   again. The setting ships off.
+- Long folder names wrap in Home's launch prompt so they fit on a phone.
+- All agents on Home starts, edits or runs again what each row names. A name several
+  presets start has a line for each preset with its own Start and Edit, a name only a
+  project preset starts goes through that preset under its own name, and a name only
+  the launch log knows has Run again on its newest launch that can run again
+  (`/api/agents` gains `again`). Edit opens the side sheet itself. Helpers get Copy,
+  Edit and New helper, and All agents gets New project preset. `All agents` always
+  stands and opens with no agent and when the agents couldn't be read. The acts are
+  links to Home's box addresses, so they need the moxi-ui released with this.
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes

@@ -20,6 +20,13 @@ the same way, else the first row of an earlier source that differs from it only 
 row's settings come from its first source, its place from the seat's own `project` or
 folder, else the agent project, else a project preset's, else its newest launch's.
 
+`again` is the launch Home's box runs again for the name: the newest one under it that the
+reader made and may make again (`pagehandlers.made_again`), over every spelling the row
+joined, or null. A row's newest launch is seldom that one: a relaunch, a resume, a fork, a
+scratch launch, a failed one, another user's and one that recorded no sources can't be run
+again. `logged` finds it in SQL (`AGAIN`), in the one query that finds each name's newest
+launch, so the read makes as many queries with 300 names as with 3.
+
 Nothing is joined, moved or rewritten on disk: each source keeps its own file. A source that
 can't be read costs its rows, and `unread` says why. Without projects there are no agent
 projects; comms is never read.
@@ -34,7 +41,7 @@ from typing import Any
 
 from moxi.config import ConfigError
 
-from . import agent_names, api, presets, store
+from . import agent_names, api, first, presets, store
 
 #: The sources, in the order a row takes its settings from.
 SEAT, PRESET, LOG, AGENT = "seat", "preset", "log", "agent"
@@ -46,7 +53,8 @@ OWN, PROJECT, WORK_DIR = "own", "project", "folder"
 
 @dataclass
 class Logged:
-    """A comms name's newest launch that did not fail."""
+    """A comms name's newest launch that did not fail, and the newest one under the name
+    that can run again: its request id and when it was made, both None for none."""
 
     name: str
     at: str
@@ -54,6 +62,8 @@ class Logged:
     harness: str
     project_key: str | None
     cwd: str
+    again: str | None = None
+    again_at: str | None = None
 
 
 @dataclass
@@ -71,6 +81,8 @@ class Agent:
     places: dict[str, tuple[str | None, str | None]] = field(default_factory=dict)
     harness: str | None = None
     logged: Logged | None = None
+    again: str | None = None
+    again_at: str = ""
     live: list[api.Running] = field(default_factory=list)
 
     def add(self, source: str) -> None:
@@ -159,13 +171,27 @@ def preset_names(preset: presets.Preset, project: Any | None) -> list[str]:
     return names
 
 
-def logged(conn: Any) -> list[Logged]:
-    """Each comms name's newest launch that did not fail, newest first: one pass over the
-    launch log, grouped by name."""
+#: `pagehandlers.made_again` in SQL, for a launch that did not fail: no relaunch, resume or
+#: fork, made by the one parameter, not in a scratch folder, its sources recorded.
+AGAIN = ("relaunch_of IS NULL AND resume_of IS NULL AND fork_of IS NULL AND actor = ?"
+         " AND json_valid(values_json)"
+         " AND json_type(values_json, '$.scratch') IS NOT 'true'"
+         " AND json_type(values_json, '$.sources') IS 'object'")
+
+
+def logged(conn: Any, by: str) -> list[Logged]:
+    """Each comms name's newest launch that did not fail, newest first, with the newest
+    under the name that `by` may run again (`AGAIN`): one query, which groups the launch
+    log by name once for each of the two."""
+    names = "identity IS NOT NULL AND identity != '' AND state != 'failed'"
     rows = conn.execute(
-        "SELECT identity, MAX(created_at), request_id, harness, project_key, cwd"
-        " FROM launches WHERE identity IS NOT NULL AND identity != ''"
-        " AND state != 'failed' GROUP BY identity").fetchall()
+        "SELECT newest.identity, newest.at, newest.request_id, newest.harness,"
+        " newest.project_key, newest.cwd, again.request_id, again.at FROM"
+        " (SELECT identity, MAX(created_at) AS at, request_id, harness, project_key, cwd"
+        f" FROM launches WHERE {names} GROUP BY identity) AS newest"
+        " LEFT JOIN (SELECT identity, MAX(created_at) AS at, request_id"
+        f" FROM launches WHERE {names} AND {AGAIN} GROUP BY identity) AS again"
+        " ON again.identity = newest.identity", (by,)).fetchall()
     found = [Logged(*row) for row in rows]
     found.sort(key=lambda one: one.at, reverse=True)
     return found
@@ -202,6 +228,8 @@ def gather(found: presets.Presets | None, launches: Iterable[Logged],
             row.logged = launch
             row.placed(LOG, launch.project_key, launch.cwd)
             row.harness = row.harness or launch.harness
+        if launch.again is not None and (launch.again_at or "") > row.again_at:
+            row.again, row.again_at = launch.again, launch.again_at or ""
     for project in projects or ():
         if project.kind == agent_names.AGENT_KIND:
             rows.take(str(project.key), AGENT).placed(AGENT, str(project.key), None)
@@ -250,6 +278,7 @@ def as_json(row: Agent, projects: Mapping[str, Any] | None) -> dict[str, Any]:
         "last_started": _last(row) or None,
         "last_request": (newest.request_id if newest is not None
                          else row.logged.request_id if row.logged is not None else None),
+        "again": row.again,
     }
 
 
@@ -295,7 +324,7 @@ def read(limit: int = LOG_SHOWN) -> dict[str, Any]:
     try:
         with store.reading(timeout=1.0) as conn:
             if conn is not None:
-                launches = logged(conn)
+                launches = logged(conn, first.actor())
         live = api.running(timeout_s=1.0)
     except store.Busy:
         problems.append("the launch log is busy")
