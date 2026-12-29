@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
+  where it waited 10. The same 3 minutes holds it after a client's use of the session,
+  at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes
+  is as before, and so is the hour such a session waits for quiet.
 - Grok's shell commands use their own folder trust when they start another Grok.
   If Moxi can't safely merge your shell exclusions for the launch, it says why.
 - Local launches with `writing_skill` ask agents to read the applicable rules before

@@ -2504,7 +2504,7 @@ person first. `relaunch.after_update` (on) is read when a session is launched; o
 launch carries no line, and a running session goes on as it was launched.
 
 A self relaunch whose session reads old (turns' `session` answer carries `code`) records
-`old-code` and waits longer: a person's turn or a client's use of the session holds it 10
+`old-code` and waits longer: a person's turn or a client's use of the session holds it 3
 minutes, and it waits up to an hour for quiet, unless `relaunch.person_s` or
 `relaunch.wait_s` is longer. Such a run that ends before the exit tells the session
 nothing, since a message would wake it with its cache perhaps cold: the session is left as
