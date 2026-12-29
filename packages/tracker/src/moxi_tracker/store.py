@@ -38,6 +38,34 @@ _SCHEMA = (
         checked REAL NOT NULL
     );
     """,
+    """
+    CREATE TABLE lookup_key (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        provider TEXT NOT NULL,
+        server TEXT NOT NULL,
+        secret TEXT,
+        given REAL NOT NULL
+    );
+    CREATE TABLE lookup_answers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        accuracy_m REAL NOT NULL,
+        looked_up REAL NOT NULL,
+        provider TEXT NOT NULL,
+        address TEXT,
+        name TEXT,
+        relation TEXT,
+        kind TEXT,
+        distance_m REAL,
+        credit TEXT NOT NULL
+    );
+    CREATE TABLE lookup_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at REAL NOT NULL,
+        failed INTEGER NOT NULL DEFAULT 0
+    );
+    """,
 )
 
 

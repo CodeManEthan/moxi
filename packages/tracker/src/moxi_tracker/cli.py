@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sqlite3
 import sys
 import time
+import warnings
 from collections.abc import Sequence
 
 from moxi import exit as codes
@@ -14,7 +16,7 @@ from moxi import store as sqlite_store
 from moxi import times
 from moxi.config import ConfigError
 
-from . import access, answers, removal, reports, settings, store, views
+from . import access, answers, lookup, providers, removal, reports, settings, store, views
 from .module import SUMMARY
 
 
@@ -48,11 +50,32 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
     place_remove.add_argument("name")
     _removal_flags(place_remove)
 
-    _read_flags(commands.add_parser("now", help="Show the latest facts"))
+    now = commands.add_parser("now", help="Show the latest facts")
+    _address_flag(now)
+    _read_flags(now)
     history = commands.add_parser("history", help="List changes in the facts")
     history.add_argument("--since", type=_time)
     history.add_argument("--until", type=_time)
+    _address_flag(history)
+    history.add_argument("--lookup", action="store_true",
+                         help=f"With --address, ask the map service about up to "
+                              f"{lookup.HISTORY_MAX} stops that have no stored address")
     _read_flags(history)
+    look = commands.add_parser(
+        "lookup", help="Give the address lookup its key, and list or remove stored addresses")
+    look_commands = look.add_subparsers(dest="lookup_command", required=True)
+    look_key = look_commands.add_parser(
+        "key", help="Type your map service key at your own terminal. It is never shown")
+    key_change = look_key.add_mutually_exclusive_group()
+    key_change.add_argument("--none", action="store_true", dest="no_key",
+                            help="Record that your Nominatim server needs no key")
+    key_change.add_argument("--remove", action="store_true", help="Remove the stored key")
+    _read_flags(look_commands.add_parser("list", help="List stored addresses"))
+    look_remove = look_commands.add_parser("remove", help="Remove stored addresses")
+    look_select = look_remove.add_mutually_exclusive_group(required=True)
+    look_select.add_argument("answer_id", metavar="ID", nargs="?", type=int)
+    look_select.add_argument("--all", action="store_true", help="Remove every stored address")
+    _removal_flags(look_remove)
     report = commands.add_parser("report", help="List or remove stored reports")
     report_commands = report.add_subparsers(dest="report_command", required=True)
     report_list = report_commands.add_parser("list", help="List stored reports and their senders")
@@ -85,6 +108,12 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
             if args.report_command == "remove":
                 return _remove_reports(args, caller.caller)
             return _list_reports(args)
+        if args.command == "lookup":
+            if args.lookup_command == "key":
+                return _lookup_key(args, caller.caller)
+            if args.lookup_command == "remove":
+                return _remove_lookups(args, caller.caller)
+            return _list_lookups(args)
     except removal.Withheld as exc:
         label = "refused: " if exc.exit_code == codes.REFUSED else ""
         print(f"{prog}: {label}{' '.join(str(exc).splitlines())}", file=sys.stderr)
@@ -99,6 +128,11 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
 def _read_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--coordinates", action="store_true", help="Include coordinates")
     parser.add_argument("--json", action="store_true", help="Write JSON")
+
+
+def _address_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--address", action="store_true",
+                        help="Include the address of a stop at a place with no name")
 
 
 def _removal_flags(parser: argparse.ArgumentParser) -> None:
@@ -180,19 +214,34 @@ def _read_facts(args: argparse.Namespace) -> int:
     with store.reading() as conn:
         stored = store.read_reports(conn)
         places = store.read_places(conn)
+        kept = lookup.read_answers(conn) if args.address else []
+    now = time.time()
     if args.command == "now":
         latest = answers.replay(stored, places, limits)
-        now = time.time()
         facts = {name: views.fact_view(name, fact, places, now=now,
                                       limit_s=limits[f"{name}_stale_after_s"],
                                       coordinates=args.coordinates)
                  for name, fact in latest.facts.items()}
-        lines = [] if args.json else [f"{name:9} {views.fact_line(name, data)}"
-                                     for name, data in facts.items()]
+        place = latest.facts["place"]
+        elsewhere = place is not None and place.value is answers.Location.ELSEWHERE
+        hint = None
+        if elsewhere and args.address:
+            _add_now_address(facts["place"], latest, stored, places, limits, kept, now=now)
+        elif elsewhere and limits["lookup.enabled"] and not facts["place"]["stale"]:
+            hint = "--address gives its address"
+        lines = []
+        for name, data in ({} if args.json else facts).items():
+            lines.append(f"{name:9} {views.fact_line(name, data)}")
+            if name == "place" and (under := views.address_line(data) or hint):
+                lines.append(f"{'':9} {under}")
         return views.show(facts, lines, as_json=args.json)
     if args.since is not None and args.until is not None and args.since > args.until:
         raise ValueError("--since must be at or before --until")
+    if args.lookup and not args.address:
+        raise ValueError("--lookup needs --address")
     latest = answers.replay(stored, places, limits, until=args.until)
+    stays = lookup.stops(stored, places, limits, until=args.until) if args.address else {}
+    asking = _Asking(limits, kept, now=now, may_ask=args.lookup)
     rows = []
     lines = []
     for change in latest.changes:
@@ -202,10 +251,127 @@ def _read_facts(args: argparse.Namespace) -> int:
         name = change.name
         fact = views.fact_view(name, change.fact, places, now=at,
                                limit_s=limits[f"{name}_stale_after_s"], coordinates=args.coordinates)
+        if args.address and name == "place" and change.fact.value is answers.Location.ELSEWHERE:
+            if not limits["lookup.enabled"]:
+                fact["no_address"] = "the address lookup is off"
+            else:
+                fact["stops"] = [asking.stop(stop) for stop in stays.get(at, ())]
         rows.append({"at": at, "fact": name, **fact})
         if not args.json:
             lines.append(f"{times.moment(at, show_seconds=True)}  {name:9} {views.fact_line(name, fact)}")
+            if under := views.address_line(fact):
+                lines.append(f"    {under}")
+            lines.extend(f"    {line}" for line in views.stop_lines(fact))
     return views.show(rows, lines or ["No changes in that span"], as_json=args.json)
+
+
+def _add_now_address(data: dict, latest: answers.Answer, stored: list, places: dict,
+                     limits, kept: list, *, now: float) -> None:
+    """Give the current place its address when the newest fix shows a stop there."""
+    if not limits["lookup.enabled"]:
+        data["no_address"] = "the address lookup is off"
+        return
+    fixes = sorted((fix for item in stored
+                    if (fix := answers.usable_fix(item, limits["accuracy_max_m"]))),
+                   key=lambda fix: (fix.at, fix.report_id))
+    fix = latest.newest_fix
+    positioned = [place for place in places.values() if place.position is not None]
+    why = lookup.judge(fix, fixes[:-1], latest.facts["place"], latest.facts["driving"],
+                       positioned, limits, now=now)
+    answer = None
+    if why is None:
+        answer = lookup.fitting(kept, fix, now=now)
+        if answer is None:
+            answer, why = lookup.ask(fix, limits, now=now)
+    if answer is not None:
+        data["address"] = lookup.describe(answer, fix, now=now)
+    else:
+        data["no_address"] = why
+
+
+class _Asking:
+    """Give history's stops their addresses: a stored one, or with `may_ask` the map
+    service's, for a bounded number of stops and until one call gives none."""
+
+    def __init__(self, limits, kept: list, *, now: float, may_ask: bool):
+        self.limits = limits
+        self.kept = kept
+        self.now = now
+        self.may_ask = may_ask
+        self.asked = 0
+        self.halted: str | None = None
+
+    def stop(self, stop: lookup.Stop) -> dict:
+        fix = stop.fix
+        data = {"since": stop.since, "until": fix.at}
+        answer = lookup.fitting(self.kept, fix, now=self.now)
+        why = "not looked up. Add --lookup" if not self.may_ask else self.halted
+        if answer is None and why is None:
+            if self.asked >= lookup.HISTORY_MAX:
+                why = f"not looked up. One call looks up {lookup.HISTORY_MAX} stops"
+            else:
+                self.asked += 1
+                answer, why = lookup.ask(fix, self.limits, now=self.now)
+                if answer is None:
+                    self.halted = why
+                else:
+                    self.kept.append(answer)
+        answer = answer or lookup.fitting(self.kept, fix)
+        if answer is not None:
+            data["address"] = lookup.describe(answer, fix, now=self.now)
+        else:
+            data["no_address"] = why
+        return data
+
+
+def _list_lookups(args: argparse.Namespace) -> int:
+    with store.reading() as conn:
+        kept = lookup.read_answers(conn)
+    rows = [views.lookup_view(answer, coordinates=args.coordinates) for answer in kept]
+    lines = [views.lookup_line(row) for row in rows] if not args.json else []
+    return views.show(rows, lines or ["No stored addresses"], as_json=args.json)
+
+
+def _remove_lookups(args: argparse.Namespace, caller: access.Caller) -> int:
+    selector = "--all" if args.answer_id is None else str(args.answer_id)
+    change = removal.Removal(("lookup", "remove", selector), lookup_id=args.answer_id,
+                             lookups=True)
+    count = removal.run(change, caller, args.request)
+    noun = "stored address" if count == 1 else "stored addresses"
+    return views.show({"removed": count}, [f"Removed {count} {noun}"], as_json=args.json)
+
+
+def _lookup_key(args: argparse.Namespace, caller: access.Caller) -> int:
+    """Take the lookup's key from the person's own hands, or record that there is none."""
+    if caller is access.Caller.SWITCHED_ON:
+        raise removal.Withheld("only the person gives the lookup its key. Ask them to run "
+                               f"at their own terminal: {lookup.KEY_COMMAND}")
+    if caller is not access.Caller.PERSON:
+        raise removal.Withheld(f"run at your own terminal: {lookup.KEY_COMMAND}")
+    if args.remove:
+        print("Removed the lookup's key" if lookup.remove_key() else "No key was stored")
+        return codes.OK
+    config = settings.current()
+    provider = config["lookup.provider"]
+    server = providers.server(provider, config["lookup.url"])
+    where = f"{provider} at {providers.host(server)}"
+    if args.no_key:
+        if provider != providers.NOMINATIM:
+            raise ValueError(f"the {provider} provider needs a key")
+        lookup.keep_key(provider, server, None, now=time.time())
+        print(f"Recorded that {where} needs no key")
+        return codes.OK
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            secret = getpass.getpass(f"Key for {where} (not shown): ").strip()
+        except (EOFError, getpass.GetPassWarning):
+            raise ValueError("this terminal cannot take a key without showing it") from None
+    if not secret or not secret.isprintable() or any(char.isspace() for char in secret):
+        raise ValueError("a key is one word. Nothing was kept")
+    lookup.keep_key(provider, server, secret, now=time.time())
+    print(f"Kept the key for {where}")
+    return codes.OK
 
 
 def _list_reports(args: argparse.Namespace) -> int:
