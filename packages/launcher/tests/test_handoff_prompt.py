@@ -70,7 +70,8 @@ def own_handoffs(monkeypatch, tmp_path):
     notes is not installed, so the launcher keeps the handoffs in its own folder."""
     monkeypatch.setattr(catalog, "slots_here", lambda: True)
     monkeypatch.setattr(catalog, "cache_timed", lambda: ("claude", "opencode", "codex"))
-    monkeypatch.setattr(presets, "_host_installed", lambda: True)
+    monkeypatch.setattr(presets, "codex_host", lambda: str(tmp_path / "moxi-turns-codex-host"))
+    monkeypatch.setattr(presets, "codex_host_refusal", lambda: None)
     monkeypatch.setattr(presets, "_opencode_host_installed", lambda: True)
     monkeypatch.setattr(presets, "unix_sockets", lambda: True)
     real = modules.available
