@@ -1,0 +1,42 @@
+{
+  "tip": "f8d8d455ffa5a3d0023fb992a663b432f25b85a9",
+  "base": "838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "command": "uv run --locked moxi-dev check --base 838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "exit": 124,
+  "packages": {
+    "turns": "passed",
+    "launcher": "passed",
+    "fleet": "passed",
+    "sessions": "passed",
+    "cache": "passed",
+    "comms": "passed",
+    "usage": "passed",
+    "services": "passed",
+    "notes": "passed",
+    "loadout": "passed",
+    "rounds": "passed",
+    "memory": "passed",
+    "directories": "passed",
+    "cloud": "failed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "turns": 44,
+    "launcher": 10,
+    "fleet": 0,
+    "sessions": 1,
+    "cache": 8,
+    "comms": 8,
+    "usage": 0,
+    "services": 0,
+    "notes": 0,
+    "loadout": 1,
+    "rounds": 5,
+    "memory": 0,
+    "directories": 0
+  },
+  "duration_s": 3687,
+  "notes": "The 3600 s bound cut the check (SIGINT) during the cloud suite, after 13 suites passed with no test failures; no summary line was printed, so cloud's suite was cut and any packages after it never ran. Static steps passed. git 2.43.0 (git-core PPA blocked); Chromium linked 1243->1248, browser tests ran; npm ci ok."
+}
