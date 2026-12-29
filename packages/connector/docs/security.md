@@ -803,12 +803,17 @@ note's path, so you can see afterwards which notes a chat opened; `handoff` adds
 of the handoff it filed, so you can see each one a chat filed; a saved `facilitate` call
 adds `facilitate`, `on` or `off`, and a row whose answer carried the facilitate reminder
 adds `reminded: true`, neither with the reminder's text; no row holds the words
-searched for, the text read or a session id. No row holds a token, a code, an
+searched for, the text read or a session id. A tool call whose answer was a refusal has
+the answer's code as `refusal` on its row, whichever tool gave it. A call whose token was
+refused, though it belongs to a sign-in or key the grants file still holds, has that
+grant's id as `refused_grant` and the cause as `refused_why` (`revoked`, `ended`, `stale`
+or `expired`, the first that holds), and its `grant` stays empty: nobody was let in. No row holds a token, a code, an
 `Authorization` header, a query string, a request or answer body, or a message body: the
 writer refuses those fields. Every row a caller without a token can cause is
 collapsed: past 10 a minute of one route and status (every request without a valid grant,
 metadata fetches and page loads among them) and past 10 registrations a minute, the rest
-of the minute is one row with a count, so a flood can't fill the disk.
+of the minute is one row with a count, so a flood can't fill the disk. Calls refused
+under a known grant are counted apart from a stranger's, one count for each cause.
 
 ## Processes of your own user
 

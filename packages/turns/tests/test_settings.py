@@ -23,7 +23,7 @@ GROUPS = {
     "Codex": ["codex.program", "codex.ready_wait_s"],
 }
 #: The keys with no sub-head, in the order More names them.
-LOOSE = ["start.limit_chars", "claude.endpoint", "run_limit.warn_percent",
+LOOSE = ["start.limit_chars", "start.left_out", "claude.endpoint", "run_limit.warn_percent",
          "run_limit.warning_text", "prompt.own_origins", "question_mode.prose_words"]
 
 

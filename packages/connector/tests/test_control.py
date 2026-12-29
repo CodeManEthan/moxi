@@ -43,11 +43,28 @@ def test_status_tells_the_origin_the_port_and_the_providers(make_host, fake):
         assert {p["module"]: p["state"] for p in got["providers"]} == {
             "demo": "started", "other": "started"}
         assert got["clashes"] == {"echo": ["demo", "other"]}
-        assert got["tools"] == [{"name": "facilitate", "provider": "connector"}]
+        assert got["tools"] == [{"name": "facilitate", "provider": "connector",
+                                 "title": None}]
         assert ["demo bound", "ok", "the fake is up"] in got["rows"]
         assert ["tool echo", "fail", "declared by demo and other; served by neither"] \
             in got["rows"]
         assert got["gates"] == ["demo"]
+
+
+def test_status_gives_each_served_tool_its_title_or_none(make_host, fake):
+    from moxi_connector.provider import Result, Tool
+
+    async def fine(args, ctx):
+        return Result("fine")
+
+    host = started_host(make_host, providers={"demo": provider(
+        fake, echo_tool(fake), Tool("named", "x", {}, fine, title="A named tool"))})
+    with Running(host, ORIGIN):
+        got = checks.ask("status")
+    assert [t for t in got["tools"] if t["provider"] == "demo"] == [
+        {"name": "echo", "provider": "demo", "title": None},
+        {"name": "named", "provider": "demo", "title": "A named tool"}]
+    assert all(set(t) == {"name", "provider", "title"} for t in got["tools"])
 
 
 def test_status_with_no_origin_names_none(make_host):

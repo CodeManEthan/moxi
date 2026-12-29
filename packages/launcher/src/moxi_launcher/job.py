@@ -1683,12 +1683,26 @@ class CompactJob(RelaunchJob):
 JOBS: dict[str, type[RelaunchJob]] = {"relaunch": RelaunchJob, "repair": RepairJob,
                                       "compact": CompactJob}
 #: The outcomes a job exits 0 with.
-DONE = ("relaunched", "cleared", "compacted", "nudged")
+DONE = (
+    "cleared",
+    "compacted",
+    "nudged",
+    "prompted",
+    "relaunched",
+)
 
 #: The classes an expiry or keep-warm ask's verdict falls in (`ask_class`).
 ACT, BLOCK, FAULT, QUIET = "act", "block", "fault", "quiet"
 #: The outcomes of an ask that acted, or tried to.
-ACT_OUTCOMES = ("nudged", "cleared", "compacted", "failed", "unconfirmed", "error")
+ACT_OUTCOMES = (
+    "cleared",
+    "compacted",
+    "error",
+    "failed",
+    "nudged",
+    "prompted",
+    "unconfirmed",
+)
 #: The words an ask with no outcome ends quietly with, each resting on reads that
 #: succeeded and say there is nothing to do now: the launch log and turns (no launch holds
 #: the session), the launch row (its act is off), turns (the session ended), the launch's
@@ -1728,8 +1742,7 @@ def ask_writes(verdict: Any, *, quiet_lines: Callable[[], bool]) -> bool:
 
 
 def ask_exit(verdict: Any) -> int:
-    """An ask's exit status: 0 for a quiet end and for `nudged`, `cleared` and
-    `compacted`; 1 for every other end, faults included."""
+    """An ask's exit status: 0 for a quiet end or a successful act, else 1."""
     return 0 if ask_class(verdict) == QUIET or verdict.outcome in DONE else 1
 
 
@@ -2050,8 +2063,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.kind in ASKS:
         from . import keepwarm, recycle
 
-        asked = recycle.ask_expiry if args.kind == "expiry" else keepwarm.ask
-        verdict = asked(args.arg)
+        verdict = (recycle.ask_expiry(args.arg, from_timer=True) if args.kind == "expiry"
+                   else keepwarm.ask(args.arg))
         if ask_writes(verdict, quiet_lines=quiet_lines_on):
             print(f"session {args.arg}: {verdict.line}", flush=True)
         return ask_exit(verdict)

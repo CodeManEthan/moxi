@@ -214,14 +214,20 @@ had in 10 s, or the server isn't answering yet.
 | `wezterm` | `wezterm` | the WezTerm binary on native Windows. `moxi install slots` writes the absolute path it found here; an absolute path you set is kept. Ignored on Linux, macOS and WSL2 |
 | `wezterm_mux_server` | empty | the `wezterm-mux-server.exe` beside the WezTerm binary on native Windows, recorded by `moxi install slots`; the slots server starts only this path. Ignored on Linux, macOS and WSL2 |
 | `windows_shell` | empty | optional absolute executable path for the home shell on native Windows. Empty uses `COMSPEC`, then `cmd.exe`. Ignored on Linux, macOS and WSL2 |
-| `memory.pane_swap_mib` | 0 | in MiB. Above 0, every pane slots makes runs in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax; Linux with a systemd user manager only, and elsewhere a launch is refused, saying why. 0 runs panes as before |
-| `memory.pane_max_mib` | 0 | in MiB, that scope's MemoryMax: past it the kernel ends the pane's largest process. 0 sets none |
+| `memory.pane_swap_mib` | 0 | in MiB. On Linux with a systemd user manager, above 0 puts each pane slots makes in a job scope of its own (`moxi-pane-*.scope` in `moxi-sessions.slice`) with this MemorySwapMax. Windows slot runs ignore this setting and use `memory.pane_max_mib` for the job limit. A positive swap setting makes macOS, Linux without a systemd user manager, and Windows detached jobs refuse the launch and say why |
+| `memory.pane_max_mib` | 0 | in MiB, the Linux scope's MemoryMax or the memory limit of a native Windows slot's job. 0 sets none |
 
-`moxi doctor slots` suggests pane memory and swap limits on computers that can
-enforce them and explains how a capped session can affect the queue's memory gate.
-On native Windows it reports that slots cannot limit a pane.
+`moxi doctor slots` suggests the limits your computer can enforce and explains how
+a capped session can affect the queue's memory gate.
 
-For a capped run, slots records the pane's scope, cgroup, start time and process ID.
+On native Windows, a positive `memory.pane_max_mib` caps the slot's run in a Job
+Object. The limit applies to the agent and its descendants together. Tabs you open
+yourself run outside that job. Windows ends the whole session at the limit, and
+`moxi slots show N` gives the limit and the setting. If the worker can't create
+the limit, it reports the problem and starts without a limit when
+`memory_cap.required` is off. With that policy on, it refuses the start.
+
+For a capped Linux run, slots records the pane's scope, cgroup, start time and process ID.
 When the journal shows that the pane's own process reached its limit,
 `moxi slots show N` names `memory.pane_max_mib` and gives the limit the pane started with.
 A record for the pane's process at a group or machine limit, or a systemd-oomd record
@@ -281,8 +287,7 @@ the ordinary end status.
   is refused `no-slot`, as `read_screen` refuses it. Interface 2 adds it.
 - Errors are `SlotsError`s: `Refused` (with a `reason` word from `REASONS`, including
   `batch-argv`), `TryAgain`, `TmuxError`, `RegistryError`, `UsageError`, and
-  `PaneCapError` when a launch's pane cap is on and can't be made, or is required by the
-  core's `memory_cap.required` and absent.
+  `PaneCapError` when a pane cap prevents the start.
 
 Every call reaches the server through the private runtime directory under `MOXI_HOME`, so
 a caller gets a server of its own by setting `MOXI_HOME`.

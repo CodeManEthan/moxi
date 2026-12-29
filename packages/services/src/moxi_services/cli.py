@@ -62,7 +62,9 @@ turn-on acts at once and records an approval of the row as it then stands. Any o
 turn-on goes through only on a standing approval of the row as it is now; without one it
 records a request, prints the block and a two-word code with the ways to approve that
 work here, and exits 3 (an `add` adds the row off first). Once the operator approved it,
-the same command goes through. `approve` and `decline` are for the operator alone, each
+the same command goes through. `enable` of a module's timer with no switch whose unit is
+not written as declared is the write of that unit, by the same rule; its approval is used
+by one write. `approve` and `decline` are for the operator alone, each
 after a typed answer; from any other run they exit 3 with nothing asked or written.
 `revoke` ends an approval or a waiting request and leaves the row as it is. `enable ID
 --approved comms:<id>` takes one ID and reads that comms message as the approval: it

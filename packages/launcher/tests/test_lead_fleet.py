@@ -88,8 +88,9 @@ def test_the_whole_lead_text_goes_between_identity_and_own_instructions(
     preview = start_count.preview_request(turns, request, launch)
     event = SimpleNamespace(env=preview.env)
     [listener_entry] = modules.extensions("moxi.turns.listeners", module="fleet")
-    [((event_name,), target)] = listener_entry.load().LISTENERS
+    [((event_name,), target, options)] = listener_entry.load().LISTENERS
     assert event_name == "start"
+    assert options == {"listed_only": True}
     module_name, handler_name = target.split(":")
     answer = getattr(import_module(module_name), handler_name)
     [preview_entry] = modules.extensions("moxi.turns.start_previews", module="fleet")

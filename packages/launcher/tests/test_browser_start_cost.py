@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 
 import pytest
@@ -13,6 +14,7 @@ TEXTS = "**/m/launcher/api/start-texts"
 COUNT = "**/m/launcher/api/start-count"
 COMPONENT = "moxi-launcher-start-cost"
 LAUNCH = {"launch": {"values": {"identity": "planner"}}, "own_folder": True}
+HELD_TIMEOUT_S = 30
 
 
 def _name(key, label, fixed=None):
@@ -85,15 +87,54 @@ def _opened(ui_contexts, *, names=None, answer=None):
     return page
 
 
+class _Held:
+    """The requests a page sent to one URL that wait for their answer.
+
+    Playwright shows a request to `expect_request` before it hands the request's route to
+    the handler, so a seen request may not be held yet. Both reads here wait until the
+    handler has stored a route: the handler sets the event the wait sleeps on, and the
+    wait runs on Playwright's own loop, which is what lets the handler run meanwhile.
+    """
+
+    def __init__(self, page, url):
+        self._page = page
+        self._url = url
+        self._routes = []
+        self._stored = asyncio.Event()
+        page.route(url, self._store)
+
+    def _store(self, route):
+        self._routes.append(route)
+        self._stored.set()
+
+    def routes(self):
+        """Every held route, oldest first, once at least one is held."""
+        async def stored():
+            try:
+                await asyncio.wait_for(self._stored.wait(), HELD_TIMEOUT_S)
+            except TimeoutError:
+                raise AssertionError(f"no request to {self._url} was held in {HELD_TIMEOUT_S} s") from None
+
+        self._page._sync(stored())  # noqa: SLF001 -- the sync API has no public wait on Python's own event
+        return list(self._routes)
+
+    def take(self):
+        """The oldest held route, once it is held; it is held no longer."""
+        route = self.routes()[0]
+        self._routes.remove(route)
+        if not self._routes:
+            self._stored.clear()
+        return route
+
+
 def test_start_cost_shows_counting_while_the_first_names_read_is_out(ui_contexts):
     page = ui_contexts().pages[0]
-    held = []
-    page.route(TEXTS, lambda route: held.append(route))
+    held = _Held(page, TEXTS)
     with page.expect_request(TEXTS):
         part = _mount(page)
     expect(part.get_by_role("status")).to_have_text("counting", timeout=5000)
     expect(part.get_by_role("switch")).to_have_count(0)
-    held.pop().fulfill(json=_texts())
+    held.take().fulfill(json=_texts())
 
 
 def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_contexts):
@@ -113,9 +154,7 @@ def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_context
         new MutationObserver(() => window.totals.push(status.textContent.trim()))
           .observe(status, { childList: true, subtree: true, characterData: true });
       }""")
-    names, counts = [], []
-    page.route(TEXTS, lambda route: names.append(route))
-    page.route(COUNT, lambda route: counts.append(route))
+    names, counts = _Held(page, TEXTS), _Held(page, COUNT)
     reconnect = """cost => {
         const parent = cost.parentElement;
         cost.remove();
@@ -135,7 +174,7 @@ def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_context
     assert page.evaluate("window.switchLists") == [[]]
 
     with page.expect_request(COUNT) as asked:
-        names.pop().fulfill(json=_texts(off=["notes"], names=[_name("fleet", "Fleet"), NAMES[1], NAMES[0]]))
+        names.take().fulfill(json=_texts(off=["notes"], names=[_name("fleet", "Fleet"), NAMES[1], NAMES[0]]))
     assert asked.value.post_data_json == {**LAUNCH, "off": []}
     expect(status).to_have_text("About 830 tokens from Moxi")
     expect(figure).to_have_text("about 65 tokens")
@@ -143,7 +182,7 @@ def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_context
     expect(notes).to_be_checked()
     expect(part.locator(".row .name")).to_have_text(["Memory", "Notes", "Comms' tools", "Fleet"])
     expect(part.locator("[data-row=fleet] .figure")).to_have_text("counting")
-    counts.pop().fulfill(json=_count(174, rows=[
+    counts.take().fulfill(json=_count(174, rows=[
         _row("fleet", "Fleet", 40),
         _row("notes", "Notes", 42),
         _row("memory", "Memory", 67),
@@ -157,7 +196,7 @@ def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_context
 
     with page.expect_request(TEXTS):
         element.evaluate(reconnect)
-    names.pop().fulfill(json=_texts(state="error", why="failed"))
+    names.take().fulfill(json=_texts(state="error", why="failed"))
     expect(part.get_by_text("Moxi couldn't read what is added at its start. The agent takes your defaults.")).to_be_visible()
     expect(part.get_by_role("button", name="Try again")).to_be_visible()
     expect(part.get_by_role("status")).to_be_hidden()
@@ -167,14 +206,13 @@ def test_start_cost_keeps_figures_and_defaults_when_it_connects_again(ui_context
 
 def test_start_cost_keeps_the_switch_and_announces_only_the_last_of_three_presses(ui_contexts):
     page = _opened(ui_contexts)
-    held = []
-    page.route(COUNT, lambda route: held.append(route))
+    held = _Held(page, COUNT)
     with page.expect_request(COUNT):
         part = _mount(page)
     status = part.get_by_role("status")
     expect(status).to_have_text("counting")
-    assert len(held) == 1
-    held.pop().fulfill(json=_count())
+    assert len(held.routes()) == 1
+    held.take().fulfill(json=_count())
     expect(status).to_have_text("About 830 tokens from Moxi")
     memory = part.get_by_role("switch", name="Memory")
     expect(memory).to_have_accessible_description("about 65 tokens grows to about 250")
@@ -200,14 +238,14 @@ def test_start_cost_keeps_the_switch_and_announces_only_the_last_of_three_presse
     page.keyboard.press("Space")
     expect(memory).not_to_be_checked()
     assert page.evaluate("window.switchLists") == [["memory"], None, ["memory"]]
-    assert len(held) == 1
-    assert held[0].request.post_data_json == {**LAUNCH, "off": ["memory"], "count": "first-count"}
+    [route] = held.routes()
+    assert route.request.post_data_json == {**LAUNCH, "off": ["memory"], "count": "first-count"}
 
     with page.expect_request(COUNT):
-        held.pop().fulfill(json=_count(800))
+        held.take().fulfill(json=_count(800))
     expect(status).to_have_text("About 830 tokens from Moxi")
-    assert len(held) == 1
-    held.pop().fulfill(json=_count(765, rows=[
+    assert len(held.routes()) == 1
+    held.take().fulfill(json=_count(765, rows=[
         _row("notes", "Notes", 42),
         _row("memory", "Memory", None, is_off=True, about="it won't read your memory"),
     ]))
@@ -219,14 +257,13 @@ def test_start_cost_keeps_the_switch_and_announces_only_the_last_of_three_presse
 
 def test_start_cost_moves_focus_to_the_next_switch_when_the_focused_row_goes(ui_contexts):
     page = _opened(ui_contexts)
-    held = []
-    page.route(COUNT, lambda route: held.append(route))
+    held = _Held(page, COUNT)
     with page.expect_request(COUNT):
         part = _mount(page)
     memory = part.get_by_role("switch", name="Memory")
     expect(memory).to_be_visible()
     memory.focus()
-    held.pop().fulfill(json=_count(rows=[_row("notes", "Notes", 42), _row("fleet", "Fleet", 50)]))
+    held.take().fulfill(json=_count(rows=[_row("notes", "Notes", 42), _row("fleet", "Fleet", 50)]))
     expect(memory).to_have_count(0)
     expect(part.get_by_role("switch", name="Notes")).to_be_focused()
     assert part.get_by_role("switch").evaluate_all("rows => rows.map(row => row.getAttribute('label'))") == [
