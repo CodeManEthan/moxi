@@ -1,12 +1,18 @@
 // The rounds section: a sentence, a row of boxes for each round with a build left, and two
 // shared lines under them. The open part of a row is the page's, passed in as `body`.
+//
+// A row's header line is its button, which opens and closes the row, and after it ui's
+// `<moxi-ui-pin>`, which pins the round and does not open or close the row. The control
+// keeps its room whether its word shows or not, so nothing in the line moves when it
+// does; `Pin` shows while the line is hovered or holds the focus. A round that can't be
+// read has neither.
 
 import { css, html, nothing } from "lit";
 import type { TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 
-import { doneLine, type BoxesView, type PlanRow, type SharedName } from "./boxes-model.ts";
+import { doneLine, PIN_KIND, type BoxesView, type PlanRow, type SharedName } from "./boxes-model.ts";
 import { ALL_PROJECTS, UNREADABLE_LEAD, unreadableWords } from "./model.ts";
 import type { SessionLink } from "./model.ts";
 
@@ -57,7 +63,7 @@ function rowButton(row: PlanRow, hands: BoxHands): TemplateResult {
     ${row.boxes.length ? boxesOf(row) : nothing}
     <span class="leftw">${row.boxes.length === 0 ? "" : row.left === 0 ? "all done" : `${row.left} left`}</span>
     <span class="caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
-  </button></h3>`;
+  </button><moxi-ui-pin kind=${PIN_KIND} key=${row.pin.key} label=${row.pin.label}></moxi-ui-pin></h3>`;
 }
 
 function notes(row: PlanRow): TemplateResult {
@@ -146,9 +152,14 @@ export const BOX_STYLES = css`
   .roundrow > h3.span, .doorhead, .unrow { max-width: var(--row-room); }
   .door { display: grid; grid-template-columns: subgrid; padding: 0 0 8px; }
   .door .onhold, .door .stall { margin: 0; flex-basis: 100%; }
-  .rowbtn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; width: 100%;
+  .roundrow > h3.span { display: flex; align-items: flex-start; }
+  .rowbtn { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; flex: 1 1 auto; min-width: 0;
             background: none; border: 0; padding: 8px 10px; cursor: pointer; text-align: left; color: inherit;
             font: inherit; }
+  /* The pin stands as high as the button's first line and centres its word there, so a
+     control taller than the line hangs over the row's edge and the row keeps its height. */
+  .roundrow > h3 > moxi-ui-pin { display: flex; align-items: center; height: calc(1lh + 16px); }
+  .roundrow > h3:hover, .roundrow > h3:focus-within { --moxi-pin-shown: 1; }
   .rname { min-width: 0; overflow-wrap: anywhere; }
   .rname .project { color: var(--moxi-text-dim); margin-left: 6px; }
   .bxrow { flex: 1 1 120px; min-width: 0; }
