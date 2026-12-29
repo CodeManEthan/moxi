@@ -1,0 +1,24 @@
+{
+  "tip": "303fd4b0d5fa9003ce5162e4eeced8819500c981",
+  "base": "5de951b9426803350347e05169db523fd9cf1114",
+  "command": "uv run --locked moxi-dev check --base 5de951b9426803350347e05169db523fd9cf1114",
+  "exit": 1,
+  "packages": {
+    "services": "passed",
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_loopback_wire.py::test_a_chunked_body_over_the_cap_is_a_413_and_the_handler_never_runs"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "services": 1,
+    "ui": 24
+  },
+  "duration_s": 1592,
+  "failure_text": {
+    "tests/test_loopback_wire.py::test_a_chunked_body_over_the_cap_is_a_413_and_the_handler_never_runs": "_____ test_a_chunked_body_over_the_cap_is_a_413_and_the_handler_never_runs _____\n[gw3] linux -- Python 3.12.13 /home/user/moxi/.moxi-dev/env-3.12/bin/python\nthe test fence refused, and the test went on:\n  open /home/user/moxi/.moxi-dev/env-3.12/lib/python3.12/site-packages/uvicorn/__pycache__/config.cpython-312.pyc.139742216710832: outside the test's tmp"
+  },
+  "notes": "git 2.43.0 (older than 2.54; git-core PPA blocked). Browser tests ran (Chromium 1243 linked as 1248). Check exited 1 only for the ui test, which passed alone on rerun (flaky: fence refused a uvicorn .pyc write)."
+}
