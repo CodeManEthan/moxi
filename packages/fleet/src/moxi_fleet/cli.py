@@ -3,10 +3,9 @@
     moxi fleet show [--json]
 
 `show` prints the fleet lead's text for this computer: the role and the task paths for
-the modules installed, then the whole tool list, read fresh. It lists every module. A
-lead's start gives the same text with a shorter list where a package has a line of its
-own in turns' block of package lines. With `--json` it prints the same parts as one
-object, `role` and `tools`, and `text`, the two joined as the start row joins them.
+the modules installed, then the whole tool list, read fresh. At a start, turns can
+remove the summary of a package whose line it places. With `--json`, `show` prints
+the complete `role` and `tools` and the two joined in `text`.
 """
 
 from __future__ import annotations
@@ -26,9 +25,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi fleet") -> int:
     show = verbs.add_parser(
         "show", help="print the fleet lead's text, with every module listed",
         description="Print the fleet lead's text here: its role and task paths for the "
-                    "modules installed, then the tool list with every module. A lead's "
-                    "start leaves out of the list each package that has a line of its "
-                    "own there.")
+                    "modules installed, then the tool list with every module. At a "
+                    "start, turns can remove summaries for package lines it places.")
     show.add_argument("--json", action="store_true",
                       help="print the parts as one JSON object: role, tools and text")
     show.set_defaults(run=_show)
@@ -39,7 +37,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi fleet") -> int:
 def _show(args: argparse.Namespace) -> int:
     from . import api
 
-    parts = api._parts(None, whole=True)
+    parts = api.parts()
     if args.json:
         print(json.dumps({"role": parts.role, "tools": parts.tools, "text": parts.text()},
                          indent=2))

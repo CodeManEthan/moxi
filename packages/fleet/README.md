@@ -91,9 +91,8 @@ then the tool list with every module installed. With `--json` it prints one obje
 `role`, the role and the task paths; `tools`, the tool list; and `text`, the two joined
 as the start row joins them.
 
-A lead's start gives the same role and paths. Its tool list is shorter where a package
-has a line of its own at a start (see "The tool list at a start"); `show` lists every
-module whatever is off for a session.
+A lead's start gives the same role and paths. Turns can shorten the start row's tool
+list when it places a package's own line. `show` prints the whole list.
 
 A launch that gets the start row sees newly installed modules the next time its
 harness asks turns for start text. A module that was broken and has since been repaired
@@ -102,25 +101,17 @@ reads broken in the start row of a running session until its turns endpoint rest
 
 ## The tool list at a start
 
-The tool list names each module installed here by its own summary and the skills it
-ships. At a session's start, turns gives each package that announces a line of its own
-(`START_LINE` in its announcement, a constant line or `row`) that line in its block of
-package lines. The lead's list doesn't name such a package a second time: it leaves it
-out, and where it left any out it ends its modules with one sentence:
+The tool list names each installed module by its summary and the skills it ships.
+Fleet's start row gives turns the whole list and the text of each module's row.
+After placing the package lines for that start, turns can remove a module's summary
+if the block contains its line. One sentence takes the place of the first removed row.
 
-    Packages with a line of their own above aren't repeated; moxi modules lists all.
+    Packages with a line of their own aren't repeated; moxi modules lists all.
 
-A package whose start text is off for the session, by the launch or by turns' setting
-`start.left_out`, gets no line in turns' block, so it stays in the lead's list with its
-summary. That holds for the start row, for its preview in the start count and for the
-text a launcher carries in its instructions. Each reads what is off from the session's
-or the launch's environment.
-
-fleet asks turns what is off (`start_text_off`, turns' interface 15) when the text is
-built. With no turns, or one that doesn't offer it, the list leaves nothing out. Where no
-installed package announces a line, the list names every module and the sentence isn't
-there. The role and the task paths are built for every module installed, in the list or
-not.
+A module keeps its summary if its start text is off, its row answers without a line,
+or turns has no room for its line. With older turns versions, fleet gives the whole
+list as plain text. The start preview counts the whole list, and embedded launch
+instructions carry the whole list.
 
 ## Settings
 
@@ -136,9 +127,8 @@ One key, in `CONFIG/fleet/config.toml`, read at each use:
 The role and the paths, with every module present and the longest owner, are at most
 3,000 characters. The tool list follows them, one line per module. When the start row
 carries the text, turns' `start.limit_chars` applies and a cut falls on the end of the
-tool list first. The Not installed line goes before any module's line, then the sentence
-about packages with a line of their own where the list has it, and the Broken line,
-which comes first, stays.
+tool list first, starting with the Not installed line. Turns shares that room before
+removing any repeated rows. The notice fits within the space those rows free.
 
 When the launcher carries the text in its instructions, the start count includes
 it under the launcher's instructions. Otherwise, fleet's start preview counts the
@@ -157,22 +147,18 @@ launcher gives the session beside this text.
 - `LEAD_IN_INSTRUCTIONS`, `"instructions"`: the value that makes the start row and
   its preview silent when the launcher carries the text.
 - `instructions(env=None)`: the lead's text with the tool list as of the launch,
-  available on interface 2. Its list is the start's, for the session of `env`.
+  available on interface 2.
 - `is_lead(env)`: whether an environment makes its session the lead.
-- `parts(env=None)`: the start text in its parts, `role` and `tools`; `text(env=None)`:
-  the two joined. `env` is the session's environment (this process's when None): the
-  config is found from it, and it says what is off for the session, which decides the
-  tool list as "The tool list at a start" describes.
+- `parts(env=None)` gives `role` and the whole `tools` list. `text(env=None)` joins
+  them. `env` locates the config and catalogue and defaults to this process's environment.
 
 ## Dependencies
 
 `moxi`, Moxi's core, whose module scan and catalogue the tool list reads; and
-`moxi-turns`, which delivers the start row. fleet imports no other module: it reads each
-one's announcement through `moxi.modules`, never its library, but for two things of
-turns', each taken through `moxi.modules.load` at the call: its part type, `StartPart`
-(interface 16), without which the start preview gives nothing, and `start_text_off`
-(interface 15), without which the tool list leaves nothing out. The launcher's `fleet`
-extra is the other side: it offers the `lead_fleet` row.
+`moxi-turns`, which delivers the start row. Fleet reads module announcements through
+`moxi.modules`. It uses turns' `StartPart` (interface 16) for the start preview and
+`PartedText` (interface 21) for the start row's module summaries. The launcher's
+`fleet` extra offers the `lead_fleet` row.
 
 ## License
 

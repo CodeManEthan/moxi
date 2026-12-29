@@ -1,16 +1,15 @@
 """The fleet lead's start row, which turns asks at each start, resume, clear and
 compaction, and its preview, which turns' start count asks before a launch.
 
-`answer(event)` gives the lead's start text (`moxi_fleet.api.text`) when the event's
-environment requests the start row through `LEAD_ENV`. The text's tool list leaves out
-each package that has a line of its own at the start and is not off for the session of
-that environment. Both the row and the preview
-are silent when `LEAD_IN_INSTRUCTIONS` says the launch's instructions carry the text.
-The start row is rebuilt from what is installed each time turns asks.
+`answer(event)` gives the lead's complete text when the event's environment requests
+the start row through `LEAD_ENV`. With turns interface 21, it answers as `PartedText`
+so turns can remove summaries for package lines it places in this start. Both the row
+and the preview are silent when `LEAD_IN_INSTRUCTIONS` says the launch's instructions
+carry the text. The start row is rebuilt from what is installed each time turns asks.
 
 `preview(request)` is the entry of the group `moxi.turns.start_previews`: for a launch
-that makes its agent the lead, one `StartPart` of kind `text` holding the same text,
-built by the same function. The preview checks the instructions stamp first. A launch's
+that makes its agent the lead, one `StartPart` of kind `text` holding the complete text.
+The preview checks the instructions stamp first. A launch's
 `lead_fleet` setting then decides where `request.settings` holds it (only true is yes),
 since a launcher takes a leftover `LEAD_ENV` out of the launch's environment. Otherwise
 the preview calls `is_lead` on the request's environment, as at a start. The text is
@@ -22,20 +21,32 @@ nothing else.
 
 from __future__ import annotations
 
-from .api import LEAD_ENV, LEAD_IN_INSTRUCTIONS, is_lead, text
+from .api import LEAD_ENV, LEAD_IN_INSTRUCTIONS, _parts, is_lead, text
 
 #: turns' interface that offers the start count's part type, `StartPart`.
 TURNS_INTERFACE = 16
+#: turns' interface that offers `PartedText` for rows of a start.
+PARTED_TEXT_INTERFACE = 21
 #: The launch setting that makes its agent the fleet lead.
 LEAD_SETTING = "lead_fleet"
+LINE_NOTICE = "Packages with a line of their own aren't repeated; moxi modules lists all.\n"
 
 
-def answer(event) -> str | None:
-    """The start text for a fleet lead's session, or None."""
+def answer(event):
+    """The fleet lead's start text, with its module rows where turns offers `PartedText`."""
     env = getattr(event, "env", None) or {}
     if env.get(LEAD_ENV) == LEAD_IN_INSTRUCTIONS or not is_lead(env):
         return None
-    return text(env) or None
+    lead, rows = _parts(env)
+    said = lead.text()
+    if not said:
+        return None
+    from moxi import modules
+
+    found = modules.load("turns", interface=PARTED_TEXT_INTERFACE)
+    if not found.ok or found.api is None:
+        return said
+    return found.api.PartedText(text=said, parts=rows, instead=LINE_NOTICE)
 
 
 def preview(request) -> list | None:

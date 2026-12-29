@@ -2,17 +2,11 @@
 
 ## Unreleased
 
-- The lead's tool list at a start leaves out each installed package that announces a
-  line of its own (`START_LINE`), since turns gives that line in its block of package
-  lines, and says so in one sentence after the modules it lists: "Packages with a line
-  of their own above aren't repeated; moxi modules lists all." A package whose start
-  text is off for the session, by the launch or by turns' setting `start.left_out`,
-  stays in the list with its summary. This holds for the start row, its preview and the
-  text of `moxi_fleet.api.instructions`. fleet asks turns what is off on turns'
-  interface 15; with no turns, or one that does not offer it, the list leaves nothing
-  out. Where no installed package announces a line the text is unchanged.
-  `moxi fleet show` lists every module, and its help says so. `moxi_fleet.api` offers
-  the same names, on the same interfaces.
+- Fleet's start row gives turns the whole tool list and its module rows via
+  `PartedText` (interface 21). Turns can remove a summary when it places the package's
+  line in the same start and adds one notice where the first summary came out. Modules
+  without a line in that start keep their summaries. Older turns versions, the start
+  preview, embedded launch instructions and `moxi fleet show` use the whole list.
 - fleet's start row carries turns' row option `listed_only`, so the lead's start text
   stays on the switch of turns' `start.order` now that turns asks every other package's
   start row whether listed or not. Update fleet together with turns. A turns that does
