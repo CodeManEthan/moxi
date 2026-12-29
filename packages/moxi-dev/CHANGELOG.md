@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The dev group names every workspace package. A change to any package's setup is
+  checked with that package installed, and settling an install from this environment
+  reaches each package's setup.
 - The identifier table's file is gone. Nothing read it.
 - The module contract check holds a constant `START_LINE` to one line and at most
   300 characters. The value `row` requires a registered `start` row in turns.

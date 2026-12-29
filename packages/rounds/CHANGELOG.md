@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Installing rounds lists the watched-paths guard as off by default. Turn it on with
+  `moxi config set rounds watched_paths_guard.enabled true`.
 - Open a round to see its builds in dependency columns, connected to the builds
   they wait for. On the phone, the columns are a list. A build's caret opens its
   record, and the round card links to the round's own step records.
