@@ -26,6 +26,10 @@
 
 Every answer the router builds carries the gateway's policy. A module's answer keeps the
 headers its server set; a refusal the check made before the router keeps loopback's.
+
+The check's refusal of a session (gate 4's 403 on this profile) carries `Moxi-Refused:
+session`. The router takes that header out of every answer it sends, its own, a module's
+and the push channel's, so no answer but that refusal carries it.
 """
 
 from __future__ import annotations
@@ -53,8 +57,8 @@ from .mount import Mount
 from .shapes import BODY_LIMIT, redact, refusals, route_of
 from .shapes import table as gateway_table
 
-__all__ = ["ERROR_SHAPE", "GATE_CODES", "ICONS", "PHONE_PATH", "PWA_FILES", "STRIPPED",
-           "GatewayRouter",
+__all__ = ["ERROR_SHAPE", "GATE_CODES", "ICONS", "PHONE_PATH", "PWA_FILES", "REFUSED_HEADER",
+           "STRIPPED", "GatewayRouter",
            "document", "mark", "strip", "watch"]
 
 _log = logging.getLogger("moxi.ui.gateway")
@@ -84,6 +88,9 @@ GATE_CODES = {1: "host", 2: "options", 3: "origin", 4: "credential"}
 #: Header names a proxy in front adds, by prefix or whole name, taken out of every request.
 STRIPPED = (b"tailscale-", b"x-forwarded-")
 _STRIPPED_NAMES = frozenset({b"forwarded"})
+#: The header only the check's refusal of a session carries, taken out of every answer the
+#: router sends.
+REFUSED_HEADER = b"moxi-refused"
 _CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
                   ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
                   ".json": "application/json", ".map": "application/json",
@@ -127,6 +134,19 @@ def strip(headers: Iterable[tuple[bytes, bytes]]) -> list[tuple[bytes, bytes]]:
     """`headers` without those a proxy in front adds."""
     return [(name, value) for name, value in headers
             if not name.lower().startswith(STRIPPED) and name.lower() not in _STRIPPED_NAMES]
+
+
+def _unmarked(send: Callable[..., Any]) -> Callable[..., Any]:
+    """`send`, with `REFUSED_HEADER` taken out of the answer's headers."""
+
+    async def sending(message: dict[str, Any]) -> None:
+        if message.get("type") == "http.response.start":
+            headers = [(name, value) for name, value in message.get("headers") or ()
+                       if bytes(name).lower() != REFUSED_HEADER]
+            message = {**message, "headers": headers}
+        await send(message)
+
+    return sending
 
 
 def mark(inner: Callable[..., Any]) -> Callable[..., Any]:
@@ -304,6 +324,7 @@ class GatewayRouter:
                        send: Callable[..., Any]) -> None:
         if scope.get("type") != "http":
             return
+        send = _unmarked(send)
         method = scope.get("method", "")
         raw = (scope.get("raw_path") or b"").decode("latin-1")
         headers = list(scope.get("headers") or ())

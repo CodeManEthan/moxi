@@ -63,6 +63,11 @@ tunnel gives the box and `port` the outside port the phone uses.
 - **No proxy headers.** The check reads no `X-Forwarded-*`, `Forwarded` or `Tailscale-*`
   header: any local process can send those straight to the listener.
 - The session callable and the fallback work as on the shell's profile.
+- **The marked refusal.** When the session callable turns a request down, `guard`'s 403
+  carries `Moxi-Refused: session`. No other refusal carries it, on this profile or
+  another, and the gateway's router takes the header out of every answer it sends, a
+  module's included. A page on the phone can so tell a session that ended from one read
+  that was refused.
 
 A host that is not a DNS name, or is `localhost`, a `.localhost` name or an address, and
 a port outside 1 to 65535 raise `ValueError` when the profile is built.

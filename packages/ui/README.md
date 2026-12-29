@@ -893,6 +893,11 @@ a sign-out, a changed address or a new pairing under the same name, gets `"ended
 A signed-in phone reads the name it was paired under from `GET /gw/phone`, which answers
 `{"name"}` for the device of the session that asks, and a 403 once that device is revoked.
 
+When a request's session is not live (never signed in, signed out, ended, or sent without
+its key), the gateway's 403 carries the header `Moxi-Refused: session`. Every other 403
+on the gateway comes without it: the gateway takes the header out of every answer a
+module or the shell itself sends there.
+
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
 shell's logon task starts it at every logon either way. Changing it never restarts a running
