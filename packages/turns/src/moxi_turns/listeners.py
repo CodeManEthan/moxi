@@ -126,8 +126,23 @@ accounted first, each whole in list order with the separator before it, and the 
 the total is shared over the plain texts as above; in the output an entry's kept text
 goes ahead of its plain text, and the separator between them comes out of the plain
 text's share. Kept text is cut, in list order and as above, only when the kept texts
-together pass the total. `start_plan` reads the list and its shares as a session of a
-harness would get them, running nothing: no listener and no run entry; the kept lengths
+together pass the total. That sharing is the list's: what is on `start.order` has the first claim on the room,
+and what comes by itself takes what is left, in four steps (`_share_start`). First kept
+text, whole, from any package: an unlisted package's stands ahead of everything, after
+the listed entries' kept text has its room. Second the listed entries, each with all the
+plain text its rows give, shared by `share_pieces` as above with nothing of the third
+step counted, so a listed entry gets what it would get if no package came by itself and
+no line existed. Third what comes by itself, from what the second step left: the own
+entries of the unlisted packages, which share it among themselves the same way, in name
+order; then the lines, each whole in the block's order, left out from the last one back
+where they don't all fit; then the facts under the lines that are in, which share the
+rest the same way, and the facts of a line that is out are out with it. Fourth one line,
+last in the start, names every package of the third step that got no room at all or
+whose line is out: `[turns: no room for <names>; moxi help NAME shows each]`. It is
+there only when there is such a package; its room then comes off the third step's before
+that step shares, and where the second step left less than it needs it is left out too
+and the third step shares all that is left. `start_plan` reads the list and its shares
+as a session of a harness would get them when only the list's entries answer, running nothing: no listener and no run entry; the kept lengths
 it accounts, and the entries it leaves out as off for a launch, are its caller's.
 
 `share_pieces` works the sharing out and logs nothing; `share_out` joins its pieces and
@@ -1232,8 +1247,6 @@ BLOCK_HEADER = "Moxi packages here (moxi help NAME lists a package's commands):"
 _BLOCK_LINE = "- {name}: {line}"
 #: What each line of a package's facts starts with under its line.
 _FACT_INDENT = "  "
-#: The name the block goes by where an entry is named (a cut line, the log).
-BLOCK_ENTRY = "packages"
 
 
 @dataclass(frozen=True)
@@ -1291,29 +1304,142 @@ def _block(lines: list[tuple[str, str]], facts: Mapping[str, str]) -> str:
     return "\n".join(out)
 
 
+#: The line that names the packages a start had no room for.
+_NO_ROOM_LINE = "[turns: no room for {names}; moxi help NAME shows each]"
+
+
+@dataclass(frozen=True)
+class _ByItself:
+    """What comes by itself as it fits in a room: the unlisted packages' own entries as
+    shared, the lines that are in, their facts as shared, and the packages that got no
+    room at all or whose line is out."""
+
+    own: tuple[SharePiece, ...] = ()
+    lines: tuple[tuple[str, str], ...] = ()
+    facts: tuple[SharePiece, ...] = ()
+    lost: tuple[str, ...] = ()
+
+
+def _by_itself(own: list[tuple[str, str]], lines: list[tuple[str, str]],
+               facts: Mapping[str, str], room: int, *,
+               has_text_before: bool) -> _ByItself:
+    """Share `room` characters over what comes by itself. First the own entries, which
+    share it among themselves as `share_pieces` shares a start. Then the lines with the
+    block's header, each whole in the order given: where they don't all fit, lines are
+    left out from the last one back, and with no line in there is no block. Then the
+    facts of the lines that are in, which share the rest as `share_pieces` does. The
+    separator before the first part comes out of the room when `has_text_before`."""
+    pieces = share_pieces(own, room - (len(JOIN) if has_text_before else 0)) if own else []
+    texts = [piece.plain for piece in pieces if piece.plain]
+    lost = [piece.entry for piece in pieces if not piece.plain]
+    left = room - len(JOIN.join(texts)) - (len(JOIN) if has_text_before and texts else 0)
+    if has_text_before or texts:
+        left -= len(JOIN)
+    held = len(BLOCK_HEADER)
+    into: list[tuple[str, str]] = []
+    for name, line in lines:
+        more = 1 + len(_BLOCK_LINE.format(name=name, line=line))
+        if held + more > left:
+            break
+        held += more
+        into.append((name, line))
+    lost += [name for name, _ in lines[len(into):]]
+    under = [(name, facts[name]) for name, _ in into if facts.get(name)]
+    # A fact's line break before it is one character; `share_pieces` counts a separator
+    # of two between entries, so the facts never take more than is left.
+    shared = share_pieces(under, left - held - 1) if under else []
+    return _ByItself(tuple(pieces), tuple(into), tuple(shared), tuple(lost))
+
+
+def _no_room_line(names: Iterable[str]) -> str:
+    return _NO_ROOM_LINE.format(names=", ".join(sorted(names)))
+
+
 def _share_start(parts: list[StartSaid], total: int) -> str | None:
     """The start context of `parts`, in list order and then by name, within `total`
     characters. A package's line goes into the block of lines. A listed package's plain
     text stays its own entry at its place; plain text an unlisted package gives beside a
     line stands under the line as its facts, and without a line is an entry of its own.
     The block stands at the place of the first listed package with a line, and last where
-    the list names none."""
+    the list names none.
+
+    The room goes in four steps. Kept text first and whole: an unlisted package's stands
+    ahead of everything, and takes its room off the total after the listed entries' kept
+    text has its own. Then the listed entries, shared by `share_pieces` over what the
+    unlisted kept text left, with nothing that comes by itself counted: with no unlisted
+    kept text that is the whole total, as on a start with no unlisted package and no
+    line. Then what comes by itself, from what the listed entries left (`_by_itself`).
+    Last the line that names each package of the third step with no room at all or with
+    its line out: it is there only when there is such a package, and its room comes off
+    the third step's before that step shares. Where the listed entries left less than
+    the line needs, it is left out, and the third step shares all that is left."""
+    listed = [part for part in parts if part.listed]
+    unlisted = [part for part in parts if not part.listed]
+    answers: list[tuple[str, str | None]] = [(part.name, part.plain or None)
+                                             for part in listed]
+    kept = {part.name: part.kept for part in listed if part.kept}
     lines = [(part.name, part.line) for part in parts if part.line]
-    facts = {part.name: _facts(part.plain) for part in parts
-             if part.line and not part.listed and part.plain}
-    block = _block(lines, facts)
-    first = next((part.name for part in parts if part.line and part.listed), None)
-    answers: list[tuple[str, str | None]] = []
-    kept: dict[str, str] = {}
-    for part in parts:
+    facts = {part.name: _facts(part.plain) for part in unlisted if part.line and part.plain}
+    own = [(part.name, part.plain) for part in unlisted if part.plain and not part.line]
+    said: list[tuple | None] = []
+    # Step 1, for the unlisted packages: their kept text, whole while it fits beside the
+    # listed entries' kept text.
+    ahead: list[str] = []
+    unlisted_kept = {part.name: part.kept for part in unlisted if part.kept}
+    if unlisted_kept:
+        holds = [piece.kept for piece in share_pieces(answers, total, kept=kept)
+                 if piece.kept]
+        room = total - len(JOIN.join(holds)) - (len(JOIN) if holds else 0)
+        for piece in share_pieces([(name, None) for name in unlisted_kept], room,
+                                  kept=unlisted_kept):
+            said.append(piece.kept_said)
+            if piece.kept:
+                ahead.append(piece.kept)
+    taken = len(JOIN.join(ahead)) + len(JOIN) if ahead else 0
+    # Steps 1 and 2 for the list's entries.
+    pieces = share_pieces(answers, total - taken, kept=kept)
+    said += [piece.kept_said for piece in pieces] + [piece.plain_said for piece in pieces]
+    out = ahead + [text for piece in pieces for text in (piece.kept, piece.plain) if text]
+    left = total - len(JOIN.join(out))
+    # Steps 3 and 4.
+    rest = _by_itself(own, lines, facts, left, has_text_before=bool(out))
+    no_room = ""
+    names = set(rest.lost)
+    while names:
+        line = _no_room_line(names)
+        if len(line) + (len(JOIN) if out else 0) > left:
+            break
+        tried = _by_itself(own, lines, facts, left - len(line) - len(JOIN),
+                           has_text_before=bool(out))
+        if set(tried.lost) <= names:
+            rest = tried
+            no_room = _no_room_line(tried.lost) if tried.lost else ""
+            break
+        names |= set(tried.lost)
+    if rest.lost:
+        said.append(("start context has no room for %s%s", ", ".join(sorted(rest.lost)),
+                     "" if no_room else ", nor for the line that names them"))
+    said += [piece.plain_said for piece in rest.own + rest.facts]
+    for line in said:
+        if line is not None:
+            log.warning(*line)
+    block = _block(list(rest.lines),
+                   {piece.entry: piece.plain for piece in rest.facts if piece.plain})
+    first = next((part.name for part in listed if part.line), None)
+    by_entry = {piece.entry: piece for piece in pieces}
+    out = list(ahead)
+    for part in listed:
         if block and part.name == first:
-            answers.append((BLOCK_ENTRY, block))
-        if part.kept:
-            kept[part.name] = part.kept
-        answers.append((part.name, None if part.name in facts else part.plain or None))
+            out.append(block)
+        piece = by_entry.get(part.name)
+        if piece is not None:
+            out += [text for text in (piece.kept, piece.plain) if text]
+    out += [piece.plain for piece in rest.own if piece.plain]
     if block and first is None:
-        answers.append((BLOCK_ENTRY, block))
-    return share_out(answers, total, kept=kept)
+        out.append(block)
+    if no_room:
+        out.append(no_room)
+    return JOIN.join(out) if out else None
 
 
 def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, done: bool,

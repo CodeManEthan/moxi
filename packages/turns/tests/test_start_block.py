@@ -123,7 +123,7 @@ def test_with_no_line_package_listed_the_block_comes_last():
              delta=[KeptText("kept of delta"), "text of delta"])
     registry = _registry(("gamma",))
     assert _start(registry) == "\n\n".join([
-        "text of gamma", "text of alpha", "kept of delta", "text of delta",
+        "kept of delta", "text of gamma", "text of alpha", "text of delta",
         f"{HEADER}\n- beta: line of beta"])
 
 
