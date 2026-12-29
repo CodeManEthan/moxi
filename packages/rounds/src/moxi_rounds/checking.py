@@ -62,7 +62,11 @@ the user's own gives its words as a list. Each word may hold the placeholders `{
 and `{into}`, filled in for the build (`fill`); any other text in braces is left as it is.
 The repo's check and `ci.local` may also hold `{memory_mib}` and `{workers}`, filled in as
 their words are read with their own table's `memory_mib` and `workers`
-(`settings.fill_figures`), each left as written where that table declares none.
+(`settings.fill_figures`), each left as written where that table declares none. The
+project's own check may hold `{memory_high_mib}` and `{memory_max_mib}` too, the memory
+figures of the scope its tests run in, filled the same way from the check table's keys of
+those names (`settings.SCOPE_MEMORY_KEYS`). A figure that is a key of the table is no
+part of the words a run is declared with, so changing it leaves a recorded run counting.
 
 **The run** (`check`), through the write path, with the round's lock held only to read
 and to append:
@@ -360,8 +364,9 @@ def fill(words: Sequence[str], values: Mapping[str, str], *,
 
 def declared(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of the repo's declared check, split as a shell would, with their
-    placeholders as written but `{memory_mib}` and `{workers}`, filled from the check's
-    own `memory_mib` and `workers` where it declares them; None when the repo declares no
+    placeholders as written but `{memory_mib}`, `{workers}` and the scope's memory
+    figures (`settings.SCOPE_MEMORY_KEYS`), filled from the check's own table where it
+    declares them; None when the repo declares no
     check. With
     `lane`, the words that lane runs (`lane_words`), None when the project names no
     such lane."""
@@ -390,7 +395,8 @@ def lane_words(settings, repo: str, lane: str, key: str) -> list[str] | None:
     """The words the check's `key` (`command` or `scoped`) runs on the lane `lane`: the
     project's lane table's own, else the project's, split as a shell would, with
     `{memory_mib}` and `{workers}` each filled from the lane table's figure, else the
-    check's own, else kept as written. None when the project names no such lane or has no such words."""
+    check's own, else kept as written, and the scope's memory figures
+    (`settings.SCOPE_MEMORY_KEYS`) from the check's own. None when the project names no such lane or has no such words."""
     check = own.build_setting(settings, repo, "check")
     used = own.project_lanes(settings, repo).get(lane)
     if used is None or not isinstance(check, Mapping):
@@ -456,7 +462,7 @@ def checked_elsewhere(settings, repo: str) -> bool:
 
 def scoped(settings, repo: str, lane: str | None = None) -> list[str] | None:
     """The words of a queue project's `check.scoped`, placeholders and `{base}` as
-    written but `{memory_mib}` and `{workers}`, filled as `declared` fills them; None when the repo is no
+    written but the table's figures, filled as `declared` fills them; None when the repo is no
     queue project or names no scoped command. With `lane`, the words that lane runs
     (`lane_words`)."""
     found = own.build_setting(settings, repo, "check")
