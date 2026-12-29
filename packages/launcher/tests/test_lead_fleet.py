@@ -99,7 +99,9 @@ def test_the_whole_lead_text_goes_between_identity_and_own_instructions(
     assert answer(event) is None
     assert preview_fleet(preview) is None
     event.env = {LEAD_ENV: "1"}
-    assert answer(event) == fleet.text(event.env)
+    said = answer(event)
+    assert isinstance(said, turns.PartedText)
+    assert said.text == fleet.text(event.env)
     [part] = preview_fleet(turns.PreviewRequest(harness, str(rig), env=event.env))
     assert part.text == fleet.text(event.env)
 

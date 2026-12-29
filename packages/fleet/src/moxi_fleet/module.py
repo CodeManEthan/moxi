@@ -1,9 +1,9 @@
 """The announcement of Moxi's fleet module, which moxi.modules reads.
 
 fleet gives a session launched as the fleet lead its role, its five task paths and the
-list of Moxi modules installed here. The text travels with the launch's instructions
-where supported, or in one turns start row. Fleet requires turns and imports no other
-module.
+list of Moxi modules installed here. The launch instructions carry the whole text
+where supported. When fleet gives its text in a start row, turns can remove summaries
+for package lines it places in that start. Fleet requires turns.
 """
 
 INTERFACES = frozenset({1, 2})
