@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The lander cancels only CI started by a batch's own push. Target runs finish before
+  the lander reruns them. Red notices link to the full text, and failed short retries
+  appear in the queue and doctor.
 - Set `ci.cancel_landed_runs = true` to free runners from landed batches while another
   batch runs or a build waits.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with

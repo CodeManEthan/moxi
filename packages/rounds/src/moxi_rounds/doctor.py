@@ -242,7 +242,7 @@ def rows() -> Iterator[Row]:
 # -- queues ------------------------------------------------------------------------------
 
 def _queues() -> Iterator[Row]:
-    from . import lander, pass_record, queue_file
+    from . import lander, pass_record, queue_file, telling
     from . import settings as own
 
     try:
@@ -281,6 +281,16 @@ def _queues() -> Iterator[Row]:
                       f"moves{failing}",
                       f"mend or remove line {queue.line} of {queue_file.queue_file(repo)}")
             continue
+        refused = [one for one in telling.unresolved(queue)
+                   if one.get("delivery") == telling.REFUSED and one.get("short_notice")]
+        if refused:
+            latest = refused[-1]
+            yield Row(MODULE, f"queue {repo} notices", "fail",
+                      f"{len(refused)} notice delivery attempt(s) failed after the short retry. "
+                      f"Latest: {latest.get('why')}. Full notice: {latest['notice_file']}",
+                      problem="The lander could not send a queue notice",
+                      fix_words="Check the queue for the failed recipients and the full notice",
+                      fix_command=["moxi", "rounds", "queue", "--repo", repo])
         waiting = queue.live()
         if queue.paused is not None:
             yield Row(MODULE, name, "warn", f"the queue is paused: {queue.paused}",
