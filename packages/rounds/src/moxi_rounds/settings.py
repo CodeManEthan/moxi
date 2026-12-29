@@ -258,6 +258,7 @@ ROUND_KEYS = ("flow", "dir", "ratify", "trace", "exists_check", "idle_days", "do
               "ready_notice_days",
               "drive",
               "drive_fix_passes",
+              "drive_load_line",
               "drive_rounds",
               "land_command",
               "later_again_days",

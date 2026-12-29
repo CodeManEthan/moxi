@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A new round setting, `drive_load_line`, is the load line of the machine the driver's
+  queue jobs run on: each fix and check brief the driver writes carries it in a section
+  of its own, which holds over any other line on tests and workers. Empty as shipped,
+  which carries none.
 - A new round setting, `drive_rounds`, keeps the driver's `drive` switch to the rounds it
   names, by slug or as `<project>/<slug>`, so it can be tried on one round; the
   project's other rounds are driven as with `drive` off. Empty as shipped, which is

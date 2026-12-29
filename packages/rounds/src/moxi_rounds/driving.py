@@ -38,6 +38,10 @@ state `done`, `failed` or `removed`, or, for `verify-build`, by a build verdict 
 tip. A spent key declines and tells nothing. The freeing mark is `moxi rounds mark
 ROUND B<n> --step STEP --worker none`, written by anyone but the driver.
 
+**Its briefs** carry `drive_load_line`, the load line of the machine its queue jobs run
+on (which tests a worker runs and with how many workers), in a section of their own
+after the repo's lines for the role; where it is empty they carry no such line.
+
 **What it writes.** Each act through its own verb, then one `drive.did` `{row, stage,
 step, act, brief, key, result, code}`; every event under the actor `driver`. A refused
 verb is recorded with `result` `refused` and its code, and the lead is told once, keyed
@@ -108,6 +112,8 @@ SETTING = "drive"
 FIX_PASSES = "drive_fix_passes"
 #: The rounds rows 3 to 5 are kept to; empty, every round of the project.
 KEPT_TO = "drive_rounds"
+#: The load line of the machine the driver's jobs run on, which its briefs carry.
+LOAD_LINE = "drive_load_line"
 #: Row 6's command, argv words; empty, the driver never lands.
 LAND_COMMAND = "land_command"
 #: The words `land_command` may hold, each filled for the build.
@@ -210,6 +216,13 @@ def is_kept_from(settings, name: str) -> bool:
     kept = own.round_setting(settings, project, KEPT_TO)
     named = {str(one) for one in kept} if isinstance(kept, list) else set()
     return bool(named) and not named & {slug, name}
+
+
+def load_line(settings, project: str) -> str | None:
+    """The load line the driver's briefs carry for `project`'s rounds, as set: None
+    where it is empty."""
+    found = own.round_setting(settings, project, LOAD_LINE)
+    return (found.strip() or None) if isinstance(found, str) else None
 
 
 def land_command(settings, project: str) -> list[str]:
@@ -620,7 +633,8 @@ def _queue(ctx: _Round, group: Mapping, row: int, key: tuple, *, role: str | Non
     try:
         if role is not None:
             written = briefing.write(ctx.name, stage, role=role, by=ACTOR, report=report,
-                                     settings=ctx.settings, goes=goes)
+                                     settings=ctx.settings, goes=goes,
+                                     load_line=load_line(ctx.settings, ctx.found.project))
             brief = written.briefs[0]
         step_workers.mark(ctx.name, step, stage=stage, queued=True, brief=brief,
                           by=ACTOR, settings=ctx.settings)
