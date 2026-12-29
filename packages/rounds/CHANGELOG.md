@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `verdict` refuses a report named `round-note.md` or `retro.md` in the round's folder,
+  and names another name to give it: rounds writes those files itself, and a
+  retrospective kept as `retro.md` was written over by the round's numbers at its
+  close.
 - A merge of the target into a build's branch owes the render step only for the render
   paths where the merged tree differs from the target's side as well, so a clean merge
   of main no longer owes a whole picture set.
