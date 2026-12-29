@@ -47,6 +47,17 @@ is no job unless a model's tokens were recorded for it. A run with no end record
 counted beside the profile and not in it. The profile's typical, low and high sizes stand
 only when every job has a size.
 
+**Groups.** `group_usage_points` sums the runs of one opening of a group
+(`moxi_usage.groups`) by part and as a whole. A run is counted when it has ended and
+every token class of its recorded requests is known and priced. An ended run with no
+recorded tokens, with a class left out or on a model with no price, and a run with no
+end recorded, is not counted: a class left out still adds what it reported, the others
+add nothing, and each makes its part's and the whole's figure a lower bound. A run
+that started no turn, by the profiles' rule, spent nothing and is neither. The opening
+is complete only when it closed as finished, at least one run is counted, none is not
+counted or expired from usage history, and its closer named no run usage has no record
+of. Expiry makes the remaining figures lower bounds.
+
 The planner reads the account-aware token index and the readings store as they stand.
 It changes neither job observations nor provider readings.
 """
@@ -63,7 +74,7 @@ from typing import Any
 
 from moxi import times
 
-from . import accounts, claude_limits, cost, harnesses, readings, spend
+from . import accounts, claude_limits, cost, groups, harnesses, readings, spend
 from . import windows as window_names
 
 PROVENANCE_LABELS = frozenset({"configured", "estimate", "local-only", "measured"})
@@ -80,6 +91,12 @@ NO_SUCH_WINDOW = "no such window"
 NO_WINDOW_YET = "no reading and no plan window"
 NO_INDEX = "there is no token index"
 NO_TOKENS = "no tokens were recorded"
+#: A run's states beside `NO_TOKENS`: it has no end, it started no turn, its tokens are
+#: of a model with no price, a request of it left a token class out, or it has a size.
+NO_END, NO_TURN = "no end recorded", "started no turn"
+UNPRICED, PARTIAL, COMPLETE = "unpriced", "partial", "complete"
+#: Why a group has no figure when none of its runs has a size.
+NO_COUNTED_RUN = "no run was counted"
 #: The harnesses whose windows each count a group of the account's models that the
 #: source doesn't name, and why such a window has no rate.
 UNNAMED_GROUPS: Mapping[str, str] = {
@@ -374,6 +391,92 @@ class UsagePoints:
     def as_dict(self) -> dict[str, Any]:
         return {"now": self.now, "accounts": [item.as_dict() for item in self.accounts],
                 "notes": list(self.notes), "unpriced_models": list(self.unpriced_models)}
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class GroupRun:
+    """One run of a group's opening: its facts, its `state` (`complete`, `partial`,
+    `unpriced`, `no tokens were recorded`, `no end recorded` or `started no turn`) and
+    whether it is counted. A run that started no turn is not counted and not missed."""
+
+    run_id: str
+    part: str
+    harness: str
+    usage_account: str
+    started_at: float
+    ended_at: float | None
+    state: str
+    is_counted: bool
+    unpriced_models: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "run_id": self.run_id, "part": self.part, "harness": self.harness,
+            "usage_account": self.usage_account, "started_at": self.started_at,
+            "ended_at": self.ended_at, "state": self.state,
+            "is_counted": self.is_counted,
+            "unpriced_models": list(self.unpriced_models)}
+        if self.ended_at is None:
+            del out["ended_at"]
+            out["unknown"] = ["ended_at"]
+        return out
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class GroupPartPoints:
+    """One part of a group's opening, or the whole of it (`part` is then None): how many
+    of its runs are counted, not counted and started no turn, and their cost on every
+    window of every account. With `is_lower_bound` the costs are at least that much,
+    since a run of it is not counted. `share` is the part's fraction of the whole, None
+    for the whole itself and while any figure of the opening is a lower bound."""
+
+    part: str | None
+    counted_runs: int
+    uncounted_runs: int
+    no_turn_runs: int
+    is_lower_bound: bool
+    share: float | None
+    costs: tuple[WindowCost, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "part": self.part, "counted_runs": self.counted_runs,
+            "uncounted_runs": self.uncounted_runs, "no_turn_runs": self.no_turn_runs,
+            "is_lower_bound": self.is_lower_bound, "share": self.share,
+            "costs": [item.as_dict() for item in self.costs]}
+        unknown = [name for name in ("part", "share") if out[name] is None]
+        for name in unknown:
+            del out[name]
+        if unknown:
+            out["unknown"] = unknown
+        return out
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class GroupUsagePoints:
+    """What one opening of a group used: the whole, each part, every run read, and
+    whether it is complete. `reasons` says why it is not; `missing_runs` is the number
+    of runs its closer named that usage has no record of; `unpriced_models` names the
+    models of its runs the table can't price."""
+
+    opening: groups.GroupOpening
+    whole: GroupPartPoints
+    parts: tuple[GroupPartPoints, ...]
+    runs: tuple[GroupRun, ...]
+    is_complete: bool
+    reasons: tuple[str, ...] = ()
+    unpriced_models: tuple[str, ...] = ()
+
+    @property
+    def missing_runs(self) -> int:
+        return self.opening.missing_runs
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"opening": self.opening.as_dict(), "whole": self.whole.as_dict(),
+                "parts": [item.as_dict() for item in self.parts],
+                "runs": [item.as_dict() for item in self.runs],
+                "is_complete": self.is_complete, "reasons": list(self.reasons),
+                "unpriced_models": list(self.unpriced_models)}
 
 
 # --- sizes ----------------------------------------------------------------------------
@@ -1043,16 +1146,22 @@ def job_usage_points(*, rows: Iterable[Mapping[str, Any]], usage_account: str | 
     size = _groups_size(cost.price_records(records, table)
                         if cost.reports_tokens(records) else [])
     frames = _rate_frames(usage_account, at, env, table)
+    return JobUsagePoints(costs=_window_costs(frames, size, local=False),
+                          rows=len(records), unpriced_models=size.unpriced_models)
+
+
+def _window_costs(frames: Sequence[_Frame], size: _Size, *,
+                  local: bool) -> tuple[WindowCost, ...]:
+    """One size's cost on every window of every frame's account."""
     costs = []
     for frame in frames:
-        for found in _frame_costs(frame, [size], local=False):
+        for found in _frame_costs(frame, [size], local=local):
             account_id, limit_id, name, minutes, (points,), reason = found
             costs.append(WindowCost(usage_account=account_id,
                                     account_name=frame.account.name, limit_id=limit_id,
                                     window=name, window_minutes=minutes, points=points,
                                     reason=reason))
-    return JobUsagePoints(costs=tuple(costs), rows=len(records),
-                          unpriced_models=size.unpriced_models)
+    return tuple(costs)
 
 
 def _rate_frames(usage_account: str | None, now: float, env: Mapping[str, str] | None,
@@ -1138,8 +1247,6 @@ def work_profiles(conn: sqlite3.Connection, *, now: float, since: float | None =
     A run with no end recorded that started in the look-back is counted beside the
     profile. The typical, low and high sizes stand only when every job has a size. The
     runs come back too, as JSON-ready audit records with no size."""
-    from .models import SYNTHETIC
-
     if table is None:
         table = _table(None)
     look_back = PROFILE_DAYS * readings.DAY if since is None else max(0.0, now - since)
@@ -1150,54 +1257,70 @@ def work_profiles(conn: sqlite3.Connection, *, now: float, since: float | None =
     if work is not None:
         where += " AND j.work = ?"
         args.append(work)
-    previous = conn.row_factory
-    conn.row_factory = sqlite3.Row
-    try:
-        rows = conn.execute(
-            "SELECT j.run_id, j.work, j.harness, j.usage_account_id, j.model AS job_model, "
-            "j.started_at, j.ended_at, j.outcome, j.telemetry_state, "
-            "t.source_request_key, t.source_generation, t.requested_at, t.model, "
-            "t.service_tier, t.speed, t.inclusive_input AS input, t.cache_read, "
-            "t.cache_write, t.cache_write_1h, t.output, t.completeness "
-            "FROM usage_jobs j LEFT JOIN usage_job_tokens t ON t.run_id = j.run_id "
-            "WHERE " + where + " ORDER BY j.work, j.harness, j.started_at, j.run_id, "
-            "t.requested_at, t.source_request_key", args).fetchall()
-    finally:
-        conn.row_factory = previous
-    runs: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        run = runs.get(row["run_id"])
-        if run is None:
-            run = runs[row["run_id"]] = {"row": row, "tokens": []}
-        if row["source_request_key"] is not None:
-            run["tokens"].append(row)
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     records: list[dict[str, Any]] = []
-    for run in runs.values():
-        head = run["row"]
+    for head, tokens in _stored_runs(conn, where, args, "j.work, j.harness, "):
         label = head["work"] or "unknown"
-        tokens = run["tokens"]
-        recorded = [row for row in tokens if row["model"] != SYNTHETIC]
-        if not cost.reports_tokens(recorded):
-            recorded = []
-        of_a_model = [row for row in recorded if row["model"]]
-        size: _Size | None = None
-        if head["ended_at"] is None:
-            state = "no end recorded"
-        elif head["outcome"] in NO_TURN_OUTCOMES and not of_a_model:
-            state = "started no turn"
-        elif not recorded:
-            state, size = NO_TOKENS, _Size(None, reason=NO_TOKENS)
-        else:
-            size = _groups_size(cost.price_records(recorded, table))
-            state = ("unpriced" if size.value is None
-                     else "partial" if size.partial else "complete")
+        state, size = _run_state(head, tokens, table)
         grouped.setdefault((label, head["harness"]), []).append(
             {"head": head, "size": size, "state": state})
         records.append(_observation(head, label, tokens, size, state))
     profiles = [_profile(label, harness, runs_of, look_back)
                 for (label, harness), runs_of in sorted(grouped.items())]
     return profiles, records
+
+
+def _stored_runs(conn: sqlite3.Connection, where: str, args: Sequence[Any],
+                 order: str = "") -> list[tuple[Any, list[Any]]]:
+    """The job rows `where` keeps, each with its token rows, by `order`, then start."""
+    previous = conn.row_factory
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT j.run_id, j.work, j.harness, j.usage_account_id, j.model AS job_model, "
+            "j.started_at, j.ended_at, j.outcome, j.telemetry_state, j.label_part, "
+            "t.source_request_key, t.source_generation, t.requested_at, t.model, "
+            "t.service_tier, t.speed, t.inclusive_input AS input, t.cache_read, "
+            "t.cache_write, t.cache_write_1h, t.output, t.completeness "
+            "FROM usage_jobs j LEFT JOIN usage_job_tokens t ON t.run_id = j.run_id "
+            "WHERE " + where + " ORDER BY " + order + "j.started_at, j.run_id, "
+            "t.requested_at, t.source_request_key", list(args)).fetchall()
+    finally:
+        conn.row_factory = previous
+    runs: dict[str, tuple[Any, list[Any]]] = {}
+    for row in rows:
+        run = runs.get(row["run_id"])
+        if run is None:
+            run = runs[row["run_id"]] = (row, [])
+        if row["source_request_key"] is not None:
+            run[1].append(row)
+    return list(runs.values())
+
+
+def _recorded_tokens(tokens: Sequence[Any]) -> list[Any]:
+    from .models import SYNTHETIC
+
+    recorded = [row for row in tokens if row["model"] != SYNTHETIC]
+    return recorded if cost.reports_tokens(recorded) else []
+
+
+def _started_no_turn(outcome: str | None, recorded: Sequence[Any]) -> bool:
+    return outcome in NO_TURN_OUTCOMES and not any(row["model"] for row in recorded)
+
+
+def _run_state(head: Any, tokens: Sequence[Any], table: Any) -> tuple[str, _Size | None]:
+    """One stored run's state and size, by the rule `work_profiles` gives: no size for
+    a run with no end or that started no turn, an unknown one for a run with no
+    recorded tokens or an unpriced model."""
+    if head["ended_at"] is None:
+        return NO_END, None
+    recorded = _recorded_tokens(tokens)
+    if _started_no_turn(head["outcome"], recorded):
+        return NO_TURN, None
+    if not recorded:
+        return NO_TOKENS, _Size(None, reason=NO_TOKENS)
+    size = _groups_size(cost.price_records(recorded, table))
+    return (UNPRICED if size.value is None else PARTIAL if size.partial else COMPLETE), size
 
 
 def _profile(label: str, harness: str, runs: Sequence[Mapping[str, Any]],
@@ -1208,8 +1331,8 @@ def _profile(label: str, harness: str, runs: Sequence[Mapping[str, Any]],
     no_tokens = [run for run in jobs if run["state"] == NO_TOKENS]
     clear_at = (max(float(run["head"]["ended_at"]) for run in no_tokens) + look_back
                 if no_tokens else None)
-    no_end = sum(run["state"] == "no end recorded" for run in runs)
-    left_out = sum(run["state"] == "started no turn" for run in runs)
+    no_end = sum(run["state"] == NO_END for run in runs)
+    left_out = sum(run["state"] == NO_TURN for run in runs)
     typical = low = high = None
     reason = None
     if not jobs:
@@ -1312,6 +1435,169 @@ def usage_point_jobs(*, work: str | None = None, since: float | None = None,
     look_back = PROFILE_DAYS * readings.DAY if since is None else max(0.0, now - since)
     return UsagePointJobs(since=now - look_back, profiles=tuple(profiles),
                           observations=tuple(records))
+
+
+# --- groups ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class _PartSum:
+    """One part's runs, or the whole opening's: the sum of the sizes its runs have, and
+    how many are counted, not counted and started no turn."""
+
+    part: str | None
+    size: _Size
+    counted: int
+    uncounted: int
+    no_turn: int
+
+
+@dataclass(frozen=True, slots=True)
+class GroupSums:
+    """What `group_sums` decides one opening holds, in sizes: the whole, each part by
+    name, every run read, and why it is not complete (nothing when it is)."""
+
+    opening: groups.GroupOpening
+    whole: _PartSum
+    parts: tuple[_PartSum, ...]
+    runs: tuple[GroupRun, ...]
+    reasons: tuple[str, ...]
+    expired_runs: int = 0
+
+    @property
+    def is_complete(self) -> bool:
+        return not self.reasons
+
+
+def _expiring_group_runs(conn: sqlite3.Connection, group: str, opened_at: float,
+                         closed_at: float, cutoff: float) -> int:
+    """Count the opening's runs that expiry removes, excluding runs with no turn."""
+    runs = _stored_runs(conn, "j.label_group = ? AND j.started_at >= ? "
+                        "AND j.started_at < ? AND j.ended_at < ?",
+                        (group, opened_at, closed_at, cutoff))
+    return sum(not _started_no_turn(head["outcome"], _recorded_tokens(tokens))
+               for head, tokens in runs)
+
+
+def group_sums(conn: sqlite3.Connection, opening: groups.GroupOpening, *,
+               table: Any = None) -> GroupSums:
+    """The sums of one opening's runs: the labelled runs of its group that started in
+    it, from `opened_at` up to and not at `closed_at`. This is the one place that
+    decides what an opening holds and whether it is complete (the module doc gives the
+    rule)."""
+    if table is None:
+        table = _table(None)
+    where = "j.label_group = ? AND j.started_at >= ?"
+    args = [opening.group, opening.opened_at]
+    if opening.closed_at is not None:
+        where += " AND j.started_at < ?"
+        args.append(opening.closed_at)
+    runs: list[GroupRun] = []
+    sizes: dict[str, list[_Size | None]] = {}
+    for head, tokens in _stored_runs(conn, where, args):
+        state, size = _run_state(head, tokens, table)
+        part = head["label_part"] or ""
+        sizes.setdefault(part, []).append(size)
+        runs.append(GroupRun(
+            run_id=head["run_id"], part=part, harness=head["harness"],
+            usage_account=head["usage_account_id"], started_at=head["started_at"],
+            ended_at=head["ended_at"], state=state, is_counted=state == COMPLETE,
+            unpriced_models=() if size is None else size.unpriced_models))
+    by_part = {part: [run for run in runs if run.part == part] for part in sizes}
+    parts = tuple(_part_sum(part, by_part[part], sizes[part]) for part in sorted(sizes))
+    whole = _part_sum(None, runs, [size for found in sizes.values() for size in found])
+    reasons = []
+    if opening.is_open:
+        reasons.append("the group is open")
+    elif opening.outcome != groups.FINISHED:
+        reasons.append(f"the group was {opening.outcome}")
+    if not whole.counted:
+        reasons.append(NO_COUNTED_RUN)
+    if whole.uncounted:
+        reasons.append(f"{whole.uncounted} {_plural(whole.uncounted, 'run')} not counted")
+    if opening.missing_runs:
+        reasons.append(f"{opening.missing_runs} {_plural(opening.missing_runs, 'run')} "
+                       "with no usage record")
+    expired = conn.execute("SELECT value FROM meta WHERE key = ?",
+                           (groups._expired_runs_key(opening.group, opening.opened_at),)
+                           ).fetchone()
+    expired_runs = 0 if expired is None else int(expired[0])
+    if expired_runs:
+        reasons.append(f"{expired_runs} {_plural(expired_runs, 'run')} "
+                       "expired from usage history")
+    return GroupSums(opening=opening, whole=whole, parts=parts, runs=tuple(runs),
+                     reasons=tuple(reasons), expired_runs=expired_runs)
+
+
+def _part_sum(part: str | None, runs: Sequence[GroupRun],
+              sizes: Sequence[_Size | None]) -> _PartSum:
+    known = [size for size in sizes if size is not None and size.value is not None]
+    if known:
+        total = replace(_sum_sizes(known), value=float(sum(size.value or 0.0
+                                                           for size in known)))
+    else:
+        models = sorted({model for size in sizes if size is not None
+                         for model in size.unpriced_models})
+        total = _Size(None, unpriced_models=tuple(models), reason=NO_COUNTED_RUN)
+    no_turn = sum(run.state == NO_TURN for run in runs)
+    counted = sum(run.is_counted for run in runs)
+    return _PartSum(part=part, size=total, counted=counted,
+                    uncounted=len(runs) - counted - no_turn, no_turn=no_turn)
+
+
+def group_usage_points(group: str, *, opened_at: float | None = None,
+                       now: float | None = None,
+                       env: Mapping[str, str] | None = None) -> GroupUsagePoints | None:
+    """What one opening of `group` used, by part and as a whole, on every window of
+    every account (`group_sums`, in points): the opening at `opened_at`, or the newest
+    one. None when the group has no such opening. Reads the stores as they stand."""
+    results = _group_usage_results(group, latest_only=True, opened_at=opened_at,
+                                   now=now, env=env)
+    return results[0] if results else None
+
+
+def _group_usage_results(group: str, *, latest_only: bool = False,
+                         opened_at: float | None = None, now: float | None = None,
+                         env: Mapping[str, str] | None = None) -> tuple[GroupUsagePoints, ...]:
+    """Read the selected openings and their runs in a single readings-store snapshot."""
+    at = _clock() if now is None else float(now)
+    table = _table(env)
+    conn = readings.open_store(env)
+    try:
+        conn.execute("BEGIN")
+        found = groups.openings_of(conn, group.strip())
+        if opened_at is not None:
+            found = tuple(item for item in found if item.opened_at == float(opened_at))
+        if not found:
+            return ()
+        sums = tuple(group_sums(conn, item, table=table)
+                     for item in (found[-1:] if latest_only else found))
+    finally:
+        conn.close()
+    frames = _rate_frames(None, at, env, table)
+    return tuple(_shown_group(item, frames) for item in sums)
+
+
+def _shown_group(sums: GroupSums, frames: Sequence[_Frame]) -> GroupUsagePoints:
+    bounded = bool(sums.whole.uncounted or sums.opening.missing_runs or sums.expired_runs)
+
+    def shown(item: _PartSum) -> GroupPartPoints:
+        share = None
+        if (item.part is not None and not bounded and item.size.value is not None
+                and sums.whole.size.value):
+            share = item.size.value / sums.whole.size.value
+        return GroupPartPoints(
+            part=item.part, counted_runs=item.counted, uncounted_runs=item.uncounted,
+            no_turn_runs=item.no_turn,
+            is_lower_bound=bool(item.uncounted or sums.expired_runs)
+            or (item.part is None and bounded),
+            share=share, costs=_window_costs(frames, item.size, local=True))
+
+    return GroupUsagePoints(
+        opening=sums.opening, whole=shown(sums.whole),
+        parts=tuple(shown(item) for item in sums.parts), runs=sums.runs,
+        is_complete=sums.is_complete, reasons=sums.reasons,
+        unpriced_models=tuple(sorted({model for run in sums.runs
+                                      for model in run.unpriced_models})))
 
 
 # --- a floor of usage points left ----------------------------------------------------
@@ -1548,6 +1834,10 @@ def _table(env: Mapping[str, str] | None) -> Any:
 __all__ = [
     "Calibration",
     "FloorWindow",
+    "GroupPartPoints",
+    "GroupRun",
+    "GroupSums",
+    "GroupUsagePoints",
     "JobUsagePoints",
     "PointBounds",
     "ProfileCost",
@@ -1560,6 +1850,8 @@ __all__ = [
     "WindowCost",
     "WorkProfile",
     "floor_windows",
+    "group_sums",
+    "group_usage_points",
     "job_usage_points",
     "shown_points",
     "usage_point_jobs",
