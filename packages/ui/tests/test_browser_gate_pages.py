@@ -2,7 +2,9 @@
 their frame (the top line with `Moxi` as text and the page's plain name, the title, one
 column at most 400 px wide, the accent on the one button), their theme colour, the words
 for an answer a page's own table doesn't name, and pairing: the check before a name is
-typed, the expired screen, both second steps, and each answer's words. An answer no
+typed, the expired screen, both second steps, and each answer's words; and signing in:
+signed out, removed at the desk (from begin's `ended` before any tap, and from finish's
+`reason`), refused with `Try again`, and a browser with no passkeys. An answer no
 gateway gives on cue (a status, no answer) is played by the page's route. Each is read at 360 and 400 px, on a full
 install (the fixture module beside this environment's) and a small one (the core and ui),
 under the gateway's policy with no violation."""
@@ -55,6 +57,8 @@ def phone(ui_browser, gate):
     def open_page(width: int = WIDTHS[0], **context_args):
         if not opened:
             opened.append(bridge.launch(ui_browser.browser_type))
+        # The worker stays out, so a page's route sees each of its requests.
+        context_args.setdefault("service_workers", "block")
         args = PhoneBridge.context_args(engine, **context_args)
         args["viewport"] = {"width": width, "height": 800}
         context = opened[0].new_context(**args)
@@ -352,13 +356,22 @@ def test_without_a_platform_passkey_the_second_step_pairs_without_one_and_opens_
     assert errors == []
 
 
+_AUTHENTICATORS: dict[int, str] = {}
+
+
 def _authenticator(page, *, verified: bool = True):
+    """A CDP session on `page` with a platform passkey authenticator added."""
     cdp = page.context.new_cdp_session(page)
     cdp.send("WebAuthn.enable")
-    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+    made = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
         "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
         "hasUserVerification": True, "isUserVerified": verified}})
+    _AUTHENTICATORS[id(cdp)] = made["authenticatorId"]
     return cdp
+
+
+def _first_authenticator(cdp) -> str:
+    return _AUTHENTICATORS[id(cdp)]
 
 
 @pytest.mark.parametrize("width", WIDTHS)
@@ -426,3 +439,186 @@ def test_a_finish_with_no_answer_keeps_its_button_and_one_with_no_key_says_today
     expect(page.locator("main p")).to_have_text(
         ["This browser keeps no data for this page, so it can't stay signed in."])
     expect(page.get_by_role("button")).to_have_count(0)
+
+
+# --- signing in -----------------------------------------------------------------------------
+
+
+#: The signed-out screen's lines, at the bridge's host.
+SIGNED_OUT = ["This phone is signed out of Moxi on gw.moxi.test.",
+              "A sign-in lasts 7 days, or 12 hours without a visit.",
+              "Paired without a passkey? Pair again at the desk: Settings › ui › Pair a phone."]
+#: The removed screen's lines.
+REMOVED = ["This phone was removed at the desk.",
+           "Moxi on gw.moxi.test no longer takes its passkey. Nothing from Moxi is kept on this phone.",
+           "To read Moxi here again, pair it again at the desk: Settings › ui › Pair a phone."]
+#: The refused screen's lines.
+REFUSED = ["Moxi didn't take this phone's passkey.",
+           "The phone may have been removed at the desk, or Moxi's address changed since it paired.",
+           "If it still fails, pair again at the desk: Settings › ui › Pair a phone."]
+
+
+def _signed_out(page, width: int) -> None:
+    expect(page.locator("main p")).to_have_text(SIGNED_OUT)
+    expect(page.locator("main p.dim")).to_have_text(SIGNED_OUT[1:])
+    button = page.get_by_role("button", name="Sign in with a passkey")
+    expect(button).to_be_enabled()
+    expect(page.get_by_role("button")).to_have_count(1)
+    assert _colour(button, "backgroundColor") == _accent(page)
+    _framed(page, "Sign in", width)
+
+
+def _removed(page, width: int) -> None:
+    expect(page.locator("main p")).to_have_text(REMOVED)
+    expect(page.locator("main p").first.locator("strong")).to_have_text(REMOVED[0])
+    expect(page.locator("main p.dim")).to_have_text(REMOVED[2:])
+    expect(page.get_by_role("button")).to_have_count(0)
+    _framed(page, "Sign in", width)
+
+
+def _paired(page, shell, name: str) -> str:
+    """Pairs `page`'s phone as `name`, with a passkey when its browser makes one, and
+    returns the device's id."""
+    _to_second(page, _link(shell), name)
+    page.get_by_role("button", name=re.compile("passkey")).click()
+    page.wait_for_url(ORIGIN + "/m/ui/")
+    status, data = shell.session().get("/m/ui/api/gateway/devices")
+    assert status == 200, data
+    (device,) = [row["id"] for row in data["devices"] if row["name"] == name]
+    return device
+
+
+def _revoke(shell, device: str) -> None:
+    status, data = shell.session().post("/m/ui/api/gateway/revoke", {"id": device})
+    assert status == 200, data
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_signed_out_phone_sees_the_sign_in_with_one_button(gate, phone, width):
+    page, errors = phone(width)
+    page.goto("/signin")
+    _signed_out(page, width)
+    assert errors == []
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap(gate, phone, width):
+    shell, _bridge = gate
+    page, errors = phone(width)
+    name = f"removed before a tap at {width}"
+    _revoke(shell, _paired(page, shell, name))
+    begins: list[str] = []
+    page.on("request", lambda request: begins.append(request.url)
+            if request.url.endswith("/api/signin/begin") else None)
+    page.goto("/signin")
+    _removed(page, width)
+    assert len(begins) == 1
+    # A reload offers the sign-in again, for a phone paired anew that offered its old passkey.
+    page.reload()
+    _signed_out(page, width)
+    assert errors == []
+
+
+def test_a_removed_passkey_shows_the_removed_screen_from_finishs_reason(ui_browser, gate, phone):
+    if ui_browser.browser_type.name != "chromium":
+        pytest.skip("passkeys run in Chromium only, against its CDP virtual authenticator")
+    shell, _bridge = gate
+    page, _ = phone()
+    _authenticator(page)
+    _revoke(shell, _paired(page, shell, "removed at its tap"))
+    # With no cookie, begin can't say it: the passkey's finish does.
+    page.context.clear_cookies()
+    page.goto("/signin")
+    _signed_out(page, WIDTHS[0])
+    page.get_by_role("button", name="Sign in with a passkey").click()
+    _removed(page, WIDTHS[0])
+
+
+def test_a_refused_passkey_shows_try_again_which_prompts_with_a_new_challenge(ui_browser, gate, phone):
+    if ui_browser.browser_type.name != "chromium":
+        pytest.skip("passkeys run in Chromium only, against its CDP virtual authenticator")
+    shell, _bridge = gate
+    page, _ = phone()
+    _authenticator(page)
+    _paired(page, shell, "refused once")
+    page.context.clear_cookies()
+    challenges: list[str] = []
+
+    def on_response(response) -> None:
+        if response.url.endswith("/api/signin/begin") and response.status == 200:
+            challenges.append(response.json()["options"]["challenge"])
+
+    page.on("response", on_response)
+    page.route("**/api/signin/finish", lambda route: route.fulfill(status=403, body=""))
+    page.goto("/signin")
+    page.get_by_role("button", name="Sign in with a passkey").click()
+    expect(page.locator("main p")).to_have_text(REFUSED)
+    expect(page.locator("main p").first.locator("strong")).to_have_text(REFUSED[0])
+    again = page.get_by_role("button", name="Try again")
+    expect(page.get_by_role("button")).to_have_count(1)
+    # Try again is plain: the accent stays off it.
+    assert _colour(again, "backgroundColor") != _accent(page)
+    _framed(page, "Sign in", WIDTHS[0])
+    check_clipped(page, widths=WIDTHS, toggle_band=False)
+    page.unroute("**/api/signin/finish")
+    before = len(challenges)
+    again.click()
+    page.wait_for_url(ORIGIN + "/m/ui/")
+    assert len(challenges) == before + 1 and len(set(challenges)) == len(challenges)
+
+
+def test_a_browser_with_no_passkeys_says_so_and_the_pair_again_line_with_no_button(gate, phone):
+    page, _ = phone()
+    page.add_init_script("delete window.PublicKeyCredential;")
+    page.goto("/signin")
+    lines = ["This browser has no passkeys here.", SIGNED_OUT[2]]
+    expect(page.locator("main p")).to_have_text(lines)
+    expect(page.locator("main p").first.locator("strong")).to_have_text(lines[0])
+    expect(page.get_by_role("button")).to_have_count(0)
+    _framed(page, "Sign in", WIDTHS[0])
+    check_clipped(page, widths=WIDTHS, toggle_band=False)
+
+
+def test_a_prompt_that_threw_and_a_browser_that_keeps_nothing_say_todays_words(ui_browser, gate, phone):
+    if ui_browser.browser_type.name != "chromium":
+        pytest.skip("passkeys run in Chromium only, against its CDP virtual authenticator")
+    shell, _bridge = gate
+    page, _ = phone()
+    cdp = _authenticator(page)
+    _paired(page, shell, "says today's words")
+    page.context.clear_cookies()
+    page.goto("/signin")
+    authenticator = cdp.send("WebAuthn.getCredentials", {"authenticatorId": _first_authenticator(cdp)})
+    assert authenticator["credentials"]
+    cdp.send("WebAuthn.setUserVerified", {"authenticatorId": _first_authenticator(cdp),
+                                          "isUserVerified": False})
+    button = page.get_by_role("button", name="Sign in with a passkey")
+    button.click()
+    expect(page.locator("[role=status] p")).to_have_text(
+        [re.compile(r"^(No passkey was used|The passkey prompt failed)")])
+    expect(button).to_be_enabled()
+    cdp.send("WebAuthn.setUserVerified", {"authenticatorId": _first_authenticator(cdp),
+                                          "isUserVerified": True})
+    page.route("**/api/signin/finish", lambda route: route.fulfill(
+        status=200, content_type="application/json", body="{}"))
+    button.click()
+    expect(page.locator("[role=status] p")).to_have_text(
+        ["This browser keeps no data for this page, so it can't stay signed in."])
+    expect(button).to_be_enabled()
+
+
+@pytest.mark.parametrize("status", sorted(STATUS_LINES))
+def test_a_finish_with_no_answer_a_503_or_another_status_keeps_the_button(ui_browser, gate, phone, status):
+    if ui_browser.browser_type.name != "chromium":
+        pytest.skip("passkeys run in Chromium only, against its CDP virtual authenticator")
+    shell, _bridge = gate
+    page, _ = phone()
+    _authenticator(page)
+    _paired(page, shell, f"finish answered {status}")
+    page.context.clear_cookies()
+    _answering(page, "**/api/signin/finish", status)
+    page.goto("/signin")
+    page.get_by_role("button", name="Sign in with a passkey").click()
+    expect(page.locator("[role=status] p")).to_have_text(STATUS_LINES[status])
+    expect(page.get_by_role("button", name="Sign in with a passkey")).to_be_enabled()
+    expect(page.get_by_text("a server text no page shows")).to_have_count(0)

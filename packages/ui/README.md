@@ -884,6 +884,13 @@ so does a reload, since the page drops the code from its address. When the check
 answer, begin decides. `Continue` spends the code, and the second step makes a passkey, or
 pairs without one on a browser that can't make one here; either signs in and opens Home.
 
+The sign-in page fetches its challenge as it opens. When begin's `ended` says `removed`, it
+shows `This phone was removed at the desk.` before any tap, with no button, and so it does
+when finish's `reason` says it; a reload of that page offers the sign-in again, for a phone
+paired anew that offered its old passkey. Any other refused passkey shows `Try again`,
+which runs the prompt with a new challenge. A browser with no passkeys says so, with the
+way to pair again at the desk.
+
 | `moxi ui gateway` | what it does |
 |---|---|
 | `pair` | prints a one-use pairing URL, good for 2 minutes, whether or not the shell runs |

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A phone removed at the desk sees `This phone was removed at the desk.` on the sign-in
+  page before any tap when its cookie names a session the removal ended, and after its
+  passkey's tap otherwise; a reload offers the sign-in again. Any other refused passkey
+  shows `Moxi didn't take this phone's passkey.` with `Try again`, which fetches a new
+  challenge. The signed-out page names the computer and says how long a sign-in lasts.
 - The phone's pairing page checks its link as it opens, without spending it, and shows
   `This pairing link no longer works.` before a name is typed for a link that expired,
   was used, was reloaded or holds no code. The second step says the name it took and
