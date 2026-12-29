@@ -132,7 +132,7 @@ def test_with_the_switch_off_only_the_faults_marked_off_show(world, config_file)
 def test_a_well_door_on_tunnel_has_its_parts_and_no_fault(world):
     world.tunnel = entry()
     world.answer = status()
-    seed_grants()
+    seed(grant("0a0b0c0d", label="desk", used=time.time() - 5), grant("1a1b1c1d"))
     got = door()
     assert got["faults"] == []
     assert (got["address"], got["served"], got["source"], got["edge"], got["port"]) == (
@@ -316,3 +316,148 @@ def test_the_real_socket_is_asked_with_the_switch_off_and_nobody_listens(monkeyp
     monkeypatch.setattr(h.checks, "ask", lambda *a, **kw: asked.append(a) or real(*a, **kw))
     got = door()
     assert asked == [("status",)] and got["server"] == h.NOBODY and got["faults"] == []
+
+
+# -- stale, grants and reuse -------------------------------------------------------------
+
+OLD = "https://old.example.com/mcp"
+
+
+def grant(gid, *, label=None, kind="sign-in", app="claude", identity=None, made=None,
+          resource=None, revoked=None, revoked_by=None, client="c-1", used=None):
+    now = time.time()
+    made = now - 100 if made is None else made
+    return gid, {"client": "key" if kind == "key" else client, "label": label,
+                 "resource": resource or f"https://{HOST}/mcp", "kind": kind,
+                 "app": None if kind == "key" else app, "identity": identity, "made": made,
+                 "used": used, "refreshed": made, "revoked": revoked,
+                 "revoked_by": revoked_by, "tokens": {"access": "f" * 64}}
+
+
+def seed(*items):
+    seed_grants(grants=dict(items), clients={})
+
+
+def on_well(world):
+    world.tunnel = entry()
+    world.answer = status()
+
+
+def test_stale_counts_sign_ins_and_keys_made_under_an_old_address(world):
+    on_well(world)
+    seed(grant("a1", resource=OLD), grant("a2", resource=OLD, label="phone"),
+         grant("k1", kind="key", identity="muse", resource=OLD), grant("a3"))
+    got = fault(door(), "stale")
+    assert got["one"] == ("2 sign-ins were made under an old address; 1 key was")
+    assert "remove the connector in the app" in got["two"]
+    assert "make a new one" in got["two"]
+    assert got["fix"] == "moxi connector key --identity muse"
+
+
+def test_stale_with_only_sign_ins_gives_no_command(world):
+    on_well(world)
+    seed(grant("a1", resource=OLD))
+    got = fault(door(), "stale")
+    assert got["one"] == "1 sign-in was made under an old address" and got["fix"] is None
+    assert "make a new one" not in got["two"]
+
+
+def test_stale_shows_only_while_the_server_serves_the_address_set(world):
+    world.tunnel = entry()
+    world.answer = status(url="https://old.example.com")
+    seed(grant("a1", resource=OLD))
+    assert "stale" not in kinds(door())
+    world.answer = ipc.NotServing
+    assert "stale" not in kinds(door())
+    on_well(world)
+    seed(grant("a1", resource=OLD, revoked=time.time(), revoked_by="cli"))
+    assert "stale" not in kinds(door())
+
+
+@pytest.mark.parametrize("label", ["my phone", "it's", 'say "hi"', "$HOME", "back\\slash",
+                                   "-dash"])
+def test_a_stale_keys_command_runs_as_its_words(world, label):
+    import shlex
+    import sys
+
+    on_well(world)
+    seed(grant("k1", kind="key", label=label, identity="muse", resource=OLD))
+    line = fault(door(), "stale")["fix"]
+    flag = [f"--label={label}"] if label.startswith("-") else ["--label", label]
+    words = ["moxi", "connector", "key", *flag, "--identity", "muse"]
+    from moxi.terminal import pasted_line
+
+    assert line == pasted_line(words)
+    if sys.platform != "win32":
+        assert shlex.split(line) == words
+
+
+def test_a_grants_file_it_cant_read_is_a_fault_only_while_on(world, config_file):
+    on_well(world)
+    path = __import__("moxi_connector.grants", fromlist=["x"]).grants_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{")
+    got = door()
+    assert kinds(got) == ["grants"] and fault(got, "grants")["fix"] is None
+    config_file("enabled = false\n")
+    world.tunnel = h.NONE
+    world.answer = ipc.NotServing
+    assert door()["faults"] == []
+    assert get("/api/signins")["detail"] == h.GRANTS_UNREADABLE
+
+
+def test_a_sign_in_revoked_for_reuse_is_named(world):
+    on_well(world)
+    now = time.time()
+    seed(grant("r1", label="phone", revoked=now - 10, revoked_by="refresh-reuse"))
+    got = fault(door(), "reuse")
+    assert got["one"] == "phone's sign-in was used twice, so it was revoked"
+    assert "phone must sign in again" in got["two"] and "shut the door" in got["two"]
+
+
+def test_reuse_without_a_label_names_the_app_and_its_day(world):
+    on_well(world)
+    now = time.time()
+    seed(grant("r1", app="gemini", revoked=now - 10, revoked_by="refresh-reuse"))
+    from moxi import times
+
+    assert fault(door(), "reuse")["one"].startswith(f"Gemini, {times.date(now - 100)}'s ")
+
+
+@pytest.mark.parametrize("later, shows", [
+    (dict(label="phone"), False),
+    (dict(label="laptop"), True),
+    (dict(label="phone", made_ago=20), True),
+    (dict(label="phone", revoked_by="cli"), True),
+])
+def test_reuse_is_gone_once_the_same_label_signs_in_again(world, later, shows):
+    on_well(world)
+    now = time.time()
+    revoked_by = later.pop("revoked_by", None)
+    made = now - later.pop("made_ago", 1)
+    again = grant("g2", made=made, revoked=now if revoked_by else None,
+                  revoked_by=revoked_by, **later)
+    seed(grant("r1", label="phone", made=now - 50, revoked=now - 10,
+               revoked_by="refresh-reuse"), again)
+    assert ("reuse" in kinds(door())) is shows
+
+
+@pytest.mark.parametrize("client, shows", [("c-1", False), ("c-2", True)])
+def test_reuse_without_a_label_is_gone_once_the_same_client_signs_in(world, client, shows):
+    on_well(world)
+    now = time.time()
+    seed(grant("r1", made=now - 50, revoked=now - 10, revoked_by="refresh-reuse"),
+         grant("g2", made=now - 1, client=client))
+    assert ("reuse" in kinds(door())) is shows
+
+
+def test_no_reuse_for_another_revoke_or_with_the_switch_off(world, config_file):
+    on_well(world)
+    now = time.time()
+    seed(grant("r1", label="phone", revoked=now - 10, revoked_by="cli"))
+    assert "reuse" not in kinds(door())
+    seed(grant("r1", label="phone", revoked=now - 10, revoked_by="refresh-reuse"))
+    config_file("enabled = false\n")
+    world.answer = ipc.NotServing
+    world.tunnel = h.NONE
+    assert door()["faults"] == []

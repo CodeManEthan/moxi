@@ -16,6 +16,20 @@ address set now, and null when that address can't be read. `facilitate` is the s
 file's, read by `facilitate.Switches.is_on` with the grant's entry, and false while
 `tools.withheld` withholds `facilitate`. No row carries the client id, a hash or a token.
 
+`/api/door` first asks ui's check (`elsewhere`) over `places`; a line means every other
+fact would be about another Moxi home, so the answer is that line alone. Otherwise it reads
+the settings (`error` when it can't), tunnel's record, the strict grants read, and the
+control socket whatever the switch says (`ask_server`: `answers`, `nobody` when nothing
+listens, `unknown` after `checks.ASK_WAIT` seconds or on any other error). It doesn't call
+`doctor.take`, which reads two days of the call log and asks no socket with the switch
+off, and it opens no day file. Its faults, in this order, are the ones that need no call
+log (`FAULTS`): `still-on`, `no-answer`, `unknown`, `tunnel-record`, `no-address`,
+`other-address`, `forwards`, `port`, `provider`, `no-tools`, `no-gate`, `row`, `stale`,
+`grants` and `reuse`. With the switch off only `still-on`, `unknown`, `tunnel-record` and
+`forwards` can show. A fault is `{kind, one, two, fix}`: what, why, and the command that
+ends it, null where `two` says what to do by hand. A command that holds a label comes from
+`moxi.terminal.pasted_line`, so it runs as it is in this system's shell.
+
 Like `uipage`, this module reaches loopback only through `moxi.modules.load`.
 """
 
@@ -409,9 +423,103 @@ def _served_faults(door: Door) -> list[dict]:
     return out
 
 
+#: How the page names an app, by the connector's word for it.
+APP_NAMES = {"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini", "grok": "Grok"}
+
+
+def named(row: dict[str, Any]) -> str:
+    """How a sign-in is named: its label; without one, `<app>, <date made>`, or `key,
+    <date made>`. An app with no name of its own is the name its client gave, or `an
+    app`."""
+    if isinstance(row.get("label"), str) and row["label"]:
+        return row["label"]
+    if row.get("kind") == grants.KEY:
+        app = "key"
+    else:
+        app = APP_NAMES.get(row.get("app") or "") or row.get("client_name") or "an app"
+    made = _number(row.get("made"))
+    return app if made is None else f"{app}, {times.date(made)}"
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _stale(door: Door) -> list[dict]:
+    if (not door.switch or door.server != ANSWERS or door.rows is None
+            or door.address is None or door.served != door.address):
+        return []
+    stale = [r for r in door.rows if r["state"] == "live" and r["stale"]]
+    keys = [r for r in stale if r["kind"] == grants.KEY]
+    signins = len(stale) - len(keys)
+    if not stale:
+        return []
+    made = " made under an old address"
+    if signins and keys:
+        one = (_count(signins, "sign-in was", "sign-ins were") + made + "; "
+               + _count(len(keys), "key was", "keys were"))
+    elif signins:
+        one = _count(signins, "sign-in was", "sign-ins were") + made
+    else:
+        one = _count(len(keys), "key was", "keys were") + made
+    why = []
+    if signins:
+        why.append("A sign-in: remove the connector in the app and add it again with the "
+                   "new address.")
+    if keys:
+        why.append("A key: make a new one and give it to the app.")
+    return [_fault("stale", one, " ".join(why), _key_line(keys[0]) if keys else None)]
+
+
+def _key_line(key: dict[str, Any]) -> str:
+    """The command that makes a new key in place of `key`, with its label and identity,
+    as one line this system's shell runs as it is."""
+    from moxi.terminal import pasted_line
+
+    words = ["moxi", "connector", "key"]
+    label = key.get("label")
+    if isinstance(label, str) and label:
+        words += [f"--label={label}"] if label.startswith("-") else ["--label", label]
+    if isinstance(key.get("identity"), str) and key["identity"]:
+        words += ["--identity", key["identity"]]
+    return pasted_line(words)
+
+
+def _grants(door: Door) -> list[dict]:
+    if not door.switch or door.rows is not None:
+        return []
+    return [_fault("grants", "The sign-ins file can't be read from this page",
+                   "The server may hold a copy it read earlier, so apps may still get in.")]
+
+
+def _reuse(door: Door) -> list[dict]:
+    if not door.switch or door.rows is None:
+        return []
+    out = []
+    for row in door.rows:
+        if row["state"] != "revoked" or row.get("revoked_by") != "refresh-reuse":
+            continue
+        revoked = _number(row.get("revoked")) or 0.0
+        label = row.get("label") if isinstance(row.get("label"), str) else None
+
+        def same(other: dict[str, Any], row=row, label=label) -> bool:
+            if label:
+                return other.get("label") == label
+            return not other.get("label") and other.get("client") == row.get("client")
+
+        if any(o["state"] == "live" and (_number(o.get("made")) or 0.0) > revoked
+               and same(o) for o in door.rows):
+            continue
+        name = named(row)
+        out.append(_fault("reuse", f"{name}'s sign-in was used twice, so it was revoked",
+                          f"A token used twice is how a copied one shows; {name} must sign "
+                          "in again. If that wasn't you signing in again, shut the door."))
+    return out
+
+
 #: The faults that need no call log, in the Door's order.
 FAULTS = (_still_on, _no_answer, _unknown, _tunnel_record, _no_address, _other_address,
-          _forwards, _port, _served_faults)
+          _forwards, _port, _served_faults, _stale, _grants, _reuse)
 
 
 def faults(door: Door) -> list[dict[str, Any]]:

@@ -4,8 +4,10 @@
 
 - The page server answers `GET /api/door`: the switch, whether the server answers on its
   control socket (asked whatever the switch says), the address set and the one served,
-  tunnel's record, the tools, and the door's faults. When this server places the
-  connector's folders where your terminal doesn't, it answers only ui's line saying so.
+  tunnel's record, the tools, and the door's faults, among them sign-ins made under an
+  old address, a sign-ins file it can't read and a sign-in revoked for a reused token.
+  When this server places the connector's folders where your terminal doesn't, it
+  answers only ui's line saying so.
 - `moxi connector grants --json` gives each grant `revoked`, when it was revoked, and
   `revoked_by`, by what. The page server answers `GET /api/signins`: every sign-in and
   key, live and ended, with its app, identity and facilitate switch. It reads the
