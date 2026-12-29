@@ -25,6 +25,7 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1207,8 +1208,32 @@ def _index_transcript(older_dir, transcript):
 
 
 def _older_tree(root):
-    return {p.relative_to(root): (p.stat().st_size, p.stat().st_ctime_ns)
-            for p in root.rglob("*")}
+    stamps = {}
+    for path in root.rglob("*"):
+        stamp = path.stat()
+        stamps[path.relative_to(root)] = (stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns)
+    return stamps
+
+
+def test_older_tree_detects_a_same_size_rewrite_with_unchanged_ctime(tmp_path, monkeypatch):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_bytes(b"old")
+    initial = transcript.stat()
+    stat = Path.stat
+
+    def windows_stat(path, **kwargs):
+        current = stat(path, **kwargs)
+        if path != transcript:
+            return current
+        return SimpleNamespace(st_size=current.st_size, st_mtime_ns=current.st_mtime_ns,
+                               st_ctime_ns=initial.st_ctime_ns)
+
+    monkeypatch.setattr(Path, "stat", windows_stat)
+    before = _older_tree(tmp_path)
+    transcript.write_bytes(b"new")
+    os.utime(transcript, ns=(initial.st_atime_ns, initial.st_mtime_ns - 10_000_000_000))
+
+    assert _older_tree(tmp_path) != before
 
 
 def _answers(root, **kwargs):

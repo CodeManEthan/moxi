@@ -310,8 +310,9 @@ FIND_MAX = 256
 WORK_DIR_MAX = 4096
 GROUP_MAX = 32
 PLACE_MAX = ID_MAX + 64
-#: The one value of the query key `typed`.
+#: The value of `archived` that requests older sessions.
 ARCHIVED_ASKED = "1"
+#: The one value of the query key `typed`.
 TYPED_ASKED = "1"
 
 _TEXT = lb.Out("string")
