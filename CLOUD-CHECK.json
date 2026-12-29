@@ -1,0 +1,26 @@
+{
+  "tip": "7a83a4e9cdf0334c0e5d711e1782758371b68558",
+  "base": "a9fd9aa19d87db055505f0c1fcf971290074dc2d",
+  "command": "uv run --locked moxi-dev check --base a9fd9aa19d87db055505f0c1fcf971290074dc2d",
+  "exit": 1,
+  "packages": {
+    "slots": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts",
+    "packages/slots/tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal",
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "slots": 0
+  },
+  "failure_text": {
+    "packages/slots/tests/test_live_launch.py::test_a_missing_cwd_or_unknown_program_fails_and_never_starts": "\nserver = Server(tmux='/usr/bin/tmux', socket='/var/tmp/mx-3_xxcp/p/b/slots/runtime/slots/tmux.sock', proc=<Popen: returncode: None args: ['/home/user/moxi/.moxi-dev/env-3.12/bin/moxi...>)\nbase = {'PATH': '/home/user/moxi/.moxi-dev/env-3.12/bin:/home/user/moxi/.venv/bin:/usr/local/bin:/usr/bin:/bin:/home/checker/.local/bin', 'LANG': 'C.UTF-8'}\ntmp_path = PosixPath('/var/tmp/pytest-of-checker/pytest-0/popen-gw0/test_a_missing_cwd_or_unknown_0')\n\n    def test_a_missing_cwd_or_unknown_program_fails_and_never_starts(server, base, tmp_path):\n        slots.create()\n        placed = go(1, \"true\", env=base, cwd=tmp_path / \"gone\")\n        assert placed.exec == \"failed\"\n        assert placed.exec_line.startswith(f\"failed: cwd: {tmp_path / 'gone'}: \")\n>       assert placed.dead_status == 127\nE       AssertionError: assert None == 127\nE        +  where None = Placed(slot=1, pane_id='%1', window_id='@1', exec='failed', exec_line='failed: cwd: /var/tmp/pytest-of-checker/pytest-0/popen-gw0/test_a_missing_cwd_or_unknown_0/gone: No such file or directory', dead_status=None, made_new=False).dead_status\n\ntests/test_live_launch.py:294: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_a_kill_by_sighup_is_recorded_with_its_signal": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function ended_of.<locals>.<lambda> at 0x7f6e2f02ae80>, timeout = 20.0\nwhat = \"slot 1's ended record\"\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for slot 1's ended record\n\ntests/slots_kit.py:108: AssertionError",
+    "packages/slots/tests/test_live_runs.py::test_a_hook_a_signal_ends_is_logged_as_that_signal": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\ncheck = <function test_a_hook_a_signal_ends_is_logged_as_that_signal.<locals>.<lambda> at 0x7f62070067a0>\ntimeout = 20.0, what = 'the hooks log line'\n\n    def wait_for(check, timeout: float = PROC_WAIT_S, what: str = \"the condition\"):\n        deadline = time.monotonic() + timeout\n        while time.monotonic() < deadline:\n            if value := check():\n                return value\n            time.sleep(0.02)\n>       raise AssertionError(f\"timed out waiting for {what}\")\nE       AssertionError: timed out waiting for the hooks log line\n\ntests/slots_kit.py:108: AssertionError"
+  },
+  "duration_s": 312,
+  "notes": "Check exit 1 only from 3 slots live tmux tests (timing) that each passed alone; launcher/services readers passed. git 2.43.0 (git-core PPA blocked by proxy), older than 2.54."
+}
