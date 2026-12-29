@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The call log says more about a call that was refused. A tool call whose answer was a
+  refusal has the answer's code as `refusal` on its row, for every tool. A call whose
+  token was refused, though its sign-in or key is still in the grants file, has
+  `refused_grant` and `refused_why` (`revoked`, `ended`, `stale` or `expired`) on its
+  row, and such rows are counted under a class of their own, `mcp-401-<why>`. The row of
+  `moxi connector check` holds `unsigned_status`, the HTTP status its call without a
+  sign-in got, and `check --json` gives each step's `status`. `moxi connector status
+  --json` gives each served tool its `title`.
+
 ## 0.1.3 (2026-12-24)
 
 - The README's table of `startup` sections names memory's `Recent sessions`.
