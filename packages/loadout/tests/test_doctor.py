@@ -107,6 +107,23 @@ def test_doctor_shows_groks_agent_limit_and_global_text(lo):
     assert "grok ok (global.md)" in rows["global"].detail
 
 
+def test_doctor_shows_muse_agent_and_global_limits(lo):
+    path = harness.home("muse") / "settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"schema_version": 1}', encoding="utf-8")
+    kit.agent(lo / "agents" / "reader.md", "reader",
+              extra="tools: Read\npermissionMode: plan\n")
+    kit.manifest(lo, '[user]\nagents = ["reader"]\n[global]\nmode = "managed"\n')
+    (lo / "global.md").write_text("Read these instructions.\n" * 1500, encoding="utf-8")
+    assert install.install().code == 0
+
+    rows = by_name(doctor.rows())
+    assert "1 partly: agent reader" in rows["harness muse"].detail
+    assert "permissionMode: plan" in rows["harness muse"].detail
+    assert "muse partly (global.md)" in rows["global"].detail
+    assert "31,727" in rows["global"].detail
+
+
 def test_doctor_says_which_parts_grok_reads_from_claudes_global_file(lo):
     kit.use_grok()
     kit.manifest(lo, '[global]\nmode = "if-absent"\n')

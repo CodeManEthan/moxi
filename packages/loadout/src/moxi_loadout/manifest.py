@@ -56,6 +56,7 @@ Standard library only.
 from __future__ import annotations
 
 import difflib
+import math
 import os
 import re
 import sys
@@ -97,7 +98,8 @@ ITEM_KEYS = {
     "hook": frozenset({"event", "matcher", "command", "timeout", "harnesses"}),
     "permissions": frozenset({"allow", "deny", "ask", "harnesses",
                               *takes.with_own_keys("permissions")}),
-    "mcp": frozenset({"command", "args", "env", "url", "headers", "harnesses"}),
+    "mcp": frozenset({"command", "args", "env", "url", "headers", "harnesses",
+                      *takes.with_own_keys("mcp")}),
 }
 #: A module skill's table takes only its harness list.
 MODULE_SKILL_KEYS = frozenset({"harnesses"})
@@ -547,7 +549,11 @@ class _Reader:
                 if key in table:
                     values = self.table(f"{where}.{key}", table[key])
                     for k, v in values.items():
+                        if key == "env" and (isinstance(v, int)
+                                             or isinstance(v, float) and math.isfinite(v)):
+                            continue
                         self.string(f"{where}.{key}.{k}", v)
+            self.own_keys(kind, where, table)
 
     def own_keys(self, kind: str, where: str, table: dict) -> None:
         """The tables under a harness's own name, for each harness with a use for one."""

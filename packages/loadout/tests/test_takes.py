@@ -17,7 +17,7 @@ def test_every_row_is_a_harness_the_core_knows():
     assert all(name == row.name for name, row in takes.ROWS.items())
 
 
-@pytest.mark.parametrize("name", ("codex", "grok", "opencode", "pi"))
+@pytest.mark.parametrize("name", ("codex", "grok", "muse", "opencode", "pi"))
 def test_shared_skills_have_both_scopes(name):
     for prefix, project in (("~/", False), ("", True)):
         paths = {rule.path for rule in borrowed.sources(name, "skill", project=project)}
@@ -51,8 +51,8 @@ def test_opencode_skill_switches_match_launcher():
 
 
 def test_a_run_goes_through_the_cores_table_then_loadouts_own_rows():
-    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok"]
-    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok"]
+    assert takes.names(["claude", "codex"]) == ["claude", "codex", "pi", "grok", "muse"]
+    assert takes.names(["pi", "claude", "sample"]) == ["pi", "claude", "sample", "grok", "muse"]
 
 
 def test_every_harness_has_a_place_in_a_project_for_what_it_takes():
@@ -66,10 +66,15 @@ def test_every_harness_has_a_place_in_a_project_for_what_it_takes():
 @pytest.mark.parametrize("name", list(takes.ROWS))
 def test_a_harnesss_files_are_in_its_home(name, tmp_path, monkeypatch):
     env = harnesses.built_in()[name].own_dir_env
-    monkeypatch.setenv(env, str(tmp_path / "elsewhere"))
+    if env:
+        monkeypatch.setenv(env, str(tmp_path / "elsewhere"))
+        expected = tmp_path / "elsewhere"
+    else:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "elsewhere"))
+        expected = tmp_path / "elsewhere" / name
     row = takes.ROWS[name]
-    assert harness.settings_file(name) == tmp_path / "elsewhere" / row.settings_name
-    assert harness.global_file(name) == tmp_path / "elsewhere" / row.global_name
+    assert harness.settings_file(name) == expected / row.settings_name
+    assert harness.global_file(name) == expected / row.global_name
 
 
 def test_opencode_places_under_the_config_home_whatever_its_variable_says(tmp_path, monkeypatch):
@@ -129,6 +134,7 @@ def test_a_tools_names_in_claude_are_the_ones_the_table_uses():
 NAMED_OUTSIDE = {
     ("borrowed.py", "codex"): "Codex's own skill switches in config.toml",
     ("borrowed.py", "grok"): "Grok's own config.toml switches and folder trust",
+    ("borrowed.py", "muse"): "Muse's own settings.json switches",
     ("install.py", "opencode"): "the row that says OpenCode's rules are out of order",
     ("view.py", "codex"): "the note of Codex's own switch for agents, in its config.toml",
 }

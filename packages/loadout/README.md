@@ -1,7 +1,7 @@
 # moxi-loadout
 
 Your own skills, agents and settings, placed for each harness: Claude Code, Codex,
-Grok, OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
+Grok, Muse, OpenCode and Pi. You keep one folder of your items and one manifest, `loadout.toml`, that says
 which item goes where; `moxi loadout install` puts each item where each harness looks,
 and `moxi loadout status` says what has drifted.
 
@@ -15,16 +15,16 @@ and `moxi loadout status` says what has drifted.
    folder's place, how many backups to keep and each harness's project folders.
 3. `moxi loadout install` plans the whole manifest through the core's one placer and
    applies what is in scope (`--user`, `--project P`, or one item's verb). Skills go to
-   each row of the core's harness table and to Grok and Pi: at user scope under each harness's
-   own folder, in a project in the folders `project_folders` names (Codex's are
-   `.codex/skills` and `.codex/agents`, not `.agents/skills`, which other harnesses read
-   too). Grok uses `~/.grok` or `GROK_HOME`, with project folders `.grok/skills` and
-   `.grok/agents`. Pi's project skills folder is `.pi/skills`. Grok and Pi get items
+   each supported harness's own folder at user scope. In a project they go in the folders
+   `project_folders` names. Loadout keeps the folders you name yourself. Codex uses
+   `.codex/skills` and `.codex/agents` by default.
+   Grok uses `~/.grok` or `GROK_HOME`, with project folders `.grok/skills` and
+   `.grok/agents`. Pi's project skills folder is `.pi/skills`. Grok, Muse and Pi get items
    by default when their home holds something loadout didn't put there. An item whose
    `harnesses` list names one goes there either way. If a harness goes away, loadout
    keeps its existing placements until you remove the item or name the harness in it.
    Pi's agent rows are off. A project's own copies are placed from where they are.
-   Codex, Grok and OpenCode agent files are generated
+   Codex, Grok, Muse and OpenCode agent files are generated
    from the Markdown one, and a hand
    edit to a generated file is kept and reported. Where a limit of the agent's doesn't hold
    there, its row reads `partly` (see "What holds in each harness"). An agent can instead be a Codex agent's
@@ -36,13 +36,28 @@ and `moxi loadout status` says what has drifted.
    read where it is, so those keys aren't used there, and a note says so. An agent in
    both forms is `bad-source`. An item it can't resolve this run keeps its placements;
    only an item you drop or disable is removed.
+
+   Muse uses `XDG_CONFIG_HOME/muse`, usually `~/.config/muse`, and requires a skill
+   description. For project skills, Loadout places a copy in `.agents/skills` if Muse
+   gets the skill and neither Claude Code nor Codex has it in the project. Loadout
+   also reads project-owned skills already there. Codex and Muse use the shared copy
+   while it stands. Grok, OpenCode and Pi can read it too, even if an item is switched
+   off for them in Loadout. With no shared copy, Muse can use a project copy from either
+   Codex or Claude Code. When a skill moves, one install places the new copy and a later
+   install removes the old one after finding the new copy current.
+
+   Muse reads project items in trusted folders only and reads project skills from the
+   folder it starts in. Its project agents go in `.agents/agents` as regular files.
+   A link anywhere in the agents folder makes Muse skip every agent in that folder.
+   Muse starts neither MCP servers nor agents in untrusted folders.
 4. It writes hooks, permission rules and MCP servers into each harness's own files,
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
-   extends by plugins), Grok's `config.toml` and Pi's `mcp.json`. Grok gets permission
-   rules and MCP servers. Pi gets MCP servers. An item of a kind a harness doesn't take reads `off` there,
-   with the reason, and the exit code stays 0. With turns installed, a Pi MCP name that a Moxi launch
+   extends by plugins), Grok's `config.toml`, Muse's `settings.json` and Pi's `mcp.json`.
+   Grok gets permission rules and MCP servers. For Muse and Pi, Loadout places MCP
+   servers. Their hook and permission rows read `off`, with the reason. With turns
+   installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
    CLIs. Each file
@@ -55,6 +70,11 @@ and `moxi loadout status` says what has drifted.
    own rule strings in `[permissions.<name>.grok]`. If an existing `deny` or `ask`
    entry makes Grok skip the allows, loadout names that entry in the allow item's
    `partly` row. Grok expands both `${NAME}` and `$NAME` in MCP server entries.
+
+   Loadout writes optional Muse MCP servers in strict JSON with `"schema_version": 1`.
+   Muse supports local commands and HTTP servers. For `env`, `url` and `headers`, Loadout
+   supplies an empty default for a bare `${NAME}`. An unset variable then arrives as
+   an empty string. Muse passes command arguments through as written.
 
    A Grok `Glob` deny or ask reads `partly`, with or without a pattern. Grok
    applies the rule to `grep` and the rule leaves directory listings open.
@@ -91,8 +111,8 @@ and `moxi loadout status` says what has drifted.
    of three modes: `off` (the default), `managed` (a line or a marked block added to your
    own file, which `moxi loadout global remove` takes out exactly) or `if-absent` (placed
    only where a harness has none). Text for one harness goes beside it in
-   `global.claude.md`, `global.codex.md`, `global.grok.md`, `global.opencode.md` or
-   `global.pi.md`. Claude gets an `@` line per file. Codex, Grok, OpenCode and Pi get
+   `global.claude.md`, `global.codex.md`, `global.grok.md`, `global.muse.md`,
+   `global.opencode.md` or `global.pi.md`. Claude gets an `@` line per file. Codex, Grok, Muse, OpenCode and Pi get
    one marked block in their `AGENTS.md`, rewritten by each install. In
    `if-absent` a harness with a part gets a generated file of both. OpenCode's `AGENTS.md`
    is under `OPENCODE_CONFIG_DIR` when that is set, else `XDG_CONFIG_HOME/opencode` or
@@ -109,6 +129,14 @@ and `moxi loadout status` says what has drifted.
    If you pasted an older copy of the shared text into your own `CLAUDE.md`,
    remove it or turn off Grok's reading of Claude's instructions, because Loadout
    can't recognize that copy and Grok reads it alongside the current text.
+   Muse reads its own `AGENTS.md` first, even if that file is empty. Before adding it,
+   Loadout warns if Muse will stop reading your text in the first file it finds among
+   Muse's `CLAUDE.md`, `~/.claude/CLAUDE.md` and Codex's `AGENTS.md` (including
+   `CODEX_HOME`), skipping the last two if `context.foreign_personal_rules` is false.
+   Muse counts your text, Loadout's text and the markers after escaping, in
+   UTF-8 bytes. The usable budget for the global file is 31,727 bytes in an untrusted
+   folder and 65,263 in a trusted one. A project's `AGENTS.md` comes second and shares
+   the trusted folder's budget. Muse leaves `@` imports as text.
    Only Claude follows `@` imports in the global text, including imports in prose.
    Grok and Codex receive the import line as written. Use absolute paths for these
    imports, since a relative path resolves against the file Claude reads.
@@ -155,7 +183,7 @@ and `moxi loadout status` says what has drifted.
     only, in that section alone: the section's `disabled` switches it off for each other
     harness, so `enable` and `disable` change it later, and `remove` takes those switches
     out with the item. A plain `add` is for every harness. The line `add` prints names the
-    harnesses the item is on for. Grok and Pi are included as loadout adapters. Any other
+    harnesses the item is on for. Grok, Muse and Pi are included as loadout adapters. Any other
     harness the core's table has no row
     for is refused, and so is one an item's own `harnesses` leaves out.
 12. `status` lists, after its rows and under `not loadout's:`, each entry of a harness's
@@ -201,18 +229,18 @@ and `moxi loadout status` says what has drifted.
 Agents and hooks are written for Claude Code, and `ok` means that everything their source
 asks for holds in that harness too. What doesn't makes the row `partly`, and the reason
 names it; `status --json` says in `mendable` whether you can do something about it. What
-follows is from runs of Grok 1.0.116, OpenCode 1.19.5 and Codex 0.172.0.
+follows is from runs of Codex 0.172.0, Grok 1.0.116, Muse 1.5.5 and OpenCode 1.19.5.
 
 **An agent's limits**
 
-| The source has | OpenCode | Codex | Grok |
-|---|---|---|---|
-| `tools`, or `disallowedTools` with a tool the harness has | each tool the agent may not have is denied by its name; `partly` for what the next list names | `partly`: no key of an agent file takes a tool away, edits and the shell included | Grok's own tool names, with `partly` for any limit it can't keep |
-| `disallowedTools` with only tools the harness has nothing like, such as `Grep`, `Glob` or `TodoWrite` in Codex | `ok` | `ok` | `ok` when loadout knows the tool has no counterpart |
-| a denied name loadout doesn't know | `partly` | `partly` | `partly` |
-| a list that leaves out MCP servers | each server you have is denied; `partly` for an agent of every project, whose projects may add servers | `partly` | `mcpInheritance` limits the agent by server. Denying one tool denies its whole server |
-| `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk` | `partly` | `partly` | keeps `isolation: worktree` and supported command hooks. `partly` for the two permission modes and unsupported hooks |
-| a `tools` list with nothing in it that the harness has | `off`, not placed | `off`, not placed | `partly`, with `read_file` alone |
+| The source has | OpenCode | Codex | Grok | Muse |
+|---|---|---|---|---|
+| `tools`, or `disallowedTools` with a tool the harness has | each tool the agent may not have is denied by its name; `partly` for what the next list names | `partly`: no key of an agent file takes a tool away, edits and the shell included | Grok's own tool names, with `partly` for any limit it can't keep | Muse's own tool names. Its subagent tools and `work_status` stay available |
+| `disallowedTools` with only tools the harness has nothing like, such as `Grep`, `Glob` or `TodoWrite` in Codex | `ok` | `ok` | `ok` when loadout knows the tool has no counterpart | `ok` when Loadout knows the tool has no counterpart |
+| a denied name loadout doesn't know | `partly` | `partly` | `partly` | `partly` |
+| a list that leaves out MCP servers | each server you have is denied; `partly` for an agent of every project, whose projects may add servers | `partly` | `mcpInheritance` limits the agent by server. Denying one tool denies its whole server | A `tools` list leaves out all MCP tools unless you name one in the item's `muse` table. Denying one source MCP tool denies them all |
+| `isolation`, `hooks`, or `permissionMode` `plan` or `dontAsk` | `partly` | `partly` | keeps `isolation: worktree` and supported command hooks. `partly` for the two permission modes and unsupported hooks | `partly` |
+| a `tools` list with nothing in it that the harness has | `off`, not placed | `off`, not placed | `partly`, with `read_file` alone | `off`, no copy placed |
 
 - Loadout writes only denies for OpenCode, never an allow, so an agent file lifts no limit of
   yours. An entry such as `Bash(git:*)` can't be said there: in `tools` it is left out, and
@@ -249,6 +277,12 @@ follows is from runs of Grok 1.0.116, OpenCode 1.19.5 and Codex 0.172.0.
   Set `GROK_SHELL=bash` to make Grok use Git Bash.
 - With `GROK_HOME` set elsewhere, Grok can still run an old agent from
   `~/.grok/agents`.
+- Muse needs a description and a name made of lowercase letters joined by single
+  hyphens. An agent with a tool named in its `muse` table can only start where that
+  tool is available. For an MCP tool, its server must be running. For the shell, a
+  project agent generated on Linux or macOS uses `bash` and `bash_input`. Windows
+  uses `powershell` and `powershell_input`. Both use `monitor`. Run Loadout on the
+  system where Muse will use the agent.
 
 **Hooks**
 
@@ -425,7 +459,7 @@ reads through loadout (the shared file, then its part), empty while the global m
 ## Install
 
 Linux, Python 3.12 or later, and [uv](https://docs.astral.sh/uv/), with the harnesses you
-place for: Claude Code, Codex, Grok, OpenCode or Pi, each signed in with its own account. MCP
+place for: Claude Code, Codex, Grok, Muse, OpenCode or Pi, each signed in with its own account. MCP
 servers for Claude and Codex are added through their commands, so those need to be on
 `PATH`, and `git` lets loadout check that nothing it places would be committed. loadout
 also has macOS and Windows code, which the repository's CI tests without gating and
@@ -480,7 +514,7 @@ keeps those bytes in the core's `displaced/` folder, in Moxi's data folder, as
 writes over or takes out the same way, as `<stamp>/folder/<file name>`. Nothing in loadout or Moxi deletes there: a
 copy stays until you delete it.
 
-- **A generated agent file** (the Codex, Grok and OpenCode forms of an agent) that was edited by
+- **A generated agent file** (the Codex, Grok, Muse and OpenCode forms of an agent) that was edited by
   hand, or has no loadout header, reads `modified`. Every install leaves it; only a
   `--replace` naming it writes it, after keeping it. A generated file that is a link is
   refused and left as it is.
@@ -496,7 +530,7 @@ copy stays until you delete it.
   refused (`<path> is tracked by git in <repo>; untracking it is a commit in that
   repo`), since placing over it would leave a deletion in that repo's `git status`.
 - **An entry in a harness's file** (Claude Code's `settings.json` and `.claude.json`,
-  Codex's `hooks.json` and `config.toml`, Grok's `config.toml`, OpenCode's `opencode.json`,
+  Codex's `hooks.json` and `config.toml`, Grok's `config.toml`, Muse's `settings.json`, OpenCode's `opencode.json`,
   Pi's `mcp.json`, a managed global
   file), when you edited it or loadout didn't write it (one you had before loadout
   included): the whole file is kept before the write, and before the `claude` or `codex`
@@ -588,6 +622,9 @@ the row then stands open, and its chevron closes the pane.
   the agent's name to `false` under `[subagents.toggle]`. These settings hide the
   named item in every project, including copies in your home and copies Loadout
   placed. Remove the item's entry when you switch it back on for Grok.
+  Muse may still read a skill you disabled for it in Loadout. Status names the copy
+  Muse reads and the exact activation key to set to `"off"` in Muse's `settings.json`.
+  That key hides the skill name even when Muse can see another copy.
 - **Use** is there only with usage installed, at the desk, and for skills only: how often
   a harness loaded each one, as a skill, in the last 30 days (usage's README says what a
   load is). A row shows a sparkline and the count, the pane the sessions and the last
@@ -668,7 +705,7 @@ write somewhere other than your last `moxi` command in a terminal did. Moxi itse
 record of the environment that command ran in, and the page compares, through the shell's
 own check, every folder the change touches: loadout's data and state folders and config
 file, Moxi's state folder and settings file, each harness row's skills and agents
-folders, Claude Code's, Codex's, Grok's, OpenCode's and Pi's homes, projects' or repo's folders when the
+folders, Claude Code's, Codex's, Grok's, Muse's, OpenCode's and Pi's homes, projects' or repo's folders when the
 change reads them, and your home folder. It also refuses when your terminal found git and
 the shell's `PATH` doesn't: without git, nothing could check what git would commit. While
 the two differ, the page says so first and shows each change as the command to run in a
@@ -683,8 +720,8 @@ the count; in a terminal, the note says what the page does, and it shows only wh
 browser UI is installed.
 
 MCP servers for Claude and Codex are added through their CLIs, so the page needs those
-on the shell's `PATH`. Loadout writes Grok's servers to `config.toml` and Pi's to
-`mcp.json`. Without a needed CLI, a
+on the shell's `PATH`. Loadout writes Grok's servers to `config.toml`, Muse's to
+`settings.json` and Pi's to `mcp.json`. Without a needed CLI, a
 change from the page does what the terminal does without it: those servers stand, each
 with a note naming the fix, and the rest is written.
 

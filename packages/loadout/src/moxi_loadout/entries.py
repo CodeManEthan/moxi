@@ -101,7 +101,7 @@ from moxi.exit import ERROR, REFUSED
 
 from moxi_loadout import borrowed, globalfile, grok_config
 from moxi_loadout import harness as hz
-from moxi_loadout import hook_reach, opencode_rules, takes
+from moxi_loadout import hook_reach, muse_servers, opencode_rules, takes
 from moxi_loadout.manifest import USER, expand, expand_command
 from moxi_loadout.opencode_rules import BASH, OPENCODE_RULE
 from moxi_loadout.planner import Row, Scope
@@ -113,7 +113,7 @@ _MISSING = object()
 #: The kinds whose entry is one member of a list (or a line of a text file).
 MEMBERS = ("permission", "instructions", "global-line")
 #: The kinds whose entry is an MCP server that loadout writes into the harness's file itself.
-SERVERS = ("grok-mcp", "opencode-mcp", "pi-mcp")
+SERVERS = ("grok-mcp", muse_servers.KIND, "opencode-mcp", "pi-mcp")
 #: Each permission list and its decision in the Codex and OpenCode forms.
 DECISIONS = {"allow": ("allow", "allow"), "ask": ("prompt", "ask"),
              "deny": ("forbidden", "deny")}
@@ -147,6 +147,7 @@ class Entry:
     was: list | None = None   # the key an older loadout wrote this entry under
     partly: str = ""   # what of it doesn't hold in its harness however well it stands
     mendable: bool = False   # and whether the person can mend some of that in their source
+    note: str = ""
 
     def ident(self) -> tuple[str, str]:
         kind, _, name = self.item.partition(":")
@@ -296,6 +297,10 @@ class _Reject(Exception):
 def _build(kind, name, table, h, loadout_dir, run) -> list[Entry]:
     """The entries of one item for harness `h`, by the writer its row names."""
     write = WRITERS[takes.ROWS[h].kind(kind).form]
+    if kind == "mcp" and write is not _muse_mcp:
+        for key, value in table.get("env", {}).items():
+            if not isinstance(value, str):
+                raise _Carry(f"mcp {name}: quote the value of {key} in env for {h}")
     return write(f"{kind}:{name}", name, table, h, loadout_dir, run)
 
 
@@ -376,7 +381,8 @@ def _grok_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
 def _server(table, loadout_dir) -> tuple:
     """An MCP item's command, arguments, environment, URL and headers, as written."""
     args = [expand(a, loadout_dir) for a in table.get("args", ())]
-    env = {k: expand(v, loadout_dir) for k, v in (table.get("env") or {}).items()}
+    env = {k: expand(v, loadout_dir) if isinstance(v, str) else json.dumps(v)
+           for k, v in (table.get("env") or {}).items()}
     return (table.get("command"), args, env, table.get("url"),
             dict(table.get("headers") or {}))
 
@@ -420,6 +426,15 @@ def _grok_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
     return [Entry(item, h, str(hz.settings_file(h)), "grok-mcp", ["mcp_servers", name], value)]
 
 
+def _muse_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    try:
+        value, note = muse_servers.entry(table.get(h, {}), *_server(table, loadout_dir))
+    except ValueError as exc:
+        raise _Carry(f"mcp {name}: {exc}") from None
+    return [Entry(item, h, str(hz.settings_file(h)), muse_servers.KIND,
+                  [muse_servers.SERVERS_KEY, name], value, note=note)]
+
+
 def _opencode_mcp(item, name, table, h, loadout_dir, run) -> list[Entry]:
     command, args, env, url, headers = _server(table, loadout_dir)
     value = ({"type": "remote", "url": url} | ({"headers": headers} if headers else {})
@@ -439,6 +454,7 @@ WRITERS = {
     "codex-cli": _codex_mcp,
     "grok-lists": _grok_permissions,
     "grok-servers": _grok_mcp,
+    "muse-servers": _muse_mcp,
     "opencode-servers": _opencode_mcp,
     "pi-servers": _pi_mcp,
 }
@@ -472,7 +488,7 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
     `managed` always, otherwise when loadout has a record in it to remove."""
     mode = manifest.global_mode
     path = manifest.global_file
-    every = [h for h in given if h in hz.HARNESSES]
+    every = [h for h in given if h in takes.ROWS and takes.ROWS[h].global_form]
     if mode != "off" and path is not None:
         for p in globalfile.mistyped(path, rows):
             _say(run, "note", f"{p} is named like a part of the global file but isn't "
@@ -537,7 +553,10 @@ def _global(manifest, rows, given, run, carried, records=()) -> list[Entry]:
         else:
             # The others read no imports: one block of the assembled text in their own
             # `AGENTS.md`. OpenCode's ends its reading of Claude's `CLAUDE.md`.
-            block = globalfile.block(files, globalfile.assemble(texts))
+            assembled = globalfile.assemble(texts)
+            if h == "muse" and not assembled:
+                continue
+            block = globalfile.block(files, assembled)
             out.append(Entry("global:global", h, target, "global-block", ["block"], block))
     return out
 
@@ -594,6 +613,8 @@ def read_file(path: Path, kind: str):
     """The harness file at `path` as read, for entries of `kind` that loadout writes itself."""
     if kind in ("global-line", "global-block", "rules"):
         return hz.Doc(path, "text")
+    if kind == muse_servers.KIND:
+        return muse_servers.Settings(path)
     return TomlDoc(path) if path.suffix == ".toml" else hz.Doc(path, "json")
 
 
@@ -661,15 +682,15 @@ def _set(doc, kind: str, key: list, value) -> None:
         value = value.replace("\r\n", "\n").replace("\n", nl)
         found = _block(doc.data)
         if found is None:
-            sep = "" if not doc.data or doc.data.endswith(nl * 2) else (
-                nl if doc.data.endswith(nl) else nl * 2)
-            doc.data = doc.data + sep + value + nl
+            doc.data = doc.data + _block_separator(doc.data) + value + nl
         else:
             doc.data = doc.data[:found[0]] + value + doc.data[found[1]:]
         return
     if kind == "rules":
         doc.data = value
         return
+    if kind == muse_servers.KIND and doc.raw is None:
+        doc.data.update(muse_servers.SCHEMA)
     _container(doc, key[:-1], dict)[key[-1]] = value
 
 
@@ -686,7 +707,14 @@ def _container(doc, path: list, last: type):
     return node
 
 
-def _delete(doc, kind: str, key: list) -> None:
+def _block_separator(text: str) -> str:
+    nl = _newline(text)
+    if not text or text.endswith(nl * 2):
+        return ""
+    return nl if text.endswith(nl) else nl * 2
+
+
+def _delete(doc, kind: str, key: list, *, separator: str | None = None) -> None:
     if kind == "global-block":
         found = _block(doc.data)
         if found is not None:
@@ -695,9 +723,13 @@ def _delete(doc, kind: str, key: list) -> None:
             if doc.data.startswith(nl, end):
                 end += len(nl)
             head = doc.data[:start]
-            while head.endswith(nl):
-                head = head[:-len(nl)]
-            doc.data = head + (nl if head.strip() else "") + doc.data[end:]
+            if separator is None:
+                while head.endswith(nl):
+                    head = head[:-len(nl)]
+                head += nl if head.strip() else ""
+            elif separator:
+                head = head.removesuffix(nl * separator.count("\n"))
+            doc.data = head + doc.data[end:]
         return
     if kind == "rules":
         doc.data = ""
@@ -918,6 +950,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     run.actions += [Action(None, r, "stand") for r in left]
     _mark_hooks(run)
     _mark_grok_permissions(run)
+    _mark_muse_servers(run)
     _check_order(run, Scope() if scope is None else scope)
     return run
 
@@ -1048,6 +1081,9 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
     doc = _doc(run, file, kind)
     if doc is None or doc.kind == "text":
         return
+    if kind == muse_servers.KIND and (problem := muse_servers.settings_problem(doc)):
+        _refuse_shape(run, file, f"{doc.path}: {problem}")
+        return
     if kind == "hook":
         path, last = ["hooks", key[0]] if key else [], list
     elif kind in MEMBERS:
@@ -1067,10 +1103,14 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
                 "a table" if doc.kind == "toml" else "an object"
             line = (f"{doc.path}: {'.'.join(map(str, path[:i + 1]))} is not {shape}; "
                     "loadout leaves it, so its entries for this harness are not written")
-            run.refused[file] = line, None
-            run.lines.append(line)
-            run.docs.pop(file, None)
+            _refuse_shape(run, file, line)
             return
+
+
+def _refuse_shape(run: Run, file: str, line: str) -> None:
+    run.refused[file] = line, None
+    run.lines.append(line)
+    run.docs.pop(file, None)
 
 
 def _same(record: dict, e: Entry) -> bool:
@@ -1441,6 +1481,25 @@ def _mark_grok_permissions(run: Run, *, platform: str = sys.platform) -> None:
                             "bypass it on Windows")
 
 
+def _mark_muse_servers(run: Run, file: str | None = None) -> None:
+    """Mark Muse entries while a server in the same file prevents them from loading."""
+    problems = {}
+    for a in run.actions:
+        e = a.entry
+        if (e is None or e.kind != muse_servers.KIND or e.file not in run.docs
+                or file not in (None, e.file)):
+            continue
+        if e.file not in problems:
+            servers = run.docs[e.file].data.get(muse_servers.SERVERS_KEY, {})
+            problems[e.file] = " ".join(
+                f"Muse cannot load its servers. In {name!r}, {problem}."
+                for name, value in servers.items()
+                if (problem := muse_servers.server_problem(value))
+            )
+        a.partly = problems[e.file]
+        a.mendable = bool(a.partly)
+
+
 #: Why a hook of each state of `moxi_turns.codex_hook_trust` doesn't run, and what mends it.
 _UNTRUSTED = {
     "untrusted": "{0} skips it until you trust it: start {0} in a terminal, type /hooks and "
@@ -1580,6 +1639,9 @@ def row(a: Action) -> Row:
     partly = state == "ok" and a.entry is not None and bool(a.partly)
     if partly:
         state, reason = "partly", a.partly
+    if (a.entry is not None and a.entry.note and state in ("ok", "partly", "missing", "stale")
+            and not (partly and a.entry.kind == muse_servers.KIND)):
+        reason = " ".join(filter(None, (reason, a.entry.note)))
     if a.entry is None and a.op == "remove" and not a.done:
         reason = reason or "no longer wanted; install removes it"
     return Row(USER, kind, name, get("harness"), state, reason, get("file"), code,
@@ -1730,13 +1792,14 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     for file in rule_files:   # the rules' order is put right whatever the scope
         by_file.setdefault(file, [])
     done = {id(a) for a in todo} | {id(a) for a, _ in followers}
+    muse_created = _created_muse_settings(run)
     for file, actions in by_file.items():
         doc = run.docs[file]
         first = actions[0].where if actions else None
         harness = "opencode" if first is None else first.harness \
             if isinstance(first, Entry) else first.get("harness")
         others = _others(run, doc, file) if takes.ROWS[harness].hook_trust else []
-        _edit_all(doc, actions)
+        removed_muse_settings = _edit_all(doc, actions, created_file=file in muse_created)
         moved = _put_in_order(run, doc, file, done) if file in rule_files else set()
         if not actions and not moved:
             continue
@@ -1744,6 +1807,11 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
             (a.entry.kind if a.entry else a.record.get("kind")) in ("global-block", "rules",
                                                                     "global-line")
             for a in actions)
+        if removed_muse_settings:
+            empty = True
+        elif harness == "muse":
+            empty = empty and not doc.data and any(
+                a.record and a.record.get("created_file") for a in actions)
         copy = None
         if any(a.over for a in actions):
             def copy(path, now, harness=harness):
@@ -1764,6 +1832,7 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         if file in rule_files:
             _mark_partly(run, doc, file, done)
         _mark_hooks(run, file)
+        _mark_muse_servers(run, file)
         for a in actions:
             a.done = True
             say(_said(a))
@@ -1819,7 +1888,7 @@ def _said(a: Action) -> str:
     return f"{verb} {item.replace(':', ' ', 1)} for {harness} ({file})"
 
 
-def _edit_all(doc, actions: list[Action]) -> None:
+def _edit_all(doc, actions: list[Action], *, created_file: bool = False) -> bool:
     """Every action's edit. A dropped item's OpenCode rule isn't taken out where another
     item's is written in its place."""
     written = [a.entry.key for a in actions if a.entry is not None and a.op != "remove"
@@ -1829,6 +1898,10 @@ def _edit_all(doc, actions: list[Action]) -> None:
                 and a.record.get("key") in written:
             continue
         _edit(doc, a)
+    if created_file and actions and muse_servers.only_schema(doc.data):
+        doc.data.clear()
+        return True
+    return False
 
 
 def _edit(doc, a: Action) -> None:
@@ -1859,7 +1932,11 @@ def _edit(doc, a: Action) -> None:
             _prune(doc, ["hooks", key[0]])
         return
     if a.op == "remove":
-        _delete(doc, kind, key)
+        separator = r.get("separator", "") if (
+            kind == "global-block" and r.get("harness") == "muse") else None
+        _delete(doc, kind, key, separator=separator)
+        if kind == muse_servers.KIND and r.get("keeps_empty_mcp"):
+            doc.data.setdefault(muse_servers.SERVERS_KEY, {})
     else:
         _set(doc, kind, key, e.value)
     if a.drops is not None:
@@ -1958,6 +2035,11 @@ def _add_argv(exe, harness, name, sent) -> list[str]:
     return argv + ["--", sent["command"], *sent.get("args", ())]
 
 
+def _created_muse_settings(run: Run) -> set[str]:
+    return {a.record["file"] for a in run.actions if a.record
+            and a.record.get("kind") == muse_servers.KIND and a.record.get("created_file")}
+
+
 def _record(run: Run, data: dict, scope) -> None:
     """The ledger's `entries` after the run: a record per entry written, kept or taken,
     none for one removed or ended. Actions not applied keep their records as they were,
@@ -1984,6 +2066,13 @@ def _record(run: Run, data: dict, scope) -> None:
                "prior": bool(a.prior) if a.op == "ok" or a.keeps_prior else False}
         if e.kind == "mcp":
             rec["sent"] = e.sent
+        if e.harness == "muse" and e.kind == "global-block":
+            doc = run.docs[e.file]
+            if doc.raw is None or (r and r.get("created_file")):
+                rec["created_file"] = True
+            before = (doc.raw or b"").decode("utf-8", "surrogateescape")
+            rec["separator"] = (_block_separator(before) if _block(before) is None
+                                else (r or {}).get("separator", ""))
         out.append(rec)
     # A dropped item's record of an entry another item still wants goes once that item
     # holds a record of it, so the entry is never left with none (the next run would
@@ -2001,6 +2090,22 @@ def _record(run: Run, data: dict, scope) -> None:
              and covers(scope, a) and a.entry.kind == OPENCODE_RULE]
     data["entries"] = [r for r in out if not any(
         _locates(r, e) and r.get("written") != e.value for e in wrote)]
+    created = _created_muse_settings(run) | {
+        a.entry.file for a in run.actions
+        if a.entry is not None and a.entry.kind == muse_servers.KIND and a.done
+        and a.op in ("add", "update") and run.docs[a.entry.file].raw is None}
+    muse_records = [a.record for a in run.actions if a.record
+                    and a.record.get("kind") == muse_servers.KIND]
+    known = {r["file"] for r in muse_records}
+    keeps_empty = {r["file"] for r in muse_records if r.get("keeps_empty_mcp")} | {
+        file for file, doc in run.docs.items()
+        if file not in known and isinstance(doc, muse_servers.Settings) and doc.had_servers}
+    for rec in data["entries"]:
+        if rec.get("kind") == muse_servers.KIND:
+            if rec.get("file") in created:
+                rec["created_file"] = True
+            if rec.get("file") in keeps_empty:
+                rec["keeps_empty_mcp"] = True
     for file, doc in run.docs.items():
         if isinstance(doc, TomlDoc):
             for a in run.actions:
@@ -2044,8 +2149,11 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
         if id(a) in edits:
             by_file.setdefault(file, []).append(a)
     touched, rule_files = set(by_file), _rule_files(run)
+    removed_muse_settings = set()
+    muse_created = _created_muse_settings(run)
     for file, (_, doc) in out.items():
-        _edit_all(doc, by_file.get(file, []))
+        if _edit_all(doc, by_file.get(file, []), created_file=file in muse_created):
+            removed_muse_settings.add(file)
         if file in rule_files and _put_in_order(run, doc, file, done):
             touched.add(file)
     shown = {}
@@ -2054,7 +2162,10 @@ def preview(run: Run, scope=None, *, files=None) -> dict[str, tuple[bytes, bytes
             shown[f] = (now, now)
         else:
             try:
-                shown[f] = (now, b"" if d.kind == "text" and d.empty else d.dumps())
+                removes_empty = d.kind == "text" and d.empty and any(
+                    (a.entry.harness if a.entry else a.record.get("harness")) != "muse"
+                    for a in by_file.get(f, ()))
+                shown[f] = (now, b"" if removes_empty or f in removed_muse_settings else d.dumps())
             except hz.Refused:   # `apply` leaves the file as it stands
                 shown[f] = (now, now)
     return shown

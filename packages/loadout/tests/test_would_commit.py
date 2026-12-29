@@ -12,9 +12,8 @@ import loadout_kit as kit
 import pytest
 from moxi_dev.testing import toml_string
 
-from moxi_loadout import ignores, install, ledger
+from moxi_loadout import harness, ignores, install, ledger
 from moxi_loadout.planner import Scope
-from moxi_loadout.settings import PROJECT_DIRS
 
 GLOBS = ("packages/loadout/src/moxi_loadout/ignores.py",
          "packages/loadout/src/moxi_loadout/install.py",
@@ -402,24 +401,29 @@ def test_a_user_skills_dir_in_a_work_tree_takes_an_ignore_file(lo):
 
 @pytest.mark.slow
 @pytest.mark.touches(*GLOBS)
-def test_moving_codex_skills_out_of_agents_moves_the_ignore_file_too(app):
-    """A project's Codex skills placed in `.agents/skills` (the folder the default named
-    before): the next install places them in `.codex/skills` with its ignore file, and
-    takes the placement and loadout's ignore file out of the old folder."""
-    from moxi import config
-
+def test_moving_skills_out_of_agents_moves_the_ignore_file_too(app, lo):
+    """Keep both copies ignored during the move and remove the old ignore file last."""
     kit.use_pi()
-    config.set_value("loadout", PROJECT_DIRS,
-                     {"codex": {"skills": ".agents/skills"}}, by="test")
+    muse_settings = harness.home("muse") / "settings.json"
+    muse_settings.parent.mkdir(parents=True)
+    muse_settings.write_text('{"schema_version": 1}', encoding="utf-8")
+    project = f'[project.{toml_string(app)}]\nskills = ["review"]\n'
+    kit.manifest(lo, project + '[skill.review]\nharnesses = ["muse"]\n')
     assert install.install().code == 0
     old = app / ".agents" / "skills"
     assert ignores.listed(old / ".gitignore") == {"review"}
-    config.unset("loadout", PROJECT_DIRS, by="test")
+    kit.manifest(lo, project)
     out = install.install()
     assert out.code == 0, out.text()
     new = app / ".codex" / "skills"
     assert kit.placed(new / "review")
     assert ignores.listed(new / ".gitignore") == {"review"}
+    assert os.path.lexists(old / "review")
+    assert ignores.listed(old / ".gitignore") == {"review"}
+    assert untracked(app) == []
+
+    out = install.install()
+    assert out.code == 0, out.text()
     assert not os.path.lexists(old / "review")
     assert not os.path.lexists(old / ".gitignore")
     assert set(ignores.records(ledger.read())) == {
