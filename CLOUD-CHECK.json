@@ -1,0 +1,17 @@
+{
+  "tip": "00f1d6a54ff183552081c1c9831c6db0a611a4cc",
+  "base": "32d8c2bb95744d04033242104f490c3d1a2b5b97",
+  "command": "uv run --locked moxi-dev check --base 32d8c2bb95744d04033242104f490c3d1a2b5b97",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 4
+  },
+  "duration_s": 630,
+  "notes": "All steps and the loadout suite passed (2429 passed, 4 skipped, browser tests ran); connector and cloud readers passed. git 2.43.0 (git-core PPA blocked by proxy)."
+}
