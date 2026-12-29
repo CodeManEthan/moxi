@@ -1,0 +1,17 @@
+{
+  "tip": "d9dce2798953c08137e0b838046f812ed7c76359",
+  "base": "8e53e5363eeb73471c6f3c32066d3d5f8ab7d919",
+  "command": "uv run --locked moxi-dev check --base 8e53e5363eeb73471c6f3c32066d3d5f8ab7d919",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 4
+  },
+  "duration_s": 896,
+  "notes": "All steps passed; loadout suite 2417 passed, 4 skipped, browser tests ran (Chromium 1243 linked as 1248). git is 2.43.0 (PPA blocked), older than 2.54; no failures resulted."
+}
