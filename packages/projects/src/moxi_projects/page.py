@@ -22,6 +22,9 @@
     GET  /api/where          the store file this server reads and writes, the git it
                              would run for a create (or none), and the line a write
                              would be refused with now (or none)
+    GET  /api/packages       the packages that have a text at an agent's start, each
+                             with its words and whether the agents of project `key`
+                             are told about it, and whether this page may change that
     GET  /api/remove-check   what a remove of `key` would be refused with now, each
                              holder with its sentence, without removing
     GET  /api/remove-status  what the remove request `job` came to: removed, or refused
@@ -32,6 +35,8 @@
                              [--lead NAME | --no-lead] [--notes-root DIR | --no-notes-root]`
     POST /api/agents-add     `moxi projects agents add KEY NAME`
     POST /api/agents-remove  `moxi projects agents remove KEY NAME`
+    POST /api/packages-set   the packages the agents of project `key` aren't told
+                             about, from a page opened from the operator's own terminal
     POST /api/remove         `moxi projects remove KEY`, keyed by the `job` the page
                              mints per press, answered at once with the outcome
 
@@ -43,6 +48,11 @@ check whether this server would write where the user's terminal does
 difference is the mint's bound: a create from the page gives `git init` 20 seconds, not the verb's 30, so
 the answer, the failure message included, comes inside the shell's 30 second deadline for
 it.
+
+`POST /api/packages-set` is the one act no verb makes: it writes projects' setting
+`packages.left_out`, which only the operator changes, so it also asks for the mark ui
+gives a request from a page opened from the operator's own terminal, and refuses without
+it (`moxi_projects.pagehandlers`).
 
 Every root is marked `path`, and every refusal sentence, note and broken reason, which can
 name a path, `redact`. Only the gateway acts on a mark, and no route here is the
@@ -159,6 +169,20 @@ BROWSE = {"roots": lb.Out("list", items=lb.Out("table", items={"path": _PATH, "s
 #: whose `sentence` is the reason. Empty when nothing would refuse it.
 REMOVE_CHECK = {"key": _TEXT, "refusals": lb.Out("list", items=lb.Out("table", items={
     "module": _TEXT, "sentence": _SAYS, "fix": _MAYBE_SAYS}))}
+#: One package that has a text at an agent's start: its name, the two lines of its
+#: announcement (`short_summary` is empty where it sets none, and a page then shows
+#: `summary`), and `ticked`, whether the project's agents are told about it.
+PACKAGE = lb.Out("table", items={"name": _TEXT, "short_summary": _TEXT, "summary": _TEXT,
+                                 "ticked": lb.Out("bool")})
+#: The packages list (`moxi_projects.pagehandlers.packages`). `packages`: by name, every
+#: one ticked when no `key` was sent; empty without turns. `changeable`: whether this
+#: request carries the mark of a page opened from the operator's own terminal, so that
+#: its `POST /api/packages-set` would be taken; `note` the words for why not, else null.
+PACKAGES = {"packages": lb.Out("list", items=PACKAGE), "changeable": lb.Out("bool"),
+            "note": _MAYBE_SAYS}
+#: The list as written: the project's key as stored, and the names its agents aren't
+#: told about now.
+LEFT_OUT = {"key": _TEXT, "left_out": _NAMES}
 #: `store` is the store file; `git` the git a create would run, null when there is none
 #: on this server's PATH; `note` the line an add, a set or a remove would be refused with
 #: now, since this server would write elsewhere than the user's terminal or can't tell,
@@ -188,7 +212,9 @@ QUESTIONS = {"questions": lb.Out("list", items=QUESTION)}
 #: stored (as asked when there was none); `project` the key the request was kept under.
 #: A refused one has its `reason`, `fix`, `sentences` (each contribution's, named by its
 #: module, or the reason alone) and the `exit_code` the verb exits with; a removed one has
-#: them null and empty.
+#: them null and empty. `warnings` holds what a remove that was made could not clear of
+#: what is kept under the project's key, each with the command that clears it; only the
+#: answer of the `/api/remove` that made the remove carries them, and every other is empty.
 STATUS = {
     "job": _TEXT,
     "project": _TEXT,
@@ -199,6 +225,7 @@ STATUS = {
     "fix": _MAYBE_SAYS,
     "sentences": lb.Out("list", items=_SAYS),
     "exit_code": lb.Out("int", nullable=True),
+    "warnings": lb.Out("list", items=_SAYS),
 }
 
 _KEY = lb.Field("string", max=NAME_MAX)
@@ -226,6 +253,13 @@ SET_BODY = {
     "root": _MAYBE_DIR,
 }
 AGENT_BODY = {"key": _KEY, "name": _NAME}
+#: The most package names a project's list takes.
+LEFT_OUT_MAX = 64
+#: A project's key and `left_out`, every package its agents aren't told about from now
+#: on: the whole list, which replaces the one kept, and empty for all told about.
+LEFT_OUT_BODY = {"key": _KEY,
+                 "left_out": lb.Field("list", max=LEFT_OUT_MAX,
+                                      items=lb.Field("string", max=NAME_MAX))}
 #: A remove: the project's key, and `job`, which the page mints for each press of its
 #: remove button (32 hexadecimal characters; the handler refuses any other).
 REMOVE_BODY = {"key": _KEY, "job": lb.Field("string", max=JOB_MAX)}
@@ -269,6 +303,8 @@ PAGE = lb.Page(
                  },
                  returns=QUESTIONS),
         lb.Route("/api/where", "read", _target("where"), returns=WHERE),
+        lb.Route("/api/packages", "read", _target("packages"),
+                 query={"key": _MAYBE_NAME}, returns=PACKAGES),
         lb.Route("/api/remove-check", "read", _target("remove_check"), query={"key": _KEY},
                  returns=REMOVE_CHECK),
         lb.Route(STATUS_ROUTE, "read", _target("remove_status"),
@@ -279,12 +315,15 @@ PAGE = lb.Page(
                  returns=ONE),
         lb.Route("/api/agents-remove", "act", _target("agents_remove"), body=AGENT_BODY,
                  returns=ONE),
+        lb.Route("/api/packages-set", "act", _target("set_left_out"), body=LEFT_OUT_BODY,
+                 returns=LEFT_OUT),
         lb.Route("/api/remove", "act", _target("remove"), body=REMOVE_BODY,
                  returns=STATUS),
     ),
 )
 
 __all__ = ["ADD_BODY", "ADDED", "AGENT_BODY", "ANSWERS_MAX", "AT_PATH", "BROKEN", "BROWSE", "BUDGET",
-           "GITHUB", "KIND", "KINDS", "LISTED", "ONE", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
+           "GITHUB", "KIND", "KINDS", "LEFT_OUT", "LEFT_OUT_BODY", "LEFT_OUT_MAX", "LISTED", "ONE",
+           "PACKAGE", "PACKAGES", "PAGE", "PROJECT", "PROJECTS", "QUESTION",
            "QUESTIONS", "REMOVE_BODY", "REMOVE_CHECK",
            "SET_BODY", "STATUS", "STATUS_ROUTE", "WHERE", "WRITTEN"]

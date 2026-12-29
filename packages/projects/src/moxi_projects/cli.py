@@ -31,6 +31,12 @@ moved) go to stderr. So does a warning: an `add` or `promote` goes ahead past a
 contribution that won't load, unless the kind may be its own, and says on one line which
 it skipped and the fix; with `--json` the project also carries it, as `warnings`.
 
+`remove` also takes the project's entry out of projects' setting `packages.left_out` and
+tells the modules that keep something under the project's key. Where one of them can't
+let go, the project is removed all the same, and a `warning:` line on stderr names what
+stays and the command that clears it; with `--json` the project carries those lines as
+`warnings`.
+
 Once the row is written, `add` puts the questions other modules offer about the new
 project (publishing, say, offers to keep a git repository's history publishable). Run
 with a terminal on both stdin and stdout and without `--json`, it asks each one, its
@@ -302,9 +308,13 @@ def _set(args, out) -> int:
 
 
 def _remove(args, out) -> int:
-    project = acts.remove(args.key)
+    warnings: list[str] = []
+    project = acts.remove(args.key, say=warnings.append)
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.json:
-        print(json.dumps(project.as_dict(), indent=2), file=out)
+        extra = {"warnings": warnings} if warnings else {}
+        print(json.dumps({**project.as_dict(), **extra}, indent=2), file=out)
     else:
         print(f"removed project {project.key} (root {project.root})", file=out)
     return codes.OK
