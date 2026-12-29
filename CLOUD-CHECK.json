@@ -1,0 +1,17 @@
+{
+  "tip": "143934518cf016adecaa4ee1fd913268627e4191",
+  "base": "236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "command": "uv run --locked moxi-dev check --base \"236aa494cafedd43f5c8199bbb1876299e8bec41\"",
+  "exit": 0,
+  "packages": {
+    "cloud": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "cloud": 71
+  },
+  "duration_s": 599,
+  "notes": "cloud suite 2019 passed, 71 skipped; readers turns and rounds passed. git 2.43.0 (git-core PPA blocked by proxy); Chromium 1243 symlinked as 1248; memory not capped (no systemd user manager)."
+}
