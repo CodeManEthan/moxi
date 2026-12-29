@@ -1,7 +1,9 @@
 """The gateway's gate pages in a browser, as a phone meets them through the phone bridge:
 their frame (the top line with `Moxi` as text and the page's plain name, the title, one
-column at most 400 px wide, the accent on the one button), their theme colour, and the words
-for an answer a page's own table doesn't name. Each is read at 360 and 400 px, on a full
+column at most 400 px wide, the accent on the one button), their theme colour, the words
+for an answer a page's own table doesn't name, and pairing: the check before a name is
+typed, the expired screen, both second steps, and each answer's words. An answer no
+gateway gives on cue (a status, no answer) is played by the page's route. Each is read at 360 and 400 px, on a full
 install (the fixture module beside this environment's) and a small one (the core and ui),
 under the gateway's policy with no violation."""
 
@@ -15,7 +17,7 @@ from playwright.sync_api import expect
 from moxi import modules
 from moxi_ui.testing import WAIT_MS
 from moxi_ui.testing.browser import check_clipped
-from moxi_ui.testing.phone import PhoneBridge, gateway_shell, watch_loads
+from moxi_ui.testing.phone import ORIGIN, PhoneBridge, gateway_shell, watch_loads
 
 pytestmark = [pytest.mark.browser, pytest.mark.timeout(180, method="thread")]
 
@@ -183,3 +185,244 @@ def test_no_answer_a_503_and_another_status_say_their_lines_and_the_button_stays
     expect(page.get_by_text("a server text no page shows")).to_have_count(0)
     expect(page.get_by_role("button", name="Sign in with a passkey")).to_be_enabled()
     check_clipped(page, widths=WIDTHS, toggle_band=False)
+
+
+# --- pairing --------------------------------------------------------------------------------
+
+
+def _link(shell) -> str:
+    """A pairing link the desk made just now."""
+    status, data = shell.session().post("/m/ui/api/gateway/pair")
+    assert status == 200, data
+    return data["url"]
+
+
+def _lines(page) -> list[str]:
+    return page.locator("main p").all_inner_texts()
+
+
+#: The expired screen's lines.
+EXPIRED = ["This pairing link no longer works.",
+           "A link works once, for two minutes, and not after the page is reloaded.",
+           "Make a new one at the desk: Settings › ui › Pair a phone. Then scan it with this phone."]
+#: The pairing page's first screen, at the bridge's host.
+FIRST = ["Pair this phone with Moxi on gw.moxi.test.",
+         "Next, this phone makes a passkey, so signing in later is one tap and an unlock.",
+         "It will read Moxi's pages. It cannot launch, send or change a setting."]
+
+
+def _expired(page, width: int) -> None:
+    expect(page.locator("main p")).to_have_text(EXPIRED)
+    expect(page.locator("main p").first.locator("strong")).to_have_text(EXPIRED[0])
+    expect(page.locator("main p.dim")).to_have_text(EXPIRED[2:])
+    expect(page.locator("input")).to_have_count(0)
+    expect(page.get_by_role("button")).to_have_count(0)
+    # The desk's place stays on one line.
+    expect(page.locator("main .place")).to_have_text("Settings › ui › Pair a phone")
+    _framed(page, "Pair this phone", width)
+
+
+def _first(page) -> None:
+    expect(page.locator("main p")).to_have_text(FIRST)
+    expect(page.get_by_label("A name for this phone")).to_be_editable()
+    expect(page.get_by_role("button")).to_have_count(1)
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_a_spent_link_shows_the_expired_screen_before_a_name_is_typed(gate, phone, width):
+    shell, _bridge = gate
+    link = _link(shell)
+    # Opening the link spends nothing: a second open of it still asks for the name.
+    looked, _ = phone(width)
+    looked.goto(link)
+    _first(looked)
+    page, errors = phone(width)
+    page.goto(link)
+    _first(page)
+    _framed(page, "Pair this phone", width)
+    assert "#" not in page.url and "c=" not in page.url
+    page.get_by_role("button", name="Continue").click()
+    expect(page.get_by_role("button", name=re.compile("passkey"))).to_be_visible()
+    # Spent now: the link and a page with no code each say so at once.
+    for opened in (link, "/pair"):
+        later, later_errors = phone(width)
+        later.goto(opened)
+        _expired(later, width)
+        assert later_errors == [], opened
+    # The page drops the code from its address, so a reload of a live link's page says so too.
+    fresh, _ = phone(width)
+    fresh.goto(_link(shell))
+    _first(fresh)
+    fresh.reload()
+    _expired(fresh, width)
+    assert errors == []
+
+
+def test_a_link_spent_after_its_check_shows_the_expired_screen_at_continue(gate, phone):
+    shell, _bridge = gate
+    link = _link(shell)
+    page, _ = phone()
+    page.goto(link)
+    _first(page)
+    other, _ = phone()
+    other.goto(link)
+    other.get_by_role("button", name="Continue").click()
+    expect(other.get_by_role("button", name=re.compile("passkey"))).to_be_visible()
+    page.get_by_role("button", name="Continue").click()
+    _expired(page, WIDTHS[0])
+
+
+@pytest.mark.parametrize("status", [0, 500])
+def test_a_check_with_no_answer_or_another_status_leaves_it_to_begin(gate, phone, status):
+    shell, _bridge = gate
+    page, _ = phone()
+    _answering(page, "**/api/pair/check", status)
+    page.goto(_link(shell))
+    _first(page)
+    page.get_by_role("button", name="Continue").click()
+    expect(page.get_by_role("button", name=re.compile("passkey"))).to_be_visible()
+
+
+def test_an_empty_name_and_a_refused_name_keep_the_field_and_continue(gate, phone):
+    shell, _bridge = gate
+    page, _ = phone()
+    page.goto(_link(shell))
+    field = page.get_by_label("A name for this phone")
+    field.fill("   ")
+    page.get_by_role("button", name="Continue").click()
+    status = page.locator("[role=status] p")
+    expect(status).to_have_text(["Give the phone a name."])
+    expect(status.locator("strong")).to_have_text("Give the phone a name.")
+    expect(field).to_be_editable()
+    _answering(page, "**/api/pair/begin", 400)
+    field.fill("pocket")
+    page.get_by_role("button", name="Continue").click()
+    expect(status).to_have_text(["A name is 1 to 64 characters on one line."])
+    expect(field).to_be_editable()
+    expect(page.get_by_role("button", name="Continue")).to_be_enabled()
+    expect(page.get_by_text("a server text no page shows")).to_have_count(0)
+    check_clipped(page, widths=WIDTHS, toggle_band=False)
+
+
+@pytest.mark.parametrize("status", sorted(STATUS_LINES))
+def test_a_begin_with_no_answer_a_503_or_another_status_keeps_continue(gate, phone, status):
+    shell, _bridge = gate
+    page, _ = phone()
+    page.goto(_link(shell))
+    _first(page)
+    _answering(page, "**/api/pair/begin", status)
+    page.get_by_role("button", name="Continue").click()
+    expect(page.locator("[role=status] p")).to_have_text(STATUS_LINES[status])
+    expect(page.get_by_role("button", name="Continue")).to_be_enabled()
+    expect(page.get_by_label("A name for this phone")).to_be_editable()
+
+
+def _second(page, name: str, *, passkey: bool, width: int) -> None:
+    good = f"The link is good. Name: {name}."
+    if passkey:
+        expect(page.locator("main p")).to_have_text(
+            [good, "Unlock the phone when it asks. Finish within two minutes."])
+        button = page.get_by_role("button", name="Create a passkey")
+    else:
+        expect(page.locator("main p")).to_have_text(
+            [good, "This browser can't make a passkey on this phone.",
+             "Without a passkey, this phone signs in again only by pairing again at the desk. "
+             "Finish within two minutes."])
+        button = page.get_by_role("button", name="Pair without a passkey")
+    expect(page.get_by_role("button")).to_have_count(1)
+    expect(page.locator("input")).to_have_count(0)
+    assert _colour(button, "backgroundColor") == _accent(page)
+    _framed(page, "Pair this phone", width)
+
+
+def _to_second(page, link: str, name: str = "pocket") -> None:
+    page.goto(link)
+    page.get_by_label("A name for this phone").fill(name)
+    page.get_by_role("button", name="Continue").click()
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_without_a_platform_passkey_the_second_step_pairs_without_one_and_opens_home(gate, phone, width):
+    shell, _bridge = gate
+    page, errors = phone(width)
+    _to_second(page, _link(shell))
+    _second(page, "pocket", passkey=False, width=width)
+    page.get_by_role("button", name="Pair without a passkey").click()
+    page.wait_for_url(ORIGIN + "/m/ui/")
+    assert errors == []
+
+
+def _authenticator(page, *, verified: bool = True):
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("WebAuthn.enable")
+    cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": True,
+        "hasUserVerification": True, "isUserVerified": verified}})
+    return cdp
+
+
+@pytest.mark.parametrize("width", WIDTHS)
+def test_with_a_platform_passkey_the_second_step_makes_one_and_opens_home(ui_browser, gate, phone, width):
+    if ui_browser.browser_type.name != "chromium":
+        pytest.skip("passkeys run in Chromium only, against its CDP virtual authenticator")
+    shell, _bridge = gate
+    page, errors = phone(width)
+    _authenticator(page)
+    _to_second(page, _link(shell), "a phone with a longer name than most")
+    _second(page, "a phone with a longer name than most", passkey=True, width=width)
+    page.get_by_role("button", name="Create a passkey").click()
+    page.wait_for_url(ORIGIN + "/m/ui/")
+    assert errors == []
+
+
+def test_a_passkey_prompt_that_threw_says_todays_words_and_keeps_the_button(ui_browser, gate, phone):
+    if ui_browser.browser_type.name != "chromium":
+        pytest.skip("passkeys run in Chromium only, against its CDP virtual authenticator")
+    shell, _bridge = gate
+    page, _ = phone()
+    _authenticator(page, verified=False)
+    _to_second(page, _link(shell))
+    page.get_by_role("button", name="Create a passkey").click()
+    expect(page.locator("[role=status] p")).to_have_text([re.compile(r"^(No passkey was used|The passkey prompt failed)")])
+    expect(page.get_by_role("button", name="Create a passkey")).to_be_enabled()
+
+
+#: The finish answers that end a pairing, and the page's whole screen for each.
+FINISH_ENDS = {
+    403: ["This pairing wasn't accepted.",
+          "It took longer than two minutes, or the passkey didn't check out.",
+          "Make a new link at the desk: Settings › ui › Pair a phone."],
+    409: ["Moxi keeps at most 20 phones.",
+          "Remove one at the desk, in Settings › ui, then pair again."],
+}
+
+
+@pytest.mark.parametrize("status", sorted(FINISH_ENDS))
+def test_a_finish_refused_or_over_twenty_phones_ends_on_its_words_with_no_button(gate, phone, status):
+    shell, _bridge = gate
+    page, _ = phone()
+    _to_second(page, _link(shell))
+    _answering(page, "**/api/pair/finish", status)
+    page.get_by_role("button", name="Pair without a passkey").click()
+    expect(page.locator("main p")).to_have_text(FINISH_ENDS[status])
+    expect(page.locator("main p").first.locator("strong")).to_have_text(FINISH_ENDS[status][0])
+    expect(page.get_by_role("button")).to_have_count(0)
+    expect(page.get_by_text("a server text no page shows")).to_have_count(0)
+    check_clipped(page, widths=WIDTHS, toggle_band=False)
+
+
+def test_a_finish_with_no_answer_keeps_its_button_and_one_with_no_key_says_todays_words(gate, phone):
+    shell, _bridge = gate
+    page, _ = phone()
+    _to_second(page, _link(shell))
+    _answering(page, "**/api/pair/finish", 0)
+    page.get_by_role("button", name="Pair without a passkey").click()
+    expect(page.locator("[role=status] p")).to_have_text(STATUS_LINES[0])
+    expect(page.get_by_role("button", name="Pair without a passkey")).to_be_enabled()
+    page.unroute("**/api/pair/finish")
+    page.route("**/api/pair/finish", lambda route: route.fulfill(
+        status=200, content_type="application/json", body="{}"))
+    page.get_by_role("button", name="Pair without a passkey").click()
+    expect(page.locator("main p")).to_have_text(
+        ["This browser keeps no data for this page, so it can't stay signed in."])
+    expect(page.get_by_role("button")).to_have_count(0)

@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { computer, pairRefusal, signinRefusal, statusLines } from "../src/gate-model.ts";
+import {
+  computer, NAME_EMPTY, PAIR_EXPIRED, pairRefusal, pairSecond, pairStart, signinRefusal, statusLines,
+} from "../src/gate-model.ts";
 import { CSS } from "../src/gateway-page.ts";
 import { GATE_PAGES, gatePage } from "../gen.mjs";
 import {
@@ -99,10 +101,52 @@ test("no answer, a 503 and any other status each say their lines, the reason hea
     assert.deepEqual(text(statusLines(status, "h")), [`heavy: The computer answered ${status}.`]);
   }
   for (const step of ["begin", "finish"]) {
-    assert.deepEqual(pairRefusal(step, 503, "h"), statusLines(503, "h"));
-    assert.deepEqual(pairRefusal(step, 0, "h"), statusLines(0, "h"));
+    for (const status of [0, 200, 404, 500, 503]) {
+      assert.deepEqual(pairRefusal(step, status, "h"), { lines: statusLines(status, "h"), ends: false });
+    }
   }
   assert.deepEqual(signinRefusal(500, "h"), statusLines(500, "h"));
+});
+
+test("the pairing page's screens say the drawing's words, the computer named", () => {
+  const first = pairStart("brightwater.tail1234.ts.net");
+  assert.deepEqual(text(first.say), ["plain: Pair this phone with Moxi on brightwater."]);
+  assert.deepEqual(text(first.after), [
+    "dim: Next, this phone makes a passkey, so signing in later is one tap and an unlock.",
+    "dim: It will read Moxi's pages. It cannot launch, send or change a setting."]);
+  assert.deepEqual(text(PAIR_EXPIRED), [
+    "heavy: This pairing link no longer works.",
+    "plain: A link works once, for two minutes, and not after the page is reloaded.",
+    "dim: Make a new one at the desk: Settings › ui › Pair a phone. Then scan it with this phone."]);
+  const passkey = pairSecond("pocket", true);
+  assert.deepEqual(text(passkey.say), ["plain: The link is good. Name: pocket."]);
+  assert.equal(passkey.button, "Create a passkey");
+  assert.deepEqual(text(passkey.after), ["dim: Unlock the phone when it asks. Finish within two minutes."]);
+  const plainPair = pairSecond("pocket", false);
+  assert.deepEqual(text(plainPair.say), ["plain: The link is good. Name: pocket.",
+                                         "plain: This browser can't make a passkey on this phone."]);
+  assert.equal(plainPair.button, "Pair without a passkey");
+  assert.deepEqual(text(plainPair.after), [
+    "dim: Without a passkey, this phone signs in again only by pairing again at the desk. Finish within two minutes."]);
+  assert.deepEqual(text(NAME_EMPTY), ["heavy: Give the phone a name."]);
+});
+
+test("each answer of the pairing table has its words, and only a dead end leaves no button", () => {
+  assert.deepEqual(pairRefusal("begin", 403, "h"), { lines: PAIR_EXPIRED, ends: true });
+  assert.deepEqual(text(pairRefusal("begin", 400, "h").lines), ["heavy: A name is 1 to 64 characters on one line."]);
+  assert.equal(pairRefusal("begin", 400, "h").ends, false);
+  assert.deepEqual(text(pairRefusal("finish", 403, "h").lines), [
+    "heavy: This pairing wasn't accepted.",
+    "plain: It took longer than two minutes, or the passkey didn't check out.",
+    "dim: Make a new link at the desk: Settings › ui › Pair a phone."]);
+  assert.equal(pairRefusal("finish", 403, "h").ends, true);
+  assert.deepEqual(text(pairRefusal("finish", 409, "h").lines), [
+    "heavy: Moxi keeps at most 20 phones.",
+    "plain: Remove one at the desk, in Settings › ui, then pair again."]);
+  assert.equal(pairRefusal("finish", 409, "h").ends, true);
+  // A begin's 409 and a finish's 400 are no rows of the table.
+  assert.deepEqual(pairRefusal("begin", 409, "h"), { lines: statusLines(409, "h"), ends: false });
+  assert.deepEqual(pairRefusal("finish", 400, "h"), { lines: statusLines(400, "h"), ends: false });
 });
 
 test("a prompt that threw says why in today's words", () => {

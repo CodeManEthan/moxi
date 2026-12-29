@@ -878,6 +878,12 @@ or one when the mode is forced. The pages name the computer by the first label o
 tailnet name (one ending in `.ts.net`) and by the whole host otherwise, show no text from
 the computer's answers, and point to `Settings › ui › Pair a phone` for a new pairing.
 
+The pairing page checks its link with `POST /api/pair/check` as it opens, which spends
+nothing, so a link that expired, was used or holds no code says so before a name is typed;
+so does a reload, since the page drops the code from its address. When the check gets no
+answer, begin decides. `Continue` spends the code, and the second step makes a passkey, or
+pairs without one on a browser that can't make one here; either signs in and opens Home.
+
 | `moxi ui gateway` | what it does |
 |---|---|
 | `pair` | prints a one-use pairing URL, good for 2 minutes, whether or not the shell runs |
