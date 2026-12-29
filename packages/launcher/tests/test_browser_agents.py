@@ -1485,14 +1485,16 @@ def test_at_390_px_every_act_can_be_pressed_and_nothing_scrolls_sideways_or_is_c
     assert _sideways(page) <= 0
 
 
-#: All agents' three states for the render test, each with the address it is shot at.
-STATES = {"rows": "#agents", "none": "#agents?project=none", "unread": "#agents?project=unread"}
+#: All agents' three states for the render test, each with the address it is shot at: all
+#: three open All agents whole, and each has a name of its own among the shots.
+STATES = {"rows": "#agents?rows", "none": "#agents?none", "unread": "#agents?unread"}
 
 
 @pytest.fixture(scope="module")
 def bare_desks(ui_shells, ui_shell_options, helper_sites):
     """Two shells with no agent, each with the shipped helpers: `none` as it is, and `unread`
-    with a launch log that can't be read, so `/api/agents` says its read failed."""
+    with a launch log whose names can't be read, so `/api/agents` says its read failed, as
+    does every other read of that log on the shell's Home."""
     options = {**ui_shell_options, "site": [*ui_shell_options.get("site", []), *helper_sites]}
     desks = {"none": ui_shells(**options), "unread": ui_shells(**options)}
     with kit.launch_log(desks["unread"]) as conn:
