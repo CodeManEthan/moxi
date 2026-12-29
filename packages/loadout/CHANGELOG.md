@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A one-hook install warns when an overlapping shared hook can run twice for one
+  call. Status marks the shared hook stale and gives the command to update it.
 - Keep Grok hook refusals when child processes outlive the guard or its answer
   contains cut text, and report which hook calls reach a guard.
 - Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared

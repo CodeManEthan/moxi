@@ -222,6 +222,8 @@ class Run:
     #: Pi server names registered through turns, read at most once per plan. None means
     #: turns has not been asked yet; an empty dict means turns is not installed.
     pi_mcp_names: dict[str, str] | None = None
+    #: Shared hooks that can run alongside an installed plain copy of the same command.
+    overlapping_hooks: set[str] = field(default_factory=set)
     hook_table_failed: bool = False
 
     def note_item(self, item: str, harness: str, code: str) -> None:
@@ -900,7 +902,7 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
     records = _in_use(opencode_rules.by_pattern(records))
     want, carried = wanted(manifest, loadout_dir, table, run, records, absent)
     claims = {} if claims is None else claims
-    want = _grok_hooks(run, want, records, away, carried, claims)
+    want = _grok_hooks(run, want, records, away, carried, claims, scope)
     _hook_keys(want, records)
     records, left = _apart(records, want)
     left += away
@@ -986,15 +988,19 @@ def plan(manifest, loadout_dir, data: dict, *, claims=None, scope=None,
 
 
 def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried: set,
-                claims: dict) -> list[Entry]:
+                claims: dict, scope: Scope | None) -> list[Entry]:
     """Pair Grok's entries with the Claude groups it can read before planning edits."""
     from moxi.accounts import path_key
 
     grok = [e for e in want if e.runner_hook is not None]
     kept = {r["item"] for r in away if r["harness"] == "grok" and r.get("runner_hook")}
-    if not (grok or kept):
+    if not (grok or kept or any(r.get("runner_hook") for r in records)):
         return want
     source = borrowed.source_file("grok", "hook")
+    standing = _standing_claude_hooks(run, source, records + away)
+    run.overlapping_hooks = {shared for shared, _ in _shared_hook_overlaps(standing)}
+    outside = [r for r in standing if scope is not None
+               and not scope.covers(USER, "hook", r["item"].removeprefix("hook:"))]
     claude = {e.item: e for e in want if e.kind == "hook" and e.harness == "claude"
               and source is not None and path_key(e.file) == path_key(source)}
     windows = sys.platform == "win32"
@@ -1040,7 +1046,9 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
                                     owner.file))
                 continue
             prior = before.prior and not before.over
-            duplicate = _shares_hook_call(owner, plain, claude_hooks, doc, records)
+            duplicate = _shares_hook_call(owner, plain, claude_hooks, doc, records) or any(
+                r["item"] != owner.item and _same_hook_call(owner.key, r["key"]) for r in outside
+            )
         translate = owner is None or not (prior or duplicate or windows)
         reach = hook_reach.reach("grok", data, runner=translate)
         if reach.off:
@@ -1083,6 +1091,41 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
             owner.runner_hook = data
         out.append(e)
     return out
+
+
+def _standing_claude_hooks(run: Run, source: Path | None, records: list) -> list:
+    """The recorded Claude hook groups that Grok can still read."""
+    from moxi.accounts import path_key
+
+    if source is None:
+        return []
+    target = path_key(source)
+    hooks = [r for r in records if r.get("kind") == "hook" and r.get("harness") == "claude"
+             and r.get("file") and path_key(r["file"]) == target]
+    if not any(r.get("runner_hook") for r in hooks):
+        return []
+    doc = _doc(run, str(source), "hook")
+    return [r for r in hooks if r["written"] in _groups(doc, r["key"])] if doc else []
+
+
+def _same_hook_call(first: list, second: list) -> bool:
+    event, matcher, command = first
+    other_event, other_matcher, other_command = second
+    return (event == other_event
+            and hook_files.plain_command(command) == hook_files.plain_command(other_command)
+            and hook_files.matchers_overlap(event, matcher, other_matcher))
+
+
+def _shared_hook_overlaps(hooks: list) -> set[tuple[str, str]]:
+    plain = [r for r in hooks if not r.get("runner_hook")]
+    return {(shared["item"], other["item"]) for shared in hooks if shared.get("runner_hook")
+            for other in plain if _same_hook_call(shared["key"], other["key"])}
+
+
+def _hook_overlap_reason(names: list[str]) -> str:
+    hooks = ", ".join(names)
+    subject = f"Hook {hooks}'s command" if len(names) == 1 else f"Hooks {hooks}"
+    return f"{subject} may run twice for one call. Run moxi loadout install."
 
 
 def _shares_hook_call(owner: Entry, plain: str, claude_hooks: list, doc, records: list) -> bool:
@@ -1874,7 +1917,14 @@ def sourced_rows(run: Run) -> list[tuple[Row, Action | None]]:
     """`rows`, each with the action it was read from (None for a row the run states
     without one: an item switched off, or one that can't be built)."""
     actions = [a for a in run.actions if _shown(a)]
-    return [(_with_borrowed(run, r), None) for r in run.rows] + _hook_table_rows(actions)
+    rows = _hook_table_rows(actions)
+    for i, (r, a) in enumerate(rows):
+        if (r.kind == "hook" and r.harness in ("claude", "grok")
+                and f"hook:{r.name}" in run.overlapping_hooks
+                and r.state in ("ok", "partly", "stale")):
+            rows[i] = (replace(r, state="stale", reason=_hook_overlap_reason([r.name]),
+                               code=ERROR, mendable=False), a)
+    return [(_with_borrowed(run, r), None) for r in run.rows] + rows
 
 
 def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
@@ -2097,7 +2147,20 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
         hook_files.write_table(data)
     except OSError as exc:
         _hook_table_error(run, exc)
+    if scope.item is not None and scope.item[0] == "hook" and scope.covers(USER, *scope.item):
+        _note_scoped_hook_overlap(run, scope.item[1], data["entries"])
     return _applied_rows(run, scope)
+
+
+def _note_scoped_hook_overlap(run: Run, name: str, records: list) -> None:
+    source = borrowed.source_file("grok", "hook")
+    # Read the written file. A write that failed can leave the plan's document ahead of it.
+    standing = _standing_claude_hooks(Run(), source, records)
+    item = f"hook:{name}"
+    carried = {shared.removeprefix("hook:") for shared, plain in _shared_hook_overlaps(standing)
+               if plain == item and shared != item}
+    if carried:
+        run.notes.append(_hook_overlap_reason(sorted(carried)))
 
 
 def _hook_table_error(run: Run, exc: OSError) -> None:

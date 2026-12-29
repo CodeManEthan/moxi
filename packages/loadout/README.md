@@ -403,7 +403,10 @@ On Linux and macOS, when Grok reads Claude's settings and both get the hook,
 Loadout puts the same longer command in both files. If hooks with the same
 command could both run for one Claude call, including hooks you added directly
 to Claude's settings, Loadout keeps the plain command and the Grok rows read
-`partly`. A plain command receives whatever input Grok supplies, including
+`partly`. If you install one hook and its command overlaps an installed shared
+hook, the shared hook keeps its command and reads `stale` because the command
+can run twice for one call until you run `moxi loadout install`. A plain command
+receives whatever input Grok supplies, including
 cut text. Grok runs identical commands
 once. The extra shell test sends Grok's call to the runner when it exists and is
 executable. Claude runs your original command. If you remove Moxi by hand,

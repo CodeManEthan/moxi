@@ -424,6 +424,75 @@ def test_shared_commands_respect_which_claude_hooks_can_run_together(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="only POSIX shells use the shared command")
+@pytest.mark.parametrize(("first_listed", "repair_scope"), [
+    pytest.param(True, Scope(), id="whole"),
+    pytest.param(True, Scope(item=("hook", "first")), id="first"),
+    pytest.param(False, Scope(), id="dropped"),
+])
+def test_scoped_install_keeps_an_overlapping_shared_hook(loadout, first_listed, repair_scope):
+    kit.use_grok()
+    starts = loadout / "guard-starts"
+    command = _python(
+        f"import json,sys; from pathlib import Path; "
+        f"print('ran', file=Path({str(starts)!r}).open('a')); "
+        "sys.exit(2 if json.load(sys.stdin).get('tool_name') == 'Bash' else 0)"
+    )
+    first = GUARD.replace("[hook.guard]", "[hook.first]").replace('"guard"', json.dumps(command))
+    second = first.replace("[hook.first]", "[hook.second]").replace('"Bash"', '"Read|Bash"')
+    kit.manifest(loadout, '[user]\nhooks = ["first"]\n' + first)
+    assert install.install().code == 0
+    claude = harness.settings_file("claude")
+    grok = harness.home("grok") / hook_files.GROK_FILE
+    table = stores.hooks_path()
+    before_table = table.read_bytes()
+    before_groups = {path: json.dumps(_group(path)) for path in (claude, grok)}
+    names = ["first", "second"] if first_listed else ["second"]
+    kit.manifest(loadout, f"[user]\nhooks = {json.dumps(names)}\n"
+                          + (first if first_listed else "") + second)
+
+    outcome = install.install(Scope(item=("hook", "second")))
+    assert outcome.code == 0, outcome.text()
+    assert table.read_bytes() == before_table
+    for path in (claude, grok):
+        carried, added = _json(path)["hooks"]["PreToolUse"]
+        assert json.dumps(carried) == before_groups[path]
+        assert added["hooks"][0]["command"] == command
+    shared = json.loads(before_groups[claude])["hooks"][0]["command"]
+    native = call("Bash", {"command": "echo checked"}, loadout)
+    grok_call = call("run_terminal_command", {"command": "echo checked"}, loadout)
+    assert _run_shared_guard(shared, native, grok=False).returncode == 2
+    assert _run_shared_guard(command, native, grok=False).returncode == 2
+    reply = _run_shared_guard(shared, grok_call, grok=True)
+    assert reply.returncode == 0, reply.stderr
+    assert b'"deny"' in reply.stdout
+    assert _run_shared_guard(command, grok_call, grok=True).returncode == 0
+    assert starts.read_text(encoding="utf-8").splitlines() == ["ran"] * 4
+
+    notes = [line for line in outcome.text() if line.startswith("note:") and "first" in line]
+    note, = notes
+    assert "may run twice for one call" in note
+    assert "moxi loadout install" in note
+    status = install.status()
+    for reader in ("claude", "grok"):
+        row = _rows(status, reader)["hook", "first", "user"]
+        assert row.state == "stale"
+        assert "may run twice for one call" in row.reason
+        assert "moxi loadout install" in row.reason
+
+    outcome = install.install(repair_scope)
+    assert outcome.code == 0, outcome.text()
+    assert not table.exists() or "first" not in _json(table)["hooks"]
+    for path, payload in ((claude, native), (grok, grok_call)):
+        commands = {group["hooks"][0]["command"]
+                    for group in _json(path)["hooks"]["PreToolUse"]}
+        only, = commands
+        assert (only == command) is first_listed
+        starts.unlink()
+        _run_shared_guard(only, payload, grok=path == grok)
+        assert starts.read_text(encoding="utf-8").splitlines() == ["ran"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only POSIX shells use the shared command")
 @pytest.mark.parametrize(("change", "cut"), [
     (change, cut)
     for change in ("event", "first", "matcher")
