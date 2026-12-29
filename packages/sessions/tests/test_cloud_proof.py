@@ -13,8 +13,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from cloud_kit import (ANSWER, KEY, KEY_B, SHORT_WAIT_S, SPENT, WINDOWS, cloud_session, pull,
-                       stored_lines, uuids)
+from cloud_kit import (ANSWER, KEY, KEY_B, SHORT_WAIT_S, SPENT, WINDOWS,
+                       assert_nothing_starts, cloud_session, pull, stored_lines, uuids)
 from moxi import files
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
@@ -23,23 +23,6 @@ from moxi_sessions import cli, cloud, cloudcli, cloudpull, cloudstop
 
 def without(name: str) -> dict:
     return {key: value for key, value in ANSWER.items() if key != name}
-
-
-def assert_nothing_starts(fake) -> dict:
-    """Every way to a pull starts no `claude`, not even a purge; returns the stop."""
-    before = len(fake.calls())
-    with pytest.raises(cloudstop.Stopped):
-        cloudpull.cloud_pull(KEY_B)
-    with pytest.raises(cloudstop.Stopped):
-        cloudpull.cloud_pull()
-    with pytest.raises(cloudstop.Stopped):
-        cloudpull.pull(KEY_B, wait_s=SHORT_WAIT_S)
-    assert cli.main(["cloud", "pull", KEY_B]) == 3
-    assert cloudcli.timer_main(["--due"]) == 0
-    assert len(fake.calls()) == before
-    stop = cloudstop.stopped()
-    assert stop is not None
-    return stop
 
 
 # --- what stops every pull --------------------------------------------------------------

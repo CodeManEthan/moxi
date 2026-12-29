@@ -33,9 +33,9 @@ def test_status_and_doctor_leave_a_missing_store_absent(capsys):
 def test_the_empty_store_is_versioned_and_private(capsys):
     path = store.store_path()
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (1,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
     assert files.is_private(path.parent)
     assert files.is_private(path)
 

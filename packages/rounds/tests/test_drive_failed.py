@@ -381,6 +381,10 @@ def test_a_round_that_breaks_alone_is_named_by_the_timers_record_its_stop_and_th
     [row] = doctor._notice_timer()
     assert row.state == "warn" and "the step sweep" in row.detail
     assert f"{BAD}: {WORDS}" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The notice timer has failed",
+        "Read the notice timer log and fix the reported error. The timer tries again every 15 minutes",
+        None)
 
 
 def test_a_sweep_keeps_the_count_of_a_round_still_due_it_cant_list(

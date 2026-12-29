@@ -31,6 +31,7 @@ import time
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -1641,15 +1642,20 @@ def _recorded(shell) -> dict:
 
 
 def _answer_all_but_the_fixtures(shell, module="fixture") -> None:
-    """Answers every other installed module's install questions, through `moxi config
-    answer`, so `module`'s are the only ones left."""
-    listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
+    """Seed the fixture's record so only `module`'s install questions are left."""
+    listing = shell.moxi("modules", "--json")
+    assert listing.returncode == 0, listing.stderr
+    listed = json.loads(listing.stdout)["modules"]
+    path = shell.state_dir("moxi") / "questions.json"
+    records = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     for item in listed:
-        if item["name"] == module or item.get("state") != "present":
-            continue
-        for key in item.get("questions") or {}:
-            done = shell.moxi("config", "answer", item["name"], key, "off")
-            assert done.returncode == 0, done.stderr
+        questions = item.get("questions")
+        if item["name"] != module and item.get("state") == "present" and questions:
+            answers = records.setdefault(item["name"], {})
+            for key in questions:
+                answers.setdefault(key, {"at": "2026-11-08T14:03:00Z"})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records), encoding="utf-8")
 
 
 def _settle_choices(shell, module, choices):
@@ -1995,7 +2001,9 @@ def test_an_answer_that_can_hurt_asks_as_save_does_and_go_back_writes_nothing(
                     reason="the full install's question: launcher or slots is not installed")
 def test_the_launchers_startup_screens_are_install_choices_suggested_off(ui_shells, ui_contexts):
     shell = ui_shells()
-    _answer_all_but_the_fixtures(shell, "launcher")
+    with patch.object(shell, "moxi", wraps=shell.moxi) as moxi:
+        _answer_all_but_the_fixtures(shell, "launcher")
+        moxi.assert_called_once_with("modules", "--json")
     listed = json.loads(shell.moxi("modules", "--json").stdout)["modules"]
     questions = next(item["questions"] for item in listed if item["name"] == "launcher")
     page = ui_contexts(shell).pages[0]

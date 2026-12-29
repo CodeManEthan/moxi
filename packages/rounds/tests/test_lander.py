@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
+from moxi.terminal import pasted_line
 from moxi import proc
 from moxi_dev.testing import PROC_WAIT_S
 from test_queue_join import ROUND, configure, ready, repo, round_log  # noqa: F401 -- fixtures
@@ -587,13 +588,25 @@ def test_the_doctor_warns_of_a_waiting_member_with_no_lander(repo, configure):
     join()
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
     assert row.state == "warn"
-    assert row.fix == f"moxi rounds queue --repo {REPO}, which starts one"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Builds are waiting in the merge queue and no lander is running",
+        "Start the lander for this merge queue",
+        f"moxi rounds queue --repo {REPO}")
 
 
 def test_the_doctor_warns_of_a_pause(repo, configure):
     queue_file.append(REPO, {"event": queue_file.PAUSED, "reason": "scan refused"})
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
-    assert row.state == "warn" and "paused: scan refused" in str(row)
+    assert row.state == "warn" and "paused: scan refused" in row.detail
+    assert_pause_remedy(row)
+
+
+def assert_pause_remedy(row):
+    command = pasted_line(["moxi", "rounds", "queue", "--repo", REPO, "--resume"])
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The merge queue is paused",
+        f"Resolve the reason for the pause, then resume the queue with {command}",
+        None)
 
 
 # -- failed passes -----------------------------------------------------------------------
@@ -792,7 +805,15 @@ def test_the_doctor_counts_the_landers_failed_passes(repo, configure):
     assert row.state == "warn"
     assert "1 member(s) wait, and the lander's 2 pass(es) in a row failed" in row.detail
     assert "the step merge" in row.detail and "gpg failed to sign" in row.detail
-    assert "tries again each minute" in row.fix
+    assert_lander_failure_remedy(row)
+
+
+def assert_lander_failure_remedy(row):
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The process that lands builds has failed",
+        f"Read the lander log at {lander.log_file(REPO)} and fix the reported error. "
+        "The lander tries again each minute",
+        None)
 
 
 def test_the_doctor_names_the_settings_when_nobody_hears_the_failed_passes(
@@ -808,6 +829,7 @@ def test_the_doctor_names_the_settings_when_nobody_hears_the_failed_passes(
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
     assert "Nobody is named to hear of it" in row.detail
     assert "policy.queue_owner" in row.detail and "projects.proj-a.director" in row.detail
+    assert_lander_failure_remedy(row)
 
 
 def test_a_paused_queue_reads_as_paused_first(repo, configure):
@@ -816,7 +838,8 @@ def test_a_paused_queue_reads_as_paused_first(repo, configure):
     pass_record.begin(loop)
     pass_record.end(loop, failed=("pass", "disk full"))
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
-    assert "paused: scan refused" in str(row) and "disk full" not in str(row)
+    assert "paused: scan refused" in row.detail and "disk full" not in row.detail
+    assert_pause_remedy(row)
     said = queue_view.lines(queue_file.read(REPO), lander_runs=True,
                             passes=_record())
     paused = next(i for i, one in enumerate(said) if one.startswith("paused:"))
@@ -832,6 +855,10 @@ def test_the_doctor_no_longer_says_the_lander_stops_at_a_bad_line(repo, configur
     [row] = [one for one in doctor.rows() if one.name == f"queue {REPO}"]
     assert "stops at it" not in row.detail
     assert "each pass of the lander fails at it" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The merge queue cannot advance because it cannot read an entry",
+        f"Repair or remove line 2 of {queue_file.queue_file(REPO)}",
+        None)
 
 
 def test_moxi_rounds_queue_prints_the_landers_failed_passes(repo, configure, capsys,

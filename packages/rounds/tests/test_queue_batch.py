@@ -99,6 +99,11 @@ class FakeCi:
         self.removed: list[str] = []
         self.reruns: list[tuple[tuple[str, ...], bool]] = []
         self.rerun_refusal: str | None = None
+        #: What `red_jobs` gives, each read as `(commit, reruns asked before it)`, and
+        #: the words it fails with instead.
+        self.red_jobs_found: list[dict] = []
+        self.red_job_reads: list[tuple[str, int]] = []
+        self.red_jobs_refusal: str | None = None
         self.job_reruns: list[tuple[str, str]] = []
         self.job_rerun_refusal: str | None = None
         self.jobs: list[dict] = []
@@ -295,6 +300,12 @@ class FakeCi:
 
     def latest_jobs(self, place, commit, runs):
         return [dict(one) for one in self.jobs if str(one.get("run")) in set(runs)]
+
+    def red_jobs(self, place, commit, read, *, timeout_s=None):
+        self.red_job_reads.append((commit, len(self.reruns)))
+        if self.red_jobs_refusal is not None:
+            raise ci.ReadFailed(["gh", "api", "jobs"], self.red_jobs_refusal)
+        return [dict(one) for one in self.red_jobs_found]
 
     def move_check(self, place, commit, read, now_s):
         self.move_check_calls.append(commit)
@@ -1368,6 +1379,55 @@ def test_an_externally_cancelled_gating_run_is_rerun_once(repo, ready, fake,
     assert events(tmp_path, ROUND, ci.READ)[-1]["reading"] == ci.GREEN
 
 
+RED_JOB = {"job": "linux", "run": "101", "url": "https://ci.example/runs/101/job/11",
+           "conclusion": "failure",
+           "tests": [{"test": "tests/test_a.py::test_one", "error": "AssertionError: boom"}]}
+
+
+def test_a_red_attempt_is_kept_in_the_batchs_file_before_its_jobs_are_rerun(
+        repo, ready, fake, lander_pass):
+    ready()
+    fake.word = ci.RED
+    fake.red_jobs_found = [RED_JOB]
+    lander_pass()
+    lander_pass()
+    batch = queue().running()
+    path = batching.first_red_file("proj-a", batch.id)
+
+    assert fake.reruns == [(("101",), True)]
+    assert fake.red_job_reads == [(str(batch.candidate), 0)]
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "batch": batch.id, "candidate": str(batch.candidate), "runs": ["101"],
+        "jobs": [RED_JOB]}
+    [rerun] = [one for one in batch.runs if one.get("kind") == batching.RERUN]
+    assert rerun["first_red"] == path.name == f"{batch.id}.json"
+
+    fake.word = ci.GREEN
+    lander_pass()
+    assert queue().member(ROUND, "B1").state == queue_file.LANDED
+    assert json.loads(path.read_text(encoding="utf-8"))["jobs"] == [RED_JOB]
+    assert fake.red_job_reads == [(str(batch.candidate), 0)]
+
+
+@pytest.mark.parametrize("refusal", [None, "exited 1: no network"])
+def test_a_red_attempt_that_names_no_job_or_cant_be_read_is_rerun_with_no_file(
+        repo, ready, fake, lander_pass, refusal):
+    ready()
+    fake.word = ci.RED
+    fake.red_jobs_refusal = refusal
+    lander_pass()
+    said = lander_pass()
+    batch = queue().running()
+
+    assert fake.reruns == [(("101",), True)]
+    assert not batching.first_red_file("proj-a", batch.id).exists()
+    [rerun] = [one for one in batch.runs if one.get("kind") == batching.RERUN]
+    assert "first_red" not in rerun
+    kept = [line for line in said if "could not be kept before the rerun" in line]
+    assert len(kept) == (0 if refusal is None else 1)
+    assert all(refusal in line and f"batch {batch.id}" in line for line in kept)
+
+
 @pytest.mark.parametrize("why", [batching.RED_WHY, "rebuilt without a member",
                                   batching.PAUSED_WHY])
 def test_each_non_landing_batch_end_cancels_its_unfinished_candidate(
@@ -1710,6 +1770,8 @@ def test_a_github_action_waits_for_the_keyring_and_runs_once(
                         lambda _ci, *args: fake.read_full(*args))
     monkeypatch.setattr(queue_ci.QueueCi, "latest_jobs",
                         lambda _ci, *args: fake.latest_jobs(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "red_jobs",
+                        lambda _ci, *args, **kwargs: fake.red_jobs(*args, **kwargs))
     ready()
     assert batching.step("proj-a", comms=None, lock_wait_s=0).failed is None
     batch = queue().running()
