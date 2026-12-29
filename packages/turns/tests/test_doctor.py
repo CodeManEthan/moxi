@@ -352,7 +352,7 @@ def test_the_announcement_declares_the_doctor_budget_and_store():
     found = modules.load("turns", interface=2)
     assert found.state == modules.PRESENT, found.reason
     assert module.INTERFACES == frozenset({2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
-                                         17, 18, 19})
+                                         17, 18, 19, 20, 21})
     fork_found = modules.load("turns", interface=3)
     assert fork_found.state == modules.PRESENT, fork_found.reason
     shell_found = modules.load("turns", interface=4)
@@ -936,8 +936,29 @@ def guard_rows():
             if name == "guards" or name.startswith("guard ")}
 
 
+def test_with_no_setting_own_pane_keys_is_on_and_its_setting_turns_it_off(
+        turns_env, registry):
+    from moxi_turns.guards import GUARDS
+
+    rows = guard_rows()
+    assert rows["guards"].state == "ok"
+    assert rows["guards"].detail.startswith(
+        "turns.own-pane-keys (call step, on by its sessions function): runs ")
+    assert "guard turns.own-pane-keys" not in rows
+    write_config(turns_env, "[guards]\nown_pane_keys_allowed = true\n")
+    rows = guard_rows()
+    assert rows["guards"].detail == "no guard is on"
+    row = rows["guard turns.own-pane-keys"]
+    shipped = {g.name: g for g in GUARDS}["own-pane-keys"]
+    assert row.state == "off"
+    assert row.detail == (f"{shipped.doc.rstrip('.')}; off because "
+                          "guards.own_pane_keys_allowed is true")
+    assert row.fix == "moxi config set turns guards.own_pane_keys_allowed false"
+
+
 def test_with_no_guard_on_the_shipped_guards_read_off_with_their_switch(
         turns_env, registry):
+    write_config(turns_env, "[guards]\nown_pane_keys_allowed = true\n")
     rows = guard_rows()
     assert rows["guards"].state == "ok" and rows["guards"].detail == "no guard is on"
     for gid, key in [("turns.removal", "guards.removal"),

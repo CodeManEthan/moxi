@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fleet's start row carries turns' row option `listed_only`, so the lead's start text
+  stays on the switch of turns' `start.order` now that turns asks every other package's
+  start row whether listed or not. Update fleet together with turns. A turns that does
+  not know the option ignores it and asks by the list, which is the same, and its doctor
+  names the option as one it does not know.
 - Fleet offers the full lead text to the launcher on interface 2. The start row
   and its preview stay silent when the launcher's instructions carry the text.
 - fleet answers turns' start count (the group `moxi.turns.start_previews`, turns'

@@ -268,6 +268,14 @@ class Undecided:
 Found = Evidence | Undecided | None
 
 
+@dataclass(frozen=True)
+class Blocked:
+    """A harness's ancestry or start environment is hidden at this process."""
+
+    pid: int
+    program: str
+
+
 def walk(view=None, run: Run | None = None) -> Found:
     """Walk up from `run` (default: this process) through `view` (default: this
     system's reader) and return what was found (module doc)."""
@@ -276,6 +284,20 @@ def walk(view=None, run: Run | None = None) -> Found:
     run = Run.here(facts) if run is None else run
     windows = bool(getattr(view, "windows", False))
     return _Walk(view, run, is_windows=windows, facts=facts).go()
+
+
+def walk_moxi(view=None, run: Run | None = None) -> Found | Blocked:
+    """Find a Moxi program, unit or start mark by climbing past harnesses.
+
+    A harness or tool mark alone is not evidence of Moxi. A shielded harness or a
+    harness at the edge of a pid namespace leaves a blocked view unless the climb
+    finds evidence or cannot decide for another reason.
+    """
+    view = _view.default_view() if view is None else view
+    facts = _known()
+    run = Run.here(facts) if run is None else run
+    windows = bool(getattr(view, "windows", False))
+    return _Walk(view, run, is_windows=windows, facts=facts).go(past_harness=True)
 
 
 #: The harness a namespace top run from a file descriptor is: Claude Code's Linux sandbox
@@ -403,8 +425,8 @@ class _Walk:
         """The first tool mark this run holds that `marks` gives to a harness."""
         return next((marks[mark] for mark in self.run.tool_marks if mark in marks), None)
 
-    def go(self) -> Found:
-        if (found := self.own_env()) is not None:
+    def go(self, *, past_harness: bool = False) -> Found | Blocked:
+        if (found := self.own_env(past_harness=past_harness)) is not None:
             return found
         try:
             own = self.view.read(self.run.pid)
@@ -424,12 +446,18 @@ class _Walk:
                     above = self.up(above)
             if above is None:
                 return self.cut(own)
+        blocked = None
+        top = own
         while isinstance(above, Proc):
-            if (found := self.judge(above)) is not None:
+            if (found := self.judge(above, past_harness=past_harness)) is not None:
                 return found
+            if past_harness and above.shielded and self.harness(above.argv or (above.name,)):
+                blocked = Blocked(above.pid, self.program(above))
             top, above = above, self.up(above)
             if above is None and (found := self.fd_top(top)) is not None:
-                return found
+                if not past_harness:
+                    return found
+                blocked = Blocked(top.pid, self.program(top))
         if above is None:
             try:
                 cut = self.cut_off(own)
@@ -439,6 +467,11 @@ class _Walk:
                 return Undecided(N1, UNREAD, exc.pid, program, exc.error)
             if cut:
                 return self.cut(own)
+            if (past_harness and not self.windows and top.pid == 1 and top.parent <= 0
+                    and (self.harness(top.argv or (top.name,))
+                         or (self.run.tool_marks and not self.manager(top)))):
+                return Blocked(top.pid, self.program(top))
+            return blocked
         return above
 
     def install_above(self) -> Run | None:
@@ -549,7 +582,7 @@ class _Walk:
             return name in _MANAGERS
         return name == "systemd" and "--user" in (proc.argv or ())
 
-    def own_env(self) -> Evidence | None:
+    def own_env(self, *, past_harness: bool = False) -> Evidence | None:
         """E4's mark, then E2's tool marks, in the run's own start environment as noted at
         import; read before any process is."""
         if not self.marks:
@@ -557,7 +590,7 @@ class _Walk:
         program = self.own_program()
         if self.run.started_by is not None:
             return Evidence(E4, self.run.pid, program, self.run.started_by)
-        if self.run.tool_marks:
+        if self.run.tool_marks and not past_harness:
             return Evidence(E2, self.run.pid, program, self.run.tool_marks[0])
         return None
 
@@ -651,14 +684,14 @@ class _Walk:
         self.climbed.append(parent)
         return parent
 
-    def judge(self, proc: Proc) -> Found:
-        """E1 to E4, then N2, for a process above the entry chain."""
+    def judge(self, proc: Proc, *, past_harness: bool = False) -> Found:
+        """E1 to E4, then N2, above the entry chain. The Moxi-only walk skips E2."""
         program = self.program(proc)
         if proc.argv:
             detail, module = self.moxi_program(proc.argv)
             if detail is not None:
                 return Evidence(E1, proc.pid, program, detail, module)
-            if (harness := self.harness(proc.argv)) is not None:
+            if not past_harness and (harness := self.harness(proc.argv)) is not None:
                 return Evidence(E2, proc.pid, program, harness)
         if proc.shielded:
             return None

@@ -57,6 +57,7 @@ API = "moxi_sessions.api"
 CLI = "moxi_sessions.cli:main"
 SUMMARY = ("Read each harness's own session records in one shape: find a session and its "
            "subagents, list a root's sources, read records forward or back.")
+SHORT_SUMMARY = "reads each harness's session records"
 OPTIONAL = {
     "ui": "The sessions page in the browser UI shell: the list of sessions with its "
           "filters and find field, one session's last turns and its subagents, and the "
@@ -115,7 +116,9 @@ SEGMENT = None
 # say whether the transcript-read guard is on and enforced, and check the cloud pulls.
 # The descriptions other modules save, one line per session (moxi_sessions.descriptions),
 # are kept too, since no transcript holds them; the core's doctor checks that store.
-ANNOUNCES = 1
+# It speaks schema 6, which adds the `cloud` timer's words for a person (`title` and
+# `purpose` in `TIMERS`).
+ANNOUNCES = 6
 STORES = {
     "older-sessions": {"root": "state", "path": "archived.db", "kind": "sqlite",
                        "private": True, "retention": "keep", "rebuildable": True,
@@ -142,6 +145,9 @@ STORES = {
 #: The pull of every due cloud session, while `cloud.enabled` is on.
 TIMERS = {"cloud": {"command": "moxi-sessions-cloud", "args": ["--due"], "every": "5m",
                     "switch": "cloud.enabled",
+                    "title": "Cloud sessions pull",
+                    "purpose": "Copies the transcripts of your cloud Claude Code sessions "
+                               "onto this machine every five minutes.",
                     "doc": "pull the transcripts of the due cloud Claude Code sessions "
                            "into the store"}}
 DOCTOR = "moxi_sessions.doctor:rows"

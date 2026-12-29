@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from moxi import git as core_git
@@ -319,6 +320,13 @@ def test_a_log_that_cant_be_read_keeps_every_dir_and_is_named(ended, tmp_path,
                        flow="fix")
     with log.round_log(tmp_path / "notes" / "rounds" / "b-round").open("ab") as fh:
         fh.write(b"not an event\n")
+
+    row = doctor._leftovers()
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep found leftovers it cannot safely remove",
+        "Review the reason the sweep kept each leftover and address it before retrying",
+        None)
 
     swept = sweeping.run(remove=True)
 
@@ -639,8 +647,12 @@ def test_unarmed_remove_prints_the_dry_run_and_refuses_and_the_doctor_lists_the_
     assert row.state == "warn"
     assert f"would go {placed(event, 'worktree')}" in row.detail
     assert f"would go {placed(event, 'scratch')}" in row.detail
-    assert "sweep.armed is false" in row.fix
-    assert "armed = true" in row.fix and sweeping.REMOVE in row.fix
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep found leftovers to clean up after ended builds",
+        "The sweep is switched off (sweep.armed is false). The command only previews what "
+        "the sweep would remove. To remove the leftovers, set armed = true under [sweep] "
+        "in rounds' config and run moxi rounds drop --leftovers --remove",
+        "moxi rounds drop --leftovers")
     assert not sweeping.log_file().exists() and not sweeping.started_file().exists()
 
 
@@ -717,7 +729,7 @@ def test_switched_off_by_the_config_command_a_session_s_start_takes_nothing(
 def test_with_nothing_set_the_doctor_s_fix_is_the_removing_command(ended):
     row = next(row for row in doctor.rows() if row.name == "leftovers")
 
-    assert (row.state, row.fix) == ("warn", sweeping.REMOVE)
+    assert (row.state, row.fix_command) == ("warn", "moxi rounds drop --leftovers --remove")
 
 
 def test_switched_off_in_the_file_no_run_removes_anything(ended, write_config, capsys):
@@ -775,10 +787,30 @@ def test_the_doctor_row_is_ok_with_nothing_left(made):
     assert (row.state, row.fix) == ("ok", None)
 
 
+def test_the_doctor_offers_a_dry_run_after_a_sweep_scan_error(monkeypatch):
+    monkeypatch.setattr(sweeping, "account", Mock(side_effect=OSError("scan broke")))
+
+    row = doctor._leftovers()
+
+    assert row.state == "warn"
+    assert "scan broke" in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep could not check for leftovers from ended builds",
+        "Address the reported error, then retry the sweep in dry-run mode",
+        "moxi rounds drop --leftovers")
+
+
 def test_armed_a_worktree_goes_by_git_its_branch_stays_and_scratch_goes_through_the_trash(
         ended, repo, write_config):
     _path, _tree, event = ended
     write_config(ARMED)
+
+    row = doctor._leftovers()
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The sweep found leftovers to clean up after ended builds",
+        "Remove the leftovers that the sweep can safely clean up",
+        "moxi rounds drop --leftovers --remove")
 
     swept = sweeping.run(remove=True)
 

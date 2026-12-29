@@ -260,6 +260,11 @@ def test_the_doctor_row_tests_an_archive_before_it_opens_anything_there(roots, m
     assert time.monotonic() - began < WAIT_S + SLACK_S
     assert row.state == "warn"
     assert "checks out" not in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Files on the cut list are in an archive folder that does not answer, so they "
+        "cannot be read",
+        "Make the archive folder the detail names answer, for example by connecting its "
+        "drive", None)
     assert (f"1 of the 1 files in {roots['list']} can't be checked or read: the file is "
             f"gone, and the archive folder {roots['archive']} it is read from is offline: "
             f"no answer within {WAIT_S:g} s") in row.detail

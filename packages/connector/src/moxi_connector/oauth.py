@@ -47,6 +47,16 @@ gives it a new access token and answers back the refresh token presented. A gran
 stale and answered 401 until O comes back. A key (`grants.KEY`) is an access token with no
 expiry of its own, accepted only on `POST /mcp`, live `refresh_days` past its last use.
 
+**A refused token of a known grant.** When the token presented at `POST /mcp` is the
+current access token of a grant the file holds and is refused, the request's row gains
+`refused_grant`, the grant's id, and `refused_why`, the first of `REFUSED_WHYS` that
+holds: `revoked`; `ended` (the grant's lifetime is over); `stale`; `expired` (the access
+token ran out, and the app renews it). The row's `grant` stays null: nobody was let in.
+`Provider.load_access_token` writes both through `_REFUSED_ROW`, which the guard sets
+to the fields of the request's call around the SDK's authentication. A token a refresh
+has replaced, and one of a grant the file no longer holds, leave the row of a caller
+without a sign-in.
+
 **Identities.** The page gives a sign-in the identity its code names, else its app's own
 (`callbacks.own_identity`). Each call's `Grant` carries the identity and the kind, and
 `on_change`, when set, runs after each grant the process makes or revokes.
@@ -68,6 +78,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import contextvars
 import json
 import logging
 import re
@@ -125,6 +136,13 @@ CAPS = {"register": 10, "authorize-get": 20, "authorize-post": 20, "token": 60}
 MAX_BODY = 64 * 1024
 #: Seconds between two writes of one grant's last use.
 USED_EVERY = 60
+#: Why a token of a grant the file holds is refused, in the order they are tried.
+REFUSED_WHYS = ("revoked", "ended", "stale", "expired")
+
+#: The row fields of the request whose token is being checked, set by the guard around
+#: the SDK's authentication; None anywhere else.
+_REFUSED_ROW: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "moxi_connector_refused_row", default=None)
 
 UNKNOWN_CLIENT = ("This sign-in uses a client the connector doesn't know. In the app, remove "
                   "the connector and add it again.")
@@ -537,6 +555,7 @@ class Under:
         token = TokenHandler(self.provider, self.authenticator)
         revoke = RevocationHandler(self.provider, self.authenticator)
         page = oauth.page(self)
+        from .app import CALL_KEY
         from .page import slow_down
         over = slow_down(self)
         routes = {
@@ -558,7 +577,8 @@ class Under:
             inner = RequireAuthMiddleware(
                 _with_grant(app), required_scopes=[],
                 resource_metadata_url=self.origin.resource_metadata_url)  # type: ignore[arg-type]
-            return AuthenticationMiddleware(inner, backend=backend)
+            return _noting_refused(AuthenticationMiddleware(inner, backend=backend),
+                                   CALL_KEY)
 
         return Mount(routes=routes, guard=guard)
 
@@ -704,10 +724,12 @@ class Provider:
         gid, grant = found
         now = self.oauth.clock()
         kind = grants.kind_of(grant)
-        expires = grants.tokens(grant).get("access_expires")
-        if (not grants.is_live(grant, now, self.oauth.refresh_days)
-                or (kind != grants.KEY and (expires is None or now >= expires))
-                or grants.is_stale(grant, self.under.origin.resource)):
+        why = _refused_why(grant, now, self.oauth.refresh_days, self.under.origin.resource)
+        if why is not None:
+            row = _REFUSED_ROW.get()
+            if row is not None:
+                row["refused_grant"] = gid
+                row["refused_why"] = why
             return None
         await self.oauth.on_used(gid, grant)
         return Access(token="", client_id=grant["client"], scopes=[SCOPE],
@@ -845,6 +867,39 @@ def _json_app(document: Mapping[str, Any]) -> ASGIApp:
     return app
 
 
+def _refused_why(grant: Mapping[str, Any], now: float, days: int,
+                 resource: str | None) -> str | None:
+    """Why a grant's current access token is refused at `now`, the first of
+    `REFUSED_WHYS` that holds, or None when it is admitted. A grant revoked or ended
+    long ago has an expired token too, so the order says which cause the row names."""
+    if grant.get("revoked"):
+        return "revoked"
+    if not grants.is_live(grant, now, days):
+        return "ended"
+    if grants.is_stale(grant, resource):
+        return "stale"
+    if grants.kind_of(grant) != grants.KEY:
+        expires = grants.tokens(grant).get("access_expires")
+        if expires is None or now >= expires:
+            return "expired"
+    return None
+
+
+def _noting_refused(app: ASGIApp, call_key: str) -> ASGIApp:
+    """Set `_REFUSED_ROW` to the fields of the request's call, which the door keeps in
+    the scope under `call_key`, while `app` checks the request's token."""
+
+    async def inner(scope, receive, send) -> None:
+        call = scope.get(call_key)
+        token = _REFUSED_ROW.set(call.fields if call is not None else None)
+        try:
+            await app(scope, receive, send)
+        finally:
+            _REFUSED_ROW.reset(token)
+
+    return inner
+
+
 def _with_grant(app: ASGIApp) -> ASGIApp:
     """Set `scope[GRANT]` from the token the SDK's backend admitted."""
 
@@ -862,5 +917,5 @@ def _with_grant(app: ASGIApp) -> ASGIApp:
 __all__ = ["AUTH_METHODS", "Access", "AuthRequest", "BAD_REDIRECT", "CAPS", "CODE_LIFE",
            "Code", "DROPPED_CHARS", "DROPPED_SHOWN", "HashedSecrets", "Limits",
            "NO_CALLBACK", "OAuth", "PENDING_LIFE", "PENDING_MAX", "PENDING_MISSES",
-           "PageError", "Pending", "Provider", "RedirectError", "Refresh", "SCOPE", "SCOPES",
+           "PageError", "Pending", "Provider", "REFUSED_WHYS", "RedirectError", "Refresh", "SCOPE", "SCOPES",
            "TOO_LARGE", "TooMany", "UNKNOWN_CLIENT", "Under", "methods", "limited"]

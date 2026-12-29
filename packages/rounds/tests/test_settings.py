@@ -45,7 +45,7 @@ DEFAULTS = {
     "flows": {},
     "levels": SHIPPED_LEVELS,
     "kinds": SHIPPED_KINDS,
-    "tiers": ["fix", "small", "full"],
+    "tiers": ["track", "fix", "small", "full"],
     "models": {},
     "worktree_dir": None,
     "defaults.flow": "full",
@@ -257,7 +257,7 @@ def test_moxi_config_prints_one_line_per_key(config_file):
     text = _run(["config", "rounds"])
     assert text.splitlines()[0] == (f"# {config_file}  (no file: every key at its "
                                     "default)")
-    for line in ('tiers = ["fix", "small", "full"]    [default]',
+    for line in ('tiers = ["track", "fix", "small", "full"]    [default]',
                  "worktree_dir = (none)    [default]",
                  'defaults.flow = "full"    [default]',
                  'defaults.dir = "rounds"    [default]',

@@ -494,16 +494,21 @@ function Remote-Room([string]$Work, [string]$TarBytes, [string]$FloorText) {
   if ($Free -lt $Needed) { Remote-Fail "too little free space: free=$Free needed=$Needed" }
 }
 
-function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
+function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$RunName, [string]$FromName,
     [string]$AgeHours, [string]$TarBytes, [string]$SilenceText, [string]$MinFreeText,
     [string]$NamesText = '') {
+  if ($RunName -cnotmatch '\Ar[0-9a-f]{8}\z') { Remote-Fail 'invalid run directory name' }
   $Work = Remote-Guard $WorkRaw $true
   Remote-Sweep $Work $AgeHours '0' '0' '0'
   Remote-Room $Work $TarBytes $MinFreeText
-  do {
-    $RunDir = Join-Path $Work ($Job + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
-  } while ([IO.Directory]::Exists($RunDir) -or [IO.File]::Exists($RunDir))
-  [IO.Directory]::CreateDirectory($RunDir) | Out-Null
+  $RunDir = Join-Path $Work $RunName
+  Remote-Native
+  # CreateDirectoryW fails if the path already exists, even if it is a directory.
+  if (-not [MoxiRemote.Native]::CreateDirectoryW((Remote-Long $RunDir), [IntPtr]::Zero)) {
+    $ErrorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    $Problem = [ComponentModel.Win32Exception]::new($ErrorCode).Message
+    Remote-Fail "work directory could not be made: ${RunDir}: $Problem"
+  }
   $Done = $false
   try {
     $Marker = Join-Path $RunDir 'moxi-work.marker'
@@ -516,7 +521,6 @@ function Remote-Prepare([string]$WorkRaw, [string]$Job, [string]$FromName,
     [IO.Directory]::CreateDirectory((Join-Path $RunDir 'tmp')) | Out-Null
     $Count = [int64]$TarBytes
     if ($Count -gt 0) {
-      Remote-Native
       # Windows' own tar, whatever PATH finds first: a GNU tar there (Git's, under its sh)
       # reads the drive letter in the archive path as a remote host. It reads the tree
       # from this process's stdin itself: a PowerShell read of a redirected stdin stops
@@ -580,6 +584,7 @@ namespace MoxiRemote {
     public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
   }
   public static class Native {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] public static extern bool CreateDirectoryW(string path, IntPtr attributes);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr CreateJobObject(IntPtr a, string n);
     [DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr j, int c, IntPtr i, uint l);
     [DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);

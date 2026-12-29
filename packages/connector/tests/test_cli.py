@@ -140,8 +140,9 @@ def test_status_json_of_a_running_process(make_host, fake, config_file, no_tunne
     got = json.loads(capsys.readouterr().out)
     assert got["enabled"] is True and got["url"] == "https://door.example.net/mcp"
     assert got["process"]["port"] == d.port
-    assert got["process"]["tools"] == [{"name": "facilitate", "provider": "connector"},
-                                       {"name": "echo", "provider": "demo"}]
+    assert got["process"]["tools"] == [
+        {"name": "facilitate", "provider": "connector", "title": None},
+        {"name": "echo", "provider": "demo", "title": None}]
     assert got["last_call"]["status"] == 401
     names = {r["name"]: r["state"] for r in got["rows"]}
     assert names["process"] == "ok" and names["mint gate"] == "fail"
@@ -245,6 +246,8 @@ def test_check_passes_when_the_probe_reaches_this_door(make_host, config_file, n
     row = calllog.last({"check"})
     assert row["passed"] is True and row["failed"] is None
     assert row["steps"] == {"register": True, "reach": True, "unsigned": True}
+    assert row["unsigned_status"] == 401
+    assert [s["status"] for s in got["steps"]] == [None, 200, 401]
 
 
 def test_check_fails_when_an_edge_answers_in_the_doors_place(make_host, config_file,
@@ -263,7 +266,55 @@ def test_check_fails_when_an_edge_answers_in_the_doors_place(make_host, config_f
                           fetch=edge) == 1
     out = capsys.readouterr().out
     assert "never reached this connector" in out and "The check failed." in out
-    assert calllog.last({"check"})["failed"] == "reach"
+    row = calllog.last({"check"})
+    assert row["failed"] == "reach" and row["unsigned_status"] == 403
+
+
+@pytest.mark.parametrize(("answer", "status", "failed"), [
+    (Reply(200, {}, b"{}"), 200, "unsigned"),
+    (Reply(401, {}, b""), 401, "unsigned"),
+    (Reply(401, {"www-authenticate": 'Bearer resource_metadata="x"'}, b""), 401, None),
+    (Reply(502, {}, b"bad gateway"), 502, "unsigned"),
+    (OSError("timed out"), None, "unsigned"),
+])
+def test_the_check_row_holds_what_the_call_without_a_sign_in_got(
+        make_host, config_file, no_tunnel, capsys, answer, status, failed):
+    """A call that was let in, one answered another way and one that never connected
+    each leave their own row."""
+    config_file('enabled = true\npublic_url = "https://door.example.net"\n')
+    host = asyncio.run(make_host(signin=Metadata()))
+    with Running(host, O) as d:
+        through = loopback(d.port)
+
+        def fetch(method, url, headers, body):
+            if method == "GET":
+                return through(method, url, headers, body)
+            if isinstance(answer, OSError):
+                raise answer
+            return answer
+
+        assert cli._check(SimpleNamespace(json=True), __import__("sys").stdout,
+                          fetch=fetch) == (1 if failed else 0)
+    got = json.loads(capsys.readouterr().out)
+    assert got["steps"][-1]["name"] == "unsigned" and got["steps"][-1]["status"] == status
+    row = calllog.last({"check"})
+    assert "unsigned_status" in row and row["unsigned_status"] == status
+    assert (row["failed"], row["passed"]) == (failed, failed is None)
+
+
+def test_a_check_that_never_reached_the_address_holds_no_status(make_host, config_file,
+                                                                no_tunnel, capsys):
+    config_file('enabled = true\npublic_url = "https://door.example.net"\n')
+
+    def fetch(method, url, headers, body):
+        raise OSError("no route")
+
+    with Running(asyncio.run(make_host(signin=Metadata())), O):
+        assert cli._check(SimpleNamespace(json=False), __import__("sys").stdout,
+                          fetch=fetch) == 1
+    row = calllog.last({"check"})
+    assert row["failed"] == "reach" and row["unsigned_status"] is None
+    assert row["steps"] == {"register": True, "reach": False}
 
 
 def test_check_before_the_metadata_is_served_says_what_answered(make_host, config_file,

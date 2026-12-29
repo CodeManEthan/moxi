@@ -47,7 +47,7 @@ def _parser(prog: str) -> argparse.ArgumentParser:
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="VERB")
     p = verbs.add_parser("run", help="run a command on one recorded machine")
     p.add_argument("name", metavar="name".upper())
-    p.add_argument("--job", help="name the work directory; unsafe characters become _")
+    p.add_argument("--job", help="label the run in the marker and output")
     trees = p.add_mutually_exclusive_group()
     trees.add_argument("--from", dest="from_dir", metavar="DIR",
                        help="ship this directory's tracked and unignored files")

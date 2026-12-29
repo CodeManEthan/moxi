@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Record the take count in the screenshot index when a shot needs more than two.
+- Collect Settings timing marks in the browser from the start of navigation.
+- Give step labels room below the selected marker's ring.
+- Seed install-choice answers in one step when setting up Settings browser tests.
+- Read all Settings sections in a single helper process on requests for the full list.
+- For module authors: ui's interface 5 adds a job runner to the page library,
+  `loopback.jobs`. A page's slow act runs on one thread apart from its request, the
+  handler answers 202 at once, the status route reads the job's record as `running` and
+  then `done`, `failed` or `refused`, and a second press of the same job runs nothing.
+- On the gateway, the 403 the request check gives a request with no live session
+  carries `Moxi-Refused: session`. The gateway's router takes that header out of every
+  answer it sends, so a 403 with it always means the session is not live, and a 403
+  without it is one refused read.
+- The gateway answers `GET /gw/phone` with `{"name"}`, the name the phone whose session
+  asks was paired under. It needs the cookie and the key, whether or not the phone's
+  acts are mounted, and is a 403 once the device is revoked. The desk has no such path.
+- The gateway's `POST /api/signin/begin` answers `ended` beside `options`: `"removed"`
+  when the request's cookie names a session that ended because its phone was revoked,
+  else null. The shell keeps that in memory only, so after a restart a revoked phone
+  learns it from its passkey's sign-in. `SessionStore.end_owners` takes `on_dropped`,
+  called with the `(id hash, owner)` pairs of the sessions it ended, and no longer
+  counts a session already past its age or idle limit.
+- A phone whose passkey was revoked is told so when it signs in: the gateway answers
+  `POST /api/signin/finish` with a 403 and `{"reason": "removed"}`. It holds after a
+  restart and for a revoke by `moxi ui gateway revoke`, because the gateway's device
+  file now keeps the last 20 revoked devices in `removed`. Every other refused sign-in
+  stays a 403 with no body.
+- The gateway answers `POST /api/pair/check` with `{"code"}` in the body: `{"live"}`
+  says whether a pairing code is unspent and unexpired. The check spends nothing, so
+  the code still pairs afterwards. `Tickets.is_live` is the read behind it.
 - Disable partial raster in the Chromium test browser so repeated shots of a still
   page match.
 - Render tests keep a picture after two consecutive identical takes and fail if

@@ -12,13 +12,14 @@ ui its page in the browser UI shell, and with the connector the questions sectio
 connector's startup tool.
 """
 
-ANNOUNCES = 3
+ANNOUNCES = 6
 INTERFACES = frozenset({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})
 API = "moxi_rounds.api"
 #: What `moxi rounds` runs, in process, as `main(argv, prog="moxi rounds")`.
 CLI = "moxi_rounds.cli:main"
 SUMMARY = ("A piece of work tracked from design to landing: its questions, rulings, "
            "builds and gates.")
+SHORT_SUMMARY = "work tracked from design to landing"
 OPTIONAL = {
     "ui": "The rounds page in the browser UI shell: every open round as a line of its "
           "steps.",
@@ -103,7 +104,10 @@ CONFIG_FENCE = "moxi_rounds.small_fixes:rule_taken_off"
 #: One short pass retries pending lander notices and finds unchanged round obligations.
 TIMERS = {"notices": {"command": "moxi-rounds-notices", "args": [], "every": "15m",
                        "switch": "notices.timer",
-                       "doc": "retry queue notices and tell the owner about stalled rounds"}}
+                       "doc": "retry queue notices and tell the owner about stalled rounds",
+                       "title": "Rounds notices",
+                       "purpose": "Advances rounds when their next step is due, retries queue "
+                                  "notices and reports stalls."}}
 #: The module's own doctor checks: git, each project's rounds folder, each log, the
 #: index, CI, finish locks and the sweep's dry run.
 DOCTOR = "moxi_rounds.doctor:rows"

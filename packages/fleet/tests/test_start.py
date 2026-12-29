@@ -19,7 +19,8 @@ def event(env, harness="claude"):
 
 
 def test_the_row_is_registered_for_start():
-    assert listeners.LISTENERS == ((("start",), "moxi_fleet.start:answer"),)
+    assert listeners.LISTENERS == ((("start",), "moxi_fleet.start:answer",
+                                    {"listed_only": True}),)
 
 
 @pytest.mark.parametrize("env", [{}, {api.LEAD_ENV: ""}, {api.LEAD_ENV: "0"},

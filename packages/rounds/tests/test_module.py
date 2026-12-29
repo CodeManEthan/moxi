@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import importlib.resources
+import sys
 import tomllib
 from pathlib import Path
 
 import pytest
-from moxi import cli, config, modules
+from moxi import cli, config, modules, paths as core_paths, units
 from moxi.units import switch_problem
 
 import moxi_rounds.api
@@ -30,6 +31,7 @@ def test_the_announcement_names_the_command_the_settings_and_their_check():
     assert found.config_check == "moxi_rounds.settings:check_text"
     assert found.config_fence == "moxi_rounds.small_fixes:rule_taken_off"
     assert found.summary and "\n" not in found.summary
+    assert found.short_summary == "work tracked from design to landing"
 
 
 def test_the_optional_modules_are_the_ones_rounds_links_to():
@@ -123,7 +125,44 @@ def test_the_notice_timer_runs_every_fifteen_minutes_behind_its_shipped_switch()
     assert found.timers["notices"] == {
         "command": "moxi-rounds-notices", "args": (), "every": "15m",
         "switch": "notices.timer",
-        "doc": "retry queue notices and tell the owner about stalled rounds"}
+        "doc": "retry queue notices and tell the owner about stalled rounds",
+        "title": "Rounds notices",
+        "purpose": "Advances rounds when their next step is due, retries queue notices and reports stalls."}
+
+
+def test_the_notice_timer_words_do_not_change_its_digest():
+    entry = units.declarations("rounds").timers["notices"]
+    before = {key: value for key, value in entry.items() if key not in ("title", "purpose")}
+    assert units.digest(entry) == units.digest(before)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="planning reads Task Scheduler on Windows")
+def test_the_notice_timer_words_do_not_change_its_planned_unit_files(tmp_path, monkeypatch):
+    runtime_dir = tmp_path / "run"
+    (runtime_dir / "systemd").mkdir(parents=True)
+    (runtime_dir / "systemd" / "private").touch()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime_dir))
+    if units.backend() is None:
+        pytest.skip("this machine has no unit renderer available")
+    for name in core_paths.Layout("rounds").locators():
+        if name != core_paths.HOME_ENV:
+            monkeypatch.delenv(name, raising=False)
+    found = modules.load("rounds")
+    entry = found.timers["notices"]
+    before = {key: value for key, value in entry.items() if key not in ("title", "purpose")}
+
+    load = modules.load
+
+    def planned(timer):
+        installed = found._replace(distribution=None, timers={"notices": timer})
+        monkeypatch.setattr(modules, "load", lambda name, **kw:
+                            installed if name == "rounds" else load(name, **kw))
+        [change] = units.plan("rounds")
+        assert change.action == "add", change.reason
+        assert change.texts
+        return change.paths, change.texts, change.digest
+
+    assert planned(entry) == planned(before)
 
 
 def test_every_timer_switch_passes_the_core_switch_check():

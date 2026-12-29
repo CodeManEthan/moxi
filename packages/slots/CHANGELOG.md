@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On Windows, `moxi doctor slots` recommends only the slot memory limit. A slot
+  with only swap configured warns and can start uncapped. Process creation
+  errors are reported once as launch failures.
+- On native Windows, `memory.pane_max_mib` caps a slot's run and its descendants
+  in a Job Object. At the limit Windows ends the whole session. `moxi slots show`
+  explains the end, and `moxi doctor slots` suggests a limit.
 - Recognize systemd-oomd records stamped up to five seconds after a pane ends.
 - Recognize a pane's own memory kill when the journal records it just after the pane ends.
 - `moxi doctor slots` suggests a pane memory limit where slots can enforce it.

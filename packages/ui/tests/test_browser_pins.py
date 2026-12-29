@@ -1030,9 +1030,11 @@ def test_order_by_keys_and_by_dragging_unpin_and_the_order_after_a_reload(shell,
     settled(desk, wait_ms=_FIRST_PAGE_MS)
     _expect_order(desk, ["n1", "r2"])
     press(_row(desk, "n1").get_by_role("button", name="Unpin Note 1"))
+    # Removing Note 1 moves the last button. Wait before clicking its new position.
+    expect(_row(desk, "n1")).to_have_count(0)
     press(_row(desk, "r2").get_by_role("button", name="Unpin Round 2"))
-    expect(_pin_button(desk)).to_be_focused()
     expect(_section(desk).get_by_text(_NOTHING, exact=True)).to_be_visible()
+    expect(_pin_button(desk)).to_be_focused()
 
 
 def test_key_move_past_the_first_twelve_keeps_the_same_control_focused(shell, desk):

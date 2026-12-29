@@ -5,7 +5,8 @@ question, meets the five questions when each harness has a settings file of the 
 along with a status line, a notes directory that holds a file, and a foreign skill. The same
 notes question when that directory is a git repo with a commit and an unfinished file.
 Nothing of the person's: no question. The same homes with nobody there ask nothing.
-What they write matches the Enter run, apart from times, tokens and the five answers.
+What they install matches the Enter run, apart from times, tokens and the five answers.
+Memory's ingest diagnostic is runtime state and does not enter the comparison.
 With nobody there the notes folder, plain or a repo, stays byte for byte as it was.
 Questions that require a harness program on PATH are outside this test, which keeps
 harness programs off PATH.
@@ -21,7 +22,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import time
 import tomllib
 from contextlib import closing
 from importlib import metadata
@@ -464,15 +464,21 @@ def _places() -> tuple[Path, Path]:
     return Path.home(), Path(os.environ["TMPDIR"])
 
 
-def _read_tree(root: Path) -> dict[str, bytes]:
+def _read_tree(root: Path, *, memory_doctor: Path | None = None) -> dict[str, bytes]:
     """Each file and symlink under `root`, keyed by its path relative to `root`.
 
     A symlink's value is the target, not the file it points at. An empty directory is
-    a key that ends with a slash. What is compared is the bytes, not the file's mode."""
+    a key that ends with a slash. What is compared is the bytes, not the file's mode.
+    In install snapshots, skip memory's ingest diagnostic and the files used to write it.
+    The ingest child can update it after releasing the index writer lock."""
     found: dict[str, bytes] = {}
     if not root.exists():
         return found
     for path in sorted(root.rglob("*")):
+        if (memory_doctor is not None and path.parent == memory_doctor.parent
+                and (path.name in (memory_doctor.name, f"{memory_doctor.name}.lock")
+                     or path.match(f".{memory_doctor.name}.*.tmp"))):
+            continue
         rel = path.relative_to(root).as_posix()
         if path.is_symlink():
             found[rel] = b"link:" + os.fsencode(os.readlink(path))
@@ -527,40 +533,32 @@ def _normalize(data: bytes, ids: tuple[str, ...]) -> bytes:
     """What `data` says, with times removed and device ids the two runs both minted.
 
     An id is removed only when it is one of `ids`. A snapshot author's address, which
-    carries the id's first digits, is removed with it. Other bytes stay."""
+    carries the id's first digits, is removed with it. Mask ids first because they can
+    contain digits that match a timestamp. Other bytes stay."""
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
-    text = _TIME.sub("TIME", text)
     if ids:
         text = re.sub(r"\b(?:notes|memory|loadout)\+[0-9a-f]{8}@moxi\.invalid",
                       lambda match: match.group(0).split("+", 1)[0] + "+DEVICE@moxi.invalid",
                       text)
         for ident in ids:
             text = text.replace(ident, "DEVICE")
-    return text.encode()
+    return _TIME.sub("TIME", text).encode()
 
 
-def _wait_for_memory() -> None:
-    """Wait until memory's background read has dropped the writer lock and stayed quiet.
+def test_normalize_masks_device_id_that_contains_a_timestamp():
+    device_id = "abcd1798520143ab8defabcdefabcdef"
+    assert _normalize(f"{device_id}\n1798520143\n".encode(), (device_id,)) == b"DEVICE\nTIME\n"
 
-    Setup starts that read and returns. The files it writes are part of what the two
-    runs must hold equal, so the snapshot waits until the read has stopped."""
-    from moxi import files
-    from moxi_memory import index
 
-    deadline = time.monotonic() + 25
-    quiet = 0
-    while time.monotonic() < deadline:
-        if files.lock_held(index.writer_lock_path()):
-            quiet = 0
-        else:
-            quiet += 1
-            if quiet >= 5:
-                return
-        time.sleep(0.1)
-    raise AssertionError("memory's read did not finish")
+def _finish_memory(ingests: list[list[str]]) -> None:
+    """Run the ingests setup queued and the follow-ups they queue before snapshotting."""
+    from moxi_memory import ingest
+
+    while ingests:
+        ingest.main(ingests.pop(0))
 
 
 def _mask_comms_tokens(name: str, columns: list[str], rows: list[tuple]) -> list[tuple]:
@@ -734,13 +732,19 @@ def _differences(enter: dict[str, bytes], nobody: dict[str, bytes], scratch: Pat
 @pytest.mark.parametrize("planted", ["plain", "repo", "empty"])
 def test_nobody_there_matches_the_run_that_answered_enter(monkeypatch, capsys, tmp_path,
                                                           planted, workspace_modules):
-    """Nobody there asks nothing, and the files match Enter apart from the five answers.
+    """Nobody there asks nothing, and the install matches Enter apart from the five answers.
 
     Enter on the five is no, yes, yes, no, no: auto memory stays on, notes is looked
     after, the status line runs once and is kept, and the skill file stays. Nobody
     leaves each of those as it was. `exit 0` writes nothing, so the one run of it has
     no file to differ. Memory's no and the skill's no write nothing either."""
-    from moxi import config, modules, paths
+    from moxi import config, doctor, modules, paths
+    from moxi_memory import start
+
+    # Setup can return before its child takes the index writer lock. Queue the child
+    # and its follow-ups so snapshots see the index after all their writes.
+    ingests: list[list[str]] = []
+    monkeypatch.setattr(start, "spawn", ingests.append)
 
     notes = None
     skill = None
@@ -757,6 +761,7 @@ def test_nobody_there_matches_the_run_that_answered_enter(monkeypatch, capsys, t
         notes = _plant_notes(repo=planted == "repo")
     home, short = _places()
     device = (paths.core().state_dir() / paths.DEVICE_ID).relative_to(home).as_posix()
+    memory_doctor = paths.Layout("memory").state_dir() / doctor.RECORDS_FILE
     saved = tmp_path / "saved"
     _copy_tree(home, saved / "home")
     _copy_tree(short, saved / "short")
@@ -769,24 +774,25 @@ def test_nobody_there_matches_the_run_that_answered_enter(monkeypatch, capsys, t
     elif planted == "repo":
         asked = next(p for p in prompts if "Look after it?" in p)
         assert "isn't a git repo yet" not in asked
-    _wait_for_memory()
+    _finish_memory(ingests)
     _assert_settings_unchanged(settings)
     enter_notes = _read_tree(notes) if notes is not None else {}
-    enter_home, enter_short = _read_tree(home), _read_tree(short)
+    enter_home = _read_tree(home, memory_doctor=memory_doctor)
+    enter_short = _read_tree(short, memory_doctor=memory_doctor)
     _copy_tree(saved / "home", home)
     _copy_tree(saved / "short", short)
     config._cache.clear()
     modules.reset()
     _expect(_settle(monkeypatch, capsys, tmp_path, workspace_modules, person=False, skill=skill),
             ())
-    _wait_for_memory()
+    _finish_memory(ingests)
     _assert_settings_unchanged(settings)
     if notes is not None:
         assert _read_tree(notes) == before
         assert enter_notes != before
     scratch = tmp_path / "rows"
     scratch.mkdir()
-    nobody_home = _read_tree(home)
+    nobody_home = _read_tree(home, memory_doctor=memory_doctor)
     # Both runs mint a device id when nothing of the person's notes was there,
     # because creating the folder writes the snapshot author. The id differs.
     # It is left out, as a token is. One run minting it and the other not is the
@@ -796,6 +802,7 @@ def test_nobody_there_matches_the_run_that_answered_enter(monkeypatch, capsys, t
     planted_own = planted != "empty"
     differed = _differences(enter_home, nobody_home, scratch, notes, planted=planted_own,
                             skip_notes=notes is not None, device=device, ids=ids)
-    differed += _differences(enter_short, _read_tree(short), scratch, notes,
+    differed += _differences(enter_short, _read_tree(short, memory_doctor=memory_doctor),
+                             scratch, notes,
                              planted=planted_own, skip_notes=False, device=None, ids=ids)
     assert not differed, "\n".join(differed)
