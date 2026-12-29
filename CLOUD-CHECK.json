@@ -1,0 +1,22 @@
+{
+  "tip": "0285e9edff25306e5ea9e00506a1ca7c95c4e860",
+  "base": "2c843f973541eed84acb526decb5f80d15117980",
+  "command": "uv run --locked moxi-dev check --base 2c843f973541eed84acb526decb5f80d15117980",
+  "exit": 1,
+  "packages": {
+    "launcher": "failed"
+  },
+  "failed_ids": [
+    "packages/launcher/tests/test_browser_home_options.py::test_a_group_opens_in_place_with_its_subgroups_and_their_rows"
+  ],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 2031,
+  "notes": "launcher: 1 failed, 15261 passed, 10 skipped; the failure reproduced on its rerun alone (a new 'access/Tracker' subgroup is not in the test's expected list). git 2.43.0 (git-core PPA blocked); Chromium 1243 symlinked as 1248; browser tests ran.",
+  "failure_text": {
+    "packages/launcher/tests/test_browser_home_options.py::test_a_group_opens_in_place_with_its_subgroups_and_their_rows": "    def test_a_group_opens_in_place_with_its_subgroups_and_their_rows(fake, ui_page):\n        piece = home_at(ui_page, 1400)\n        panel = open_options(piece)\n        access = group(panel, \"access\")\n        access.click()\n        expect(access).to_have_attribute(\"aria-expanded\", \"true\")\n        subs = panel.locator('[data-body=\"access\"] button[data-sub]')\n>       assert subs.evaluate_all(\"found => found.map((one) => one.dataset.sub)\") == [\"access/Mode\", \"access/Reach\", \"access/Tool limit\", \"access/Usage commands\"]\nE       AssertionError: assert ['access/Mode...age commands'] == ['access/Mode...age commands']\nE         \nE         At index 3 diff: 'access/Tracker' != 'access/Usage commands'\nE         Left contains one more item: 'access/Usage commands'\nE         Use -v to get more diff\n\ntests/test_browser_home_options.py:293: AssertionError"
+  }
+}
