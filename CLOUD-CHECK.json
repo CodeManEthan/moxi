@@ -1,0 +1,22 @@
+{
+  "tip": "96cc59c515d720dcd1abb3d2a372b08b08138cb3",
+  "base": "236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "command": "uv run --locked moxi-dev check --base 236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10
+  },
+  "duration_s": 3120,
+  "failure_text": {
+    "packages/launcher/tests/test_browser_tools.py::test_the_desk_reads_the_count_line_the_box_agents_projects_the_tools_and_launches": ">       expect(_box(page, \"claude\").locator(\".meter\")).to_have_count(2)\nE       AssertionError: Locator expected to have count '2'\nE       Actual value: 0 \nE       Call log:\nE         - Expect \"to_have_count\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\".meter\") with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home\").locator(\"moxi-launcher-tools\").locator(\"section.box[data-tool='claude']\").locator(\".meter\")\nE           43 \u00d7 locator resolved to 0 elements\nE              - unexpected value \"0\"\n\ntests/test_browser_tools.py:242: AssertionError"
+  },
+  "notes": "Only failure (launcher browser test, Claude box .meter count 0 vs 2) passed its rerun alone: flaky; check exit 1 is from it. git 2.43.0 (PPA blocked); Chromium 1243 symlinked as 1248."
+}
