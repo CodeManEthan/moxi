@@ -289,6 +289,7 @@ _RESULT_EXPORTS = (
     "Lost",
     "OUTCOMES",
     "OpenTurn",
+    "PartedText",
     "READY_SOURCES",
     "Ran",
     "Ready",
