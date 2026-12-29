@@ -18,7 +18,7 @@ export const dim = (text: string): Line => ({ weight: "dim", text });
 /** Where a phone is paired, at the desk. */
 export const PAIR_PLACE = "Settings › ui › Pair a phone";
 
-export const PAIR_AGAIN = `Pair again at the desk: ${PAIR_PLACE}.`;
+const PAIR_AGAIN = `Pair again at the desk: ${PAIR_PLACE}.`;
 
 /** The computer's name in a page's sentences: a tailnet name's first label, and any other
  * host whole. */
@@ -87,14 +87,35 @@ export function pairRefusal(step: "begin" | "finish", status: number, host: stri
   return { lines: statusLines(status, host), ends: false };
 }
 
-/** What the sign-in page says for an answer from begin or finish that isn't a 200. */
-export function signinRefusal(status: number, host: string): Line[] {
-  if (status === 403) {
-    return [heavy("Moxi didn't accept this passkey. The phone may have been removed, or the gateway's "
-      + `address may have changed since it paired. ${PAIR_AGAIN}`)];
-  }
-  return statusLines(status, host);
+/** The sign-in page's pointer for a phone paired without a passkey. */
+const PAIRED_WITHOUT = dim(`Paired without a passkey? ${PAIR_AGAIN}`);
+
+/** A signed-out phone's screen: its sentence, the button, and the lines after it. */
+export function signedOut(host: string): { say: Line[]; button: string; after: Line[] } {
+  return {
+    say: [plain(`This phone is signed out of Moxi on ${computer(host)}.`)],
+    button: "Sign in with a passkey",
+    after: [dim("A sign-in lasts 7 days, or 12 hours without a visit."), PAIRED_WITHOUT],
+  };
 }
+
+/** A phone removed at the desk, as begin's `ended` or finish's `reason` says: no button. */
+export function removed(host: string): Line[] {
+  return [heavy("This phone was removed at the desk."),
+          plain(`Moxi on ${computer(host)} no longer takes its passkey. Nothing from Moxi is kept on this phone.`),
+          dim(`To read Moxi here again, pair it again at the desk: ${PAIR_PLACE}.`)];
+}
+
+/** A passkey Moxi refused for no reason it says: `Try again` between the lines. */
+export const SIGNIN_REFUSED: { say: readonly Line[]; button: string; after: readonly Line[] } = {
+  say: [heavy("Moxi didn't take this phone's passkey."),
+        plain("The phone may have been removed at the desk, or Moxi's address changed since it paired.")],
+  button: "Try again",
+  after: [dim(`If it still fails, pair again at the desk: ${PAIR_PLACE}.`)],
+};
+
+/** A browser with no passkeys: no button. */
+export const NO_PASSKEYS: readonly Line[] = [heavy("This browser has no passkeys here."), PAIRED_WITHOUT];
 
 /** A line of today's words: a passkey prompt that threw, or a browser that keeps nothing. */
 export function said(text: string): Line[] {

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  computer, NAME_EMPTY, PAIR_EXPIRED, pairRefusal, pairSecond, pairStart, signinRefusal, statusLines,
+  computer, NAME_EMPTY, NO_PASSKEYS, PAIR_EXPIRED, pairRefusal, pairSecond, pairStart, removed, SIGNIN_REFUSED,
+  signedOut, statusLines,
 } from "../src/gate-model.ts";
 import { CSS } from "../src/gateway-page.ts";
 import { GATE_PAGES, gatePage } from "../gen.mjs";
@@ -105,7 +106,6 @@ test("no answer, a 503 and any other status each say their lines, the reason hea
       assert.deepEqual(pairRefusal(step, status, "h"), { lines: statusLines(status, "h"), ends: false });
     }
   }
-  assert.deepEqual(signinRefusal(500, "h"), statusLines(500, "h"));
 });
 
 test("the pairing page's screens say the drawing's words, the computer named", () => {
@@ -147,6 +147,25 @@ test("each answer of the pairing table has its words, and only a dead end leaves
   // A begin's 409 and a finish's 400 are no rows of the table.
   assert.deepEqual(pairRefusal("begin", 409, "h"), { lines: statusLines(409, "h"), ends: false });
   assert.deepEqual(pairRefusal("finish", 400, "h"), { lines: statusLines(400, "h"), ends: false });
+});
+
+test("the sign-in page's screens say the drawing's words, the computer named", () => {
+  const out = signedOut("brightwater.tail1234.ts.net");
+  assert.deepEqual(text(out.say), ["plain: This phone is signed out of Moxi on brightwater."]);
+  assert.equal(out.button, "Sign in with a passkey");
+  const pairedWithout = "dim: Paired without a passkey? Pair again at the desk: Settings › ui › Pair a phone.";
+  assert.deepEqual(text(out.after), ["dim: A sign-in lasts 7 days, or 12 hours without a visit.", pairedWithout]);
+  assert.deepEqual(text(removed("brightwater.tail1234.ts.net")), [
+    "heavy: This phone was removed at the desk.",
+    "plain: Moxi on brightwater no longer takes its passkey. Nothing from Moxi is kept on this phone.",
+    "dim: To read Moxi here again, pair it again at the desk: Settings › ui › Pair a phone."]);
+  assert.deepEqual(text(SIGNIN_REFUSED.say), [
+    "heavy: Moxi didn't take this phone's passkey.",
+    "plain: The phone may have been removed at the desk, or Moxi's address changed since it paired."]);
+  assert.equal(SIGNIN_REFUSED.button, "Try again");
+  assert.deepEqual(text(SIGNIN_REFUSED.after), [
+    "dim: If it still fails, pair again at the desk: Settings › ui › Pair a phone."]);
+  assert.deepEqual(text(NO_PASSKEYS), ["heavy: This browser has no passkeys here.", pairedWithout]);
 });
 
 test("a prompt that threw says why in today's words", () => {
