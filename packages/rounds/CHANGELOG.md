@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `check --if-due --early` runs owed early parts locally for builds checked by CI or
+  in the cloud.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in

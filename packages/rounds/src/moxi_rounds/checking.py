@@ -450,7 +450,7 @@ def by_cloud(settings, repo: str) -> bool:
 
 def checked_elsewhere(settings, repo: str) -> bool:
     """Whether a build of the repo is checked off this machine, by CI or in a cloud
-    session (`by_ci`, `by_cloud`): its check has no pre-check."""
+    session (`by_ci`, `by_cloud`): its check needs no local pre-check pass."""
     return by_ci(settings, repo) or by_cloud(settings, repo)
 
 
@@ -1693,8 +1693,8 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
     check. A build whose pick holds no package, more than the project's
     `cloud_check.packages_max` or one of its `not_packages` (`cloud_check.KeptHere`) is
     checked here instead, as with `local`, and there the two change nothing. `local` runs such a build's check here in place of the cloud's, as a
-    project checked here would (the scoped check, with no pre-check gate, since such a
-    build has none), and its pass meets the check as any run here does; it is taken by
+    project checked here would (the scoped check, with no pre-check gate), and its
+    pass meets the check as any run here does; it is taken by
     no other check. `timeout_s` is the time limit of the run rounds makes, in place of its own.
     `settings` is what `settings.load()` gives, read now when left out. `wait` says
     whether to wait for the machine's check lock while another run holds it; `say`
@@ -1927,7 +1927,7 @@ def _check_run(name: str, stage: str, *, by: str, step: str | None = None,
                 look=lambda view: _look(
                     view, name=name, stage=stage, step=None, settings=settings,
                     again=f"moxi rounds check {name} {stage} --if-due", timeout_s=timeout_s,
-                    by_ci_run=False, full=full, findings_wait=False))
+                    by_ci_run=False, full=full, findings_wait=False, early=early))
             goes_on = stopped is None
         except _AlreadyChecked as exc:
             return exc.found
@@ -4080,10 +4080,11 @@ def _command(state: states.State, build: builds.Build, step: str | None, *, name
 
 def _look(view, *, name: str, stage: str, step: str | None, settings, again: str,
           timeout_s: float | None, by_ci_run: bool, full: bool = False,
-          findings_wait: bool = True) -> _Look:
+          findings_wait: bool = True, early: bool = False) -> _Look:
     """Read the build of `stage` as a run of its check (or of `step`) needs it, with what
     stands in the way (`unmet`); without `findings_wait`, less the findings that wait on
-    the lead, which hold a check and no pre-check part."""
+    the lead, which hold a check and no pre-check part. An `early` run reads the
+    pre-check gate even for a build checked elsewhere."""
     found = _Look(unmet=[])
     state = view.state
     show = f"moxi rounds show {name}"
@@ -4152,8 +4153,7 @@ def _look(view, *, name: str, stage: str, step: str | None, settings, again: str
         found.memory_mib, found.workers = own.memory_mib(table), own.workers(table)
         found.alone = own.alone(table)
         found.declared = as_written(settings, build.repo, full=full)
-        # A build checked by CI or in the cloud has no pre-check: the run there is it.
-        if not checked_elsewhere(settings, build.repo):
+        if early or not checked_elsewhere(settings, build.repo):
             _gate_look(found, state, settings, root=root, name=name, stage=stage)
         if not (checked_by_ci and by_ci_run):
             _passing_look(found, state, settings, root=root)
