@@ -536,3 +536,51 @@ def test_borrowed_server_requires_the_matching_entry_on_disk(loadout, monkeypatc
     config.unlink()
     card.write_text(json.dumps({"mcpServers": {"docs": {"command": "other"}}}), encoding="utf-8")
     assert _row(install.status(), "mcp", "docs").reason == "disabled"
+
+
+def _ok(out, kind, name, scope="user"):
+    return next(row for row in out.rows if (row.scope, row.kind, row.name, row.harness, row.state)
+                == (scope, kind, name, "grok", "ok"))
+
+
+@pytest.mark.parametrize(("kind", "setting", "line"), [
+    ("agent", '[subagents.toggle]\n"review" = false\n',
+     '"review" = false under [subagents.toggle] in Grok\'s config.toml'),
+    ("skill", '[skills]\ndisabled = ["other", "review"]\n',
+     '"review" is in disabled under [skills] in Grok\'s config.toml'),
+], ids=["agent", "skill"])
+@pytest.mark.parametrize("project", [False, True], ids=["user", "project"])
+def test_grok_ok_row_names_the_line_of_groks_that_hides_it(loadout, tmp_path, kind, setting,
+                                                          line, project):
+    root = tmp_path / "app"
+    root.mkdir()
+    section = f"project.{toml_string(root)}" if project else "user"
+    if kind == "agent":
+        kit.agent(loadout / "agents" / "review.md", "review")
+        kit.agent(loadout / "agents" / "other.md", "other")
+    else:
+        kit.skill(loadout / "skills", "review")
+        kit.skill(loadout / "skills", "other")
+    kit.manifest(loadout, f'[{section}]\n{kind}s = ["review", "other"]\n'
+                          f'[{kind}.review]\nharnesses = ["grok"]\n'
+                          f'[{kind}.other]\nharnesses = ["claude"]\n')
+    out = install.install()
+    assert out.code == 0, out.text()
+    scope = next(r.scope for r in out.rows if r.name == "review")
+    assert _ok(out, kind, "review", scope).reason == ""
+
+    config = harness.home("grok") / "config.toml"
+    config.write_text(setting, encoding="utf-8")
+    status = install.status()
+    reason = _ok(status, kind, "review", scope).reason
+    assert reason.startswith(f"Grok's own switch hides this {kind}: {line}.")
+    assert status.code == 0
+    assert all(r.reason == "" for r in status.rows if r.name == "other")
+    assert _ok(install.install(), kind, "review", scope).reason == reason
+    assert reason in {r["reason"] for r in status.as_json()["rows"]}
+    assert config.read_text(encoding="utf-8") == setting
+
+    config.write_text(setting.replace("review", "another"), encoding="utf-8")
+    assert _ok(install.status(), kind, "review", scope).reason == ""
+    config.write_text("[bad", encoding="utf-8")
+    assert _ok(install.status(), kind, "review", scope).reason == ""

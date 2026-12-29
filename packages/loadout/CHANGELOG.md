@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A skill or agent that is in place for Grok says so when a line of your own in Grok's
+  `config.toml` hides it: its name in `[skills] disabled`, or `false` under
+  `[subagents.toggle]`. The row names the line. Loadout never writes it.
 - Doctor warnings and failures say what is wrong in one sentence, and separate
   the instructions from the command. The module has a short summary.
 - Loadout installs without asking about the global file. The file starts off unless
