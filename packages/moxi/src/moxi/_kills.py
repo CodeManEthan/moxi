@@ -34,6 +34,14 @@ shows this start of the computer only, so a start later than `since` (`btime` in
 the same. `by_oomd` is True or False where the user journal was read for the unit, and
 None where it was not asked for or could not be read.
 
+With `ended_at`, the time a caller saw the process end, the reads are bounded by that end
+and `MEMORY_END_GRACE_S` after it, since the log stamps a line when it receives it, which
+can be after the end: both journal reads get `--until=@<end + grace>` and the user
+journal `--since=@<since>` too; a kill stamped after the end is kept only where it is the
+ended process's own (`pid`, in the scope itself), and the wait lasts no longer than the
+grace, reading the unit's line again on each pass, until that process's kill or the
+oomd line shows.
+
 The function lists and sorts. Which kill, if any, explains an end is the caller's to
 say: a caller that knows which process's end ended its work looks for that pid.
 """
@@ -56,6 +64,9 @@ LOGS = ("absent", "read", "unread")
 JOURNAL_TIMEOUT_S = 10.0
 #: How long `memory_kills` waits between two reads of the kernel's log, in seconds.
 RETRY_S = 0.2
+#: How long after an end the log may still stamp the ended process's record, in seconds:
+#: it stamps a line when it receives it.
+MEMORY_END_GRACE_S = 5.0
 #: The exit code the journal call gives for a `journalctl` that gave no answer in time,
 #: and for one that could not be started.
 HUNG = 124
@@ -119,13 +130,15 @@ def _journal(*args: str) -> tuple[int, str]:
 @dataclass
 class KillLog:
     """The calls `memory_kills` makes to the machine; tests replace each. `journal`
-    takes `journalctl`'s arguments and gives its exit code and output."""
+    takes `journalctl`'s arguments and gives its exit code and output; `clock` times the
+    wait, and `now` is the time of day, in seconds since 1970, that an end is held to."""
 
     journal: Callable[..., tuple[int, str]] = _journal
     platform: str = sys.platform
     stat: Path = STAT
     clock: Callable[[], float] = time.monotonic
     sleeper: Callable[[float], None] = time.sleep
+    now: Callable[[], float] = time.time
 
 
 def scope_kills(text: str, scope_path: str) -> list[MemoryKill]:
@@ -166,7 +179,7 @@ def scope_kills(text: str, scope_path: str) -> list[MemoryKill]:
 
 
 def memory_kills(scope_path: str, since: float, *, unit: str = "", pid: int | None = None,
-                 wait_s: float = 0.0, retry_s: float = RETRY_S,
+                 ended_at: float | None = None, wait_s: float = 0.0, retry_s: float = RETRY_S,
                  oomd_after_kill: bool = True, log: KillLog | None = None) -> MemoryKills:
     """The kernel's memory kills since `since` (seconds since 1970) in the scope at the
     cgroup path `scope_path` (`/user.slice/.../moxi-job-<hex>.scope`), and whether
@@ -176,9 +189,13 @@ def memory_kills(scope_path: str, since: float, *, unit: str = "", pid: int | No
     scope shows, one of process `pid` where that is given, or `wait_s` have passed.
     `pid` only ends that wait early: `kills` holds every kill in the scope either way.
     With `oomd_after_kill` false the user journal is not read once a kill is listed.
+    With `ended_at` the reads and the wait keep to that end and its grace (module doc).
     `log` replaces the machine's calls (tests, or a caller with its own `journalctl`
     call and clock)."""
     log = log or KillLog()
+    if ended_at is not None:
+        return _kills_around_end(scope_path.rstrip("/"), since, ended_at, unit=unit, pid=pid,
+                                 wait_s=wait_s, retry_s=retry_s, log=log)
     if not log.platform.startswith("linux"):
         return MemoryKills("absent", "this system keeps no log of the kernel's memory "
                                      "kills (Linux does)")
@@ -211,6 +228,41 @@ def memory_kills(scope_path: str, since: float, *, unit: str = "", pid: int | No
         booted_at = _booted_at(log.stat)
         is_whole = booted_at is not None and booted_at <= since
     return MemoryKills(state, why, kills, is_whole=is_whole, by_oomd=by_oomd)
+
+
+def _kills_around_end(scope_path: str, since: float, ended_at: float, *, unit: str,
+                      pid: int | None, wait_s: float, retry_s: float,
+                      log: KillLog) -> MemoryKills:
+    """`memory_kills` with `ended_at` (module doc): each pass reads the bounded log
+    once, with no wait of its own, and keeps the kills between `since` and the grace's
+    end; a later pass follows while the grace is open and neither the process's own
+    kill nor the oomd line is found."""
+    until = ended_at + MEMORY_END_GRACE_S
+
+    def journal(*args: str) -> tuple[int, str]:
+        if "--user" in args:
+            args += (f"--since=@{since:.6f}",)
+        if "short-unix" in args:
+            args += (f"--until=@{until:.6f}",)
+        return log.journal(*args)
+
+    def is_own(kill: MemoryKill) -> bool:
+        return (pid is None or kill.pid == pid) and kill.task_memcg == scope_path
+
+    bounded = KillLog(journal=journal, platform=log.platform, stat=log.stat,
+                      clock=log.clock, sleeper=log.sleeper, now=log.now)
+    deadline = log.clock() + max(0.0, min(wait_s, until - log.now()))
+    while True:
+        found = memory_kills(scope_path, since, unit=unit, log=bounded)
+        kills = tuple(kill for kill in found.kills
+                      if kill.at is not None and since <= kill.at <= until
+                      and (kill.at <= ended_at or is_own(kill)))
+        left_s = deadline - log.clock()
+        if (found.by_oomd or found.log != "read" or left_s <= 0
+                or any(is_own(kill) for kill in kills)):
+            return MemoryKills(found.log, found.why, kills, is_whole=found.is_whole,
+                               by_oomd=found.by_oomd)
+        log.sleeper(min(left_s, retry_s))
 
 
 def _why_unread(code: int) -> str:

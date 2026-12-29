@@ -80,8 +80,6 @@ WAITER_GONE = "waiter-gone"
 JOB_MEMORY_EXIT = 0xC0000017
 #: The journal read's budget apart from the wait for a new record.
 JOURNAL_WAIT_S = 2.0
-#: The journal stamps when it receives a line, which can be after the process ends.
-MEMORY_END_GRACE_S = 5.0
 MEMORY_JOURNAL_RETRY_S = 0.2
 RECENT_KILL_S = 60
 #: The settings, per kind: the max figure and the swap figure.
@@ -310,9 +308,9 @@ def memory_records(row, ended_at: float, *, wait: bool = False,
                    log: proc.KillLog | None = None) -> proc.MemoryKills | None:
     """The launch's kernel records and the unit's oomd line around `ended_at`.
 
-    The launch's own process and unit get a grace period for late journal records.
-    With `wait`, retry until either matches or the grace expires. Return None for
-    a launch without a scope or start record.
+    The core's reader gives the launch's own process and unit their grace for late
+    journal records. With `wait`, it reads again until either matches or the grace
+    ends. Return None for a launch without a scope or start record.
     """
     from . import store
 
@@ -329,31 +327,10 @@ def memory_records(row, ended_at: float, *, wait: bool = False,
     cgroup, unit = cap.get("cgroup") or "", cap.get("unit") or ""
     if not (cgroup or unit):
         return None
-    until = ended_at + MEMORY_END_GRACE_S
-    wait_s = max(0.0, min(MEMORY_END_GRACE_S, until - time.time())) if wait else 0.0
+    wait_s = proc.MEMORY_END_GRACE_S if wait else 0.0
     log = log or proc.KillLog(journal=_journal_before(time.monotonic() + wait_s + JOURNAL_WAIT_S))
-    deadline = log.clock() + wait_s
-
-    def journal(*args: str) -> tuple[int, str]:
-        if "--user" in args:
-            args += (f"--since=@{since:.6f}",)
-        if "short-unix" in args:
-            args += (f"--until=@{until:.6f}",)
-        return log.journal(*args)
-
-    def is_process(kill: proc.MemoryKill) -> bool:
-        return kill.pid == row.pid and kill.task_memcg == cgroup
-
-    bounded_log = replace(log, journal=journal)
-    while True:
-        found = proc.memory_kills(cgroup, since, unit=unit, log=bounded_log)
-        kills = tuple(k for k in found.kills if k.at is not None and since <= k.at <= until
-                      and (k.at <= ended_at or is_process(k)))
-        left_s = deadline - log.clock()
-        if (found.by_oomd or found.log != "read" or left_s <= 0
-                or any(is_process(k) for k in kills)):
-            return replace(found, kills=kills)
-        log.sleeper(min(left_s, MEMORY_JOURNAL_RETRY_S))
+    return proc.memory_kills(cgroup, since, unit=unit, pid=row.pid, ended_at=ended_at,
+                             wait_s=wait_s, retry_s=MEMORY_JOURNAL_RETRY_S, log=log)
 
 
 def _journal_before(deadline: float) -> Callable[..., tuple[int, str]]:

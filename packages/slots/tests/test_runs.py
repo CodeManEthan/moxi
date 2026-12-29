@@ -129,10 +129,9 @@ def test_show_uses_the_panes_own_memory_evidence(
                  id="oomd-stamp-past-grace"),
 ])
 def test_slot_uses_oomd_records_within_the_grace(
-        tmp_path, monkeypatch, unit_at, read_at, words, reads):
+        tmp_path, unit_at, read_at, words, reads):
     stat = tmp_path / "stat"
     stat.write_text("btime 1000\n")
-    monkeypatch.setattr(runs.time, "time", lambda: read_at)
     age_s = 0.0
     unit_reads = []
 
@@ -152,7 +151,7 @@ def test_slot_uses_oomd_records_within_the_grace(
         age_s += delay_s
 
     log = proc.KillLog(journal=journal, platform="linux", stat=stat,
-                       clock=lambda: age_s, sleeper=sleep)
+                       clock=lambda: age_s, sleeper=sleep, now=lambda: read_at)
     record = Last(PANE_BEGAN, "launcher:job", {"session_id": "session-id"}, run="tok",
                   ended=RunEnd(PANE_ENDED, None, 9), scope=PANE_SCOPE)
     assert runs.memory_end_words(record, log=log) == words
@@ -160,10 +159,9 @@ def test_slot_uses_oomd_records_within_the_grace(
 
 
 @pytest.mark.parametrize("words", [OWN_WORDS, None], ids=["match", "deadline"])
-def test_slot_retries_the_journal_during_the_grace(tmp_path, monkeypatch, words):
+def test_slot_retries_the_journal_during_the_grace(tmp_path, words):
     stat = tmp_path / "stat"
     stat.write_text("btime 1000\n")
-    monkeypatch.setattr(runs.time, "time", lambda: PANE_ENDED + 4)
     age_s = 0.0
     reads = []
 
@@ -184,7 +182,8 @@ def test_slot_retries_the_journal_during_the_grace(tmp_path, monkeypatch, words)
         age_s += delay_s
 
     log = proc.KillLog(journal=journal, platform="linux", stat=stat,
-                       clock=lambda: age_s, sleeper=sleep)
+                       clock=lambda: age_s, sleeper=sleep,
+                       now=lambda: PANE_ENDED + 4)
     record = Last(PANE_BEGAN, "launcher:job", {"session_id": "session-id"}, run="tok",
                   ended=RunEnd(PANE_ENDED, None, 9), scope=PANE_SCOPE)
     assert runs.memory_end_words(record, log=log) == words

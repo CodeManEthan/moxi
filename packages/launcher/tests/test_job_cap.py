@@ -590,9 +590,9 @@ def test_waiter_uses_oomd_records_within_the_grace(
         conn, tmp_path, monkeypatch, unit_at, read_at, expected, reads):
     begin_record(conn)
     monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
-    monkeypatch.setattr(jobcap.time, "time", lambda: read_at)
     monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
     log = kill_log(tmp_path)
+    log.now = lambda: read_at
     kernel_journal = log.journal
     unit_reads = []
 
@@ -616,23 +616,23 @@ def test_the_waiter_waits_for_its_process_after_an_earlier_browser_kill(conn, tm
                                                                          monkeypatch):
     begin_record(conn)
     monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
-    monkeypatch.setattr(jobcap.time, "time", lambda: ENDED_AT)
     monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
     browser = record(ENDED_AT - 2, task="chrome-headless", pid=456)
     child = record(ENDED_AT + 0.2, scope=SCOPE + "/child")
     wrong_scope = "\n".join((browser, child))
     late = "\n".join((wrong_scope, record(ENDED_AT + 1)))
-    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9,
-                           log=kill_log(tmp_path, browser, *[wrong_scope] * 4, late))
+    log = kill_log(tmp_path, browser, *[wrong_scope] * 4, late)
+    log.now = lambda: ENDED_AT
+    detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9, log=log)
     assert detail["cause"] == jobcap.MEMORY
 
 
 def test_the_waiter_stops_retrying_at_the_grace_deadline(conn, tmp_path, monkeypatch):
     begin_record(conn)
     monkeypatch.setattr(store, "now", lambda: stamp(ENDED_AT))
-    monkeypatch.setattr(jobcap.time, "time", lambda: ENDED_AT + 4)
     monkeypatch.setattr(waiter, "ended_detail", lambda code: {"signal": 9, "status": None})
     log = kill_log(tmp_path)
+    log.now = lambda: ENDED_AT + 4
     detail = waiter.follow(conn, "r1", HARNESS_PID, status=lambda pid: -9, log=log)
     assert "cause" not in detail
     assert log.clock() == 1

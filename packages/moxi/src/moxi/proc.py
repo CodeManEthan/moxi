@@ -53,7 +53,9 @@
   time, each (`MemoryKill`) with its pid, name, time and whether the scope's own limit,
   another group's or the whole machine did it; its answer (`MemoryKills`) also says
   whether systemd-oomd ended the unit, and whether the system's log could be read: on
-  macOS and Windows it says there is no such log. `KillLog` holds the calls it makes.
+  macOS and Windows it says there is no such log. Given the time a process ended, it
+  keeps to that end and `MEMORY_END_GRACE_S` after it, for a record the log stamps late.
+  `KillLog` holds the calls it makes.
   These come from `moxi._kills`, loaded at first use.
 
 psutil is imported only inside the functions that use it, so importing this module is
@@ -2566,7 +2568,7 @@ def _pairs(entries) -> dict[str, str]:
 # The cap's names, from `moxi._cap`, `moxi._kills` and `moxi._reap`, loaded at their
 # first use so that importing this module stays cheap.
 _CAP_NAMES = {"Cap": "_cap", "CapError": "_cap", "CapPlan": "_cap", "HeldCap": "_cap",
-              "KillLog": "_kills", "MemoryKill": "_kills", "MemoryKills": "_kills",
+              "KillLog": "_kills", "MEMORY_END_GRACE_S": "_kills", "MemoryKill": "_kills", "MemoryKills": "_kills",
               "Policy": "_cap", "SuggestedCap": "_cap", "cap_plan": "_cap",
               "cap_policy": "_cap", "capped_argv": "_cap", "capped_here": "_cap",
               "memory_kills": "_kills", "suggested_cap": "_cap", "Reaped": "_reap",
@@ -2590,7 +2592,8 @@ __all__ = ["LIFELINE_ENV", "RUN_TAG_ENV", "CODES_KEPT", "CAP_START_S", "ENDED_EX
            "alive", "children", "end_tree", "process_env", "cmdline", "lower_priority",
            "status", "parent",
            "Cap",
-           "CapError", "CapPlan", "HeldCap", "KillLog", "MemoryKill", "MemoryKills",
+           "CapError", "CapPlan", "HeldCap", "KillLog", "MEMORY_END_GRACE_S", "MemoryKill",
+           "MemoryKills",
            "Policy", "Reaped", "SuggestedCap", "cap_plan",
            "cap_policy", "capped_argv", "capped_here", "memory_kills", "reap",
            "suggested_cap"]

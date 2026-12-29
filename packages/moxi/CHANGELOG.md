@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `moxi.proc.memory_kills` takes `ended_at`, the time a process was seen to end, and
+  then keeps to that end and `proc.MEMORY_END_GRACE_S` (5 seconds) after it: the log
+  stamps a line when it receives it, so the ended process's record or the unit's
+  systemd-oomd line may come later. A kill after the end counts only for that process,
+  and the wait for it lasts no longer than the grace. `KillLog.now` gives the time of
+  day an end is held to. The launcher and slots read the end through it.
 - `moxi.terminal.walk_moxi()` looks for Moxi programs, units and start marks through
   agent harnesses. It distinguishes a blocked harness view from a clear climb.
 - With services installed, the line `moxi install <module> --units-only` prints for a
