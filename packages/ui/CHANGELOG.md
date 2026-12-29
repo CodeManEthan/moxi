@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- On the gateway, the 403 the request check gives a request with no live session
+  carries `Moxi-Refused: session`. The gateway's router takes that header out of every
+  answer it sends, so a 403 with it always means the session is not live, and a 403
+  without it is one refused read.
 - The gateway answers `GET /gw/phone` with `{"name"}`, the name the phone whose session
   asks was paired under. It needs the cookie and the key, whether or not the phone's
   acts are mounted, and is a 403 once the device is revoked. The desk has no such path.

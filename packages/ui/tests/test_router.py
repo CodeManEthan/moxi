@@ -181,6 +181,11 @@ def test_the_table_refuses_a_name_that_is_no_module():
     assert table.find("GET", "/m/fixture") is not None and table.find("GET", "/m/ui") is not None
 
 
+def test_the_desks_refusal_of_a_session_carries_no_refused_mark(shell):
+    answer = shell.send("GET", "/m/fixture/api/rows", headers=FETCH)
+    assert answer.status == 403 and answer.header("moxi-refused") is None
+
+
 def test_the_desk_has_no_path_for_a_phones_name(shell):
     cookie, _ = shell.sign_in()
     assert shell_table(["fixture"]).find("GET", "/gw/phone") is None
