@@ -1866,7 +1866,7 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   use. A module whose line is the same for every session announces it as `START_LINE`
   in its `moxi.modules` announcement, and turns reads it there, running no other code of
   the module. A module whose line depends on the session announces `START_LINE = "row"`
-  and its `start` row answers `moxi_turns.Line(text)` (interface 19); no constant stands
+  and its `start` row answers `moxi_turns.Line(text)` (interface 20); no constant stands
   in when the row gives none. turns writes the lines as one block:
 
   ```text

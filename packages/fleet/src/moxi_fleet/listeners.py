@@ -5,9 +5,9 @@ module when it starts, and imports the function from `moxi_fleet.start` at its f
 
 One row. `start` answers each session start, resume, clear and compaction with the fleet
 lead's start text when the session's environment makes it the lead, and with nothing
-otherwise, which takes no start room. The row carries `listed_only`, so turns asks it
-only when fleet is on its `start.order`; fleet is on turns' default list. A turns that
-does not know the option ignores it and asks by the list.
+otherwise, which takes no start room. The row carries `listed_only` (turns interface 20),
+so turns asks it only when fleet is on its `start.order`. Fleet is on the default list.
+Older turns versions ignore the option and ask by the list.
 """
 
 LISTENERS = (

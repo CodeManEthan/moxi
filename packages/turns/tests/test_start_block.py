@@ -53,11 +53,11 @@ def _answers(**texts):
     start_targets.ANSWERS.update(texts)
 
 
-def test_line_is_offered_beside_kept_text_at_interface_19():
+def test_line_is_offered_beside_kept_text_at_interface_20():
     assert turns.Line is Line and "Line" in turns.__all__
-    assert max(module.INTERFACES) == 19
+    assert max(module.INTERFACES) == 20
     modules.reset()
-    found = modules.load("turns", interface=19)
+    found = modules.load("turns", interface=20)
     assert found.state == modules.PRESENT, found.reason
     assert found.api.Line("a line").text == "a line"
     assert listeners.BLOCK_HEADER == HEADER

@@ -21,7 +21,7 @@
 - A package can give one line at a start in place of a text. A constant line is announced
   as `START_LINE` and read from the announcement; a line that depends on the session is
   a `start` row's answer `Line(text)`, which turns exports beside `KeptText` at
-  interface 19. turns writes the lines as one block under the header
+  interface 20. turns writes the lines as one block under the header
   `Moxi packages here (moxi help NAME lists a package's commands):`, with the plain
   text an unlisted package gives beside its line indented under it.
 - The start's room goes to the list first. Kept text is whole as before, the listed
