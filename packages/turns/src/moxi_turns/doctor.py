@@ -461,20 +461,33 @@ def _ready_wait_rows(settings) -> Iterator[moxi_doctor.Row]:
 
 
 def _start_list(registry: listeners.Registry) -> Iterator[moxi_doctor.Row]:
+    """The start list's rows: one that names everything a start asks, the list's entries
+    and then what is asked besides, and what is skipped with why; a warning for each
+    module off the list whose `start` row is asked only while it is listed; and one for
+    each file or run entry that adds nothing."""
     from moxi import modules
 
     plan = listeners.plan(registry, present=modules.present)
-    asked = ", ".join(e.entry for e in plan.entries) or "nothing"
-    skipped = "; ".join(f"{entry}: {why}" for entry, why in plan.skipped)
-    yield Row("start list", ok=True, problem=None, detail=f"asks {asked}" + (f"; skipped {skipped}" if skipped
-                                                      else ""))
-    for module in plan.off_list:
-        yield moxi_doctor.Row(MODULE, f"start list: {module}", "warn",
-                              f"{module} registers a start row but is not on start.order, "
-                              "so it adds no start context",
-                              problem="A module's start context reaches no session because "
-                              "the module is not on the start list",
-                              fix_words=f"Add {module} to start.order")
+    every, skipped = listeners.asked(registry, plan)
+    left_out = listeners._left_out(None)
+    skipped += tuple((one.name, listeners.SKIPPED_LEFT_OUT) for one in every
+                     if one.name in left_out)
+    asked = ", ".join(one.name for one in every if one.listed) or "nothing"
+    besides = ", ".join(one.name for one in every if not one.listed)
+    said = "; ".join(f"{entry}: {why}" for entry, why in skipped)
+    yield Row("start list", ok=True, problem=None,
+              detail=f"asks {asked}" + (f"; besides the list, {besides}" if besides else "")
+              + (f"; skipped {said}" if said else ""))
+    for module, why in skipped:
+        if why == listeners.SKIPPED_LISTED_ONLY:
+            yield moxi_doctor.Row(MODULE, f"start list: {module}", "warn",
+                                  f"{module}'s start row is asked only while {module} is "
+                                  "on start.order, and it is not, so it adds no start "
+                                  "context",
+                                  problem="A module's start context reaches no session "
+                                  "because its start row is asked only while the module "
+                                  "is on the start list",
+                                  fix_words=f"Add {module} to start.order")
     for entry, why in plan.skipped:
         if listeners.is_file_entry(entry):
             yield moxi_doctor.Row(MODULE, f"start list: {entry}", "warn",

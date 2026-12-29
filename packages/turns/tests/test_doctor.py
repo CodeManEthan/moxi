@@ -70,6 +70,7 @@ def registry(monkeypatch):
     real = listeners.load
 
     def load(entries=None, **kw):
+        kw.setdefault("lines", holder.get("lines"))
         return real(holder["entries"] if entries is None else entries, **kw)
 
     monkeypatch.setattr(listeners, "load", load)
@@ -676,7 +677,10 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
     real_present = modules.present
     monkeypatch.setattr(modules, "present", lambda name: name != "notes" and real_present(name))
     registry["entries"] = [Entry("comms", [("start", "listener_targets:comms")]),
+                           Entry("fleet", [("start", "listener_targets:cache",
+                                            {"listed_only": True})]),
                            Entry("other", [("start", "listener_targets:cache")])]
+    registry["lines"] = {"tunnel": "an address others can reach."}
     missing = tmp_path / "gone.md"
     unrunnable = tmp_path / "plain"
     unrunnable.write_text("#!/bin/sh\n")
@@ -686,14 +690,23 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
     assert rows["start list"].state == "ok"
     # Windows has no execute bit: there the plain file is a run entry it asks.
     asks = "asks comms" if os.name == "posix" else f"asks comms, run:{unrunnable}"
-    assert rows["start list"].detail.startswith(f"{asks}; skipped ")
+    # What a start asks besides the list is named too: a module off the list, and a
+    # package that only announces a line.
+    assert rows["start list"].detail.startswith(
+        f"{asks}; besides the list, other, tunnel; skipped ")
     assert "notes: not installed" in rows["start list"].detail
-    off = rows["start list: other"]
+    assert f"fleet: {listeners.SKIPPED_LISTED_ONLY}" in rows["start list"].detail
+    # A module off the list is asked all the same, so nothing warns for it.
+    assert "start list: other" not in rows and "start list: tunnel" not in rows
+    # A row asked only while its module is listed adds nothing while it is not.
+    off = rows["start list: fleet"]
     assert off.state == "warn"
-    assert off.problem == ("A module's start context reaches no session because "
-                           "the module is not on the start list")
-    assert off.fix_words == "Add other to start.order" and off.fix_command is None
-    assert off.fix == "Add other to start.order"
+    assert off.detail == ("fleet's start row is asked only while fleet is on start.order, "
+                          "and it is not, so it adds no start context")
+    assert off.problem == ("A module's start context reaches no session because its "
+                           "start row is asked only while the module is on the start list")
+    assert off.fix_words == "Add fleet to start.order" and off.fix_command is None
+    assert off.fix == "Add fleet to start.order"
     assert rows[f"start list: {missing}"].state == "warn"
     assert "does not exist" in rows[f"start list: {missing}"].detail
     if os.name == "posix":
@@ -705,6 +718,49 @@ def test_the_start_list_rows(turns_env, registry, tmp_path, monkeypatch):
         assert run_row.fix_command is None
     else:
         assert f"start list: run:{unrunnable}" not in rows
+
+
+def test_the_doctor_warns_for_fleet_and_turns_own_line_only_while_off_the_list(
+        turns_env, registry):
+    from importlib import metadata
+
+    from moxi_turns import guards
+
+    # turns' own row, as its distribution registers it, and a row like fleet's.
+    (own,) = [ep for ep in metadata.entry_points(group=listeners.GROUP) if ep.name == "turns"]
+    assert own.value == "moxi_turns.guards"
+    assert [options for events, _, *rest in guards.LISTENERS if "start" in events
+            for options in rest] == [{"listed_only": True}]
+    registry["entries"] = [Entry("turns", list(guards.LISTENERS)),
+                           Entry("fleet", [("start", "listener_targets:cache",
+                                            {"listed_only": True})]),
+                           Entry("machines", [("start", "listener_targets:cache")])]
+    for order in ([], ["comms"], ["launcher", "comms", "notes", "directories", "memory"]):
+        write_config(turns_env, f"[start]\norder = {order!r}\n")
+        rows = rows_by_name()
+        assert rows["start list: fleet"].state == rows["start list: turns"].state == "warn"
+        assert "asked only while turns is on start.order" in rows["start list: turns"].detail
+        assert "start list: machines" not in rows
+        assert "besides the list, machines" in rows["start list"].detail
+        assert not any("adds no start context" in row.detail and "machines" in row.detail
+                       for row in rows.values())
+    # The shipped list names fleet, and a list may name turns: then neither warns.
+    write_config(turns_env, "[start]\norder = ['machines', 'turns', 'fleet']\n")
+    rows = rows_by_name()
+    assert rows["start list"].detail == "asks machines, turns, fleet"
+    assert not [name for name in rows if name.startswith("start list: ")]
+
+
+def test_the_start_list_row_names_what_start_left_out_silences(turns_env, registry):
+    registry["entries"] = [Entry("comms", [("start", "listener_targets:comms")]),
+                           Entry("machines", [("start", "listener_targets:cache")])]
+    write_config(turns_env, "[start]\norder = ['comms']\nleft_out = ['machines', 'gone']\n")
+    rows = rows_by_name()
+    assert rows["start list"].state == "ok"
+    assert rows["start list"].detail == (
+        f"asks comms; besides the list, machines; skipped machines: "
+        f"{listeners.SKIPPED_LEFT_OUT}")
+    assert "start list: machines" not in rows
 
 
 def test_the_listener_rows(turns_env, registry):
