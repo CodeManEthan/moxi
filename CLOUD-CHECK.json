@@ -1,0 +1,17 @@
+{
+  "tip": "2e8aefb2c5ebc5868f1a141a05dc966981dc90a7",
+  "base": "d19ec98dafc193edccc01f9bc73f50f4f78b837a",
+  "command": "uv run --locked moxi-dev check --base d19ec98dafc193edccc01f9bc73f50f4f78b837a",
+  "exit": 0,
+  "packages": {
+    "sessions": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "sessions": 37
+  },
+  "duration_s": 1116,
+  "notes": "All static steps and the sessions suite passed (3710 passed, 37 skipped), with browser tests running on the preinstalled Chromium; readers (turns, cache, comms, usage, launcher, connector, rounds, memory, statusline) passed too. git 2.43.0 here: the git-core PPA is blocked by the proxy."
+}
