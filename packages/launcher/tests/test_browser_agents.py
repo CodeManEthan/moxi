@@ -1196,6 +1196,8 @@ PREVIEW = "/m/launcher/api/preview"
 PRESETS = "/m/launcher/api/presets"
 #: A name of 120 characters with no space, which three presets start.
 WIDE = ("one-name-with-no-space-that-three-presets-start-" * 3)[:120]
+#: A single path segment wider than the prompt on a phone.
+LONG_PLACE = "longfoldername" * 8
 #: The launch of `drifter` that can run again, and the resume of it made after.
 AGAIN, RESUMED = "again-drifter", "resumed-drifter"
 
@@ -1314,6 +1316,9 @@ def rows_desk(ui_shells, ui_shell_options, helper_sites):
              values={"sources": {}}, resume_of=AGAIN)
     kit.seed(shell, "ended-nobody", identity="nobody", cwd=str(roots["north"]))
     kit.seed(shell, "live-busy", identity="busy-lead", live=True, cwd=str(roots["north"]))
+    place_dir = home / "work" / LONG_PLACE
+    place_dir.mkdir()
+    kit.place(shell, "long-place", cwd=str(place_dir), at=kit.AHEAD)
     return shell
 
 
@@ -1466,6 +1471,7 @@ def _sideways(page) -> int:
 def test_at_390_px_every_act_can_be_pressed_and_nothing_scrolls_sideways_or_is_cut(rows, ui_contexts, ui_clip_check):
     page, view = _all_agents(rows, ui_contexts, width=390)
     page.set_viewport_size({"width": 390, "height": 844})
+    expect(kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))).to_be_visible()
     wide = _agent_row(view, WIDE)
     expect(wide.locator(".name")).to_have_text(WIDE)
     expect(wide.locator("[data-twin]")).to_have_text(
@@ -1590,6 +1596,7 @@ def test_all_agents_with_every_kind_of_row_and_helper_with_none_and_unread_cuts_
     view = _agents(page).get_by_role("region", name="All agents")
     expect(view.locator(f'tr[data-helper="{CHILD}"]')).to_be_visible()
     if state == "rows":
+        expect(kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))).to_be_visible()
         for name in ("shared-lead", "night-lead", "planner", "busy-lead", "drifter", "nobody", "scribe", "walker",
                      "kestrel-lead", WIDE):
             expect(_agent_row(view, name)).to_have_count(1)

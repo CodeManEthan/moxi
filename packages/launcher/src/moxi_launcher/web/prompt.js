@@ -160,7 +160,8 @@ var Ap=Object.defineProperty;var Pp=Object.getOwnPropertyDescriptor;var J=(e,n,t
   .where .k { margin-right: 10px; }
   .anchor { position: relative; display: inline-block; }
   .where .anchor { position: static; }
-  .face { padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit; }
+  .face { max-width: 100%; padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit;
+          text-align: start; }
   .p { color: var(--moxi-text-dim); }
   .v { position: relative; top: 1px; margin-left: 6px; color: var(--moxi-text-dim); font-size: 15px; line-height: 0; }
   .menu { position: absolute; z-index: 2; left: 0; top: calc(100% + 8px); width: 420px; max-width: calc(100vw - 32px);
@@ -542,6 +543,7 @@ var Ap=Object.defineProperty;var Pp=Object.getOwnPropertyDescriptor;var J=(e,n,t
     .chip, .pchip, .tchip, .opt, .plus { min-height: 32px; }
     .run .row { grid-template-columns: 20px 96px 1fr; }
     .where { flex-wrap: wrap; row-gap: 4px; }
+    .where > .anchor { max-width: 100%; }
     .where .grow { display: none; }
     .where .trig.seat { flex: 1 0 100%; }
     .menu.pal { position: fixed; z-index: 6; inset: 0; display: flex; flex-direction: column; width: auto; max-width: none;

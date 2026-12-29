@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Long folder names wrap in Home's launch prompt so they fit on a phone.
 - All agents on Home starts, edits or runs again what each row names. A name several
   presets start has a line for each preset with its own Start and Edit, a name only a
   project preset starts goes through that preset under its own name, and a name only
