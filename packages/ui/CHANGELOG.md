@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The browser test kit checks an ellipsized or line-clamped element's own box against
+  enclosing boxes when the element hides an allowed share of its text.
+
 - The collapsed right side shows the first letter of each entry without an icon.
   Launch rows in the right feed shorten the description before the name and keep
   the harness mark at full size.

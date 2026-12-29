@@ -596,6 +596,11 @@ const line = (id) => {
   made.textContent = "x".repeat(50);
   return made;
 };
+const scrollLine = (scrollWidth, style) => {
+  const text = line("text");
+  text.style.cssText += "; " + style;
+  panel.append(box("scroll", "overflow-x: auto; width: " + scrollWidth, text));
+};
 const layer = (id, style) => box(id, "position: absolute; top: 0; left: 0; width: 400px; height: 400px; "
   + "background: rgb(200, 0, 0); " + style);
 """
@@ -606,6 +611,8 @@ NOT_CLIPPED = {
     "short-ellipsis": """panel.append(box("wrapper", "width: 540px; overflow: hidden; white-space: nowrap; "
                                            + "text-overflow: ellipsis; font: 20px monospace",
                                            "x".repeat(50)));""",
+    "short-ellipsis-inside-a-scroll-box":
+        'scrollLine("540px", "width: 540px; overflow: hidden; text-overflow: ellipsis");',
     "below-a-scroll-boxs-fold": """
       const lines = box("wrapper", "height: 40px; overflow-y: auto");
       for (let i = 0; i < 10; i += 1) lines.append(box("row" + i, "", "a row of the list " + i));
@@ -648,6 +655,15 @@ CLIPPED = {
     "past-a-scroll-boxs-edge": (
         'panel.append(box("wrapper", "width: 200px; overflow-x: auto", line("text")));',
         r"span#text .* past the shown edge of the scroll box div#wrapper"),
+    "long-ellipsis-inside-a-scroll-box": (
+        'scrollLine("540px", "width: 200px; overflow: hidden; text-overflow: ellipsis");',
+        r"span#text hides \d+% of .* under an ellipsis of span#text"),
+    "text-without-ellipsis-past-a-scroll-box": (
+        'scrollLine("540px", "width: 540px");',
+        r"span#text .* past the shown edge of the scroll box div#scroll"),
+    "ellipsized-box-past-a-scroll-box": (
+        'scrollLine("520px", "width: 540px; overflow: hidden; text-overflow: ellipsis");',
+        r"span#text .* past the shown edge of the scroll box div#scroll \(20 px across, 0 px down\)"),
     "sideways-cut-below-the-fold": (
         """const text = line("text");
         text.style.marginTop = "80px";

@@ -368,7 +368,14 @@ return async (share) => {
       const clamped = (cut.style.webkitLineClamp ?? "none") !== "none" && cut.y > 0 && cut.x === 0;
       if (ellipsis || clamped) {
         const hidden = ellipsis ? cut.x / (atBox.right - atBox.left) : cut.y / (atBox.bottom - atBox.top);
-        if (hidden <= share) continue;
+        if (hidden <= share) {
+          // Outer boxes see the element's box once its own ellipsis or clamp hides text.
+          if (box === element) {
+            rect = element.getBoundingClientRect();
+            bounds = rect;
+          }
+          continue;
+        }
         say(element, `hides ${Math.round(hidden * 100)}% of "${short(text)}" under ${ellipsis ? "an ellipsis" : "a line clamp"} of ${name(box)}`);
         return;
       }
@@ -768,8 +775,9 @@ def check_clipped(page: Any, *, module: str | None = None, route: str = "",
 
     An ellipsis (`text-overflow: ellipsis`) or a line clamp (`-webkit-line-clamp`) that
     hides `ellipsis_share` of its text or less (a quarter by default) is allowed; one that
-    hides more counts. A box a pixel or less across hides what it holds on purpose, as a
-    visually hidden label does, and counts nothing. So does an element not shown.
+    hides more counts. When the element itself hides an allowed share, outer boxes are
+    checked against its box. A box a pixel or less across hides what it holds on purpose,
+    as a visually hidden label does, and counts nothing. So does an element not shown.
 
     Cutting is read from the layout, never from what is drawn on top, so a deliberate
     overlay covering content is no cut: an open dropdown, menu, popover, dialog, sheet or
