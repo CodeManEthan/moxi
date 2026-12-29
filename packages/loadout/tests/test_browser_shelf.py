@@ -728,6 +728,26 @@ def with_disabled_grok_agent(world):
     kit.moxi(world.shell, "loadout", "install", "--user", check=False)
 
 
+def with_a_hook_codex_cannot_take(world) -> None:
+    """A hook listed for Codex alone, whose matcher Codex has no form for."""
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
+    manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
+                        'matcher = "mcp__a-b__.*"\ncommand = "true"\n'
+                        'harnesses = ["codex"]\n', encoding="utf-8")
+
+
+def test_note_names_the_harness_an_item_is_not_for_once(world):
+    with_a_hook_codex_cannot_take(world)
+    panel = kit.open_page(world.page)
+    hook = kit.shelf_row(panel, "guard-server")
+    expect(hook).to_contain_text("Not for Codex")
+    expect(hook).not_to_contain_text("Codex only")
+    # An item listed for more than the harness that can't take it keeps both halves.
+    expect(kit.shelf_row(panel, "review-diff")).to_contain_text("Claude Code and Codex only")
+
+
 # The shelf and reading pane with long names, off reasons and issues that need action.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
@@ -736,12 +756,7 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     with_a_limited_agent(world)
     with_long_names(world)
     with_disabled_grok_agent(world)
-    manifest = world.dir / "loadout.toml"
-    text = manifest.read_text(encoding="utf-8").replace(
-        'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
-    manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
-                        'matcher = "mcp__a-b__.*"\ncommand = "true"\n'
-                        'harnesses = ["codex"]\n', encoding="utf-8")
+    with_a_hook_codex_cannot_take(world)
     [hook] = [row for row in kit.status(world.shell)["rows"] if row["name"] == "guard-server"]
     assert (hook["harness"], hook["state"], hook["mendable"]) == ("codex", "off", True)
     assert "mcp__a[-_]b__.*" in hook["reason"]
