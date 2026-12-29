@@ -1,0 +1,17 @@
+{
+  "tip": "f7a8c86bda60ed26fc3e017f8b11bc11758d7dd7",
+  "base": "a1b34f74b9e9cf30c4f59bcb3f5304510d113dbb",
+  "command": "uv run --locked moxi-dev check --base a1b34f74b9e9cf30c4f59bcb3f5304510d113dbb",
+  "exit": 0,
+  "packages": {
+    "projects": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "projects": 7
+  },
+  "duration_s": 391,
+  "notes": "git 2.43.0 (git-core PPA blocked by sandbox network), older than 2.54; browser tests ran with preinstalled Chromium 1243 symlinked as 1248. projects 1082 passed, 7 skipped; readers all passed."
+}
