@@ -199,7 +199,7 @@ WHAT_KEYS = ("event", "matcher", "command", "url", "allow", "ask", "deny")
 
 def item_what(found, kind: str, name: str, *, loadout_dir=None) -> dict | None:
     """What an item writes, for the opened item: a hook's `event`, `matcher` and
-    `command` (expanded as the harness file gets it); a permissions item's `allow`, `ask`
+    `command` (the person's command with its source path expanded); a permissions item's `allow`, `ask`
     and `deny`, each its shell prefixes as text; an MCP server's `command` or `url`.
     None for a skill or an agent. Every key of `WHAT_KEYS` is there, None where unset.
     `{source}` expands to `loadout_dir`, the manifest's folder when None."""

@@ -55,7 +55,7 @@ def _answers(**texts):
 
 def test_line_is_offered_beside_kept_text_at_interface_20():
     assert turns.Line is Line and "Line" in turns.__all__
-    assert max(module.INTERFACES) == 20
+    assert 20 in module.INTERFACES
     modules.reset()
     found = modules.load("turns", interface=20)
     assert found.state == modules.PRESENT, found.reason

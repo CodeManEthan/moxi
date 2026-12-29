@@ -18,7 +18,7 @@ moxi projects find ~/code/alpha/src     # alpha
 
 | Command | Does |
 |---|---|
-| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory and `git init`) |
+| `moxi projects add KEY [--root DIR] [--create] [--kind KIND] [--lead NAME] [--notes-root DIR] [--dir NAME=PATH]...` | add a project; `--create` makes the root first (for most kinds a directory, `git init` and an empty first commit) |
 | `moxi projects set KEY [--root DIR] [--kind KIND] [--lead NAME \| --no-lead] [--notes-root DIR \| --no-notes-root] [--dir NAME=PATH]... [--no-dir NAME]...` | change a project's fields |
 | `moxi projects remove KEY` | remove a project; its files stay |
 | `moxi projects list [--kind KIND]` | every project, by key |
@@ -64,6 +64,44 @@ the `owner/name` is shown, never the address, which can carry a user name or a t
 
 An agent name is any word without spaces. The lead is never also an associated agent.
 Whether a name is a live agent anywhere is not projects' question.
+
+## A root `--create` makes
+
+`moxi projects add KEY --root DIR --create` makes DIR, with any missing parents, and for a
+kind that makes a repository runs `git init` in it and makes one empty commit with the
+message `First commit`, so the project has a branch a build can start from at once.
+`moxi projects promote --create` makes its root the same way.
+
+- The commit is made under your own Git name and email. Git is told not to guess them
+  (`user.useConfigOnly`), since a guessed address holds the computer's name.
+- It is not signed, whatever `commit.gpgSign` says, since signing can bring up a password
+  window. Your own hooks run, as at any commit.
+- `git init` and the commit share one time limit: 30 seconds from a terminal, 20 from the
+  page.
+- When Git has no name and email, the add still succeeds, and the repository stays without
+  a commit. One warning says so, with the two `git config --global` commands that set
+  them and the `git -C DIR commit --allow-empty -m "First commit"` that makes the commit
+  afterwards. When the commit fails another way (a hook of yours that refuses, the time
+  limit), the warning carries Git's own words in place of the reason.
+- A repository that was there before the add (`moxi projects add` without `--create`) is
+  left as it is, with or without a commit.
+
+## The projects folder
+
+The setting `projects_dir` (`Projects folder` in Settings, under Projects) names the
+folder a new project's folder goes in, under its name. It is empty as shipped, and Moxi
+suggests no folder of its own.
+
+```sh
+moxi config set projects projects_dir ~/projects
+```
+
+It takes a whole path or one starting with `~`, the home folder on every system (on
+Windows `~\` too, a drive's root such as `D:\`, or a `\\server\share` folder); a relative
+path is refused. The folder need not exist: it is made with the first project made in it.
+The page server gives the setting back at `/api/new-folder`, with the home folder and the
+separator the system's paths use, and saves a folder sent to `/api/projects-dir` as the
+command above does.
 
 ## Kinds
 
@@ -248,8 +286,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   its root). The name fills from the folder's last part until you type one; it can't be
   changed later, since everything other modules file under the project is filed by it.
   `More` holds the kind, the lead and, with the notes module, the notes folder. The page
-  gives `git init` 20 seconds, so its answer arrives inside the shell's deadline; the
-  terminal's add gives it 30. If the shell's `PATH` has no git, a create is refused and
+  gives `git init` and the first commit 20 seconds together, so its answer arrives inside
+  the shell's deadline; the terminal's add gives them 30. A create that made no first
+  commit says why among the add's warnings (see A root `--create` makes). If the shell's `PATH` has no git, a create is refused and
   the answer says how to fix it for good: set `PATH` in the service manager's environment
   and run `moxi ui stop`, or run the add in a terminal. When an add's answer is lost, the
   page reads its list again and says the project may have been added.

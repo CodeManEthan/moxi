@@ -55,6 +55,10 @@ Every act on a row terminates in every state. The rules that make it so:
   other caller it first records, under the core lock, the end a read works out (an off
   made outside `moxi services`, a change), then pauses only an approval that still
   stands; `remove` ends it and its waiting request.
+- `enable` of a module's timer with no switch whose unit is not written as declared is
+  the write of that unit (`_write_on`, approvals' module doc), for the caller by the same
+  rule: the person's writes at once, any other's on a standing approval of the row's
+  digest, which the write uses up. The write is the core's own, of that timer alone.
 - After each act the supervisor is read again: a daemon's start and restart must read
   `active` and its stop must not; enable and disable must read the schedule or login
   start matching the flag (a daemon also running or not, an adopted Linux timer its
@@ -532,6 +536,8 @@ def _switch_body(ident: str, *, enabled: bool, by: str,
         raise Refused(f"{row.id} runs when another unit's run ends; turn that unit's "
                       "row off", None)
     if not approvals.applies(row):
+        if enabled and approvals.writes(row):
+            return _write_on(ident, caller, by=by, lines=lines)
         return _switch_row(row, enabled=enabled, by=by, lines=lines)
     if not enabled:
         return _turn_off(ident, caller, by=by, lines=lines)
@@ -801,6 +807,123 @@ def _other_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]
             approvals.mark_used(row, by=caller.name or approvals.NO_SESSION)
             _release(row, lines)
     return code, fix
+
+
+def _unwritten(row: Row) -> units.UnitChange | None:
+    """The write the core plans for the timer of a row with no switch
+    (`approvals.writes`): its `add` or `change`, or None when its unit is as declared or
+    the plan would not write it (another program's file is there, the install is
+    editable). The caller holds the core lock."""
+    for change in units.plan(row.module, only=[row.name]):
+        if (change.kind == "timer" and change.name == row.name
+                and change.action in ("add", "change")):
+            return change
+    return None
+
+
+def _write_on(ident: str, caller: approvals.Caller, *, by: str, lines: list[str]):
+    """`enable` of a module's timer with no switch whose unit is not written as declared:
+    the write `moxi install MODULE --units-only` keeps for the person at the keyboard
+    (approvals' module doc). Under the core lock the row, the plan and the digest are
+    read; the person's own run writes at once; any other writes only on a standing
+    approval of that digest, a message read as one first when `caller.message` names it.
+    Without one: the decline's refusal, or a request and its refusal. The write ends the
+    approval it used. A timer whose unit is as declared is refused as before
+    (`_switch_module`): there is nothing to write."""
+    person = caller.kind == approvals.PERSON_KIND
+    message = connector = None
+    if not person and caller.message is not None:
+        # Read before the lock: a comms read may take seconds.
+        try:
+            message, connector = approvals.read_message(caller.message)
+        except Refused as exc:
+            lines += [exc.reason, "Nothing is recorded or written.", "",
+                      "They can approve in any of these ways:",
+                      *approvals.ways(resolve(ident), "")[:1]]
+            return moxi.exit.REFUSED, None
+    refused: str | None = None
+    request = waiting = None
+    with _locked():
+        row = resolve(ident)
+        _refuse_unless_actable(row)
+        ledger = store.read_ledger()
+        if not approvals.writes(row) or _unwritten(row) is None:
+            if ledger.standing(row.id) is not None or ledger.waiting(row.id) is not None:
+                # Written since, by the person's own install: nothing is left to approve.
+                def over(conn):
+                    store.end_approval(conn, row.id, approvals.ENDED_WRITTEN)
+                    store.end_request(conn, row.id, approvals.ENDED_WRITTEN)
+                store.write(over)
+            return _switch_row(row, enabled=True, by=by, lines=lines)
+        decline = ledger.decline(row.id)
+        digest = approvals.read_digest(row, decline=decline)
+        if digest.value is None:
+            raise Refused(f"{digest.problem}; no request is recorded and nothing is "
+                          "written", None)
+        if person:
+            name = caller.name or approvals.BY_PERSON
+            code, fix = _write_unit(row, lines)
+            if code == moxi.exit.OK:
+                approvals.record(row, digest.value, way=caller.way, pointer=None, by=name,
+                                 used_by=name, block=digest.block)
+                store.write(lambda conn: store.end_approval(
+                    conn, row.id, approvals.ENDED_WRITTEN))
+            return code, fix
+        standing = ledger.standing(row.id)
+        if standing is not None and standing.digest != digest.value:
+            store.write(lambda conn: store.end_approval(conn, row.id,
+                                                        approvals.ENDED_CHANGED))
+            standing = None
+        waiting = ledger.waiting(row.id)
+        if standing is None and caller.message is not None:
+            refused = approvals.message_refusal(message, waiting, connector,
+                                                caller.message)
+            if refused is None and waiting.digest != digest.value:
+                refused = "the row changed since the request"
+            if refused is None:
+                approvals.record(row, digest.value, way="comms",
+                                 pointer=f"comms:{caller.message}",
+                                 by=str(message["author"].get("name")),
+                                 block=digest.block)
+                standing = store.read_ledger().standing(row.id)
+        if standing is not None:
+            code, fix = _write_unit(row, lines)
+            if code == moxi.exit.OK:
+                def used(conn):
+                    store.mark_used(conn, row.id, by=caller.name or approvals.NO_SESSION)
+                    store.end_approval(conn, row.id, approvals.ENDED_WRITTEN)
+                store.write(used)
+                lines.append(f"{row.id}: written on the approval {standing.given_by} gave")
+            return code, fix
+        if refused is None:
+            if decline is not None and decline.live and decline.digest == digest.value:
+                raise Refused(approvals.declined_text(row, decline), None)
+            name, kind = ((caller.name, caller.asker) if caller.name
+                          else approvals.asker())
+            request = approvals.ask(row, digest, asked_by=name, asker=kind)
+    # The ways are read after the lock: each is a read of comms.
+    if refused is not None:
+        lines.append(f"{row.id}: comms:{caller.message} does not approve it: {refused}. "
+                     "Nothing is recorded or written.")
+        lines += ["", "They can approve in any of these ways:"]
+        lines += (approvals.ways(row, waiting.code) if waiting is not None else
+                  approvals.ways(row, "")[:1])
+        return moxi.exit.REFUSED, None
+    lines += approvals.refusal(row, request.block.split("\n"),
+                               approvals.ways(row, request.code))
+    return moxi.exit.REFUSED, None
+
+
+def _write_unit(row: Row, lines: list[str]):
+    """Write the unit of a timer with no switch through the core's writer, that timer
+    alone and cleared by name, as the units-only write clears it. The caller holds the
+    core lock."""
+    changes = [change for change in units.plan(row.module, only=[row.name])
+               if change.kind == "timer" and change.name == row.name]
+    cleared = {change.unit for change in changes}
+    if not _applied(units.apply(changes, say=_quiet, cleared=cleared), lines):
+        return moxi.exit.ERROR, units.write_fix(row.module)
+    return moxi.exit.OK, None
 
 
 def _weigh(api, answer, row: Row, digest: approvals.Digest, waiting, caller, message,
@@ -1546,6 +1669,12 @@ def _same_as_shown(row: Row, ledger: store.Ledger, expect: Shown, verb: str) -> 
 
 def _approvable(ident: str) -> Row:
     row = resolve(ident)
+    if approvals.writes(row):
+        with _locked():
+            if _unwritten(row) is not None:
+                return row
+        raise Refused(f"{row.id} has no on and off of its own and its unit is written "
+                      "as declared, so there is nothing to approve or decline", None)
     if not approvals.applies(row):
         raise Refused(f"{row.id} has no on and off of its own, so there is nothing to "
                       "approve or decline", None)
@@ -1591,7 +1720,8 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
             else:
                 # A row that already reads on runs on this approval from now: in use,
                 # so an off made outside moxi services ends it (approvals' rule).
-                on = approvals.reads_on(row, state.read_one(row), flag=state.flag(row))
+                on = not approvals.writes(row) and approvals.reads_on(
+                    row, state.read_one(row), flag=state.flag(row))
                 approvals.record(row, shown, way=caller.way, pointer=None, by=name_by,
                                  used_by=name_by if on else None, block=block)
     name = approvals.arg(row)
@@ -1604,6 +1734,10 @@ def _approve_body(ident: str, *, caller: approvals.Caller, ask, by: str,
                   "A new request is recorded:", "", *request.block.split("\n"), "",
                   f"Approve it with: moxi services approve {name}"]
         return moxi.exit.REFUSED, None
+    if approvals.writes(row):
+        lines.append(f"{row.id} approved. Its unit is not written; this writes it: "
+                     f"moxi services enable {name}")
+        return moxi.exit.OK, None
     lines.append(f"{row.id} approved. It is not turned on; this turns it on: "
                  f"moxi services enable {name}")
     return moxi.exit.OK, None

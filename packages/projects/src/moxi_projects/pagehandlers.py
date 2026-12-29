@@ -14,8 +14,11 @@ names, asked of git through `pagestat.github`, which waits at most its own bound
 never holds up another read. The list adds whether each root is a directory now, asked
 through `pagestat`, which never lets a read wait on a hung mount past its bound, the home
 folder this server places and whether notes is installed. `/api/folder` says what is at
-a typed path for the Add panel: whether it is a directory and a git repository (through
-`pagestat` too), the project it is in by `for_path` and how, and the key it would make. `/api/browse` lists the folders in one folder under
+a typed path for the Add panel: whether it is a directory, a git repository and empty
+(through `pagestat` too), the project it is in by `for_path` and how, and the key it would
+make. `/api/new-folder` gives what a form that makes a new project's folder starts from:
+the projects folder the setting `projects_dir` names, this server's home folder and the
+separator this system's paths use. `/api/browse` lists the folders in one folder under
 Browse's roots for the Add form, resolving and listing on a bounded pool of its own
 (`moxi_projects.browse`). `/api/remove-check` gathers what a remove would be refused with now, as the remove
 asks it, without removing. `/api/where` names the store file this server reads and the
@@ -24,10 +27,12 @@ not the terminal's, and the two can differ. Its `note` is the line a write would
 refused with now (below), or null.
 
 **The terminal comparison.** Before anything else, the key lookup included, every write
-route (add, with or without create, set, agents add, agents remove and remove) asks
-`pagecheck.line()`: ui's check, over the store file, the home folder and the folders of
-every contribution the route consults, placed once from the core's record of the user's
-last run in a terminal and once from this server's environment. A difference, no record,
+route (add, with or without create, set, agents add, agents remove, remove and the save
+of the projects folder) asks `pagecheck.line()`: ui's check, over the store file, the home
+folder and the folders of every contribution the route consults, placed once from the
+core's record of the user's last run in a terminal and once from this server's
+environment. The save of the projects folder consults no contribution; it compares
+projects' own folders, the config folder it writes among them. A difference, no record,
 or no ui check to ask is a 422 at once, whose text says what differs and the fix; nothing
 is made or written, a remove keeps no row for it, and a repeat is answered the same. An
 add, a set and a remove load the contributions once and hand the act the same ones they
@@ -42,9 +47,13 @@ expanded, only once the terminal comparison has passed and only with the home fo
 `moxi.paths.home()` places, the resolver the comparison itself placed the home with; the
 comparison refuses while that home differs from the terminal's, so the expansion is the
 terminal's own. `~user`, and a `~` path while nothing places the home, are left as sent
-and refused as not absolute. Besides the terminal
-comparison, the one change from the verb is a create's bound: `git init` gets
-`GIT_TIMEOUT`, 20 seconds, so a mint that hangs answers, with its message naming what is
+and refused as not absolute. `/api/projects-dir` saves the setting `projects_dir` through
+`moxi.config.set_value`, the write `moxi config set projects projects_dir` makes, with
+the path expanded the same way and made normal; a path that is relative, `~user`, or a
+`~` path while nothing places the home is refused in the setting's words, and so is
+whatever the config refuses. Besides the terminal comparison, the one change from the
+verb is a create's bound: `git init` and the first commit together get `GIT_TIMEOUT`, 20
+seconds, so a mint that hangs answers, with its message naming what is
 left and how to finish, inside the shell's 30 second deadline for an act.
 
 **A refusal** is answered as the verb's exit code says: exit 1, 2 and 3 are a 422 whose
@@ -73,15 +82,18 @@ import re
 import shutil
 from typing import Any
 
+import moxi.config
 import moxi.paths
 
-from moxi_projects import acts, api, contributions, pagecheck, pagestat, rules, store
+from moxi_projects import (acts, api, contributions, pagecheck, pagestat, rules, settings,
+                           store)
 from moxi_projects import browse as _browse
 from moxi_projects.api import DEFAULT_KIND, Busy, Project, ProjectsError
 from moxi_projects.errors import NoGit
 from moxi_projects.page import lb
 
-#: How long a create from the page lets `git init` run, in seconds. With the mkdir, the
+#: How long a create from the page lets `git init` and the first commit run together, in
+#: seconds. With the mkdir, the
 #: kill and reap after a timeout and the row's write, the answer still comes inside the
 #: shell's 30 second deadline for an act. The verb keeps `acts.GIT_TIMEOUT`.
 GIT_TIMEOUT = 20
@@ -109,6 +121,14 @@ def _compare(found: contributions.Contributions | None = None) -> None:
     than the user's terminal, or can't tell. `found` is the contributions the route
     consults (none for an agent's add or remove)."""
     said = pagecheck.line(() if found is None else (c.module for c in found.loaded))
+    if said is not None:
+        raise lb.Refused(said)
+
+
+def _compare_own() -> None:
+    """Refuse a write of projects' own config, 422, as `_compare` does, with projects'
+    folders, the config folder among them, compared beside the store and the home."""
+    said = pagecheck.line((settings.MODULE,))
     if said is not None:
         raise lb.Refused(said)
 
@@ -226,8 +246,8 @@ def _how(path: str, root: str) -> str:
         here = parent
 
 
-_AT_PATH_NONE = dict.fromkeys(("path", "exists", "has_git", "project", "how", "key",
-                               "taken"))
+_AT_PATH_NONE = dict.fromkeys(("path", "exists", "has_git", "is_empty", "project", "how",
+                               "key", "taken"))
 #: `<path>/.git` exists, as a directory or a worktree's file.
 _GIT = {pagestat.DIR: True, pagestat.OTHER: True, pagestat.MISSING: False, None: None}
 
@@ -235,32 +255,47 @@ _GIT = {pagestat.DIR: True, pagestat.OTHER: True, pagestat.MISSING: False, None:
 def at_path(call: Any) -> dict[str, Any]:
     """`GET /api/folder?path=P`: what the Add panel says under its folder field (the
     route's shape says each field). A read: no write, no `mkdir`, no git process. The two
-    `stat`s go through `pagestat`, under the list's bound. Finding the project the path is
-    in and how touches the path again, unbounded, so it runs only once the path's own
+    `stat`s and the look for a first entry go through `pagestat.look_dir`, together under
+    the list's bound. Finding the project the path is in and how touches the path again, unbounded, so it runs only once the path's own
     `stat` has answered: one that hangs (a mount that doesn't answer) leaves `project` and
     `how` null rather than hold this server's thread."""
     typed = expand_tilde(call.query["path"], _home())
     if typed is None or "\0" in typed or not os.path.isabs(typed):
         return dict(_AT_PATH_NONE)
     path = os.path.normpath(typed)
-    git_path = os.path.join(path, ".git")
-    seen = pagestat.look([path, git_path])
-    exists = _EXISTS[seen[path]]
+    seen, seen_git, is_empty = pagestat.look_dir(path)
+    exists = _EXISTS[seen]
     try:
         key = rules.check_key(os.path.basename(path))
     except ProjectsError:
         key = None
     try:
-        found = api.for_path(path) if seen[path] is not None else None
+        found = api.for_path(path) if seen is not None else None
         taken = (None if key is None else
                  any(p.key.casefold() == key.casefold() for p in api.list_projects()))
     except ProjectsError:
         found = taken = None
     return {"path": path, "exists": exists,
-            "has_git": None if exists is False else _GIT[seen[git_path]],
+            "has_git": None if exists is False else _GIT[seen_git],
+            "is_empty": is_empty,
             "project": found.key if found else None,
             "how": _how(path, found.root) if found else None,
             "key": key, "taken": taken}
+
+
+def _new_dir() -> dict[str, Any]:
+    try:
+        parent = settings.projects_dir()
+    except moxi.config.ConfigError:
+        parent = None
+    return {"parent": parent, "home": _home(), "separator": os.sep}
+
+
+def new_dir(call: Any) -> dict[str, Any]:
+    """`GET /api/new-folder`: `parent`, the projects folder the setting `projects_dir`
+    names, null when it isn't set or projects' config can't be read; `home`; and
+    `separator`, the one this system's paths use. A read: it makes nothing."""
+    return _new_dir()
 
 
 #: A root's `state` in Browse's answer, from what `pagestat.look` found there.
@@ -473,6 +508,29 @@ def add(call: Any) -> dict[str, Any]:
     return _written(added)
 
 
+def _dir_refused(path: str) -> Exception:
+    return lb.Refused(f"projects_dir cannot be the path {path!r}; fix: give an absolute "
+                      "path, or one starting with ~/")
+
+
+def save_projects_dir(call: Any) -> dict[str, Any]:
+    """`POST /api/projects-dir`: `moxi config set projects projects_dir PATH`, with a
+    leading `~` in `path` expanded as an add's root is, after the terminal comparison, and
+    the path made normal. The folder itself is not looked at, and nothing is made. Answers
+    as `/api/new-folder` does, with the folder now saved."""
+    _compare_own()
+    sent = call.body["path"]
+    path = expand_tilde(sent, _home())
+    if path is None or "\0" in path or not os.path.isabs(path):
+        raise _dir_refused(sent)
+    try:
+        moxi.config.set_value(settings.MODULE, "projects_dir", os.path.normpath(path),
+                              by="ui")
+    except moxi.config.ConfigError as exc:
+        raise lb.Refused(str(exc)) from None
+    return _new_dir()
+
+
 def set_fields(call: Any) -> dict[str, Any]:
     """`POST /api/set`: `moxi projects set`; `no_lead` and `no_notes_root` are its
     `--no-lead` and `--no-notes-root`. `answers` takes the same entries as an add."""
@@ -587,5 +645,5 @@ def remove(call: Any) -> dict[str, Any]:
 
 
 __all__ = ["GIT_TIMEOUT", "JOB_CHARS", "KEY_REUSED", "expand_tilde", "projects", "project", "at_path",
-           "kinds", "questions", "where", "remove_check", "remove_status", "add", "set_fields",
-           "agents_add", "agents_remove", "remove"]
+           "kinds", "new_dir", "questions", "where", "remove_check", "remove_status", "add",
+           "save_projects_dir", "set_fields", "agents_add", "agents_remove", "remove"]

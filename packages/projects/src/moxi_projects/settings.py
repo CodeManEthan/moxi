@@ -1,6 +1,7 @@
 """projects' config, read through `moxi.config` at each use: which projects the chat
-apps may read through the connector, and what they may not read in each; and the agents
-folder, where a new agent's own folder goes (`agents_dir()`).
+apps may read through the connector, and what they may not read in each; the agents
+folder, where a new agent's own folder goes (`agents_dir()`); and the projects folder,
+where a new project's folder goes (`projects_dir()`).
 
 The schema is `settings.toml` beside this file. `check_text(text)` is the module's whole
 loader over a config text, the announcement's `CONFIG_CHECK`: the schema's check, then
@@ -75,6 +76,16 @@ def agents_dir() -> str | None:
     from moxi import config
 
     found = config.load(MODULE, schema())["agents_dir"]
+    return None if found is None else os.path.normpath(str(found))
+
+
+def projects_dir() -> str | None:
+    """The projects folder `projects_dir` names, read from projects' config now: an
+    absolute path, `~` expanded by the core's config; None when it isn't set. Raises
+    `moxi.config.ConfigError`, for a relative path among the rest."""
+    from moxi import config
+
+    found = config.load(MODULE, schema())["projects_dir"]
     return None if found is None else os.path.normpath(str(found))
 
 
@@ -176,4 +187,5 @@ def chat(settings) -> Chat:
 
 
 __all__ = ["Chat", "GLOB_MAX_CHARS", "LIFTABLE", "MODULE", "agents_dir", "browse_roots",
-           "chat", "check_text", "glob_fault", "read", "read_browse_roots", "schema"]
+           "chat", "check_text", "glob_fault", "projects_dir", "read", "read_browse_roots",
+           "schema"]

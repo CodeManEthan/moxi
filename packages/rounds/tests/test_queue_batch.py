@@ -259,6 +259,10 @@ class FakeCi:
         return queue_ci.Read(self.word if candidate else self.main_word, runs,
                              self.workflows, going=going)
 
+    def read_batch(self, place, commit, ref):
+        assert (commit, ref) in self.pushes
+        return self.read(place, commit)
+
     def read_full(self, place, commit):
         self.full_reads.append(commit)
         if self.full_read_fails:
@@ -1559,7 +1563,7 @@ def test_a_completed_candidate_is_not_cancelled_and_a_landed_one_is_never_cancel
 
 @pytest.mark.parametrize("stacked", [False, True], ids=["waiting-build", "running-batch"])
 def test_a_landed_run_is_cancelled_while_other_work_needs_runners(
-        repo, ready, fake, lander_pass, configure, stacked):
+        repo, ready, fake, lander_pass, configure, monkeypatch, stacked):
     configure(f"batches_at_once = {2 if stacked else 1}\n{CANCEL_LANDED_CI}")
     fake.word = ci.PENDING
     fake.full_word = ci.GREEN
@@ -1575,6 +1579,16 @@ def test_a_landed_run_is_cancelled_while_other_work_needs_runners(
     else:
         assert [member.name for member in queue().waiting()] == [OTHER]
 
+    read_candidate = fake.read
+
+    def read_by_commit(place, commit):
+        if commit == first.candidate and repo.rev("main") == commit:
+            return queue_ci.Read(ci.GREEN, ("900",), going=("900",))
+        return read_candidate(place, commit)
+
+    monkeypatch.setattr(fake, "read", read_by_commit)
+    monkeypatch.setattr(fake, "read_batch",
+                        lambda place, commit, _ref: read_candidate(place, commit))
     fake.words[first.candidate] = ci.GREEN
     lander_pass()
 
@@ -1681,7 +1695,9 @@ def gh_host(tmp_path, monkeypatch, fake):
             data = [{"id": 1, "path": "ci.yml"}]
         else:
             tip = argv[argv.index("--commit") + 1]
+            ref = next((ref for commit, ref in reversed(fake.pushes) if commit == tip), "main")
             data = [{"headSha": tip, "workflowDatabaseId": 1, "databaseId": 101,
+                     "headBranch": ref, "event": "push",
                      "status": "completed", "conclusion": "success",
                      "createdAt": "2026-01-01T12:00:00Z"}]
         return SimpleNamespace(returncode=0, stdout=json.dumps(data).encode(), stderr=b"")
@@ -1749,7 +1765,7 @@ def test_an_env_token_reads_ci_with_a_locked_keyring(
 def test_a_github_action_waits_for_the_keyring_and_runs_once(
         repo, ready, gh_host, fake, monkeypatch, action):
     # Let the CI reads run while the action still needs gh to use the keyring.
-    monkeypatch.setattr(queue_ci.QueueCi, "read", lambda _ci, *args: fake.read(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "read_batch", lambda _ci, *args: fake.read_batch(*args))
     monkeypatch.setattr(queue_ci.QueueCi, "read_full",
                         lambda _ci, *args: fake.read_full(*args))
     monkeypatch.setattr(queue_ci.QueueCi, "latest_jobs",
@@ -1784,7 +1800,7 @@ def test_a_github_action_waits_for_the_keyring_and_runs_once(
 
 def test_an_ended_batch_waits_to_cancel_once_and_then_waits_for_github(
         repo, ready, gh_host, fake, monkeypatch):
-    monkeypatch.setattr(queue_ci.QueueCi, "read", lambda _ci, *args: fake.read(*args))
+    monkeypatch.setattr(queue_ci.QueueCi, "read_batch", lambda _ci, *args: fake.read_batch(*args))
     monkeypatch.setattr(queue_ci.QueueCi, "read_full",
                         lambda _ci, *args: fake.read_full(*args))
     fake.word = ci.PENDING
@@ -2028,7 +2044,7 @@ class Runs:
         self.jobs = [{"name": name, "status": "completed", "conclusion": "success"}
                      for name in ("linux", "web")]
 
-    def read_runs(self, found, *, values, cwd, is_candidate=False):
+    def read_runs(self, found, *, values, cwd, is_candidate=False, pushed_ref=None):
         run = {"databaseId": self.id, "workflowDatabaseId": 11, "headSha": values["tip"],
                "status": self.status, "conclusion": self.conclusion,
                "createdAt": "2026-11-01T10:00:00Z"}
@@ -2636,7 +2652,7 @@ def test_an_under_full_wait_is_recorded_once_counted_owed_and_not_moved(
     assert "queued-job waits owed after the switch: 1" in lines
 
 
-def test_the_targets_waiting_job_uses_the_same_move_sequence(
+def test_the_targets_waiting_job_is_spared_by_the_queued_job_move(
         repo, configure, fake):
     configure(MOVE_CI)
     head = repo.rev("main")
@@ -2652,11 +2668,8 @@ def test_the_targets_waiting_job_uses_the_same_move_sequence(
     assert lander.head_state(head) == (None, True)
     assert lander.head_state(head) == (None, True)
 
-    assert fake.cancels == [("303",)]
-    assert fake.routes == ["route", "unroute"]
-    assert [one["kind"] for one in queue().head_runs
-            if one.get("kind", "").startswith("move")] == [
-        batching.MOVE_ROUTE, batching.MOVE_RERUN, batching.MOVE_UNROUTE, batching.MOVE]
+    assert fake.cancels == []
+    assert fake.routes == []
 
 
 def test_a_route_left_on_is_unrouted_before_any_other_pass_work(
@@ -2875,7 +2888,7 @@ def test_a_green_stacked_batch_is_read_while_the_batch_below_cancels_ungated_wor
                for one in stacked.runs)
 
 
-def test_the_targets_red_run_uses_the_same_cancel_wait_and_later_rerun(
+def test_the_targets_red_run_finishes_before_the_lander_reruns_it(
         repo, fake):
     head = repo.rev("main")
     fake.full_word = ci.RED
@@ -2885,11 +2898,13 @@ def test_the_targets_red_run_uses_the_same_cancel_wait_and_later_rerun(
         say=lambda _line: None, clock=lambda: 1.0, lock_wait_s=0)
 
     assert lander.head_state(head) == (None, True)
-    assert fake.cancels == [("303",)] and fake.reruns == []
+    assert fake.cancels == [] and fake.reruns == []
     assert lander.head_state(head) == (None, True)
     assert fake.reruns == []
+    fake.going = lambda: False
     assert lander.head_state(head) == (None, True)
     assert fake.reruns == [(("303",), True)]
+    assert fake.cancels == []
 
 
 def test_the_own_cancel_guard_is_per_run_and_covers_every_recorded_cancel(
