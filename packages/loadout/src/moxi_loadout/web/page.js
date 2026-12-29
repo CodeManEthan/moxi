@@ -255,7 +255,8 @@ ${s}`;if(this.#h===null||this.#h.route!==i){this.#h?.feed.close();let o=`api/rep
       <div class="moxi-toolbar tools" data-part="tools">
         <input class="find" type="search" placeholder="Find" aria-label="Find" .value=${this.#_}
           @input=${m=>{this.#_=m.target.value,this.requestUpdate()}}>
-        <select class="tool" aria-label="Show" .value=${this.#e.show??""} @change=${m=>{let g=m.target.value,x={...this.#e};x.show=g===""?void 0:g,this.#o(x)}}><option value="">Show: all</option>${l.shown.map(m=>p`<option value=${m}>Show: what ${_(m)} gets</option>`)}</select>
+        <select class="tool" aria-label="Show" .value=${this.#e.show??""} @change=${m=>{let g=m.target.value,x={...this.#e};x.show=g===""?void 0:g,this.#o(x)}}><option value="" ?selected=${this.#e.show===void 0}>Show: all</option>${l.shown.map(m=>p`<option
+          value=${m} ?selected=${m===this.#e.show}>Show: what ${_(m)} gets</option>`)}</select>
         ${s.unused!==null&&(s.unused.count>0||this.#e.only==="unused")?p`<button class="moxi-button"
           type="button" data-action="only-unused" aria-pressed=${this.#e.only==="unused"?"true":"false"}
           @click=${()=>this.#me("unused")}>Unused ${s.unused.count}</button>`:f}

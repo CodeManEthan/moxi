@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The shelf's Show select names the harness of a `show/<harness>` address on load, where
+  it read `Show: all`.
 - A project's own skill in `.claude/skills` that Codex and Muse both want reads `ok`
   for Muse before the first install, naming that folder, where it read `missing`.
   Codex's row stays `missing` until its copy is placed.
