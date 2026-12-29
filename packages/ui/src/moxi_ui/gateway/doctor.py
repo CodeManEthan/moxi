@@ -24,6 +24,7 @@ from typing import Any
 from moxi.doctor import Row
 from moxi.names import is_module_name
 from moxi.paths import Layout
+from moxi.terminal import pasted_line
 
 from . import endpoint
 from .address import REFUSED
@@ -48,6 +49,8 @@ ACTS_LINES = {
     "tether": "the shell is tethering again",
 }
 _NOT_INSTALLED = ("missing", "nobackend")
+_ENABLE = ["moxi", "ui", "gateway", "enable"]
+_REPAIR = ["moxi", "tunnel", "repair"]
 
 
 @dataclass
@@ -121,6 +124,11 @@ def raise_tunnel(prefix: str | None = None, which: Callable[[str], str | None] |
     """The command that raises an installed tunnel to the `tunnel` extra's floor. `moxi
     install ui --with tunnel` counts the extra installed once any tunnel is, whatever its
     version, so it never raises one."""
+    return pasted_line(_raise_tunnel_command(prefix, which, python))
+
+
+def _raise_tunnel_command(prefix: str | None, which: Callable[[str], str | None] | None,
+                          python: str | None) -> list[str]:
     import shutil
 
     from moxi import cli
@@ -130,12 +138,12 @@ def raise_tunnel(prefix: str | None = None, which: Callable[[str], str | None] |
                   "moxi-tunnel>=0.2,<0.3")
     prefix = sys.prefix if prefix is None else prefix
     if (Path(prefix) / "uv-receipt.toml").is_file():
-        return "uv tool upgrade moxi"
+        return ["uv", "tool", "upgrade", "moxi"]
     which = which or shutil.which
     python = python or str(moxi_python())
     if which("uv"):
-        return f"uv pip install --python {python} '{wanted}'"
-    return f"{python} -m pip install '{wanted}'"
+        return ["uv", "pip", "install", "--python", python, wanted]
+    return [python, "-P", "-m", "pip", "install", wanted]
 
 
 def _at(text: Any) -> float | None:
@@ -257,103 +265,151 @@ def _acts_text(facts: Facts) -> str:
     return f"off: {ACTS_LINES.get(reason, reason or 'the shell has not said why')}"
 
 
+@dataclass(frozen=True)
+class _Issue:
+    detail: str
+    problem: str
+    fix_words: str | None = None
+    fix_command: list[str] | None = None
+
+
 def _origin_fix(address: Any) -> str:
     if address.provider == "cloudflare":
-        return ("route a new hostname to the tunnel, then `moxi tunnel remove ui/gateway` and "
+        return ("Route a new hostname to the tunnel, then run `moxi tunnel remove ui/gateway` and "
                 "`moxi tunnel add ui/gateway --provider cloudflare --hostname <new>`")
-    return "moxi tunnel remove ui/gateway, then moxi ui gateway enable"
+    return ("Replace the gateway's tunnel entry by running moxi tunnel remove ui/gateway, "
+            "then moxi ui gateway enable")
 
 
-def _fail(facts: Facts) -> tuple[str, str | None] | None:
-    """The first failure, as (detail, fix)."""
+def _fail(facts: Facts) -> _Issue | None:
+    """The first failure the gateway found."""
     address = facts.address
     live = address is not None and address != REFUSED
     if facts.moved:
-        return facts.moved, None
+        return _Issue(facts.moved,
+                      "Your terminal and the browser service look for the gateway's files "
+                      "in different folders",
+                      "Unset the variables named in the detail so both use the same folder")
     if facts.switch and not facts.extra:
-        return "the gateway extra isn't installed", "moxi install ui --with gateway"
+        return _Issue("the gateway extra isn't installed",
+                      "The phone gateway is on, but its extra is missing",
+                      "Install the UI extra that adds phone access",
+                      ["moxi", "install", "ui", "--with", "gateway"])
     if facts.switch and facts.tunnel == "absent":
-        return "tunnel isn't installed", "moxi install ui --with tunnel"
+        return _Issue("tunnel isn't installed",
+                      "The phone gateway is on, but the tunnel it needs is missing",
+                      "Install the UI extra that adds the tunnel",
+                      ["moxi", "install", "ui", "--with", "tunnel"])
     if facts.tunnel == "old":
-        return (f"the installed tunnel is too old for the gateway: {facts.tunnel_reason}",
-                raise_tunnel())
+        return _Issue(f"the installed tunnel is too old for the gateway: {facts.tunnel_reason}",
+                      "The installed tunnel does not provide the support this gateway needs",
+                      "Update the tunnel to a version the gateway can use",
+                      _raise_tunnel_command(None, None, None))
     if facts.kind == "tcp" and facts.gateway_port is not None \
             and facts.gateway_port == facts.port:
-        return (f"gateway.port is {facts.gateway_port}, the shell's own port",
-                "moxi config set ui gateway.port <another port>")
+        return _Issue(f"gateway.port is {facts.gateway_port}, the shell's own port",
+                      "The phone gateway and browser shell are set to use the same port",
+                      "Choose a different port for the phone gateway and set it with "
+                      "moxi config set ui gateway.port <another port>")
     if facts.kind == "unix" and facts.path_problem:
-        return facts.path_problem, None
+        return _Issue(facts.path_problem, "The phone gateway cannot use its socket path",
+                      "Correct the socket path or folder permissions as described in the detail")
     if facts.held is not None:
         if facts.kind == "tcp":
             removed = ("the tunnel entry was removed" if facts.held.get("removed", True)
                        else "there was no tunnel entry to remove")
-            return (f"port {facts.gateway_port} was held by another program; {removed}",
-                    "free the port and run `moxi ui gateway enable`")
-        return (f"the gateway couldn't hold its socket ({facts.held.get('reason')}); the "
-                "tunnel entry was removed", "moxi ui gateway enable")
+            return _Issue(f"port {facts.gateway_port} was held by another program; {removed}",
+                          "Another program was using the phone gateway's port",
+                          "Free the port, then run moxi ui gateway enable")
+        return _Issue(f"the gateway couldn't hold its socket ({facts.held.get('reason')}); the "
+                      "tunnel entry was removed",
+                      "The phone gateway could not listen on its socket",
+                      "Try enabling the phone gateway again", _ENABLE)
     if facts.retired_problem:
-        return (f"the gateway's copy of its retired origins, {facts.retired_problem}, so "
-                "tunnel refuses every ui/gateway add",
-                "move the file aside and run `moxi ui gateway enable`; the copy refills from "
-                "tunnel's record, unless tunnel was purged")
+        return _Issue(f"the gateway's copy of its retired origins, {facts.retired_problem}, so "
+                      "tunnel refuses every ui/gateway add",
+                      "The gateway's list of old addresses is unreadable, so it cannot add a new one",
+                      "Move the unreadable copy aside, then run moxi ui gateway enable. "
+                      "The tunnel's record refills the copy if that record still exists")
     if facts.switch and address is None:
-        return "there is no ui/gateway tunnel entry", "moxi ui gateway enable"
+        return _Issue("there is no ui/gateway tunnel entry",
+                      "The phone gateway is on, but the tunnel has no entry for it",
+                      "Enable the phone gateway to set up its tunnel entry", _ENABLE)
     if live and address.state != "on":
-        return f"the ui/gateway tunnel entry is {address.state}", "moxi tunnel repair"
+        return _Issue(f"the ui/gateway tunnel entry is {address.state}",
+                      "The tunnel entry for the phone gateway is not active",
+                      "Ask the tunnel to repair the gateway's entry", _REPAIR)
     reason = (facts.acts or {}).get("reason") if facts.shell_running else None
     if live and reason in ("target", "persist"):
-        return f"the phone's acts are off: {ACTS_LINES[reason]}", "moxi tunnel repair"
+        problem = ("Phone controls are off because the tunnel forwards to the wrong place"
+                   if reason == "target" else
+                   "Phone controls are off because the tunnel entry stays up when Moxi stops")
+        return _Issue(f"the phone's acts are off: {ACTS_LINES[reason]}", problem,
+                      "Ask the tunnel to repair the gateway's entry", _REPAIR)
     if live and not facts.uid_found:
         detail = "can't tell which user tailscaled runs as"
         if facts.system == "wsl":
             detail += ("; a Tailscale that runs in Windows, outside this VM, can't serve the "
                        "gateway")
-        return detail, None
+        return _Issue(detail, "Moxi could not identify the account that runs Tailscale")
     if live and (facts.acts or {}).get("uid_found") is False:
-        return ("the running Moxi hasn't yet found which user tailscaled runs as, so the "
-                "phone is refused; it looks again every 2 s"), None
+        return _Issue("the running Moxi hasn't yet found which user tailscaled runs as, so the "
+                      "phone is refused; it looks again every 2 s",
+                      "Phone access is blocked while Moxi looks for the account that runs Tailscale")
     return None
 
 
-def _refusals(facts: Facts) -> list[tuple[str, str | None]]:
+def _refusals(facts: Facts) -> list[_Issue]:
     """A line for each module the running shell's gateway leaves out, naming the route."""
     found = (facts.acts or {}).get("refusals") if facts.shell_running else None
     if not isinstance(found, dict):
         return []
-    return [(f"{name} gets no gateway mount: {why}", None)
+    return [_Issue(f"{name} gets no gateway mount: {why}",
+                   "The phone gateway leaves out a module whose controls it cannot offer safely")
             for name, why in sorted(found.items())
             if isinstance(name, str) and is_module_name(name) and isinstance(why, str)]
 
 
-def _warns(facts: Facts) -> list[tuple[str, str | None]]:
+def _warns(facts: Facts) -> list[_Issue]:
     """The gateway's own warnings, then a line for each module it leaves out."""
     return [*_own_warns(facts), *_refusals(facts)]
 
 
-def _own_warns(facts: Facts) -> list[tuple[str, str | None]]:
+def _own_warns(facts: Facts) -> list[_Issue]:
     address = facts.address
-    out: list[tuple[str, str | None]] = []
+    out: list[_Issue] = []
     if address == REFUSED:
-        out.append((f"the tunnel's record can't be read ({facts.tunnel_reason}); the phone's "
-                    "acts are off", "moxi doctor tunnel"))
+        out.append(_Issue(f"the tunnel's record can't be read ({facts.tunnel_reason}); the phone's "
+                          "acts are off",
+                          "Phone controls are off because the tunnel's record could not be read",
+                          "Run the tunnel's checks to find out why its record cannot be read",
+                          ["moxi", "doctor", "tunnel"]))
         return out
     if address is None:
         return out
     if facts.switch is False:
-        out.append(("gateway.enabled is off while the ui/gateway tunnel entry exists",
-                    "moxi tunnel remove ui/gateway"))
+        out.append(_Issue("gateway.enabled is off while the ui/gateway tunnel entry exists",
+                          "The phone gateway is off, but the tunnel still has an entry for it",
+                          "Remove the unused tunnel entry",
+                          ["moxi", "tunnel", "remove", "ui/gateway"]))
     if address.exposure == "internet":
-        out.append(("the address is reachable from the internet", None))
+        out.append(_Issue("the address is reachable from the internet",
+                          "The phone gateway's address is reachable from the internet"))
     stale = [d for d in facts.devices if d.stale]
     if stale:
-        out.append((f"{len(stale)} paired device{'s' if len(stale) != 1 else ''} stale "
-                    f"({', '.join(d.name for d in stale)}); pair again, or revoke",
-                    "moxi ui gateway revoke <id>"))
+        out.append(_Issue(f"{len(stale)} paired device{'s' if len(stale) != 1 else ''} stale "
+                          f"({', '.join(d.name for d in stale)}); pair again, or revoke",
+                          "Some paired devices need to pair again to use the phone gateway",
+                          "Pair those devices again, or remove their access with "
+                          "moxi ui gateway revoke <id>"))
     reason = (facts.acts or {}).get("reason") if facts.shell_running else None
     if reason == "origin":
-        out.append((f"the phone's acts are off: {ACTS_LINES['origin']}", _origin_fix(address)))
+        out.append(_Issue(f"the phone's acts are off: {ACTS_LINES['origin']}",
+                          "Phone controls are off because this address once outlasted Moxi",
+                          _origin_fix(address)))
     elif reason == "tether":
-        out.append((f"the phone's acts are off: {ACTS_LINES['tether']}", None))
+        out.append(_Issue(f"the phone's acts are off: {ACTS_LINES['tether']}",
+                          "Phone controls are off while the browser shell reconnects to the tunnel"))
     return out
 
 
@@ -372,7 +428,8 @@ def gateway_row(facts: Facts) -> Row:
                    needs=_needs(facts))
     failed = _fail(facts)
     if failed is not None:
-        return Row(MODULE, "gateway", "fail", failed[0], failed[1])
+        return Row(MODULE, "gateway", "fail", failed.detail, problem=failed.problem,
+                   fix_words=failed.fix_words, fix_command=failed.fix_command)
     warns = _warns(facts)
     if address is not None and address != REFUSED:
         count = len(facts.devices)
@@ -382,10 +439,13 @@ def gateway_row(facts: Facts) -> Row:
     else:
         detail = f"endpoint {facts.endpoint}"
     if warns:
-        fixes = [fix for _, fix in warns if fix]
+        words = ". ".join(issue.fix_words for issue in warns if issue.fix_words)
+        # Only an unreadable record or an entry left over with the gateway off offers
+        # a command. The record warning returns before the leftover entry is checked.
+        command = next((issue.fix_command for issue in warns if issue.fix_command), None)
         return Row(MODULE, "gateway", "warn",
-                   "; ".join([*(text for text, _ in warns), detail]),
-                   "; ".join(fixes) or None)
+                   "; ".join([*(issue.detail for issue in warns), detail]),
+                   problem=warns[0].problem, fix_words=words or None, fix_command=command)
     return Row(MODULE, "gateway", "ok", detail)
 
 
@@ -406,20 +466,34 @@ def login_row(facts: Facts) -> Row:
         if facts.system == "darwin":
             detail += ", from the next login"
         return Row(MODULE, "gateway login", "ok", detail)
+    if unit is None or (installed and facts.starts is None):
+        problem = "Moxi could not confirm that the browser shell is set to start at login"
+    elif facts.system == "win32":
+        problem = "The phone gateway is on, but its Windows logon task will not start the shell"
+    else:
+        problem = "The phone gateway is on, but the browser shell is not set up to start at login"
     return Row(MODULE, "gateway login", "warn",
                "the gateway is on and the shell's unit doesn't start at login",
-               "moxi install ui")
+               problem=problem, fix_words="Install UI again to set up the shell to start at login",
+               fix_command=["moxi", "install", "ui"])
 
 
-def _bad(path: Path, want: int, uid: int) -> str | None:
+def _bad(path: Path, want: int, uid: int) -> _Issue | None:
     try:
         st = path.stat()
     except OSError as exc:
-        return f"{path} can't be read: {exc.strerror}"
+        return _Issue(f"{path} can't be read: {exc.strerror}",
+                      "Moxi could not check the permissions on part of the phone gateway's audit log",
+                      "Restore access to the path shown in the detail and run the check again")
     if st.st_uid != uid:
-        return f"{path} isn't yours (uid {st.st_uid})"
+        return _Issue(f"{path} isn't yours (uid {st.st_uid})",
+                      "Part of the phone gateway's audit log belongs to another account",
+                      "Restore your account's ownership of the path shown in the detail")
     if stat.S_IMODE(st.st_mode) & 0o077:
-        return f"{path} is mode {stat.S_IMODE(st.st_mode):o}, not {want:o}"
+        return _Issue(f"{path} is mode {stat.S_IMODE(st.st_mode):o}, not {want:o}",
+                      "The phone gateway's audit log has permissions that allow other accounts in",
+                      "Make the listed path private and check the rest of the audit log's permissions",
+                      ["chmod", f"{want:o}", str(path)])
     return None
 
 
@@ -438,13 +512,13 @@ def audit_row(facts: Facts, *, uid: int | None = None) -> Row:
     if facts.system == "win32":
         return Row(MODULE, "gateway audit", "ok", f"{audit_files_dir}, {len(found)} files")
     uid = os.getuid() if uid is None else uid
-    problem = _bad(audit_files_dir, 0o700, uid)
-    if problem is None:
-        problem = next((p for p in (_bad(f, 0o600, uid) for f in found if f.is_file()) if p),
-                       None)
-    if problem is not None:
-        return Row(MODULE, "gateway audit", "fail", problem,
-                   f"chmod 700 {audit_files_dir}, and chmod 600 each file in it")
+    issue = _bad(audit_files_dir, 0o700, uid)
+    if issue is None:
+        issue = next((bad for bad in (_bad(f, 0o600, uid) for f in found if f.is_file()) if bad),
+                     None)
+    if issue is not None:
+        return Row(MODULE, "gateway audit", "fail", issue.detail, problem=issue.problem,
+                   fix_words=issue.fix_words, fix_command=issue.fix_command)
     return Row(MODULE, "gateway audit", "ok", f"{audit_files_dir}, {len(found)} files, private")
 
 
