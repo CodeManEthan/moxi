@@ -1,0 +1,17 @@
+{
+  "tip": "12e50f970c01aaadbfee58f00698469e062e70a3",
+  "base": "a9fd9aa19d87db055505f0c1fcf971290074dc2d",
+  "command": "uv run --locked moxi-dev check --base a9fd9aa19d87db055505f0c1fcf971290074dc2d",
+  "exit": 0,
+  "packages": {
+    "notes": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "notes": 8
+  },
+  "duration_s": 428,
+  "notes": "git 2.43.0 (git-core PPA blocked by sandbox proxy); Chromium 1243 linked as 1248; readers suites all passed, repo none. All 1136 notes tests passed, 8 skipped."
+}
