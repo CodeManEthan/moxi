@@ -1,0 +1,17 @@
+{
+  "tip": "bcf75f2a2d8d89de6fe0386270313d21eaf6cb69",
+  "base": "793369dd1c802ffcb6672ac7ac750dce69ff4c7e",
+  "command": "uv run --locked moxi-dev check --base 793369dd1c802ffcb6672ac7ac750dce69ff4c7e",
+  "exit": 0,
+  "packages": {
+    "ui": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "ui": 24
+  },
+  "duration_s": 974,
+  "notes": "All steps and the ui suite passed (2968 passed, 24 skipped), browser tests included. git 2.43.0 (git-core PPA blocked by the sandbox); Playwright Chromium 1248 symlinked to preinstalled 1243."
+}
