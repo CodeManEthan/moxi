@@ -45,6 +45,9 @@ def test_the_doctors_display_row_says_why_when_there_is_no_provider(account_plac
     monkeypatch.setattr(display, "system_module", lambda system=None: display_mac)
     row = doctor.check_display(account_places, None)
     assert (row.state, row.detail, row.fix) == ("warn", display_mac.REASON, display_mac.FIX)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "This computer can't give an agent's browser a display of its own, so agents can't "
+        "open a profile", None, None)
 
 
 def test_the_doctors_open_row_on_macos_names_the_missing_display(account_places,

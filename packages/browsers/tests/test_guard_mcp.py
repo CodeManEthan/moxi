@@ -239,8 +239,18 @@ def test_the_row_is_ok_naming_what_it_covers(switched):
 
 
 def test_the_row_fails_on_a_loader_problem_or_a_guard_turns_doesn_t_run(switched):
-    assert _row(switched(state=(None, "broken"))).state == "fail"
-    assert "doesn't run it" in _row(switched(state=(None, None))).detail
+    from moxi.terminal import pasted_line
+
+    row = _row(switched(state=(None, "broken")))
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "fail", "Turns can't load the profile-open guard, so agents' opens are refused",
+        "Correct what turns' guard loader reports, which the detail names", None)
+    row = _row(switched(state=(None, None)))
+    assert "doesn't run it" in row.detail
+    assert (row.state, row.problem, row.fix_words, row.fix_command) == (
+        "fail", "The profile-open guard is on, but turns doesn't run it, so agents' opens are "
+        "refused", "Write turns' hooks again, which makes it run the guard",
+        pasted_line(["moxi", "install", "turns"]))
 
 
 def test_the_row_fails_when_turns_is_not_installed(switched, monkeypatch):
@@ -250,6 +260,12 @@ def test_the_row_fails_when_turns_is_not_installed(switched, monkeypatch):
     monkeypatch.setattr(modules, "available", lambda name: False)
     row = _row(places)
     assert row.state == "fail" and "turns is not installed" in row.detail
+    from moxi.terminal import pasted_line
+
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The profile-open guard is on, but without turns nothing runs it, so agents' opens "
+        "are refused", "Install turns, which runs the guard",
+        pasted_line(["moxi", "install", "turns"]))
 
 
 def test_the_row_names_turns_list_when_it_turns_the_guard_on(switched):

@@ -220,6 +220,10 @@ def test_the_doctors_accounts_row_warns_of_other_peoples_accounts_while_agents_m
     assert row.name == "accounts" and row.state == "warn"
     assert "3 people's accounts" in row.detail and "loopback" in row.detail
     assert "don't let agents open a signed-in profile" in row.fix
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Other people have accounts on this computer, and any of them can reach an agent's "
+        "open browser", "On a computer other people have accounts on, don't let agents open "
+        "a signed-in profile", None)
     people["count"] = None
     row = doctor.check_accounts(account_places, live)
     assert row.state == "ok" and "can't be counted" in row.detail
@@ -240,6 +244,38 @@ def test_a_check_with_no_row_adds_none_to_the_doctors_rows(account_places, monke
         ("none", lambda places, policy: None),
         ("one", lambda places, policy: doctor.Row(doctor.MODULE, "one", "ok", "here"))))
     assert [row.name for row in doctor.rows()] == ["one"]
+
+
+def test_a_check_that_raises_and_places_that_cant_be_used_fail_with_their_words(
+        account_places, monkeypatch):
+    from moxi.terminal import pasted_line
+
+    from moxi_browsers.places import NoAccount
+
+    monkeypatch.setattr(doctor, "of_account", lambda: account_places)
+    monkeypatch.setattr("moxi_browsers.settings.read_at",
+                        lambda places: SimpleNamespace(profiles=[]))
+
+    def broken(places, policy):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(doctor, "CHECKS", (("one", broken),))
+    [row] = doctor.rows()
+    assert (row.name, row.state, row.detail) == ("one", "fail", "the check failed: broken")
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "This check stopped on an error, so what it checks is not known",
+        "Run the check again, and report the error the detail names if it comes back",
+        pasted_line(["moxi", "doctor", "browsers"]))
+
+    def no_account():
+        raise NoAccount("no home folder", "set HOME")
+
+    monkeypatch.setattr(doctor, "of_account", no_account)
+    [row] = doctor.rows()
+    assert (row.name, row.state, row.detail, row.fix) == ("places", "fail", "no home folder",
+                                                          "set HOME")
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Browsers can't use this account's folders, so it can't read its profiles", None, None)
 
 
 def test_an_agents_open_for_the_person_is_withheld_with_the_command(run, account_places,

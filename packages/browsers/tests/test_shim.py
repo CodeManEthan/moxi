@@ -383,6 +383,10 @@ def test_the_doctor_row_says_whether_the_shims_are_first_on_path(verb, account_p
     row = doctor.check_shim(account_places, policy)
     assert row.state == "warn" and "isn't first" in row.detail
     shims = shim.shims_dir(account_places)
+    where, line = shim.path_lines(shims)[0]
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "The shims' folder isn't first on this process's PATH, so the shims check nothing "
+        f"here", f"Add this line to {where}, then start a new shell: {line}", None)
     monkeypatch.setenv("PATH", os.pathsep.join([str(shims), os.environ["PATH"]]))
     assert doctor.check_shim(account_places, policy).state == "ok"
 
@@ -399,6 +403,30 @@ def test_the_doctor_row_finds_no_program_in_the_cwd(verb, account_places,
     row = doctor.check_shim(account_places, policy)
     assert row.state == "warn" and "no program past the shim folder for playwright-cli" in (
         row.detail)
+    from moxi.terminal import pasted_line
+
+    from moxi_browsers import requests
+
+    again = pasted_line(["moxi", "browsers", "shim"])
+    gone = "; writing them again removes each shim whose program has gone"
+    monkeypatch.setattr(requests, "reach", lambda: (False, "why"))
+    row = doctor.check_shim(account_places, policy)
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A shim finds no browser program to run past its folder",
+        f"Write the shims again with {again}: {doctor.PERSON_RUNS}{gone}", None)
+    monkeypatch.setattr(requests, "reach", lambda: (True, "why"))
+    row = doctor.check_shim(account_places, policy)
+    assert (row.fix_words, row.fix_command) == (
+        f"Write the shims again: {doctor.PERSON_RUNS}; {doctor.AGENT_ASKS}{gone}", again)
+    monkeypatch.setattr(shim, "current", lambda path: False)
+    assert doctor.check_shim(account_places, policy).problem == (
+        "Some shims find no program to run past their folder, and some no longer run this "
+        "install's Moxi")
+    monkeypatch.setattr(shim, "real_program", lambda name, shim_dir: "/bin/true")
+    row = doctor.check_shim(account_places, policy)
+    assert (row.problem, row.fix_words) == (
+        "A shim no longer runs this install's Moxi",
+        f"Write the shims again: {doctor.PERSON_RUNS}; {doctor.AGENT_ASKS}")
 
 
 # --- a real shim file -------------------------------------------------------------------------

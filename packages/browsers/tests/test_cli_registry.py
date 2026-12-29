@@ -211,7 +211,16 @@ def test_the_commands_refusals_and_rows_name_are_verbs():
 def test_doctor_rows_of_the_registry(run, account_places, store, make_store,
                                      monkeypatch):
     add(run, store)
-    assert doctor.check_places(account_places, None).state == "warn"
+    row = doctor.check_places(account_places, None)
+    assert row.state == "warn"
+    moved = places.moved(account_places)
+    unset = ", ".join(places.dir_variables())
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "This process's environment moves one of browsers' folders, so its acts and opens "
+        "are refused" if len(moved) == 1 else "This process's environment moves some of "
+        "browsers' folders, so its acts and opens are refused",
+        f"Unset the folder variables ({unset}) and run again: browsers doesn't use moved "
+        "folders in this version, and unsetting them moves no data", None)
     monkeypatch.setattr(doctor, "moved", lambda found: places.moved(found, found.env))
     found = {row.name: row for row in (check(account_places, policy(account_places))
                                        for _, check in doctor.CHECKS) if row is not None}
@@ -223,4 +232,83 @@ def test_doctor_rows_of_the_registry(run, account_places, store, make_store,
     assert doctor.check_profiles(account_places, policy(account_places)).state == "fail"
     row = doctor.check_stores(account_places, policy(account_places))
     assert row.state == "warn" and str(loose) in row.detail
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "A browser store holds a sign-in, but no profile registers it", "Remove a copy you "
+        "made of a signed-in store, or leave a store of your own as it is: a copy is never "
+        "registered", None)
+    make_store(own_store(account_places).parent / "copy-2", {"Default": ["6"]})
+    assert doctor.check_stores(account_places, policy(account_places)).problem == (
+        "Some browser stores hold a sign-in, but no profile registers them")
     assert "terminal of their own" in doctor.NO_TERMINAL
+
+
+def test_the_doctors_profiles_row_names_each_kind_of_fault(run, account_places, store,
+                                                          make_store, monkeypatch):
+    import shutil
+
+    from moxi.terminal import pasted_line
+
+    other = make_store(account_places.home / "stores" / "home", {"Default": ["222"]})
+    assert add(run, store)[0] == 0 and add(run, other, name="home")[0] == 0
+    monkeypatch.setattr(engines, "binary", lambda engine, policy, places: "/bin/chrome")
+
+    def parts():
+        row = doctor.check_profiles(account_places, policy(account_places))
+        return row.state, row.problem, row.fix_words, row.fix_command, row.fix
+
+    assert parts()[0] == "ok"
+    runs = doctor.PERSON_RUNS
+
+    def accept(*names):
+        return "; ".join(pasted_line(["moxi", "browsers", "clear", name, "--signed-in-by-hand"])
+                         for name in names)
+
+    def missing_binary(engine, policy, places):
+        raise engines.EngineError("Chrome isn't installed", "install it")
+
+    monkeypatch.setattr(engines, "binary", missing_binary)
+    assert parts() == ("warn", "Some profiles' browser programs can't be found or used, so "
+                       "they can't be opened", None, None, "install it")
+    shutil.rmtree(other)
+    missing = "Open home yourself once and sign in by hand"
+    assert parts() == ("warn", "Some profiles have an empty or missing store and no browser "
+                       "program found", missing, None, "install it")
+    monkeypatch.setattr(engines, "binary", lambda engine, policy, places: "/bin/chrome")
+    assert parts() == ("warn", "A profile's browser store is empty or missing, so it holds no "
+                       "sign-in yet", missing, None, missing)
+    real = stores.copy_check
+    monkeypatch.setattr(stores, "copy_check", lambda store_dir, **more: stores.Check(
+        real(store_dir, **more).read, (), ("a store can't be read",)))
+    compare = "Make the store the detail names readable, so the copy check can compare it"
+    assert parts() == ("warn", "Some profiles have an empty or missing store and an "
+                       "incomplete copy check", f"{missing}; m{compare[1:]}", None,
+                       f"{missing}; m{compare[1:]}")
+    monkeypatch.setattr(engines, "binary", missing_binary)
+    assert parts() == ("warn", "Some profiles have an empty or missing store, an incomplete "
+                       "copy check and no browser program found", f"{missing}; m{compare[1:]}",
+                       None, "install it")
+    monkeypatch.setattr(engines, "binary", lambda engine, policy, places: "/bin/chrome")
+    monkeypatch.setattr(stores, "copy_check", real)
+    make_store(other, {"Default": ["333"]})
+    make_store(store, {"Default": [], "Profile 1": []})
+    copy = ("Register a store you signed in to by hand in its place, or, for an account you "
+            f"did sign in to by hand, accept it: {accept('work')}: {runs}")
+    assert parts()[:4] == ("fail", "A profile's store looks like a copy of a signed-in store, "
+                           "so it can't be opened", copy, None)
+    stores.accounts_path(account_places, "work").parent.mkdir(parents=True, exist_ok=True)
+    stores.accounts_path(account_places, "work").write_text("[", encoding="utf-8")
+    accepted = ("Restore or mend the accepted-accounts file the detail names, or move it "
+                f"aside and accept the accounts again: {accept('work')}: {runs}")
+    assert parts()[:4] == ("fail", "A profile's list of the accounts you accepted by hand "
+                           "can't be read, so it can't be opened", accepted, None)
+    shutil.rmtree(other)
+    other.write_text("", encoding="utf-8")
+    unreadable = ("Make the store readable again, as the detail says, or register a store "
+                  "you signed in to by hand in its place")
+    assert parts()[:4] == ("fail", "Some profiles can't be opened, for more than one reason",
+                           f"{accepted}; m{unreadable[1:]}", None)
+    stores.accounts_path(account_places, "work").unlink()
+    shutil.rmtree(store)
+    make_store(store, {"Default": ["111"]})
+    assert parts()[:4] == ("fail", "A profile's browser store can't be read, so it can't be "
+                           "opened", unreadable, None)

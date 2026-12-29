@@ -500,14 +500,83 @@ def test_the_doctors_open_row_names_a_guard_that_is_off(account_places, all_read
     assert doctor.check_open(account_places, on).state == "ok"
 
 
-def test_the_doctors_network_row(run, account_places, added):
+def _record_words(*names) -> str:
+    from moxi.terminal import pasted_line
+
+    lines = "; ".join(f"{pasted_line(['moxi', 'browsers', 'record-network', name])} --label "
+                      "LABEL" for name in names)
+    return ("ecord the network this computer is on now, giving it a name in place of LABEL: "
+            f"{lines}; {'the record' if len(names) == 1 else 'each record'}: "
+            f"{doctor.PERSON_RUNS}")
+
+
+VPN_WORDS = ("Turn off a VPN or exit node that carries all traffic while agents use a "
+             "profile; a router that hasn't answered lately is asked again at the next open")
+
+
+def test_the_doctors_network_row(run, account_places, added, make_store, monkeypatch):
+    from moxi.terminal import pasted_line
+
+    def parts():
+        row = doctor.check_network(account_places, settings.read_at(account_places))
+        return row.state, row.problem, row.fix_words, row.fix_command
+
     policy = settings.read_at(account_places)
     row = doctor.check_network(account_places, policy)
     assert row.state == "warn" and "no recorded network" in row.detail
+    assert parts() == ("warn", "A profile doesn't record the network this computer is on, so "
+                       "agents can't open it for the web", "R" + _record_words("work"), None)
     assert run("record-network", "work", "--label", "home")[0] == 0
     row = doctor.check_network(account_places, settings.read_at(account_places))
     assert row.state == "ok" and row.detail.startswith("work on home")
+    run.readers["now"] = at(OFFICE)
+    assert parts()[1:] == ("A profile doesn't record the network this computer is on, so "
+                           "agents can't open it for the web", "R" + _record_words("work"),
+                           None)
     run.readers["now"] = Fake({"ipv4": [(7, "")]})
     row = doctor.check_network(account_places, settings.read_at(account_places))
     assert row.state == "warn" and "can't be recorded" in row.detail
     assert "VPN" in row.fix
+    told = ("warn", "This computer's network can't be told apart, so agents can't open "
+            "profiles for the web", VPN_WORDS, None)
+    assert parts() == told
+    run.readers["now"] = Fake({"ipv4": [(2, "192.168.1.1")]})
+    assert parts() == told
+    run.readers["now"] = Fake({})
+    assert parts() == ("warn", "This computer has no web route, so the network it is on "
+                       "can't be told", "Connect this computer to a network, then check again",
+                       None)
+    run.readers["now"] = Fake({"ipv4": OSError("refused")})
+    assert parts() == ("warn", "This computer's network can't be read, so agents can't open "
+                       "profiles for the web", None, None)
+    run.readers["now"] = at(HOME)
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId("f" * 32))
+    assert parts() == ("warn", "A profile doesn't list this computer among its machines, so "
+                       "agents can't open it here", "Print this computer's id, then add it to "
+                       "the machines of work in browsers' config",
+                       pasted_line(["moxi", "browsers", "show", "work", "--machine-id"]))
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId("", "no id file"))
+    assert parts() == ("warn", "This computer's id can't be read, so agents can't open a "
+                       "profile here", "Make this computer's id readable, as the detail says, "
+                       "then add it to each profile's machines in browsers' config", None)
+    monkeypatch.setattr(machine, "read", lambda **_: machine.MachineId(MACHINE_ID))
+    other = make_store(account_places.home / "stores" / "other", {"Default": ["222"]})
+    assert run("add", "other", "--dir", other, "--engine", "chrome", "--site",
+               "example.com")[0] == 0
+    run.readers["now"] = Fake({"ipv4": [(7, "")]})
+    assert parts() == ("warn", "Agents can't open some profiles for the web, for more than "
+                       "one reason", "Once this computer's network can be told, r"
+                       + _record_words("other") + "; t" + VPN_WORDS[1:], None)
+    run.readers["now"] = at(HOME)
+    assert parts()[1:] == ("A profile doesn't record the network this computer is on, so "
+                           "agents can't open it for the web", "R" + _record_words("other"),
+                           None)
+    monkeypatch.setattr(machine, "granted", lambda profile, found: profile.name != "work")
+    assert parts() == ("warn", "Agents can't open some profiles here, for more than one "
+                       "reason", "Print this computer's id, then add it to the machines of "
+                       "work in browsers' config; r" + _record_words("other"), None)
+    monkeypatch.setattr(machine, "granted", lambda profile, found: False)
+    assert parts()[1:] == ("Some profiles don't list this computer among their machines, so "
+                           "agents can't open them here", "Print this computer's id, then add "
+                           "it to the machines of work and other in browsers' config",
+                           pasted_line(["moxi", "browsers", "show", "work", "--machine-id"]))
