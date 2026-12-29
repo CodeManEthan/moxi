@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Claude Code's `/relaunch` passes a terminal request to turns. Interface 21 lets the
+  launcher read that request and the command names the launcher version it needs.
 - Guard judges can use `read_only_command` to recognize commands that only read the
   paths they name and `connected_tool` to read the server and tool name of an MCP call.
 - A guard may say `cloud_carried = False` (interface 19): `cloud_guards` then leaves it

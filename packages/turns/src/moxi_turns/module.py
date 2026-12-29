@@ -35,6 +35,7 @@ read-only.
 #: Interface 18 takes the harness in `rounded_tokens` and uses it for the start estimate.
 #: Interface 19 adds `Guard.cloud_carried`: False keeps a guard out of a Claude Code
 #: cloud session altogether.
+#: Interface 21 adds `Session.relaunch_ask`, the person's standing relaunch request.
 INTERFACES = frozenset({
     2,
     3,
@@ -54,6 +55,7 @@ INTERFACES = frozenset({
     17,
     18,
     19,
+    21,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
@@ -211,6 +213,9 @@ STORES = {
     "hook-results": {"root": "state", "path": "hook-results", "kind": "dir",
                      "private": True, "retention": "128M", "rebuildable": False,
                      "lazy": True},
+    "relaunch-asks": {"root": "state", "path": "relaunch-asks", "kind": "dir",
+                      "private": True, "retention": "keep", "rebuildable": False,
+                      "lazy": True},
     "run-limit": {"root": "state", "path": "run-limit", "kind": "dir",
                   "retention": "30d", "rebuildable": False, "lazy": True},
     "reports": {"root": "state", "path": "reports.jsonl", "kind": "jsonl",

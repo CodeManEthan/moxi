@@ -106,6 +106,7 @@ from . import run_limit as turns_run_limit
 from . import tool_list as turns_tool_list
 from .fork_context import FORK_OF_ENV
 from . import protocol
+from . import relaunch_ask
 from .harness import SHELL_STOP_S, CommandRequest, Delivery, Harness, Live
 from .ledger import Reading, Turn, TurnLedger
 from .results import HOLDS, Fired, answerable
@@ -487,6 +488,7 @@ class Endpoint:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self.ledger = TurnLedger(session_id or getattr(harness, "session_id", None))
+        self._last_own_prompt_at: float | None = None
         self._ids = itertools.count(1)
         self._deliveries: dict[str, Handed] = {}
         self._settled: deque[str] = deque()
@@ -955,8 +957,7 @@ class Endpoint:
         with self._lock:
             if self._gone is not None:
                 return
-            if self.ledger.new_session(session_id):
-                self._rewrite_hello()
+            self._learn_session(session_id)
             if self.ledger.open is None:
                 self._pending_own = False
             if ready is not None:
@@ -991,8 +992,7 @@ class Endpoint:
         with self._lock:
             if self._gone is not None:
                 return None
-            if self.ledger.new_session(session_id):
-                self._rewrite_hello()
+            self._learn_session(session_id)
             if self.ledger.open is None:
                 self._pending_own = False
             if announce:
@@ -1036,7 +1036,8 @@ class Endpoint:
     def prompt(self, text: str | None = None, origin: str | None = None, *,
                delivery_id: str | None = None, opens: bool | None = None,
                api: str | None = None, hold_later: bool = False,
-               answer_loan: bool = False, passed_on: bool = True):
+               answer_loan: bool = False, passed_on: bool = True,
+               submitted_at: float | None = None, submitted_session_id: str | None = None):
         """A prompt entered (UserPromptSubmit), with its text and its origin's kind where
         the harness gives them. Returns the listeners' added context, with each hold a
         fired child opened ended and its lines in it.
@@ -1071,6 +1072,10 @@ class Endpoint:
         is_own = self._own(origin)
         with self._lock:
             d = self._deliveries.get(delivery_id) if delivery_id is not None else None
+            session_id = self.ledger.session_id
+            if (is_own and delivery_id is None and session_id is not None
+                    and submitted_session_id in (None, session_id)):
+                self._end_relaunch_ask(session_id, submitted_at)
             if opens is None:
                 opens = self.ledger.open is None
             if self.ledger.open is not None:
@@ -2020,10 +2025,61 @@ class Endpoint:
         """The adapter learned the session's id (on Claude Code the runner sends it on
         every load). True when it changed; `hello.json` follows it."""
         with self._lock:
-            if self._gone is not None or not self.ledger.new_session(session_id):
-                return False
-            self._rewrite_hello()
-            return True
+            return self._gone is None and self._learn_session(session_id)
+
+    def _learn_session(self, session_id: str | None) -> bool:
+        """Under the lock, move to a new id and end the previous id's relaunch request."""
+        old = self.ledger.session_id
+        if not self.ledger.new_session(session_id):
+            return False
+        if old is not None:
+            relaunch_ask.end(self.layout.state_dir(self.env), old)
+            self._last_own_prompt_at = None
+        self._rewrite_hello()
+        return True
+
+    def _end_relaunch_ask(self, session_id: str, submitted_at: float | None) -> None:
+        """Under the lock, a late report of an earlier prompt leaves a newer ask alone."""
+        at = time.time() if submitted_at is None else submitted_at
+        last = self._last_own_prompt_at
+        self._last_own_prompt_at = at if last is None else max(last, at)
+        state_dir = self.layout.state_dir(self.env)
+        asked_at = relaunch_ask.standing(state_dir, session_id)
+        if asked_at is not None and asked_at <= at:
+            relaunch_ask.end(state_dir, session_id)
+
+    def relaunch_asked_at(self, session_id: str) -> float | None:
+        """Read the standing request for the endpoint's current session id."""
+        with self._lock:
+            if self._gone is not None or session_id != self.ledger.session_id:
+                return None
+            return relaunch_ask.standing(self.layout.state_dir(self.env), session_id)
+
+    def request_relaunch(self, session_id: str, *, asked_at: float,
+                         prompt_agent: bool) -> str | None:
+        """Record the Claude runner's request. Return a reason if it was not taken."""
+        with self._lock:
+            if self._gone is not None or session_id != self.ledger.session_id:
+                return "the session changed or ended"
+            last = self._last_own_prompt_at
+            if last is not None and last >= asked_at:
+                return "you sent a line of your own after the command"
+            state_dir = self.layout.state_dir(self.env)
+            standing = relaunch_ask.standing(state_dir, session_id)
+            if standing is not None and standing > asked_at:
+                return "a newer request is already standing"
+            try:
+                relaunch_ask.record(state_dir, session_id, at=asked_at)
+            except OSError as exc:
+                log.warning("the relaunch request could not be kept: %s", exc)
+                return "turns could not keep the request on disk"
+            should_prompt = prompt_agent and not any(
+                d.spec.by == turns_config.MODULE and d.spec.text == relaunch_ask.PROMPT
+                and d.state in (_QUEUED, _INFLIGHT, _STEERING)
+                for d in self._deliveries.values())
+        if should_prompt:
+            self._steer_else_deliver(relaunch_ask.PROMPT, by=turns_config.MODULE)
+        return None
 
     def entering(self, delivery_id: str) -> str | None:
         """A delivery is about to take effect: an only-if-idle one is re-checked against
