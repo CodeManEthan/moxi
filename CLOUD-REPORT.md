@@ -191,7 +191,7 @@ no slice was built before this one.
 - Runs longer than 10 min were started detached with their output in logs under
   `/home/checker`, and waited on.
 
-**Times (UTC).** First command 12:42:58. The slice's commit was pushed at 13:19:32; the last push, of this report, follows 14:02:57, when this line was written. Of about 93 minutes of wall time, about 75 were test and check runs: the new browser file's first runs and its five repeats 24 min, the launcher's suite 10 min, its browser suite 33 min, the checks, the build and the Node tests 8 min.
+**Times (UTC).** First command 12:42:58. The slice's commit was pushed at 13:19:32; the last push, of this report, follows 14:02:57, when this line was written. Of about 80 minutes of wall time, about 65 were test and check runs: the new browser file's first runs and its five repeats 19 min, the launcher's suite 10 min, its browser suite 33 min, the checks, the build and the Node tests 8 min (figures rounded; the runs did not overlap).
 
 **Tokens.** Taken at 14:02:57 UTC from this session's transcript (the newest `.jsonl` under `/root/.claude/projects`), each assistant message counted once by its id: input_tokens 142, cache_read_input_tokens 12869571, cache_creation_input_tokens 216711, output_tokens 60338, requests 75. The requests after that moment are not in it.
 
