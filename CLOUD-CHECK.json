@@ -1,0 +1,24 @@
+{
+  "tip": "0e2434782431d4730df519f507e6a509c4792ec4",
+  "base": "236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "command": "uv run --locked moxi-dev check --base 236aa494cafedd43f5c8199bbb1876299e8bec41",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "services": 1
+  },
+  "duration_s": 2843,
+  "failure_text": {
+    "tests/test_browser_home_title.py::test_the_title_is_the_name_a_press_gives_and_its_popup_holds_the_editor[24-hour]": ">       expect(title(piece)).to_have_accessible_name(f\"Title: {work_dir.name}-kept\")\nE       AssertionError: Locator expected to have accessible name\nE       Actual value: Title: 20261230-0232-fresh-28 \nE       Call log:\nE         - Expect \"to_have_accessible_name\" locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \")) with timeout 20000ms\nE         - waiting for locator(\"#moxi-panel > moxi-ui-page moxi-ui-home .spot moxi-launcher-prompt\").get_by_role(\"button\", name=re.compile(r\"^Title: \"))\nE           43 \u00d7 locator resolved to <button type=\"button\" class=\"tface\" aria-expanded=\"false\" aria-haspopup=\"dialog\" aria-label=\"Title: 20261230-0232-fresh-28\">\u2026</button>\nE              - unexpected value \"Title: 20261230-0232-fresh-28\"\nE       \nE       Aria snapshot:\nE       - 'button \"Title: 20261230-0232-fresh-28\"': 20261230-0232-fresh-28\n\ntests/test_browser_home_title.py:151: AssertionError\n=============================== warnings summary ===============================\ntests/test_relaunch.py::test_env"
+  },
+  "notes": "launcher: 1 browser test failed in the suite (title still showed the old name after save) and passed when rerun alone; services passed. git 2.43.0 (git-core PPA blocked by the proxy); Chromium 1243 symlinked as 1248."
+}
