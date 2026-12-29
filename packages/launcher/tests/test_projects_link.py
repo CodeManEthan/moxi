@@ -178,8 +178,8 @@ def test_confirmed_settings_are_written_even_when_they_match_defaults(
 
     assert f"{LEAD} is warned at 30% (seat {LEAD})." in warning
     assert note in restart
-    assert "a session running now keeps what it started with" in restart
-    assert restart.endswith("Start it by its name under Agents to use them.")
+    assert restart.endswith("a session running now keeps what it started with.")
+    assert "under Agents" not in warning + restart
     found = presets.read()
     assert found.seats[LEAD].values == {
         "identity": LEAD, "project": "orchard", "warn_at": "30%", **restart_rows,
@@ -309,7 +309,8 @@ def test_a_terminal_offers_settings_a_seat_launch_uses(
     assert f"May {LEAD} write a handoff" in out.getvalue()
     err = capsys.readouterr().err
     assert f"{LEAD} is warned at 30%" in err
-    assert "Start it by its name under Agents to use them." in err
+    assert "a session running now keeps what it started with." in err
+    assert "under Agents" not in err
 
     start = presets.resolve(presets.Request(seat=LEAD))
     assert start.preset_name == LEAD and start.project_key == "orchard"

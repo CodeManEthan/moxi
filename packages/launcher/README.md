@@ -2020,8 +2020,10 @@ Turning on self-restart runs the lead in a slot, so the question appears only wh
 that launch can use a slot and restart. Without a terminal, the add prints a command
 you can run later.
 
-To use the settings on the lead's next start, pick its name under Agents or run
-`moxi launcher run --seat NAME`. If you type the lead with `--identity`, the launcher
+To use the settings on the lead's next start, pick its project on Home or press
+`Start a session` on the project's page: the box then starts the lead from its seat,
+named on `Seat preset`. Its name under Agents and `moxi launcher run --seat NAME` start
+it from the seat too. If you type the lead with `--identity`, the launcher
 starts it as typed and points you to `--seat`. A running session and its relaunch
 keep the settings it started with.
 
@@ -5235,8 +5237,16 @@ is applied and as launches start and end. A preset with a problem at level `erro
 a palette fills the screen, with `Close`. While a seat is applied a line under the box
 names it and says where it runs (`Seat ui-lead · running in slot 3 · Open`), that a
 session the launcher did not start holds its name (with `Open` to that session where the
-roster names it), or `not running`. A preset applies only when it is picked: picking a project on the line applies none and takes off
-a project preset picked before (a seat stays), and Home opens with none. A preset that
+roster names it), or `not running`. A project preset applies only when it is picked, and
+picking a project on the line takes off one picked before. A project on the line fills the
+comms name from its last launch, or with its lead's name when no launch there bound one.
+When that name is a seat's, the box applies that seat, as the name's own address does,
+whether the project was just picked or Home opened on the one used last: the seat shows on
+`Seat preset` and on the line under the box, and the line stays on the project. `No seat
+preset` takes it off, and that project applies none again until you pick another place.
+Another project picked takes it off too and applies its own. A seat you picked in the
+palette stays through any place picked. A project whose last launch was another agent's
+fills that agent's name, and applies no seat unless that name is one's. A preset that
 names a place, `Scratch` among them, moves the line there. The chip in the box sets the
 harness, the model and the effort; it, and each harness in its menu, is led by ui's
 harness mark. The button names where the launch runs, and its caret
@@ -5286,7 +5296,8 @@ where it started, or why it failed or was refused. A terminal launch is not run:
 command is copied for you to paste. A `Sessions page` launch is handed to a job too.
 
 An address opens the same box on one thing and applies no preset, unless it names a
-seat's comms name or a preset. It sends nothing: only a press of the button does.
+seat's comms name, a preset, or a project that fills a seat's comms name, as a project
+picked on the line does. It sends nothing: only a press of the button does.
 `/m/ui/box/resume/<session id>` names one past session: the text in the box is the brief
 a press sends, and the button resumes that session. A line at the top of the box names
 the session: its harness, where it ran, its comms name, its place and when it last ran,
@@ -5897,8 +5908,8 @@ shows:
   in All agents`.
 - `Launch`: the project presets that name the project, by name, in the order Home's
   Project palette lists them (`presets atlas-api, atlas-api-review`; `preset atlas-api`
-  for one), or `no preset`. None of them is what a launch there applies: a preset applies
-  only when it is picked on Home. Then when a launch there was last made (`last launched
+  for one), or `no preset`. None of them is what a launch there applies: a project preset
+  applies only when it is picked on Home. Then when a launch there was last made (`last launched
   today 18:45`), and how a launch there names its session, from the project's own
   template (`names sessions like atlas-api-own, its own template`) or the one for every
   project. The row only shows them: presets are set in the presets file and the template

@@ -28,8 +28,9 @@
 // A new inbox folder's slug is the date and the box's first three words, so a line under the
 // box, `Inbox notes makes inbox/<slug> at launch`, follows the box as it is typed in. An
 // agent home a launch running now holds keeps the button a launch, with a line under the box,
-// `Agent <key> running in slot 3 · Open`. A pick sets the place only: an agent home applies
-// no seat, and the `Seat preset` trigger shows what it showed before.
+// `Agent <key> running in slot 3 · Open`. A pick sets the place, and the place's last launch
+// fills the comms name: where that name is a seat's (`lineSeat`), the box applies that seat,
+// as the name's own address does, and the line stays on the place picked.
 //
 // The chip reads `/api/catalog` and `/api/form`: its face is ui's mark of the harness, then
 // the harness, the model and the effort the form is filled with, until one is set in its
@@ -65,8 +66,14 @@
 // while a project preset is applied and the button names the name its launch takes, the
 // Names line under the box names its names in order. On a narrow page a palette fills the
 // screen, with its title and `Close`. A preset picked moves the line to the place it names. A
-// place picked on the line applies no preset: a project picked takes a project preset off,
-// while a seat applied stays. The form is read for the applied preset, so its values are
+// project picked on the line takes a project preset off, while a seat picked in its palette
+// stays. Once a project on the line has filled the comms name (one just picked, the one Home
+// opened on, or a project address's), and that name is a seat's, the seat is applied and
+// shows on the `Seat preset` trigger and the seat line; the line stays on the project.
+// `No seat preset` takes it off, and that project applies none again until another place is
+// picked; another project picked takes it off too. A project whose last launch bound another
+// agent's name fills that name, and applies a seat only where that name is one's. The form is
+// read for the applied preset, so its values are
 // what the panel and the Changed line count from, and read again with no preset for the
 // user's usual values: the permission rows the preset sets off those are named on a dim
 // line under the box. While a seat is applied, a line under the box names it and says
@@ -81,7 +88,8 @@
 // old.
 //
 // An address under Home opens the box in one state, and applies no preset unless it names
-// a seat's comms name, a seat that sets none, or a preset. The piece reads
+// a seat's comms name, a seat that sets none, a preset, or a project that fills a seat's
+// comms name. The piece reads
 // the path when it connects: `resume` is the box on that one past session, its text the
 // brief a press sends (empty until it is typed, which sends no first turn), and the button
 // resumes it where it ran, with no caret and nothing sent until the press; `name` fills
@@ -90,7 +98,7 @@
 // no seat's identity but the name of a seat that sets none (`unnamedSeatOf`), opens that
 // seat and fills the comms name too, and where it is no seat's but a project of kind
 // `agent` has that key, puts the line on that project beside the name; `project` puts
-// the line on that project; `seat` puts that seat preset and its place on, by the
+// the line on that project, which applies a seat as a project picked does; `seat` puts that seat preset and its place on, by the
 // preset's own name, a seat that sets no identity filling its name as the comms name;
 // `preset` puts that project preset and its place on, and the name after its `:`, if
 // any, fills the comms name once, else the launch takes the project's next free name. A
@@ -564,6 +572,7 @@ import {
   fileProblems,
   found,
   lastQuery,
+  lineSeat,
   moved,
   nameWords,
   namesLine,
@@ -1730,6 +1739,20 @@ export class LauncherPrompt extends LitElement {
   /** The form read with no preset for the form's harness; null while it is the form. */
   #base: Form | null = null;
   #presetsRead = false;
+  #presetsAsked = 0;
+  /** The latest presets read that has answered, whatever it said. */
+  #presetsAnswered = 0;
+  /** The presets read needed to look for the seat of a project on the line. */
+  #linePresetsAsked = 0;
+  /** Whether the place on the line has filled since its seat was last looked for
+   * (`#applyLineSeat`). */
+  #lineFilled = false;
+  /** The key of the project whose filled comms name applied the seat applied now; null
+   * while no seat is applied that way. */
+  #lineKey: string | null = null;
+  /** The key of the project a seat was taken off on by hand, which applies none again
+   * until another place is picked; null for none. */
+  #lineOff: string | null = null;
   /** The preset a row's `Launch` picked, launched once the reads under way at the press end;
    * null for none. */
   #launchOnce: Choice | null = null;
@@ -1849,9 +1872,8 @@ export class LauncherPrompt extends LitElement {
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
     this.#address = boxAddress(location.pathname);
-    // A project address sets the place before the read returns, so the one opened on is
-    // that project, and no preset is applied. A name address leaves the place to the read,
-    // or to the seat it names.
+    // A project address sets the place before the read returns. The project's filled name
+    // can then apply its seat. A name address takes the place from the read or its seat.
     if (this.#address?.state === "project") this.pick = { kind: "project", key: this.#address.id };
     void this.#open();
     void this.#readCatalog();
@@ -2317,6 +2339,7 @@ export class LauncherPrompt extends LitElement {
   #readLast(query: string | null): void {
     const asked = (this.#lastAsked += 1);
     this.#lastQuery = query;
+    this.#lineFilled = false;
     // A resume address's box is the brief, and an earlier launch's address sends that
     // launch's own request, so nothing fills from the last launch.
     if (this.#onPast) {
@@ -2374,6 +2397,23 @@ export class LauncherPrompt extends LitElement {
     this.last = last;
     this.#waiting = null;
     this.#fillHarness = "";
+    this.#lineFilled = true;
+    this.#applyLineSeat();
+  }
+
+  /** Applies the seat whose comms name the project on the line has filled (`lineSeat`),
+   * once the fill and the presets read for that pick have answered. The line stays on
+   * the project. The box beside a sheet address applies none. */
+  #applyLineSeat(): void {
+    if (!this.#lineFilled || this.#presetsAnswered < this.#linePresetsAsked) return;
+    this.#lineFilled = false;
+    if (isSheetAddress(this.#address) || this.pick?.kind !== "project") return;
+    const seat = lineSeat(this.presets, this.preset, this.pick, this.filled, this.#lineOff);
+    if (seat === null) return;
+    const key = this.pick.key;
+    this.#apply({ kind: "seat", name: seat.name });
+    this.#lineKey = key;
+    this.requestUpdate();
   }
 
   /** The rows the user set here, which nothing fills over. */
@@ -2411,13 +2451,16 @@ export class LauncherPrompt extends LitElement {
     if (names.some((name) => Object.hasOwn(this.filled, name))) this.filled = withoutFill(this.filled, ...names);
   }
 
-  /** Reads the presets and their problems; a read that fails leaves the ones read before. */
+  /** Reads the presets and their problems. An older answer cannot replace a newer one,
+   * and a read that fails leaves the presets read before. */
   async #readPresets(): Promise<void> {
     const mine = this.#opened;
+    const asked = (this.#presetsAsked += 1);
     const answer = await api("launcher", "api/presets");
     const read = answer.status === 200 ? parsePresets(answer.data) : null;
-    if (mine !== this.#opened) return;
+    if (mine !== this.#opened || asked < this.#presetsAnswered) return;
     this.#presetsWhy = presetsWhy(answer.status, read);
+    this.#presetsAnswered = asked;
     if (read !== null && read.state === "up") {
       this.#presetsRead = true;
       this.presets = read.presets;
@@ -2425,6 +2468,7 @@ export class LauncherPrompt extends LitElement {
       this.childPresets = read.children ?? [];
       this.defaultChildren = read.defaultChildren ?? [];
     }
+    this.#applyLineSeat();
     this.#followAddress();
     this.#followSheet();
     this.requestUpdate();
@@ -2508,6 +2552,7 @@ export class LauncherPrompt extends LitElement {
    * the defaults' shows; values set in the panel stay. */
   #apply(choice: Choice): void {
     if (sameChoice(choice, this.preset)) return;
+    this.#lineKey = null;
     const wasProject = this.preset.kind === "project";
     this.preset = choice;
     this.relabel = null;
@@ -2527,6 +2572,7 @@ export class LauncherPrompt extends LitElement {
   /** Reads the places and sets the line, once for each time the piece is connected. */
   async #open(): Promise<void> {
     const mine = (this.#opened += 1);
+    this.#linePresetsAsked = this.#presetsAsked + 1;
     const [where] = await Promise.all([openWhere(api, installed(PROJECTS)), this.#readPresets(), this.#readRunning(),
                                        this.#readAgentNames()]);
     if (mine !== this.#opened) return;
@@ -2544,8 +2590,8 @@ export class LauncherPrompt extends LitElement {
     }
     // A resume address sets its own place once that one session is read, and applies no
     // preset. A place the user picked while the read was under way stands, as does a
-    // project address's place, set before this read. The one opened on applies no preset,
-    // as a place picked applies none.
+    // project address's place, set before this read. A project on the line can apply the
+    // seat of the comms name it fills.
     if (this.#address?.state === "resume") {
       await this.#takeResume(mine);
       return;
@@ -2757,15 +2803,26 @@ export class LauncherPrompt extends LitElement {
     return tabRows(rows, this.placeTab, this.finding, this.pick ?? { kind: "choose" }, this.#home);
   }
 
-  /** Takes a pick, with the preset it applies, closes the menu and puts the caret back in
-   * the box. */
+  /** Takes a pick, with the preset it leaves applied, closes the menu and puts the caret
+   * back in the box. Another place than the project a seat was taken off on lets a project
+   * apply its seat again. */
   #choose(pick: Pick): void {
     this.#touched = true;
     this.#launchOnce = null;
     this.relabel = null;
     this.pick = pick;
     this.menu = "";
-    this.#apply(afterPick(this.preset, pick));
+    if (pick.kind !== "project" || pick.key !== this.#lineOff) this.#lineOff = null;
+    this.#apply(afterPick(this.preset, pick, this.#lineKey));
+    if (pick.kind === "project" && this.preset.kind === "" && pick.key !== this.#lineOff
+        && !isSheetAddress(this.#address)) {
+      // The same project keeps its fill, so look for its seat again without refilling.
+      if (lastQuery(this.preset, pick) === this.#lastQuery && Object.hasOwn(this.filled, "identity")) {
+        this.#lineFilled = true;
+      }
+      this.#linePresetsAsked = this.#presetsAsked + 1;
+      void this.#readPresets();
+    }
     void this.updateComplete.then(() => this.#box()?.focus());
   }
 
@@ -2787,11 +2844,16 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Applies a preset picked in a palette, or none, and moves the line to the place it names.
-   * The one already applied, picked again, lets go of a cleared handoff too. */
+   * The one already applied, picked again, lets go of a cleared handoff too, and is from
+   * then a seat picked by hand. A seat taken off on a project stays off there. */
   #pickPreset(choice: Choice): void {
     this.#touched = true;
     this.menu = "";
     this.#launchOnce = null;
+    if (this.preset.kind === "seat" && choice.kind === "") {
+      this.#lineOff = this.pick?.kind === "project" ? this.pick.key : null;
+    }
+    this.#lineKey = null;
     this.#putPreset(choice);
     void this.updateComplete.then(() => this.#box()?.focus());
   }
@@ -5123,14 +5185,15 @@ export class LauncherPrompt extends LitElement {
   }
 
   /** Whether the button can start a launch: a place, the form for the applied preset, a
-   * listing, and the last launch read and filled from are there. Set to Cloud, a place and
+   * listing, and the last launch read and filled from are there, and the seat of a name it
+   * filled has been looked for. Set to Cloud, a place and
    * the listing are enough, since a cloud start sends neither the form nor the fill, once
    * the Notes line, where there is one, has read its choices. */
   get #able(): boolean {
     if (this.#cloud) return this.ready && !this.#notesReading;
     if (this.#onAddressPreset && (this.#formIn || this.#form?.form_version === undefined)) return false;
     return this.ready && this.fields.length > 0 && this.targets !== null && sameChoice(this.#formChoice, this.preset)
-      && this.#lastRead && this.#waiting === null;
+      && this.#lastRead && this.#waiting === null && !this.#lineFilled;
   }
 
   /** Whether the preset named by the address is still the preset in the box. */
