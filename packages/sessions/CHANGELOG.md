@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- On a paired phone, the Sessions page that names no session says `No agent is waiting on
+  you.` once turns has answered that no request is open, and `Can't read what is waiting
+  on you right now.` when that read fails; before an answer it says nothing, and the desk
+  is unchanged. The page announces `phone_needs`, `["turns"]`: it is a page a paired phone
+  reads, and its phone screen is made of turns' reads and acts. A browser UI shell that
+  doesn't read the field shows the page as before.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.

@@ -75,11 +75,14 @@ export class SessionsPage extends LitElement {
       : nothing;
     if (gateway()) {
       // On a phone only turns' waiting list and live chat are drawn; every sessions
-      // read behind the list and the stored transcript is desk-only.
+      // read behind the list and the stored transcript is desk-only. Where the page
+      // names no session and the list has no card, a line says that no agent waits, or
+      // that turns' read of the requests failed; before turns answers there is none.
       const chat = route.view === "session" && installed("turns")
         ? html`<moxi-sessions-chat .session=${route.target.session} .harness=${route.target.harness}></moxi-sessions-chat>`
         : nothing;
-      return html`${waiting}${chat}`;
+      const line = route.view === "session" ? null : this.#asks?.emptyLine ?? null;
+      return html`${waiting}${line !== null ? html`<p data-line="waiting">${line}</p>` : nothing}${chat}`;
     }
     const asks = this.#asks?.rows ?? null;
     const sessions = this.#asks?.deskSessions ?? null;

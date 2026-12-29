@@ -2,7 +2,7 @@ import { api, subscribe } from "/m/ui/client.js";
 
 import { parseInteractions, parseLiveSessions } from "./acp-model.ts";
 import type { Interaction, LiveSession } from "./acp-model.ts";
-import { askKey, waitingAsks, waitingCards } from "./asks.ts";
+import { askKey, phoneWaitingLine, waitingAsks, waitingCards } from "./asks.ts";
 import type { AskCard, WaitingAsk } from "./asks.ts";
 import { LIVE_PATH, LIVE_TOPIC, liveRead, parseLive } from "./live.ts";
 import type { LiveRead } from "./live.ts";
@@ -14,9 +14,11 @@ export interface DeskSessions {
 }
 
 /** One snapshot for the waiting cards and desk rows. Topic values win over
- * older reads. Ask IDs take stale text away before the replacement read lands. */
+ * older reads. Ask IDs take stale text away before the replacement read lands.
+ * `emptyLine` is what a paired phone says with no card to draw, null at the desk. */
 export class AsksFeed {
   cards: AskCard[] = [];
+  emptyLine: string | null = null;
   rows: Map<string, WaitingAsk> = new Map();
   deskSessions: DeskSessions | null = null;
   #interactions: Interaction[] | null | undefined;
@@ -162,6 +164,7 @@ export class AsksFeed {
     clearTimeout(this.#timer);
     const sessions = this.deskSessions?.sessions ?? this.#phoneSessions;
     this.cards = waitingCards(sessions, this.#interactions ?? [], this.#records);
+    this.emptyLine = this.#desk ? null : phoneWaitingLine(this.#interactions, this.cards.length);
     if (this.#desk) {
       for (const { request, session } of this.cards) {
         if (session === null) continue;

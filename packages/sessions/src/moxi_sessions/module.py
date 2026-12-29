@@ -154,9 +154,12 @@ PAGE = "moxi_sessions.page:PAGE"
 #: page; without projects its route answers `off` and it reports nothing.
 #: `session-facts`, which draws nothing either, tells Home the name typed in the harness for
 #: each of the newest sessions, by session claim, for the rows that draw sessions.
+#: The page's `phone_needs` says it is a page for a paired phone, and lists the other
+#: modules its phone screen is made of: turns, whose reads and acts are all that screen
+#: holds.
 COMPONENTS = {
     "page": {"script": "page.js", "title": "Sessions", "contract": 1, "place": "page",
-             "group": "daily", "order": 20,
+             "group": "daily", "order": 20, "phone_needs": ["turns"],
              "doc": "The list of sessions, and one session's last turns and its subagents"},
     "window": {"script": "window.js", "title": "Session", "contract": 1, "place": "block",
                "doc": "One session's last turns, with a link that opens it in the sessions "
