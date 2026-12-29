@@ -12,6 +12,8 @@
   keys, a change of them leaves every recorded check counting.
 - The refusal for a comms message that isn't held says an older message may have been
   trimmed only where `local.retain_days` was set to a positive number.
+- `check --if-due --early` runs owed early parts locally for builds checked by CI or
+  in the cloud.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in

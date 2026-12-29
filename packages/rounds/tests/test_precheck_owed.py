@@ -315,6 +315,27 @@ def test_an_early_run_never_runs_a_heavy_part_or_the_check(build, kit, git_repo,
     assert kit.ran() == ["static:tags", "lint"]
 
 
+@pytest.mark.parametrize("parts, expected, line", [
+    (OWED, ["static:tags", "lint"], "2 early parts passed"),
+    (("tests:a",), [], "0 early parts passed (none owed)"),
+])
+def test_an_early_run_plans_parts_for_a_build_checked_in_the_cloud(
+        build, kit, parts, expected, line):
+    path, tree, _made = build
+    kit.configure(WAITS, f"scoped = {json.dumps(kit.words('check'))}",
+                  after='land = "queue"\ncheck_by = "cloud"\n')
+    kit.plan(*parts)
+
+    done = check(early=True)
+
+    assert (done.exit_code, done.commit) == (0, tree.rev())
+    assert line in done.lines[0]
+    assert kit.ran() == expected
+    assert [one["part"] for one in events(path, prechecking.RAN)] == expected
+    assert events(path, "check.ran") == []
+    assert no_places()
+
+
 def test_an_early_run_of_a_project_that_holds_nothing_runs_nothing(build, kit):
     kit.configure('precheck_before_verdict = ["static:*"]')
     kit.plan(*OWED)

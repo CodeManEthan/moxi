@@ -4620,15 +4620,17 @@ as it is in a flow that has none. Until it does, only the owed parts that a glob
 `precheck_before_verdict` matches run, and the command says how many passed, that the
 rest waits for a publishable verdict at this tip, and exits 0. A project with no
 pre-check may set it too: its check then waits, and nothing runs. `--early`, with
-`--if-due`, runs only those early parts whatever the verdict reads, and never the check;
-where `wait_for_verdict` is off or no glob is named it runs nothing. With
+`--if-due`, runs only those early parts here, including for builds checked by CI or
+in the cloud. It does so whatever the verdict reads and never runs the check.
+Where `wait_for_verdict` is off or no glob is named it runs nothing. With
 `wait_for_verdict` off, every owed part runs and `precheck_before_verdict` is not read.
 
 **The gate.** `precheck` is the command line of the pre-check's gate, with the check's
 placeholders and `{base}`. Where it is named and applies to the build, `moxi rounds
 check` runs it before the run of the repo's check takes any place in the check lock, is
-sent to a lane or pushes to CI: scoped, `--full`, by CI, `--urgent` and `--no-wait`
-alike; not for `--step`. With `--if-due` the owed parts run first (above). It reads the
+sent to a lane or pushes to CI. A queue project's check by CI or in the cloud skips
+this gate, as does `--step`. With `--if-due` the owed parts run first (above).
+The gate reads the
 settings as above, then runs the gate's command in
 the build's worktree, under `precheck_timeout_s`, with no `GIT_` variable and the parts
 recorded for the build at the tip under its merge-base and that fingerprint on stdin, one
