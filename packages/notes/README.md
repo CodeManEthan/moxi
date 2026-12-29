@@ -459,6 +459,7 @@ moxi notes export api
 | `clone` | required | a git clone of the export's private repo; notes writes its whole work tree |
 | `url` | `""` | for an export on your own git server, the HTTPS URL a session clones it from; empty means the clone's `origin` when that is HTTPS; unused for GitHub |
 | `include_binaries` | `export.include_binaries` | take binary files too |
+| `max_file_mib` | `export.max_file_mib` | the largest file the export takes, in MiB; `0` sets no limit of the row's own |
 | `exclude` | `[]` | globs under the folder to leave out, such as `designs/*/versions/**`: `**` is any run of folders, `*` and `?` stay within one name |
 | `listed` | `true` | whether the row is in the catalogue every export carries |
 
@@ -486,12 +487,17 @@ setting: notes reads it from the clone's `origin` each time.
 - **Less what is left out, each with a line.** A file a glob in `exclude` names
   (`notes/excluded`), a symbolic link (`notes/symlink`, since it can name a file outside
   the folder), a submodule (`notes/submodule`), a file over `max_mib` (`notes/too-large`),
-  a binary file unless the row takes them (`notes/binary`), a name this system can't hold
+  a file over the row's own limit (`notes/over-limit`), a binary file unless the row takes them (`notes/binary`), a name this system can't hold
   (`notes/unwritable-name`: one Windows refuses, or one that differs from another only by
   case where the file system ignores case), and a file with a secret in it (its rule).
 - **Binary files are left out by default.** A file with a NUL in its first 8,000 bytes is
   binary. `export.include_binaries` takes them for every row that doesn't say;
   `include_binaries` in a row decides for that row.
+- **A row can cap a file's size.** `max_file_mib` in a row leaves out every file larger
+  than that many MiB, so a large file added later stays out without a glob of its own.
+  `export.max_file_mib` is the limit for every row that doesn't say, and `0`, its default,
+  sets none: then `max_mib` alone decides. A file left out this way has a line and is in
+  the marker's `left_out` count, like any other.
 
 Every file is judged with notes' own judge, the `credentials` and `private-names` sets, at
 the path it has in the notes repo and against the notes repo's two allowlists, so an
@@ -586,7 +592,7 @@ A session that has an export can read its whole history, so whatever an export e
 pushed stays readable until you replace the repo. notes never rewrites that history. An
 export that takes out a file the export already held, for any reason but its deletion in
 the notes folder (a new secret found, the folder narrowed, a nested row or project added,
-`exclude` grown, binaries turned off, a file now over `max_mib`), prints
+`exclude` grown, binaries turned off, a file now over `max_mib` or the row's limit), prints
 `history: <n> files taken out now stay in <repo>'s history`, and `moxi doctor notes`
 warns on the row until its clone's `origin` is another repo. A file whose content the
 export still carries at another path, as a narrowed folder moves its notes up, isn't
@@ -800,6 +806,7 @@ at the next read.
 | `handoff.type` | `""` | the `type` in the header of a handoff a Claude app files; empty leaves it out |
 | `guard.home_paths` | `false` | the home-paths guard: tell an agent when a note it writes spells your home folder or login; off, nothing warns |
 | `export.include_binaries` | `false` | whether an export takes binary files when its row doesn't say |
+| `export.max_file_mib` | `0` | the largest file, in MiB, an export takes when its row doesn't say; `0` sets no limit of the export's own |
 | `export.after_snapshot` | `true` | after a snapshot pass that committed, export each row whose export the commit touched |
 | `export.inline_files` | `500` | the most files an export inside a cloud start judges; a row with more is given as last pushed |
 | `export.auto_land` | `true` | after each snapshot pass, land the branches cloud sessions pushed to each export's repo, a row at most once every five minutes; off, only `moxi notes export land` lands them |

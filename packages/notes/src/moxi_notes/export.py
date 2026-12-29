@@ -16,8 +16,10 @@ again and written into the row's clone.
    is installed but can't be loaded or read refuses the pass), and leaves out with a
    rule: the row's `exclude`
    globs (`notes/excluded`), symbolic links (`notes/symlink`) and submodules
-   (`notes/submodule`), files over `max_mib` (`notes/too-large`) and, unless the row
-   takes them, binary files (`notes/binary`).
+   (`notes/submodule`), files over `max_mib` (`notes/too-large`), files over the row's
+   own limit (`notes/over-limit`: the row's `max_file_mib`, else the module key
+   `export.max_file_mib`, 0 for none) and, unless the row takes them, binary files
+   (`notes/binary`).
 3. It judges what changed with notes' own judge, at each file's notes-repo path and
    against the notes repo's two allowlists. A file with a finding is left out with its
    rule, never its text. A file is not judged again while the fingerprint is the same and
@@ -48,12 +50,13 @@ step 1 to the end, so two passes of one row never overlap, runs `write`, then:
    bounded number of paths a commit, so the pass commits without a push until a commit
    finds nothing left, at most `COMMIT_PASSES` times, and only then pushes: the remote
    never holds a part of the copy under a marker that counts the whole. A pass that
-   still has paths left after that many commits ends `failed`, unpushed. That step judges each staged
-   blob at its notes-repo path (`notes/<p>` is `<folder>/<p>`, the marker at its own
-   path) unless the row's cache holds that path and blob as judged clean under the
+   still has paths left after that many commits ends `failed`, unpushed. That step
+   judges each staged blob at its notes-repo path (`notes/<p>` is `<folder>/<p>`, the
+   marker at its own path) unless the row's cache holds that path and blob as judged clean under the
    current fingerprint, so what step 3 judged is not judged twice and a hand edit in the
    clone is judged before it is pushed. It drops a blob with a finding, a binary blob the
-   row doesn't take, and any path outside `notes/` but the marker.
+   row doesn't take, a blob under `notes/` over the row's own limit, and any path outside
+   `notes/` but the marker.
 7. It gives one `Ran`: its `line` (`exported <name>: <files> files, <n> left out,
    pushed`, or `clean`, `committed, not pushed`; `export <name>: refused: <reason>` or
    `failed: <reason>`), a line per file left out, and the `history:` line when the pass
@@ -91,6 +94,8 @@ BINARY = "notes/binary"
 SYMLINK = "notes/symlink"
 SUBMODULE = "notes/submodule"
 EXCLUDED = "notes/excluded"
+#: The rule for a file over the row's own size limit.
+OVER_LIMIT = "notes/over-limit"
 #: git's binary test reads this many bytes for a NUL.
 BINARY_PROBE = 8000
 #: The most bytes of blobs read from git at once.
@@ -669,6 +674,7 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
     nested = other_dirs(row, row_dir, places, rows)
     globs = [glob_regex(g) for g in row.exclude]
     cap = judge.max_bytes(settings)
+    limit_bytes = exports.max_file_bytes(row, settings)
     left: list = []
     candidates = []
     modes = {}
@@ -683,6 +689,8 @@ def _write(row, written: Written, *, rows, places, inline, windows, fold_case) -
             left.append((e.path, SUBMODULE))
         elif e.size is not None and e.size > cap:
             left.append((e.path, judge.TOO_LARGE))
+        elif limit_bytes is not None and e.size is not None and e.size > limit_bytes:
+            left.append((e.path, OVER_LIMIT))
         else:
             candidates.append(e)
             modes[e.path] = e.mode
@@ -1273,6 +1281,7 @@ def _prepared(ctx, name: str):
     allow, problem = judge.allowlist(places.root, found.common_dir)
     take = exports.takes_binaries(row, settings)
     cap = judge.max_bytes(settings)
+    limit_bytes = exports.max_file_bytes(row, settings)
     drop: list = []
     pending = []
     prefix = NOTES + "/"
@@ -1301,6 +1310,9 @@ def _prepared(ctx, name: str):
         if not take and b"\0" in data[:BINARY_PROBE]:
             drop.append((path, BINARY))
             continue
+        if limit_bytes is not None and path != MARKER and len(data) > limit_bytes:
+            drop.append((path, OVER_LIMIT))
+            continue
         hits = judge.scan(blobs.text(data), notes_path, allow)
         if hits:
             drop.append((path, judge.words(hits)))
@@ -1308,7 +1320,7 @@ def _prepared(ctx, name: str):
 
 
 __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBMODULE",
-           "EXCLUDED", "Refusal", "Written", "write", "fingerprint", "check_clone",
+           "EXCLUDED", "OVER_LIMIT", "Refusal", "Written", "write", "fingerprint", "check_clone",
            "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
            "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_dirs",
            "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "COMMIT_PASSES", "STATES", "Ran",
