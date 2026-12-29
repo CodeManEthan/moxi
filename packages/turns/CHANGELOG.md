@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A start row may answer `PartedText(text, parts, instead)` (interface 21) for a text
+  that repeats what other packages' lines say. The text gets the room plain text gets;
+  after the room is shared turns takes out the piece of each package whose line stands
+  in the block of that start, and puts the row's sentence once where the first piece
+  stood. A package with no line in the block keeps its piece.
 - **A package you left off `start.order` speaks again.** A start now asks every
   installed package's `start` row, on the list or not: the list sets the order, a
   listed package keeps its place and the others follow by name. If you set your own
