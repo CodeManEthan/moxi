@@ -321,7 +321,10 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
     record_only = source is not None
     source = source or _source(harness, session)
     target = _subagent(source, agent) if agent is not None else source
+    path = target.source.path if agent is not None else source.path
     try:
+        if record_only:
+            archivewalk.check_file_data(path)
         read = read_window(target, turns=turns, before=before)
         header = read.header
     except Unreadable as exc:
@@ -330,7 +333,6 @@ def window(call: Any, *, source: Source | None = None) -> dict[str, Any]:
         raise lb.Refused(str(exc)) from None
     rows = [_window_row(record) for record in read.records]
     times = [row["time"] for row in rows if isinstance(row.get("time"), (int, float))]
-    path = target.source.path if agent is not None else source.path
     from moxi.harnesses import display_name
 
     return {
@@ -694,12 +696,15 @@ async def session_route(call: Any) -> dict[str, Any]:
 
 
 def _opened_archive(source: Source) -> dict[str, Any]:
-    if source.path.endswith(".zst"):
-        raise lb.Refused("The rollout is compressed, and sessions reads no zstd.")
     try:
         stat = Path(source.path).stat()
+        archivewalk.check_file_data(source.path, stat)
+    except Unreadable as exc:
+        raise lb.Refused(exc.reason) from None
     except OSError as exc:
         raise lb.Refused(f"{source.path}: {exc.strerror or exc}") from None
+    if source.path.endswith(".zst"):
+        raise lb.Refused("The rollout is compressed, and sessions reads no zstd.")
     listed = finding.Listed(source, "main", size=stat.st_size, mtime_ns=stat.st_mtime_ns,
                             dev=stat.st_dev, ino=stat.st_ino)
     entry = catalog.Entry(source.harness, source.session_id or "", source.path,

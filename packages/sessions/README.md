@@ -938,6 +938,10 @@ files that the operating system marks as not downloaded using file metadata alon
 On Linux it reads the head and tail of each new transcript. An archive folder that stops
 answering keeps its last known entries.
 
+Opening a marked older session on the page or with `moxi sessions read` tries to read
+the file. If the read returns no data or fails, download the file or make it available
+offline in your file sync app, then try again.
+
 The `older sessions index` and `older sessions walk` rows of `moxi doctor sessions` read
 the local index. They show whether the index is readable and report each folder's saved
 walk status, files seen and last completed walk.

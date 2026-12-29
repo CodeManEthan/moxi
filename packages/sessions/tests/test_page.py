@@ -16,6 +16,8 @@ test's environment names, as the page server finds them in the shell's environme
 from __future__ import annotations
 
 import asyncio
+import builtins
+import io
 import json
 import os
 import sqlite3
@@ -30,7 +32,7 @@ from types import SimpleNamespace
 import pytest
 
 from moxi import archives as core_archives, modules
-from moxi_sessions import archived, catalog, page, pagehandlers, typedfind
+from moxi_sessions import archived, archivewalk, catalog, cli, page, pagehandlers, typedfind
 from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb, helper_run,
                                    research_pair)
 from moxi_sessions.testing.claude import usage
@@ -1238,6 +1240,62 @@ def test_older_tree_detects_a_same_size_rewrite_with_unchanged_ctime(tmp_path, m
 
 def _answers(root, **kwargs):
     return core_archives.ArchiveAnswer(root, ok=True)
+
+
+@pytest.mark.parametrize("outcome", ["readable", "empty", "open error", "read error"])
+def test_opening_an_older_session_marked_not_downloaded(older, monkeypatch, capsys, outcome):
+    t = ClaudeTranscript(older)
+    t.user("question")
+    t.assistant("answer from the archive")
+    t.title("Older session title")
+    t.write()
+    _index_transcript(older, t)
+    monkeypatch.setattr(archivewalk, "_not_downloaded", lambda _: True)
+    attempted = []
+
+    class Unavailable(io.BytesIO):
+        def read(self, size=-1):
+            raise OSError(22, "Invalid argument")
+
+    def open_transcript(path, *args, **kwargs):
+        if not isinstance(path, (str, Path)) or Path(path) != t.path:
+            return original_open(path, *args, **kwargs)
+        attempted.append(path)
+        if outcome == "open error":
+            raise OSError(22, "Invalid argument")
+        if outcome == "read error":
+            return Unavailable()
+        if outcome == "empty":
+            return io.BytesIO()
+        return original_open(path, *args, **kwargs)
+
+    original_open = builtins.open
+    monkeypatch.setattr(builtins, "open", open_transcript)
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    words = (f"{t.path} is not on this disk. Download the file or make it available "
+             "offline, then try again.")
+    with core_archives.held_tests(stand_in=_answers):
+        status, opened = get("/api/session", query)
+        assert attempted
+        attempted.clear()
+        thread_status, thread = get("/api/window", query)
+        assert attempted
+        attempted.clear()
+        exit_code = cli.main(["read", t.session_id, "--harness", "claude", "--json"])
+        assert attempted
+    out, err = capsys.readouterr()
+    if outcome == "readable":
+        assert status == thread_status == 200
+        assert opened["name"] == "Older session title"
+        assert opened["reply"]["text"] == "answer from the archive"
+        assert "answer from the archive" in _texts(thread)
+        assert exit_code == 0
+        assert "answer from the archive" in _texts(json.loads(out))
+    else:
+        assert status == thread_status == 422
+        assert opened["refused"] == thread["refused"] == words
+        assert exit_code == 1 and out == ""
+        assert f"moxi sessions read: {words}" in err.splitlines()
 
 
 def test_older_routes_read_the_transcript_and_kept_shells_without_changing_the_older_tree(
