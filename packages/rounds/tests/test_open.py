@@ -377,7 +377,7 @@ def test_a_flow_the_config_does_not_have_is_refused_and_no_dir_is_made(rounds, c
 
     out, err = capsys.readouterr()
     assert out == ""
-    assert "there is no flow 'heavy'" in err and "fix, small, full" in err
+    assert "there is no flow 'heavy'" in err and "track, fix, small, full" in err
     assert "run: moxi rounds open proj-a/a-round --flow NAME --description TEXT" in err
     assert not rounds.exists()
 
