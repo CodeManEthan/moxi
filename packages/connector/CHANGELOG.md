@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A `ui` extra brings ui's page-server base, which serves the connector's local reads
+  (`moxi_connector.uipage`). The browser UI shell shows no page of the connector.
 - The call log says more about a call that was refused. A tool call whose answer was a
   refusal has the answer's code as `refusal` on its row, for every tool. A call whose
   token was refused, though its sign-in or key is still in the grants file, has
