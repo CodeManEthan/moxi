@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With `handoff_before_expiry` on, an eligible Claude Code session gets one prompt to
+  write its handoff before the cache expires. New work makes the session eligible
+  again. The setting ships off.
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes
