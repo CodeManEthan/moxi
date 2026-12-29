@@ -1739,10 +1739,13 @@ export class LauncherPrompt extends LitElement {
   /** The form read with no preset for the form's harness; null while it is the form. */
   #base: Form | null = null;
   #presetsRead = false;
-  /** Whether a read of the presets has answered, whatever it said. */
-  #presetsAnswered = false;
+  #presetsAsked = 0;
+  /** The latest presets read that has answered, whatever it said. */
+  #presetsAnswered = 0;
+  /** The presets read needed to look for the seat of a project on the line. */
+  #linePresetsAsked = 0;
   /** Whether the place on the line has filled since its seat was last looked for
-   * (`#applyLineSeat`), which waits for the presets' first answer. */
+   * (`#applyLineSeat`). */
   #lineFilled = false;
   /** The key of the project whose filled comms name applied the seat applied now; null
    * while no seat is applied that way. */
@@ -1869,9 +1872,8 @@ export class LauncherPrompt extends LitElement {
     this.#stops.push(subscribe("launcher", "running", (data) => this.#takeRunning(data)));
     this.#lastQuery = undefined;
     this.#address = boxAddress(location.pathname);
-    // A project address sets the place before the read returns, so the one opened on is
-    // that project, and no preset is applied. A name address leaves the place to the read,
-    // or to the seat it names.
+    // A project address sets the place before the read returns. The project's filled name
+    // can then apply its seat. A name address takes the place from the read or its seat.
     if (this.#address?.state === "project") this.pick = { kind: "project", key: this.#address.id };
     void this.#open();
     void this.#readCatalog();
@@ -2399,11 +2401,11 @@ export class LauncherPrompt extends LitElement {
     this.#applyLineSeat();
   }
 
-  /** Applies the seat whose comms name the project on the line has just filled
-   * (`lineSeat`), once for each fill and not before the presets have answered. The line
-   * stays on the project. The box beside a sheet address applies none. */
+  /** Applies the seat whose comms name the project on the line has filled (`lineSeat`),
+   * once the fill and the presets read for that pick have answered. The line stays on
+   * the project. The box beside a sheet address applies none. */
   #applyLineSeat(): void {
-    if (!this.#lineFilled || !this.#presetsAnswered) return;
+    if (!this.#lineFilled || this.#presetsAnswered < this.#linePresetsAsked) return;
     this.#lineFilled = false;
     if (isSheetAddress(this.#address) || this.pick?.kind !== "project") return;
     const seat = lineSeat(this.presets, this.preset, this.pick, this.filled, this.#lineOff);
@@ -2449,14 +2451,16 @@ export class LauncherPrompt extends LitElement {
     if (names.some((name) => Object.hasOwn(this.filled, name))) this.filled = withoutFill(this.filled, ...names);
   }
 
-  /** Reads the presets and their problems; a read that fails leaves the ones read before. */
+  /** Reads the presets and their problems. An older answer cannot replace a newer one,
+   * and a read that fails leaves the presets read before. */
   async #readPresets(): Promise<void> {
     const mine = this.#opened;
+    const asked = (this.#presetsAsked += 1);
     const answer = await api("launcher", "api/presets");
     const read = answer.status === 200 ? parsePresets(answer.data) : null;
-    if (mine !== this.#opened) return;
+    if (mine !== this.#opened || asked < this.#presetsAnswered) return;
     this.#presetsWhy = presetsWhy(answer.status, read);
-    this.#presetsAnswered = true;
+    this.#presetsAnswered = asked;
     if (read !== null && read.state === "up") {
       this.#presetsRead = true;
       this.presets = read.presets;
@@ -2568,6 +2572,7 @@ export class LauncherPrompt extends LitElement {
   /** Reads the places and sets the line, once for each time the piece is connected. */
   async #open(): Promise<void> {
     const mine = (this.#opened += 1);
+    this.#linePresetsAsked = this.#presetsAsked + 1;
     const [where] = await Promise.all([openWhere(api, installed(PROJECTS)), this.#readPresets(), this.#readRunning(),
                                        this.#readAgentNames()]);
     if (mine !== this.#opened) return;
@@ -2585,8 +2590,8 @@ export class LauncherPrompt extends LitElement {
     }
     // A resume address sets its own place once that one session is read, and applies no
     // preset. A place the user picked while the read was under way stands, as does a
-    // project address's place, set before this read. The one opened on applies no preset,
-    // as a place picked applies none.
+    // project address's place, set before this read. A project on the line can apply the
+    // seat of the comms name it fills.
     if (this.#address?.state === "resume") {
       await this.#takeResume(mine);
       return;
@@ -2809,6 +2814,15 @@ export class LauncherPrompt extends LitElement {
     this.menu = "";
     if (pick.kind !== "project" || pick.key !== this.#lineOff) this.#lineOff = null;
     this.#apply(afterPick(this.preset, pick, this.#lineKey));
+    if (pick.kind === "project" && this.preset.kind === "" && pick.key !== this.#lineOff
+        && !isSheetAddress(this.#address)) {
+      // The same project keeps its fill, so look for its seat again without refilling.
+      if (lastQuery(this.preset, pick) === this.#lastQuery && Object.hasOwn(this.filled, "identity")) {
+        this.#lineFilled = true;
+      }
+      this.#linePresetsAsked = this.#presetsAsked + 1;
+      void this.#readPresets();
+    }
     void this.updateComplete.then(() => this.#box()?.focus());
   }
 

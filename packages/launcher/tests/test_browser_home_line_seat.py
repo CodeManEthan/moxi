@@ -194,6 +194,31 @@ def test_a_project_picked_applies_its_leads_seat_and_another_project_takes_it_of
     expect_seat(piece, "orchard-lead", "opus")
 
 
+@pytest.mark.parametrize("pick_before_save", [False, True], ids=["new-pick", "same-pick"])
+def test_a_project_pick_applies_a_seat_saved_after_home_opened(page, shell, *, pick_before_save):
+    kit.fresh_place(shell)
+    piece = kit.open_home(page)
+    expect_no_seat(piece)
+    add_project(shell, "brook", "--lead", "brook-lead")
+    if pick_before_save:
+        pick_project(piece, "brook")
+        expect_no_seat(piece)
+
+    presets.path(env=shell.env).write_text(SEATS + """
+[seat.brook-lead]
+harness = "claude"
+model = "haiku"
+identity = "brook-lead"
+project = "brook"
+warn_at = "30%"
+""")
+    expect_no_seat(piece)
+    pick_project(piece, "brook")
+    expect_seat(piece, "brook-lead", "haiku")
+    body = previewed(page, piece)
+    assert body["seat"] == "brook-lead" and body["values"]["project"] == "brook", body
+
+
 def test_no_seat_preset_takes_the_seat_off_and_it_stays_off_on_that_project(page, shell):
     kit.fresh_place(shell)
     piece = kit.open_home(page)
