@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi sessions read` pages back: a read that leaves earlier turns out prints where its
+  turns start, on a `position:` line and as `position` in `--json`, and
+  `--before-position POSITION` reads the turns before it. `--json` also says the
+  position a read was asked for, as `before_position`.
 - The retention lines for Claude Code and Muse Code read a settings file that starts with
   a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
   cannot be parsed.
