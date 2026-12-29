@@ -395,6 +395,14 @@ label = "Fix passes the driver queues for a build"
 line = "At least 0. Past it the lead is told and routes the next pass."
 unit = "passes"
 
+[defaults.drive_load_line]
+type = "string"
+default = ""
+doc = "The load line of the machine the driver's queue jobs run on, as one line of text: which tests a worker there runs and with how many workers, such as no browser tests and at most 2 test workers. Each fix and check brief the driver writes carries it in a section of its own, after the repo's lines for the role, saying it holds over any other line on tests and workers. Set it in this machine's own config, never in shipped code. Empty, the briefs carry no load line."
+read = "use"
+label = "The load line the driver's briefs carry"
+line = "One line: the tests and workers a job on this machine may run. Empty carries none."
+
 [defaults.drive_rounds]
 type = "list"
 items = "str"

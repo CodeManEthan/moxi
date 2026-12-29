@@ -449,6 +449,37 @@ def test_a_fold_first_verdict_queues_a_fix_then_a_re_check_reads_its_report(
     assert "report.md" in Path(recheck.brief).read_text(encoding="utf-8")
 
 
+LOAD = "no browser tests; at most 2 test workers"
+
+
+def test_the_drivers_fix_and_check_briefs_carry_the_machines_load_line(
+        built, comms, git_repo, monkeypatch, write_config):
+    write_config(ON + f'drive_load_line = "{LOAD}"\n')
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    check = decision(driving.drive(ROUND, comms=comms))
+    verdict(built)
+    fix = decision(driving.drive(ROUND, comms=comms), "fix")
+
+    for one in (check, fix):
+        text = Path(one.brief).read_text(encoding="utf-8")
+        section = text.split("## The machine's load line\n\n", 1)[1]
+        assert section.startswith(f"This is the load line of the machine your job runs "
+                                  f"on, and it holds over any other line above on which "
+                                  f"tests you run and with how many workers: {LOAD}\n")
+
+
+def test_with_no_load_line_set_the_drivers_briefs_carry_none(built, comms, monkeypatch):
+    stand_in(monkeypatch, Launcher())
+    handed_in(built)
+    check = decision(driving.drive(ROUND, comms=comms))
+    verdict(built)
+    fix = decision(driving.drive(ROUND, comms=comms), "fix")
+
+    for one in (check, fix):
+        assert "load line" not in Path(one.brief).read_text(encoding="utf-8")
+
+
 def test_past_the_fix_passes_the_lead_is_told_and_nothing_queued(built, comms,
                                                                 write_config, monkeypatch):
     write_config(ON + "drive_fix_passes = 0\n")
