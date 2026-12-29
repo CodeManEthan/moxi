@@ -4,6 +4,7 @@ the page left unannounced."""
 from __future__ import annotations
 
 import ast
+import re
 import json
 from pathlib import Path
 
@@ -14,8 +15,9 @@ from moxi_connector import module, uipage
 
 SRC = Path(uipage.__file__).parent
 #: What no page module may call: the switch set on, a tunnel entry added, a code or a key
-#: made.
-FORBIDDEN = {"add", "add_key", "enable", "mint", "mint_code", "mint_key", "set_value"}
+#: made. A call matches by the last part of its dotted name; `add` only on tunnel's API.
+FORBIDDEN = re.compile(r"(^|\.)(add_grant|add_key|enable|mint|mint_code|mint_key|set_value|"
+                       r"turn|write_value)$|(tunnel|api)\.add$")
 
 
 def page_modules() -> list[Path]:
@@ -62,7 +64,6 @@ def test_no_answer_holds_a_seeded_secret_or_an_exception_text(unreadable):
 def test_no_page_module_sets_the_switch_on_adds_an_entry_or_makes_a_code():
     for path in page_modules():
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        called = {node.func.attr if isinstance(node.func, ast.Attribute)
-                  else getattr(node.func, "id", None)
-                  for node in ast.walk(tree) if isinstance(node, ast.Call)}
-        assert not called & FORBIDDEN, (path.name, called & FORBIDDEN)
+        called = {ast.unparse(node.func) for node in ast.walk(tree)
+                  if isinstance(node, ast.Call)}
+        assert called and not {c for c in called if FORBIDDEN.search(c)}, path.name
