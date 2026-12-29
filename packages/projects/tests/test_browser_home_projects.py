@@ -6,11 +6,15 @@ tests verify:
   `All N projects` and `Add project`, and no heading promising pins;
 - clicking a tile opens `/m/projects/open/<key>`, including an odd key and a project that
   was removed after Home loaded;
-- `Add project` opens the add dialog, fills the name from the folder (POSIX or Windows)
-  until typed in then never again, and adds a project that then appears first in the row;
+- `Add project` opens the add dialog on a new folder: with no projects folder set it asks
+  for one, says a parent that isn't there is made too, saves it with `Make this my
+  default`, and makes the named folder in it with its Git repo, a project that then
+  appears first in the row; a new folder with files in it stops the add and `Use that
+  folder` goes over to the folder with the lead kept; a name with a space and a taken name
+  say so; a question asked yes or no with a suggestion is a tick box;
 - `Browse` in the dialog lists the folders under the home folder, folders alone with hidden
   ones left out and names that differ by case alone kept apart, opens a folder and goes
-  back up its path, and `Use this folder` fills the folder and the name; it works by
+  back up its path, and `Use this folder` fills the parent box; it works by
   keyboard inside the one dialog, Escape shutting the panel alone, and its roots line, a
   gone root, a long list's count and long names clip no text at any width;
 - an install with no projects shows `No projects yet` and `Add project`;
@@ -30,6 +34,7 @@ from __future__ import annotations
 import collections
 import json
 import re
+import subprocess
 import sys
 import textwrap
 import time
@@ -366,35 +371,120 @@ def test_clicking_a_tile_whose_project_has_gone_since_opens_the_list_with_a_note
     assert desk_page.url.endswith("/m/projects/")
 
 
-def test_add_project_from_home_fills_name_from_dir_and_updates_the_row(desk_shell, desk_page):
-    section = _row_section(desk_page)
-    section.get_by_role("button", name="Add project").click()
+def _add_dialog(page):
+    section = _row_section(page)
+    section.get_by_role("button", name="Add project", exact=True).click()
     dialog = section.locator('[data-part="add-dialog"]')
     expect(dialog).to_be_visible()
-
     add = dialog.locator("moxi-projects-add")
-    dir_field = add.get_by_label("Its folder", exact=True)
+    expect(add.locator("form")).to_have_attribute("data-state", "up")
+    return dialog, add
+
+
+@pytest.fixture
+def bare_shell(ui_shells, tmp_path):
+    """A desk shell of its own, with no projects folder set, whose Git has a name and email."""
+    shell = ui_shells(**_desk_options(tmp_path / "bare"))
+    kit.record_terminal(shell)
+    (kit.home(shell) / ".gitconfig").write_text(
+        "[user]\n\tname = Pat Example\n\temail = pat@example.com\n", encoding="utf-8")
+    _seed_timed(shell)
+    return shell
+
+
+def test_add_project_from_home_makes_the_named_root_in_the_parent_and_updates_the_row(
+        bare_shell, ui_contexts):
+    page = ui_contexts(bare_shell, viewport={"width": 1440, "height": 900}).pages[0]
+    page.goto("/m/ui/")
+    dialog, add = _add_dialog(page)
+    section = _row_section(page)
+    parent = add.get_by_label("Where it goes", exact=True)
     name = add.get_by_label("Name", exact=True)
-    expect(dir_field).to_be_focused()
+    press = add.get_by_role("button", name="Add project", exact=True)
+    expect(add.get_by_role("radio", name=re.compile(r"A new folder"))).to_be_checked()
+    expect(parent).to_be_focused()
+    # With no projects folder set the box is empty, and the add waits for one.
+    expect(parent).to_have_value("")
+    expect(add.locator('[data-line="parent"]')).to_have_text("Pick the folder your projects live in.")
+    name.fill("robotics")
+    expect(press).to_be_disabled()
+    # A parent that isn't there will be made too.
+    parent.fill("~/code/new-place")
+    expect(add.locator('[data-line="parent"]')).to_have_text(
+        "That folder doesn't exist yet. It will be made too.")
+    expect(add.locator('[data-line="makes"]')).to_have_text(
+        "Makes ~/code/new-place/robotics, with a Git repo in it.")
+    expect(add.get_by_text("The folder's name, and what Moxi calls the project.")).to_be_visible()
+    # Make this my default saves the setting and adds no project.
+    add.get_by_role("button", name="Make this my default").click()
+    expect(add.locator('[data-line="default"]')).to_have_text(
+        "Saved. New projects start in this folder.")
+    assert not (kit.home(bare_shell) / "code" / "new-place").exists()
+    expect(section.locator('[data-action="all"]')).to_have_text("All 5 projects")
 
-    # Switching to a real folder fills the name from /api/folder while untouched.
-    where = kit.home(desk_shell) / "code" / "fresh-home"
-    where.mkdir(parents=True, exist_ok=True)
-    dir_field.fill(str(where))
-    expect(name).to_have_value("fresh-home")
-
-    # Typing a custom name locks it permanently for this form.
-    name.fill("home-added")
-    dir_field.fill(str(kit.home(desk_shell) / "code" / "other-place"))
-    expect(name).to_have_value("home-added")
-    dir_field.fill(str(where))
-    expect(name).to_have_value("home-added")
-
-    add.get_by_role("button", name="Add project").click()
+    expect(press).to_be_enabled()
+    press.click()
     expect(dialog).to_have_count(0)
     expect(section.locator('[data-action="all"]')).to_have_text("All 6 projects")
-    # Newly added project has the newest created time, so it stands first in the row.
-    expect(section.locator("a.pj").first).to_have_attribute("data-project", "home-added")
+    expect(section.locator("a.pj").first).to_have_attribute("data-project", "robotics")
+    made = kit.home(bare_shell) / "code" / "new-place" / "robotics"
+    assert (made / ".git").is_dir()
+    first = subprocess.run(["git", "-C", str(made), "log", "--format=%s"], capture_output=True,
+                           text=True, check=True, env=bare_shell.env)
+    assert first.stdout.strip() == "First commit"
+    added = store.write(lambda conn: store.project(conn, "robotics"), where=store.path(bare_shell.env))
+    assert added.root == str(made)
+
+    # The next form starts in the saved folder, with nothing to save.
+    _dialog, add = _add_dialog(page)
+    expect(add.get_by_label("Where it goes", exact=True)).to_have_value("~/code/new-place")
+    expect(add.get_by_role("button", name="Make this my default")).to_have_count(0)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    expect(add.get_by_role("button", name="Make this my default")).to_be_visible()
+    add.get_by_label("Where it goes", exact=True).fill("code")
+    expect(add.get_by_role("button", name="Make this my default")).to_have_count(0)
+
+
+def test_a_new_root_with_files_in_it_stops_and_use_that_one_goes_over(desk_shell, desk_page):
+    code = kit.home(desk_shell) / "code"
+    (code / "has-files").mkdir(parents=True, exist_ok=True)
+    (code / "has-files" / "notes.txt").write_text("kept", encoding="utf-8")
+    (code / "left-empty").mkdir(parents=True, exist_ok=True)
+    _dialog, add = _add_dialog(desk_page)
+    press = add.get_by_role("button", name="Add project", exact=True)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    add.get_by_role("button", name=re.compile(r"More settings")).click()
+    add.get_by_label("Lead agent (optional)").fill("kept-lead")
+    # An empty folder is taken as a new one.
+    add.get_by_label("Name", exact=True).fill("left-empty")
+    expect(press).to_be_enabled()
+    expect(add.locator('[data-line="filled"]')).to_have_count(0)
+    add.get_by_label("Name", exact=True).fill("has-files")
+    filled = add.locator('[data-line="filled"]')
+    expect(filled).to_contain_text("~/code/has-files is there already, with files in it.")
+    expect(press).to_be_disabled()
+    filled.get_by_role("button", name="Use that folder").click()
+    expect(add.get_by_role("radio", name=re.compile(r"One I already have"))).to_be_checked()
+    expect(add.get_by_label("Its folder", exact=True)).to_have_value("~/code/has-files")
+    expect(add.get_by_label("Lead agent (optional)")).to_have_value("kept-lead")
+    expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it has-files.")
+    expect(press).to_be_enabled()
+
+
+def test_a_new_roots_name_that_cant_be_used_or_is_taken_says_so(desk_shell, desk_page):
+    _dialog, add = _add_dialog(desk_page)
+    press = add.get_by_role("button", name="Add project", exact=True)
+    name = add.get_by_label("Name", exact=True)
+    add.get_by_label("Where it goes", exact=True).fill("~/code")
+    name.fill("my robots")
+    expect(add.locator('[data-line="name"]')).to_have_text(
+        "Use letters, digits, '.', '_' and '-', and start with a letter or digit.")
+    expect(press).to_be_disabled()
+    name.fill("Delta.Web")
+    expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
+    name.fill("free-name")
+    expect(add.locator('[data-line="name"]')).to_have_count(0)
+    expect(press).to_be_enabled()
 
 
 @pytest.fixture
@@ -410,9 +500,11 @@ def _open_home_add(page, *, root: str = f"~/{kit.LOOSE}"):
     page.goto("/m/ui/")
     _row_section(page).get_by_role("button", name="Add project", exact=True).click()
     dialog = page.get_by_role("dialog", name="Add a project")
+    dialog.get_by_role("radio", name=re.compile(r"One I already have")).check()
     if root:
         dialog.get_by_label("Its folder", exact=True).fill(root)
-        expect(dialog.get_by_label("Name", exact=True)).to_have_value(root.rsplit("/", 1)[-1])
+        expect(dialog.locator('[data-line="name"]')).to_have_text(
+            f"Moxi will call it {root.rsplit('/', 1)[-1]}.")
     dialog.get_by_role("button", name="More settings").click()
     return dialog
 
@@ -450,6 +542,9 @@ def test_home_add_waits_for_the_typed_leads_questions(questions_shell, ui_contex
     pending.continue_()
     first = dialog.get_by_label("Set up how fern-lead starts?")
     expect(first).to_be_focused()
+    # Asked yes or no with a suggested answer, it is a tick box, ticked.
+    expect(first).to_have_attribute("type", "checkbox")
+    expect(first).to_be_checked()
     assert posts == []
     assert kit.answers(questions_shell) == []
 
@@ -471,7 +566,7 @@ def test_home_add_lists_lead_questions_it_could_not_ask(questions_shell, ui_cont
     if unavailable == "default-folder":
         (kit.home(questions_shell) / "code" / "default-fern").mkdir()
         dialog = _open_home_add(page, root="")
-        dialog.get_by_label("Name", exact=True).fill("default-fern")
+        dialog.get_by_label("A different name in Moxi (optional)").fill("default-fern")
     else:
         dialog = _open_home_add(page)
         page.route("**/m/projects/api/questions?*", lambda route: route.fulfill(status=500, json={}))
@@ -490,7 +585,7 @@ def test_home_add_with_lead_questions_renders_at_phone_and_desktop_widths(
     def open_home_add(page, _module, _route):
         dialog = _open_home_add(page)
         dialog.get_by_label("Lead agent (optional)").fill("fern-lead")
-        expect(dialog.get_by_label("May fern-lead write a handoff and relaunch?")).to_have_value("yes")
+        expect(dialog.get_by_label("May fern-lead write a handoff and relaunch?")).to_be_checked()
         dialog.get_by_role("button", name="Add project", exact=True).scroll_into_view_if_needed()
 
     def keep_band_behind_dialog(_page, *, show):
@@ -520,8 +615,8 @@ def test_empty_install_shows_no_projects_yet_and_add_project(ui_shells, ui_conte
     where.mkdir(parents=True, exist_ok=True)
     section.get_by_role("button", name="Add project").click()
     add = section.locator("moxi-projects-add")
-    add.get_by_label("Its folder", exact=True).fill(str(where))
-    expect(add.get_by_label("Name", exact=True)).to_have_value("first-one")
+    add.get_by_label("Where it goes", exact=True).fill(str(where.parent))
+    add.get_by_label("Name", exact=True).fill("first-one")
     add.get_by_role("button", name="Add project").click()
     expect(section.locator('[data-part="empty"]')).to_have_count(0)
     expect(section.locator('[data-action="all"]')).to_have_text("All 1 project")
@@ -613,62 +708,6 @@ def test_failed_or_old_launcher_reads_fall_back_with_no_home_error(launcher_desk
     expect(section).not_to_contain_text("running")
     count = _home(page).locator("moxi-ui-home-count").get_by_test_id("count")
     expect(count).not_to_contain_text("couldn't read")
-
-
-def test_add_dialog_uses_the_dir_answer_for_invalid_names_taken_key_and_late_answer(
-        desk_shell, desk_page):
-    section = _row_section(desk_page)
-    section.get_by_role("button", name="Add project").click()
-    add = section.locator("moxi-projects-add")
-    dir_field = add.get_by_label("Its folder", exact=True)
-    name = add.get_by_label("Name", exact=True)
-
-    # First fill a valid folder so we also prove an invalid folder clears the auto-filled name.
-    good = kit.home(desk_shell) / "code" / "valid-one"
-    dir_field.fill(str(good))
-    expect(name).to_have_value("valid-one")
-
-    # Folders whose last segment fails rules.check_key leave Name blank.
-    dir_field.fill(str(kit.home(desk_shell) / "code" / "My Project"))
-    expect(name).to_have_value("")
-    dir_field.fill(str(kit.home(desk_shell) / ".config"))
-    expect(name).to_have_value("")
-
-    # A folder whose key is already taken says so.
-    dir_field.fill(str(kit.home(desk_shell) / "code" / "delta.web"))
-    expect(name).to_have_value("delta.web")
-    expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
-
-    # A late /api/folder answer must never overwrite a name the user typed meanwhile.
-    held: list = []
-
-    def hold(route) -> None:
-        if "slow-folder" in route.request.url:
-            held.append(route)
-        else:
-            route.continue_()
-
-    desk_page.route("**/m/projects/api/folder?*", hold)
-    try:
-        # Reset by closing and reopening so `named` starts false.
-        desk_page.keyboard.press("Escape")
-        expect(section.locator('[data-part="add-dialog"]')).to_have_count(0)
-        section.get_by_role("button", name="Add project").click()
-        add = section.locator("moxi-projects-add")
-        dir_field = add.get_by_label("Its folder", exact=True)
-        name = add.get_by_label("Name", exact=True)
-
-        dir_field.fill(str(kit.home(desk_shell) / "code" / "slow-folder"))
-        deadline = time.monotonic() + 10
-        while not held and time.monotonic() < deadline:
-            desk_page.wait_for_timeout(50)
-        assert held, "expected /api/folder request for slow-folder"
-        name.fill("typed-by-user")
-        held[0].continue_()
-        desk_page.wait_for_timeout(300)
-        expect(name).to_have_value("typed-by-user")
-    finally:
-        desk_page.unroute("**/m/projects/api/folder?*")
 
 
 def test_add_dialog_holds_focus_on_tab_and_shift_tab_and_returns_it_on_close(desk_page):
@@ -788,8 +827,8 @@ def test_browse_lists_dirs_and_use_fills_the_dir_and_name(desk_shell, desk_page)
     expect(panel.locator('[data-line="list"]')).to_have_text("No folders here.")
     panel.get_by_role("button", name="Use this folder").click()
     expect(panel).to_have_count(0)
-    expect(add.get_by_label("Its folder", exact=True)).to_have_value(str(code / "wren"))
-    expect(add.get_by_label("Name", exact=True)).to_have_value("wren")
+    expect(add.get_by_label("Where it goes", exact=True)).to_have_value("~/code/wren")
+    expect(add.get_by_label("Name", exact=True)).to_have_value("")
     expect(add.get_by_role("button", name="Browse", exact=True)).to_be_focused()
     expect(desk_page.locator("dialog[open]")).to_have_count(1)
 
@@ -801,7 +840,7 @@ def test_browse_works_by_keyboard_inside_the_one_dialog(desk_shell, desk_page):
     section.get_by_role("button", name="Add project").click()
     dialog = section.locator('[data-part="add-dialog"]')
     add = dialog.locator("moxi-projects-add")
-    expect(add.get_by_label("Its folder", exact=True)).to_be_focused()
+    expect(add.get_by_label("Where it goes", exact=True)).to_be_focused()
     desk_page.keyboard.press("Tab")
     assert _deep_active(desk_page)["data"].get("action") == "browse"
     desk_page.keyboard.press("Enter")

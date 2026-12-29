@@ -4,7 +4,9 @@ in its panel; the page in full is test_browser_page.py's); the picker listing ev
 project with its root, or only those of a kind, and sending its host a bubbling, composed
 `moxi-change` whose detail is the key and nothing else; the card for a key and for a key
 that names no project; and the add form hiding "create" for a kind whose mint is
-`refuse`, then adding a project, which a placed picker then lists; and the add form on a
+`refuse`, saying what a folder that exists is called and when its name can't be used or is
+taken, then making a new folder with its Git repo, which a placed picker then lists, and
+showing a refused add's fix; and the add form on a
 shell whose site holds a contribution that won't load, which adds the row and shows the
 warning beside the success.
 
@@ -247,34 +249,42 @@ def test_the_add_form_hides_create_for_a_refuse_kind(seeded, ui_page, ui_compone
         "Leave it empty when the kind's module gives one.")
 
 
-def test_the_add_form_fills_the_name_from_its_dir_until_typed_in(seeded, ui_shell, ui_page,
-                                                                 ui_component_check):
+def _existing(add):
+    add.get_by_role("radio", name=re.compile(r"One I already have")).check()
+    return add.get_by_label("Its folder", exact=True)
+
+
+def _fill_new(add, parent: str, name: str) -> None:
+    add.get_by_label("Where it goes", exact=True).fill(parent)
+    add.get_by_label("Name", exact=True).fill(name)
+
+
+def test_the_add_form_takes_the_name_of_a_root_that_exists(seeded, ui_shell, ui_page,
+                                                             ui_component_check):
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
     expect(add.locator("form")).to_have_attribute("data-state", "up")
-    dir_field = add.get_by_label("Its folder", exact=True)
-    name = add.get_by_label("Name", exact=True)
+    expect(add.get_by_role("radio", name=re.compile(r"A new folder"))).to_be_checked()
+    dir_field = _existing(add)
+    expect(add.get_by_label("Name", exact=True)).to_have_count(0)
     dir_field.fill(root(ui_shell, "recipe-box") + "/")
-    expect(name).to_have_value("recipe-box")
-    expect(add.locator('[data-line="name"]')).to_have_text(
-        "Taken from the folder. Change it if you like.")
-    # A folder whose name fails rules.check_key leaves Name blank.
+    expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it recipe-box.")
+    # A folder whose name Moxi can't use opens More settings, which asks for one.
     dir_field.fill(root(ui_shell, "My Project"))
-    expect(name).to_have_value("")
-    dir_field.fill(root(ui_shell, ".config"))
-    expect(name).to_have_value("")
-    # A folder whose key is already taken says so.
-    dir_field.fill(seeded["alpha"])
-    expect(name).to_have_value("alpha")
-    expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
-    # Typing a custom name locks it permanently for this form.
-    name.fill("my-custom")
+    expect(add.locator('[data-part="more"]')).to_be_visible()
+    expect(add.locator('[data-line="other-name"]')).to_have_text(
+        "Moxi can't use My Project as a name. Type one here.")
     expect(add.locator('[data-line="name"]')).to_have_count(0)
-    dir_field.fill(root(ui_shell, "other-box"))
-    expect(name).to_have_value("my-custom")
-    # Even once cleared, the folder never overwrites the name again.
-    name.fill("")
-    dir_field.fill(root(ui_shell, "third-box"))
-    expect(name).to_have_value("")
+    add.get_by_label("A different name in Moxi (optional)").fill("my-project")
+    expect(add.locator('[data-line="other-name"]')).to_have_count(0)
+    add.get_by_label("A different name in Moxi (optional)").fill("")
+    # A folder whose name is already taken says so, under the folder that gave it.
+    dir_field.fill(seeded["alpha"])
+    expect(add.locator('[data-line="name"]')).to_have_text("That name is taken.")
+    add.get_by_label("A different name in Moxi (optional)").fill("ALPHA")
+    expect(add.locator('[data-line="other-name"]')).to_have_text("That name is taken.")
+    add.get_by_label("A different name in Moxi (optional)").fill("alpha-2")
+    expect(add.locator('[data-line="other-name"]')).to_have_count(0)
+    expect(add.locator('[data-line="name"]')).to_have_count(0)
 
 
 def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_shell, ui_page,
@@ -284,8 +294,8 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
     expect(picker.locator('button.choice[data-key="fresh"]')).to_have_count(0)
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
     where = root(ui_shell, "fresh")
-    add.get_by_label("Its folder", exact=True).fill(where)
-    expect(add.get_by_label("Name", exact=True)).to_have_value("fresh")
+    _fill_new(add, str(Path(where).parent), "fresh")
+    expect(add.locator('[data-line="makes"]')).to_have_text(f"Makes {where}, with a Git repo in it.")
     add.get_by_role("button", name="Add project").click()
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
@@ -293,6 +303,7 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
     expect(add.get_by_label("Name", exact=True)).to_have_value("")
     row = shown(ui_shell, "fresh")
     assert row is not None and row["root"] == where and row["kind"] == "project", row
+    assert (Path(where) / ".git").exists()
     # The add sent CHANGED, so the picker read its list again.
     expect(picker.locator('button.choice[data-key="fresh"]')).to_have_count(1)
 
@@ -300,8 +311,8 @@ def test_the_add_form_makes_a_row_that_a_placed_picker_then_lists(seeded, ui_she
 def test_a_refused_add_shows_the_reason_and_fix_and_makes_nothing(seeded, ui_shell, ui_page,
                                                                     ui_component_check):
     add = ui_component_check(ui_page, "projects", "add", keep=True).locator
-    add.get_by_label("Its folder", exact=True).fill("work/relative")
-    add.get_by_label("Name", exact=True).fill("relative")
+    _existing(add).fill("work/relative")
+    expect(add.locator('[data-line="name"]')).to_have_text("Moxi will call it relative.")
     add.get_by_role("button", name="Add project").click()
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "error")
@@ -318,8 +329,7 @@ def test_the_add_form_past_a_contribution_that_wont_load_adds_with_its_warning(
     add = ui_component_check(page, "projects", "add", keep=True).locator
     expect(add.locator('[data-line="broken"]')).to_contain_text("broken:")
     where = root(shell, "skipping")
-    add.get_by_label("Its folder", exact=True).fill(where)
-    expect(add.get_by_label("Name", exact=True)).to_have_value("skipping")
+    _fill_new(add, str(Path(where).parent), "skipping")
     add.get_by_role("button", name="Add project").click()
     said = add.locator('[data-line="said"]')
     expect(said).to_have_attribute("data-tone", "ok")
