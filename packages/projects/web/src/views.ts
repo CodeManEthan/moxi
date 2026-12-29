@@ -120,14 +120,16 @@ export function cardPath(key: string): string {
 // -- the add form ---------------------------------------------------------------------------
 
 /** What the add form holds, as typed. `create` picks "A new folder", which goes in
- * `parent` under `name`, over "One I already have", the path in `folder`. `otherName` is
- * the different name in Moxi, empty while the folder's name counts. `leadTyped` becomes
- * true once someone types in the lead box. */
+ * `parent` under `name`, over "One I already have", the path in `folder`; `made` is a
+ * path of one that exists marked to be made, which counts only while `folder` holds it.
+ * `otherName` is the different name in Moxi, empty while the folder's name counts.
+ * `leadTyped` becomes true once someone types in the lead box. */
 export interface AddForm {
   create: boolean;
   parent: string;
   name: string;
   folder: string;
+  made: string;
   otherName: string;
   lead: string;
   leadTyped: boolean;
@@ -139,6 +141,30 @@ export interface AddForm {
  * may be made, and as picked while the kinds are unknown. */
 export function shownForm(form: AddForm, kinds: Kinds | null): AddForm {
   return kinds !== null && form.create && !createShown(kinds, form.kind) ? { ...form, create: false } : form;
+}
+
+/** Whether the add of `form` makes its folder: a new folder, or one marked by Make it, for a
+ * kind whose folder may be made. */
+export function createOf(form: AddForm, kinds: Kinds | null): boolean {
+  if (!createShown(kinds, form.kind)) return false;
+  return form.create || (form.made !== "" && form.made === form.folder);
+}
+
+/** What the form says of a folder typed under "One I already have" that `/api/folder` read
+ * as missing, and whether Make it is offered: none for a kind whose folder Moxi may not
+ * make. Null for any other answer, a folder that didn't answer in time among them. */
+export function missingLine(form: AddForm, answer: FolderSaid | null, kinds: Kinds | null):
+    { line: string; make: boolean; held: boolean } | null {
+  if (form.create || answer === null || answer.path === null || answer.exists !== false) return null;
+  const mint = kindOf(kinds, form.kind)?.mint;
+  if (!createShown(kinds, form.kind)) {
+    return { line: "That folder doesn't exist. Make it yourself, then add it.", make: false, held: true };
+  }
+  if (createOf(form, kinds)) {
+    return { line: mint === "git" ? "It will be made, with a Git repo in it." : "It will be made.", make: false,
+             held: false };
+  }
+  return { line: "That folder doesn't exist. Make it?", make: true, held: true };
 }
 
 /** Whether `path` ends in a separator of either system. */
@@ -341,8 +367,8 @@ export function brokenLines(kinds: Kinds | null): string[] {
 
 /** The body of `/api/add` for `form`, its folder joined by `separator`. An empty field is
  * left out, so the verb's default holds (a module may default the root); the notes root
- * goes only while notes is installed, and create only for a new folder of a kind that
- * offers it. Every value is sent as typed but for the names' surrounding spaces. */
+ * goes only while notes is installed, and create only for a new folder, or one marked to
+ * be made, of a kind that offers it. Every value is sent as typed but for the names' surrounding spaces. */
 export function addBody(form: AddForm, { kinds, notes, separator }:
     { kinds: Kinds | null; notes: boolean; separator: string }): Record<string, string | boolean> {
   const shown = shownForm(form, kinds);
@@ -352,7 +378,7 @@ export function addBody(form: AddForm, { kinds, notes, separator }:
   if (form.kind !== "") body.kind = form.kind;
   if (form.lead.trim() !== "") body.lead = form.lead.trim();
   if (notes && form.notesRoot !== "") body.notes_root = form.notesRoot;
-  if (shown.create) body.create = true;
+  if (createOf(shown, kinds)) body.create = true;
   return body;
 }
 
@@ -458,7 +484,7 @@ export function drawnAsTick(question: Question): boolean {
 
 /** An empty form, with `kind`, on "A new folder" in `parent`. */
 export function emptyForm(kind: string, parent = ""): AddForm {
-  return { create: true, parent, name: "", folder: "", otherName: "", lead: "", leadTyped: false, kind,
+  return { create: true, parent, name: "", folder: "", made: "", otherName: "", lead: "", leadTyped: false, kind,
            notesRoot: "" };
 }
 

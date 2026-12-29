@@ -9,6 +9,10 @@
   and when a name can't be used or is taken. A folder you already have takes its folder's
   name, or the one under `A different name in Moxi`. A question asked yes or no with a
   suggested answer is a tick box.
+- In Home's Add project form, a folder you already have that isn't there stops the add
+  with `That folder doesn't exist. Make it?`; `Make it` makes it with its Git repo, after
+  showing the questions for a made folder. A kind whose folder Moxi may not make asks you
+  to make it first, and a folder that didn't answer goes ahead as before.
 - A repository `moxi projects add --create`, the page's create or `moxi projects promote
   --create` makes gets one empty first commit, `First commit`, so a build can start in
   it at once. It is made under your own Git name and email, never a guessed one, and

@@ -115,6 +115,15 @@ path; an empty one is taken, and its Git repo made in it. Under `One I already h
 project takes its folder's name; `A different name in Moxi`, under More settings, gives
 another, and opens by itself when the folder's name can't be one.
 
+A folder typed under `One I already have` that isn't there stops the add: the form says
+`That folder doesn't exist. Make it?`, and `Make it` makes it as a new folder is made,
+with its Git repo (or none, for a kind that is a plain folder). It goes through the same
+press as `Add project`, so the questions for a folder about to be made show before
+anything is sent; a changed path takes the mark off. For a kind whose folder Moxi may not
+make, it asks you to make the folder first. A folder that didn't answer in time isn't
+known to be missing, so the add goes ahead. `moxi projects add` still takes a folder that
+isn't there and says so.
+
 ## Kinds
 
 A kind says what a project is. projects has two built in, `project` (a code project: a
