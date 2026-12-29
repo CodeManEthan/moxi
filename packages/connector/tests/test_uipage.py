@@ -4,13 +4,15 @@ the page left unannounced."""
 from __future__ import annotations
 
 import ast
-import re
 import json
+import re
 from pathlib import Path
 
 import pytest
+import uipage_kit
 from uipage_kit import SECRETS, get_raw, loopback, seed_grants
 
+from moxi import modules
 from moxi_connector import module, uipage
 
 SRC = Path(uipage.__file__).parent
@@ -59,6 +61,40 @@ def test_no_answer_holds_a_seeded_secret_or_an_exception_text(unreadable):
         assert "Traceback" not in text and "Error(" not in text
         sent = json.loads(body)
         assert sent["state"] in (uipage.UP, uipage.ERROR) and "today" in sent
+
+
+@pytest.mark.parametrize("broken_import", [True, False], ids=["import", "check"])
+def test_no_answer_exposes_text_from_a_failed_place_check(monkeypatch, broken_import):
+    seed_grants()
+    lb = loopback()
+    monkeypatch.setattr(uipage_kit, "loopback", lambda: lb)
+    marker = "private-place-check-detail"
+    load = modules.load
+    if broken_import:
+        exc = ImportError(marker)
+
+        def load_with_broken_ui(name, *, interface=None):
+            if name == "ui":
+                return modules.Found(name=name, state=modules.BROKEN, reason=str(exc))
+            return load(name, interface=interface)
+
+        monkeypatch.setattr(modules, "load", load_with_broken_ui)
+        expected = "couldn't load"
+    else:
+        def check(places):
+            raise ValueError(marker)
+
+        ui = load("ui", interface=5)
+        monkeypatch.setattr(ui.api, "check", check)
+        expected = "can't compare"
+
+    for route in uipage.PAGE.routes:
+        status, body = get_raw(route.path)
+        assert status == 200, (route.path, status, body)
+        assert marker.encode() not in body, route.path
+        if route.path == "/api/door":
+            got = json.loads(body)
+            assert got["state"] == uipage.UP and expected in got["elsewhere"]
 
 
 def test_no_page_module_sets_the_switch_on_adds_an_entry_or_makes_a_code():

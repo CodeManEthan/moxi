@@ -21,8 +21,8 @@ fact would be about another Moxi home, so the answer is that line alone. Otherwi
 the settings (`error` when it can't), tunnel's record, the strict grants read, and the
 control socket whatever the switch says (`ask_server`: `answers`, `nobody` when nothing
 listens, `unknown` after `checks.ASK_WAIT` seconds or on any other error). It doesn't call
-`doctor.take`, which reads two days of the call log and asks no socket with the switch
-off, and it opens no day file. Its faults, in this order, are the ones that need no call
+`doctor.take`: it builds a `doctor.Snapshot` from those reads and opens no day file.
+Its faults, in this order, are the ones that need no call
 log (`FAULTS`): `still-on`, `no-answer`, `unknown`, `tunnel-record`, `no-address`,
 `other-address`, `forwards`, `port`, `provider`, `no-tools`, `no-gate`, `row`, `stale`,
 `grants` and `reuse`. With the switch off only `still-on`, `unknown`, `tunnel-record` and
@@ -276,13 +276,14 @@ def elsewhere() -> str | None:
     couldn't run."""
     found = modules.load("ui", interface=5)
     if not found.ok:
-        return (f"This page checks with ui that it reads where your terminal does, and can't "
-                f"load ui's check ({found.reason}). Run moxi connector status in a terminal.")
+        return ("This page couldn't load ui's place check. Run moxi connector status "
+                "in a terminal.")
     try:
         return found.api.check(places)
     except ValueError as exc:
-        return (f"This page can't compare where it reads with your terminal ({exc}). Run "
-                "moxi connector status in a terminal.")
+        _log_once("/api/door", exc)
+        return ("This page can't compare where it reads with your terminal. Run moxi "
+                "connector status in a terminal.")
 
 
 def _fault(kind: str, one: str, two: str, fix: str | None = None) -> dict[str, Any]:
@@ -293,36 +294,31 @@ def _fault(kind: str, one: str, two: str, fix: str | None = None) -> dict[str, A
 class Door:
     """What one Door read found, for its faults."""
 
-    switch: bool
+    snapshot: doctor.Snapshot
     server: str
-    answer: dict[str, Any] | None
     tunnel: Any
-    typed: bool
     known: bool
-    origin: origins.Origin | None
     has_tunnel: bool
     has_services: bool
-    grants: dict[str, Any] | None = None
     rows: list[dict[str, Any]] | None = None
 
     @property
     def served(self) -> str | None:
-        url = self.answer.get("url") if self.answer is not None else None
+        answer = self.snapshot.answer
+        url = answer.get("url") if answer is not None else None
         return url if isinstance(url, str) and url else None
 
     @property
     def address(self) -> str | None:
-        return self.origin.url if self.origin is not None else None
-
-    @property
-    def entry(self) -> Any:
-        return None if self.tunnel in (NONE, UNREADABLE) else self.tunnel
+        origin = self.snapshot.origin
+        return origin.url if origin is not None else None
 
 
 def _still_on(door: Door) -> list[dict]:
-    if door.switch or door.server != ANSWERS:
+    if door.snapshot.switch or door.server != ANSWERS:
         return []
-    pid = door.answer.get("pid") if door.answer else None
+    answer = door.snapshot.answer
+    pid = answer.get("pid") if answer else None
     end = f": end process {pid}" if isinstance(pid, int) and not isinstance(pid, bool) else ""
     return [_fault("still-on", "The connector is still running",
                    "The switch is off, and its server may still let apps in. If it answers "
@@ -330,7 +326,7 @@ def _still_on(door: Door) -> list[dict]:
 
 
 def _no_answer(door: Door) -> list[dict]:
-    if not door.switch or door.server != NOBODY:
+    if not door.snapshot.switch or door.server != NOBODY:
         return []
     return [_fault("no-answer", "The connector's server isn't running",
                    "The switch is on, so your apps get an error at the address.", ENABLE)]
@@ -341,30 +337,30 @@ def _unknown(door: Door) -> list[dict]:
         return []
     return [_fault("unknown", "The connector's server didn't answer in time",
                    "Moxi can't tell whether it is running.",
-                   ENABLE if door.switch else REINSTALL)]
+                   ENABLE if door.snapshot.switch else REINSTALL)]
 
 
 def _tunnel_record(door: Door) -> list[dict]:
-    if door.tunnel != UNREADABLE or (door.switch and door.typed):
+    if door.tunnel != UNREADABLE or (door.snapshot.switch and door.snapshot.public_url.strip()):
         return []
     return [_fault("tunnel-record", "Tunnel's record can't be read",
                    "Moxi can't tell whether a public address is set.", TUNNEL_DOCTOR)]
 
 
 def _no_address(door: Door) -> list[dict]:
-    if (not door.switch or door.origin is not None or door.served is not None
+    if (not door.snapshot.switch or door.snapshot.origin is not None or door.served is not None
             or door.tunnel == UNREADABLE):
         return []
     two = "Your apps have nowhere to call."
-    entry = door.entry
-    if door.has_tunnel and not door.typed:
+    entry = door.snapshot.address
+    if door.has_tunnel and not door.snapshot.public_url.strip():
         fix = TUNNEL_REPAIR if entry is not None and entry.state != "on" else TUNNEL_ADD
         return [_fault("no-address", "The connector has no public address", two, fix)]
     return [_fault("no-address", "The connector has no public address", f"{two} {BY_HAND}")]
 
 
 def _other_address(door: Door) -> list[dict]:
-    if not door.switch or door.server != ANSWERS or not door.known:
+    if not door.snapshot.switch or door.server != ANSWERS or not door.known:
         return []
     if door.served == door.address:
         return []
@@ -375,8 +371,8 @@ def _other_address(door: Door) -> list[dict]:
 
 
 def _forwards(door: Door) -> list[dict]:
-    entry = door.entry
-    if door.switch or entry is None:
+    entry = door.snapshot.address
+    if door.snapshot.switch or entry is None:
         return []
     return [_fault("forwards", "A public address is still set for the connector",
                    "Nothing needs it while the switch is off.",
@@ -384,42 +380,36 @@ def _forwards(door: Door) -> list[dict]:
 
 
 def _port(door: Door) -> list[dict]:
-    if not door.switch or door.origin is None or door.origin.port in origins.REACHED_PORTS:
+    row = door.snapshot.port_row()
+    if row is None or row.state != "warn":
         return []
+    origin = door.snapshot.origin
+    assert origin is not None
     reached = ", ".join(str(p) for p in sorted(origins.REACHED_PORTS))
-    return [_fault("port", f"The address uses port {door.origin.port}",
+    return [_fault("port", f"The address uses port {origin.port}",
                    f"Chat apps are known to reach only port {reached}.")]
 
 
 def _served_faults(door: Door) -> list[dict]:
     """`provider`, `no-tools`, `no-gate` and `row`, from the answering server's status."""
-    answer = door.answer
-    if not door.switch or door.server != ANSWERS or answer is None:
+    providers = door.snapshot.provider_status()
+    if providers is None:
         return []
     out: list[dict] = []
-    entries = [e for e in answer.get("providers") or () if isinstance(e, dict)]
-    bad = [e for e in entries if e.get("state") in ("failed", "refused")]
-    for e in bad:
+    for e in providers.failed:
         out.append(_fault("provider", f"{e.get('module')}'s tools didn't start",
                           str(e.get("why") or e.get("state"))))
-    clashes = answer.get("clashes") or {}
-    for name, mods in sorted(clashes.items() if isinstance(clashes, dict) else ()):
+    for name, mods in providers.clashes:
         out.append(_fault("provider", f"{name} is declared twice, so neither serves it",
                           " and ".join(str(m) for m in mods) + " declare it."))
-    if not answer.get("tools"):
+    if not providers.answer.get("tools"):
         out.append(_fault("no-tools", "It serves no tools",
                           "An app can sign in and find nothing to use."))
-    if not answer.get("gates"):
+    if providers.gate_row().state == "fail":
         out.append(_fault("no-gate", "No sign-in code can be made on this machine",
                           "Nothing installed can tell your terminal from an agent session."))
-    skip = {e.get("module") for e in bad}
-    for row in answer.get("rows") or ():
-        if not (isinstance(row, (list, tuple)) and len(row) == 3):
-            continue
-        name, level, text = (str(x) for x in row)
-        if name in skip or name.startswith("tool ") or level not in ("warn", "fail"):
-            continue
-        out.append(_fault("row", name, text))
+    out.extend(_fault("row", row.name, row.detail)
+               for row in providers.reported_rows() if row.state in ("warn", "fail"))
     return out
 
 
@@ -446,7 +436,7 @@ def _count(n: int, one: str, many: str) -> str:
 
 
 def _stale(door: Door) -> list[dict]:
-    if (not door.switch or door.server != ANSWERS or door.rows is None
+    if (not door.snapshot.switch or door.server != ANSWERS or door.rows is None
             or door.address is None or door.served != door.address):
         return []
     stale = [r for r in door.rows if r["state"] == "live" and r["stale"]]
@@ -486,14 +476,14 @@ def _key_line(key: dict[str, Any]) -> str:
 
 
 def _grants(door: Door) -> list[dict]:
-    if not door.switch or door.rows is not None:
+    if not door.snapshot.switch or door.rows is not None:
         return []
     return [_fault("grants", "The sign-ins file can't be read from this page",
                    "The server may hold a copy it read earlier, so apps may still get in.")]
 
 
 def _reuse(door: Door) -> list[dict]:
-    if not door.switch or door.rows is None:
+    if not door.snapshot.switch or door.rows is None:
         return []
     out = []
     for row in door.rows:
@@ -571,28 +561,24 @@ def read_door() -> dict[str, Any]:
         return _door_answer(DOOR_SETTINGS)
     tunnel = tunnel_read()
     known, found = set_origin(values, tunnel)
-    typed = bool(str(values["public_url"]).strip())
     server, answer = ask_server()
     try:
         data = read_grants()
         rows = listed(data, resource=found.resource if found else None,
                       days=int(values["refresh_days"]))
     except Unreadable:
-        data, rows = None, None
-    door = Door(switch=bool(values["enabled"]), server=server, answer=answer, tunnel=tunnel,
-                typed=typed, known=known, origin=found, has_tunnel=installed("tunnel"),
-                has_services=installed("services"), grants=data, rows=rows)
-    if found is None:
-        source = edge = None
-    elif typed:
-        source, edge = "public_url", "typed"
-    else:
-        source, edge = "tunnel", getattr(door.entry, "provider", None)
-    entry = door.entry
+        rows = None
+    entry = None if tunnel in (NONE, UNREADABLE) else tunnel
+    snap = doctor.Snapshot(switch=bool(values["enabled"]), port=int(values["port"]),
+                           public_url=str(values["public_url"]), address=entry, origin=found,
+                           answer=answer, error=None, last_check=None, last_call=None,
+                           grants=None)
+    door = Door(snapshot=snap, server=server, tunnel=tunnel, known=known,
+                has_tunnel=installed("tunnel"), has_services=installed("services"), rows=rows)
     return _door_answer(
-        switch=door.switch, server=server, served=door.served, address=door.address,
-        source=source, edge=edge, port=found.port if found else None,
-        reached_ports=sorted(origins.REACHED_PORTS), local_port=int(values["port"]),
+        switch=snap.switch, server=server, served=door.served, address=door.address,
+        source=snap.source, edge=snap.edge, port=found.port if found else None,
+        reached_ports=sorted(origins.REACHED_PORTS), local_port=snap.port,
         tunnel=UNREADABLE if tunnel == UNREADABLE else ENTRY if entry is not None else NONE,
         tunnel_state=str(entry.state) if entry is not None else None,
         last_use=_last_use(rows), tools=_tools(answer), withheld=_names(answer, "withheld"),

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The connector's Door shares the doctor's status rules, including unfamiliar status
+  levels. A failed place check gives a fixed message.
 - The page server answers `GET /api/door`: the switch, whether the server answers on its
   control socket (asked whatever the switch says), the address set and the one served,
   tunnel's record, the tools, and the door's faults, among them sign-ins made under an

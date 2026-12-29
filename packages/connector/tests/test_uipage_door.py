@@ -11,7 +11,7 @@ import pytest
 from uipage_kit import get, seed_grants
 
 from moxi import ipc
-from moxi_connector import uipage, uipagehandlers as h
+from moxi_connector import calllog, doctor, uipage, uipagehandlers as h
 
 HOST = "box.tail1234.ts.net"
 
@@ -244,6 +244,18 @@ def test_providers_tools_gates_and_rows(world):
     assert fault(got, "row") == {"kind": "row", "one": "startup",
                                  "two": "a read ran past 60 s", "fix": None}
     assert got["tools"] == [] and got["gates"] == []
+
+
+def test_unknown_control_row_level_is_a_fault_like_the_doctors(world, monkeypatch):
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("The Door must only use its own reads")
+
+    monkeypatch.setattr(doctor, "take", unexpected_read)
+    monkeypatch.setattr(calllog, "read_rows", unexpected_read)
+    world.tunnel = entry()
+    world.answer = status(rows=[["startup", "unrecognized", "a new startup status"]])
+    assert fault(door(), "row") == {"kind": "row", "one": "startup",
+                                   "two": "a new startup status", "fix": None}
 
 
 # -- where it looks, and what it can't read ----------------------------------------------
