@@ -872,6 +872,15 @@ class KeptText:
     text: str
 
 
+@dataclass(frozen=True)
+class Line:
+    """A `start` listener's answer for its package's one line in the block of package
+    lines, alone or in a list beside plain or kept text: what the package is for and when
+    to reach for it, without the package's name in front, which turns writes. turns reads
+    it as one line; the first one a package gives at a start counts."""
+
+    text: str
+
 _KINDS: dict[str, type[_Value]] = {
     cls.KIND: cls for cls in (Facts, Agents, Started, Refused, Lost, Ended, Ran, Failed,
                               Passed, StopFacts, PutIn, Shown)}
@@ -949,6 +958,7 @@ __all__ = [
     "InteractionClosed",
     "InteractionOpened",
     "KeptText",
+    "Line",
     "LIVE_ERRORS",
     "LOST_DENIED",
     "LOST_EXPIRED",

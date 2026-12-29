@@ -33,6 +33,9 @@ read-only.
 #: tool reads at each start (`OwnFiles`, an `OwnFile` each), outside the count's total; and
 #: `codex_hook_trust`, whether Codex runs one hook of the user's.
 #: Interface 18 takes the harness in `rounded_tokens` and uses it for the start estimate.
+#: Interface 19 adds `Line`, a `start` row's answer for its package's line in the block of
+#: package lines, the row option `listed_only`, the constant line a package announces as
+#: `START_LINE`, and the setting `start.left_out`, whose names `start_text_off` gives too.
 INTERFACES = frozenset({
     2,
     3,
@@ -51,6 +54,7 @@ INTERFACES = frozenset({
     16,
     17,
     18,
+    19,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"
