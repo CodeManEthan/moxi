@@ -9,7 +9,9 @@ repository's `uv sync` installs it, and no Moxi module depends on it at run time
   contract's import rules (import-linter and deptry) and the tests of the packages the
   change touches, each package's run ending
   at a bound (see "The bound on each package's run" below). A root file touches the
-  packages whose tests read it, and one no table lists touches every package. The
+  packages whose tests read it, and one no table lists touches every package. A
+  package's `module.py` touches services as well, whose page and its tests draw what
+  every installed module declares; under `--with-dependents` too. The
   default scoped check also runs test files in dependents that read the touched
   packages. `--with-dependents` picks as CI does: the touched packages, every
   package that depends on one (through a dependency group, only the package that
