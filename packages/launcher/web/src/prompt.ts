@@ -1024,7 +1024,7 @@ const STYLES = css`
   .anchor { position: relative; display: inline-block; }
   .where .anchor { position: static; }
   .face { max-width: 100%; padding: 0; border: 0; background: none; color: var(--moxi-text); font: inherit;
-          text-align: start; }
+          text-align: start; overflow-wrap: anywhere; white-space: normal; }
   .p { color: var(--moxi-text-dim); }
   .v { position: relative; top: 1px; margin-left: 6px; color: var(--moxi-text-dim); font-size: 15px; line-height: 0; }
   .menu { position: absolute; z-index: 2; left: 0; top: calc(100% + 8px); width: 420px; max-width: calc(100vw - 32px);

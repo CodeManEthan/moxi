@@ -1471,7 +1471,30 @@ def _sideways(page) -> int:
 def test_at_390_px_every_act_can_be_pressed_and_nothing_scrolls_sideways_or_is_cut(rows, ui_contexts, ui_clip_check):
     page, view = _all_agents(rows, ui_contexts, width=390)
     page.set_viewport_size({"width": 390, "height": 844})
-    expect(kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))).to_be_visible()
+    place = kit.home_prompt(page).get_by_role("button", name=re.compile(LONG_PLACE))
+    expect(place).to_contain_text(LONG_PLACE)
+    layouts = place.evaluate(
+        """(button, name) => {
+            const text = [...button.childNodes].find(node => node.nodeType === Node.TEXT_NODE &&
+                node.textContent.includes(name));
+            const start = text.textContent.indexOf(name);
+            const range = document.createRange();
+            range.setStart(text, start);
+            range.setEnd(text, start + name.length);
+            const measure = () => [button.scrollWidth, button.clientWidth, range.getClientRects().length];
+            const usual = measure();
+            // The place line's base rule keeps text on one line.
+            const row = button.closest('.where');
+            row.style.whiteSpace = 'nowrap';
+            row.style.overflowWrap = 'normal';
+            const nowrap = measure();
+            row.style.removeProperty('white-space');
+            row.style.removeProperty('overflow-wrap');
+            return {usual, nowrap};
+        }""", LONG_PLACE)
+    for context, (scroll_width, client_width, name_lines) in layouts.items():
+        assert scroll_width <= client_width, (context, scroll_width, client_width)
+        assert name_lines > 1, (context, name_lines)
     wide = _agent_row(view, WIDE)
     expect(wide.locator(".name")).to_have_text(WIDE)
     expect(wide.locator("[data-twin]")).to_have_text(
