@@ -2641,7 +2641,7 @@ how a check runs costs no second one:
 | Changed after the green | Does it still count? |
 |---|---|
 | a lane's words, `workers`, memory or time, or the lane removed | yes |
-| the check's `workers` or `memory_mib` | yes |
+| the check's `workers`, `memory_mib`, `memory_high_mib` or `memory_max_mib` | yes |
 | `check_by`, from `"cloud"` to `"local"` or back | yes |
 | the project's `check.scoped` or `check.command`, whichever ran | no for a run here; yes for one on a lane or in the cloud |
 | a new commit on the build | no |
@@ -3424,6 +3424,15 @@ workflows = [
 
 **A red candidate.** A red run's failed jobs are rerun once (`gh run rerun --failed`),
 and a failed local check is started again at once, beside the pass; green then lands.
+Before that rerun is asked, the lander writes what the red attempt showed into a file of
+the batch, `first-red/<batch>.json` in the repo's queue folder: the batch, its candidate,
+the runs, and each failed job with its name, its run, its link (`url`), its conclusion
+and the tests its log names as failed, each with its error line (what follows the test on
+its `FAILED` line). The batch's `rerun` record names the file as `first_red`. So a batch
+that reads green after its rerun still says which test failed first and how, and the
+files can be counted by test. A job whose log gave nothing is kept with the reason
+(`unread`) and no test; when the jobs themselves can't be read, the lander says so and
+asks for the rerun all the same. The file is not removed by the lander.
 While its check is owed, a red batch asks for its rerun and waits: the reruns of
 cancelled jobs, its failures, retest and ranking follow once the check has ended, since
 they judge both together. A job that ended cancelled has given no verdict, so while no
@@ -5138,6 +5147,22 @@ run on it (below).
 ```toml
 [projects.alpha]
 check = { command = "make check MOXI_TEST_WORKERS={workers}", workers = 8 }
+```
+
+`memory_high_mib` and `memory_max_mib`, in a project's `check` only, are the memory
+figures of the scope the check's commands run their tests in, each a whole number of MiB
+of at least 1, `memory_max_mib` no lower than `memory_high_mib`. `{memory_high_mib}` and
+`{memory_max_mib}` in the table's `command`, `scoped` and `precheck_run`, and in a lane
+table's `command` and `scoped`, are filled with them; where the table declares none, the
+placeholder stays as written. rounds reads them for nothing else: admission goes by
+`memory_mib`. Written as keys, they are no part of the words a run here is recorded with,
+so raising them leaves every recorded check counting; a figure written as a literal
+inside the command line changes those words, and a check that ran here before the change
+stops counting (What a green counts for, under The merge queue).
+
+```toml
+[projects.alpha]
+check = { command = "make check HIGH={memory_high_mib} MAX={memory_max_mib}", memory_high_mib = 9216, memory_max_mib = 10752 }
 ```
 
 A check that starts small grows as it runs, so free memory read when a second check

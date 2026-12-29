@@ -380,6 +380,10 @@ MEMORY_MIB_MIN = 64
 #: What `{workers}` in the same words is filled in with: that table's own `workers`, how
 #: many test workers one run uses.
 WORKERS_FIELD = "{workers}"
+#: The keys of a project's check table that hold the memory figures of the scope its
+#: commands run their tests in, in MiB: `{memory_high_mib}` and `{memory_max_mib}` in the
+#: table's command lines are filled in with them, as `{workers}` is with `workers`.
+SCOPE_MEMORY_KEYS = ("memory_high_mib", "memory_max_mib")
 #: The core's two `memory_cap` keys a check's cap reads.
 _CHECK_POLICY_KEYS = ("memory_cap.required", "memory_cap.checks")
 #: The least and the most minutes `check_lock.stall_notice_minutes` takes.
@@ -613,8 +617,9 @@ def alone(table) -> bool:
 
 
 def fill_figures(words, table) -> list[str]:
-    """`words` with `{memory_mib}` and `{workers}` filled in from `table`, the table the
-    words come from (`fill_memory`); each kept as written where it declares none."""
+    """`words` with `{memory_mib}`, `{workers}` and the scope's memory figures
+    (`SCOPE_MEMORY_KEYS`) filled in from `table`, the table the words come from
+    (`fill_memory`); each kept as written where it declares none."""
     return _fill_figures(words, table, workers(table))
 
 
@@ -626,6 +631,10 @@ def fill_precheck(words, table) -> list[str]:
 
 def _fill_figures(words, table, found: int | None) -> list[str]:
     filled = fill_memory(words, table)
+    for key in SCOPE_MEMORY_KEYS:
+        figure = _whole(table, key)
+        if figure is not None:
+            filled = [word.replace("{" + key + "}", str(figure)) for word in filled]
     if found is None:
         return filled
     return [word.replace(WORKERS_FIELD, str(found)) for word in filled]
@@ -1613,6 +1622,15 @@ def _check_workers(file, where, value) -> None:
                           "{workers} fills it in the command, or leave it out")
 
 
+def _check_scope_memory(file, where, value, key: str) -> None:
+    """One of a project check's scope memory figures (`SCOPE_MEMORY_KEYS`): a whole
+    number of MiB of at least 1."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(file, where, f"is {value!r}, not a whole number of at least 1",
+                          "give the figure in MiB, as {" + key + "} fills it in the "
+                          "command, or leave it out")
+
+
 def _check_required_memory(settings) -> None:
     """Where the core requires caps, every configured local check has its MemoryMax.
     The project's lane tables fall back to its check's figure, so they need no second
@@ -2097,6 +2115,8 @@ def _check_check(file, where, value, *,
 PROJECT_CHECK_KEYS = (
     "alone",
     "command",
+    "memory_high_mib",
+    "memory_max_mib",
     "memory_mib",
     "pick",
     "precheck",
@@ -2122,11 +2142,22 @@ def _check_project_check(file, where, value) -> None:
     scoped check's `pick`, and the pre-check's command lines, `precheck`, `precheck_run`
     and `settings`, which come together, with `precheck_from`, the commit of the repo
     the pre-check applies from, `precheck_timeout_s`, the limit on the gate's and
-    the settings command, `skip_passed`, a bool that hands a check the build's line
+    the settings command, `memory_high_mib` and `memory_max_mib`, the memory figures of
+    the scope the commands run their tests in, which fill their placeholders in the
+    command lines, `skip_passed`, a bool that hands a check the build's line
     passes, `precheck_before_verdict`, globs over the ids of the parts that run before
     the build's verdict, and `precheck_workers`, the test workers one part uses, which
     need them. `wait_for_verdict`, a bool, needs no pre-check."""
     _check_check(file, where, value, keys=PROJECT_CHECK_KEYS)
+    for key in SCOPE_MEMORY_KEYS:
+        if key in value:
+            _check_scope_memory(file, f"{where}.{key}", value[key], key)
+    if all(_whole(value, key) is not None for key in SCOPE_MEMORY_KEYS) and (
+            value["memory_max_mib"] < value["memory_high_mib"]):
+        raise ConfigError(file, f"{where}.memory_max_mib",
+                          f"is {value['memory_max_mib']}, under memory_high_mib "
+                          f"({value['memory_high_mib']})",
+                          "give a memory_max_mib of at least memory_high_mib")
     if "pick" in value:
         _check_reach(file, f"{where}.pick", value["pick"], name="pick",
                      extra=(PICK_DIR_KEY,))
@@ -2933,6 +2964,7 @@ __all__ = [
     "RENDER_PROJECT_KEYS",
     "ROUND_KEYS",
     "SCHEMA_RESOURCE",
+    "SCOPE_MEMORY_KEYS",
     "STAGE_CAPS",
     "STALL_NOTICE_MINUTES",
     "SYSTEMS",

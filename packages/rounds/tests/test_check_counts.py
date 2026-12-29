@@ -269,6 +269,47 @@ def test_what_a_scoped_green_outlives(built, configure, by, change, here, lane, 
         assert (kind, built.met()) == (kind, MET if counts else NOT_MET)
 
 
+def test_a_scoped_green_here_outlives_a_change_of_the_scopes_memory_figures(
+        built, write_config):
+    scoped = "make scoped HIGH={memory_high_mib} MAX={memory_max_mib} --base {base}"
+
+    def configure(high: int, most: int, *, words: str = scoped) -> None:
+        write_config(
+            '[projects.proj-a]\nland = "queue"\n'
+            f'check = {{ command = "make full", scoped = {json.dumps(words)}, '
+            f"memory_high_mib = {high}, memory_max_mib = {most} }}\n")
+
+    configure(9216, 10752)
+    assert checking.scoped(own.load(), "proj-a") == [
+        "make", "scoped", "HIGH=9216", "MAX=10752", "--base", "{base}"]
+    assert checking.as_written(own.load(), "proj-a") == scoped.split()
+    built.ran(0, argv=["make", "scoped", "HIGH=9216", "MAX=10752", "--base", "b"],
+              output="check-1.log", duration_s=1.0, place="here",
+              declared=scoped.split())
+    assert built.met() == MET
+
+    configure(12288, 14336)
+    assert checking.scoped(own.load(), "proj-a")[2:4] == ["HIGH=12288", "MAX=14336"]
+    assert built.met() == MET
+
+    configure(12288, 14336, words="make scoped HIGH=12288 MAX=14336 --base {base}")
+    assert built.met() == NOT_MET
+
+
+def test_a_lanes_words_take_the_scopes_memory_figures_from_the_check(write_config):
+    write_config(
+        '[projects.proj-a]\nland = "queue"\n'
+        'check = { command = "make full {memory_max_mib}", '
+        'scoped = "make scoped {memory_high_mib} {workers}", workers = 2, '
+        "memory_high_mib = 512, memory_max_mib = 1024 }\n"
+        '[projects.proj-a.lanes.far]\nworkers = 4\n')
+    read = own.load()
+
+    assert checking.lane_words(read, "proj-a", "far", "scoped") == [
+        "make", "scoped", "512", "4"]
+    assert checking.declared(read, "proj-a") == ["make", "full", "1024"]
+
+
 @pytest.mark.parametrize("change, counts", [({"command": "make everything"}, False),
                                             ({"scoped": "make other"}, True),
                                             ({"workers": 8}, True)])

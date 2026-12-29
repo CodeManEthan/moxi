@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- The lander keeps what a batch's red attempt showed before it reruns the failed jobs:
+  `first-red/<batch>.json` in the repo's queue folder names each failed job with its
+  link, the tests its log names as failed and their error lines, and the batch's `rerun`
+  record names the file as `first_red`.
+- A project's check table takes `memory_high_mib` and `memory_max_mib`, the memory
+  figures of the scope its tests run in, and fills `{memory_high_mib}` and
+  `{memory_max_mib}` in its command lines with them, as `{workers}` is filled. Written as
+  keys, a change of them leaves every recorded check counting.
+- The refusal for a comms message that isn't held says an older message may have been
+  trimmed only where `local.retain_days` was set to a positive number.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in
