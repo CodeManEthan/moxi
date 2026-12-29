@@ -56,15 +56,23 @@ def test_the_off_row_says_when_only_a_hand_sweep_clears_uvs_cache():
                             "uv's cache")
 
 
-def test_the_enabled_timer_warns_when_no_machine_holds_a_sweep_role():
+@pytest.mark.parametrize("machine_config", [
+    pytest.param(None, id="no-machines-recorded"),
+    pytest.param('reach = "none"\nroles = ["test"]\n', id="no-ssh-machine"),
+    pytest.param(f'ssh = {json.dumps([sys.executable])}\nroles = ["other"]\n',
+                 id="no-matching-role"),
+])
+def test_the_enabled_timer_warns_when_no_machine_holds_a_sweep_role(machine_config):
     enable(machine=False)
+    if machine_config is not None:
+        write("machines", f'[machines.box]\nos = "linux"\n{machine_config}')
     found = row()
     assert found.state == "warn"
     assert "no machine reached by ssh holds a role of sweep.roles (test)" in found.detail
     assert found.problem == ("The hourly sweep is on, but no recorded machine it reaches "
                              "over ssh holds one of its roles")
-    remedy(found, "Give a machine reached by ssh one of the roles in sweep.roles, or "
-           "change sweep.roles", None)
+    remedy(found, "Record a machine reached by ssh with one of the roles in sweep.roles, "
+           "or give one of yours such a role, or change sweep.roles", None)
 
 
 def test_the_enabled_timer_with_no_roles_says_it_has_none_to_reach():

@@ -63,8 +63,9 @@ def rows() -> Iterator[Row]:
             yield Row(MODULE, ROW, "warn", detail,
                       problem="The hourly sweep is on, but no recorded machine it reaches "
                       "over ssh holds one of its roles",
-                      fix_words="Give a machine reached by ssh one of the roles in "
-                      "sweep.roles, or change sweep.roles")
+                      fix_words="Record a machine reached by ssh with one of the roles "
+                      "in sweep.roles, or give one of yours such a role, or change "
+                      "sweep.roles")
         else:
             yield Row(MODULE, ROW, "warn", detail,
                       problem="The hourly sweep is on, but no machine role is set for it "
