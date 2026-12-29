@@ -403,7 +403,7 @@ def test_moxis_own_rows_are_one_group_by_module(seeded, ui_shell, ui_page):
     assert ids(moxi.locator(".item")) == [r["id"] for r in want]
     for r in want:
         drawn = moxi.locator(f'.item[data-id="{r["id"]}"]')
-        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["name"])
+        expect(drawn.locator('.c-service [data-line="name"]')).to_have_text(r["title"] or r["name"])
         expect(drawn.locator(".c-what")).to_have_text(re.compile(rf"^{re.escape(r['module'])}\b"))
     # No row of the operator's is in it; services' own timer is a module row, not theirs.
     his = {r["id"] for r in listed if r["form"] != "module"}
@@ -496,7 +496,7 @@ def test_a_moxi_row_opened_links_its_module_and_settings(seeded, ui_shell, ui_pa
     listed = get(ui_shell, "api/rows")["rows"]
     mod = next(r for r in listed if r["form"] == "module")
     panel = panel_of(ui_page)
-    part = opened(panel, mod["id"], mod["name"])
+    part = opened(panel, mod["id"], mod["title"] or mod["name"])
     expect(label(part, "State")).to_have_count(1)
     expect(label(part, "Command")).to_have_count(0)
     links = part.locator('[data-part="links"] a')
