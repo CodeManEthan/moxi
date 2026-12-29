@@ -507,6 +507,9 @@ def test_a_revoked_phones_sign_in_page_shows_the_removed_screen_with_no_tap(gate
     page, errors = phone(width)
     name = f"removed before a tap at {width}"
     _revoke(shell, _paired(page, shell, name))
+    # The signed-in page the revoke ended is left first: what it reports isn't the sign-in's.
+    page.goto("about:blank")
+    errors.clear()
     begins: list[str] = []
     page.on("request", lambda request: begins.append(request.url)
             if request.url.endswith("/api/signin/begin") else None)
