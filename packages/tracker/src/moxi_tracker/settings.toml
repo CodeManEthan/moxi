@@ -13,13 +13,13 @@ read = "use"
 [door.enabled]
 type = "bool"
 default = false
-doc = "Allow reports through the listener. Status shows this setting. The current Tracker has no listener."
+doc = "The door's switch: on, a listener on this computer takes in reports sent with a key."
 read = "use"
 
 [door.port]
 type = "int"
 default = 48763
-doc = "Loopback port for the report listener. The current Tracker has no listener."
+doc = "Loopback port the door listens on."
 read = "start"
 
 [driving_end_s]

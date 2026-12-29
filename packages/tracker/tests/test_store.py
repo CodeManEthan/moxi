@@ -1,6 +1,7 @@
 """The lazy store and the commands that show its privacy."""
 
 import json
+import sqlite3
 import subprocess
 import sys
 from contextlib import closing
@@ -24,18 +25,19 @@ def test_status_and_doctor_leave_a_missing_store_absent(capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["store"] == {"path": str(path), "exists": False, "private": None}
     assert result["reports"] == result["places"] == 0
-    row, = doctor.rows()
+    row, door_row = doctor.rows()
     assert row.state == "ok"
     assert "not created yet" in row.detail
+    assert (door_row.name, door_row.state, door_row.detail) == ("door", "ok", "off")
     assert not path.parent.exists()
 
 
 def test_the_empty_store_is_versioned_and_private(capsys):
     path = store.store_path()
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
     with closing(store.open_store()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (4,)
     assert files.is_private(path.parent)
     assert files.is_private(path)
 
@@ -46,10 +48,28 @@ def test_the_empty_store_is_versioned_and_private(capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["store"] == {"path": str(path), "exists": True, "private": True}
     assert result["reports"] == result["places"] == 0
-    row, = doctor.rows()
+    row, _ = doctor.rows()
     assert row.state == "ok"
     assert row.detail == f"{path}: private"
     assert sorted(path.parent.iterdir()) == before
+
+
+@pytest.mark.parametrize("steps", [1, 2])
+def test_a_store_at_an_older_schema_reaches_the_newest(steps):
+    path = store.store_path()
+    files.private_dir(path.parent)
+    with closing(sqlite3.connect(path)) as conn:
+        for step in store._SCHEMA[1:steps + 1]:
+            conn.executescript(step)
+        conn.execute(f"PRAGMA user_version = {steps + 1}")
+        conn.commit()
+    path.chmod(0o600)
+    with closing(store.open_store()) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (len(store._SCHEMA),)
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"door_keys", "door_refusals", "lookup_key", "lookup_answers",
+            "lookup_calls"} <= tables
 
 
 @pytest.mark.parametrize("target", ["file", "directory"])

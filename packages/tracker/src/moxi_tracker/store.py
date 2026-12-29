@@ -39,6 +39,20 @@ _SCHEMA = (
     );
     """,
     """
+    ALTER TABLE reports ADD COLUMN counts TEXT;
+    CREATE TABLE door_keys (
+        name TEXT PRIMARY KEY,
+        key_hash TEXT NOT NULL UNIQUE,
+        gives TEXT NOT NULL,
+        made REAL NOT NULL,
+        last_report REAL
+    );
+    CREATE TABLE door_refusals (
+        sender TEXT PRIMARY KEY,
+        refused INTEGER NOT NULL
+    );
+    """,
+    """
     CREATE TABLE lookup_key (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         provider TEXT NOT NULL,
@@ -121,14 +135,28 @@ def changing():
 
 
 def add_reports(reports: Iterable[Report], *, sender: str, arrived: float,
-                keep_days: int) -> list[int]:
+                keep_days: int, key_hash: str | None = None) -> list[int] | None:
+    """Store reports from the command, or from the door under the key with `key_hash`.
+
+    A door report keeps the facts its key gives at this moment. The answer is None, and
+    nothing is stored, when no key has that hash any more.
+    """
     added = []
     with changing() as conn:
+        counts = None
+        if key_hash is not None:
+            key = conn.execute("SELECT name, gives FROM door_keys WHERE key_hash = ?",
+                               (key_hash,)).fetchone()
+            if key is None:
+                return None
+            sender, counts = key
+            conn.execute("UPDATE door_keys SET last_report = ? WHERE name = ?", (arrived, sender))
         for report in reports:
             fields = {key: value for key, value in asdict(report).items()
                       if key != "at" and value is not None}
-            row = conn.execute("INSERT INTO reports (at, arrived, sender, fields) VALUES (?, ?, ?, ?)",
-                               (report.at, arrived, sender, json.dumps(fields)))
+            row = conn.execute(
+                "INSERT INTO reports (at, arrived, sender, fields, counts) VALUES (?, ?, ?, ?, ?)",
+                (report.at, arrived, sender, json.dumps(fields), counts))
             added.append(row.lastrowid)
         if added and keep_days > 0:
             _prune(conn, now=arrived, keep_days=keep_days)
@@ -146,9 +174,10 @@ def _prune(conn: sqlite3.Connection, *, now: float, keep_days: int) -> None:
 def read_reports(conn: sqlite3.Connection | None) -> list[StoredReport]:
     if conn is None:
         return []
-    return [StoredReport(report_id, sender, arrived, Report(at=at, **json.loads(fields)))
-            for report_id, at, sender, arrived, fields in conn.execute(
-                "SELECT id, at, sender, arrived, fields FROM reports ORDER BY at, id")]
+    return [StoredReport(report_id, sender, arrived, Report(at=at, **json.loads(fields)),
+                         None if counts is None else frozenset(json.loads(counts)))
+            for report_id, at, sender, arrived, fields, counts in conn.execute(
+                "SELECT id, at, sender, arrived, fields, counts FROM reports ORDER BY at, id")]
 
 
 def read_places(conn: sqlite3.Connection | None) -> dict[str, Place]:

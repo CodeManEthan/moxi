@@ -19,7 +19,7 @@ named options. The events:
   asked for every installed module, on the start list (below) or not, unless the row
   carries the option `listed_only`, and returns text, a `results.KeptText` the start
   keeps whole, a `results.Line` for the module's line in the block of package lines
-  (below), a list of them, or None.
+  (below), a `results.PartedText` (below), a list of them, or None.
   A Claude Code fork's start (source `fork`, `FORK_SOURCE`) asks no start entry at all:
   the fork carries its parent's conversation, start context included. Its `ready` rows
   are still told.
@@ -166,6 +166,14 @@ place, also beside a `Line`. Plain text an unlisted package gives beside a `Line
 facts: each of its lines that holds something stands indented under the package's line.
 Plain text with no `Line` is an entry of the package's own, listed or not.
 
+A `PartedText` is plain text with a piece for each of other packages: its `text` is
+counted, shared and cut as plain text, so no other entry or line gets other room for it.
+After the room is shared (`_taken_out`), the piece of each package whose line is in the
+block is taken out of what the entry was given, where it still stands whole, and the
+value's `instead` stands once, on a line of its own, where the first one was; a
+taking-out that would make the text longer is not done. Pieces in facts under a line
+stay. The record of a start's sizes counts the whole `text`.
+
 An entry whose text is off is asked, run and waited for like the others, so what it does
 at a start still happens. Its answer, kept text, line and facts included, is dropped
 before the total is shared. `start_text_off` reads the names at each start: the ones the session's launch
@@ -227,7 +235,7 @@ from moxi import names
 
 from . import start_sizes
 from .codex_hooks import UNSAFE_CHARS
-from .results import Fired, KeptText, Line, SessionEvent
+from .results import Fired, KeptText, Line, PartedText, SessionEvent
 
 log = logging.getLogger("moxi.turns.listeners")
 
@@ -1216,6 +1224,7 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
     parts: list[StartSaid] = []
     for at_entry, e in enumerate(asked):
         kept_joined = line = ""
+        parted: tuple[tuple[int, PartedText], ...] = ()
         if e.path is not None:
             text = files.get(e.entry)
             answered = text is not None
@@ -1224,7 +1233,7 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
             answered = e.entry in ran
         else:
             kept_joined = JOIN.join(t for ls in e.rows for t in said[id(ls)][0])
-            text = JOIN.join(t for ls in e.rows for t in said[id(ls)][1]) or None
+            text, parted = _joined_plain([said[id(ls)] for ls in e.rows])
             line = next((t for ls in e.rows for t in said[id(ls)][2]), "")
             answered = all(done[at_row[id(ls)]] and not raised[at_row[id(ls)]]
                            for ls in e.rows)
@@ -1233,7 +1242,8 @@ def _start(registry: Registry, event: SessionEvent, wait_s: float,
         if e.entry in text_off:
             continue
         parts.append(StartSaid(e.entry, listed=at_entry < on_list, kept=kept_joined,
-                               plain=text or "", line=line or constants.get(e.entry, "")))
+                               plain=text or "", line=line or constants.get(e.entry, ""),
+                               parted=parted))
     parts = _with_constants(parts, constants, registry.start_order(), text_off)
     context = _share_start(parts, total)
     listed = [e.entry for e in the_plan.entries] + [entry for entry, _ in the_plan.skipped]
@@ -1254,13 +1264,78 @@ class StartSaid:
     """What one entry gives a start, once the names that are off are dropped: a listed
     entry (a package, a file or a program) or a package the list does not name. `kept` is
     its kept text, `plain` its plain text and `line` its line in the block, the one its
-    row answered (`Line`) or else the constant it announces; "" for none of a kind."""
+    row answered (`Line`) or else the constant it announces; "" for none of a kind.
+    `parted` holds each `PartedText` its rows answered, with where its text begins in
+    `plain`."""
 
     name: str
     listed: bool
     kept: str = field(default="", repr=False)
     plain: str = field(default="", repr=False)
     line: str = field(default="", repr=False)
+    parted: tuple[tuple[int, PartedText], ...] = field(default=(), repr=False)
+
+
+def _joined_plain(said: list[tuple[list[str], list[str], list[str], list]]
+                  ) -> tuple[str | None, tuple[tuple[int, PartedText], ...]]:
+    """An entry's plain text, its rows' plain texts joined with `JOIN` in row order, or
+    None for none; and each `PartedText` among them with where its text begins."""
+    texts: list[str] = []
+    parted: list[tuple[int, PartedText]] = []
+    at = 0
+    for _, plain, _, values in said:
+        for text, value in zip(plain, values):
+            if texts:
+                at += len(JOIN)
+            if value is not None:
+                parted.append((at, value))
+            texts.append(text)
+            at += len(text)
+    return JOIN.join(texts) or None, tuple(parted)
+
+
+def _spans(at: int, value: PartedText, placed: frozenset[str]) -> list[tuple[int, int]]:
+    """Where, in an entry's plain text whose `value` begins at `at`, stands each piece of
+    a package in `placed`: the first place `value.text` holds the piece. A piece that is
+    not a non-empty string, is not found, or overlaps another piece of `value` has none."""
+    parts = value.parts if isinstance(value.parts, Mapping) else {}
+    found = []
+    for name, piece in parts.items():
+        if not isinstance(piece, str) or not piece:
+            continue
+        where = value.text.find(piece)
+        if where >= 0:
+            found.append((name, at + where, at + where + len(piece)))
+    return sorted((start, end) for i, (name, start, end) in enumerate(found)
+                  if name in placed and not any(
+                      j != i and other < end and start < other_end
+                      for j, (_, other, other_end) in enumerate(found)))
+
+
+def _taken_out(given: str, parted: Iterable[tuple[int, PartedText]],
+               placed: frozenset[str]) -> str:
+    """`given`, what an entry's plain text was given at a start (after any cut), with the
+    piece of each package in `placed` taken out of each `PartedText` where the piece still
+    stands whole there, and the value's `instead` once, on a line of its own, where its
+    first piece taken out stood. A value whose taking-out would make the text longer than
+    it was given is left as it is: the start only gets shorter."""
+    for at, value in reversed(list(parted)):
+        spans = [(start, end) for start, end in _spans(at, value, placed)
+                 if given[start:end] == value.text[start - at:end - at]]
+        if not spans:
+            continue
+        instead = value.instead if isinstance(value.instead, str) else ""
+        first = spans[0][0]
+        after = "".join(given[end:start] for (_, end), (start, _) in zip(spans, spans[1:]))
+        after += given[spans[-1][1]:]
+        if instead and first and given[first - 1] != "\n":
+            instead = "\n" + instead
+        if instead and after and not instead.endswith("\n"):
+            instead += "\n"
+        taken = given[:first] + instead + after
+        if len(taken) <= len(given):
+            given = taken
+    return given
 
 
 def _with_constants(parts: list[StartSaid], constants: Mapping[str, str],
@@ -1427,14 +1502,19 @@ def _share_start(parts: list[StartSaid], total: int) -> str | None:
                    {piece.entry: piece.plain for piece in rest.facts if piece.plain})
     first = next((part.name for part in listed if part.line), None)
     by_entry = {piece.entry: piece for piece in pieces}
+    # After the room is shared: the pieces of the packages whose line is in the block.
+    placed = frozenset(name for name, _ in rest.lines)
+    parted = {part.name: part.parted for part in parts if part.parted}
     out = list(ahead)
     for part in listed:
         if block and part.name == first:
             out.append(block)
         piece = by_entry.get(part.name)
         if piece is not None:
-            out += [text for text in (piece.kept, piece.plain) if text]
-    out += [piece.plain for piece in rest.own if piece.plain]
+            plain = _taken_out(piece.plain, part.parted, placed)
+            out += [text for text in (piece.kept, plain) if text]
+    out += [plain for piece in rest.own
+            if (plain := _taken_out(piece.plain, parted.get(piece.entry, ()), placed))]
     if block and first is None:
         out.append(block)
     if no_room:
@@ -1443,10 +1523,13 @@ def _share_start(parts: list[StartSaid], total: int) -> str | None:
 
 
 def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, done: bool,
-                  wait_s: float) -> tuple[list[str], list[str], list[str]]:
-    """A `start` row's answer as its kept texts, its plain texts and its lines: text, a
-    `KeptText`, a `Line`, or a list of them. Anything else in it counts as no answer, as
-    `_text` says. A `Line` is read as one line, and one with no text gives none."""
+                  wait_s: float
+                  ) -> tuple[list[str], list[str], list[str], list[PartedText | None]]:
+    """A `start` row's answer as its kept texts, its plain texts, its lines, and beside
+    each plain text the `PartedText` it came as, or None: text, a `KeptText`, a `Line`, a
+    `PartedText`, or a list of them. Anything else in it counts as no answer, as `_text`
+    says. A `Line` is read as one line, and one with no text gives none. A `PartedText`'s
+    text is plain text; one whose text is not a non-empty string gives none."""
     if not done or not isinstance(answer, (list, tuple)):
         items: list[object] = [answer]
     else:
@@ -1454,7 +1537,13 @@ def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, do
     kept: list[str] = []
     plain: list[str] = []
     lines: list[str] = []
+    parted: list[PartedText | None] = []
     for item in items:
+        if done and isinstance(item, PartedText):
+            if isinstance(item.text, str) and item.text:
+                plain.append(item.text)
+                parted.append(item)
+            continue
         if done and isinstance(item, KeptText):
             if isinstance(item.text, str) and item.text:
                 kept.append(item.text)
@@ -1466,7 +1555,8 @@ def _start_answer(listener: Listener, event: SessionEvent, answer: object, *, do
         text = _text(listener, event, item, done=done, wait_s=wait_s)
         if text:
             plain.append(text)
-    return kept, plain, lines
+            parted.append(None)
+    return kept, plain, lines, parted
 
 
 def is_claude_fork(event: SessionEvent) -> bool:

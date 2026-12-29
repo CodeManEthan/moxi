@@ -36,6 +36,7 @@ DEFAULTS = {
     "wake_guard.enabled": True,
     "keep_warm.subagent_cap": 3,
     "keep_warm.director_cap": 10,
+    "handoff_before_expiry.minutes": 5,
     "asks.quiet_lines": False,
     "name.template": "<date>-<time>-<project>-<agent>",
     "name.templates": {},
@@ -175,7 +176,8 @@ GROUPS = {
                  "relaunch.after_update", "wake_guard.enabled"],
     "Keep warm": ["keep_warm.subagent_cap", "keep_warm.director_cap",
                   "keep_warm.subagent_texts", "keep_warm.director_texts",
-                  "keep_warm.directing_texts", "asks.quiet_lines"],
+                  "keep_warm.directing_texts", "handoff_before_expiry.minutes",
+                  "asks.quiet_lines"],
     "Declare": ["declare.rules", "declare.names", "declare.new_name",
                 "declare_guard.enabled", "allow.enabled", "allow.agents", "allow.door",
                 "allow.wait_hours"],
@@ -266,7 +268,7 @@ def test_show_json_gives_each_wait_and_count_its_unit(capsys):
             assert key["unit"] == "days", name
         elif name.endswith("_hours"):
             assert key["unit"] == "hours", name
-        elif name.endswith("_minutes"):
+        elif name.endswith(("_minutes", ".minutes")):
             assert key["unit"] == "minutes", name
         elif name.endswith("_cap"):
             assert key["unit"] == "nudges", name

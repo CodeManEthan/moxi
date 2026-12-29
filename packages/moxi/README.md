@@ -173,7 +173,9 @@ commands:
   (a no leaves a switched timer written off, and a switchless one unwritten). With no
   one at the keyboard, or inside an agent's session, such a timer is left unwritten with
   one line naming the command to run in your own terminal, and a timer whose switch
-  other units share waits while that switch reads on. It exits 1 when a unit failed,
+  other units share waits while that switch reads on. With services installed, the line
+  for a timer with no switch also names `moxi services enable <module>/<timer>`, which
+  asks your approval and then writes that timer's unit. It exits 1 when a unit failed,
   else 3 when it left a timer for the person, else 0.
   `--set KEY=VALUE` sets one of the module's settings before its setup runs, so setup
   already goes by it: `moxi install memory --set recall.max_points=3`. Give it once per
@@ -701,6 +703,18 @@ registry on Windows), not from a shell's `TZ` or `LANG`, so a daemon and a termi
 `moxi config unset moxi time.zone` goes back to the machine's. `TZ=UTC moxi ...` shows one
 command's times in another zone. `moxi doctor moxi` names the zone and clock in use and
 where each came from. Stored times (files, `--json`, logs) stay in UTC.
+
+`moxi doctor moxi` has a `disk` line: the room left on the disk that holds your home
+folder ("81.0 GiB of 641 GiB free on the disk of your home folder; no limit is set
+(disk.min_free_gib)"). Where Moxi's data, state, cache or config folder is on another
+disk, the line names the one with the least room. It sets no limit until you give one:
+
+    moxi config set moxi disk.min_free_gib 60        # in GiB; 0 sets no limit
+
+From then on the line fails while less than that is free, and says to free some space or
+lower the limit. The figure is what the system reports as free for your files. Some
+filesystems, btrfs among them, keep their file records in an area of their own that can
+fill first, and the line does not see that.
 
 ## Troubleshooting
 

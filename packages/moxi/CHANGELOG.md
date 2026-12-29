@@ -4,6 +4,15 @@
 
 - `moxi.terminal.walk_moxi()` looks for Moxi programs, units and start marks through
   agent harnesses. It distinguishes a blocked harness view from a clear climb.
+- With services installed, the line `moxi install <module> --units-only` prints for a
+  timer with no switch that it leaves unwritten names `moxi services enable
+  <module>/<timer>`, which asks the operator's approval and then writes it, beside the
+  operator's own run.
+- `moxi doctor moxi` has a `disk` line: the room left on the disk of your home folder,
+  or on the disk with the least room where Moxi's data, state, cache or config folder is
+  on another. The new setting `disk.min_free_gib` ships as 0, which sets no limit; once
+  you set it, the line fails while less than that many GiB are free. On the Settings
+  page it is "Disk kept free", in a section Disk.
 - Module announcements can set `START_LINE` to a fixed line for agents or to `row` when
   the package's turns listener supplies it. `moxi modules --json` includes `start_line`
   for each module, empty when omitted.

@@ -11,13 +11,16 @@ The folders themselves come from the core's harness rows (`moxi_loadout.harness`
 harness of the user's own, with a row in the core's `harnesses` setting and none here,
 gets skills and Markdown agent files as they are, and nothing else.
 
-Plain data: this module imports nothing of loadout's.
+Grok's hook calls are separate from its agent tools, since its hook payload changes
+with the tool set.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+
+from moxi_loadout import grok_calls
 
 
 @dataclass(frozen=True)
@@ -86,7 +89,11 @@ CLAUDE_ALIASES: Mapping[str, str] = {
 #: The values Claude gives an event that a row's `event_values` names, by its hooks reference
 #: (code.claude.com/docs/en/hooks) as read on 2026-12-26.
 CLAUDE_VALUES: Mapping[str, tuple[str, ...]] = {
+    "Notification": ("auth_success", "elicitation_dialog", "idle_prompt", "permission_prompt"),
+    "PostCompact": ("auto", "manual"),
+    "PreCompact": ("auto", "manual"),
     "SessionEnd": ("clear", "resume", "logout", "prompt_input_exit", "other"),
+    "SessionStart": ("startup", "resume", "clear", "compact", "fork"),
 }
 
 #: Claude's tools that no harness here has a tool for, beside those a row's tools name. With
@@ -514,7 +521,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           )}),
     Takes("grok", "config.toml", "AGENTS.md",
           agent=Kind("grok-markdown", own_keys=()),
-          hook=Kind(None, "loadout doesn't place hooks for Grok yet"),
+          hook=Kind("grok-hooks"),
           permissions=Kind("grok-lists", own_keys=("allow", "deny", "ask")),
           mcp=Kind("grok-servers"),
           place_dirs={"skill": "skills", "agent": "agents"},
@@ -522,6 +529,8 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           presence_dirs=(".",),
           hide_absent_forms=True,
           tools=GROK_TOOLS,
+          events=tuple(grok_calls.EVENTS),
+          event_values=grok_calls.EVENT_VALUES,
           borrows=_GROK_BORROWS),
     Takes("muse", "settings.json", "AGENTS.md",
           agent=Kind("muse-markdown", own_keys=()),

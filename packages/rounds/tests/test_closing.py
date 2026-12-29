@@ -852,12 +852,15 @@ def test_a_round_at_no_step_is_told_what_keeps_it_open(round_dir, capsys):
     verdict(round_dir)
     rule("park:Q1", until="round:proj-a/another")
 
-    assert run(capsys, "next", ROUND).splitlines()[:2] == [
+    ruled = (f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is "
+             "comms:<digits>] --record PTR")
+    assert run(capsys, "next", ROUND).splitlines()[:3] == [
         f"round {ROUND}   flow paper   step none: every step of the flow is done or "
         "skipped",
-        "close waits for: question Q1, parked"]
+        "close waits for: question Q1, parked",
+        f"  fix: {ruled}"]
     assert json.loads(run(capsys, "next", ROUND, "--json"))["close"] == {
-        "waits": ["question Q1, parked"]}
+        "waits": ["question Q1, parked"], "ends": [ruled]}
 
 
 def test_a_parked_question_whose_wait_is_over_has_one_state_in_what_show_prints(
@@ -876,7 +879,9 @@ def test_a_parked_question_whose_wait_is_over_has_one_state_in_what_show_prints(
     assert as_data["close"] == {"waits": ["question Q1, open"]}
     assert [one["state"] for one in as_data["questions"]] == ["open"]
     assert json.loads(run(capsys, "next", ROUND, "--json"))["close"] == {
-        "waits": ["question Q1, open"]}
+        "waits": ["question Q1, open"],
+        "ends": [f"moxi rounds rule {ROUND} Q1 --text TEXT [--said SAID unless PTR is "
+                 "comms:<digits>] --record PTR"]}
     assert api.round_data(ROUND)["close"] == {"waits": ["question Q1, open"]}
     # Whether the round closes reads its own log alone, and is the same either way.
     assert waits(round_dir) == ("question Q1, parked",)

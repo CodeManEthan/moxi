@@ -156,6 +156,16 @@ line = "In MiB; 0 turns the gate off and every launch starts as it comes."
 group = "Memory gate"
 unit = "MiB"
 
+[disk.min_free_gib]
+type = "float"
+default = 0.0
+doc = "The room, in GiB, each disk that holds your home folder or Moxi's folders must keep free: moxi doctor fails its disk line when one has less. 0 sets no limit."
+read = "use"
+label = "Disk kept free"
+line = "In GiB; moxi doctor fails its disk line when less is free. 0 sets no limit."
+group = "Disk"
+unit = "GiB"
+
 [time.zone]
 type = "string"
 default = "machine"

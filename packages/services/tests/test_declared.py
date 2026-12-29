@@ -34,6 +34,30 @@ def test_services_own_timer_is_no_written_row_the_core_reads():
     assert "timers" not in units.declared()
 
 
+def test_the_announcement_gives_the_short_line_and_its_timers_words():
+    import moxi.modules
+    from moxi_services import watch
+
+    found = moxi.modules.load("services")
+    assert found.ok, found.reason
+    assert (found.announces, found.short_summary) == (
+        6, "every daemon and timer on the machine")
+    timer = found.timers["alerts"]
+    assert timer["title"] == "Services alerts"
+    assert timer["purpose"] == ("Tells the queue owner when a check or a timer's run "
+                                "starts failing, reminds daily and says when it clears.")
+    entry = watch.entry()
+    assert entry["title"] == "Approval watch"
+    assert entry["purpose"] == ("Turns off an approved timer that was changed, holds back "
+                                "a changed daemon, and tells the operator.")
+    row = watch.watch_row("approvals")
+    assert (row.title, row.purpose) == (entry["title"], entry["purpose"])
+    # The words ride along: no unit file and no digest changes with them.
+    for unit in (timer, entry):
+        bare = {k: v for k, v in unit.items() if k not in ("title", "purpose")}
+        assert moxi.units.digest(unit) == moxi.units.digest(bare)
+
+
 def test_a_daemon_maps_field_by_field():
     add(**written("web", cwd="/srv/web", doc="the site", enabled=True,
                   health=["/usr/bin/true"], project="portfolio", launches_session=True))

@@ -59,7 +59,9 @@ def usable_fix(stored: StoredReport, accuracy_max_m: float) -> Fix | None:
 
 
 def newest_fix(reports: Iterable[StoredReport], accuracy_max_m: float) -> Fix | None:
-    return max((fix for stored in reports if (fix := usable_fix(stored, accuracy_max_m))),
+    """The newest usable fix among the reports that count for the place."""
+    return max((fix for stored in reports if stored.counts_for("place")
+                and (fix := usable_fix(stored, accuracy_max_m))),
                key=lambda fix: (fix.at, fix.report_id), default=None)
 
 
@@ -204,25 +206,30 @@ def replay(reports: Iterable[StoredReport], places: Mapping[str, Place], limits:
     driving = _FactRun("driving", changes)
     asleep = _FactRun("asleep", changes)
     positioned = {name: saved for name, saved in places.items() if saved.position is not None}
-    previous = None
+    previous = newest = None
     for stored in sorted(reports, key=lambda item: (item.report.at, item.report_id)):
         report = stored.report
         if until is not None and report.at > until:
             break
         if stored.too_far_ahead:
             continue
+        # A report is a reading only for the facts its key gave when it arrived.
         fix = usable_fix(stored, limits["accuracy_max_m"])
-        _read_place(place, stored, fix, positioned)
-        _read_driving(driving, stored, fix, previous, limits)
-        if report.asleep is not None:
+        if stored.counts_for("place"):
+            _read_place(place, stored, fix, positioned)
+            if fix is not None:
+                newest = fix
+        if stored.counts_for("driving"):
+            _read_driving(driving, stored, fix, previous, limits)
+            if fix is not None:
+                previous = fix
+        if report.asleep is not None and stored.counts_for("asleep"):
             asleep.word(report.asleep, report.at)
-        if fix is not None:
-            previous = fix
-            if on_fix is not None:
-                on_fix(fix, place.fact, driving.fact)
+        if fix is not None and stored.counts_for("place") and on_fix is not None:
+            on_fix(fix, place.fact, driving.fact)
 
     return Answer({"place": place.fact, "driving": driving.fact, "asleep": asleep.fact},
-                  changes, previous)
+                  changes, newest)
 
 
 def age_s(fact: Fact, *, now: float) -> float:

@@ -1794,7 +1794,8 @@ def _stamps_refusal(request) -> Refusal | None:
 #: The option rows a replay sets back to their default, with a warning, when the
 #: install no longer offers them or no longer meets their value's needs: stamped, they
 #: would promise a timer or a crossing that never comes.
-_OPTION_ROWS = ("keep_warm", "recycle_on_expiry", "recycle_at_limit")
+_OPTION_ROWS = ("keep_warm", "recycle_on_expiry", "handoff_before_expiry",
+                "recycle_at_limit")
 
 
 def _unoffered_option(harness: str, target: str, values: dict, name: str) -> str | None:

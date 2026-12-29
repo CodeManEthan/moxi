@@ -2102,6 +2102,9 @@ dependencies = [
 launcher = [
     { name = "moxi-launcher" },
 ]
+tunnel = [
+    { name = "moxi-tunnel" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -2113,8 +2116,9 @@ dev = [
 requires-dist = [
     { name = "moxi", editable = "packages/moxi" },
     { name = "moxi-launcher", marker = "extra == 'launcher'", editable = "packages/launcher" },
+    { name = "moxi-tunnel", marker = "extra == 'tunnel'", editable = "packages/tunnel" },
 ]
-provides-extras = ["launcher"]
+provides-extras = ["launcher", "tunnel"]
 
 [package.metadata.requires-dev]
 dev = [

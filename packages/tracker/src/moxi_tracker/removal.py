@@ -1,4 +1,4 @@
-"""Remove reports, places or stored addresses as the person, or with their approval of the exact rows."""
+"""Make a person-only change as the person, or with their approval of the exact change."""
 
 from __future__ import annotations
 
@@ -26,6 +26,12 @@ class Withheld(Exception):
         self.exit_code = code
 
 
+def change_digest(words: tuple[str, ...], rows: list) -> str:
+    """Bind an approval to this store, the command's words and the rows it would change."""
+    payload = json.dumps((str(store.store_path().resolve()), words, rows))
+    return "tracker:" + hashlib.sha256(payload.encode()).hexdigest()
+
+
 @dataclass(frozen=True)
 class Removal:
     words: tuple[str, ...]
@@ -36,6 +42,7 @@ class Removal:
     since: float | None = None
     lookup_id: int | None = None
     is_lookup: bool = False
+    creates_store = False
 
     def subject(self, count: int) -> str:
         if self.name is not None:
@@ -82,9 +89,11 @@ class Removal:
         where, parameters = self._report_selector()
         return conn.execute(f"DELETE FROM reports {where}", parameters).rowcount
 
+    def act(self, rows: list) -> str:
+        return f"remove {len(rows)} Tracker {self.subject(len(rows))}"
+
     def digest(self, rows: list) -> str:
-        payload = json.dumps((str(store.store_path().resolve()), self.words, rows))
-        return "tracker:" + hashlib.sha256(payload.encode()).hexdigest()
+        return change_digest(self.words, rows)
 
 
 def _call(fn, *args):
@@ -97,11 +106,10 @@ def _call(fn, *args):
                        + " ".join(str(exc).splitlines())) from None
 
 
-def _ask(api, change: Removal, rows: list, command: tuple[str, ...]) -> None:
+def _ask(api, change, rows: list, command: tuple[str, ...]) -> None:
     words = terminal.pasted_line(command)
-    count = len(rows)
-    subject = change.subject(count)
-    question = f"Remove {count} Tracker {subject}? {words}"
+    act = change.act(rows)
+    question = f"{act[0].upper()}{act[1:]}? {words}"
     asked = _call(api.ask_approval, _MODULE, question, change.digest(rows), command)
     if asked.outcome == "no-door" or not asked.id:
         if asked.state == "untold" and asked.id and not any(
@@ -110,17 +118,19 @@ def _ask(api, change: Removal, rows: list, command: tuple[str, ...]) -> None:
         raise Withheld(f"the launcher could not ask for approval. Run at your own terminal: {words}")
     end = command.index("--") if "--" in command else len(command)
     again = terminal.pasted_line((*command[:end], "--request", asked.id, *command[end:]))
-    raise Withheld(f"request {asked.id} asks for approval to remove {count} {subject}. "
-                   f"After a yes, run {again}",
+    followed = (f"remove {len(rows)} {change.subject(len(rows))}"
+                if isinstance(change, Removal) and change.is_lookup else act)
+    raise Withheld(f"request {asked.id} asks for approval to {followed}. After a yes, run {again}",
                    code=codes.TEMPFAIL)
 
 
-def run(change: Removal, caller: Caller, request: str | None) -> int:
+def run(change, caller: Caller, request: str | None) -> int:
+    """Apply a change that has `words`, `rows`, `act`, `apply`, `digest` and `creates_store`."""
     command = (*_PROGRAM, *change.words)
     if caller is Caller.PERSON_SIDE:
         raise Withheld("run at your own terminal: " + terminal.pasted_line(command))
     if caller is Caller.PERSON:
-        if not store.store_path().exists():
+        if not change.creates_store and not store.store_path().exists():
             return 0
         with store.changing() as conn:
             return change.apply(conn)
@@ -143,7 +153,7 @@ def run(change: Removal, caller: Caller, request: str | None) -> int:
             return 0
         _ask(api, change, rows, command)
 
-    if not store.store_path().exists():
+    if not change.creates_store and not store.store_path().exists():
         raise Withheld("the Tracker store is gone. Ask again for the change you want")
     used = False
     try:

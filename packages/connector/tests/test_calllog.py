@@ -401,7 +401,9 @@ def test_a_flood_of_metadata_fetches_without_a_token_stays_bounded(logdir):
 
 #: The fields each read tool adds to its call's row: counts, switches and, for read_note, the
 #: note's path, never words searched for, text read or a session id. The host's own
-#: `dropped` marks a caller that hung up, so no tool may log a field of that name.
+#: `dropped` marks a caller that hung up, so no tool may log a field of that name. A tool
+#: may log `refusal`; the row keeps the name only for an answer that is a refusal, with
+#: the answer's code.
 READ_TOOL_FIELDS = {
     "search_memory": {"words": 2, "hits": 5, "hits_dropped": 1, "unscanned": 0,
                       "redactions": 3, "cut": False, "refusal": None},
@@ -429,7 +431,9 @@ def test_a_read_tools_fields_pass_the_log_and_land_on_its_row(front, tool):
         got = await request(f, "POST", "/mcp", call(tool), headers=bearer())
         assert got.json()["result"]["isError"] is False
         row = f.host.calllog.rows[-1]
-        assert {key: row[key] for key in fields} == fields
+        kept = {key: value for key, value in fields.items() if key != "refusal"}
+        assert {key: row[key] for key in kept} == kept
+        assert "refusal" not in row
         assert row["tool"] == tool and row["provider"] == "demo"
         await f.close()
 

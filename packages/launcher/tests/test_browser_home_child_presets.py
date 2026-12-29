@@ -9,6 +9,8 @@ values. Without an identity the preview refuses in the guard's words, and leavin
 child out of the launch is the remedy. The Child presets palette lists every child, with
 Copy and Edit on a shipped one; its sheet is the catalog's generated child form. A
 harness that runs no children offers no child form; Antigravity's seat offers one.
+All agents lists the same helpers at its foot: from there a shipped one is copied and
+edited, the user's own edited and a new one made, each sheet opening in one press.
 
 The shell runs the fake slots in slots' place and a fake `claude` first on its `PATH`, so a
 launch starts no real session.
@@ -527,3 +529,71 @@ def test_each_helpers_sheet_opened_by_its_address_fits_a_narrow_window(ui_page, 
     sheet = piece.locator('[data-sheet="child"]')
     expect(sheet).to_be_visible()
     kit.fits_narrow(ui_page, sheet, covered=True)
+
+
+def test_from_all_agents_a_shipped_helper_is_copied_and_edited_your_own_edited_and_a_new_one_made(
+        ui_page, preset_file):
+    preset_file.write_text(f'[child.mine]\nfrom = "{CHILD}"\nhold_s = 30\n\n' + PRESETS)
+    ui_page.set_viewport_size({"width": 1440, "height": 900})
+    ui_page.goto("/m/ui/#agents")
+    view = ui_page.locator("moxi-ui-home [data-section=agents] moxi-launcher-agents").get_by_role(
+        "region", name="All agents")
+    piece = kit.home_prompt(ui_page)
+    sheet = piece.locator('[data-sheet="child"]')
+    shipped = view.locator(f'tr[data-helper="{CHILD}"]')
+    own = view.locator('tr[data-helper="mine"]')
+    # Each helper has the words the box's own list has for it, and its acts.
+    expect(shipped).to_contain_text("not attached")
+    expect(shipped.get_by_role("link")).to_have_text(["Copy", "Edit"])
+    expect(own).to_contain_text(f"from {CHILD}")
+    expect(own.get_by_role("link")).to_have_text(["Edit"])
+    expect(own.get_by_role("link")).to_have_accessible_name("Edit helper mine")
+
+    # Copy of a shipped one: a new helper's sheet filled from it.
+    copy = shipped.get_by_role("link", name=f"Copy helper {CHILD}", exact=True)
+    expect(copy).to_have_attribute("href", f"/m/ui/box/new/helper/{CHILD}")
+    copy.click()
+    expect(sheet.locator(".ph b")).to_have_text(f"Copy of child preset {CHILD}")
+    expect(sheet.get_by_label("Start from", exact=True)).to_have_value(CHILD)
+    sheet.get_by_label("Preset name").fill("copied")
+    sheet.get_by_role("button", name="Create child preset").click()
+    expect(sheet).to_have_count(0)
+    assert read(preset_file)["child"]["copied"] == {"from": CHILD}
+
+    # Edit of the user's own.
+    own.get_by_role("link", name="Edit helper mine", exact=True).click()
+    expect(sheet.locator(".ph b")).to_have_text("Child preset mine")
+    expect(sheet.locator('[data-row="hold_s"] input')).to_have_value("30")
+    sheet.locator('[data-row="hold_s"] input').fill("45")
+    sheet.locator('[data-row="hold_s"] input').press("Tab")
+    sheet.get_by_role("button", name="Save child preset").click()
+    expect(sheet).to_have_count(0)
+    assert read(preset_file)["child"]["mine"] == {"from": CHILD, "hold_s": 45}
+
+    # Edit of a shipped one opens its sheet, which saves a table of the user's own.
+    edit = shipped.get_by_role("link", name=f"Edit helper {CHILD}", exact=True)
+    expect(edit).to_have_attribute("href", f"/m/ui/box/edit-helper/{CHILD}")
+    edit.click()
+    expect(sheet.locator(".ph b")).to_have_text(f"Child preset {CHILD}")
+    expect(sheet.get_by_label("Lifetime", exact=True)).to_have_value("until-report")
+    sheet.get_by_label("Lifetime", exact=True).select_option("with-parent")
+    sheet.get_by_role("button", name="Create child preset").click()
+    expect(sheet).to_have_count(0)
+    assert read(preset_file)["child"][CHILD]["lifetime"] == "with-parent"
+
+    # A new one.
+    view.get_by_role("link", name="New helper", exact=True).click()
+    expect(sheet.locator(".ph b")).to_have_text("New child preset")
+    expect(sheet.get_by_label("Preset name")).to_have_value("")
+    sheet.get_by_label("Preset name").fill("fresh")
+    sheet.get_by_label("Start from", exact=True).select_option(CHILD)
+    sheet.get_by_role("button", name="Create child preset").click()
+    expect(sheet).to_have_count(0)
+    assert read(preset_file)["child"]["fresh"]["from"] == CHILD
+
+    # The foot shows what was saved once the pointer comes back into All agents.
+    ui_page.mouse.move(2, 2)
+    view.get_by_role("heading", name="Helpers").hover()
+    for name in ("copied", "fresh"):
+        expect(view.locator(f'tr[data-helper="{name}"]')).to_contain_text(f"from {CHILD}", timeout=15_000)
+    expect(view.locator(f'tr[data-helper="{CHILD}"]')).to_contain_text("replaces the shipped", timeout=15_000)
