@@ -1272,7 +1272,9 @@ def _file_cursor(obj: dict, harness: str) -> dict | None:
         if not _optional_str(obj.get("provider", 0)):
             return None
         return dict(obj)
-    if harness in (GROK, ANTIGRAVITY, PI, CHAT):
+    if harness == CHAT:
+        return dict(obj) if _optional_str(obj.get("turn_id", 0)) else None
+    if harness in (GROK, ANTIGRAVITY, PI):
         return dict(obj)
     if harness == COPILOT:
         turns = obj.get("turns")
@@ -1519,8 +1521,11 @@ def opens_turn(record: Record) -> bool | None:
     session runs from a user message (a `USER_INPUT` record, the `unmapped` one whose
     content can't be read among them) to just before the next: True for that record,
     False for every other, a malformed one or one whose step is unknown included. The
-    records before the first user message are a turn of their own. `window` and the turns
-    of `moxi_sessions.view` both count by this."""
+    records before the first user message are a turn of their own. Chat also counts by
+    user message, so a backward read cut before a turn's first line still counts it.
+    `window` and the turns of `moxi_sessions.view` both count by this."""
+    if record.harness == CHAT:
+        return record.kind == "message" and record.raw_kind == "message" and record.role == "user"
     if record.harness != ANTIGRAVITY:
         return None
     return record.raw_kind == _USER_INPUT
@@ -1529,7 +1534,7 @@ def opens_turn(record: Record) -> bool | None:
 class _Turns:
     """Records newest first, counted into turns: a turn is a run of one `turn_id`.
     Records whose turn is unknown (a file's opening lines) join the run they fall in and
-    count as no turn. In an Antigravity session a turn runs from a user message to just
+    count as no turn. In a chat or Antigravity session a turn runs from a user message to just
     before the next (`opens_turn`): read backward, the user message is the last record of
     its turn, and the record before it opens another. Every record there counts in the
     turn it falls in, and the records before the first user message are a turn too."""
@@ -1587,7 +1592,7 @@ def window(source: Any, *, turns: int = 5, before: Any = None,
     """The last `turns` turns of a session as records, oldest first, read backward.
 
     A turn starts at a Claude user line with a new `promptId`, a Codex turn start, an
-    OpenCode user message, or an Antigravity user message (`opens_turn`), and runs to the
+    OpenCode or chat user message, or an Antigravity user message (`opens_turn`), and runs to the
     next; an Antigravity session's records before its first user message are a turn of
     their own. `before` (a `Window.before`) reads the
     turns before an earlier window's instead of the last ones. `limit` bounds the bytes a

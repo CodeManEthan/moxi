@@ -4,6 +4,7 @@ import json
 
 from moxi_sessions import catalog, cli, find, lists, read, source
 from moxi_sessions.readguard import decide
+from moxi_sessions.writer import writer
 from moxi import modules
 
 AT = "2026-01-02T03:04:05Z"
@@ -11,19 +12,78 @@ SESSION = "meeting"
 TITLE = "Planning the spring meeting"
 
 
-def write_chat(app="notes", *, title=TITLE):
+def write_chat(app="notes", *, title=TITLE, version=1, messages=None):
     path = source.root("chat") / app / f"{SESSION}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    rows = [
-        dict(type="chat", format=1, app=app, id=SESSION, title=title,
-             created_at=AT, updated_at=AT, read_by="example"),
-        dict(type="message", id="question", role="user", at=AT,
-             blocks=[dict(type="text", text="Who will take notes?")]),
-        dict(type="message", id="reply", role="assistant", at=AT,
-             blocks=[dict(type="text", text="I can.")]),
-    ]
+    if messages is None:
+        messages = [
+            message("question", "user", dict(type="text", text="Who will take notes?")),
+            message("reply", "assistant", dict(type="text", text="I can.")),
+        ]
+    header = dict(type="chat", format=version, app=app, id=SESSION, title=title,
+                  created_at=AT, updated_at=AT, read_by="example")
+    rows = [header, *messages]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     return path
+
+
+def message(message_id, role, *blocks):
+    return dict(type="message", id=message_id, role=role, at=AT, blocks=list(blocks))
+
+
+def test_chat_records_and_window():
+    write_chat(version=2, messages=[
+        message("question", "user",
+                dict(type="attachment", name="long-paste.txt", text="Agenda"),
+                dict(type="file", name="notes.doc"),
+                dict(type="text", text="Who will take notes?", future_key=True)),
+        message("reply", "assistant",
+                dict(type="thinking", text="Check the agenda."),
+                dict(type="tool_use", id="call", name="lookup", input={"key": "agenda"}),
+                dict(type="tool_result", tool_use_id="call", text="Café", is_error=True),
+                dict(type="text", text="I can."),
+                dict(type="other", kind="card", text="Agenda card"),
+                dict(type="future", text="Future card")),
+        message("next", "user", dict(type="text", text="When shall we meet?")),
+        message("answer", "assistant", dict(type="text", text="Tuesday.")),
+    ])
+    picked = find.find("chat", SESSION).hits[0].source
+    with read.records(picked) as forward:
+        rows = tuple(forward)
+        assert forward.header.started == 1767323045
+    user, thought, call, result, assistant, card, future, next_user, answer = rows
+    assert user.text == "Who will take notes?\n[attachment long-paste.txt]\nAgenda\n[file notes.doc]"
+    assert user.injected is False and user.extra["id"] == "question"
+    assert writer(user) == "person"
+    assert writer(assistant) == "model"
+    assert thought.reasoning and thought.text == "Check the agenda."
+    assert (call.kind, call.call_id, call.name, call.input) == (
+        "tool_call", "call", "lookup", {"key": "agenda"})
+    assert (result.kind, result.call_id, result.output, result.size_bytes, result.is_error) == (
+        "tool_result", "call", "Café", 5, True)
+    assert (card.kind, card.raw_kind, card.extra["text"]) == ("other", "card", "Agenda card")
+    assert (future.kind, future.raw_kind, future.extra["text"]) == ("other", "future", "Future card")
+    assert all(row.at == thought.at and row.turn_id == "question" for row in rows[1:7])
+    with read.records_back(picked) as backward:
+        assert tuple(backward) == rows[::-1]
+    latest = read.window(picked, turns=1)
+    assert latest.records == (next_user, answer)
+    assert read.window(picked, turns=1, before=latest.before).records == rows[:7]
+
+
+def test_chat_cursor_keeps_the_user_turn_and_reports_malformed_lines():
+    path = write_chat(messages=[message("question", "user", dict(type="text", text="Hello"))])
+    picked = find.find("chat", SESSION).hits[0].source
+    batch = read.records_since(picked)
+    with path.open("ab") as fh:
+        fh.write((json.dumps(message("reply", "assistant", dict(type="text", text="Hi")))
+                  + '\n[]\n{"type":"message","role":"user","blocks":[]}\n').encode())
+    next_batch = read.records_since(picked, batch.cursor, keep_raw=True)
+    reply, array, missing_id = next_batch.records
+    assert next_batch.reset is False and next_batch.complete is True
+    assert reply.turn_id == "question" and reply.extra["id"] == reply.raw["id"] == "reply"
+    assert reply.at["line"] == 3
+    assert [row.kind for row in (array, missing_id)] == ["malformed", "malformed"]
 
 
 def test_chat_store_lists_and_reads_without_a_live_root(capsys, monkeypatch):

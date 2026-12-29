@@ -15,7 +15,11 @@ from .shape import (
     UNKNOWN,
     Malformed,
     Message,
+    Other,
     Record,
+    ToolCall,
+    ToolResult,
+    tool_summary,
 )
 
 
@@ -53,7 +57,7 @@ def head(line: bytes) -> dict | None:
     if (not isinstance(row.get("format"), int) or isinstance(row["format"], bool)
             or row["format"] < 1 or parse_timestamp(row.get("created_at")) is None
             or parse_timestamp(row.get("updated_at")) is None
-            or not (row.get("title") is None or isinstance(row["title"], str))
+            or "title" not in row or not (row["title"] is None or isinstance(row["title"], str))
             or not isinstance(row.get("read_by"), str)):
         return None
     return row
@@ -95,13 +99,65 @@ class Mapper:
         if role == "user":
             self.turn_id = row["id"]
         stamp = parse_timestamp(row.get("at"))
-        text = [block["text"] for block in row["blocks"] if isinstance(block, dict)
-                and block.get("type") == "text" and isinstance(block.get("text"), str)]
-        return [Message(**common, turn_id=self.turn_id or UNKNOWN,
-                        time=stamp if stamp is not None else UNKNOWN,
-                        raw_kind="message", raw=row if self.keep_raw else None,
-                        role=role, extra={"id": row["id"]}, text="\n".join(text),
-                        injected=False if role == "user" else UNKNOWN)]
+        common = {
+            **common, "turn_id": self.turn_id or UNKNOWN,
+            "time": stamp if stamp is not None else UNKNOWN,
+            "raw": row if self.keep_raw else None,
+        }
+        extra = {"id": row["id"]}
+        text: list[str] = []
+        attachments: list[str] = []
+        files: list[str] = []
+        content_kinds: list[str] = []
+        records: list[Record] = []
+        slot = None
+        for block in row["blocks"]:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            body = _text(block, "text")
+            if kind == "text":
+                if slot is None:
+                    slot = len(records)
+                text.append(body)
+                content_kinds.append(kind)
+            elif kind == "attachment":
+                label = f"[attachment {_text(block, 'name')}]"
+                attachments.append(f"{label}\n{body}" if body else label)
+                content_kinds.append(kind)
+            elif kind == "file":
+                files.append(f"[file {_text(block, 'name')}]")
+                content_kinds.append(kind)
+            elif kind == "thinking":
+                records.append(Message(**common, raw_kind=kind, extra=extra, role=role,
+                                       reasoning=True, text=body, content_kinds=(kind,)))
+            elif kind == "tool_use":
+                name = _text(block, "name") or UNKNOWN
+                tool_input = block.get("input")
+                records.append(ToolCall(**common, raw_kind=kind, extra=extra, name=name,
+                                        call_id=_text(block, "id") or UNKNOWN, input=tool_input,
+                                        summary=tool_summary(name, tool_input)))
+            elif kind == "tool_result":
+                records.append(ToolResult(
+                    **common, raw_kind=kind, extra=extra,
+                    call_id=_text(block, "tool_use_id") or UNKNOWN,
+                    output=body, is_error=block.get("is_error") is True,
+                    size_bytes=len(body.encode("utf-8", "replace"))))
+            else:
+                block_kind = _text(block, "kind") if kind == "other" else kind
+                records.append(Other(
+                    **common, raw_kind=block_kind if isinstance(block_kind, str) else "other",
+                    extra={**extra, "text": body}))
+        records.insert(0 if role == "user" else len(records) if slot is None else slot,
+                       Message(**common, raw_kind="message", role=role, extra=extra,
+                               text="\n".join(text + attachments + files),
+                               content_kinds=tuple(content_kinds), injected=False))
+        return records
 
     def finish(self) -> tuple[Record, ...]:
         return ()
+
+
+def _text(row: dict, key: str) -> str:
+    value = row.get(key)
+    return value if isinstance(value, str) else ""

@@ -455,7 +455,7 @@ class _Group:
 def _groups(records: Iterator[Record]) -> Iterator[_Group]:
     """The records as turns, oldest first. A record of a turn already passed (a Claude
     request comes where it ended, after the next turn's first line) joins the run it falls
-    in, as `window` counts it. In an Antigravity session a turn starts at each user
+    in, as `window` counts it. In a chat or Antigravity session a turn starts at each user
     message instead, and the records before the first are a turn of their own, as
     `window` counts them too (`moxi_sessions.read.opens_turn`). A group's `start` is the
     first time its records say, the time its rows would carry."""
