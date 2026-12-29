@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The shelf's note names a harness once. An item listed for one harness that can't
+  take it reads `Not for Codex`, where it read `Codex only · not for Codex`, and
+  `Claude Code only · Off for Codex` where the `only` half named Codex too.
 - Your own skill or agent that is in place for Grok names each project of the loadout
   where Grok takes another file of that name first, and the file: a project's
   `.claude/agents` file, say, which Grok can run with more tools than yours.
