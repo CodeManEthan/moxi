@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tracker checks how the command was started before it shows any status. A direct
+  terminal and a hand-opened agent can read it. Moxi launches need tracker access.
 - Declare Tracker's settings and ask the operator to approve fenced changes
   made by an agent.
 - Show the private SQLite store in `moxi tracker status` and check its

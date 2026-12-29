@@ -7,14 +7,19 @@ import json
 import sys
 from collections.abc import Sequence
 
+from moxi import exit as codes
 from moxi.config import ConfigError
 
-from . import settings
+from . import access, settings
 from .module import SUMMARY
 from .store import privacy_issue, store_path
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> int:
+    caller = access.who()
+    if caller.caller is access.Caller.REFUSED:
+        print(f"{prog}: refused: {caller.reason}.", file=sys.stderr)
+        return codes.REFUSED
     parser = argparse.ArgumentParser(prog=prog, description=SUMMARY)
     commands = parser.add_subparsers(dest="command")
     status = commands.add_parser("status", help="Show the Tracker store and its settings")

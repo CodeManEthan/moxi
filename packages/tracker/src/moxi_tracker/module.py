@@ -3,6 +3,12 @@
 CLI = "moxi_tracker.cli:main"
 CONFIG_FENCE = "moxi_tracker.settings:person_only"
 DOCTOR = "moxi_tracker.doctor:rows"
+INTERNAL_ENV = {
+    "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
+}
+SESSION_ENV = {
+    "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
+}
 SETTINGS = "settings.toml"
 STORES = {
     "reports": {"root": "data", "path": "reports.db", "kind": "sqlite", "private": True,
