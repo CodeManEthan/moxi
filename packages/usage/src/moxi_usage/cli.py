@@ -3,6 +3,7 @@
     moxi usage prices [MODEL] [--provider P] [--json]
     moxi usage prices update [--dry-run] [--revert] [--json]
     moxi usage limits [--harness H] [--usage-account ID] [--no-pull] [--json]
+    moxi usage points group GROUP [--json]
     moxi usage room HARNESS [--usage-account ID] [--mark WINDOW=PERCENT]... [--pace WINDOW=PACE]...
         [--wrap WINDOW=PERCENT]... [--when-unknown wait|go] [--no-pull] [--json]
     moxi usage context SESSION [--harness H] [--agent ID] [--json]
@@ -32,6 +33,12 @@ when it is filling, when it reaches 100% at the recent rate, then the age of the
 reading on the line. A window it cannot state says why. Under the line, a window that
 reset ahead of schedule in its current period says when, from what percent, and ahead
 of which reset. It exits 0 whatever the states.
+
+`points group GROUP` prints what each opening of a group of labelled runs used, oldest
+first: when it opened and closed, whether it is complete and why not, then the whole
+and each part with its runs counted and not counted and its cost on each account's
+window that has a figure, `at least` where a run is not counted, and each run not
+counted with its reason. It exits 1 when the group has no opening on record.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -534,6 +541,10 @@ def _points_parser(verbs: Any) -> None:
     jobs.add_argument("--since", metavar="WHEN",
                       help="look back to this time instead of the last 30 days")
     jobs.add_argument("--json", action="store_true", help="print one JSON object")
+    group = children.add_parser(
+        "group", help="print what each opening of a group of labelled runs used, by part")
+    group.add_argument("group", metavar="GROUP", help="the group's label")
+    group.add_argument("--json", action="store_true", help="print one JSON object")
 
 
 def _points(args: argparse.Namespace, prog: str) -> int:
@@ -543,6 +554,8 @@ def _points(args: argparse.Namespace, prog: str) -> int:
     from . import points
 
     try:
+        if args.points_verb == "group":
+            return _points_group(args)
         if args.points_verb == "jobs":
             since = _point_since(args.since) if args.since else None
             result = points.usage_point_jobs(work=args.work, since=since)
@@ -567,6 +580,77 @@ def _points(args: argparse.Namespace, prog: str) -> int:
         for line in lines:
             print(line)
     return codes.OK
+
+
+def _points_group(args: argparse.Namespace) -> int:
+    from . import groups, points
+
+    found = [points.group_usage_points(args.group, opened_at=opening.opened_at)
+             for opening in groups.group_openings(args.group)]
+    results = [item for item in found if item is not None]
+    if args.json:
+        print(json.dumps({"group": args.group.strip(),
+                          "openings": [item.as_dict() for item in results]}, indent=2))
+    elif not results:
+        print(f"{args.group.strip()}: no opening on record")
+    else:
+        for line in point_group_lines(results):
+            print(line)
+    return codes.OK if results else codes.ERROR
+
+
+def point_group_lines(results: Sequence[Any]) -> list[str]:
+    """The text of ``moxi usage points group``: per opening, a line that says when it
+    opened and closed and whether it is complete, the whole, each part, and each run
+    not counted; then each unpriced model once with its fix."""
+    from . import groups, points
+
+    lines = []
+    for result in results:
+        opening = result.opening
+        closed = ("still open" if opening.is_open else
+                  f"{'closed' if opening.outcome == groups.FINISHED else opening.outcome} "
+                  f"{times.moment(opening.closed_at)}")
+        state = ("complete" if result.is_complete
+                 else "incomplete (" + "; ".join(result.reasons) + ")")
+        lines.append(f"{opening.group}: opened {times.moment(opening.opened_at)}, "
+                     f"{closed}: {state}")
+        for item in (result.whole, *result.parts):
+            lines.append("  " + _group_part_line(item))
+        lines.extend(
+            f"  not counted: {run.run_id} ({run.part}): {run.state}"
+            for run in result.runs if not run.is_counted and run.state != points.NO_TURN)
+    unpriced = dict.fromkeys(model for result in results
+                             for model in result.unpriced_models)
+    lines.extend(f"note: {model} has no price, so a figure it meant is unknown; "
+                 f"{points.PRICE_FIX}" for model in unpriced)
+    return lines
+
+
+def _group_part_line(item: Any) -> str:
+    """One part of an opening, or the whole: its runs, its share and its cost on each
+    window that has a figure, or why the first has none."""
+    runs = f"{item.counted_runs} {'run' if item.counted_runs == 1 else 'runs'} counted"
+    if item.uncounted_runs:
+        runs += f", {item.uncounted_runs} not counted"
+    if item.no_turn_runs:
+        runs += f", {item.no_turn_runs} started no turn"
+    if item.share is not None:
+        runs += f", {item.share:.0%} of the whole"
+    costs = []
+    for found in item.costs:
+        value = found.points.typical
+        if found.window is None or value.value is None:
+            continue
+        name = found.account_name
+        if found.limit_id is not None and found.limit_id not in _main_limits():
+            name = f"{name} [{found.limit_id}]"
+        costs.append(f"{name} {found.window} {'at least ' if item.is_lower_bound else ''}"
+                     f"{_points_text(value.value)} of 100" + _point_marks(value))
+    if not costs:
+        reason = next((found.reason for found in item.costs if found.reason), None)
+        costs = ["no usage account" if reason is None else f"? ({reason})"]
+    return f"{'whole' if item.part is None else item.part}: {runs}; " + "; ".join(costs)
 
 
 #: The window lengths `points` always tables, in this order, with every account.
