@@ -113,13 +113,19 @@ export interface UsualHands {
   onToggle: () => void;
 }
 
-/** The link that opens the box of usual times, and the box while it is open. */
-export function usualSection(board: Board, hands: UsualHands): TemplateResult {
-  const box = hands.open ? usualBox(board.usual_parts, hands.project, hands.lengths, { reading: hands.reading }) : null;
-  return html`<div class="usualbar"><button type="button" class="link" data-usual-toggle
+/** The link that opens and closes the box of usual times, the first of the rounds'
+ * section's acts. */
+export function usualLink(hands: UsualHands): TemplateResult {
+  return html`<button type="button" class="link" data-usual-toggle
       aria-expanded=${hands.open ? "true" : "false"} aria-controls=${hands.open ? "usual-box" : nothing}
-      @click=${() => hands.onToggle()}>${hands.open ? USUAL_HIDE : USUAL_ASK}</button></div>
-    ${box ? html`<section class="usualbox" id="usual-box" data-usual=${box.state} aria-label=${USUAL_LABEL}>
+      @click=${() => hands.onToggle()}>${hands.open ? USUAL_HIDE : USUAL_ASK}</button>`;
+}
+
+/** The box of usual times, while its link has it open; it stands between the rounds'
+ * heading and their rows. */
+export function usualSection(board: Board, hands: UsualHands): TemplateResult | typeof nothing {
+  const box = hands.open ? usualBox(board.usual_parts, hands.project, hands.lengths, { reading: hands.reading }) : null;
+  return html`${box ? html`<section class="usualbox" id="usual-box" data-usual=${box.state} aria-label=${USUAL_LABEL}>
       <p class="usuallead">${box.lead}</p>
       ${box.rows.length ? html`<ul class="tlist" role="list">${box.rows.map((row) => html`<li
           class="trow ${row.slowest ? "slow" : ""}" data-usual-part=${row.part}>
@@ -134,13 +140,6 @@ export function usualSection(board: Board, hands: UsualHands): TemplateResult {
 }
 
 export const TIME_STYLES = css`
-  /* The link stands at the right of the sentence and its controls, the box between them
-     and the rows. */
-  .roundsarea { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline; }
-  .roundsarea > .roundsbar { grid-area: 1 / 1; }
-  .roundsarea > .usualbar { grid-area: 1 / 2; margin: 0 0 12px; }
-  .roundsarea > .usualbox { grid-area: 2 / 1 / auto / -1; }
-  .roundsarea > .board { grid-area: 3 / 1 / auto / -1; min-width: 0; }
   .usualbox { box-sizing: border-box; min-width: 0; margin: 0 0 12px; padding: 10px 12px; background: var(--moxi-bg-raised);
               border: 1px solid var(--moxi-border); border-radius: 8px; }
   .usuallead { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
