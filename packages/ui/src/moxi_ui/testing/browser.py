@@ -864,8 +864,9 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
     them, across every call for one page: a shot equal to one already kept writes no file
     and names that file as `same_as`.
 
-    Returns the shots, each with `width`, `band` (`shown`, `hidden` or `again`), `theme`,
-    `cut` and either `files` or `same_as`; and the elements `read_clipped` found cut off
+    Each returned shot has `width`, `band` (`shown`, `hidden` or `again`), `theme`,
+    `cut` and either `files` or `same_as`. A shot that needed more than two takes also
+    has `takes`. The second result lists the elements `read_clipped` found cut off
     at each shot, each with `width`, `band`, `theme` and its `text`.
     """
     from moxi.files import atomic_write
@@ -884,8 +885,9 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
             _flip_band(page, show=show)
         settled(page)
         tiles, cut = _tiles(page, width, height)
+        takes = 1
         if require_stable:
-            for _ in range(_SHOT_TAKES - 1):
+            for takes in range(2, _SHOT_TAKES + 1):
                 settled(page)
                 next_tiles, cut = _tiles(page, width, height)
                 if tiles == next_tiles:
@@ -896,6 +898,8 @@ def shoot_page(page: Any, *, stem: str, theme: str, shots_dir: Path, kept: dict[
                     f"{stem} ({page.url}) at {width} px, band {band}, {theme}: "
                     f"no two consecutive takes matched in {_SHOT_TAKES} takes")
         shot: dict[str, Any] = {"width": width, "band": band, "theme": theme}
+        if takes > 2:
+            shot["takes"] = takes
         digest = hashlib.sha256()
         for tile in tiles:
             digest.update(hashlib.sha256(tile).digest())
