@@ -584,3 +584,48 @@ def test_grok_ok_row_names_the_line_of_groks_that_hides_it(loadout, tmp_path, ki
     assert _ok(install.status(), kind, "review", scope).reason == ""
     config.write_text("[bad", encoding="utf-8")
     assert _ok(install.status(), kind, "review", scope).reason == ""
+
+
+@pytest.mark.parametrize(("harness_name", "places", "hint"), [
+    ("codex", (".agents",), "[[skills.config]]"),
+    ("opencode", (".agents", ".claude"), "OPENCODE_DISABLE_EXTERNAL_SKILLS=1"),
+    ("pi", (".agents",), "--no-skills"),
+])
+def test_project_off_row_names_the_users_shared_copy(loadout, tmp_path, harness_name, places, hint):
+    root = tmp_path / "app"
+    root.mkdir()
+    kit.manifest(loadout, f'[project.{toml_string(root)}]\nskills = ["review"]\n'
+                          f'disabled = ["skill:review@{harness_name}"]\n'
+                          f'[skill.review]\nharnesses = ["{harness_name}"]\n')
+    assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
+    files = [kit.skill(paths.home() / part / "skills", "review") / "SKILL.md" for part in places]
+    kit.skill(paths.home() / places[0] / "skills", "other")
+    kit.skill(harness.home(harness_name) / "skills", "review")
+    out = install.status()
+    reason = _row(out, "skill", "review", harness_name).reason
+    assert out.code == 0
+    assert reason.startswith(f"disabled. {harness_name} still reads a copy at {files[0]}. ")
+    assert all(reason.count(str(file)) == 1 for file in files)
+    assert reason.count("still reads a copy") == len(files)
+    assert hint in reason
+    assert "trusted" not in reason
+
+    project = kit.skill(root / ".agents" / "skills", "review") / "SKILL.md"
+    reason = _row(install.status(), "skill", "review", harness_name).reason
+    when = " in a trusted project" if harness_name == "pi" else ""
+    assert reason.startswith(f"disabled. {harness_name} still reads a copy at {project}{when}. ")
+    assert all(reason.count(str(file)) == 1 for file in files)
+    project.unlink()
+
+    if harness_name == "codex":
+        config = root / ".codex" / "config.toml"
+        config.parent.mkdir()
+        config.write_text(f"[[skills.config]]\npath = {toml_string(files[0])}\nenabled = false\n",
+                          encoding="utf-8")
+        assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"
+        config.unlink()
+        assert str(files[0]) in _row(install.status(), "skill", "review", harness_name).reason
+    for file in files:
+        assert str(file) in _row(install.status(), "skill", "review", harness_name).reason
+        file.unlink()
+    assert _row(install.status(), "skill", "review", harness_name).reason == "disabled"

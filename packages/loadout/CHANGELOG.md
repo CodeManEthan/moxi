@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A project's skill switched off for Codex, OpenCode or Pi names the copy in your own
+  shared folder (`~/.agents/skills`, for OpenCode `~/.claude/skills` too) when the
+  harness still reads that one in the project.
 - A skill or agent that is in place for Grok says so when a line of your own in Grok's
   `config.toml` hides it: its name in `[skills] disabled`, or `false` under
   `[subagents.toggle]`. The row names the line. Loadout never writes it.
