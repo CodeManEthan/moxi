@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- An export of a folder with more paths than repo's committer takes in one commit now
+  commits until nothing is left and only then pushes, so one `moxi notes export` gives
+  the whole copy and a push never publishes a part of it under a marker that counts the
+  whole.
 - The start line's listener no longer imports the whole notes API before its first line,
   so a session's start loads the resolver and the settings alone and takes less time.
 - The push gate reads whole files, commit messages and new names through repo's shared

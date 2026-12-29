@@ -557,8 +557,12 @@ branch a fresh clone gets, so a branch a session pushed is never written over. A
 an empty repo knows no default branch, so it may be on any branch while that is `origin`'s
 only one. Each export commits
 through repo's committer with the spec `notes/export.<name>`, signed as the snapshot
-author, and pushes to `origin` (`--no-push` commits only). repo's doctor records cover a
-failed commit or push. Don't commit in the clone yourself.
+author, and pushes to `origin` (`--no-push` commits only). repo's committer takes a
+bounded number of paths a commit, so a large first export makes several commits, and it
+pushes only once nothing is left to commit: the repo never holds a part of the copy. An
+export that still has paths left after 100 commits ends `failed` without a push; run it
+again. repo's doctor records cover a failed commit or push. Don't commit in the clone
+yourself.
 
 notes registers no gates on the export repo. The gates read the private allowlist from
 the repo they run in, and the export repo has none, so a gate there would refuse every

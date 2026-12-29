@@ -44,7 +44,11 @@ step 1 to the end, so two passes of one row never overlap, runs `write`, then:
 
 6. It commits and pushes through repo's one committer with the spec `notes/export.<name>`
    (`export_spec`): the whole clone, the snapshot's author, no cadence, push to `origin`
-   (none with `push=False`), and the prepare step `prepare`. That step judges each staged
+   (none with `push=False`), and the prepare step `prepare`. The committer stages a
+   bounded number of paths a commit, so the pass commits without a push until a commit
+   finds nothing left, at most `COMMIT_PASSES` times, and only then pushes: the remote
+   never holds a part of the copy under a marker that counts the whole. A pass that
+   still has paths left after that many commits ends `failed`, unpushed. That step judges each staged
    blob at its notes-repo path (`notes/<p>` is `<folder>/<p>`, the marker at its own
    path) unless the row's cache holds that path and blob as judged clean under the
    current fingerprint, so what step 3 judged is not judged twice and a hand edit in the
@@ -764,6 +768,9 @@ SPEC_PREFIX = "notes/export."
 PREPARE = "moxi_notes.export:prepare"
 #: Seconds a pass waits for the committer's lock on the clone; the row's lock is held.
 COMMIT_WAIT_S = 30.0
+#: The most commits one pass makes before its push: repo's committer stages a bounded
+#: number of paths a commit, and the rest waits for the next.
+COMMIT_PASSES = 100
 #: The `Ran` states: what `export` and `--json` report per row.
 STATES = ("done", "clean", "last-pushed", "refused", "failed")
 
@@ -891,23 +898,36 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
         ran.state, ran.reason = "refused", author
         return
     ran.committer_ran = True
-    result = commit(spec, wait_s=COMMIT_WAIT_S)
-    prefix = NOTES + "/"
-    for path, why in result.left:
-        short = path[len(prefix):] if path.startswith(prefix) else path
-        why = why.removeprefix("dropped: ")
-        ran.left_out.append((short, why))
-        ran.lines.append(f"left out: {short} ({why})")
-        if path.startswith(prefix):
-            ran.files -= 1
-    ran.commit = result.sha
+    dropped: set = set()
+    committed = False
+    result = None
+    # Every pass but the last commits without a push; the push goes with the pass that
+    # found nothing left, so the remote never holds a part of the copy.
+    for _ in range(COMMIT_PASSES):
+        result = commit(export_spec(row, places.settings, push=False),
+                        wait_s=COMMIT_WAIT_S)
+        _take_left(ran, result, dropped)
+        if result.status != "committed":
+            break
+        committed = True
+        ran.commit = result.sha
+    if result.status == "committed":
+        ran.state = "failed"
+        ran.reason = (f"paths were still left to commit after {COMMIT_PASSES} commits, so "
+                      f"nothing was pushed; run moxi notes export {row.name} again")
+        return
+    if result.status == "clean" and push:
+        result = commit(spec, wait_s=COMMIT_WAIT_S)
+        _take_left(ran, result, dropped)
+        if result.status == "committed":
+            committed = True
+            ran.commit = result.sha
     ran.pushed = bool(result.pushed)
     if result.status in ("committed", "clean"):
         export_state.update(row.name, tip_dir=written.rel_dir)
-    if result.status in ("committed", "clean"):
         if result.push_error:
             ran.state, ran.reason = "failed", f"push: {result.push_error}"
-        elif result.status == "committed" or result.pushed:
+        elif committed or result.pushed:
             ran.state = "done"
         else:
             ran.state = "clean"
@@ -918,11 +938,27 @@ def _run(row, ran: Ran, *, push, inline, rows, places, windows, fold_case,
         ran.reason = f"{result.status}: {result.detail}" if result.detail else result.status
     if ran.pushed:
         export_state.update(row.name, made=_now())
-    if result.status == "committed" and written.history:
+    if committed and written.history:
         _keep_history(row.name, origin, len(written.history))
         ran.history = len(written.history)
         ran.lines.append(f"history: {ran.history} files taken out now stay in "
                          f"{remote_name(row, origin)}'s history")
+
+
+def _take_left(ran: Ran, result, dropped: set) -> None:
+    """Add the paths the committer's pass `result` left out to `ran`, each once however
+    many passes named it."""
+    prefix = NOTES + "/"
+    for path, why in result.left:
+        if path in dropped:
+            continue
+        dropped.add(path)
+        short = path[len(prefix):] if path.startswith(prefix) else path
+        why = why.removeprefix("dropped: ")
+        ran.left_out.append((short, why))
+        ran.lines.append(f"left out: {short} ({why})")
+        if path.startswith(prefix):
+            ran.files -= 1
 
 
 def _author_problem(author, places) -> str | None:
@@ -1275,7 +1311,7 @@ __all__ = ["MARKER", "FORMAT", "NOTES", "UNWRITABLE", "BINARY", "SYMLINK", "SUBM
            "EXCLUDED", "Refusal", "Written", "write", "fingerprint", "check_clone",
            "github_repo", "strip_credentials", "origin_url", "session_url", "glob_regex",
            "unwritable", "windows_refuses", "ignores_case", "list_tree", "other_dirs",
-           "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "STATES", "Ran", "export_spec",
-           "exit_code", "remote_name", "run", "prepare", "Export", "describe",
-           "remote_label", "row_for", "project_checkout", "Exported", "export",
+           "SPEC_PREFIX", "PREPARE", "COMMIT_WAIT_S", "COMMIT_PASSES", "STATES", "Ran",
+           "export_spec", "exit_code", "remote_name", "run", "prepare", "Export",
+           "describe", "remote_label", "row_for", "project_checkout", "Exported", "export",
            "RECORD_PREFIX", "touched_rows", "after_snapshot"]
