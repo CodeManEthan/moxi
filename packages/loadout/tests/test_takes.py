@@ -139,6 +139,7 @@ NAMED_OUTSIDE = {
     ("entries.py", "grok"): "the Grok hook file and its shared Claude group",
     ("grok_calls.py", "codex"): "Grok's codex tool set",
     ("hook_files.py", "grok"): "the harness argument of the Grok hook runner",
+    ("hook_files.py", "muse"): "the harness argument of the Muse hook runner, and its lines",
     ("install.py", "opencode"): "the row that says OpenCode's rules are out of order",
     ("view.py", "codex"): "the note of Codex's own switch for agents, in its config.toml",
 }

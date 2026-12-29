@@ -680,6 +680,10 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         if part.get("continue") is False:
             return part
         if event != "PreToolUse":
+            specific = part.get("hookSpecificOutput")
+            if isinstance(specific, dict) and isinstance(
+                    added := specific.get("additionalContext"), str) and added:
+                contexts.append(added)
             last = part or last
             continue
         specific = part.get("hookSpecificOutput")
@@ -702,6 +706,10 @@ def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
             if tool is not None and (moved := tool.changes(new)):
                 changed[tool.part] = moved
     if event != "PreToolUse":
+        if len(contexts) > 1 and isinstance(last.get("hookSpecificOutput"), dict):
+            # Each part of an edit adds its own text: none is lost to the last part's.
+            last = dict(last, hookSpecificOutput=dict(
+                last["hookSpecificOutput"], additionalContext="\n".join(contexts)))
         return last
     specific = {"hookEventName": event}
     if asked is not None:

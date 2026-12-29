@@ -26,6 +26,92 @@ _SHARED = re.compile(
 )
 
 
+#: The runner's own key in the table for each harness's lines.
+TABLE_KEYS = {"grok": "hooks", "muse": "muse"}
+#: How much longer the harness waits than the runner gives the command, in seconds.
+_RUNNER_GRACE_S = 1
+
+
+def caret(text: str) -> str:
+    """`text` as one word for `cmd.exe` with no quotes: a `^` before each space, tab and
+    character `cmd.exe` reads, and before whatever follows a `%`."""
+    out, after = [], False
+    for char in text:
+        out.append("^" + char if char in " \t&|<>()^,;=!%" or after else char)
+        after = char == "%"
+    return "".join(out)
+
+
+def posix_word(text: str) -> str:
+    """`text` as one word that sh, bash, zsh and fish all read the same: single quotes
+    around everything but an apostrophe or a backslash, which go in double quotes."""
+    if text and re.fullmatch(r"[\w@+=:,./-]+", text, flags=re.ASCII):
+        return text
+    parts = re.split(r"(['\\])", text)
+    return "".join(('"\\\\"' if part == "\\" else "\"'\"") if part in ("'", "\\")
+                   else f"'{part}'" for part in parts if part) or "''"
+
+
+def table_arg(table: Path) -> str:
+    """The table's path as the runner's argument on Windows: base64url of its UTF-8
+    bytes, without `=`, so that it holds no character `cmd.exe` reads."""
+    import base64
+
+    return base64.urlsafe_b64encode(str(table).encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def muse_command(name: str, *, windows: bool, script: Path | None = None,
+                 table: Path | None = None) -> str:
+    """The one string Muse's entry runs for hook `name`: quoted words for the person's
+    shell, or on Windows `cd /d` into the runner's folder, escaped by carets, and the
+    runner by its own name with the table's path encoded. `script` and `table` are the
+    runner's and the table's own paths unless given. Raises FileNotFoundError when the
+    runner is missing, and ValueError for a folder no form can hold."""
+    script = paths.script(SCRIPT) if script is None else script
+    table = stores.hooks_path() if table is None else table
+    if not windows:
+        return " ".join(posix_word(word) for word in (str(script), "muse", str(table), name))
+    script_dir = str(script.parent)
+    if script_dir.startswith(("\\\\", "//")):
+        raise ValueError("cmd.exe can't start a hook from a network path")
+    return f"cd /d {caret(script_dir)}&&.\\{script.name} muse {table_arg(table)} {name}"
+
+
+def muse_group(hook: dict, command: str) -> dict:
+    """One Muse hook group in Claude's shape and Muse's strict keys alone: the matcher
+    where every call it means has been shown to hit by Muse's own names, else none, and
+    a timeout a little longer than the runner's own."""
+    matcher = muse_matcher(hook["event"], hook["matcher"])
+    handler = {"type": "command", "command": command,
+               "timeout": math.ceil(hook["timeout"]) + _RUNNER_GRACE_S}
+    return ({"matcher": matcher} if matcher else {}) | {"hooks": [handler]}
+
+
+def muse_matcher(event: str, matcher: str, *, windows: bool | None = None) -> str:
+    """The matcher Muse's entry is written with. Muse's matcher has to match the whole
+    name, and none is written on an event Muse drops a group with one for."""
+    import sys
+
+    from moxi_loadout import muse_calls
+
+    if windows is None:
+        windows = sys.platform == "win32"
+    if event in ("SubagentStart", "SubagentStop"):
+        return muse_calls.SUBAGENT_ID
+    if event not in hook_calls.TOOL_EVENTS:
+        return ""
+    names = hook_calls.matcher_names(matcher) if matcher not in ("", "*") else None
+    if not names or matchers.means_mcp(matcher):
+        return ""
+    other = muse_calls.SHELLS["posix" if windows else "win32"]
+    calls = [(own, call) for own, call in muse_calls.CALLS.items()
+             if own not in other[::2] and call.matching(own, names.__contains__, windows=windows)]
+    if not calls or any(not call.native for _, call in calls) or any(
+            claude in names for claude in muse_calls.NO_HOOK.values()):
+        return ""
+    return "|".join(sorted(own for own, _ in calls))
+
+
 def invocation(name: str) -> list[str]:
     """The runner and its arguments, all paths resolved in this environment."""
     return [str(paths.script(SCRIPT)), "grok", str(stores.hooks_path()), name]
@@ -96,14 +182,15 @@ def _grok_matcher(event: str, matcher: str, *, windows: bool) -> str:
     return "|".join(sorted({own for own, _ in calls}))
 
 
-def table_problems(wanted: dict[str, dict]) -> dict[str, str]:
+def table_problems(wanted: dict[str, dict], harness: str = "grok") -> dict[str, str]:
     """Why each requested hook can't use the table that stands right now."""
     from moxi_loadout.hook_runner import hook_selectors, hook_values
 
     if not wanted:
         return {}
+    events = _events(harness)
     try:
-        table = json.loads(stores.hooks_path().read_text(encoding="utf-8"))["hooks"]
+        table = json.loads(stores.hooks_path().read_text(encoding="utf-8"))[TABLE_KEYS[harness]]
         if not isinstance(table, dict):
             raise ValueError
     except FileNotFoundError:
@@ -117,20 +204,28 @@ def table_problems(wanted: dict[str, dict]) -> dict[str, str]:
             problems[name] = f"The Loadout hook table has no entry for {name}"
             continue
         try:
-            hook_selectors(table[name])
-            if hook_values(table[name]) != hook_values(expected):
+            hook_selectors(table[name], events)
+            if hook_values(table[name], events) != hook_values(expected, events):
                 problems[name] = f"The Loadout hook table has an out-of-date entry for {name}"
         except (KeyError, TypeError, ValueError):
             problems[name] = f"The Loadout hook table has an invalid entry for {name}"
     return problems
 
 
-def _with_previous(hook: dict, before: dict) -> dict:
+def _events(harness: str):
+    if harness == "muse":
+        from moxi_loadout import muse_calls
+
+        return muse_calls.EVENTS
+    return grok_calls.EVENTS
+
+
+def _with_previous(hook: dict, before: dict, events=None) -> dict:
     from moxi_loadout.hook_runner import hook_selectors
 
-    selectors = hook_selectors(hook)
+    selectors = hook_selectors(hook, events)
     try:
-        old = hook_selectors(before)
+        old = hook_selectors(before, events)
     except (KeyError, TypeError, ValueError):
         return hook
     current, *earlier = selectors
@@ -140,42 +235,58 @@ def _with_previous(hook: dict, before: dict) -> dict:
     return dict(hook, previous=previous) if previous else hook
 
 
-def _ledger_hooks(data: dict) -> dict:
-    hooks = {}
+def _ledger_hooks(data: dict, harness: str = "grok") -> dict:
+    hooks, events = {}, _events(harness)
     for record in data.get("entries", ()):
-        if isinstance(record, dict) and (hook := record.get("runner_hook")):
+        if (isinstance(record, dict) and (hook := record.get("runner_hook"))
+                and record.get("harness", "grok") == harness):
             name = record["item"].removeprefix("hook:")
-            hooks[name] = _with_previous(hook, hooks[name]) if name in hooks else hook
+            hooks[name] = _with_previous(hook, hooks[name], events) if name in hooks else hook
     return hooks
 
 
-def prepare_table(data: dict, wanted: dict) -> None:
-    """Put the new commands in place while every installed selector still works."""
-    if not wanted:
+def prepare_table(data: dict, wanted: dict, muse: dict | None = None) -> None:
+    """Put the new commands in place while every installed selector still works: Grok's
+    `wanted` and Muse's `muse`, each beside the other's lines as they stand."""
+    if not wanted and not muse:
         return
-    hooks = _ledger_hooks(data)
-    for name, hook in _installed_hooks().items():
-        hooks[name] = _with_previous(hook, hooks[name]) if name in hooks else hook
-    for name, hook in wanted.items():
-        hooks[name] = _with_previous(hook, hooks[name]) if name in hooks else hook
-    _write_hooks(hooks)
+    lines = {}
+    for harness, asked in (("grok", wanted), ("muse", muse or {})):
+        events = _events(harness)
+        hooks = _ledger_hooks(data, harness)
+        for name, hook in _installed_hooks(harness).items():
+            hooks[name] = _with_previous(hook, hooks[name], events) if name in hooks else hook
+        for name, hook in asked.items():
+            hooks[name] = _with_previous(hook, hooks[name], events) if name in hooks else hook
+        lines[harness] = hooks
+    _write_hooks(lines["grok"], lines["muse"])
 
 
-def _installed_hooks() -> dict:
+def _installed_hooks(harness: str = "grok") -> dict:
     try:
-        installed = json.loads(stores.hooks_path().read_text(encoding="utf-8"))["hooks"]
+        installed = json.loads(stores.hooks_path().read_text(encoding="utf-8"))[
+            TABLE_KEYS[harness]]
     except (FileNotFoundError, KeyError, TypeError, ValueError):
         return {}
     if not isinstance(installed, dict):
         return {}
-    return {name: hook for name, hook in installed.items() if _valid_hook(hook)}
+    events = _events(harness)
+    return {name: hook for name, hook in installed.items() if _valid_hook(hook, events)}
 
 
-def _valid_hook(hook: dict) -> bool:
+def _installed_rules() -> dict:
+    try:
+        rules = json.loads(stores.hooks_path().read_text(encoding="utf-8"))["rules"]
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
+        return {}
+    return rules if isinstance(rules, dict) else {}
+
+
+def _valid_hook(hook: dict, events=None) -> bool:
     from moxi_loadout.hook_runner import hook_selectors
 
     try:
-        hook_selectors(hook)
+        hook_selectors(hook, events)
     except (KeyError, TypeError, ValueError):
         return False
     return True
@@ -183,18 +294,26 @@ def _valid_hook(hook: dict) -> bool:
 
 def write_table(data: dict) -> None:
     """Keep the ledger's selectors and any installed commands that still name the table."""
-    hooks = _ledger_hooks(data)
-    retired = {name: hook for name, hook in _installed_hooks().items() if name not in hooks}
-    if retired:
-        hooks.update({name: retired[name] for name in _referenced_hooks() if name in retired})
-    _write_hooks(hooks)
+    lines = {}
+    for harness in TABLE_KEYS:
+        hooks = _ledger_hooks(data, harness)
+        retired = {name: hook for name, hook in _installed_hooks(harness).items()
+                   if name not in hooks}
+        if retired:
+            hooks.update({name: retired[name] for name in _referenced_hooks(harness)
+                          if name in retired})
+        lines[harness] = hooks
+    _write_hooks(lines["grok"], lines["muse"])
 
 
-def _referenced_hooks() -> set[str]:
+def _referenced_hooks(harness_name: str = "grok") -> set[str]:
     from moxi_loadout import borrowed, harness
 
-    files = {harness.settings_file("claude"), harness.home("grok") / GROK_FILE,
-             borrowed.source_file("grok", "hook")}
+    if harness_name == "muse":
+        files = {harness.settings_file("muse")}
+    else:
+        files = {harness.settings_file("claude"), harness.home("grok") / GROK_FILE,
+                 borrowed.source_file("grok", "hook")}
     table = str(stores.hooks_path())
     names = set()
     for file in files - {None}:
@@ -215,6 +334,10 @@ def _referenced_hooks() -> set[str]:
                     if not isinstance(handler, dict):
                         continue
                     command = handler.get("command")
+                    if harness_name == "muse":
+                        if isinstance(command, str) and (named := _muse_named(command, table)):
+                            names.add(named)
+                        continue
                     shared = _SHARED.fullmatch(command) if isinstance(command, str) else None
                     args = shlex.split(shared["argv"])[1:] if shared else handler.get("args")
                     if (isinstance(args, list) and len(args) == 3 and args[:2] == ["grok", table]
@@ -223,12 +346,50 @@ def _referenced_hooks() -> set[str]:
     return names
 
 
-def _write_hooks(hooks: dict) -> None:
+def _muse_named(command: str, table: str) -> str:
+    """The hook a Muse entry of loadout's names in this table, or ""."""
+    windows = re.fullmatch(r"cd /d .+&&\.\\[^ ]+ muse (?P<table>[A-Za-z0-9_-]+) "
+                           r"(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)", command, re.DOTALL)
+    if windows:
+        return windows["name"] if windows["table"] == table_arg(Path(table)) else ""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    if len(words) == 4 and words[1:3] == ["muse", table]:
+        return words[3]
+    return ""
+
+
+def _muse_servers() -> dict:
+    """Each server of Muse's settings file by its name in Muse's tools, where no two
+    come out the same, so that the runner gives the hook the name the person wrote."""
+    from moxi_loadout import harness, muse_servers
+
+    try:
+        servers = json.loads(harness.settings_file("muse").read_bytes())[muse_servers.SERVERS_KEY]
+    except (FileNotFoundError, KeyError, TypeError, ValueError, OSError):
+        return {}
+    if not isinstance(servers, dict):
+        return {}
+    by_tool: dict[str, list[str]] = {}
+    for name in servers:
+        by_tool.setdefault(name.replace("-", "_"), []).append(name)
+    return {tool: names[0] for tool, names in sorted(by_tool.items()) if len(names) == 1}
+
+
+def _write_hooks(hooks: dict, muse: dict | None = None) -> None:
     path = stores.hooks_path()
-    if not hooks:
+    rules = _installed_rules()
+    if not hooks and not muse and not rules:
         path.unlink(missing_ok=True)
         return
-    body = (json.dumps({"hooks": hooks, "rules": {}}, indent=2, sort_keys=True) + "\n").encode()
+    table = {"hooks": hooks, "rules": rules}
+    if muse:
+        table["muse"] = muse
+        if servers := _muse_servers():
+            table["muse_servers"] = servers
+    body = (json.dumps(table, indent=2, sort_keys=True) + "\n").encode()
     try:
         if path.read_bytes() == body:
             return

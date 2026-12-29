@@ -108,7 +108,7 @@ def _only_loadouts(path: Path, records: list) -> bool:
                     if not isinstance(servers, dict) or servers.get(r["key"][-1]) != r["written"]:
                         continue
                 entries.take_out(doc, r)
-        if any(r.get("kind") == muse_servers.KIND and r.get("created_file") for r in records) \
+        if any(entries.muse_settings_record(r) and r.get("created_file") for r in records) \
                 and muse_servers.only_schema(doc.data):
             return True
         left = doc.kind == "toml" and doc.dumps().strip()   # a comment is the person's too

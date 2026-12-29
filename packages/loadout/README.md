@@ -56,8 +56,8 @@ and `moxi loadout status` says what has drifted.
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
    extends by plugins), Grok's `config.toml` and `hooks/moxi-loadout.json`, Muse's
    `settings.json` and Pi's `mcp.json`. Grok gets hooks, permission rules and MCP
-   servers. For Muse and Pi, Loadout places MCP
-   servers. Their hook and permission rows read `off`, with the reason. With turns
+   servers. Muse gets hooks and MCP servers, and Pi MCP servers. Their other rows
+   read `off`, with the reason. With turns
    installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
    cannot shadow the launch's server. MCP servers for Claude and Codex go through their
@@ -429,6 +429,50 @@ The Grok row names the differences for your matcher. Claude matchers can miss
 input as Grok sends it. A Grok-only entry gets translated input, including
 PowerShell text in shell calls. Its row reads `partly` because Windows runs
 covered only the normal tool set and a subset of hook answers.
+
+**Muse's manifest hooks.** Loadout adds one entry for each hook to `hooks` in
+Muse's `settings.json`, in Claude Code's shape, and writes the hook's own command
+into its table. The entry starts Loadout's hook runner, which gives your command
+Claude's event, tool names and input fields, and gives its answer back in the form
+Muse takes. Muse 1.5.5 was run on Linux, macOS and Windows for this.
+
+- A `PreToolUse` guard on `Read`, `Write` or `Edit` reads `ok`. An edit with several
+  parts goes to the guard once for each part, and one refusal refuses the edit.
+- A guard on `Bash` also gets Muse's `monitor` commands, as in Claude Code. It reads
+  `partly`: text typed into a shell that is already running doesn't reach it. A hook
+  with no matcher gets that text under Muse's own name, `bash_input` or
+  `powershell_input`, with `chars` and no command. On Windows the shell is PowerShell,
+  and the guard gets PowerShell commands.
+- `Grep` reads `partly`: Muse searches lists of paths and globs, and a guard gets
+  Claude's `path` and `glob` only where a list holds one. MCP tools read `partly`:
+  the guard gets no `mcp_server` field, and Muse writes `_` for a `-` in a server's
+  name; Loadout gives the guard the name from Muse's settings where it can tell.
+  `WebFetch`, `WebSearch`, `Agent`, `Skill` and the subagent tools read `partly`, since
+  Muse sends other fields. Muse starts no hook for `TodoWrite`.
+- Muse starts no `Notification` hook, and gives no agent type at `SubagentStart` or
+  `SubagentStop`, so a matcher on one reads `off` there. A `Stop` hook's added text is
+  dropped, and Muse's own reviewers are left out of the subagent events.
+- An `ask` holds only while Muse's approvals are on. With approvals off Muse would
+  let an asked call through, so the runner refuses it and says why. `defer` and
+  `continue: false` before a call refuse it. An `allow` that adds text loses the
+  `allow`, so that the text reaches the model. At `PermissionRequest` an `allow` that
+  changes the input is left out, and the approval stays due.
+- Muse clears the environment for a hook. Your command finds `HOME`, `PATH`, `TERM`,
+  `TMPDIR`, `MUSE_SESSION_ID`, `MUSE_THREAD_ID`, the proxy variables and
+  `CLAUDE_PROJECT_DIR`, which the runner sets to the session's folder. On Windows
+  `USERPROFILE` and `APPDATA` are missing.
+- A shell call's guard runs in the call's folder; if that folder is gone, in the
+  session's. On Windows the runner can't start from a network path, and the row reads
+  `off`.
+- Muse runs a hook as often as it is listed. Keep a hook in your manifest, not
+  also by hand in Muse's settings.
+- If the runner, its folder or its table is gone, the row reads `missing`. Muse then
+  lets every call through without a word, also when you remove Moxi by hand. Run
+  `moxi loadout disable hook:NAME@muse` or `moxi uninstall loadout` before you
+  remove Moxi, and `moxi loadout install` to rebuild a missing table.
+
+Loadout keeps the rest of Muse's `settings.json` as Muse writes it. A file Loadout
+made goes again when its last entry does. Muse's permission rules aren't placed yet.
 
 ## The push
 

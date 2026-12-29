@@ -553,3 +553,12 @@ def test_permission_request_deny_goes_on_as_it_is(runner):
     decision = {"behavior": "deny", "message": "no"}
     _, out, _ = start(body, event="PermissionRequest", answer=_permission(decision))
     assert out == json.loads(_permission(decision))
+
+
+def test_text_each_part_of_an_edit_adds_after_the_call_is_joined(runner):
+    start, cwd = runner
+    command = _by_part(cwd, "print(json.dumps({'hookSpecificOutput': {'hookEventName': "
+                            "'PostToolUse', 'additionalContext': 'saw ' + part['old_string']}}))")
+    body = muse_call("edit_file", _EDITS, cwd, event="PostToolUse", tool_response="{}")
+    _, out, _ = start(body, command=command, event="PostToolUse")
+    assert out["hookSpecificOutput"]["additionalContext"] == "saw a\nsaw c"

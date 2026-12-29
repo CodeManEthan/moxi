@@ -333,6 +333,33 @@ def _grok_hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
                   runner_hook=data)]
 
 
+def _muse_hook(item, name, table, h, loadout_dir, run) -> list[Entry]:
+    """Muse's entry in its `settings.json`: one string that starts the runner, which
+    reads the hook's line in the table."""
+    home = hz.home(h)
+    if not home.is_dir():
+        run.rows.append(Row(USER, "hook", name, h, "missing", "Muse's home is missing",
+                            str(home)))
+        return []
+    file = str(hz.settings_file(h))
+    try:
+        command = hook_files.muse_command(name, windows=sys.platform == "win32")
+    except FileNotFoundError:
+        run.rows.append(Row(USER, "hook", name, h, "missing", hook_files.RUNNER_MISSING,
+                            file, ERROR))
+        return []
+    except ValueError as exc:
+        run.rows.append(Row(USER, "hook", name, h, "off", str(exc), file, unsupported=True))
+        return []
+    data = hook_files.hook_data(table["event"], table.get("matcher") or "",
+                                expand_command(table["command"], loadout_dir),
+                                table.get("timeout"))
+    group = hook_files.muse_group(data, command)
+    found = hook_reach.reach(h, table)
+    return [Entry(item, h, file, "hook", [data["event"], group.get("matcher", ""), command],
+                  group, partly=found.partly, mendable=found.mendable, runner_hook=data)]
+
+
 def _claude_permissions(item, name, table, h, loadout_dir, run) -> list[Entry]:
     path, native = str(hz.settings_file(h)), table.get(h) or {}
     out = []
@@ -472,6 +499,7 @@ WRITERS = {
     "grok-lists": _grok_permissions,
     "grok-servers": _grok_mcp,
     "grok-hooks": _grok_hook,
+    "muse-hooks": _muse_hook,
     "muse-servers": _muse_mcp,
     "opencode-servers": _opencode_mcp,
     "pi-servers": _pi_mcp,
@@ -631,9 +659,20 @@ def read_file(path: Path, kind: str):
     """The harness file at `path` as read, for entries of `kind` that loadout writes itself."""
     if kind in ("global-line", "global-block", "rules"):
         return hz.Doc(path, "text")
-    if kind == muse_servers.KIND:
+    if kind == muse_servers.KIND or _muse_settings(path):
         return muse_servers.Settings(path)
     return TomlDoc(path) if path.suffix == ".toml" else hz.Doc(path, "json")
+
+
+def _muse_settings(path: Path) -> bool:
+    """Whether `path` is Muse's `settings.json`, which the strict reader opens for every
+    kind of entry in it."""
+    from moxi.accounts import path_key
+
+    try:
+        return path_key(path) == path_key(hz.settings_file("muse"))
+    except (KeyError, OSError, ValueError):
+        return False
 
 
 class _TomlView:
@@ -707,7 +746,7 @@ def _set(doc, kind: str, key: list, value) -> None:
     if kind == "rules":
         doc.data = value
         return
-    if kind == muse_servers.KIND and doc.raw is None:
+    if isinstance(doc, muse_servers.Settings) and doc.raw is None:
         doc.data.update(muse_servers.SCHEMA)
     _container(doc, key[:-1], dict)[key[-1]] = value
 
@@ -992,7 +1031,7 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
     """Pair Grok's entries with the Claude groups it can read before planning edits."""
     from moxi.accounts import path_key
 
-    grok = [e for e in want if e.runner_hook is not None]
+    grok = [e for e in want if e.runner_hook is not None and e.harness == "grok"]
     kept = {r["item"] for r in away if r["harness"] == "grok" and r.get("runner_hook")}
     if not (grok or kept or any(r.get("runner_hook") for r in records)):
         return want
@@ -1004,7 +1043,7 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
     claude = {e.item: e for e in want if e.kind == "hook" and e.harness == "claude"
               and source is not None and path_key(e.file) == path_key(source)}
     windows = sys.platform == "win32"
-    out = [e for e in want if e.runner_hook is None]
+    out = [e for e in want if e.runner_hook is None or e.harness != "grok"]
     claude_hooks = [(e, e.key[0], e.key[1], e.key[2]) for e in claude.values()]
     for item in kept - {e.item for e in grok}:
         if owner := claude.get(item):
@@ -1319,7 +1358,7 @@ def _check_shape(run: Run, where: Entry | dict) -> None:
     doc = _doc(run, file, kind)
     if doc is None or doc.kind == "text":
         return
-    if kind == muse_servers.KIND and (problem := muse_servers.settings_problem(doc)):
+    if isinstance(doc, muse_servers.Settings) and (problem := muse_servers.settings_problem(doc)):
         _refuse_shape(run, file, f"{doc.path}: {problem}")
         return
     if kind == "hook":
@@ -1892,7 +1931,7 @@ def row(a: Action) -> Row:
         state, code = _PENDING[a.op]
         replaceable = a.op in ("modified", "blocked")
     reason = "" if a.done else a.reason
-    if (a.op == "ok" and not a.done and a.entry and a.entry.harness == "grok"
+    if (a.op == "ok" and not a.done and a.entry and a.entry.harness in hook_files.TABLE_KEYS
             and a.entry.runner_hook is not None and a.record
             and a.record.get("runner_hook") != a.entry.runner_hook):
         state, code = "stale", ERROR
@@ -1930,15 +1969,18 @@ def sourced_rows(run: Run) -> list[tuple[Row, Action | None]]:
 def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
     """A translated Grok hook can only work if the installed table has its command."""
     rows = [(row(a), a) for a in actions]
-    checked = [
-        (i, r, a) for i, (r, a) in enumerate(rows)
-        if r.harness == "grok" and r.state in ("ok", "partly")
-        and a.entry is not None and a.entry.runner_hook is not None
-    ]
-    problems = hook_files.table_problems({r.name: a.entry.runner_hook for _, r, a in checked})
-    for i, r, a in checked:
-        if reason := problems.get(r.name):
-            rows[i] = (replace(r, state="missing", reason=reason, code=ERROR, mendable=False), a)
+    for harness in hook_files.TABLE_KEYS:
+        checked = [
+            (i, r, a) for i, (r, a) in enumerate(rows)
+            if r.harness == harness and r.state in ("ok", "partly")
+            and a.entry is not None and a.entry.runner_hook is not None
+        ]
+        problems = hook_files.table_problems(
+            {r.name: a.entry.runner_hook for _, r, a in checked}, harness)
+        for i, r, a in checked:
+            if reason := problems.get(r.name):
+                rows[i] = (replace(r, state="missing", reason=reason, code=ERROR,
+                                   mendable=False), a)
     return rows
 
 
@@ -2068,10 +2110,11 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
 
         keeper = Keeper()
     todo, followers = _todo(run, scope)
-    wanted_hooks = {a.entry.item.removeprefix("hook:"): a.entry.runner_hook
-                    for a in todo if a.entry and a.entry.runner_hook is not None}
+    wanted_hooks = {h: {a.entry.item.removeprefix("hook:"): a.entry.runner_hook
+                        for a in todo if a.entry and a.entry.runner_hook is not None
+                        and a.entry.harness == h} for h in hook_files.TABLE_KEYS}
     try:
-        hook_files.prepare_table(data, wanted_hooks)
+        hook_files.prepare_table(data, wanted_hooks["grok"], wanted_hooks["muse"])
     except OSError as exc:
         _hook_table_error(run, exc)
         return _applied_rows(run, scope)
@@ -2245,6 +2288,8 @@ def _edit(doc, a: Action) -> None:
             _member_remove(doc, kind, key)
         return
     if kind == "hook":
+        if isinstance(doc, muse_servers.Settings) and doc.raw is None and a.op != "remove":
+            doc.data.update(muse_servers.SCHEMA)
         hooks = doc.data.setdefault("hooks", {})
         groups = hooks.setdefault(key[0], [])
         old = a.replace if a.replace is not _MISSING else (r.get("written") if r else None)
@@ -2363,9 +2408,18 @@ def _add_argv(exe, harness, name, sent) -> list[str]:
     return argv + ["--", sent["command"], *sent.get("args", ())]
 
 
+#: The kinds of entry loadout writes in Muse's `settings.json`, whose records say whether
+#: loadout made the file.
+MUSE_SETTINGS_KINDS = (muse_servers.KIND, "hook")
+
+
+def muse_settings_record(r: dict) -> bool:
+    return r.get("harness") == "muse" and r.get("kind") in MUSE_SETTINGS_KINDS
+
+
 def _created_muse_settings(run: Run) -> set[str]:
     return {a.record["file"] for a in run.actions if a.record
-            and a.record.get("kind") == muse_servers.KIND and a.record.get("created_file")}
+            and muse_settings_record(a.record) and a.record.get("created_file")}
 
 
 def _record(run: Run, data: dict, scope) -> None:
@@ -2422,7 +2476,8 @@ def _record(run: Run, data: dict, scope) -> None:
         _locates(r, e) and r.get("written") != e.value for e in wrote)]
     created = _created_muse_settings(run) | {
         a.entry.file for a in run.actions
-        if a.entry is not None and a.entry.kind == muse_servers.KIND and a.done
+        if a.entry is not None and a.entry.harness == "muse"
+        and a.entry.kind in MUSE_SETTINGS_KINDS and a.done
         and a.op in ("add", "update") and run.docs[a.entry.file].raw is None}
     muse_records = [a.record for a in run.actions if a.record
                     and a.record.get("kind") == muse_servers.KIND]
@@ -2431,9 +2486,9 @@ def _record(run: Run, data: dict, scope) -> None:
         file for file, doc in run.docs.items()
         if file not in known and isinstance(doc, muse_servers.Settings) and doc.had_servers}
     for rec in data["entries"]:
+        if muse_settings_record(rec) and rec.get("file") in created:
+            rec["created_file"] = True
         if rec.get("kind") == muse_servers.KIND:
-            if rec.get("file") in created:
-                rec["created_file"] = True
             if rec.get("file") in keeps_empty:
                 rec["keeps_empty_mcp"] = True
     for file, doc in run.docs.items():

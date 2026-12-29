@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- If you use Muse, `moxi loadout install` now places your manifest hooks in Muse's
+  `settings.json`. A guard on `Read`, `Write` or `Edit` before a call holds as in
+  Claude Code, and a guard on `Bash` also gets Muse's monitor commands. The row
+  says what Muse doesn't give a hook, such as text typed into a running shell. An
+  `ask` is a refusal while Muse's approvals are off. Use
+  `moxi loadout disable hook:NAME@muse` before you remove Moxi by hand: without the
+  runner Muse lets every call through.
 - A one-hook install warns when an overlapping shared hook can run twice for one
   call. Status marks the shared hook stale and gives the command to update it.
 - Keep Grok hook refusals when child processes outlive the guard or its answer
