@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- publishing's link with projects offers `mark_public(project, github)`: it marks a
+  project's repo public as `moxi publishing enable PATH --github OWNER/REPO` does and
+  gives back the lines that command prints. A repo left out of project add stays
+  unmarked, with a line that says why and names the command.
 - The two workflow files put uv in with setup-uv v10.4.2, which asks Astral's mirror for
   uv's version list before GitHub, so a job no longer fails because GitHub can't serve
   that list. The step now fails when it holds no checksum for the uv it downloads. Run
