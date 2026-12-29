@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `moxi doctor machines`' `start line` row no longer warns when `machines` is not on
+  turns' `start.order`: turns asks machines for its start line at every start, and the
+  list only sets the line's place. The row is `ok` there and says so, and its fix
+  `moxi config set turns start.order --add machines` is gone. It warns only when turns'
+  start plan skips machines for another reason, and gives that reason in the plan's
+  words. The README says the same, and names turns' `start.left_out` as the setting
+  that takes the line from every start.
 - Give sessions one start text about the machines. It lists each machine's system and
   points to `moxi machines list` for ssh commands. The paragraph explains how to run
   checks with `moxi remote run` when available, or how to connect over ssh. Remote no
