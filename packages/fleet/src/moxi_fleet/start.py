@@ -2,7 +2,9 @@
 compaction, and its preview, which turns' start count asks before a launch.
 
 `answer(event)` gives the lead's start text (`moxi_fleet.api.text`) when the event's
-environment requests the start row through `LEAD_ENV`. Both the row and the preview
+environment requests the start row through `LEAD_ENV`. The text's tool list leaves out
+each package that has a line of its own at the start and is not off for the session of
+that environment. Both the row and the preview
 are silent when `LEAD_IN_INSTRUCTIONS` says the launch's instructions carry the text.
 The start row is rebuilt from what is installed each time turns asks.
 

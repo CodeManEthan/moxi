@@ -1,7 +1,8 @@
 """The announcement of Moxi's fleet module, which moxi.modules reads.
 
 fleet gives a session launched as the fleet lead its role, its five task paths and the
-list of Moxi modules installed here. The text travels with the launch's instructions
+list of Moxi modules installed here, without the packages turns gives a line of their
+own at that start. The text travels with the launch's instructions
 where supported, or in one turns start row. Fleet requires turns and imports no other
 module.
 """
