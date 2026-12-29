@@ -1809,12 +1809,13 @@ def test_stalls_and_unresolved_queue_notices_are_visible(
     pop.get_by_role("button", name="old the old name").click()
     pop.get_by_role("button", name="Add to answers").click()
     expect(panel.get_by_role("region", name="Your answers")).to_contain_text("Pick old")
-    # In reading order, the strip follows the waiting-turn sentence, then notices and answers.
+    # In reading order, the strip's section follows the waiting-turn sentence, then notices
+    # and answers.
     assert panel.evaluate("""panel => {
       const root = panel.shadowRoot;
-      const strip = root.querySelector(".strip"), notices = root.querySelector(".noticebox");
+      const strip = root.querySelector(".strip").closest("section"), notices = root.querySelector(".noticebox");
       const tray = root.querySelector(".tray");
-      return strip.previousElementSibling.previousElementSibling.matches("[data-turns]")
+      return strip.previousElementSibling.matches("[data-turns]")
         && strip.nextElementSibling === notices && notices.nextElementSibling === tray;
     }""")
 
@@ -2309,3 +2310,64 @@ def test_the_busy_board_with_no_round_open_cuts_off_nothing_at_any_width(ui_shel
     expect(panel.locator(".roundrow[data-open]")).to_have_count(0)
     expect_title(panel)
     ui_clip_check(page, module="rounds")
+
+
+# --- the page's sections ------------------------------------------------------------------
+
+
+def test_each_card_waiting_on_you_has_the_amber_diamond_before_its_words(shell, ui_page):
+    panel = open_panel(ui_page)
+    asks = panel.get_by_role("region", name="waiting on you")
+    cards = asks.locator(".nowcard.ask")
+    expect(cards.first).to_be_visible()
+    diamonds = asks.locator(".nowcard.ask > moxi-ui-mark.diamond")
+    expect(diamonds).to_have_count(cards.count())
+    for card in cards.all():
+        diamond = card.locator("> moxi-ui-mark")
+        expect(diamond).to_have_attribute("state", "yours")
+        expect(diamond).to_have_attribute("plain", "")
+        assert diamond.bounding_box()["x"] < card.locator(".asktext").bounding_box()["x"]
+    # Stuck and running items get no mark of their own.
+    expect(panel.locator(".nowstuck moxi-ui-mark[plain], .running moxi-ui-mark[plain]")).to_have_count(0)
+    walk = asks.get_by_role("button", name="Go through in order")
+    expect(walk).to_have_class(re.compile(r"\bmoxi-primary\b"))
+    accent = panel.evaluate("el => getComputedStyle(el).getPropertyValue('--moxi-accent').trim()")
+    assert walk.evaluate("el => getComputedStyle(el).backgroundColor") == panel.evaluate(
+        "(el, colour) => { const probe = document.createElement('span'); probe.style.color = colour;"
+        " el.shadowRoot.append(probe); const read = getComputedStyle(probe).color; probe.remove(); return read; }",
+        accent)
+
+
+def test_last_acted_on_and_the_rounds_are_sections_with_their_icons(shell, ui_page):
+    panel = open_panel(ui_page)
+    strip = panel.get_by_role("region", name="Last acted on")
+    expect(strip.get_by_role("heading", name="Last acted on").locator("moxi-ui-icon")).to_have_attribute("name", "time")
+    expect(strip.locator(".moxi-note")).to_have_text(
+        "the ten builds with the newest recorded step, all projects; not live activity")
+    expect(strip.locator(".card").first).to_be_visible()
+    heading = panel.locator("#rounds-head")
+    expect(heading.locator("moxi-ui-icon")).to_have_attribute("name", "round")
+    rounds = panel.get_by_role("region", name=heading.inner_text())
+    acts = rounds.locator(".roundsbar .moxi-section-acts > *")
+    expect(acts).to_have_count(4)
+    names = [one.evaluate("el => el.getAttribute('aria-label') || el.textContent.trim()") for one in acts.all()]
+    assert names[1:3] == ["Expand all", "Collapse all"] and names[3] == "Project", names
+    assert names[0].startswith("How long"), names
+    # At the desk the acts stand at the heading's right, on its first line.
+    head_box = heading.bounding_box()
+    for act in acts.all():
+        box = act.bounding_box()
+        assert box["x"] >= head_box["x"] + head_box["width"] - 1, (names, box, head_box)
+        assert box["y"] < head_box["y"] + head_box["height"]
+    # No heading repeats the page's title.
+    expect(panel.get_by_role("heading", name="Rounds", exact=True)).to_have_count(1)
+
+
+def test_on_the_phone_last_acted_on_keeps_its_heading_and_icon(shell, ui_contexts):
+    page = ui_contexts(shell, viewport={"width": 390, "height": 844}).pages[0]
+    page.goto("/m/rounds/")
+    panel = page.locator("#moxi-panel > moxi-rounds-page")
+    expect(panel.locator(".recent").first).to_be_visible()
+    heading = panel.get_by_role("heading", name="Last acted on")
+    expect(heading.locator("moxi-ui-icon")).to_have_attribute("name", "time")
+    expect(panel.locator("#rounds-head moxi-ui-icon")).to_have_attribute("name", "round")

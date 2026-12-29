@@ -1,4 +1,6 @@
-// Right now, drawn: the three lists at the top of the Rounds page, under its header (what waits on the
+// Right now, drawn: the three lists at the top of the Rounds page, under its header. Each
+// card waiting on the operator has the amber diamond before its words, and `Go through in
+// order` beside that list's heading is the page's primary button (what waits on the
 // operator, what is stuck, what is running), then the sentence on the builds waiting
 // their turn. The page hands in what a click does; the words come from now-model.ts.
 
@@ -61,6 +63,8 @@ export const NOW_STYLES = css`
   .nowcard .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 3px; }
   .nowcard .btn { flex: none; }
   .asktext { font-weight: 600; }
+  /* The amber diamond before an ask's words, level with their first line. */
+  .nowcard > .diamond { flex: none; margin-top: 4px; }
   .runbox { border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
             padding: 4px 14px; }
   .nowrow { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; break-inside: avoid;
@@ -125,7 +129,8 @@ function asksView(board: Board, counts: NowCounts, hands: NowHands): TemplateRes
   const asks = asksOf(board);
   const count = counts.asks;
   const walk = !hands.phone && itemsOf(board).length >= 2
-    ? html`<button type="button" class="walk" @click=${() => hands.onWalk()}>${WALK_BUTTON}</button>` : nothing;
+    ? html`<button type="button" class="walk moxi-button moxi-primary" @click=${() => hands.onWalk()}>${WALK_BUTTON}</button>`
+    : nothing;
   return html`<section class="nowlist nowasks" aria-label=${ASKS_HEAD}>
     ${head(count, ASKS_HEAD, null, walk)}
     ${count === 0 ? html`<p class="dim nowempty">${NO_ASKS}</p>` : nothing}
@@ -134,6 +139,7 @@ function asksView(board: Board, counts: NowCounts, hands: NowHands): TemplateRes
       const holds = holdsLine(ask.holds);
       const open = hands.openCard?.key === key;
       return html`<div class="nowcard ask" data-now=${key} ?data-open=${open}>
+        <moxi-ui-mark plain state="yours" class="diamond"></moxi-ui-mark>
         <div class="grow"><span class="asktext">${ask.text}</span>
           <span class="dim">${holderWords(ask.holder)}</span>
           ${holds ? html`<span>${holds}</span>` : nothing}</div>

@@ -83,7 +83,7 @@ import type { Ask } from "./now-model.ts";
 import { PATH_STYLES, roundPath } from "./path.ts";
 import { roundSteps } from "./path-model.ts";
 import { timeAddress } from "./time-model.ts";
-import { roundTimes, TIME_STYLES, usualSection } from "./times.ts";
+import { roundTimes, TIME_STYLES, usualLink, usualSection } from "./times.ts";
 import { sendDrafts } from "./answers-model.ts";
 import type { TrayHost } from "./tray-view.ts";
 
@@ -176,8 +176,8 @@ export class RoundsPage extends LitElement {
     .sheet .onhold { margin-left: 0; }
 
     h2 { font-size: 15px; font-weight: 600; margin: 0; display: inline; }
-    .strip-head { margin-bottom: 8px; }
-    .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-bottom: 24px; }
+    .strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+    .phonehead { margin: 18px 0 4px; }
     .card { display: flex; flex-direction: column; justify-content: flex-start; text-align: left;
             border: 1px solid var(--moxi-border); border-radius: 8px; background: var(--moxi-bg-raised);
             padding: 7px 10px; cursor: pointer; min-width: 0; }
@@ -197,8 +197,6 @@ export class RoundsPage extends LitElement {
     select { font: inherit; color: inherit; background: var(--moxi-bg-raised);
                       border: 1px solid var(--moxi-border); border-radius: 6px; padding: 4px 8px; }
 
-    .group { font-weight: 600; margin: 18px 0 4px; }
-    .group .dim { font-weight: 400; margin-left: 6px; }
     .board > .inner { display: grid; grid-template-columns: minmax(0, 1fr); }
     .board > .inner > * { grid-column: 1 / -1; }
     .roundrecords { display: flex; flex-wrap: wrap; gap: 6px 12px; list-style: none; margin: 0; padding: 0; }
@@ -1113,7 +1111,9 @@ export class RoundsPage extends LitElement {
   #strip(value: Board): TemplateResult {
     const lengths = this.#lengths();
     const open = this.#anchor.kind === "strip" && this.#address ? this.#anchor.card : null;
-    return html`<div class="strip-head"><h2>${STRIP_HEAD}</h2> <span class="dim">${STRIP_CAPTION}</span></div>
+    return html`<section class="moxi-section stripsec" aria-labelledby="strip-head">
+      <div class="moxi-section-head strip-head"><h2 id="strip-head"><moxi-ui-icon name="time"></moxi-ui-icon>${STRIP_HEAD}</h2>
+        <span class="moxi-note">${STRIP_CAPTION}</span></div>
       ${value.recent.length === 0 ? html`<p class="dim">${STRIP_EMPTY}</p>` : html`<div class="strip">
         ${value.recent.map((entry) => {
           const card = stripCard(entry, lengths);
@@ -1126,7 +1126,7 @@ export class RoundsPage extends LitElement {
               <span class="dim">${card.stage}</span></span><span class="dim age">${card.age}</span></span>
             <span class="bottom">${smallRail(entry.cells, card.label, { lengths, motion, position: motionPosition })}<span class="on">${card.on}</span></span>
           </button>`;
-        })}</div>`}`;
+        })}</div>`}</section>`;
   }
 
   #openStrip(entry: Recent): void {
@@ -1254,14 +1254,17 @@ export class RoundsPage extends LitElement {
         })}`;
       },
       closed: this.#closedFold(value),
+      usualLink: nothing,
+      usualBox: nothing,
     };
-    return html`<div class="roundsarea">${usualSection(value, {
+    const usual = {
       lengths: this.#lengths(), open: this.#usualOpen, project: this.#project, reading,
       onToggle: () => {
         this.#usualOpen = !this.#usualOpen;
         this.requestUpdate();
       },
-    })}${roundsSection(view, hands)}</div>`;
+    };
+    return roundsSection(view, { ...hands, usualLink: usualLink(usual), usualBox: usualSection(value, usual) });
   }
 
   #flip(key: string): void {
@@ -1821,7 +1824,7 @@ export class RoundsPage extends LitElement {
 
   #phoneView(value: Board): TemplateResult {
     const lengths = this.#lengths();
-    const recent = html`<div class="group">${STRIP_HEAD}</div>${value.recent.slice(0, 5).map((entry) => {
+    const recent = html`<div class="moxi-section-head phonehead"><h2><moxi-ui-icon name="time"></moxi-ui-icon>${STRIP_HEAD}</h2></div>${value.recent.slice(0, 5).map((entry) => {
       const card = stripCard(entry, lengths);
       const motion = installed("turns") ? recentMotion(entry, this.#sessions) : null;
       const motionPosition = entry.on ? entry.steps.indexOf(entry.on.step) : -1;
