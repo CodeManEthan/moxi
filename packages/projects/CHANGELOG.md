@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- A project can keep the packages its agents aren't told about: the setting
+  `packages.left_out`, a table from a project's key to package names, empty as shipped.
+  Only the operator changes it: an agent's `moxi config set` of it becomes a request
+  (`CONFIG_FENCE`), and the page server's new `POST /api/packages-set` takes a project's
+  list only from a page opened from the operator's own terminal. `GET /api/packages`
+  lists the packages that have a text at an agent's start, with their summaries and
+  whether a project's agents are told about each. The API gains interface 5,
+  `packages_left_out(key)`.
+- Removing a project takes its entry out of `packages.left_out`, and a link module may
+  offer `on_removed(project)` to let go of what it keeps under the project's key. When
+  either fails the project is removed all the same, and the answer names what stays and
+  the command that clears it: `warning:` lines from `moxi projects remove` (`warnings`
+  with `--json`) and `warnings` in the answer of the page's remove.
+
 - Show link questions for the typed lead in Home's Add project form and send the
   answers when you add the project.
 

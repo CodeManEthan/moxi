@@ -52,6 +52,20 @@ text is the reason and the fix, and a store locked past the wait (exit 75) is a 
 again. A create refused for want of git also names the lasting fix, since the shell's
 PATH is the service manager's.
 
+**The packages a project's agents aren't told about** (`packages.left_out`) are the
+operator's alone to change. `/api/packages` lists the packages that have a text at an
+agent's start, as turns' start plan names them now: each module with a `start` row,
+whether or not `start.order` holds it, the launcher's own left out, since a launch that
+leaves its text out is refused; none without turns, or with one that can't say. Each
+comes with the two lines of its announcement and whether the agents of the project `key`
+are told about it. `/api/packages-set` writes one project's list, after the terminal
+comparison and only for a request that carries ui's person mark, which the shell gives a
+page opened from the operator's own terminal. The mark is read through ui at interface 4
+for that one question (`page_person`), while the page itself runs on interface 3: a ui
+too old for 4, or a mark that can't be read, counts as no mark. Without it the write is
+a 422 with `NO_MARK`, and the list's read says so beforehand (`changeable`, `note`). This
+guides agents that follow their rules; it is not a security boundary.
+
 **Remove** is a plain act: the page's own step in place is the confirmation, and the
 body carries `job`, 32 hexadecimal characters the page mints for each press. It answers
 the outcome at once. What a remove comes to is kept in the store under its `job` for a
@@ -63,7 +77,9 @@ at once and a restart all answer the first outcome; a `job` kept for another pro
 422. A refusal that is the store's own (newer than this code, unreadable, locked, or no
 store file yet) can't be kept there, so it is answered at once by the map above, and
 nothing is written. `/api/remove-status?job=` reads a kept outcome again, for a page
-whose answer was lost.
+whose answer was lost. A remove that was made also lets go of what is kept under the
+project's key (`acts.remove`); what it could not clear is in that one answer's
+`warnings`, and is not kept.
 """
 
 from __future__ import annotations
@@ -73,9 +89,13 @@ import re
 import shutil
 from typing import Any
 
+import moxi.config
+import moxi.modules
+import moxi.names
 import moxi.paths
 
-from moxi_projects import acts, api, contributions, pagecheck, pagestat, rules, store
+from moxi_projects import (acts, api, contributions, pagecheck, pagestat, rules, settings,
+                           store)
 from moxi_projects import browse as _browse
 from moxi_projects.api import DEFAULT_KIND, Busy, Project, ProjectsError
 from moxi_projects.errors import NoGit
@@ -91,6 +111,23 @@ KEY_REUSED = "this job was used for another request"
 #: A remove's `job`: hexadecimal characters, this many, which the page mints per press.
 JOB_CHARS = 32
 _JOB = re.compile(f"[0-9a-f]{{{JOB_CHARS}}}")
+
+#: ui's interface that has the person mark of a page request.
+UI_MARK_INTERFACE = 4
+#: The refusal of a change of a project's packages from a page without the person mark,
+#: and the note its list carries.
+NO_MARK = ("Which packages a project's agents are told about is for the operator to "
+           "change, and this page was signed in from a run that isn't the operator's own "
+           "terminal. Open the page with `moxi ui open` there.")
+#: Who the core's settings history names for a list the page wrote.
+PAGE_BY = "projects page"
+#: The harness whose start plan is read for the packages list, which is one for all.
+PLAN_HARNESS = "claude"
+#: The launcher's entry in a start plan, which the list never shows.
+LAUNCHER = "launcher"
+#: What turns' start plan says of a module that has a `start` row and is not on
+#: `start.order`: it has a text, so it is listed.
+OFF_ORDER = "registers a start row but is not on start.order"
 
 
 def _answer(exc: ProjectsError) -> Exception:
@@ -378,6 +415,56 @@ def where(call: Any) -> dict[str, Any]:
             "note": pagecheck.line(c.module for c in found.loaded)}
 
 
+def page_person() -> bool:
+    """Whether the request this thread answers carries ui's person mark. Any failure, a
+    ui without the mark among them, is no mark."""
+    try:
+        found = moxi.modules.load("ui", interface=UI_MARK_INTERFACE)
+        return bool(found.ok) and found.api.person() is True
+    except Exception:  # noqa: BLE001 - a mark that can't be read is no mark
+        return False
+
+
+def start_packages() -> list[str]:
+    """The names of the packages that have a text at an agent's start now, sorted: each
+    module turns' start plan asks, and each it names as having a `start` row off
+    `start.order`; the launcher's own left out. Empty without turns, with a turns that
+    won't load, and with a plan that can't be read."""
+    if not moxi.modules.available("turns"):
+        return []
+    try:
+        found = moxi.modules.load("turns")
+        if not found.ok:
+            return []
+        plan = found.api.start_plan(PLAN_HARNESS)
+        asked = [entry.name for entry in plan.entries if entry.kind == "listener"]
+        off_order = [name for name, why in plan.skipped if why == OFF_ORDER]
+    except Exception:  # noqa: BLE001 - a plan that can't be read lists nothing
+        return []
+    return sorted(name for name in {*asked, *off_order}
+                  if moxi.names.is_module_name(name) and name != LAUNCHER)
+
+
+def packages(call: Any) -> dict[str, Any]:
+    """`GET /api/packages[?key=K]`: the packages that have a text at an agent's start
+    (`start_packages`), each with its announcement's `short_summary` and `summary` and
+    `ticked`, false for one project K's list leaves out (K matched ignoring case, and
+    needing no project yet); every one ticked without `key`. `changeable` and `note` say
+    whether this request may change the list. 422 when projects' config can't be read."""
+    key = call.query.get("key")
+    try:
+        left_out = () if not key else api.packages_left_out(key)
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    rows = []
+    for name in start_packages():
+        found = moxi.modules.announced(name)
+        rows.append({"name": name, "short_summary": found.short_summary or "",
+                     "summary": found.summary or "", "ticked": name not in left_out})
+    marked = page_person()
+    return {"packages": rows, "changeable": marked, "note": None if marked else NO_MARK}
+
+
 def remove_check(call: Any) -> dict[str, Any]:
     """`GET /api/remove-check?key=K`: what a remove of K would be refused with now, by the
     tests `acts.remove` makes, every one gathered rather than the first: the associated
@@ -523,12 +610,38 @@ def agents_remove(call: Any) -> dict[str, Any]:
         raise _answer(exc) from None
 
 
+def set_left_out(call: Any) -> dict[str, Any]:
+    """`POST /api/packages-set`: make `left_out` the packages the agents of project `key`
+    aren't told about, in projects' setting `packages.left_out`; empty leaves the project
+    no entry. After the terminal comparison it is refused, 422 with `NO_MARK`, for a
+    request without ui's person mark, and nothing is asked of anyone. 422 too for no such
+    project, a name no package could have and a config that refuses the write; 409 while
+    the config file stays locked or keeps changing. Answers the key as stored and the
+    list as kept now."""
+    _compare()
+    if not page_person():
+        raise lb.Refused(NO_MARK)
+    try:
+        found = api.get(call.body["key"])
+    except ProjectsError as exc:
+        raise _answer(exc) from None
+    try:
+        settings.write_left_out(found.key, call.body["left_out"], by=PAGE_BY)
+        kept = settings.left_out_of(settings.read_packages_left_out(), found.key)
+    except moxi.config.ConfigError as exc:
+        text = f"{exc.problem}; fix: {exc.fix}" if exc.fix else str(exc.problem)
+        if exc.exit_code == 75:
+            raise lb.Conflict(text) from None
+        raise lb.Refused(text) from None
+    return {"key": found.key, "left_out": list(kept)}
+
+
 def _status(kept: dict) -> dict[str, Any]:
-    """A kept remove outcome as the `STATUS` shape gives it."""
+    """A kept remove outcome as the `STATUS` shape gives it, with no `warnings`."""
     return {"job": kept["job"], "project": kept["project"], "created": kept["created"],
             "state": kept["state"], "key": kept["key"], "reason": kept.get("reason"),
             "fix": kept.get("fix"), "sentences": list(kept.get("sentences") or []),
-            "exit_code": kept.get("exit_code")}
+            "exit_code": kept.get("exit_code"), "warnings": []}
 
 
 def _kept(job: str, key: str) -> dict[str, Any] | None:
@@ -561,7 +674,10 @@ def remove(call: Any) -> dict[str, Any]:
 
     The terminal comparison comes first, before the kept row is looked up: while it
     refuses, a repeat is refused too, though `/api/remove-status` still reads the kept
-    outcome."""
+    outcome.
+
+    `warnings` is what this remove could not clear of what is kept under the project's
+    key; a repeat of the `job` has none."""
     found = contributions.load()
     _compare(found)
     key, job = call.body["key"], call.body["job"]
@@ -571,8 +687,10 @@ def remove(call: Any) -> dict[str, Any]:
     kept = _kept(job, key)
     if kept is not None:
         return kept
+    warnings: list[str] = []
     try:
-        acts.remove(key, contributions=found, record=acts.record_status(job))
+        acts.remove(key, contributions=found, record=acts.record_status(job),
+                    say=warnings.append)
     except ProjectsError as exc:
         # A refusal the store kept has its row; any other is answered here.
         kept = _kept(job, key)
@@ -583,9 +701,10 @@ def remove(call: Any) -> dict[str, Any]:
     if kept is None:
         raise lb.Refused("the remove was made, but its outcome can't be read back; fix: "
                          "read the list again")
-    return kept
+    return {**kept, "warnings": warnings}
 
 
-__all__ = ["GIT_TIMEOUT", "JOB_CHARS", "KEY_REUSED", "expand_tilde", "projects", "project", "at_path",
-           "kinds", "questions", "where", "remove_check", "remove_status", "add", "set_fields",
-           "agents_add", "agents_remove", "remove"]
+__all__ = ["GIT_TIMEOUT", "JOB_CHARS", "KEY_REUSED", "NO_MARK", "UI_MARK_INTERFACE", "expand_tilde",
+           "projects", "project", "at_path", "kinds", "questions", "where", "packages",
+           "page_person", "start_packages", "remove_check", "remove_status", "add", "set_fields",
+           "set_left_out", "agents_add", "agents_remove", "remove"]
