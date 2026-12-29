@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared
+  with Claude Code gets the same command in both settings files so Grok runs it
+  once. The hook pane shows your manifest command and what each harness can
+  enforce. Shared Windows hooks receive Grok's own input and show their limits.
 - If you use Muse, the next `moxi loadout install` places your skills, agents,
   global instructions and MCP servers for it. The Loadout page and `status`
   show what Muse reads and which agent limits only hold in part, including

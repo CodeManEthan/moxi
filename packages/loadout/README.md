@@ -286,9 +286,7 @@ follows is from runs of Codex 0.172.0, Grok 1.0.116, Muse 1.5.5 and OpenCode 1.1
 
 **Hooks**
 
-OpenCode takes no manifest hooks. Grok runs hooks it can read from Claude's
-`settings.json`. The Grok row reads `off` and says when it runs that copy.
-Codex gets manifest hooks as they are, and a hook there reads `ok` only when
+OpenCode takes no manifest hooks. Codex gets manifest hooks as they are, and a hook there reads `ok` only when
 you have trusted it and every call it means reaches it:
 
 | The matcher means | In Codex |
@@ -330,6 +328,93 @@ Codex keeps the trust by a hook's place in `hooks.json`. Loadout adds its hooks 
 and changes one where it stands, which moves none of yours. Taking one out moves each hook
 below it up, and Codex then asks for those again, your own included. The run that takes it
 out says how many that aren't loadout's lost their trust.
+
+**Grok's manifest hooks.** Loadout writes `hooks/moxi-loadout.json` in Grok's
+folder. The Loadout hook pane shows the command from `loadout.toml` and each
+harness's placement and limits. The runner gives your command Claude's event,
+tool name and input fields where it can. A `PreToolUse` guard on `Bash` or
+`Read` can read `ok`. `Edit` and `Write` read `partly` because a patch or a
+hashline edit can omit `old_string` and `new_string`. A patch goes to the guard
+once per affected file. One refusal blocks the patch. `Glob` and `LS` read
+`partly` because a directory listing can omit the glob pattern. The web tools
+also read `partly`: their hook calls have yet to be shown.
+
+| Event | Best coverage through the runner in Grok 1.0.121 |
+|---|---|
+| `PreToolUse` | `ok` for tools and input fields covered by the runner |
+| `PostToolUse` | `partly`, with Grok's `tool_response`. The runner skips failed shell calls |
+| `PostToolUseFailure` | `partly`, for MCP errors only |
+| `UserPromptSubmit` | `partly`. Grok drops added text and can start the hook in a subagent |
+| `SessionStart` | `partly`. Grok drops added text. `new` maps to `startup` and `load` to `resume` |
+| `SessionEnd` | `partly`. Grok also starts the hook for each subagent |
+| `Stop` | `ok`. The runner uses the end of the turn |
+| `SubagentStart` | `partly`. Grok ignores a stop here |
+| `SubagentStop` | `partly`. A stop ends the subagent only |
+| `PreCompact` | `partly`. Grok compacts even when the hook refuses |
+| `PostCompact` | `ok` for `auto` and `manual` |
+| `Notification` | `ok` for `permission_prompt` |
+| `PermissionRequest` | `off`. Loadout has no Grok placement for this event |
+
+Grok tool names vary by tool set. The table lists the names a manifest hook can
+receive directly. An empty cell means the set has no corresponding name in
+Loadout's hook table.
+
+| Claude matcher name | Normal | Cursor | Hashline | Codex |
+|---|---|---|---|---|
+| `Agent`, `Task` | `spawn_subagent` | `Task` | `spawn_subagent` | |
+| `AskUserQuestion` | `ask_user_question` | `AskQuestion` | `ask_user_question` | `ask_user_question` |
+| `Bash` | `run_terminal_command`, `monitor` | `Shell` | `run_terminal_command`, `monitor` | `run_terminal_command` |
+| `CronCreate` | `scheduler_create` | | `scheduler_create` | |
+| `CronDelete` | `scheduler_delete` | | `scheduler_delete` | |
+| `CronList` | `scheduler_list` | | `scheduler_list` | |
+| `Edit`, `MultiEdit` | `search_replace` | `StrReplace` | `hashline_edit` | `apply_patch` |
+| `EnterPlanMode` | `enter_plan_mode` | | `enter_plan_mode` | `enter_plan_mode` |
+| `ExitPlanMode` | `exit_plan_mode` | | `exit_plan_mode` | `exit_plan_mode` |
+| `Glob` | `list_dir` | `Glob` | `list_dir` | `list_dir` |
+| `Grep` | `grep` | `Grep` | `hashline_grep` | `grep_files` |
+| `LS` | `list_dir` | | `list_dir` | `list_dir` |
+| `LSP` | `lsp` | | `lsp` | |
+| `ListMcpResourcesTool` | | `ListMcpResources` | | |
+| `Monitor` | `monitor` | | `monitor` | |
+| `NotebookEdit` | | `EditNotebook` | | |
+| `PowerShell` on Windows | `run_terminal_command`, `monitor` | `Shell` | `run_terminal_command`, `monitor` | `run_terminal_command` |
+| `Read` | `read_file` | `Read` | `hashline_read` | `read_file` |
+| `ReadMcpResourceTool` | | `FetchMcpResource` | | |
+| `TaskOutput`, `BashOutput` | `get_command_or_subagent_output`, `wait_commands_or_subagents` | `AwaitShell` | `get_command_or_subagent_output`, `wait_commands_or_subagents` | `get_command_or_subagent_output` |
+| `TaskStop`, `KillShell`, `KillBash` | `kill_command_or_subagent` | | `kill_command_or_subagent` | `kill_command_or_subagent` |
+| `TodoWrite` | `todo_write` | `TodoWrite` | `todo_write` | `todo_write` |
+| `ToolSearch` | `search_tool` | | `search_tool` | `search_tool` |
+| `WebFetch` | `web_fetch` | | `web_fetch` | |
+| `WebSearch` | `web_search` | | `web_search` | |
+| `Workflow` | `workflow` | `workflow` | `workflow` | |
+| `Write` | `write` | `Write` | `write` | `write`, `apply_patch` for new files |
+| `mcp__server__tool` | `use_tool` | `CallMcpTool` | `use_tool` | `use_tool` |
+
+For MCP calls the runner uses the server's name and tool name to build
+`mcp__server__tool` and gives the guard the server's own input fields.
+Grok's direct input can instead name the call `server__tool`, with server fields
+in `tool_input` or `arguments`. Tools with no Claude name keep their Grok name.
+
+On Linux and macOS, when Grok reads Claude's settings and both get the hook,
+Loadout puts the same longer command in both files. Grok runs identical commands
+once. The extra shell test sends Grok's call to the runner when it exists and is
+executable. Claude runs your original command. If you remove Moxi by hand,
+Claude and Grok still have the shared command and fall back to your original
+one. In Grok that fallback gets Grok's own input. A Grok entry that calls the
+runner directly needs the Moxi installation to run. Use
+`moxi loadout disable hook:NAME@grok` before removal to take out Loadout's Grok
+entry and restore the plain Claude command. Use `moxi loadout install` to
+rebuild a missing hook table once the runner is available.
+
+On Windows, a hook shared in both files keeps the original matcher and
+command. Grok uses PowerShell by default and sends its own event, tool names
+and fields. Write a command that works in both harnesses' shells, for example
+a script invoked by Python, and accept both sets of names in the script.
+For a shell guard, check `Bash`, `run_terminal_command` and `Shell` and read
+`command`. For a file read, accept `file_path`, `target_file` and `path`.
+The Grok row names the differences for your matcher. A `Monitor` call can
+miss a shared guard entirely. When Grok gets its own runner entry, it gets the
+translated input on Windows as well, with PowerShell text in shell calls.
 
 ## The push
 
