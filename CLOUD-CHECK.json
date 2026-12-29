@@ -1,0 +1,17 @@
+{
+  "tip": "baa7315d94b8bcf1614dc7c0530303c6a3ae0eea",
+  "base": "838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "command": "uv run --locked moxi-dev check --base 838ea22c7fee366de4c830492b9e5a4dda2cfd8b",
+  "exit": 0,
+  "packages": {
+    "statusline": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "statusline": 4
+  },
+  "duration_s": 203,
+  "notes": "All static steps and the statusline suite passed (359 passed, 4 skipped). git 2.43.0 (git-core PPA blocked by proxy); memory not capped (no systemd user manager)."
+}
