@@ -12,6 +12,9 @@ matches and whose conditions all hold acts; none matching does nothing.
 | 5 | `verify-build` ready with a build verdict | `brief --role check --report R` (the newest verdict's report), then `mark --step verify-build --queued` | `drive` |
 | 6 | `finish` ready | the repo's merge queue not paused: `mark --step finish --queued`, with no brief: the queue runs `land_command` | `land_command` |
 
+Where `drive_rounds` names rounds, rows 3 to 5 run only for those, by slug or by whole
+name, and every other round of the project is driven as with `drive` off.
+
 Rows 3 to 6 also need the stage in the plan and not parked, the queue read (a launcher
 that is not installed, too old, busy or in error leaves them all declined), and the
 step free: no open queue job carries it, its newest worker record is nobody's or the
@@ -103,6 +106,8 @@ ACTOR = "driver"
 SETTING = "drive"
 #: How many fix passes a build gets from the driver before the lead is told.
 FIX_PASSES = "drive_fix_passes"
+#: The rounds rows 3 to 5 are kept to; empty, every round of the project.
+KEPT_TO = "drive_rounds"
 #: Row 6's command, argv words; empty, the driver never lands.
 LAND_COMMAND = "land_command"
 #: The words `land_command` may hold, each filled for the build.
@@ -195,6 +200,16 @@ class Driven:
 def is_on(settings, project: str) -> bool:
     """Whether rows 3 to 5 run for the rounds whose home is `project`."""
     return own.round_setting(settings, project, SETTING) is True
+
+
+def is_kept_from(settings, name: str) -> bool:
+    """Whether `drive_rounds` keeps rows 3 to 5 from the round `name`,
+    `<project>/<slug>`: it names rounds, by slug or by whole name, and none is this
+    one."""
+    project, _sep, slug = name.partition("/")
+    kept = own.round_setting(settings, project, KEPT_TO)
+    named = {str(one) for one in kept} if isinstance(kept, list) else set()
+    return bool(named) and not named & {slug, name}
 
 
 def land_command(settings, project: str) -> list[str]:
@@ -307,7 +322,7 @@ def _decide(name: str, *, settings, dry_run: bool, start: bool, api, say,
     project = name.partition("/")[0]
     if start and starting.is_on(settings, project):
         made += _row_one(name, settings=settings, dry_run=dry_run, api=api, say=say)
-    drive_on = is_on(settings, project)
+    drive_on = is_on(settings, project) and not is_kept_from(settings, name)
     lands = land_command(settings, project)
     if not drive_on and not lands:
         return made
