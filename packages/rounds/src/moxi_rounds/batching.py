@@ -458,6 +458,10 @@ round's log with the batch and why it ended. Every batch stacked on one that end
 without landing ends too, oldest first, with the lower batch's id and reason. The next
 pass completes that cascade after a killed lander.
 
+With `ci.cancel_landed_runs` on, a landing records cancellation of its unfinished
+candidate runs as owed. The lander tries it while another batch runs or a build waits.
+In a quiet queue the cancel stays owed.
+
 **Telling** (`telling`, through comms where it is installed): a member's end (landed,
 ejected, left) goes to its round's lead (`leads.of`: the round's own, else the
 project's), except a landing while a queue owner is set, which the owner and the
@@ -1363,6 +1367,7 @@ class _Pass:
                 say=lambda line: say(f"lander of {repo}: {line}"),
                 new_alert=self.new_alert)
         self.declared = found
+        self.cancel_landed_runs = found is not None and found.cancel_landed_runs
         self.ref_template = None if found is None else found.ref
         self.has_local = found is not None and found.local is not None
         self.batches_at_once = own.build_setting(settings, repo, "batches_at_once")
@@ -2997,7 +3002,7 @@ class _Pass:
         return True
 
     def retry_owed_cancels(self) -> None:
-        """Retry cancellation owed by ended, non-landed batches."""
+        """Retry cancellations owed by ended batches."""
         queue = queue_file.read(self.repo, self.env)
         newest: dict[str, dict] = {}
         for event in queue.events:
@@ -3006,15 +3011,17 @@ class _Pass:
                 newest[str(event["batch"])] = event
         for batch_id, record in newest.items():
             batch = queue.batch(batch_id)
-            if (record.get("state") == "owed" and batch is not None and batch.ended
-                    and batch.why != LANDED_WHY):
+            if record.get("state") == "owed" and batch is not None and batch.ended:
                 self.cancel_ended_batch(batch)
 
     def cancel_ended_batch(self, batch: queue_file.Batch) -> None:
-        """Cancel unfinished candidate runs of one ended, non-landed batch."""
-        if self.ci is None or batch.candidate is None or batch.why == LANDED_WHY:
+        """Cancel unfinished candidate runs, only with work in the queue after a landing."""
+        if self.ci is None or batch.candidate is None:
             return
         queue = queue_file.read(self.repo, self.env)
+        if batch.why == LANDED_WHY and (
+                not self.cancel_landed_runs or not (queue.running() or queue.waiting())):
+            return
         latest = next((one for one in reversed(queue.events)
                        if one.get("event") == queue_file.CANCEL
                        and one.get("batch") == batch.id
@@ -6773,12 +6780,18 @@ class _Pass:
         queue = queue_file.read(self.repo, self.env)
         back = [one for one in queue.members.values()
                 if one.state == queue_file.IN_BATCH and one.batch == batch.id]
+        cancel_landed = (why == LANDED_WHY and self.cancel_landed_runs
+                         and batch.candidate is not None)
         if why != LANDED_WHY:
             for member in back:
                 self.mirror(member.name, member.stage, queue_log.REQUEUED,
                             {"tip": member.tip, "batch": batch.id, "why": why})
             if self.ci is not None:
                 self.cancel_ended_batch(batch)
+        elif cancel_landed:
+            queue_file.append(self.repo, {
+                "event": queue_file.CANCEL, "state": "owed", "batch": batch.id,
+                "candidate": batch.candidate}, self.env)
         ref = (batch.branch if self.ref_template is None
                else ci.ref_for(self.ref_template, batch.branch))
         self.drop_branch(batch.branch, ref if any(
@@ -6788,6 +6801,8 @@ class _Pass:
             "event": queue_file.BATCH, "state": queue_file.ENDED, "id": batch.id,
             "why": why, **({"regroups": regroups} if regroups else {}),
             **({"groups": groups} if groups else {}), **(extra or {})}, self.env)
+        if cancel_landed:
+            self.cancel_ended_batch(dataclasses.replace(batch, ended=True, why=why))
 
     def pause(self, reason: str, batch: queue_file.Batch | None) -> None:
         paused = queue_file.append(self.repo, {"event": queue_file.PAUSED,

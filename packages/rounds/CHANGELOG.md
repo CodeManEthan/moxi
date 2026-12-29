@@ -14,6 +14,8 @@
   trimmed only where `local.retain_days` was set to a positive number.
 - `check --if-due --early` runs owed early parts locally for builds checked by CI or
   in the cloud.
+- Set `ci.cancel_landed_runs = true` to free runners from landed batches while another
+  batch runs or a build waits.
 - Installing rounds lists the watched-paths guard as off by default. Turn it on with
   `moxi config set rounds watched_paths_guard.enabled true`.
 - A round can be pinned from its row on the Rounds page. Each row's header line ends in
