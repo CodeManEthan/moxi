@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The phone's pairing and sign-in pages have a top line with `Moxi` and the page's plain
+  name in place of a heading, the title `<name> - Moxi`, one column at most 400 px wide and
+  the accent only on the page's one button, and say a problem in heavy words. Each carries
+  the default theme's background as a `theme-color` per scheme, and the gateway's shell
+  document the colour of the theme it is drawn in. A 503, no answer and any other status
+  each have the page's own words, naming the computer by its tailnet name's first label;
+  no text from an answer is shown.
 - Record the take count in the screenshot index when a shot needs more than two.
 - Collect Settings timing marks in the browser from the start of navigation.
 - Give step labels room below the selected marker's ring.

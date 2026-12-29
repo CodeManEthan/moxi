@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
+import { computer, pairRefusal, signinRefusal, statusLines } from "../src/gate-model.ts";
 import { CSS } from "../src/gateway-page.ts";
+import { GATE_PAGES, gatePage } from "../gen.mjs";
 import {
-  creationOptions, credentialJson, defaultName, freshN, fromB64url, pairRefusal, passkeyFailure, requestOptions,
-  signinRefusal, toB64url,
+  creationOptions, credentialJson, defaultName, freshN, fromB64url, passkeyFailure, requestOptions, toB64url,
 } from "../src/passkey.ts";
 
 const bytes = (...values) => new Uint8Array(values);
@@ -73,19 +74,57 @@ test("a phone suggests its model, else what its browser says it is", () => {
   assert.equal(defaultName("", "m".repeat(80)).length, 64);
 });
 
-test("each refusal says what happened and how to go on", () => {
-  assert.match(pairRefusal("begin", 403, null), /used or has expired.*Pair again/);
-  assert.match(pairRefusal("finish", 403, null), /wasn't accepted.*Pair again/);
-  assert.equal(pairRefusal("finish", 409, { error: "this Moxi already has 20 devices" }), "this Moxi already has 20 devices");
-  assert.match(pairRefusal("begin", 0, null), /No answer/);
-  assert.match(pairRefusal("begin", 503, null), /no gateway address/);
-  assert.match(signinRefusal(403, null), /didn't accept this passkey/);
+const text = (lines) => lines.map((line) => `${line.weight}: ${line.text}`);
+
+test("the computer is a tailnet name's first label, and any other host whole", () => {
+  assert.equal(computer("brightwater.tail1234.ts.net"), "brightwater");
+  assert.equal(computer("Brightwater.Tail1234.TS.NET"), "brightwater");
+  assert.equal(computer("brightwater.tail1234.ts.net."), "brightwater");
+  assert.equal(computer("moxi.example.com"), "moxi.example.com");
+  assert.equal(computer("gw.moxi.test"), "gw.moxi.test");
+  assert.equal(computer("100.64.0.7"), "100.64.0.7");
+  assert.equal(computer("ts.net.example.com"), "ts.net.example.com");
+});
+
+test("no answer, a 503 and any other status each say their lines, the reason heavy", () => {
+  assert.deepEqual(text(statusLines(0, "brightwater.tail1234.ts.net")),
+                   ["heavy: No answer from the computer.", "plain: Check that it's awake, then try again."]);
+  assert.deepEqual(text(statusLines(503, "brightwater.tail1234.ts.net")),
+                   ["heavy: Moxi on brightwater has no address for phones right now.",
+                    "plain: Settings › ui at the desk says why."]);
+  assert.deepEqual(text(statusLines(503, "moxi.example.com")),
+                   ["heavy: Moxi on moxi.example.com has no address for phones right now.",
+                    "plain: Settings › ui at the desk says why."]);
+  for (const status of [400, 404, 409, 500, 502]) {
+    assert.deepEqual(text(statusLines(status, "h")), [`heavy: The computer answered ${status}.`]);
+  }
+  for (const step of ["begin", "finish"]) {
+    assert.deepEqual(pairRefusal(step, 503, "h"), statusLines(503, "h"));
+    assert.deepEqual(pairRefusal(step, 0, "h"), statusLines(0, "h"));
+  }
+  assert.deepEqual(signinRefusal(500, "h"), statusLines(500, "h"));
+});
+
+test("a prompt that threw says why in today's words", () => {
   assert.match(passkeyFailure({ name: "NotAllowedError" }), /No passkey was used/);
   assert.match(passkeyFailure(new Error("x")), /failed/);
-  // No refusal names a command with code marks the page would show literally.
-  for (const text of [pairRefusal("begin", 403, null), signinRefusal(403, null), pairRefusal("begin", 503, null)]) {
-    assert.doesNotMatch(text, /`/);
+});
+
+test("each gate page gets a theme colour per scheme, the default theme's bg", () => {
+  const tokens = JSON.parse(readFileSync(new URL("../tokens.json", import.meta.url), "utf8"));
+  const [{ light, dark }] = Object.values(tokens.$themes);
+  const bg = tokens.bg.$extensions.moxi.sets;
+  assert.deepEqual(GATE_PAGES, ["pair.html", "signin.html"]);
+  for (const page of GATE_PAGES) {
+    const source = readFileSync(new URL(`../${page}`, import.meta.url), "utf8");
+    const built = gatePage(source, tokens, page);
+    assert.ok(built.includes(`<meta name="theme-color" media="(prefers-color-scheme: light)" content="${bg[light]}">\n`
+      + `<meta name="theme-color" media="(prefers-color-scheme: dark)" content="${bg[dark]}">\n`), page);
+    assert.doesNotMatch(built, /<!-- theme-color -->/);
+    assert.doesNotMatch(built, /<h1/);
   }
+  assert.throws(() => gatePage("<head></head>", tokens), /theme-color/);
+  assert.throws(() => gatePage("<!-- theme-color -->\n<!-- theme-color -->\n", tokens), /once/);
 });
 
 test("a fresh n is 16 hex digits", () => {
@@ -99,7 +138,7 @@ test("the pages' colours are tokens.json's, the default theme's light set's and 
   assert.ok(pairs.length >= 7);
   // Every colour in the sheet is a pair; none is written another way.
   assert.equal(CSS.match(/#[0-9a-f]{3,8}\b/g).length, pairs.length * 2);
-  for (const name of ["bg", "bg-raised", "border", "text", "text-dim", "accent", "error"]) {
+  for (const name of ["bg", "bg-raised", "border-strong", "text", "text-dim", "accent", "on-accent", "error"]) {
     const values = tokens[name].$extensions.moxi.sets;
     assert.ok(CSS.includes(`light-dark(${values["plain-day"]}, ${values["plain-night"]})`), name);
   }
