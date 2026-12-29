@@ -414,9 +414,14 @@ class Shown:
 
     * `mode`: `last`, `around` or `all`.
     * `turns`: the turns asked for (None for `all`).
-    * `earlier`: the session has records before these; `later`: and after them (always
-      false for `last` and `all`).
+    * `earlier`: the session has records before these; `later`: and after them (false
+      for `all`, and for `last` unless it read back from a position).
     * `ended`: for `last`, how the backward read ended (`start`, `limit` or None).
+    * `before`: for `last`, the position the read was asked to end before (a
+      `position` an earlier read gave), None for the session's last turns.
+    * `position`: for `last`, where these rows start: the position to hand back as
+      `last(before=...)` for the turns before them (a byte offset in a file, a message
+      id in OpenCode); None when the session has none before them.
     """
 
     mode: str
@@ -427,17 +432,22 @@ class Shown:
     earlier: bool = False
     later: bool = False
     ended: str | None = None
+    before: Any = None
+    position: Any = None
 
 
 def last(source: Any, turns: int, redact: Redact | None = None, *,
-         outputs: Outputs | None = None) -> Shown:
-    """The last `turns` turns, through sessions' `window`."""
+         outputs: Outputs | None = None, before: Any = None) -> Shown:
+    """The last `turns` turns, through sessions' `window`, or with `before` (a
+    `Shown.position`) the `turns` turns before that position. Raises ValueError for a
+    `before` that is not one of the source's positions."""
     from .read import window
 
-    read = window(source, turns=turns)
+    read = window(source, turns=turns, before=before)
     rows = [view_row(record, redact=redact, outputs=outputs) for record in read.records]
     return Shown("last", rows, lambda: read.header, turns=turns,
-                 earlier=read.has_earlier, ended=read.ended)
+                 earlier=read.has_earlier, later=before is not None, ended=read.ended,
+                 before=before, position=read.before)
 
 
 def _turn(record: Record) -> Any:

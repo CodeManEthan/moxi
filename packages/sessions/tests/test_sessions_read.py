@@ -377,6 +377,144 @@ def test_json_around_names_the_time_and_both_sides(env, capsys):
     assert data["earlier"] is True and data["later"] is True
 
 
+# --- paging back from a position -----------------------------------------------------------
+
+def session_of(harness: str, env, turns: int) -> str:
+    if harness == "claude":
+        return claude(env, turns=turns).session_id
+    if harness == "codex":
+        return codex(env, turns=turns).thread_id
+    return opencode(env, turns=turns)
+
+
+def position_line(out: str) -> str | None:
+    """The position a text read printed, as the next read takes it; None when it printed
+    none."""
+    found = [line.removeprefix("position: ") for line in out.splitlines()
+             if line.startswith("position: ")]
+    assert len(found) <= 1, found
+    return found[0] if found else None
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_text_pages_back_through_every_turn_once(env, capsys, harness):
+    session = session_of(harness, env, 7)
+    seen, flags = [], []
+    for _ in range(4):
+        code, out, err = run(capsys, "read", session, "--turns", "2", *flags)
+        assert code == 0 and err == ""
+        seen = questions(out) + seen
+        position = position_line(out)
+        lines = out.splitlines()
+        showing = next(n for n, line in enumerate(lines) if line.startswith("showing: "))
+        if position is None:
+            break
+        assert lines[showing + 1] == f"position: {position}" and lines[showing + 2] == ""
+        flags = ["--before-position", position]
+    assert seen == [f"question {n}" for n in range(7)]
+    assert flags and position is None
+    assert lines[showing].startswith("showing: up to 2 turns before position ")
+    assert "; later turns are not shown" in lines[showing]
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_json_pages_back_through_every_turn_once(env, capsys, harness):
+    session = session_of(harness, env, 5)
+    seen, flags, pages = [], [], []
+    for _ in range(3):
+        code, out, _ = run(capsys, "read", session, "--json", "--turns", "2", *flags)
+        assert code == 0
+        data = json.loads(out)
+        pages.append(data)
+        seen = [row["text"] for row in data["records"]
+                if row["kind"] == "message"
+                and str(row.get("text")).startswith("question")] + seen
+        assert data["mode"] == "last" and data["turns"] == 2
+        assert data["before_position"] == (None if not flags else
+                                           pages[-2]["position"])
+        assert data["later"] is bool(flags)
+        assert data["earlier"] is (data["position"] is not None)
+        if data["position"] is None:
+            break
+        flags = ["--before-position", str(data["position"])]
+    assert seen == [f"question {n}" for n in range(5)]
+    assert len(pages) == 3 and pages[-1]["position"] is None
+    kind = str if harness == "opencode" else int
+    assert all(isinstance(page["position"], kind) for page in pages[:-1])
+
+
+def test_a_read_of_the_whole_session_prints_no_position(env, capsys):
+    t = claude(env, turns=3)
+    out = run(capsys, "read", t.session_id)[1]
+    assert position_line(out) is None and "that is the whole session" in out
+    data = json.loads(run(capsys, "read", t.session_id, "--json")[1])
+    assert data["position"] is None and data["before_position"] is None
+    assert data["earlier"] is False and data["later"] is False
+    assert position_line(run(capsys, "read", t.session_id, "--all")[1]) is None
+
+
+def test_a_position_at_the_start_reads_no_turn(env, capsys):
+    t = claude(env, turns=3)
+    code, out, _ = run(capsys, "read", t.session_id, "--before-position", "0")
+    assert code == 0 and questions(out) == []
+    assert "No records in these turns." in out and position_line(out) is None
+
+
+def test_turns_keeps_its_bounds_with_a_position(env, capsys):
+    t = claude(env)
+    position = position_line(run(capsys, "read", t.session_id, "--turns", "1")[1])
+    for turns in ("0", "51"):
+        code, out, err = run(capsys, "read", t.session_id, "--before-position", position,
+                             "--turns", turns)
+        assert code == 2 and out == "" and "--turns is 1 to 50" in err
+    out = run(capsys, "read", t.session_id, "--before-position", position)[1]
+    assert questions(out) == [f"question {n}" for n in range(1, 6)]
+    out = run(capsys, "read", t.session_id, "--before-position", position,
+              "--turns", "50")[1]
+    assert questions(out) == [f"question {n}" for n in range(6)]
+
+
+@pytest.mark.parametrize("harness, position, words", [
+    ("claude", "abc", "a byte offset in a claude session file"),
+    ("claude", "-5", "a byte offset in a claude session file"),
+    ("claude", "1.5", "a byte offset in a claude session file"),
+    ("claude", "", "a byte offset in a claude session file"),
+    ("codex", "msg_1", "a byte offset in a codex session file"),
+    ("opencode", "", "an OpenCode message id, and it is empty"),
+    ("opencode", "msg_none_such", "names no message of session"),
+])
+def test_a_position_that_is_not_one_of_the_sessions_is_refused(env, capsys, harness,
+                                                               position, words):
+    session = session_of(harness, env, 3)
+    code, out, err = run(capsys, "read", session, f"--before-position={position}")
+    assert code == 2 and out == ""
+    assert err.startswith("moxi sessions read: --before-position") and words in err
+
+
+@pytest.mark.parametrize("other", [["--all"], ["--around", str(START)]])
+def test_a_position_goes_with_neither_all_nor_around(env, other):
+    t = claude(env)
+    with pytest.raises(SystemExit) as exit_:
+        cli.main(["read", t.session_id, "--before-position", "10", *other])
+    assert exit_.value.code == 2
+
+
+def test_last_gives_the_readers_own_position_and_takes_it_back(env):
+    t = claude(env)
+    source = Source("claude", str(t.path), t.session_id)
+    newest = view.last(source, 3)
+    assert newest.before is None and newest.later is False and newest.earlier is True
+    assert isinstance(newest.position, int) and newest.position > 0
+    older = view.last(source, 50, before=newest.position)
+    assert older.before == newest.position and older.later is True
+    assert older.earlier is False and older.position is None
+    texts = [row["text"] for row in list(older.rows) + list(newest.rows)
+             if row["kind"] == "message" and str(row.get("text")).startswith("question")]
+    assert texts == [f"question {n}" for n in range(7)]
+    with pytest.raises(ValueError):
+        view.last(source, 3, before="not-an-offset")
+
+
 # --- redaction -----------------------------------------------------------------------------
 
 def secret_session(env) -> ClaudeTranscript:
