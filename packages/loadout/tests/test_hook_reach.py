@@ -383,3 +383,75 @@ def test_grok_event_limits_follow_the_event(event, matcher, partly, off):
 def test_windows_power_shell_on_a_runner_hook_warns_about_the_commands():
     assert "Grok sends PowerShell commands to the hook" in grok(
         "Bash", platform="win32", runner=True).partly
+
+
+def muse(matcher: str | None = None, event: str = "PreToolUse", platform: str = "linux") -> Reach:
+    return reach("muse", {"event": event, "matcher": matcher, "command": "true"},
+                 platform=platform)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+@pytest.mark.parametrize("matcher", ["Bash", "Read", "Write", "Edit", "Read|Write|Edit|Bash"])
+def test_muse_shell_and_file_tools_hold_before_a_call(matcher, platform):
+    assert muse(matcher, platform=platform) == Reach()
+
+
+@pytest.mark.parametrize("matcher, partly", [
+    ("Grep", "Muse's search sends lists of paths and globs"),
+    ("mcp__srv__ping", "mcp_server field"),
+    ("mcp__.*", "mcp_server field"),
+    ("WebFetch", "without Claude's prompt"),
+    ("WebSearch", "without Claude's domain lists"),
+    ("Agent", "objective and task_name"),
+    ("Skill", "Claude's Skill fields have not been shown"),
+    ("Monitor", "Claude's Monitor fields have not been shown"),
+    ("Bash|TodoWrite", "Muse starts no hook for write_todos"),
+    ("", "Muse starts no hook for write_todos"),
+])
+def test_muse_tools_that_arrive_otherwise_read_partly(matcher, partly):
+    found = muse(matcher)
+    assert not found.off and partly in found.partly
+
+
+def test_muse_todo_write_alone_is_off():
+    assert muse("TodoWrite").off == "Muse starts no hook for write_todos"
+
+
+def test_muse_shell_on_windows_is_powershell():
+    assert muse("Bash", platform="win32").partly == "Muse sends PowerShell commands to the hook"
+    assert muse("Read|Write|Edit", platform="win32") == Reach()
+
+
+@pytest.mark.parametrize("event, matcher, state", [
+    ("Notification", "", "off"),
+    ("PermissionRequest", "Bash", "partly"),
+    ("PostCompact", "auto", "ok"),
+    ("PostToolUse", "Bash", "partly"),
+    ("PostToolUseFailure", "Bash", "partly"),
+    ("PreCompact", "auto", "partly"),
+    ("SessionEnd", "other", "ok"),
+    ("SessionStart", "startup", "ok"),
+    ("SessionStart", "compact", "ok"),
+    ("SessionStart", "resume", "partly"),
+    ("Stop", "", "partly"),
+    ("SubagentStart", "", "partly"),
+    ("SubagentStart", "Explore", "off"),
+    ("SubagentStop", "", "partly"),
+    ("SubagentStop", "general-purpose", "off"),
+    ("UserPromptSubmit", "", "ok"),
+])
+def test_muse_events_read_as_the_runs_showed(event, matcher, state):
+    found = muse(matcher, event)
+    assert ("off" if found.off else "partly" if found.partly else "ok") == state
+
+
+def test_muse_reasons_are_at_most_two_sentences():
+    for matcher in ("", "Grep|mcp__.*|WebFetch|Agent", "Bash|Grep"):
+        for platform in ("linux", "win32"):
+            reason = muse(matcher, platform=platform).partly
+            assert reason.count(". ") <= 1, reason
+
+
+def test_muse_unreadable_pattern_says_the_runner_refuses():
+    found = muse("(?<=x)Bash")
+    assert found.off or "Write the matcher as a list of names" in found.partly
