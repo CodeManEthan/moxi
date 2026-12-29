@@ -16,12 +16,15 @@ from moxi import files
 from test_queue_read import Launcher, stand_in
 from test_queue_read import job as queue_job
 from test_self_start import GOES_IN as SELF_GOES_IN
+from test_self_start import LEAD as SELF_LEAD
 from test_self_start import ON as SELF_START
+from test_self_start import PTR as SELF_PTR
 from test_self_start import ROUND as SELF_ROUND
 from test_self_start import FakeComms, finished, planned, repo  # noqa: F401
 
-from moxi_rounds import (builds, checking, claiming, driving, hand_in, log, opening,
-                         next_step, places, step_launch, step_workers, verdicts)
+from moxi_rounds import (builds, checking, claiming, driving, hand_in, log, marking,
+                         opening, next_step, places, starting, step_launch, step_workers,
+                         verdicts)
 from moxi_rounds import state as states
 from moxi_rounds import settings as own
 from moxi_rounds.cli import main
@@ -535,6 +538,28 @@ def test_with_only_start_when_ready_on_a_verb_commissions_nothing(planned, write
 
     assert not [e for e in log.read(log.round_log(own_dir))
                 if e["type"] == "build.commissioned" and e["stage"] == "B2"]
+
+
+def test_a_dry_run_says_a_parked_stage_is_passed_over_with_its_hold(planned, write_config):
+    own_dir = planned()
+    finished(own_dir)
+
+    [ready] = driving.drive(SELF_ROUND, dry_run=True).decisions
+
+    assert (ready.stage, ready.row, ready.act) == ("B2", 1, driving.WOULD_QUEUE)
+
+    marking.set_hold(SELF_ROUND, "B2", held=True, record=SELF_PTR, by=SELF_LEAD)
+    before = log.round_log(own_dir).read_bytes()
+
+    [held] = driving.drive(SELF_ROUND, dry_run=True).decisions
+
+    assert (held.stage, held.step, held.row, held.act) == ("B2", "commission", 1,
+                                                           driving.DECLINED)
+    assert held.why == (f"B2 is parked: own mark, record {SELF_PTR}; the self-start "
+                        "passes it over")
+    assert log.round_log(own_dir).read_bytes() == before
+    [real] = starting.start_round(SELF_ROUND, by="timer", comms=FakeComms())
+    assert real.outcome == starting.PASSED_OVER
 
 
 def test_the_sweep_reads_the_rounds_only_when_it_is_due(built, comms, monkeypatch):

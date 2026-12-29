@@ -89,9 +89,10 @@ from pathlib import Path
 
 from moxi import files, times
 
-from . import (briefing, builds, checking, findings, fix_step, folders, hand_in,
-               later_look, leads, log, next_step, parked, paths, queue_file, queue_read,
-               report_block, showing, stages, starting, step_workers, steps, telling, write)
+from . import (briefing, builds, checking, commissioning, findings, fix_step, flows,
+               folders, hand_in, later_look, leads, log, next_step, parked, paths,
+               queue_file, queue_read, report_block, showing, stages, starting,
+               step_workers, steps, telling, write)
 from . import settings as own
 from . import state as states
 from .errors import BadArgument, NoRound, Refused, RoundsError, UnfencedTest, Unmet
@@ -344,18 +345,42 @@ def _row_one(name, *, settings, dry_run, api, say) -> list[Decision]:
     """Row 1, the self-start for this round alone."""
     if dry_run:
         found = showing.show(name, settings=settings, refresh=False)
-        if found.state is None or found.state.status != states.OPEN:
+        if (found.state is None or found.state.status != states.OPEN
+                or not flows.has(found.state.steps, commissioning.BUILD)):
             return []
-        every = steps.of(found.state, name=found.name, on_closed=found.on_closed,
-                         register=found.register)
-        return [Decision(one.stage, one.step, 1, WOULD_QUEUE,
-                         "commission reads ready: the self-start would commission it")
-                for one in every
-                if one.step == steps.COMMISSION and one.stage is not None
-                and one.state == steps.READY]
+        would = (_would_start(found, stage) for stage in stages.in_plan(found.state))
+        return [one for one in would if one is not None]
     started = starting.start_round(name, by=ACTOR, settings=settings, comms=api, say=say)
     return [Decision(one.stage, steps.COMMISSION, 1, STARTED, one.line,
                      code=getattr(one, "code", None)) for one in started]
+
+
+def _would_start(found: showing.Shown, stage: states.Stage) -> Decision | None:
+    """Row 1 of a dry run for one stage of the plan, read as the self-start's pass reads
+    it (`starting.start_round`): None for a stage of another round, one built already
+    and one whose commission does not read ready; a parked stage passed over, with its
+    hold; a stage left unstarted where the project's log could not be read, since a
+    park may be there unseen; else one the self-start would commission."""
+    state = found.state
+    if stage.round is not None or stages.build_of(state, stage.id) is not None:
+        return None
+    hold = parked.of(state, found.register, stage.id)
+    if hold is not None:
+        return Decision(stage.id, steps.COMMISSION, 1, DECLINED,
+                        f"{stage.id} is {parked.WORDS}: {parked.said(hold.data())}; the "
+                        "self-start passes it over")
+    step = steps.one(state, steps.COMMISSION, stage.id, name=found.name,
+                     register=found.register)
+    if step is None or step.state != steps.READY:
+        return None
+    unread = found.register_unreadable
+    if unread is not None:
+        return Decision(stage.id, steps.COMMISSION, 1, DECLINED,
+                        f"commission reads ready, but {starting.PROJECT_LOG} could not be "
+                        f"read ({unread.file} line {unread.line} {unread.problem}), so the "
+                        "self-start would not start it")
+    return Decision(stage.id, steps.COMMISSION, 1, WOULD_QUEUE,
+                    "commission reads ready: the self-start would commission it")
 
 
 def _row_of(group: Mapping, ctx: _Round, *, drive_on: bool, lands: bool) -> int | None:
