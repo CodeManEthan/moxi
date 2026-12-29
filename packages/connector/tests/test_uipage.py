@@ -1,0 +1,68 @@
+"""The connector's page declaration: every declared route over a seeded state folder, and
+the page left unannounced."""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+from uipage_kit import SECRETS, get_raw, loopback, seed_grants
+
+from moxi_connector import module, uipage
+
+SRC = Path(uipage.__file__).parent
+#: What no page module may call: the switch set on, a tunnel entry added, a code or a key
+#: made.
+FORBIDDEN = {"add", "add_key", "enable", "mint", "mint_code", "mint_key", "set_value"}
+
+
+def page_modules() -> list[Path]:
+    return sorted(SRC.glob("uipage*.py"))
+
+
+def test_the_page_is_not_announced():
+    assert not hasattr(module, "PAGE") and not hasattr(module, "COMPONENTS")
+    assert "ui" in module.OPTIONAL
+
+
+def test_the_gate_matrix_passes():
+    assert loopback().gate_matrix(uipage.PAGE) is not None
+
+
+def test_no_declared_route_is_the_gateways_or_confirmed():
+    for route in loopback().export(uipage.PAGE)["routes"]:
+        assert route["kind"] == "read" and not route["gateway"], route["path"]
+    for route in uipage.PAGE.routes:
+        assert not route.confirmed and not route.gateway, route.path
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_no_answer_holds_a_seeded_secret_or_an_exception_text(unreadable):
+    if unreadable:
+        from moxi_connector import grants
+
+        path = grants.grants_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"clients": "' + SECRETS["access"] + '"')
+    else:
+        seed_grants()
+    for route in uipage.PAGE.routes:
+        status, body = get_raw(route.path)
+        assert status == 200, (route.path, status, body)
+        text = body.decode("utf-8")
+        for name, value in SECRETS.items():
+            assert value not in text, (route.path, name)
+        assert "Traceback" not in text and "Error(" not in text
+        sent = json.loads(body)
+        assert sent["state"] in (uipage.UP, uipage.ERROR) and "today" in sent
+
+
+def test_no_page_module_sets_the_switch_on_adds_an_entry_or_makes_a_code():
+    for path in page_modules():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        called = {node.func.attr if isinstance(node.func, ast.Attribute)
+                  else getattr(node.func, "id", None)
+                  for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        assert not called & FORBIDDEN, (path.name, called & FORBIDDEN)
