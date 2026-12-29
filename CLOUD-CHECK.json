@@ -1,0 +1,24 @@
+{
+  "tip": "dd465f794b8bc8e2381938a059074bafb556ed63",
+  "base": "793369dd1c802ffcb6672ac7ac750dce69ff4c7e",
+  "command": "uv run --locked moxi-dev check --base 793369dd1c802ffcb6672ac7ac750dce69ff4c7e",
+  "exit": 1,
+  "packages": {
+    "launcher": "passed",
+    "fleet": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [
+    "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file"
+  ],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "fleet": 0
+  },
+  "duration_s": 2370,
+  "failure_text": {
+    "packages/launcher/tests/test_bypass_key.py::test_the_sweep_removes_the_settings_run_file": "        finally:\n            conn.close()\n>       assert run_file().name in swept.removed and not run_file().exists()\nE       AssertionError: assert ('r1.settings.json' in ())\nE        +  where 'r1.settings.json' = PosixPath('/var/tmp/mx-d5sfpx/e/n/launcher/state/launcher/runs/r1.settings.json').name\nE        +    where PosixPath('/var/tmp/mx-d5sfpx/e/n/launcher/state/launcher/runs/r1.settings.json') = run_file()\nE        +  and   () = Swept(removed=(), cut=()).removed\n\ntests/test_bypass_key.py:389: AssertionError"
+  },
+  "notes": "Only failure: launcher test_the_sweep_removes_the_settings_run_file, which failed under 4 workers and passed alone on rerun (flaky). All static steps passed and browser tests ran. git is 2.43.0 because the git-core PPA was blocked by the proxy; no failure came from the old git. Playwright's chromium-1248 was symlinked to the preinstalled 1243."
+}
