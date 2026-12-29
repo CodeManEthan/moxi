@@ -163,6 +163,8 @@ _ACCESS_WORDS = "Check that your account may read the path the detail names"
 #: The remedy of a harness whose newer version writes what this Moxi doesn't know.
 _UPDATE_WORDS = ("Update Moxi to its newest release, which may know what this {} version "
                  "writes")
+#: The words of `moxi.terminal.RECORD_COMMAND` as arguments for the cloud row.
+_RECORD_COMMAND = ["moxi", "modules"]
 
 
 def _why(exc: OSError) -> str:
@@ -205,7 +207,7 @@ def _dir_row(harness: str, path: Path, detail: str) -> Row:
         return Row(MODULE, name, "warn", f"the {what} {path} is not a directory",
                    problem=f"The place {label} should keep its sessions in is not a "
                            "folder, so none is shown",
-                   fix_words=f"Look at what is at that path: {label} keeps its sessions "
+                   fix_words=f"Look at what is at {path}. {label} keeps its sessions "
                              "in a folder there")
     try:
         with os.scandir(path):
@@ -241,11 +243,13 @@ def _codex(path: Path, detail: str) -> Row:
         return row
     problem = ("A newer Codex writes records this Moxi does not know, so the cache module "
                "leaves such sessions alone")
+    fix_words = _UPDATE_WORDS.format("Codex")
     if unread:
         problem = ("Codex's list of imported threads cannot be read, and a newer Codex "
                    "writes records Moxi does not know")
+        fix_words = f"{row.fix_words}. {fix_words}"
     return Row(MODULE, "codex", "warn", f"{row.detail}; {_newer_notice(newer)}",
-               problem=problem, fix_words=_UPDATE_WORDS.format("Codex"))
+               problem=problem, fix_words=fix_words)
 
 
 #: A name from a rollout is shown as it is only when it is short plain text.
@@ -365,12 +369,21 @@ def cowork_row(env=None) -> Row:
                              "/path/to/Claude")
     summaries = [cowork.summarize_root(root_dir) for root_dir in found]
     detail = "; ".join(summary.describe() for summary in summaries)
-    if any(not summary.ok for summary in summaries):
+    unlisted = any(not summary.ok for summary in summaries)
+    unreadable = any(summary.unreadable > 0 for summary in summaries)
+    if unlisted and unreadable:
+        return Row(MODULE, "cowork", "warn", detail,
+                   problem="Moxi could not list some Cowork folders or read some sessions "
+                           "in the folders it listed",
+                   fix_words="Check that your account can list each Cowork folder marked "
+                             "unreadable. Check the folders with unreadable sessions "
+                             "for files your account cannot read or incomplete audit logs")
+    if unlisted:
         return Row(MODULE, "cowork", "warn", detail,
                    problem="Moxi cannot list a folder Claude Desktop keeps Cowork "
                            "sessions in, so they are not shown",
                    fix_words=_ACCESS_WORDS)
-    if any(summary.unreadable > 0 for summary in summaries):
+    if unreadable:
         return Row(MODULE, "cowork", "warn", detail,
                    problem="Some of Claude Desktop's Cowork sessions cannot be read, so "
                            "they are not shown")
@@ -439,6 +452,12 @@ def _older_sessions_rows() -> tuple[Row, Row]:
     except FileNotFoundError:
         walks = tuple(archived.ArchiveState(key) for key in keys)
         index = Row(MODULE, index_name, "off", "the first walk creates the index")
+    except store.StoreTooNew as exc:
+        return (Row(MODULE, index_name, "warn", str(exc),
+                    problem="A newer Moxi wrote the index of older sessions, so this Moxi "
+                            "cannot list them",
+                    fix_words="Update Moxi to a version that can read the index"),
+                _no_walk_status())
     except store.StoreError as exc:
         return (Row(MODULE, index_name, "warn", f"{db_path}: {exc}",
                     problem="The index of older sessions is not one this Moxi can use as "
@@ -566,7 +585,8 @@ def _retention_words(warned) -> tuple[str, str, tuple[str, ...] | None]:
 
 
 #: The fix the `guard` row's warning names when turns is absent.
-GUARD_FIX = "moxi install sessions --with turns"
+_GUARD_COMMAND = ["moxi", "install", "sessions", "--with", "turns"]
+GUARD_FIX = " ".join(_GUARD_COMMAND)
 
 
 def guard_row(env=None) -> Row:
@@ -604,7 +624,7 @@ def guard_row(env=None) -> Row:
                    problem="The transcript-read guard is on, but turns is not installed, "
                            "so nothing enforces it",
                    fix_words="Install turns, the module that enforces the guard",
-                   fix_command=GUARD_FIX.split())
+                   fix_command=_GUARD_COMMAND)
     if problem is not None:
         return Row(MODULE, "guard", "warn",
                    f"the transcript-read guard is on ({on}) but turns' guard loader "
@@ -964,7 +984,7 @@ def cloud_row(env=None, *, saved=None) -> Row:
                    fix_words="Turn copying on again once you have read what happened. "
                              "This ends the stop that keeps a copy from using a model "
                              "again",
-                   fix_command=cloudstop.ENABLE_COMMAND.split())
+                   fix_command=cloudstop.ENABLE_ARGS)
     try:
         enabled = bool(current()["cloud.enabled"])
     except ConfigError as exc:
@@ -985,7 +1005,7 @@ def cloud_row(env=None, *, saved=None) -> Row:
             f"{no_record}, so a timed pull may not find claude or its config folder",
             no_record_problem,
             "Run a Moxi command in your own terminal, which records that terminal",
-            tuple(terminal.RECORD_COMMAND.split())))
+            tuple(_RECORD_COMMAND)))
     else:
         pull_env = cloudpull.pull_env(timer_env(env, saved=saved), record=record)
         if paths.which("git", pull_env) is None:

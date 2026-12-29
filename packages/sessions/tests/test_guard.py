@@ -939,14 +939,16 @@ def test_the_doctor_row_warns_when_on_and_turns_is_absent(home, own_config, monk
     real = modules.available
     monkeypatch.setattr(modules, "available",
                         lambda name, *a, **k: False if name == "turns" else real(name, *a, **k))
+    command = "moxi install sessions --with turns"
+    assert doctor.GUARD_FIX == command
+    monkeypatch.setattr(doctor, "GUARD_FIX", "display text")
     row = doctor.guard_row()
     assert row.state == "warn"
     assert "nothing enforces it" in row.detail
-    assert doctor.GUARD_FIX == "moxi install sessions --with turns"
     assert (row.problem, row.fix_words, row.fix_command) == (
         "The transcript-read guard is on, but turns is not installed, so nothing "
         "enforces it",
-        "Install turns, the module that enforces the guard", doctor.GUARD_FIX)
+        "Install turns, the module that enforces the guard", command)
 
 
 def test_the_doctor_row_warns_when_the_switch_cannot_be_read(home, own_config):

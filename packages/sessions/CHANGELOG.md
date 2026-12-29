@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The doctor gives both remedies when Cowork or Codex has two faults, names the path
+  when a sessions folder is a file, and advises updating Moxi when an older sessions
+  index was written by a newer version.
 - The doctor now explains every Sessions problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. The Modules page
   shows Sessions' short line, and the timer that pulls cloud sessions has a name and

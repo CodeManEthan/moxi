@@ -16,7 +16,6 @@ from conftest import write_config
 from moxi_dev.testing import console_script
 
 from moxi import terminal, times, units
-from moxi.terminal import pasted_line
 from moxi_sessions import cloud, cloudpull, cloudstop, doctor
 
 KEY_A = "session_" + "A1" * 10
@@ -184,13 +183,16 @@ def test_warn_when_this_shells_path_holds_claude_and_the_records_does_not(
 def test_warn_naming_the_cores_step_when_there_is_no_terminal_record(enabled, timer,
                                                                      bin_dir, monkeypatch):
     monkeypatch.setenv("PATH", str(bin_dir))
+    command = "moxi modules"
+    assert terminal.RECORD_COMMAND == command
+    monkeypatch.setattr(terminal, "RECORD_COMMAND", "display text")
     row = doctor.cloud_row()
     assert row.state == "warn"
     assert "there is no terminal record" in row.detail
     assert said(row) == (
         "Moxi has no record of your terminal, so a timed pull may not find Claude Code",
-        RECORD_WORDS, terminal.RECORD_COMMAND)
-    assert row.fix == f"{RECORD_WORDS}. Run: {terminal.RECORD_COMMAND}"
+        RECORD_WORDS, command)
+    assert row.fix == f"{RECORD_WORDS}. Run: {command}"
     assert not (bin_dir / "env.json").exists()
 
 
@@ -282,7 +284,18 @@ def test_warn_when_a_session_is_failing(ready):
         LIST_WORDS, "moxi sessions cloud list")
 
 
-def test_warn_while_the_leftover_copy_is_still_there(ready, tmp_path):
+@pytest.mark.parametrize(("platform", "pull_dir", "command"), [
+    ("linux", "/example/pull folder", "claude purge '/example/pull folder' -y"),
+    ("linux", r"/example/pull\dir", r"claude purge '/example/pull\dir' -y"),
+    ("win32", r"C:\example\pull folder", r"claude purge 'C:\example\pull folder' -y"),
+    ("win32", r"C:\example\pull", r"claude purge C:\example\pull -y"),
+])
+def test_warn_while_the_leftover_copy_is_still_there(
+        ready, tmp_path, monkeypatch, platform, pull_dir, command):
+    quote = terminal.pasted_line
+    monkeypatch.setattr(terminal, "pasted_line",
+                        lambda words: quote(words, windows=platform == "win32"))
+    monkeypatch.setattr(cloud, "pull_dir", lambda: pull_dir)
     left = tmp_path / "left.jsonl"
     left.write_text("{}\n", encoding="utf-8")
 
@@ -299,7 +312,8 @@ def test_warn_while_the_leftover_copy_is_still_there(ready, tmp_path):
         "should not stay",
         "Have Claude Code purge what it keeps for the folder pulls run in, or remove the "
         "file the detail names",
-        pasted_line(["claude", "purge", str(cloud.pull_dir()), "-y"]))
+        command)
+    assert row.fix == f"{row.fix_words}. Run: {command}"
     left.unlink()
     assert doctor.cloud_row().state == "ok"
 
@@ -341,7 +355,7 @@ def test_every_problem_is_named_in_one_row(ready, timer):
 
 @pytest.mark.parametrize("is_enabled", [True, False])
 def test_fail_with_the_words_and_the_command_while_pulls_are_stopped(own_config, timer,
-                                                                    is_enabled):
+                                                                    is_enabled, monkeypatch):
     write_config(own_config, f"[cloud]\nenabled = {str(is_enabled).lower()}\n")
     kept = cloudstop.keep(cloudstop.begin(KEY_A, now=NOW),
                           cloudstop.Proof(free=False, why="made up", turns=1))
@@ -353,8 +367,13 @@ def test_fail_with_the_words_and_the_command_while_pulls_are_stopped(own_config,
         "Turn copying on again once you have read what happened. This ends the stop "
         "that keeps a copy from using a model again", cloudstop.ENABLE_COMMAND)
     assert row.fix == f"{row.fix_words}. Run: {cloudstop.ENABLE_COMMAND}"
+    command = "moxi sessions cloud enable"
+    assert cloudstop.ENABLE_COMMAND == command
+    monkeypatch.setattr(cloudstop, "ENABLE_COMMAND", "display text")
     cloudstop.keep(kept, cloudstop.Proof(free=False, why="made up"))
-    assert doctor.cloud_row().problem == (
+    row = doctor.cloud_row()
+    assert row.fix_command == command
+    assert row.problem == (
         "Moxi stopped copying your cloud sessions, because it could not check that a "
         "copy used no model")
 

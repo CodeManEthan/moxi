@@ -151,6 +151,23 @@ def test_older_sessions_doctor_leaves_an_unreadable_index_in_place(archive_key, 
     assert archived.path().read_bytes() == contents
 
 
+def test_older_sessions_doctor_reports_an_index_from_a_newer_moxi(archive_key):
+    db_path = archived.path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(f"PRAGMA user_version = {archived.SCHEMA + 1}")
+    contents = db_path.read_bytes()
+
+    index, walk = doctor._older_sessions_rows()
+
+    assert index.state == walk.state == "warn"
+    assert str(db_path) in index.detail
+    assert said(index) == (
+        "A newer Moxi wrote the index of older sessions, so this Moxi cannot list them",
+        "Update Moxi to a version that can read the index", None)
+    assert db_path.read_bytes() == contents
+
+
 def test_readable_roots_are_ok(home):
     (home / ".claude" / "projects").mkdir(parents=True)
     CodexRollout(home / ".codex" / "sessions").write()
@@ -370,7 +387,9 @@ def test_the_imports_warning_still_shows_first(home):
     assert "brand_new_kind" in row.detail
     assert said(row) == (
         "Codex's list of imported threads cannot be read, and a newer Codex writes "
-        "records Moxi does not know", UPDATE_FOR_CODEX, None)
+        "records Moxi does not know",
+        "Look at the file the detail names: Codex writes it, and Moxi only reads it. "
+        f"{UPDATE_FOR_CODEX}", None)
 
 
 def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
@@ -413,14 +432,16 @@ def test_a_configured_root_that_is_missing_warns(home, own_config, tmp_path):
 
 
 def test_a_root_that_is_not_a_dir_warns(home):
-    (home / ".claude").mkdir()
-    (home / ".claude" / "projects").write_text("")
+    path = home / ".claude" / "projects"
+    path.parent.mkdir()
+    path.write_text("")
     row = doctor.check("claude")
-    assert row.state == "warn" and "not a directory" in row.detail
+    assert row.state == "warn"
+    assert f"{path} is not a directory" in row.detail
     assert said(row) == (
         "The place Claude Code should keep its sessions in is not a folder, so none is "
         "shown",
-        "Look at what is at that path: Claude Code keeps its sessions in a folder there",
+        f"Look at what is at {path}. Claude Code keeps its sessions in a folder there",
         None)
 
 

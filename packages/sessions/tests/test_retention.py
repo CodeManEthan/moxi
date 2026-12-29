@@ -7,6 +7,7 @@ import json
 import os
 
 import pytest
+from conftest import write_config
 
 from moxi import paths as core_paths
 from moxi_sessions import doctor, retention as kept, setup
@@ -252,6 +253,19 @@ def test_the_doctor_row_warns_when_codex_compresses(home):
     row = doctor.retention_row()
     assert row.state == "warn" and "compression on" in row.detail
     assert (row.problem, row.fix_words, row.fix_command) == COMPRESSED
+
+
+def test_the_doctor_row_warns_when_archive_settings_cannot_be_read(home, own_config):
+    write_config(own_config, "[claude\n")
+
+    row = doctor.retention_row()
+
+    assert row.state == "warn"
+    assert (row.problem, row.fix_words, row.fix_command) == (
+        "Sessions' settings cannot be read, so the archive folders of a harness "
+        "are not known",
+        "Show sessions' settings to see what is wrong with their file, then correct it",
+        "moxi config sessions")
 
 
 def test_setup_prints_every_line_and_asks_nothing(home, capsys, monkeypatch):
