@@ -317,7 +317,7 @@ def check(now: float | None = None) -> Row:
                        "read, so it is not judged")
         age = now - started
         if age > FIRST_READING_S:
-                return Row(MODULE, ROW_NAME, "warn",
+            return Row(MODULE, ROW_NAME, "warn",
                        f"the watcher has been active for {times.duration(age)} and has "
                        f"written no reading under {records.reading_path().parent}",
                        problem="The cache watcher has run for a while without writing "
