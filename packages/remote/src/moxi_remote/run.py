@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -30,7 +31,6 @@ PREPARE_SILENCE_S = 120
 REMOVE_TIMEOUT_S = 90
 HEARTBEAT_S = 10
 END_GRACE_S = 60
-_SAFE_JOB = re.compile(r"[^A-Za-z0-9._-]")
 _EXIT_CODE = re.compile(rb"\s*(-?\d+)\s*")
 _LOW_SPACE = re.compile(re.escape(far.LOW_SPACE) + r" free=(\d+) needed=(\d+)")
 
@@ -163,11 +163,12 @@ def _tree(request: Request, os_name: str) -> Tree:
 
 
 def _job(request: Request, tree: Tree) -> str:
+    """The full label, escaped for a single marker line."""
     raw = request.job
     if raw is None:
         raw = tree.source_dir.name if tree.source_dir is not None else "run"
-    safe = _SAFE_JOB.sub("_", raw)
-    return safe or "run"
+    label = json.dumps(raw or "run", ensure_ascii=False)[1:-1]
+    return label.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
 def _argv(machine) -> list[str]:
@@ -222,7 +223,7 @@ def _send(child: subprocess.Popen, head: bytes, archive_fh: BinaryIO,
             pass
 
 
-def _prepare(machine, machine_settings: settings.MachineSettings, request: Request,
+def _prepare(machine, machine_settings: settings.MachineSettings, job: str,
              tree: Tree) -> str:
     """Ship the tree and return the far run directory.
 
@@ -230,9 +231,9 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
     `PREPARE_SILENCE_S` with no chunk sent and no line received, never at a fixed time.
     """
     names = {"names": tree.names} if tree.names else {}
-    job = _job(request, tree)
+    run_name = "r" + secrets.token_hex(4)
     payload = far.script(machine.os, "prepare", work_dir=machine_settings.work_dir,
-                         job=job, from_name=socket.gethostname(),
+                         job=job, run_name=run_name, from_name=socket.gethostname(),
                          age_hours=machine_settings.age_hours, tar_bytes=tree.size,
                          min_free_bytes=machine_settings.min_free_bytes, **names)
     try:
@@ -287,9 +288,8 @@ def _prepare(machine, machine_settings: settings.MachineSettings, request: Reque
         raise RemoteError("prepare returned no work directory", machines.unreached(machine).fix,
                           exit_code=125)
     run_dir = lines[-1].strip()
-    # The far folder is `<job>-<random>`, its last part after a / or a \.
-    if not re.split(r"[\\/]", run_dir)[-1].startswith(f"{job}-"):
-        raise RemoteError(f"prepare returned a folder named for another job: {run_dir}",
+    if re.split(r"[\\/]", run_dir)[-1] != run_name:
+        raise RemoteError(f"prepare returned a folder named for another run: {run_dir}",
                           f"run it again; the sweep removes that folder after "
                           f"{machine_settings.age_hours} h", exit_code=125)
     return run_dir
@@ -512,10 +512,11 @@ def _run(request: Request) -> int:
                           exit_code=125) from None
     tree = _tree(request, machine.os)
     try:
-        run_dir = _prepare(machine, machine_settings, request, tree)
+        job = _job(request, tree)
+        run_dir = _prepare(machine, machine_settings, job, tree)
     finally:
         tree.archive_fh.close()
-    print(f"moxi remote run: {run_dir}", file=sys.stderr)
+    print(f"moxi remote run: {run_dir} (job={job})", file=sys.stderr)
     code = 255
     removed = False
     why = "the run session ended without a result"
