@@ -521,7 +521,7 @@ ROWS: Mapping[str, Takes] = {row.name: row for row in (
           )}),
     Takes("grok", "config.toml", "AGENTS.md",
           agent=Kind("grok-markdown", own_keys=()),
-          hook=Kind(None, "loadout doesn't place hooks for Grok yet"),
+          hook=Kind("grok-hooks"),
           permissions=Kind("grok-lists", own_keys=("allow", "deny", "ask")),
           mcp=Kind("grok-servers"),
           place_dirs={"skill": "skills", "agent": "agents"},
