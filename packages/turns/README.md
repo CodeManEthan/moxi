@@ -1788,15 +1788,22 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   on Claude Code and Codex alike. On Windows, while this is left at its default, the
   first start text of a Claude Code session's endpoint waits up to 6 s, since that first
   ask loads the listeners' code; a value you set stands there too.
-- `start.order`: what adds context when a session starts, resumes, is cleared or is
-  compacted, in order: module names, file paths and run entries. A module not installed
-  is skipped. A run entry, `run:<path>`, runs that program at each start, with the
+- `start.order`: the order of what adds context when a session starts, resumes, is
+  cleared or is compacted: module names, file paths and run entries. Every installed
+  module with a `start` row is asked at every start, on the list or not. A listed module
+  keeps its place; the others follow the list's entries, by name. So the list says the
+  order, which files and programs are on, and which entries have the first claim on the
+  room (`start.limit_chars`, below). A module on the list that is not installed is
+  skipped. A `start` row that carries the option `listed_only` is asked only while its
+  module is on the list: fleet's row and turns' own line with the session's id carry it.
+  A run entry, `run:<path>`, runs that program at each start, with the
   start's source as its argument and the session's facts as JSON on stdin; what it prints
   on exit 0 is added. It has the listeners' `listen.wait_ms` to finish and is then
   killed, so a program with longer work starts it in a session of its own and exits.
   Default `["launcher", "comms", "notes", "directories", "memory", "machines", "fleet"]`;
   setting it replaces the whole list. Add `turns` to the list to give each session its
-  own id at every start, resume, clear and compaction. A Claude Code session forked from
+  own id at every start, resume, clear and compaction. Taking a module off the list no
+  longer silences it: name it in `start.left_out` for that. A Claude Code session forked from
   another (`claude --resume SESSION --fork-session`, or a launcher fork) runs no entry of
   the list: it already holds its parent's start context. It gets one turns note instead,
   which names the parent when its launch stamped one, gives the fork's own session id to
@@ -1809,7 +1816,15 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   compaction. Each named entry is still asked, run and waited for, so what it does at a
   start happens; only its text is dropped, kept text included, before the room is shared.
   A stamp that isn't a JSON list of names is logged once and drops nothing.
-  `moxi_turns.start_text_off(env)` reads the names.
+  `moxi_turns.start_text_off(env)` reads the names, with those of `start.left_out`.
+- `start.left_out`: the names whose start text no session on this computer gets, as
+  `start.order` writes them. Default none. A module named here is still asked at each
+  start, so what it does there happens; its text, its line and its facts are dropped.
+  The names add to the ones a launch leaves out (`START_TEXT_OFF_ENV`), and a launch
+  can't bring one back. It may name `launcher`. `moxi_turns.start_text_off(env)` gives
+  both sets together, so a package that asks it about its own name (comms for the
+  instructions file it writes, memory for its reminder at each prompt) follows this
+  setting too. turns reads the setting at each start and at each such ask.
 - `start.limit_chars`: the most start context a session gets, in characters; 0 means the
   harness's own ceiling. Default 0. It is split equally over the entries that answered:
   an entry with nothing to say for a session takes no room, and an answer shorter than
@@ -1823,7 +1838,42 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   as above. An entry's kept text goes ahead of its plain text, and the separator between
   them comes out of the plain share. Kept text is cut, in list order, only when the kept
   texts together pass the total; then the other entries are cut or dropped by what is
-  left. `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
+  left.
+  What is on `start.order` has the first claim on the room, and what comes by itself
+  takes what is left, in four steps. First kept text, whole, from any module: an
+  unlisted module's stands ahead of everything. Second the listed entries, shared as
+  above with nothing else counted, so a listed entry gets what it would get if no module
+  came by itself. Third what comes by itself: the unlisted modules' own texts, which
+  share what is left among themselves the same way, in name order; then the package
+  lines (below), each whole, left out from the last one back where they don't all fit;
+  then the facts under the lines that are in. Fourth, one last line names every module
+  of the third step that got no room at all or whose line is out:
+  `[turns: no room for directories, services, tunnel; moxi help NAME shows each]`. It is
+  there only when there is such a module, and its room is taken before the third step
+  shares. Where less is left than the line needs, it is left out too. So on a start with
+  room everything arrives, and on a full start the listed texts arrive as they would
+  with nothing else installed.
+  A module may give one line in place of a text, for a package an agent may or may not
+  use. A module whose line is the same for every session announces it as `START_LINE`
+  in its `moxi.modules` announcement, and turns reads it there, running no other code of
+  the module. A module whose line depends on the session announces `START_LINE = "row"`
+  and its `start` row answers `moxi_turns.Line(text)` (interface 19); no constant stands
+  in when the row gives none. turns writes the lines as one block:
+
+  ```text
+  Moxi packages here (moxi help NAME lists a package's commands):
+  - services: a program that should keep running after this session ends is registered with moxi services add.
+    Registered for robot: robot-voice
+  - tunnel: a local program gets an address others can reach with moxi tunnel add.
+  ```
+
+  A listed module keeps the list's order in it and the others follow by name. The block
+  stands at the place of the first listed module with a line, and last where the list
+  names none. Plain text an unlisted module gives beside its `Line` stands indented
+  under the line as its facts, and leaves with the line when the line is out. A listed
+  module's plain text stays an entry of its own at its place, also beside a `Line`, and
+  so does any module's plain text with no `Line`.
+  `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
   caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
   smallest total turns gives any harness. With `off=(name, ...)` the plan is that of a
   launch that goes without those entries' texts: they take no share and stand in
