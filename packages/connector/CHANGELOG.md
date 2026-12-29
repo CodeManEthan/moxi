@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `code-burned` row of the call log lists the labels of the live codes the burn
+  dropped (`dropped`, null for a code without a label, an empty list when none was
+  live), and `moxi connector log` shows them.
 - The connector's Door shares the doctor's status rules, including unfamiliar status
   levels. A failed place check gives a fixed message.
 - The page server answers `GET /api/door`: the switch, whether the server answers on its

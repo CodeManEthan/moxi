@@ -108,6 +108,9 @@ moxi connector code --label phone
 
 Type the code it prints into the page. A wrong code costs a try; after five, start the
 sign-in again from the app. Use a code only for a sign-in you started yourself.
+Twenty wrong codes in ten minutes, across every sign-in, drop every live code; the
+`code-burned` row in `moxi connector log` lists the labels of the codes it dropped
+(`dropped`, an empty list when none was live), so you know which to make again.
 
 A code is minted only when an installed module can tell an agent session's processes from
 your terminal and says yes. comms provides that check: a shell or process inside a live
