@@ -309,7 +309,8 @@ ${s}`;if(this.#h===null||this.#h.route!==i){this.#h?.feed.close();let o=`api/rep
       ${a?this.#rt(r,JSON.stringify([i.section,i.kind,i.name]),s):f}
       ${o&&i.piece==="global"?this.#ht(Ms(s.view),s):f}
       ${o&&i.piece==="stray"?this.#Qe(i,t.kind):f}
-      ${u&&d.length>0?p`<h3>What it writes</h3><div class="what" data-part="what">${d.map(b=>p`<div
+      ${u&&d.length>0?p`<h3>${t.kind==="hook"?"Hook from loadout.toml":"What it writes"}</h3>
+        <div class="what" data-part="what">${d.map(b=>p`<div
         class="lane"><span class="harness">${b.label}</span><code class="lane-main">${b.text}</code></div>`)}</div>`:f}
       ${!u&&!A&&g.length>1?p`<moxi-ui-tabs class="form-tabs" label="Read it as" @moxi-tab-select=${b=>{b.detail.key!==null&&this.#ae(b.detail.key)}}>${g.map(b=>p`<moxi-ui-tab key=${b.key} ?selected=${b.key===x.key}>${b.label}</moxi-ui-tab>`)}</moxi-ui-tabs>
         <label class="form-picker">Read it as <select class="pick" @change=${b=>{this.#ae(b.target.value)}}>${g.map(b=>p`<option value=${b.key} ?selected=${b.key===x.key}>${b.label}</option>`)}</select></label>`:f}

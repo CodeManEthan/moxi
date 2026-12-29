@@ -100,8 +100,9 @@ it arms nothing or the person (`moxi._install_person.person()`) says yes. A time
 run (its switch reads on, it has no switch, or it shares a switch that reads on) is
 otherwise held: nothing written, recorded or switched, and one line naming the way to
 it: a full install, which writes it off, then `moxi services enable`, which asks the
-operator's approval; or, for a timer with no switch or with no services installed, the
-operator running the units-only write at their own terminal. The
+operator's approval; for a timer with no switch, `moxi services enable` of it, which asks
+the operator's approval and writes the unit itself, or the operator running the
+units-only write at their own terminal; with no services installed, that last alone. The
 step never turns a switch on, nor off but on the person's answer. It takes the same
 signals and lock claim; it exits 1 when a unit failed or a switch can't be read, else 3
 (`moxi.exit.REFUSED`) when it held a timer, else 0.
@@ -1194,9 +1195,11 @@ def _decide(step: Settle, changes) -> bool:
 def _held_line(change, *, replace: bool = False) -> str:
     """The line for a timer `_decide` holds. One with a switch takes the approval path
     when services is installed: a full install writes it off, and `moxi services enable`
-    asks the operator's approval before it turns it on. Without services, and for a
-    timer with no switch, which no approval reaches, the operator runs the units-only
-    write at their own terminal."""
+    asks the operator's approval before it turns it on. One with no switch has its own
+    there: `moxi services enable` asks the operator's approval and then writes the unit
+    itself, and the line names the operator's own run beside it, which an older services
+    leaves as the only way. Without services, and for a write that would replace another
+    program's file, the operator runs the units-only write at their own terminal."""
     from . import modules, units
     from .units import _turn_on
 
@@ -1212,6 +1215,10 @@ def _held_line(change, *, replace: bool = False) -> str:
                     f"{change.switch} false` and `{fix}`, which write it off, {enable}")
         return (f"{change.unit} would run as changed. Run `moxi install {module}`, which "
                 f"writes it off, {enable}")
+    if change.switch is None and not replace and modules.present(_turn_on.SERVICES):
+        return (f"{change.unit} would run as changed. Run `moxi services enable "
+                f"{change.unit}`, which asks the operator's approval and then writes it, "
+                f"or ask the operator to run `{fix}` in their own terminal.")
     return (f"{change.unit} would run as changed; ask the operator to run `{fix}` in "
             "their own terminal.")
 

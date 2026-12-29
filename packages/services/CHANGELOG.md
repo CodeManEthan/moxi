@@ -8,6 +8,11 @@
   plain sentence, and gives the remedy in words with a command to copy where one command
   runs on its own. Services has its short line on the Modules page, and its alert timer
   and approval watch have a name and a purpose a person reads.
+- `moxi services enable MODULE/TIMER` of a module's timer with no switch, while its unit
+  is not written as declared, writes that unit: at once for the operator at their own
+  terminal, and for any other run on the operator's approval of that one timer, asked
+  for and given as a turn-on's is. The approval is used by one write. A timer whose
+  unit is as declared is refused as before.
 - The background-shell reminder now says it is not carried into a Claude Code cloud
   session, so a cloud setup script no longer installs services for it alone. Under a
   turns without that option the other three guards load and the reminder is absent.

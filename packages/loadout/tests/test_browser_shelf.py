@@ -771,6 +771,17 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     with_disabled_grok_agent(world)
     with_grok_switch_hidden_agent(world)
     with_a_hook_codex_cannot_take(world)
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'hooks = ["guard-rm", "guard-server"]',
+        'hooks = ["guard-rm", "guard-server", "guard-shell", "guard-edit"]')
+    manifest.write_text(text + '\n[hook.guard-shell]\nevent = "PreToolUse"\nmatcher = "Bash"\n'
+                        'command = "python3 {source}/hooks/guard_rm.py shell"\n'
+                        'harnesses = ["claude", "grok"]\n'
+                        '\n[hook.guard-edit]\nevent = "PreToolUse"\nmatcher = "Edit"\n'
+                        'command = "python3 {source}/hooks/guard_rm.py edit"\n'
+                        'harnesses = ["claude", "grok"]\n', encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
     rows = kit.status(world.shell)["rows"]
     [hook] = [row for row in rows if row["name"] == "guard-server"]
     assert (hook["harness"], hook["state"], hook["mendable"]) == ("codex", "off", True)
@@ -839,6 +850,22 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     ui_render(world.page, module="loadout", route="item/user/hook/guard-server")
     ui_render(world.page, module="loadout", route="item/user/agent/agent-denier")
     ui_render(world.page, module="loadout", route=release_reader_route)
+    for name, word in (("guard-shell", "placed"), ("guard-edit", "holds partly")):
+        route = f"item/user/hook/{name}"
+        world.page.set_viewport_size({"width": 1280, "height": 900})
+        panel = kit.open_page(world.page, route)
+        for width, height in ((1280, 900), (390, 844)):
+            world.page.set_viewport_size({"width": width, "height": height})
+            pane = panel.locator('[slot="pane"]')
+            grok = pane.locator('[data-part="opened"] .r[data-harness="grok"]')
+            expect(grok.locator('[data-line="word"]')).to_have_text(word)
+            if name == "guard-edit":
+                expect(grok.locator('[data-line="why"]')).to_contain_text("apply_patch sends a patch")
+            expect(pane.get_by_role("heading", name="Hook from loadout.toml")).to_be_visible()
+            what = pane.locator('[data-part="what"]')
+            expect(what).to_contain_text(f"python3 ~/my-loadout/hooks/guard_rm.py {name.split('-')[1]}")
+            expect(what).not_to_contain_text("moxi-loadout-hook")
+        ui_render(world.page, module="loadout", route=route)
 
 
 @pytest.mark.render

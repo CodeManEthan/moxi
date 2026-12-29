@@ -14,6 +14,14 @@
 - A skill or agent that is in place for Grok says so when a line of your own in Grok's
   `config.toml` hides it: its name in `[skills] disabled`, or `false` under
   `[subagents.toggle]`. The row names the line. Loadout never writes it.
+- A one-hook install warns when an overlapping shared hook can run twice for one
+  call. Status marks the shared hook stale and gives the command to update it.
+- Keep Grok hook refusals when child processes outlive the guard or its answer
+  contains cut text, and report which hook calls reach a guard.
+- Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared
+  with Claude Code gets the same command in both settings files so Grok runs it
+  once. The hook pane shows your manifest command and what each harness can
+  enforce. Shared Windows hooks receive Grok's own input and show their limits.
 - If you use Muse, the next `moxi loadout install` places your skills, agents,
   global instructions and MCP servers for it. The Loadout page and `status`
   show what Muse reads and which agent limits only hold in part, including
