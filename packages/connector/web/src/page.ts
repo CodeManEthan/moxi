@@ -17,17 +17,20 @@
 
 import { css, html, LitElement, nothing } from "lit";
 import type { TemplateResult } from "lit";
-import { api, kitStyles, setAddress, WaitClock } from "/m/ui/client.js";
+import { api, installed, kitStyles, navigate, setAddress, times, WaitClock } from "/m/ui/client.js";
 
 import {
   groupState, MODULE, parseRoute, READING, Reader, READING_AFTER_MS, REFRESH_MS, resolve, routeOf, shownGroups,
   titleOf,
 } from "./frame.ts";
 import type { GroupKey, GroupState, Open, OpenKind } from "./frame.ts";
+import { toggled } from "./frame.ts";
 import { parseSignins } from "./signins.ts";
 import type { Signins } from "./signins.ts";
-import { isOff, parseDoor, stateLine } from "./words.ts";
-import type { Door } from "./words.ts";
+import {
+  doorLines, faultViews, isOff, stateMark, parseDoor, proofLine, stateLine, TURN_ON_FIRST, turnOnSteps,
+} from "./words.ts";
+import type { Door, DoorLine, FaultView, Step } from "./words.ts";
 
 const TAG = "moxi-connector-page";
 export const TITLE = "Connector";
@@ -35,8 +38,26 @@ export const TITLE = "Connector";
 /** The groups this page draws. */
 const DRAWN: readonly GroupKey[] = ["door", "signed-in"];
 
+const OPEN = "Open";
+const CLOSE = "Close";
+const COPY = "Copy";
+const COPIED = "Copied";
+/** How long a `Copy` reads `Copied`. */
+const COPIED_MS = 1500;
+const SERVICES = "Services";
+const SETTINGS_LINK = "Settings › connector";
+
 const STYLES = css`
   .moxi-summary strong { font-weight: 600; }
+  .moxi-summary moxi-ui-mark { margin-right: 6px; vertical-align: -1px; }
+  .lines { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0 4px; }
+  .lines dt { color: var(--moxi-text-dim); }
+  .lines dd { margin: 0; overflow-wrap: anywhere; }
+  .dim { color: var(--moxi-text-dim); }
+  .faults { display: grid; gap: 8px; margin-top: 8px; }
+  .fix, .step { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin: 4px 0 0; }
+  .fix code, .step code { overflow-wrap: anywhere; }
+  .steps { margin: 8px 0 0; padding-left: 20px; }
 `;
 
 export class ConnectorPage extends LitElement {
@@ -55,6 +76,9 @@ export class ConnectorPage extends LitElement {
   #hasPending = false;
   /** The one thing open, or null. */
   #open: Open | null = null;
+  /** Which `Copy` reads `Copied`. */
+  #copied: string | null = null;
+  #copyTimer: ReturnType<typeof setTimeout> | undefined;
   #waited = new WaitClock(READING_AFTER_MS);
   #refreshTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -83,6 +107,7 @@ export class ConnectorPage extends LitElement {
     this.#signins = null;
     this.#waited.stop();
     clearInterval(this.#refreshTimer);
+    clearTimeout(this.#copyTimer);
     document.removeEventListener("visibilitychange", this.#shown);
   }
 
@@ -116,7 +141,20 @@ export class ConnectorPage extends LitElement {
 
   /** What the page can open now, from what it has read. */
   #openable(): { kinds: ReadonlySet<OpenKind> } {
-    return { kinds: new Set<OpenKind>() };
+    const kinds = new Set<OpenKind>();
+    const door = this.#door?.value ?? null;
+    if (door !== null && door.elsewhere === null && this.#door?.error === null) kinds.add("door");
+    return { kinds };
+  }
+
+  /** A press on what opens `kind`: it opens, and whatever else was open closes. */
+  #toggle(kind: OpenKind): void {
+    this.#hasPending = false;
+    this.#setOpen(resolve(toggled(this.#open, kind), this.#openable()));
+  }
+
+  #isOpen(kind: OpenKind): boolean {
+    return this.#open?.kind === kind;
   }
 
   /** Opens the route given, once both reads are in. Gives whether it did. */
@@ -152,8 +190,9 @@ export class ConnectorPage extends LitElement {
     return html`<section class="moxi-page" data-part="page">
       <header class="moxi-header">
         <h1 class="moxi-title">${TITLE}</h1>
-        ${line === null ? nothing : html`<p class="moxi-summary" data-line="state">${line.heavy
-          ? html`<strong>${line.text}</strong>` : line.text}</p>`}
+        ${line === null || door === null ? nothing : html`<p class="moxi-summary" data-line="state"><moxi-ui-mark
+          plain state=${stateMark(door)}></moxi-ui-mark>${line.heavy ? html`<strong>${line.text}</strong>`
+          : line.text}</p>`}
       </header>
       ${groups.map((key) => this.#group(key))}
     </section>`;
@@ -175,8 +214,89 @@ export class ConnectorPage extends LitElement {
     if (state.kind === "error") {
       return html`<moxi-ui-notice kind="failure" data-line="error" summary=${state.error}></moxi-ui-notice>`;
     }
-    void key;
+    if (key === "door") return this.#doorBody(state.value as Door);
     return nothing;
+  }
+
+  // -- the Door ----------------------------------------------------------------------------
+
+  #doorBody(door: Door): TemplateResult {
+    const line = stateLine(door);
+    if (door.elsewhere !== null) return html`<p data-line="elsewhere">${door.elsewhere}</p>`;
+    const proof = proofLine(door, times);
+    const open = this.#isOpen("door");
+    const faults = faultViews(door);
+    return html`<moxi-ui-row data-row="door" name=${line?.text ?? ""}
+        lead=${proof[0] ?? nothing} lead-more=${proof[1] ?? nothing} toggles ?open=${open}
+        @moxi-row-toggle=${() => this.#toggle("door")}>
+        <button slot="acts" type="button" class="moxi-button moxi-small moxi-quiet" data-action="open-door"
+          aria-expanded=${open ? "true" : "false"} @click=${() => this.#toggle("door")}>${open ? CLOSE : OPEN}</button>
+        ${open ? this.#doorLines(doorLines(door, times, { services: installed("services") })) : nothing}
+      </moxi-ui-row>
+      ${faults.length ? html`<div class="faults" data-part="faults">${faults.map((one, i) => this.#fault(one, i))}</div>`
+        : nothing}
+      ${isOff(door) ? this.#steps(turnOnSteps(installed("tunnel"))) : nothing}`;
+  }
+
+  #doorLines(lines: DoorLine[]): TemplateResult {
+    return html`<dl class="lines" data-part="door-lines">${lines.map((one) => html`<dt data-label=${one.key}>${
+      one.label}</dt><dd data-line=${one.key}>${this.#lineValue(one)}${one.copy !== null
+      ? html` ${this.#copyButton(`line:${one.key}`, one.copy)}` : nothing}${one.note !== null
+      ? html` <span class="dim">${one.note}</span>` : nothing}${one.link === "services" && one.key === "server"
+      ? html` <button type="button" class="moxi-link" data-action="services"
+          @click=${() => navigate("services", "row/connector/server")}>${SERVICES}</button>` : nothing}</dd>`)}</dl>`;
+  }
+
+  #lineValue(one: DoorLine): TemplateResult | string {
+    if (one.key === "settings") {
+      return html`<button type="button" class="moxi-link" data-action="settings"
+        @click=${() => navigate("ui", "settings/connector")}>${SETTINGS_LINK}</button>`;
+    }
+    if (one.key === "withheld") {
+      return html`${one.value} <button type="button" class="moxi-link" data-action="settings"
+        @click=${() => navigate("ui", "settings/connector")}>${SETTINGS_LINK}</button>`;
+    }
+    if (one.copy !== null) return html`<code>${one.value}</code>`;
+    return one.value;
+  }
+
+  #fault(fault: FaultView, i: number): TemplateResult {
+    return html`<div data-fault=${fault.kind}>
+      <moxi-ui-notice kind="failure" summary=${fault.what} cause=${fault.why}></moxi-ui-notice>
+      ${fault.fix !== null ? html`<p class="fix" data-line="fix"><code>${fault.fix}</code>${fault.copy
+        ? this.#copyButton(`fault:${i}`, fault.fix) : nothing}</p>` : nothing}
+    </div>`;
+  }
+
+  #steps(steps: Step[]): TemplateResult {
+    return html`<div data-part="turn-on">
+      <p class="dim" data-line="turn-on">${TURN_ON_FIRST}</p>
+      <ol class="steps">${steps.map((step, i) => html`<li class="step" data-step=${i + 1}>${step.command !== null
+        ? html`<code>${step.command}</code>${this.#copyButton(`step:${i}`, step.command)}` : step.text}</li>`)}</ol>
+    </div>`;
+  }
+
+  // -- copying -----------------------------------------------------------------------------
+
+  /** Puts `text` on the clipboard; the `Copy` named `what` then reads `Copied` for a while. */
+  async #copy(what: string, text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
+    this.#copied = what;
+    clearTimeout(this.#copyTimer);
+    this.#copyTimer = setTimeout(() => {
+      this.#copied = null;
+      this.requestUpdate();
+    }, COPIED_MS);
+    this.requestUpdate();
+  }
+
+  #copyButton(what: string, text: string): TemplateResult {
+    return html`<button type="button" class="moxi-button moxi-small" data-action="copy" data-copy=${what}
+      @click=${() => void this.#copy(what, text)}>${this.#copied === what ? COPIED : COPY}</button>`;
   }
 }
 

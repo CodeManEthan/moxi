@@ -243,6 +243,14 @@ export function isOff(door: Door): boolean {
     && door.server === "nobody";
 }
 
+/** The status mark before the state line: failed with a fault, waiting on a state that
+ * needs you, running while on and well, off otherwise. */
+export function stateMark(door: Door): "failed" | "waiting" | "running" | "off" {
+  if (faultViews(door).length > 0) return "failed";
+  if (stateLine(door)?.heavy) return "waiting";
+  return door.switch === true && door.elsewhere === null ? "running" : "off";
+}
+
 // -- the proof line -----------------------------------------------------------------------
 
 export const NO_CALL_YET = "no call yet";
@@ -282,4 +290,92 @@ export function faultViews(door: Door): FaultView[] {
   if (door.elsewhere !== null) return [];
   return door.faults.map((one) => ({ kind: one.kind, what: one.one, why: one.two, fix: one.fix,
                                      copy: one.fix !== null, mark: "failed" }));
+}
+
+// -- the steps to turn it on --------------------------------------------------------------
+
+export const TURN_ON_FIRST = "Turning it on is done at your terminal. Read the security notes first: anyone on the "
+  + "internet can then call the connector's address.";
+export const SET_ADDRESS_BY_HAND = "Set its address in Settings › connector";
+
+/** A step, or a line of the opened Door: a command to copy, or words to read. */
+export interface Step {
+  command: string | null;
+  text: string | null;
+}
+
+const command = (line: string): Step => ({ command: line, text: null });
+const words = (line: string): Step => ({ command: null, text: line });
+
+/** The steps that turn the door on, in order, shown only in the Off state; with tunnel
+ * installed the address is tunnel's to add, without it it is typed in Settings. */
+export function turnOnSteps(hasTunnel: boolean): Step[] {
+  return [
+    command("moxi connector enable"),
+    hasTunnel ? command("moxi tunnel add connector/mcp") : words(SET_ADDRESS_BY_HAND),
+    command("moxi connector check"),
+  ];
+}
+
+// -- the Door opened ----------------------------------------------------------------------
+
+/** A line of the opened Door: its label and words; `copy` the text a Copy beside it copies,
+ * `note` dim words after it, and `link` a page it names (`services` for Services' row of
+ * the connector's server, `settings` for Settings › connector). */
+export interface DoorLine {
+  key: string;
+  label: string;
+  value: string;
+  copy: string | null;
+  note: string | null;
+  link: "services" | "settings" | null;
+}
+
+export const SERVER_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  answers: "running",
+  nobody: "not running",
+  unknown: "didn't answer in time",
+});
+export const PASTE_THIS = "this is what you paste into the app";
+export const CODE_HERE = "a sign-in code can be made at your terminal here";
+export const NO_CODE_HERE = "no sign-in code can be made on this machine";
+
+/** The address an app is given: the connector's address with its MCP path. */
+export function mcpAddress(address: string): string {
+  return `${address.replace(/\/+$/, "")}/mcp`;
+}
+
+function line(key: string, label: string, value: string, more: Partial<DoorLine> = {}): DoorLine {
+  return { key, label, value, copy: null, note: null, link: null, ...more };
+}
+
+/** The opened Door, one line each, every line only with its fact: Switch, Server, Address,
+ * Port, Checked, Tools and what is kept from every app, Codes, and Settings. */
+export function doorLines(door: Door, times: Times, { services }: { services: boolean }): DoorLine[] {
+  if (door.state !== "up" || door.elsewhere !== null) return [];
+  const out: DoorLine[] = [];
+  if (door.switch !== null) out.push(line("switch", "Switch", door.switch ? "on" : "off"));
+  if (door.server !== null && Object.hasOwn(SERVER_WORDS, door.server)) {
+    out.push(line("server", "Server", SERVER_WORDS[door.server], { link: services ? "services" : null }));
+  }
+  if (door.address !== null) {
+    const full = mcpAddress(door.address);
+    out.push(line("address", "Address", full, { copy: full, note: PASTE_THIS }));
+  }
+  if (door.port !== null) out.push(line("port", "Port", String(door.port)));
+  if (door.last_check) {
+    const outcome = door.last_check.passed ? "passed" : "failed";
+    out.push(line("checked", "Checked", `${times.near(door.last_check.at, { words: true })}, ${outcome}`));
+  } else if (door.last_check === null) out.push(line("checked", "Checked", NOT_CHECKED_YET));
+  if (door.tools !== null) {
+    const modules = [...new Set(door.tools.map((tool) => tool.provider).filter((name) => name !== ""))];
+    const n = door.tools.length;
+    out.push(line("tools", "Tools", modules.length ? `${n}, from ${modules.join(", ")}` : String(n)));
+  }
+  if (door.withheld !== null && door.withheld.length > 0) {
+    out.push(line("withheld", "Kept from every app", door.withheld.join(", "), { link: "settings" }));
+  }
+  if (door.gates !== null) out.push(line("codes", "Codes", door.gates.length > 0 ? CODE_HERE : NO_CODE_HERE));
+  out.push(line("settings", "Settings", "Settings › connector", { link: "settings" }));
+  return out;
 }
