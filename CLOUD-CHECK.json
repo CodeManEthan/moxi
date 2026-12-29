@@ -1,0 +1,19 @@
+{
+  "tip": "0500797aa1697b6c30dd98bf7e3088d16ef6a398",
+  "base": "74545846e163f182391db1c9725247c24936235c",
+  "command": "uv run --locked moxi-dev check --base 74545846e163f182391db1c9725247c24936235c",
+  "exit": 0,
+  "packages": {
+    "launcher": "passed",
+    "services": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "launcher": 10,
+    "services": 1
+  },
+  "duration_s": 2061,
+  "notes": "git 2.43.0 (git-core PPA blocked by proxy; older than 2.54). Browser tests ran with preinstalled Chromium 1243 symlinked as 1248; memory not capped (no systemd user manager)."
+}
