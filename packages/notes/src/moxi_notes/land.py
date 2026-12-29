@@ -900,7 +900,8 @@ def land(row, *, branch: str | None = None, apply: bool = True, places=None, row
     except Failed as exc:
         landing.state, landing.reason = "failed", exc.reason
         if apply:
-            _leave_record(row.name, exc.reason)
+            _leave_record(row.name, exc.reason,
+                          problem="Landing the notes that cloud sessions pushed failed")
     except export.Refusal as exc:
         landing.state, landing.reason = exc.state, exc.reason
     except OSError as exc:
@@ -970,7 +971,9 @@ def _land(row, landing: Landing, *, branch, apply, places, rows, windows,
     if apply:
         if refused_fetch:
             _leave_record(row.name, "; ".join(f"{b}: {why}"
-                                              for b, why in sorted(refused_fetch.items())))
+                                              for b, why in sorted(refused_fetch.items())),
+                          problem="Notes could not fetch some branches that cloud "
+                                  "sessions pushed, so their notes have not landed")
         else:
             _clear_record(row.name)
     for b, why in sorted(refused_fetch.items()):
@@ -1090,12 +1093,15 @@ def after_snapshot(*, places=None, now: float | None = None) -> list[Landing]:
     return out
 
 
-def _leave_record(name: str, reason: str) -> None:
+def _leave_record(name: str, reason: str, *, problem: str) -> None:
     from moxi import doctor
 
     doctor.record(_settings.MODULE, f"landing {name}'s cloud session branches failed: "
                                     f"{reason}", key=RECORD_PREFIX + name,
-                  fix=f"moxi notes export land {name}")
+                  problem=problem,
+                  fix_words="See what landing would do, then run it again with --apply "
+                            "to land",
+                  fix_command=["moxi", "notes", "export", "land", name])
 
 
 def _clear_record(name: str) -> None:

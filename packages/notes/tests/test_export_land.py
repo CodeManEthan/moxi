@@ -196,7 +196,8 @@ def test_git_refuses_to_fetch_a_branch_with_a_dotdot_part_and_the_others_still_l
     assert ": hasDot" in failed[0].line
     assert (root / "work/api/plan.md").read_text() == "from the good session\n"
     nothing_escaped(root)
-    assert records()["land.api"]["fix"] == "moxi notes export land api"
+    assert_land_record("Notes could not fetch some branches that cloud sessions pushed, "
+                       "so their notes have not landed")
     assert bad.branch not in export_state.read("api")["landed"]
     sh(origin, "update-ref", "-d", f"refs/heads/{bad.branch}")
     assert landed().state == "clean"
@@ -605,7 +606,7 @@ def test_a_failed_fetch_leaves_a_record_the_next_landing_clears(tmp_path):
     origin.rename(moved)
     result = landed()
     assert result.state == "failed" and result.lines[0].startswith("land api: failed: ")
-    assert records()["land.api"]["fix"] == "moxi notes export land api"
+    assert_land_record("Landing the notes that cloud sessions pushed failed")
     moved.rename(origin)
     assert landed().state == "clean"
     assert "land.api" not in records()
@@ -618,6 +619,19 @@ def records() -> dict:
 
     path = moxi.paths.Layout("notes").state_dir() / "doctor.json"
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+def assert_land_record(problem: str) -> None:
+    """The landing's record of row api says `problem`, with the dry run as its command."""
+    from moxi.terminal import pasted_line
+
+    record = records()["land.api"]
+    words = "See what landing would do, then run it again with --apply to land"
+    command = ["moxi", "notes", "export", "land", "api"]
+    assert record["text"].startswith("landing api's cloud session branches failed: ")
+    assert record["problem"] == problem
+    assert (record["fix_words"], record["fix_command"]) == (words, command)
+    assert record["fix"] == f"{words}. Run: {pasted_line(command)}"
 
 
 def test_a_busy_row_is_left_for_the_next_pass(tmp_path):
@@ -753,8 +767,14 @@ def test_the_doctor_warns_while_items_wait(tmp_path):
     assert found.state == "warn", found.detail
     assert "api: 1 waiting from cloud sessions (moxi notes export waiting api)" in found.detail
     assert "export.auto_land is on and snapshot.timer is off" in found.detail
-    assert found.fix == ("moxi notes export waiting; "
-                         "moxi config set notes snapshot.timer true")
+    from moxi.terminal import pasted_line
+
+    timer = pasted_line(["moxi", "config", "set", "notes", "snapshot.timer", "true"])
+    assert found.problem == "Notes from cloud sessions wait for you to look at them"
+    assert found.fix_words == ("List what landing wrote or left for you to look at; also "
+                               f"run {timer} to turn the snapshot timer on")
+    assert found.fix_command == pasted_line(["moxi", "notes", "export", "waiting"])
+    assert found.fix == f"{found.fix_words}. Run: {found.fix_command}"
 
 
 def test_the_doctors_fix_for_a_failed_landing_is_landing_by_hand(tmp_path):
@@ -768,4 +788,25 @@ def test_the_doctors_fix_for_a_failed_landing_is_landing_by_hand(tmp_path):
     assert found.state == "warn", found.detail
     at = times.moment("2026-12-06T10:00:00Z")
     assert f"api: the last landing, at {at}, ended: failed" in found.detail
-    assert found.fix == "moxi notes export land api"
+    from moxi.terminal import pasted_line
+
+    assert found.problem == "The last landing of notes from cloud sessions did not succeed"
+    assert found.fix_words == ("See what landing api would do, then run it again with "
+                               "--apply to land")
+    assert found.fix_command == pasted_line(["moxi", "notes", "export", "land", "api"])
+
+
+def test_the_doctor_names_the_timer_when_only_it_keeps_notes_from_landing(tmp_path):
+    from moxi.terminal import pasted_line
+    from moxi_notes import doctor
+
+    exported_world(tmp_path)
+    configure(snapshot__timer=False)
+    found = {r.name: r for r in doctor.rows()}["exports"]
+    assert found.state == "warn", found.detail
+    assert found.detail.startswith("export.auto_land is on and snapshot.timer is off: ")
+    assert found.problem == ("Notes from cloud sessions land only while a session runs "
+                             "here, because the snapshot timer is off")
+    assert found.fix_words == "Turn the snapshot timer on"
+    assert found.fix_command == pasted_line(
+        ["moxi", "config", "set", "notes", "snapshot.timer", "true"])
