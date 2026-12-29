@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A change to a package's `module.py` picks services as well, in the check's touched
+  pick and with the dependents: services' page and its browser tests draw every
+  installed module's timers and daemons.
 - A temp tree whose own root refuses its removal gets owner read and write on that root
   alone, no longer on every folder above it.
 - The dev group names every workspace package. A change to any package's setup is
