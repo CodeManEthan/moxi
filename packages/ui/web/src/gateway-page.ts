@@ -45,6 +45,7 @@ p { margin: 0; padding: 0 2px; overflow-wrap: anywhere; }
 strong { font-weight: 600; }
 .dim { font-size: 13px; line-height: 18px; color: ${colour("text-dim")}; }
 .dim + .dim { margin-top: 8px; }
+.say + .dim { margin-top: 22px; }
 .place { white-space: nowrap; }
 .problem { color: ${colour("error")}; }
 label { display: block; margin-top: 22px; }

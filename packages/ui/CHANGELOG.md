@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The phone's pairing page checks its link as it opens, without spending it, and shows
+  `This pairing link no longer works.` before a name is typed for a link that expired,
+  was used, was reloaded or holds no code. The second step says the name it took and
+  `Finish within two minutes.`; a refused finish, more than 20 phones, an empty name and
+  a refused name each have their own words.
 - The phone's pairing and sign-in pages have a top line with `Moxi` and the page's plain
   name in place of a heading, the title `<name> - Moxi`, one column at most 400 px wide and
   the accent only on the page's one button, and say a problem in heavy words. Each carries
