@@ -1909,7 +1909,7 @@ dev = [
 
 [[package]]
 name = "moxi-sessions"
-version = "0.2.13"
+version = "0.2.14"
 source = { editable = "packages/sessions" }
 dependencies = [
     { name = "moxi" },

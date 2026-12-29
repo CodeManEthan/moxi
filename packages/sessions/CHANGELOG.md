@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.2.14 (2026-12-29)
+
+- Tests only: the test of a pull's environment leaves the core's own test-fence name
+  (`MOXI_REAL_PLACES`) out of the `MOXI_` names it compares, so it passes in a run against
+  the installed wheel. Nothing shipped changes.
+
 ## 0.2.13 (2026-12-24)
 
 - A cloud session id a chat's `startup` gives is kept with the identifier the call named
