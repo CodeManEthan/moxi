@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- When you reply to a message that put questions to you, the answer to your reply now
+  says what became of them wherever you sent it from. `moxi comms reply` prints the same
+  lines as before. Comms' `reply` and `send` tools also list them in `notes`. The chat's
+  `send` with `reply_to` and the Comms page's send box, which showed none of them, now
+  show them: which question was marked answered, or `not marked` and why. Where no
+  command can be run, in the chat and on the Comms page, a reply that could not be marked
+  names no command and says that the question is still open and that the agent that
+  asked has been told. `SendResult` gains `reply_notes`, these lines without a command,
+  and `/api/send` answers them under that name. A module that plugs into
+  `moxi.comms.asks` is handed `cures` with each reply, the way it was sent (`cli`, `tool`
+  or `connector`); one that does not read it works as before.
 - The doctor now explains every Comms problem in a plain sentence, with the remedy in
   words and a command you can copy when it can be run on its own. The Modules page
   shows Comms' short line, and the delivery daemon's entry names what it is for and
