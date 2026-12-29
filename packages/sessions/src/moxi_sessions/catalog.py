@@ -162,6 +162,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -1464,6 +1465,7 @@ class Catalog:
         self._lock = threading.Lock()
         self._flights: dict[str, _Flight] = {}
         self._gathered: Gathered | None = None
+        self._refreshing = False
         self._heads: dict[str, Head] = {}
         self._tails: OrderedDict[tuple[str, str], tuple[tuple, Tail]] = OrderedDict()
         self._prompts: OrderedDict[str, Kept] = OrderedDict()
@@ -1517,6 +1519,26 @@ class Catalog:
         """The last completed listing, even while a new one is being read."""
         with self._lock:
             return self._gathered
+
+    def refresh_gather(self, *, max_age_s: float) -> Gathered | None:
+        """Return the last listing and start a live refresh if it is missing or old."""
+        with self._lock:
+            last = self._gathered
+            if (last is None or self._clock() - last.at >= max_age_s) and (
+                    "gather" not in self._flights and not self._refreshing):
+                self._refreshing = True
+                threading.Thread(target=self._refresh_gather, name="moxi-sessions-list",
+                                 daemon=True).start()
+            return last
+
+    def _refresh_gather(self) -> None:
+        try:
+            self.gather()
+        except Exception:
+            logging.getLogger(__name__).exception("couldn't refresh the live session list")
+        finally:
+            with self._lock:
+                self._refreshing = False
 
     def gather(self) -> Gathered:
         """Every main session of the harness roots, in the list's order. One gather runs at

@@ -1177,8 +1177,15 @@ def open_session(cat: Catalog | None = None, *, harness: str, session: str,
                   if e.harness == harness and e.session == session), None)
     if entry is None:
         return None
+    return opened_row(cat, entry, cutoff)
+
+
+def opened_row(cat: Catalog, entry: Entry, cutoff: int) -> dict[str, Any]:
+    """The opened row from an entry whose source has already been found."""
     details = cat.details(entry)
     row = _row(cat, entry, cutoff, details)
+    if entry.held_in == ARCHIVE:
+        row["recent"] = False
     row["prompts"] = details.prompts
     row["start_hooks"] = cat.start_hooks(entry)
     row["reply"] = _reply(entry)

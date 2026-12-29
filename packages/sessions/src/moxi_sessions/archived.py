@@ -275,6 +275,23 @@ def file_records(conn: sqlite3.Connection, key: ArchiveKey) -> dict[str, FileRec
         (key.harness, key.root))}
 
 
+def read_locations(keys: Sequence[ArchiveKey], session: str
+                   ) -> tuple[set[str], set[str]]:
+    """Roots with any indexed file, and roots with this id. Opens only the index."""
+    populated, known = set(), set()
+    with _reading() as conn:
+        if conn is not None:
+            for key in keys:
+                params = (key.harness, key.root)
+                if conn.execute("SELECT 1 FROM files WHERE harness = ? AND root = ? LIMIT 1",
+                                params).fetchone():
+                    populated.add(key.root)
+                if conn.execute("SELECT 1 FROM files WHERE harness = ? AND root = ? "
+                                "AND session_id = ? LIMIT 1", (*params, session)).fetchone():
+                    known.add(key.root)
+    return populated, known
+
+
 def read_snapshot(keys: Sequence[ArchiveKey], *,
                   live: Iterable[tuple[str, str]] = ()) -> Snapshot:
     """Rows and folder progress for the named folders only.

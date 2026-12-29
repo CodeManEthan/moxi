@@ -225,7 +225,7 @@ def _refused(session_id: Any) -> str | None:
 
 
 def _probe_claude(root: Path, session_id: str, *, held_in: str = LIVE) -> Probe:
-    probe = claude.probe_root(root, session_id)
+    probe = claude.probe_root(root, session_id, keep=held_in != ARCHIVE)
     if not probe.hit:
         return Probe(probe.root, probe.outcome, held_in=held_in)
     return Probe(probe.root, HIT, (Hit(Source(CLAUDE, probe.path, session_id)),),

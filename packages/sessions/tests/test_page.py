@@ -18,14 +18,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from moxi import modules
-from moxi_sessions import page, pagehandlers
+from moxi import archives as core_archives, modules
+from moxi_sessions import archived, catalog, page, pagehandlers, typedfind
 from moxi_sessions.testing import (ClaudeTranscript, CodexRollout, OpenCodeDb, helper_run,
                                    research_pair)
 from moxi_sessions.testing.claude import usage
@@ -194,20 +197,20 @@ def test_the_gate_matrix_passes():
     assert LB.gate_matrix(ROUTES)
 
 
-def test_the_page_declares_ten_reads_and_one_gateway_read():
+def test_the_page_declares_its_reads_and_one_gateway_read():
     """Besides the upload routes, which `test_upload_runs` walks."""
     routes = {r["path"]: r for r in LB.export(ROUTES)["routes"]
               if not r["path"].startswith("/api/uploads/")}
-    assert set(routes) == {"/api/window", "/api/subagents", "/api/list", "/api/more",
+    assert set(routes) == {"/api/archived", "/api/window", "/api/subagents", "/api/list", "/api/more",
                            "/api/session", "/api/folders", "/api/projects", "/api/names",
                            "/api/shells", "/api/phone"}
     assert all(r["kind"] == "read" for r in routes.values())
     assert [path for path, r in routes.items() if r["gateway"]] == ["/api/phone"]
     assert not any(r["stream"] or r["confirmed"] for r in routes.values())
     assert set(routes["/api/phone"]["returns"]) == {"shape"}
-    assert set(routes["/api/window"]["query"]) == {"harness", "session", "agent", "turns",
+    assert set(routes["/api/window"]["query"]) == {"archived", "harness", "session", "agent", "turns",
                                                   "before"}
-    assert set(routes["/api/subagents"]["query"]) == {"harness", "session"}
+    assert set(routes["/api/subagents"]["query"]) == {"archived", "harness", "session"}
     assert routes["/api/window"]["query"]["harness"]["values"] == [
         "claude", "codex", "opencode", "muse", "grok", "antigravity", "pi", "copilot"]
     assert routes["/api/window"]["query"]["before"]["type"] == "string"
@@ -235,7 +238,7 @@ def test_every_path_is_marked_path_and_all_content_redact():
         for key, shape in route["returns"].items():
             marks.update({f"{route['path']} {k}": v for k, v in _marks(shape, key).items()})
     assert {k for k, v in marks.items() if v == "path"} == {
-        "/api/window path", "/api/window header.cwd", "/api/subagents entries[].path",
+        "/api/window archive_root", "/api/subagents archive_root", "/api/window path", "/api/window header.cwd", "/api/subagents entries[].path",
         "/api/subagents unreadable_parts[].where"}
     assert {k for k, v in marks.items() if v == "redact"} == {
         "/api/window header.title", "/api/window records[].text",
@@ -320,7 +323,7 @@ def test_each_component_is_a_built_asset_of_the_page():
     for decl in module.COMPONENTS.values():
         assert decl["script"] in exported["assets"]
     assert {r["path"] for r in exported["routes"]} == {
-        "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
+        "/api/archived", "/api/window", "/api/subagents", "/api/list", "/api/more", "/api/session",
         "/api/folders", "/api/projects", "/api/names", "/api/shells", "/api/phone",
         "/api/uploads/file", "/api/uploads/formats", "/api/uploads/open",
         "/api/uploads/runs", "/api/uploads/start"}
@@ -1172,3 +1175,150 @@ def test_the_page_states_its_group_and_order_among_the_pages():
 
     page_decl = module.COMPONENTS["page"]
     assert (page_decl["group"], page_decl["order"]) == ("daily", 20)
+
+
+_OLDER_READS = ("session", "shells", "subagents", "window")
+
+
+@pytest.fixture
+def older(roots, tmp_path, own_config):
+    older_dir = tmp_path / "older"
+    write_config(own_config, f'[claude]\narchives = [{json.dumps(str(older_dir))}]\n')
+    return older_dir
+
+
+def _save_index(key, records):
+    archived.sync_archives((key,))
+    stamp = time.time()
+    with closing(archived.connect()) as conn:
+        assert archived.reserve_walk(conn, key, "seed", stamp)
+        assert archived.write_batch(conn, key, "seed", records, len(records), stamp)
+        archived.finish_walk(conn, key, "seed")
+
+
+def _index_transcript(older_dir, transcript):
+    key = archived.ArchiveKey("claude", str(older_dir))
+    stamp = transcript.path.stat()
+    _save_index(key, (archived.FileRecord(
+        transcript.path.relative_to(older_dir).as_posix(), transcript.session_id,
+        stamp.st_size, stamp.st_mtime_ns, started=10.0, name="A saved name",
+    ),))
+
+
+def _older_tree(root):
+    return {p.relative_to(root): (p.stat().st_size, p.stat().st_ctime_ns)
+            for p in root.rglob("*")}
+
+
+def _answers(root, **kwargs):
+    return core_archives.ArchiveAnswer(root, ok=True)
+
+
+def test_older_routes_read_the_transcript_and_kept_shells_without_changing_the_older_tree(
+        older, monkeypatch):
+    t = claude_turns(older)
+    sub = t.subagent("child1", description="Find the file")
+    sub.user("where is the file?")
+    sub.assistant("found it")
+    output = t.path.parent / "task.output"
+    req = t.request()
+    call = req.tool_use("Bash", {"command": "true"})
+    t.tool_result(call, f"Command running in background with ID: task. "
+                  f"Output is being written to: {output}.",
+                  toolUseResult={"backgroundTaskId": "task"})
+    t.write()
+    output.write_text("unkept output", encoding="utf-8")
+    _index_transcript(older, t)
+    monkeypatch.setattr(pagehandlers.shell_records, "_read_output",
+                        lambda *_: pytest.fail("opened an unkept shell output"))
+    before = _older_tree(older)
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    with core_archives.held_tests(stand_in=_answers):
+        body = read("/api/archived", "archived=1")
+        assert body["count"] == 1 and body["rows"][0]["name"] == "A saved name"
+        assert body["folders"][0]["state"] == "ready"
+        assert _older_tree(older) == before
+
+        thread = read("/api/window", query + "&turns=1")
+        assert thread["archive_root"] == str(older) and thread["has_earlier"]
+        earlier = read("/api/window", query + f"&turns=1&before={thread['before']}")
+        assert _texts(earlier) != _texts(thread)
+        assert _older_tree(older) == before
+
+        body = read("/api/subagents", query)
+        [child] = body["entries"]
+        assert child["agent_id"] == "child1"
+        assert "found it" in _texts(read("/api/window", query + "&agent=child1"))
+        assert _older_tree(older) == before
+
+        opened = read("/api/session", query)
+        assert opened["held_in"] == "archive" and opened["resume"] is None
+        assert opened["archive_root"] == str(older) and opened["recent"] is False
+        assert _older_tree(older) == before
+
+        [shell] = read("/api/shells", query)["entries"]
+        assert shell["command"] == "true" and shell["tail"] is None
+        assert _older_tree(older) == before
+
+
+def test_plain_requests_and_invalid_ids_never_ask_an_archive(older, monkeypatch):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("asked an archive")
+
+    monkeypatch.setattr(pagehandlers, "_archive_keys", unexpected)
+    monkeypatch.setattr(pagehandlers.archives, "archive_answers", unexpected)
+    monkeypatch.setattr(pagehandlers.archivewalk, "start_due", unexpected)
+    read("/api/list")
+    assert get("/api/archived")[0] == 400
+    for path in _OLDER_READS:
+        assert get(f"/api/{path}", f"harness=claude&session={t.session_id}")[0] == 422
+        for name in ("..", "a..b", "a%2Fb", "a%5Cb", "C%3Aid"):
+            assert "is not a session" in refused(
+                f"/api/{path}", f"harness=claude&session={name}&archived=1")
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_offline_archive_says_whether_the_index_has_the_session(older, empty):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def answer(root, **kwargs):
+        return core_archives.ArchiveAnswer(root, ok=empty, empty=empty)
+
+    query = f"harness=claude&session={t.session_id}&archived=1"
+    with core_archives.held_tests(stand_in=answer):
+        assert refused("/api/window", query) == (
+            f"{older} isn't answering. The session is kept there; try again when it is back.")
+        unknown = refused("/api/window", "harness=claude&session=unknown&archived=1")
+        assert "no claude session unknown was found" in unknown
+        assert f"{older} isn't answering, so Moxi couldn't look there." in unknown
+
+
+def test_archived_list_passes_shared_prompt_matches(older, monkeypatch):
+    t = claude_turns(older)
+    t.write()
+    _index_transcript(older, t)
+
+    def ask(text, *, started):
+        assert text == "prompt only"
+        return typedfind.Found({("claude", t.session_id): (10.0, "the prompt only")},
+                               is_late=False, finds_typed=True)
+
+    monkeypatch.setattr(typedfind.shared(), "find", ask)
+    [row] = read("/api/archived", "archived=1&typed=1&find=prompt+only")["rows"]
+    assert row["typed"] == {"at": 10.0, "text": "the prompt only"}
+    assert read("/api/archived", "archived=1&find=prompt+only")["rows"] == []
+
+
+def test_an_unreadable_archive_index_refuses_the_archive_list_only(older, monkeypatch):
+    def busy(keys):
+        raise sqlite3.OperationalError("busy")
+
+    monkeypatch.setattr(pagehandlers.archivewalk, "start_due", busy)
+    assert "couldn't read its list of older sessions" in refused("/api/archived", "archived=1")
+    assert read("/api/list")["total"] == 0
