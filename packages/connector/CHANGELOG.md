@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `moxi connector grants --json` gives each grant `revoked`, when it was revoked, and
+  `revoked_by`, by what. The page server answers `GET /api/signins`: every sign-in and
+  key, live and ended, with its app, identity and facilitate switch. It reads the
+  grants file strictly, so a file it can't read is said to be unreadable, never empty.
 - A `ui` extra brings ui's page-server base, which serves the connector's local reads
   (`moxi_connector.uipage`). The browser UI shell shows no page of the connector.
 - The call log says more about a call that was refused. A tool call whose answer was a
