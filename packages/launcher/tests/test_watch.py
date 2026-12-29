@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 from moxi import config, files, modules, proc, units
 from moxi.paths import Layout
+from moxi.terminal import pasted_line
 
 from moxi_launcher import (
     catalog,
@@ -147,7 +149,11 @@ def test_the_watch_timer_is_declared_at_run_time_with_no_switch():
         "command": "moxi-launcher-watch", "every": "5m",
         "doc": "tell when the queue stops, a round's lead goes cold with work out, "
                "keep-warm can't read a session's cache, or a launch runs on a model "
-               "usage can't price"}
+               "usage can't price",
+        "title": "Launcher watch",
+        "purpose": "Tells someone when the run queue stops, a round's lead goes cold "
+                   "with work out, keep-warm can't read a session, or a launch's model "
+                   "can't be priced."}
     found = units.declarations("launcher")
     assert dict(found.timers["watch"]) == watch.declared()["timers"]["watch"]
     assert "switch" not in found.timers["watch"] and not found.rejected
@@ -977,7 +983,12 @@ def test_the_doctor_s_queue_row_names_who_hears_of_a_stop():
     assert (row.state, row.detail) == (
         "warn", "on; nobody is named to hear if it stops: set policy.queue_owner (comms) "
                 "or watch.queue_stop_to")
-    assert row.fix == "moxi config set comms policy.queue_owner NAME"
+    assert row.problem == "Nobody is named to hear if the run queue stops"
+    assert row.fix_words == ("Name the queue's owner with moxi config set comms "
+                             "policy.queue_owner NAME, or add a name to the launcher's "
+                             "watch.queue_stop_to")
+    # NAME is the person's to fill in, so no command stands beside the words.
+    assert row.fix == row.fix_words and row.fix_command is None
     config.set_value("launcher", "watch.queue_stop_to", ["ops"], by="test")
     assert doctor.queue_row().detail == "on; the watch tells ops if it stops"
     config.set_value("comms", "policy.queue_owner", "fleet-helper", by="test")
@@ -988,7 +999,11 @@ def test_the_doctor_s_queue_row_names_who_hears_of_a_stop():
     row = doctor.queue_row()
     assert (row.state, row.detail) == (
         "warn", "on; nobody is told if it stops (watch.queue_stop is off)")
-    assert row.fix == "moxi config set launcher watch.queue_stop true"
+    assert row.problem == ("Nobody is told if the run queue stops, because that notice "
+                           "is switched off")
+    assert row.fix_words == "Turn the notice of a stopped queue back on"
+    assert row.fix_command == pasted_line(
+        ["moxi", "config", "set", "launcher", "watch.queue_stop", "true"])
 
 
 def test_with_no_owner_the_doctor_s_queue_row_names_the_jobs_leads():
@@ -1019,9 +1034,21 @@ def test_the_doctor_s_queue_row_warns_from_the_first_failed_tick_by_the_stamp():
     assert row.detail.startswith("on; the last tick failed at walk: boom since ")
     assert row.detail.endswith("; they still launched 2 job(s); the watch tells the "
                                "queue owner if it stops")
+    assert row.problem == "The run queue's last tick failed"
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
     raised_stamp(0, failed_passes=4)
-    assert doctor.queue_row().detail.startswith(
+    row = doctor.queue_row()
+    assert row.detail.startswith(
         "on; the last 4 ticks in a row failed at walk: boom since ")
+    assert row.problem == "The run queue's newest ticks failed, one after another"
+    config.set_value("launcher", "watch.queue_stop", value=False, by="test")
+    row = doctor.queue_row()
+    assert row.problem == ("The run queue's newest ticks failed, one after another, and "
+                           "nobody is told if the queue stops")
+    assert row.fix_words == "Turn the notice of a stopped queue back on"
+    assert row.fix_command == pasted_line(
+        ["moxi", "config", "set", "launcher", "watch.queue_stop", "true"])
+    config.set_value("launcher", "watch.queue_stop", value=True, by="test")
     write_stamp(0)
     assert doctor.queue_row().state == "ok"
 
@@ -1033,6 +1060,8 @@ def test_the_doctor_s_queue_row_warns_from_the_first_failed_tick_by_the_run_line
     row = doctor.queue_row()
     assert row.state == "warn"
     assert row.detail.startswith("on; the last tick failed (ran, exit 1) since ")
+    assert row.problem == "The run queue's last tick failed"
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
     write_runs(run_line(1, exit_code=1))
     assert doctor.queue_row().detail.startswith(
         "on; the last 2 ticks in a row failed (ran, exit 1) since ")
@@ -1067,7 +1096,40 @@ def test_the_doctor_lists_the_jobs_the_tick_put_aside_with_the_release_command()
     assert (row.name, row.state) == ("queue.put-aside", "warn")
     assert row.detail == ("a job is put aside after faulting three ticks in a row: "
                           "a (walk: boom)")
-    assert row.fix == "moxi launcher queue release a"
+    assert row.problem == ("The queue put a job aside after it faulted three ticks in a "
+                           "row, and it won't run until released")
+    assert row.fix_words == "Release the job so the queue tries it again"
+    release = pasted_line(["moxi", "launcher", "queue", "release", "a"])
+    assert row.fix_command == release
+    conn = store.connect()
+    try:
+        [third] = [found for found in queue_store.jobs(conn) if found.job_id == "c"]
+        queue_store.update(conn, third.seq, state="held", reason="put aside: pick: bang")
+    finally:
+        conn.close()
+    row = doctor.queue_aside_row()
+    assert row.detail == ("2 jobs are put aside after faulting three ticks in a row: "
+                          "a (walk: boom); c (pick: bang)")
+    assert row.problem == ("The queue put jobs aside after each faulted three ticks in a "
+                           "row, and they won't run until released")
+    assert row.fix_words == ("Release the first job so the queue tries it again, then each "
+                             "other one the same way with its own id")
+    assert row.fix_command == release
+
+
+def test_the_doctor_says_when_the_jobs_put_aside_cannot_be_listed(monkeypatch):
+    def unread(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(queue_store, "jobs", unread)
+    job("a", "lead-a")
+    row = doctor.queue_aside_row()
+    assert (row.name, row.state) == ("queue.put-aside", "warn")
+    assert row.detail == ("the launch log can't be read, so jobs put aside can't be "
+                          "listed: disk I/O error")
+    assert row.problem == ("The launch log can't be read, so jobs the queue put aside "
+                           "can't be listed")
+    assert row.fix is None and row.fix_words is None and row.fix_command is None
 
 
 def test_queue_enabled_s_doc_names_watch_queue_stop():
