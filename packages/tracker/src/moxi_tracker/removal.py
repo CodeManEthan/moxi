@@ -1,4 +1,4 @@
-"""Remove reports, places or stored lookups as the person, or with their approval of the exact rows."""
+"""Remove reports, places or stored addresses as the person, or with their approval of the exact rows."""
 
 from __future__ import annotations
 
@@ -35,13 +35,14 @@ class Removal:
     sender: str | None = None
     since: float | None = None
     lookup_id: int | None = None
-    lookups: bool = False
+    is_lookup: bool = False
 
-    @property
-    def subject(self) -> str:
+    def subject(self, count: int) -> str:
         if self.name is not None:
-            return "place"
-        return "stored lookup" if self.lookups else "report"
+            return "place" if count == 1 else "places"
+        if self.is_lookup:
+            return "stored address" if count == 1 else "stored addresses"
+        return "report" if count == 1 else "reports"
 
     def _lookup_selector(self) -> tuple[str, tuple]:
         return ("", ()) if self.lookup_id is None else ("WHERE id = ?", (self.lookup_id,))
@@ -63,7 +64,7 @@ class Removal:
         if self.name is not None:
             place = store.read_places(conn).get(self.name)
             return [] if place is None else [asdict(place)]
-        if self.lookups:
+        if self.is_lookup:
             where, parameters = self._lookup_selector()
             return conn.execute(
                 "SELECT id, lat, lon, looked_up, address, name FROM lookup_answers "
@@ -75,7 +76,7 @@ class Removal:
     def apply(self, conn: sqlite3.Connection) -> int:
         if self.name is not None:
             return store.remove_place(conn, self.name)
-        if self.lookups:
+        if self.is_lookup:
             where, parameters = self._lookup_selector()
             return conn.execute(f"DELETE FROM lookup_answers {where}", parameters).rowcount
         where, parameters = self._report_selector()
@@ -98,9 +99,9 @@ def _call(fn, *args):
 
 def _ask(api, change: Removal, rows: list, command: tuple[str, ...]) -> None:
     words = terminal.pasted_line(command)
-    subject = change.subject
     count = len(rows)
-    question = f"Remove {count} Tracker {subject}{'s' if count != 1 else ''}? {words}"
+    subject = change.subject(count)
+    question = f"Remove {count} Tracker {subject}? {words}"
     asked = _call(api.ask_approval, _MODULE, question, change.digest(rows), command)
     if asked.outcome == "no-door" or not asked.id:
         if asked.state == "untold" and asked.id and not any(
@@ -109,8 +110,8 @@ def _ask(api, change: Removal, rows: list, command: tuple[str, ...]) -> None:
         raise Withheld(f"the launcher could not ask for approval. Run at your own terminal: {words}")
     end = command.index("--") if "--" in command else len(command)
     again = terminal.pasted_line((*command[:end], "--request", asked.id, *command[end:]))
-    raise Withheld(f"request {asked.id} asks for approval to remove {count} "
-                   f"{subject}{'s' if count != 1 else ''}. After a yes, run {again}",
+    raise Withheld(f"request {asked.id} asks for approval to remove {count} {subject}. "
+                   f"After a yes, run {again}",
                    code=codes.TEMPFAIL)
 
 

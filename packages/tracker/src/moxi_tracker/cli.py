@@ -335,10 +335,10 @@ def _list_lookups(args: argparse.Namespace) -> int:
 def _remove_lookups(args: argparse.Namespace, caller: access.Caller) -> int:
     selector = "--all" if args.answer_id is None else str(args.answer_id)
     change = removal.Removal(("lookup", "remove", selector), lookup_id=args.answer_id,
-                             lookups=True)
+                             is_lookup=True)
     count = removal.run(change, caller, args.request)
-    noun = "stored address" if count == 1 else "stored addresses"
-    return views.show({"removed": count}, [f"Removed {count} {noun}"], as_json=args.json)
+    return views.show({"removed": count}, [f"Removed {count} {change.subject(count)}"],
+                      as_json=args.json)
 
 
 def _lookup_key(args: argparse.Namespace, caller: access.Caller) -> int:

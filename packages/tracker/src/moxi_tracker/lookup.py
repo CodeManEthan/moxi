@@ -192,16 +192,22 @@ def _take_turn(daily_max: int) -> int:
     return row.lastrowid
 
 
-def _bounded(daily_max: int) -> providers.Call:
+def _ask_with_bounds(key: Key, position: Position, daily_max: int) -> providers.Found:
+    call_row: int | None = None
+
     def call(address: str, query: Mapping[str, str]) -> object:
-        row = _take_turn(daily_max)
-        try:
-            return providers.get(address, query)
-        except providers.Failed:
+        nonlocal call_row
+        call_row = _take_turn(daily_max)
+        return providers.get(address, query)
+
+    try:
+        return providers.look_up(key.provider, key.server, key.secret, position, call=call)
+    except providers.Failed:
+        # The provider reads each response before it can make another request.
+        if call_row is not None:
             with store.changing() as conn:
-                conn.execute("UPDATE lookup_calls SET failed = 1 WHERE id = ?", (row,))
-            raise
-    return call
+                conn.execute("UPDATE lookup_calls SET failed = 1 WHERE id = ?", (call_row,))
+        raise
 
 
 def ask(fix: Fix, config: Mapping, *, now: float) -> tuple[Stored | None, str | None]:
@@ -217,8 +223,7 @@ def ask(fix: Fix, config: Mapping, *, now: float) -> tuple[Stored | None, str | 
     if key is None or (key.provider, key.server) != (provider, server):
         return None, f"run {KEY_COMMAND} at your own terminal to give the lookup its key"
     try:
-        found = providers.look_up(provider, server, key.secret, fix.position,
-                                  call=_bounded(config["lookup.daily_max"]))
+        found = _ask_with_bounds(key, fix.position, config["lookup.daily_max"])
     except (Unavailable, providers.Failed) as exc:
         return None, str(exc)
     return _keep_answer(fix, provider, found, now=now), None

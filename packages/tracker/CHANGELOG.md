@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Pause address lookups for ten minutes after an unreadable map response, including
+  JSON that lacks the expected address fields. Approval requests use the same wording
+  for stored addresses as the removal command.
 - Look up the address of a stop at a place with no name. The lookup is off until you set
   `lookup.enabled` and type your own map service key with `moxi tracker lookup key`.
   `now --address` and `history --address` show the address, a place the map names there

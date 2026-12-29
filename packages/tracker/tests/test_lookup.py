@@ -9,7 +9,7 @@ from lookup_service import OSM, STAND_IN_KEY, STOP, add_stop, amenity, bare_addr
 from test_removal import Approvals
 
 from moxi import modules, terminal
-from moxi_tracker import answers, cli, lookup, providers, reports, store
+from moxi_tracker import answers, cli, lookup, providers, removal, reports, store
 
 CREDIT = f"Powered by Geoapify; {OSM}"
 
@@ -173,6 +173,33 @@ def test_a_failed_call_leaves_the_place_as_without_the_lookup_and_pauses(
     monkeypatch.setattr(lookup.time, "time", lambda: 1801)
     assert place_now(capsys, "--address")["address"]["name"] == "Corner Market"
     assert len(looking.requests) == 2
+
+
+@pytest.mark.parametrize(("provider", "bodies", "failures"), [
+    pytest.param("geoapify", [{}], [(1,)], id="no-results-list"),
+    pytest.param("geoapify", [{"results": [{}]}], [(1,)], id="no-formatted-address"),
+    pytest.param("geoapify", [bare_address(), {}], [(0,), (1,)], id="no-features-list"),
+    pytest.param("nominatim", [{}], [(1,)], id="no-display-name-or-error"),
+])
+def test_a_wrong_shaped_answer_marks_its_own_call_failed_and_pauses(
+    looking, settle, monkeypatch, capsys, provider, bodies, failures,
+):
+    add_stop()
+    if provider == "nominatim":
+        settle("lookup.provider", provider)
+        settle("lookup.url", looking.url + "/reverse")
+        lookup.keep_key(provider, looking.url + "/reverse", STAND_IN_KEY, now=1200)
+    looking.answers = [(200, body) for body in bodies]
+
+    place = place_now(capsys, "--address")
+    assert place["no_address"] == "the map service's answer could not be read"
+    assert "address" not in place and kept_answers() == []
+    with store.reading() as conn:
+        assert conn.execute("SELECT failed FROM lookup_calls ORDER BY id").fetchall() == failures
+
+    monkeypatch.setattr(lookup.time, "time", lambda: 1799)
+    assert place_now(capsys, "--address")["no_address"] == "a lookup failed less than 10 minutes ago"
+    assert len(looking.requests) == len(bodies)
 
 
 def test_a_service_that_does_not_answer_in_time_is_a_failed_call(looking, monkeypatch, capsys):
@@ -482,6 +509,19 @@ def test_the_nominatim_provider_asks_the_persons_server_with_or_without_a_key(
     assert looking.requests[1][1]["key"] == STAND_IN_KEY
 
 
+def test_lookup_removal_without_an_id_selects_all_stored_addresses():
+    store.add_reports([reports.Report(1100)], sender="by hand", arrived=1100, keep_days=0)
+    found = providers.Found("3 Side Road", CREDIT)
+    answer = lookup._keep_answer(answers.Fix(9, 1100, STOP, 10), "geoapify", found, now=1100)
+    change = removal.Removal(("lookup", "remove", "--all"), is_lookup=True)
+    with store.changing() as conn:
+        row, = change.rows(conn)
+        assert row[0] == answer.answer_id
+        assert change.apply(conn) == 1
+        assert len(store.read_reports(conn)) == 1
+    assert kept_answers() == []
+
+
 def test_only_the_person_or_their_exact_yes_removes_stored_addresses(looking, monkeypatch, capsys):
     add_stop()
     place_now(capsys, "--address")
@@ -500,8 +540,12 @@ def test_only_the_person_or_their_exact_yes_removes_stored_addresses(looking, mo
     with monkeypatch.context() as agent:
         agent.setenv("MOXI_TRACKER_ACCESS", "on")
         agent.setattr(modules, "load", lambda *args, **kwargs: SimpleNamespace(ok=True, api=api))
+        assert cli.main(["lookup", "remove", str(second.answer_id)]) == 75
+        assert api.question.startswith("Remove 1 Tracker stored address? ")
+        assert "approval to remove 1 stored address." in capsys.readouterr().err
         assert cli.main(["lookup", "remove", "--all"]) == 75
-        assert "approval to remove 2 stored lookups" in capsys.readouterr().err
+        assert api.question.startswith("Remove 2 Tracker stored addresses? ")
+        assert "approval to remove 2 stored addresses." in capsys.readouterr().err
         api.allowed = True
         assert cli.main(["lookup", "remove", str(second.answer_id), "--request", "request-a"]) == 3
         capsys.readouterr()
