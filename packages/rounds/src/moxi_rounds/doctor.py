@@ -173,6 +173,7 @@ MODULE = "rounds"
 GIT_FLOOR = (2, 17)
 #: How long `git version` gets to answer.
 GIT_TIMEOUT_S = 5.0
+_GIT_VERSION_TIMED_OUT = "Git took too long to report its version"
 #: The command that brings the index up to the logs.
 _REBUILD = ("moxi", "rounds", "list")
 #: How long a lane has to answer to stand right after the check lock row.
@@ -974,6 +975,11 @@ def _lane_row(settings, name: str) -> Row:
     lane = own.lane(settings, name)
     if lane is None:
         reason, fix = own.lane_absent(settings, name) or ("it can't be used", "")
+        if reason.startswith("the machines record can't be read: "):
+            return Row(MODULE, f"lane {name}", "warn", reason,
+                       problem="Rounds could not read the machines record, so it cannot use this lane",
+                       fix_words="Check the machines configuration and correct the reported error",
+                       fix_command=["moxi", "config", "machines", "check"])
         return Row(MODULE, f"lane {name}", "warn", reason, fix=fix,
                    problem="The lane has no machine that Rounds can use over SSH")
     return _lane(name, lane, _preflights(settings, name))
@@ -1304,7 +1310,7 @@ def _git_version() -> tuple[tuple[int, ...] | None, str, str | None]:
                 "Rounds could not start the Git it found on PATH")
     if answer.state == core_git.TIMED_OUT:
         return (None, f"`git version` gave no answer in {GIT_TIMEOUT_S:g} seconds",
-                "Git took too long to report its version")
+                _GIT_VERSION_TIMED_OUT)
     said = " ".join(answer.shown.split())
     found = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", said)
     if not answer.ok or found is None:
@@ -1319,9 +1325,13 @@ def _git() -> Row:
     install = f"Install Git {_floor()} or later and put it first on PATH"
     if version is None:
         assert problem is not None
-        return Row(MODULE, "git", "fail",
-                   f"{said}; rounds needs git {_floor()} or later",
-                   problem=problem, fix_words=install)
+        detail = f"{said}; rounds needs git {_floor()} or later"
+        if problem == _GIT_VERSION_TIMED_OUT:
+            return Row(MODULE, "git", "fail", detail, problem=problem,
+                       fix_words="Try the rounds checks again. If Git still takes too long, "
+                       "check the Git executable on PATH",
+                       fix_command=["moxi", "doctor", "rounds"])
+        return Row(MODULE, "git", "fail", detail, problem=problem, fix_words=install)
     if version[:2] < GIT_FLOOR:
         return Row(MODULE, "git", "fail",
                    f"{said}, which is older than {_floor()}: rounds removes a build's "

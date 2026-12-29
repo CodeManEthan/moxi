@@ -818,6 +818,21 @@ def test_a_lane_on_a_machine_not_reached_is_a_warn_with_the_fix(far):
     assert_remedy(row, "The lane has no machine that Rounds can use over SSH")
 
 
+def test_a_lane_with_an_unreadable_machines_record_warns_with_the_fix(far):
+    far.configure(recorded=False)
+    MachinesRecord().write_text('[machines.far]\nos = "plan9"\n')
+
+    row = lane_row()
+
+    assert row.state == "warn"
+    assert row.detail.startswith("the machines record can't be read: ")
+    assert "plan9" in row.detail
+    assert_remedy(row, "Rounds could not read the machines record, so it cannot use this lane",
+                  "Check the machines configuration and correct the reported error",
+                  "moxi config machines check")
+    assert far.relayed() == []
+
+
 def test_with_machines_absent_one_lanes_row_warns(far, machines_absent):
     far.configure(recorded=False)
 

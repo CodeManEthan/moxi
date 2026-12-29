@@ -191,7 +191,9 @@ def test_a_git_that_does_not_answer_fails(git_says, tmp_path, monkeypatch):
     assert row.state == "fail"
     assert row.detail.startswith("`git version` gave no answer in 0.2 seconds")
     assert_remedy(row, "Git took too long to report its version",
-                  "Install Git 2.17 or later and put it first on PATH")
+                  "Try the rounds checks again. If Git still takes too long, "
+                  "check the Git executable on PATH",
+                  "moxi doctor rounds")
 
 
 def test_the_git_that_is_asked_sees_no_git_variable(git_says, tmp_path, monkeypatch):
