@@ -76,6 +76,7 @@ dev = [
     "moxi-sessions",
     "moxi-slots",
     "moxi-statusline",
+    "moxi-tracker",
     "moxi-tunnel",
     "moxi-turns",
     "moxi-ui",
