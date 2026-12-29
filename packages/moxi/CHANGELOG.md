@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `moxi doctor moxi` has a `disk` line: the room left on the disk of your home folder,
+  or on the disk with the least room where Moxi's data, state, cache or config folder is
+  on another. The new setting `disk.min_free_gib` ships as 0, which sets no limit; once
+  you set it, the line fails while less than that many GiB are free. On the Settings
+  page it is "Disk kept free", in a section Disk.
 - Module announcements can set `START_LINE` to a fixed line for agents or to `row` when
   the package's turns listener supplies it. `moxi modules --json` includes `start_line`
   for each module, empty when omitted.

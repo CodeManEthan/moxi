@@ -205,13 +205,13 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
     # The core's keys behind More: named, shown and hidden, the address following.
     more = view.locator("[data-part=more]")
     expect(more.locator("[data-line=more]")).to_have_text(
-        "13 settings: memory caps, memory gate, how skills are placed, harnesses, accounts,"
-        " other environments that use moxi")
+        "14 settings: memory caps, memory gate, disk, how skills are placed, harnesses,"
+        " accounts, other environments that use moxi")
     expect(_row(view, "skills.form")).to_have_count(0)
     expect(_row(view, "memory_cap.checks")).to_have_count(0)
     more.get_by_role("button", name="Show").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings/moxi/more")
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     assert _keys(pane.locator(".set[data-key^='memory_cap.']")) == [
         "memory_cap.checks",
         "memory_cap.dev_scopes",
@@ -225,6 +225,9 @@ def test_the_list_holds_the_core_ui_and_the_rest_and_settings_opens_the_core(ui_
         "memory_gate.psi_some_avg60_max",
         "memory_gate.reserve_mib",
     ]
+    assert _keys(pane.locator(".set[data-key^='disk.']")) == ["disk.min_free_gib"]
+    expect(_row(view, "disk.min_free_gib").locator("[data-line=label]")).to_have_text(
+        "Disk kept free")
     expect(_row(view, "skills.form").locator("[data-line=label]")).to_have_text("How skills are placed")
     more.get_by_role("button", name="Hide").click()
     expect(ui_page).to_have_url(ui_shell.url + "/m/ui/settings")
@@ -2262,7 +2265,7 @@ def test_a_held_change_keeps_the_save_line_at_the_windows_foot_and_the_last_row_
     page.set_viewport_size({"width": 1280, "height": 700})
     view = _settings(page, "settings/moxi/more")
     pane = view.locator("[data-part=pane][data-module=moxi]")
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     view.locator("input[data-control='time.zone']").fill("Europe/London")
     line = _save_line(view)
     expect(line.locator("[data-line=save]")).to_have_text("1 not saved · Time zone")
@@ -2292,7 +2295,7 @@ def test_the_settings_page_cuts_off_no_text_at_any_width(ui_shells, ui_contexts,
     view = _settings(page, "settings/moxi/more")
     pane = view.locator("[data-part=pane][data-module=moxi]")
     # Its sub-heads and More's rows are shown, the changed row edged.
-    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate"])
+    expect(pane.locator(".subh")).to_have_text(["Memory caps", "Memory gate", "Disk"])
     expect(_row(view, "harnesses")).to_have_attribute("data-changed", "")
     ui_render(page, module="ui", route="settings/moxi/more")
     # A held change, read where it is: opening the page again would ask to leave it.
