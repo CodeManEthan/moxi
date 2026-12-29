@@ -153,7 +153,7 @@ _CODEX = {name: _NORMAL[name] for name in (
     "use_tool",
     "write",
 )} | {
-    "apply_patch": Call("Edit", "Write", "MultiEdit",
+    "apply_patch": Call("Edit", "Write", "MultiEdit", fields={"patch": "patch"},
                         gap="apply_patch sends a patch without old_string and new_string"),
     "grep_files": Call("Grep", fields={"include": "glob"}),
     "list_dir": Call("LS", "Glob", fields={"dir_path": "path"}, hits=("Glob", "LS"),

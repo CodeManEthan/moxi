@@ -53,6 +53,13 @@ def _questions(fields: dict, names: dict, originals: list | None = None) -> dict
     return dict(fields, questions=items)
 
 
+def _agent_type(fields: dict, names: dict) -> dict:
+    value = fields.get("subagent_type")
+    if isinstance(value, str) and value in names:
+        return dict(fields, subagent_type=names[value])
+    return fields
+
+
 def _row(name: str, fields: dict) -> grok_calls.Call:
     choices = grok_calls.CALLS.get(name)
     if not choices:
@@ -100,6 +107,9 @@ class ToolInput:
         fields = _rename(changed, {claude: own for own, claude in self.row.fields.items()})
         fields = _questions(fields, {claude: own for own, claude in self.row.question_fields.items()},
                             self.raw.get("questions"))
+        if "Agent" in self.row.names:
+            fields = _agent_type(fields, {claude: own for own, claude in
+                                          grok_calls.EVENT_RENAMES["SubagentStart"].items()})
         if self.row is grok_calls.CALLS["hashline_edit"][0] and "new_string" in fields:
             edits = self.raw.get("edits")
             if not isinstance(edits, list) or len(edits) != 1 or not isinstance(edits[0], dict):
@@ -148,21 +158,21 @@ def _patch_files(text: str, cwd: str):
             yield "Edit", {"file_path": _absolute(destination, cwd)}
 
 
-def _tool_inputs(payload: dict, means, cwd: str):
+def _tool_inputs(payload: dict, finders: list, cwd: str):
     own, raw = payload.get("tool_name"), payload.get("tool_input")
     if not isinstance(own, str) or not isinstance(raw, dict):
         raise ValueError("expected a tool name and an input object")
     row = _row(own, raw)
     if own == "apply_patch":
-        if not row.matching(own, means):
+        if not any(row.matching(own, finds) for finds in finders):
             return
         patch = raw.get("patch")
         if not isinstance(patch, str):
             raise Refuse("A hook could not read the apply_patch call")
         seen = set()
         for name, fields in _patch_files(patch, cwd):
-            named = next((choice for choice in (name, "MultiEdit", own)
-                          if (choice != "MultiEdit" or name == "Edit") and means(choice)), None)
+            choices = (name, "MultiEdit", own) if name == "Edit" else (name, own)
+            named = next((choice for finds in finders for choice in choices if finds(choice)), None)
             identity = (name, fields["file_path"])
             if named and identity not in seen:
                 seen.add(identity)
@@ -172,19 +182,23 @@ def _tool_inputs(payload: dict, means, cwd: str):
         mcp = _mcp(own, raw)
         if mcp is not None:
             name, fields, key = mcp
-            if means(name):
+            if any(finds(name) for finds in finders):
                 yield ToolInput(name, fields, raw=raw, mcp_key=key)
             return
         if grok_calls.MCP in row.names:
             raise ValueError("expected an MCP tool name and an arguments object")
-    names = row.matching(own, means, windows=_WINDOWS)
-    if not names:
+    for finds in finders:
+        if names := row.matching(own, finds, windows=_WINDOWS):
+            break
+    else:
         return
     if (payload["hook_event_name"] == "PostToolUse" and "Bash" in row.names
             and isinstance(response := payload.get("tool_response"), dict)
             and response.get("exit_code") not in (None, 0)):
         return
     fields = _questions(_rename(raw, row.fields), row.question_fields)
+    if "Agent" in row.names:
+        fields = _agent_type(fields, grok_calls.EVENT_RENAMES["SubagentStart"])
     if own == "hashline_edit":
         fields = {"file_path": raw["file_path"]}
         edits = raw.get("edits")
@@ -229,7 +243,11 @@ def _denied(event: str, reason: str) -> dict:
 
 def _answer(event: str, code: int, stdout: bytes, stderr: bytes, tool: ToolInput | None) -> dict:
     if code == 2:
-        reason = stderr.decode("utf-8", errors="replace").rstrip("\r\n")
+        try:
+            reason = stderr.decode("utf-8", errors="surrogatepass")
+        except UnicodeDecodeError:
+            reason = stderr.decode("utf-8", errors="replace")
+        reason = reason.rstrip("\r\n")
         if event == "PreToolUse" or event in _EXIT_BLOCKS:
             return _denied(event, reason)
         if event == "PostToolUseFailure" and reason:
@@ -262,6 +280,10 @@ def _pre_answer(answer: dict, tool: ToolInput) -> dict:
         if not isinstance(changed, dict):
             raise Refuse("The hook returned an updatedInput that is not an object")
         rewritten = tool.rewrite(changed)
+        try:
+            json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise Refuse("The hook returned an updatedInput with an incomplete Unicode character") from exc
         if tool.patch:
             # An identical projection needs no replacement of the patch.
             specific.pop("updatedInput")
@@ -301,30 +323,62 @@ def _shell(command: str, env: dict) -> list[str]:
 
 def _run_command(argv: list[str], body: bytes, cwd: str, env: dict, timeout_s: float):
     import subprocess
+    import time
 
-    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + timeout_s
+    pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     if _WINDOWS:
         from moxi_loadout.hook_windows import windows_process
 
         with windows_process(argv, cwd=cwd, env=env, **pipes) as proc:
-            stdout, stderr = proc.communicate(body, timeout=timeout_s)
+            return _collect(proc, body, deadline, timeout_s)
     else:
         import signal
 
         with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True, **pipes) as proc:
             try:
-                stdout, stderr = proc.communicate(body, timeout=timeout_s)
+                return _collect(proc, body, deadline, timeout_s)
             finally:
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-    return proc.returncode, stdout, stderr
+                except OSError:
+                    if proc.poll() is None:
+                        proc.kill()
 
 
-def _read_hook(table: str, name: str) -> tuple[str, str, str, float]:
-    with open(table, encoding="utf-8") as fh:
-        return hook_values(json.load(fh)["hooks"][name])
+def _collect(proc, body: bytes, deadline: float, timeout_s: float) -> tuple[int, bytes, bytes]:
+    """Take the shell's result, including output already read from still-open pipes."""
+    import threading
+    import time
+
+    stdout, stderr = bytearray(), bytearray()
+
+    def send():
+        try:
+            with proc.stdin as fh:
+                pending = memoryview(body)
+                while pending:
+                    pending = pending[fh.write(pending):]
+        except (OSError, ValueError):
+            pass  # A guard can exit without reading stdin.
+
+    def receive(fh, output):
+        try:
+            while chunk := fh.read(65536):
+                output.extend(chunk)
+        except (OSError, ValueError):
+            pass  # The runner closes the pipe if a descendant keeps it open.
+
+    sender = threading.Thread(target=send, daemon=True)
+    readers = [threading.Thread(target=receive, args=(fh, output), daemon=True)
+               for fh, output in ((proc.stdout, stdout), (proc.stderr, stderr))]
+    for thread in (*readers, sender):
+        thread.start()
+    code = proc.wait(timeout=min(timeout_s, max(0, deadline - time.monotonic())))
+    drain_until = min(deadline, time.monotonic() + 1)
+    for thread in readers:
+        thread.join(timeout=max(0, drain_until - time.monotonic()))
+    return code, bytes(stdout), bytes(stderr)
 
 
 def hook_values(hook: dict) -> tuple[str, str, str, float]:
@@ -341,12 +395,30 @@ def hook_values(hook: dict) -> tuple[str, str, str, float]:
     return event, command, matcher, timeout_s
 
 
+def hook_selectors(hook: dict) -> list[tuple[str, str]]:
+    """Read the current selector and any selectors needed during a file update."""
+    event, _, matcher, _ = hook_values(hook)
+    selectors = [(event, matcher)]
+    for previous in hook.get("previous", []):
+        old_event, old_matcher = previous
+        if old_event not in grok_calls.EVENTS or not isinstance(old_matcher, str):
+            raise ValueError("expected a previous event and matcher")
+        selectors.append((old_event, old_matcher))
+    return selectors
+
+
 def _run(table: str, hook: str, body: bytes) -> int:
-    event, command, matcher, timeout_s = _read_hook(table, hook)
+    with open(table, encoding="utf-8") as fh:
+        data = json.load(fh)["hooks"][hook]
+    _, command, _, timeout_s = hook_values(data)
     payload = json.loads(body.decode("utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("expected a JSON object on stdin")
-    if payload["hook_event_name"] != event:
+    event = payload["hook_event_name"]
+    current, *previous = hook_selectors(data)
+    # During a write, keep the tool name seen by the guard for already-covered calls.
+    matchers = [matcher for selected, matcher in (*previous, current) if selected == event]
+    if not matchers:
         return 0
     cwd = payload["cwd"]
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
@@ -363,7 +435,7 @@ def _run(table: str, hook: str, body: bytes) -> int:
         return code
 
     try:
-        answer = _grok_answer(event, payload, cwd, env, argv, matcher, timeout_s)
+        answer = _grok_answer(event, payload, cwd, env, argv, matchers, timeout_s)
     except Refuse as exc:
         answer = _denied(event, str(exc))
     _write_answer(answer)
@@ -371,19 +443,24 @@ def _run(table: str, hook: str, body: bytes) -> int:
 
 
 def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
-                 matcher: str, timeout_s: float) -> dict:
+                 matchers: list[str], timeout_s: float) -> dict:
+    from subprocess import SubprocessError, TimeoutExpired
     import time
 
-    if event == "Stop" and payload.get("reason") == "shutdown":
+    if event == "Stop" and payload.get("reason") in ("shutdown", "channel_closed"):
         return {}
+    if event == "PreToolUse" and payload.get("toolInputTruncated") is True:
+        raise Refuse("Grok cut the tool input at 128 KiB. Send the input in smaller pieces.")
     payload = _event_input(event, payload)
-    means = _matcher("" if event in grok_calls.NO_MATCHER else matcher)
+    finders = [_matcher(matcher) for matcher in
+               ([""] if event in grok_calls.NO_MATCHER else matchers)]
+
     deadline = time.monotonic() + timeout_s
     if event in grok_calls.TOOL_EVENTS:
-        inputs = _tool_inputs(payload, means, cwd)
+        inputs = _tool_inputs(payload, finders, cwd)
     else:
         value = payload.get(grok_calls.EVENT_FIELDS.get(event), "")
-        if not means(value if isinstance(value, str) else ""):
+        if not any(finds(value if isinstance(value, str) else "") for finds in finders):
             return {}
         inputs = (None,)
 
@@ -399,10 +476,15 @@ def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
                     call_dir = work_dir
                     call = dict(call, cwd=call_dir)
         remaining_s = deadline - time.monotonic()
-        if remaining_s <= 0:
-            raise ValueError("hook timed out")
-        part = _answer(event, *_run_command(argv, json.dumps(call).encode("utf-8"), call_dir,
-                                             env, remaining_s), tool)
+        try:
+            if remaining_s <= 0:
+                raise TimeoutExpired(argv, timeout_s)
+            result = _run_command(argv, json.dumps(call).encode("utf-8"), call_dir, env, remaining_s)
+        except (OSError, SubprocessError):
+            if _permission(answer) == "ask":
+                return answer
+            raise
+        part = _answer(event, *result, tool)
         if (part.get("continue") is False or part.get("decision") == "block"
                 or _permission(part) == "deny"):
             return part
@@ -413,7 +495,14 @@ def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
 
 def _write_answer(answer: dict) -> None:
     if answer:
-        sys.stdout.buffer.write((json.dumps(answer, ensure_ascii=False) + "\n").encode("utf-8"))
+        text = json.dumps(answer, ensure_ascii=False)
+        try:
+            body = text.encode("utf-8")
+        except UnicodeEncodeError:
+            import re
+
+            body = re.sub(r"[\ud800-\udfff]", "\ufffd", text).encode("utf-8")
+        sys.stdout.buffer.write(body + b"\n")
 
 
 def main() -> int:

@@ -999,6 +999,7 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
               and source is not None and path_key(e.file) == path_key(source)}
     windows = sys.platform == "win32"
     out = [e for e in want if e.runner_hook is None]
+    claude_hooks = [(e, e.key[0], e.key[1], e.key[2]) for e in claude.values()]
     for item in kept - {e.item for e in grok}:
         if owner := claude.get(item):
             _keep_shared_hook(owner, _recorded_hook(owner, records))
@@ -1008,6 +1009,7 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
         event, plain = data["event"], data["command"]
         owner = claude.get(e.item)
         prior = False
+        duplicate = False
         argv = None
         if owner is not None:
             _check_shape(run, owner)
@@ -1038,16 +1040,8 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
                                     owner.file))
                 continue
             prior = before.prior and not before.over
-            # One Claude group can belong to several items. Its plain command also
-            # deduplicates groups with another matcher that run the same command.
-            if any(x is not owner and x.file == owner.file and x.kind == "hook"
-                   and _command(x.value) == plain for x in out):
-                prior = True
-            if any(group != owner.value and _command(group) == plain
-                   and (rec is None or group != rec.get("written"))
-                   for group in _groups(doc, owner.key)):
-                prior = True
-        translate = owner is None or not (prior or windows)
+            duplicate = _shares_hook_call(owner, plain, claude_hooks, doc, records)
+        translate = owner is None or not (prior or duplicate or windows)
         reach = hook_reach.reach("grok", data, runner=translate)
         if reach.off:
             run.rows.append(Row(USER, "hook", name, "grok", "off", reach.off,
@@ -1071,9 +1065,15 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
         e.value = hook_files.grok_group(data, command, args, translate=translate, windows=windows)
         e.key = [event, e.value.get("matcher") or "", command, *args]
         e.partly, e.mendable = reach.partly, reach.mendable
-        if prior:
-            e.partly = ". ".join(filter(None, ("Grok reads the plain command in Claude's settings",
-                                               reach.partly)))
+        if duplicate and not windows:
+            detail = reach.partly.partition(". ")[0]
+            e.partly = ". ".join(filter(None, (
+                "Grok gets the plain command because another Claude hook uses it for the same call",
+                detail)))
+        elif prior:
+            detail = reach.partly.partition(". ")[0]
+            e.partly = ". ".join(filter(None, (
+                "Grok reads the plain command in Claude's settings", detail)))
         if not translate:
             e.runner_hook = None
         _check_shape(run, e)
@@ -1083,6 +1083,31 @@ def _grok_hooks(run: Run, want: list[Entry], records: list, away: list, carried:
             owner.runner_hook = data
         out.append(e)
     return out
+
+
+def _shares_hook_call(owner: Entry, plain: str, claude_hooks: list, doc, records: list) -> bool:
+    event, matcher, _ = owner.key
+    if any(e is not owner and other_event == event and command == plain
+           and hook_files.matchers_overlap(event, matcher, other)
+           for e, other_event, other, command in claude_hooks):
+        return True
+    managed = []
+    for r in records:
+        if (r.get("file") == owner.file and r.get("kind") == "hook" and r["key"][0] == event
+                and not r.get("prior") and r["written"] not in managed):
+            managed.append(r["written"])
+    for group in _groups(doc, owner.key):
+        if group in managed:
+            managed.remove(group)
+            continue
+        if not isinstance(group, dict):
+            continue
+        handlers = group.get("hooks")
+        if isinstance(handlers, list) and any(
+            isinstance(handler, dict) and handler.get("command") == plain for handler in handlers
+        ) and hook_files.matchers_overlap(event, matcher, group.get("matcher") or ""):
+            return True
+    return False
 
 
 def _with_command(entry: Entry, command: str) -> dict:
@@ -1377,6 +1402,11 @@ def _one(e: Entry, rec, doc, records, *, claimed: bool) -> Action:
         return Action(e, rec, "add")
     if e.kind == "hook":
         groups = _groups(doc, e.key)
+        if e.runner_hook is not None and e.value in groups and (
+            rec is None or rec.get("written") not in groups
+        ):
+            # The prepared runner table and group can reach disk before the ledger.
+            return Action(e, rec, "ok")
         if rec is not None:
             if rec.get("written") in groups:
                 same = rec["written"] == e.value
@@ -1865,7 +1895,10 @@ def _hook_table_rows(actions: list[Action]) -> list[tuple[Row, Action]]:
 def _with_borrowed(run: Run, r: Row) -> Row:
     """`r`, a row the run states without an action. Where its harness takes no item of the
     kind and yet runs the copy loadout placed for another one, the reason says so."""
-    if not r.unsupported or not (borrows := borrowed.read_by(r.harness, r.kind)):
+    hook_disabled = r.kind == "hook" and r.reason == "disabled"
+    if r.kind == "hook" and not hook_disabled:
+        return r
+    if not (r.unsupported or hook_disabled) or not (borrows := borrowed.read_by(r.harness, r.kind)):
         return r
     file = hz.settings_file(borrows.owner)
     for a in run.actions:
@@ -1873,6 +1906,10 @@ def _with_borrowed(run: Run, r: Row) -> Row:
         if e is not None and e.item == f"{r.kind}:{r.name}" and e.harness == borrows.owner \
                 and place.target_key(e.file) == place.target_key(file) \
                 and row(a).state in ("ok", "partly"):
+            if hook_disabled:
+                return replace(r, reason=(
+                    "Disabled in Loadout. Grok still reads the command from Claude's settings, "
+                    f"unless you {borrowed.switch(borrows)}"))
             return replace(r, reason=f"{r.reason}, but {r.harness} runs the copy in "
                                      f"{borrows.owner}'s {file.name} by itself")
     return r
@@ -1981,6 +2018,13 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
 
         keeper = Keeper()
     todo, followers = _todo(run, scope)
+    wanted_hooks = {a.entry.item.removeprefix("hook:"): a.entry.runner_hook
+                    for a in todo if a.entry and a.entry.runner_hook is not None}
+    try:
+        hook_files.prepare_table(data, wanted_hooks)
+    except OSError as exc:
+        _hook_table_error(run, exc)
+        return _applied_rows(run, scope)
     for a in todo:
         if (a.where.kind if a.entry else a.record.get("kind")) == "mcp" \
                 and a.op in ("add", "update", "remove"):
@@ -2052,8 +2096,16 @@ def apply(run: Run, scope, data: dict, *, keep: int, say=print, keeper=None) -> 
     try:
         hook_files.write_table(data)
     except OSError as exc:
-        run.hook_table_failed = True
-        run.lines.append(f"Loadout can't update its hook table ({exc}). Run moxi loadout install again")
+        _hook_table_error(run, exc)
+    return _applied_rows(run, scope)
+
+
+def _hook_table_error(run: Run, exc: OSError) -> None:
+    run.hook_table_failed = True
+    run.lines.append(f"Loadout can't update its hook table ({exc}). Run moxi loadout install again")
+
+
+def _applied_rows(run: Run, scope) -> list[Row]:
     return [r for r, _ in _hook_table_rows(
         [a for a in run.actions if covers(scope, a) and _shown(a)]
     )] + [

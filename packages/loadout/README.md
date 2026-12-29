@@ -54,8 +54,9 @@ and `moxi loadout status` says what has drifted.
    from the user section only (a project section that lists one is refused with a line):
    Claude's `settings.json`, Codex's `hooks.json` and a rules file of its own, OpenCode's
    `opencode.json` (permission rules and MCP servers; OpenCode takes no hooks, since it
-   extends by plugins), Grok's `config.toml`, Muse's `settings.json` and Pi's `mcp.json`.
-   Grok gets permission rules and MCP servers. For Muse and Pi, Loadout places MCP
+   extends by plugins), Grok's `config.toml` and `hooks/moxi-loadout.json`, Muse's
+   `settings.json` and Pi's `mcp.json`. Grok gets hooks, permission rules and MCP
+   servers. For Muse and Pi, Loadout places MCP
    servers. Their hook and permission rows read `off`, with the reason. With turns
    installed, a Pi MCP name that a Moxi launch
    registers is refused, including each contributing module's own name, so the file
@@ -335,11 +336,13 @@ harness's placement and limits. The runner gives your command Claude's event,
 tool name and input fields where it can. A `PreToolUse` guard on `Bash` or
 `Read` can read `ok`. `Edit` and `Write` read `partly` because a patch or a
 hashline edit can omit `old_string` and `new_string`. A patch goes to the guard
-once per affected file. One refusal blocks the patch. `Glob` and `LS` read
+once per affected file. One refusal blocks the patch. If Grok cuts a tool input
+at 128 KiB, the runner refuses the call and asks you to send smaller pieces.
+`Glob` and `LS` read
 `partly` because a directory listing can omit the glob pattern. The web tools
 also read `partly`: their hook calls have yet to be shown.
 
-| Event | Best coverage through the runner in Grok 1.0.121 |
+| Event | Best coverage through the runner in Grok 1.0.121 on Linux and macOS |
 |---|---|
 | `PreToolUse` | `ok` for tools and input fields covered by the runner |
 | `PostToolUse` | `partly`, with Grok's `tool_response`. The runner skips failed shell calls |
@@ -392,11 +395,16 @@ Loadout's hook table.
 
 For MCP calls the runner uses the server's name and tool name to build
 `mcp__server__tool` and gives the guard the server's own input fields.
+These hooks read `partly` because the runner lacks Claude's `mcp_server` field.
 Grok's direct input can instead name the call `server__tool`, with server fields
 in `tool_input` or `arguments`. Tools with no Claude name keep their Grok name.
 
 On Linux and macOS, when Grok reads Claude's settings and both get the hook,
-Loadout puts the same longer command in both files. Grok runs identical commands
+Loadout puts the same longer command in both files. If hooks with the same
+command could both run for one Claude call, including hooks you added directly
+to Claude's settings, Loadout keeps the plain command and the Grok rows read
+`partly`. A plain command receives whatever input Grok supplies, including
+cut text. Grok runs identical commands
 once. The extra shell test sends Grok's call to the runner when it exists and is
 executable. Claude runs your original command. If you remove Moxi by hand,
 Claude and Grok still have the shared command and fall back to your original
@@ -412,9 +420,12 @@ and fields. Write a command that works in both harnesses' shells, for example
 a script invoked by Python, and accept both sets of names in the script.
 For a shell guard, check `Bash`, `run_terminal_command` and `Shell` and read
 `command`. For a file read, accept `file_path`, `target_file` and `path`.
-The Grok row names the differences for your matcher. A `Monitor` call can
-miss a shared guard entirely. When Grok gets its own runner entry, it gets the
-translated input on Windows as well, with PowerShell text in shell calls.
+The Grok row names the differences for your matcher. Claude matchers can miss
+`monitor`, `apply_patch` and `grep_files` calls. A hook with no matcher receives
+`apply_patch` in the `patch` field. On Windows a shared command receives cut
+input as Grok sends it. A Grok-only entry gets translated input, including
+PowerShell text in shell calls. Its row reads `partly` because Windows runs
+covered only the normal tool set and a subset of hook answers.
 
 ## The push
 
@@ -615,7 +626,8 @@ copy stays until you delete it.
   refused (`<path> is tracked by git in <repo>; untracking it is a commit in that
   repo`), since placing over it would leave a deletion in that repo's `git status`.
 - **An entry in a harness's file** (Claude Code's `settings.json` and `.claude.json`,
-  Codex's `hooks.json` and `config.toml`, Grok's `config.toml`, Muse's `settings.json`, OpenCode's `opencode.json`,
+  Codex's `hooks.json` and `config.toml`, Grok's `config.toml` and `hooks/moxi-loadout.json`,
+  Muse's `settings.json`, OpenCode's `opencode.json`,
   Pi's `mcp.json`, a managed global
   file), when you edited it or loadout didn't write it (one you had before loadout
   included): the whole file is kept before the write, and before the `claude` or `codex`

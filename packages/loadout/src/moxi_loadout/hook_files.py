@@ -11,7 +11,7 @@ from pathlib import Path
 from moxi import paths
 from moxi.files import atomic_write
 
-from moxi_loadout import grok_calls, matchers, stores
+from moxi_loadout import grok_calls, matchers, stores, takes
 
 SCRIPT = "moxi-loadout-hook"
 GROK_FILE = Path("hooks", "moxi-loadout.json")
@@ -21,7 +21,7 @@ _PREFIX = f'[ -z "${_GROK_HOOK_NAME_ENV}" ] || [ ! -x '
 # A word as shlex.quote writes it, including concatenated quotes for apostrophes.
 _WORD = r"""(?:[\w@%+=:,./-]|'[^']*'|"'")+"""
 _SHARED = re.compile(
-    re.escape(_PREFIX) + rf"{_WORD} \] \|\| exec {_WORD} grok {_WORD} {_WORD}; (.*)",
+    re.escape(_PREFIX) + rf"{_WORD} \] \|\| exec (?P<argv>{_WORD} grok {_WORD} {_WORD}); (?P<plain>.*)",
     re.DOTALL,
 )
 
@@ -39,7 +39,24 @@ def shared_command(command: str, argv: list[str]) -> str:
 def plain_command(command: str) -> str:
     """The person's shell text, including when read back from the shared command."""
     found = _SHARED.fullmatch(command)
-    return found[1] if found else command
+    return found["plain"] if found else command
+
+
+def matchers_overlap(event: str, first: str, second: str) -> bool:
+    """Whether two groups on one event could run for the same call."""
+    left, right = grok_calls.matcher_names(first), grok_calls.matcher_names(second)
+    if event in grok_calls.NO_MATCHER or not left or not right:
+        return True
+    if set(left).intersection(right):
+        return True
+    if event not in grok_calls.TOOL_EVENTS:
+        return False
+    if {takes.CLAUDE_ALIASES.get(name, name) for name in left}.intersection(
+        takes.CLAUDE_ALIASES.get(name, name) for name in right
+    ):
+        return True
+    return any(row.matching(own, left.__contains__) and row.matching(own, right.__contains__)
+               for own, rows in grok_calls.CALLS.items() for row in rows)
 
 
 def hook_data(event: str, matcher: str, command: str, timeout_s: int | None) -> dict:
@@ -81,7 +98,7 @@ def _grok_matcher(event: str, matcher: str, *, windows: bool) -> str:
 
 def table_problems(wanted: dict[str, dict]) -> dict[str, str]:
     """Why each requested hook can't use the table that stands right now."""
-    from moxi_loadout.hook_runner import hook_values
+    from moxi_loadout.hook_runner import hook_selectors, hook_values
 
     if not wanted:
         return {}
@@ -100,6 +117,7 @@ def table_problems(wanted: dict[str, dict]) -> dict[str, str]:
             problems[name] = f"The Loadout hook table has no entry for {name}"
             continue
         try:
+            hook_selectors(table[name])
             if hook_values(table[name]) != hook_values(expected):
                 problems[name] = f"The Loadout hook table has an out-of-date entry for {name}"
         except (KeyError, TypeError, ValueError):
@@ -107,12 +125,106 @@ def table_problems(wanted: dict[str, dict]) -> dict[str, str]:
     return problems
 
 
+def _with_previous(hook: dict, before: dict) -> dict:
+    from moxi_loadout.hook_runner import hook_selectors
+
+    selectors = hook_selectors(hook)
+    try:
+        old = hook_selectors(before)
+    except (KeyError, TypeError, ValueError):
+        return hook
+    current, *earlier = selectors
+    old_current, *older = old
+    previous = [list(pair) for pair in dict.fromkeys([*older, old_current, *earlier])
+                if pair != current]
+    return dict(hook, previous=previous) if previous else hook
+
+
+def _ledger_hooks(data: dict) -> dict:
+    hooks = {}
+    for record in data.get("entries", ()):
+        if isinstance(record, dict) and (hook := record.get("runner_hook")):
+            name = record["item"].removeprefix("hook:")
+            hooks[name] = _with_previous(hook, hooks[name]) if name in hooks else hook
+    return hooks
+
+
+def prepare_table(data: dict, wanted: dict) -> None:
+    """Put the new commands in place while every installed selector still works."""
+    if not wanted:
+        return
+    hooks = _ledger_hooks(data)
+    for name, hook in _installed_hooks().items():
+        hooks[name] = _with_previous(hook, hooks[name]) if name in hooks else hook
+    for name, hook in wanted.items():
+        hooks[name] = _with_previous(hook, hooks[name]) if name in hooks else hook
+    _write_hooks(hooks)
+
+
+def _installed_hooks() -> dict:
+    try:
+        installed = json.loads(stores.hooks_path().read_text(encoding="utf-8"))["hooks"]
+    except (FileNotFoundError, KeyError, TypeError, ValueError):
+        return {}
+    if not isinstance(installed, dict):
+        return {}
+    return {name: hook for name, hook in installed.items() if _valid_hook(hook)}
+
+
+def _valid_hook(hook: dict) -> bool:
+    from moxi_loadout.hook_runner import hook_selectors
+
+    try:
+        hook_selectors(hook)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def write_table(data: dict) -> None:
-    """Write only the commands recorded in the ledger. An empty table goes away."""
+    """Keep the ledger's selectors and any installed commands that still name the table."""
+    hooks = _ledger_hooks(data)
+    retired = {name: hook for name, hook in _installed_hooks().items() if name not in hooks}
+    if retired:
+        hooks.update({name: retired[name] for name in _referenced_hooks() if name in retired})
+    _write_hooks(hooks)
+
+
+def _referenced_hooks() -> set[str]:
+    from moxi_loadout import borrowed, harness
+
+    files = {harness.settings_file("claude"), harness.home("grok") / GROK_FILE,
+             borrowed.source_file("grok", "hook")}
+    table = str(stores.hooks_path())
+    names = set()
+    for file in files - {None}:
+        try:
+            events = json.loads(file.read_bytes())["hooks"]
+        except (FileNotFoundError, KeyError, TypeError, ValueError):
+            continue
+        if not isinstance(events, dict):
+            continue
+        for groups in events.values():
+            if not isinstance(groups, list):
+                continue
+            for group in groups:
+                handlers = group.get("hooks") if isinstance(group, dict) else None
+                if not isinstance(handlers, list):
+                    continue
+                for handler in handlers:
+                    if not isinstance(handler, dict):
+                        continue
+                    command = handler.get("command")
+                    shared = _SHARED.fullmatch(command) if isinstance(command, str) else None
+                    args = shlex.split(shared["argv"])[1:] if shared else handler.get("args")
+                    if (isinstance(args, list) and len(args) == 3 and args[:2] == ["grok", table]
+                            and isinstance(args[2], str)):
+                        names.add(args[2])
+    return names
+
+
+def _write_hooks(hooks: dict) -> None:
     path = stores.hooks_path()
-    hooks = {record["item"].removeprefix("hook:"): record["runner_hook"]
-             for record in data.get("entries", ())
-             if isinstance(record, dict) and record.get("runner_hook")}
     if not hooks:
         path.unlink(missing_ok=True)
         return

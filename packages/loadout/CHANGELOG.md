@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Grok hook refusals when child processes outlive the guard or its answer
+  contains cut text, and report which hook calls reach a guard.
 - Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared
   with Claude Code gets the same command in both settings files so Grok runs it
   once. The hook pane shows your manifest command and what each harness can

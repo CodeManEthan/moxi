@@ -50,7 +50,7 @@ _NORMAL = {
     "search_tool": ({"query": "one", "limit": 4}, "ToolSearch", {}),
     "send_feedback": ({}, "send_feedback", {}),
     "spawn_subagent": ({"prompt": "one", "description": "one", "subagent_type": "explore"},
-                       "Agent", {"subagent_type": "explore"}),
+                       "Agent", {"subagent_type": "Explore"}),
     "todo_write": ({"todos": [{"content": "one", "status": "pending", "id": "1"}]}, "TodoWrite", {}),
     "use_tool": ({"tool_name": "two-b__ping", "tool_input": {"ping": "one"}},
                  "mcp__two-b__ping", {"ping": "one"}),
@@ -121,7 +121,7 @@ def test_each_grok_tool_reaches_the_guard_in_claudes_terms(tmp_path, set_name, n
     raw, claude, want = _CASES[set_name][name]
     payload = call("two-b__ping" if name == "CallMcpTool" else name, raw, tmp_path)
     means = hook_runner._matcher(claude)
-    translated = list(hook_runner._tool_inputs(payload, means, str(tmp_path)))
+    translated = list(hook_runner._tool_inputs(payload, [means], str(tmp_path)))
     assert translated
     got = translated[0]
     assert got.name == claude
@@ -146,7 +146,7 @@ def test_each_grok_tool_reaches_the_guard_in_claudes_terms(tmp_path, set_name, n
 def test_matcher_selects_names(tmp_path, monkeypatch, matcher, name, windows, want):
     monkeypatch.setattr(hook_runner, "_WINDOWS", windows)
     payload = call(name, {"command": "echo one"}, tmp_path)
-    calls = hook_runner._tool_inputs(payload, hook_runner._matcher(matcher), str(tmp_path))
+    calls = hook_runner._tool_inputs(payload, [hook_runner._matcher(matcher)], str(tmp_path))
     assert next((tool.name for tool in calls), None) == want
 
 
@@ -166,7 +166,7 @@ def test_event_aliases(event, extra, want):
 
 def test_patch_projects_each_file_and_refuses_partial_changes(tmp_path):
     payload = call("apply_patch", {"patch": _PATCH}, tmp_path)
-    tools = list(hook_runner._tool_inputs(payload, hook_runner._matcher("Edit, Write"), str(tmp_path)))
+    tools = list(hook_runner._tool_inputs(payload, [hook_runner._matcher("Edit, Write")], str(tmp_path)))
     assert [(tool.name, tool.fields) for tool in tools] == [
         ("Write", {"file_path": str(tmp_path / "new.md"), "content": "hello\n"}),
         ("Edit", {"file_path": str(tmp_path / "old.md")}),
@@ -192,9 +192,14 @@ def test_patch_projects_each_file_and_refuses_partial_changes(tmp_path):
      {"questions": [{"id": "one", "prompt": "After?", "allow_multiple": False}]}),
     ("hashline_edit", {"file_path": "one", "edits": [{"op": "replace", "content": "old"}]}, "Edit",
      {"file_path": "two", "new_string": "new"}, {"file_path": "two", "edits": [{"op": "replace", "content": "new"}]}),
+    ("spawn_subagent", {"subagent_type": "other"}, "Task", {"subagent_type": "Explore"},
+     {"subagent_type": "explore"}),
+    ("Task", {"subagent_type": "custom"}, "Agent", {"subagent_type": "custom"},
+     {"subagent_type": "custom"}),
 ])
 def test_changed_input_is_a_replacement_in_its_native_shape(tmp_path, name, raw, matcher, update, want):
-    tool, = hook_runner._tool_inputs(call(name, raw, tmp_path), hook_runner._matcher(matcher), str(tmp_path))
+    tool, = hook_runner._tool_inputs(call(name, raw, tmp_path), [hook_runner._matcher(matcher)],
+                                     str(tmp_path))
     for decision in ({}, {"permissionDecision": "ask"}, {"permissionDecision": "allow"}):
         output = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": update, **decision}}
         reply = hook_runner._answer("PreToolUse", 0, json.dumps(output).encode(), b"", tool)
@@ -253,8 +258,10 @@ def runner(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
 
     def start(body, *, command=None, event="PreToolUse", matcher=None, missing=None, args=None,
-              timeout_s=10):
+              timeout_s=10, previous=()):
         entry = dict(event=event, command=command, matcher=matcher, timeout=timeout_s)
+        if previous:
+            entry["previous"] = previous
         if missing == "json":
             table.write_text("{", encoding="utf-8")
         elif missing != "table":
@@ -330,14 +337,134 @@ sys.exit(2)
     ("run_terminal_command", {"command": "false"}, "PostToolUse", "Bash",
      {"tool_response": {"exit_code": 3}}),
     ("", {}, "Stop", "ignored", {"reason": "shutdown"}),
+    ("", {}, "Stop", "ignored", {"reason": "channel_closed"}),
     ("", {}, "SessionStart", "resume", {"source": "new"}),
     ("Write", {"path": "one", "contents": "a"}, "PreToolUse", "Read", {}),
 ])
 def test_a_call_outside_the_contract_does_not_run_the_hook(runner, name, fields, event, matcher, extra):
     start, cwd = runner
     proc = start(call(name, fields, cwd, event=event, **extra),
-                 command=_python("raise AssertionError('should not start')"), matcher=matcher, event=event)
+                 command=_python("raise SystemExit(2)"), matcher=matcher, event=event)
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, b"", b"")
+
+
+@pytest.mark.parametrize("reason", ["end_turn", "another_reason"])
+def test_stop_runs_for_other_reasons(runner, reason):
+    start, cwd = runner
+    proc = start(call("", {}, cwd, event="Stop", reason=reason), event="Stop",
+                 command=_python("import sys; sys.stderr.write('refused'); sys.exit(2)"))
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"decision": "block", "reason": "refused"}
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task"])
+def test_explore_reaches_a_claude_guard_by_name(runner, tool):
+    start, cwd = runner
+    guard = _python("""
+import json, sys
+call = json.load(sys.stdin)
+if call["tool_name"] in ("Agent", "Task") and call["tool_input"]["subagent_type"] == "Explore":
+    sys.exit(2)
+""")
+    proc = start(call("spawn_subagent", {"subagent_type": "explore"}, cwd),
+                 matcher=tool, command=guard)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_previous_matcher_keeps_its_tool_name_during_a_hook_update(runner):
+    start, cwd = runner
+    guard = _python("import json,sys; sys.exit(2 if json.load(sys.stdin)['tool_name'] == 'Monitor' else 0)")
+    proc = start(call("monitor", {"command": "echo checked"}, cwd), command=guard,
+                 matcher="Bash", previous=[["PreToolUse", "Monitor"]])
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(("event", "denied"), [("PreToolUse", True), ("PostToolUse", False)])
+def test_truncated_inputs_are_refused_before_use(runner, event, denied):
+    start, cwd = runner
+    guard = _python("print('{\"decision\":\"block\",\"reason\":\"ran the guard\"}')")
+    proc = start(call("write", {"content": "cut"}, cwd, event=event, toolInputTruncated=True),
+                 command=guard, event=event, matcher="Write")
+    assert proc.returncode == 0, proc.stderr
+    answer = json.loads(proc.stdout)
+    if denied:
+        assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert "128 KiB" in answer["hookSpecificOutput"]["permissionDecisionReason"]
+    else:
+        assert answer["reason"] == "ran the guard"
+
+
+@pytest.mark.parametrize(("source", "want"), [
+    ("print(r'{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\","
+     "\"permissionDecisionReason\":\"cut \\ud83d\"}}')",
+     {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "cut �"}}),
+    ("print(r'{\"decision\":\"block\",\"reason\":\"cut \\ud83d\"}')",
+     {"decision": "block", "reason": "cut �"}),
+    ("print(r'{\"hookSpecificOutput\":{\"additionalContext\":\"cut \\ud83d\","
+     "\"updatedInput\":{\"content\":\"intact\"}}}')",
+     {"hookSpecificOutput": {"additionalContext": "cut �", "updatedInput": {"content": "intact"}}}),
+    ("import sys; sys.stderr.buffer.write(b'cut \\xed\\xa0\\xbd'); sys.exit(2)",
+     {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                             "permissionDecisionReason": "cut �"}}),
+    ("print(r'{\"hookSpecificOutput\":{\"updatedInput\":{\"content\":\"cut \\ud83d\"}}}')",
+     {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+           "permissionDecisionReason": "The hook returned an updatedInput with an incomplete Unicode character"}}),
+])
+def test_incomplete_unicode_keeps_the_guard_answer(runner, source, want):
+    start, cwd = runner
+    proc = start(call("write", {}, cwd), command=_python(source))
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == want
+
+
+@pytest.mark.parametrize("answer", ["exit-two", "json", "claude"])
+def test_ended_guards_answer_while_children_hold_pipes(runner, answer):
+    start, cwd = runner
+    body = call("write", {}, cwd)
+    if answer == "claude":
+        body.pop("hookEventName")
+        body.pop("sessionId")
+    reply = ('print(\'{"hookSpecificOutput":{"permissionDecision":"deny"}}\')'
+             if answer == "json" else "sys.stderr.write('refused'); sys.exit(2)")
+    command = _python(f"""
+import subprocess, sys
+subprocess.Popen([sys.executable, '-P', '-c', 'import time; time.sleep(10)'])
+{reply}
+""")
+    proc = start(body, command=command, timeout_s=3)
+    if answer == "claude":
+        assert (proc.returncode, proc.stderr) == (2, b"refused")
+    else:
+        assert proc.returncode == 0, proc.stderr
+        assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows closes the job instead")
+def test_process_group_permission_error_keeps_the_refusal(tmp_path, monkeypatch):
+    def denied(*args):
+        raise PermissionError("process group no longer available")
+
+    monkeypatch.setattr(os, "killpg", denied)
+    result = hook_runner._run_command(["sh", "-c", "printf refused >&2; exit 2"], b"",
+                                      str(tmp_path), dict(os.environ), 3)
+    assert result == (2, b"", b"refused")
+
+
+def test_patch_preserves_an_ask_when_a_later_guard_times_out(runner):
+    start, cwd = runner
+    guard = _python("""
+import json, sys, time
+from pathlib import Path
+if Path(json.load(sys.stdin)['tool_input']['file_path']).name != 'new.md':
+    time.sleep(10)
+print('{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"first file"}}')
+""")
+    proc = start(call("apply_patch", {"patch": _PATCH}, cwd), command=guard, timeout_s=3)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["hookSpecificOutput"] == {
+        "permissionDecision": "ask", "permissionDecisionReason": "first file"}
 
 
 @pytest.mark.parametrize(("source", "want"), [

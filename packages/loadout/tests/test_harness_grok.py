@@ -15,6 +15,7 @@ from moxi_dev.testing import toml_string
 
 from moxi_loadout import borrowed, cli, doctor, harness, hook_files, install, ledger, stores, teardown
 from moxi_loadout.planner import Scope
+from test_hook_runner import _python, call
 
 GUARD = '[hook.guard]\nevent = "PreToolUse"\nmatcher = "Bash"\ncommand = "guard"\n'
 
@@ -334,9 +335,9 @@ def test_install_retries_a_failed_table_write(loadout, monkeypatch):
         assert _rows(outcome)["hook", "guard", "user"].state == "missing"
         assert any("Run moxi loadout install" in line for line in outcome.text())
     grok = harness.home("grok") / hook_files.GROK_FILE
-    before = grok.read_bytes(), grok.stat().st_mtime_ns
+    assert not grok.exists()
     assert cli.main(["install"]) == 0
-    assert (grok.read_bytes(), grok.stat().st_mtime_ns) == before
+    assert grok.exists()
     assert teardown.teardown() == 0
     assert not grok.exists() and not stores.hooks_path().exists()
 
@@ -347,6 +348,179 @@ def _run_claude_guard(command):
     result = subprocess.run([*shell, command], input=b'{"tool_name":"Bash"}',
                             env=env, capture_output=True, check=False)
     assert result.returncode == 2, result.stderr
+
+
+def _run_shared_guard(command, payload, *, grok):
+    env = {key: value for key, value in os.environ.items() if key != "GROK_HOOK_NAME"}
+    if grok:
+        env["GROK_HOOK_NAME"] = "guard"
+    return subprocess.run(["sh", "-c", command], input=json.dumps(payload).encode(), env=env,
+                          capture_output=True, timeout=15)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only POSIX shells use the shared command")
+@pytest.mark.parametrize(("event", "matcher", "personal", "shared"), [
+    ("PostToolUse", "Bash", False, True),
+    ("PreToolUse", "Read", False, True),
+    ("PostToolUse", "Bash", True, True),
+    ("PreToolUse", "Read", True, True),
+    ("PreToolUse", "Read|Bash", False, False),
+    ("PreToolUse", "Monitor", False, False),
+    ("PreToolUse", "^Read$", False, False),
+    ("PreToolUse", "", True, False),
+    ("PreToolUse", "Bash|Write", True, False),
+    ("Stop", "Read", False, False),
+    ("UserPromptSubmit", "Read", False, False),
+])
+def test_shared_commands_respect_which_claude_hooks_can_run_together(
+    loadout, event, matcher, personal, shared,
+):
+    kit.use_grok()
+    first_event = event if event in ("Stop", "UserPromptSubmit") else "PreToolUse"
+    command = _python("import json,sys; sys.exit(2 if json.load(sys.stdin).get('tool_name')"
+                      " in ('Bash', 'Read') else 0)")
+    literal = json.dumps(command)
+    first = f'[hook.first]\nevent = "{first_event}"\nmatcher = "Bash"\ncommand = {literal}\n'
+    second = f'[hook.second]\nevent = "{event}"\nmatcher = "{matcher}"\ncommand = {literal}\n'
+    claude = harness.settings_file("claude")
+    if personal:
+        claude.parent.mkdir(parents=True, exist_ok=True)
+        claude.write_text(json.dumps({"hooks": {event: [{
+            "matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 30}],
+        }]}}), encoding="utf-8")
+        kit.manifest(loadout, '[user]\nhooks = ["first"]\n' + first)
+    else:
+        kit.manifest(loadout, '[user]\nhooks = ["first", "second"]\n' + first + second)
+    outcome = install.install()
+    assert outcome.code == 0, outcome.text()
+    placed = _json(harness.home("grok") / hook_files.GROK_FILE)["hooks"]
+    rows = _rows(outcome)
+    if not shared:
+        assert "another Claude hook" in rows["hook", "first", "user"].reason
+        assert all(group["hooks"][0]["command"] == command
+                   for groups in placed.values() for group in groups)
+        assert not stores.hooks_path().exists()
+        return
+
+    installed = _json(claude)["hooks"]
+    assert set(_json(stores.hooks_path())["hooks"]) == ({"first"} if personal else {"first", "second"})
+    for index, (selected_event, name, own, fields) in enumerate((
+        (first_event, "Bash", "run_terminal_command", {"command": "echo checked"}),
+        (event, matcher, "read_file" if matcher == "Read" else "run_terminal_command",
+         {"target_file": "checked"} if matcher == "Read" else {"command": "echo checked"}),
+    )):
+        if personal and index:
+            break
+        native = {"cwd": str(loadout), "hook_event_name": selected_event, "tool_name": name}
+        commands = {group["hooks"][0]["command"] for group in installed[selected_event]
+                    if group.get("matcher") == name}
+        shared_command, = commands
+        assert any(group["hooks"][0]["command"] == shared_command for group in placed[selected_event])
+        assert _run_shared_guard(shared_command, native, grok=False).returncode == 2
+        reply = _run_shared_guard(shared_command, call(own, fields, loadout, event=selected_event),
+                                  grok=True)
+        assert reply.returncode == 0, reply.stderr
+        assert (b'"deny"' if selected_event == "PreToolUse" else b'"block"') in reply.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only POSIX shells use the shared command")
+@pytest.mark.parametrize(("change", "cut"), [
+    (change, cut)
+    for change in ("event", "first", "matcher")
+    for cut in (("prepare", "claude", "grok") if change == "first"
+                else ("prepare", "claude", "grok", "prune"))
+])
+def test_shared_hook_table_covers_every_interrupted_write(loadout, monkeypatch, change, cut):
+    guard = _python("import json,sys; sys.exit(2 if json.load(sys.stdin).get('tool_name')"
+                    " in ('Bash', 'Read') else 0)")
+    old = GUARD.replace('command = "guard"', f"command = {json.dumps(guard)}")
+    header = '[user]\nhooks = ["guard"]\n'
+    kit.manifest(loadout, header + old)
+    if change != "first":
+        kit.use_grok()
+    assert install.install().code == 0
+    kit.use_grok()
+    new = old.replace('"PreToolUse"', '"PostToolUse"') if change == "event" else (
+        old.replace('matcher = "Bash"', 'matcher = "Read"\ntimeout = 30')
+        if change == "matcher" else old
+    )
+    kit.manifest(loadout, header + new)
+    write_table, write_file = hook_files.atomic_write, harness.write
+    table_steps = iter(("prepare", "prune"))
+
+    def cut_table(*args, **kwargs):
+        write_table(*args, **kwargs)
+        if next(table_steps) == cut:
+            raise KeyboardInterrupt
+
+    def cut_file(doc, harness_name, *args, **kwargs):
+        result = write_file(doc, harness_name, *args, **kwargs)
+        if harness_name == cut:
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hook_files, "atomic_write", cut_table)
+        patch.setattr(harness, "write", cut_file)
+        with pytest.raises(KeyboardInterrupt):
+            install.install()
+    claude = harness.settings_file("claude")
+    grok_file = harness.home("grok") / hook_files.GROK_FILE
+    for source in (claude, grok_file):
+        if not source.exists():
+            continue
+        event, = _json(source)["hooks"]
+        group = _group(source, event)
+        handler, = group["hooks"]
+        command = handler["command"]
+        name = "Read" if handler.get("timeout") in (30, 31) else "Bash"
+        own = "read_file" if name == "Read" else "run_terminal_command"
+        native = {"cwd": str(loadout), "hook_event_name": event, "tool_name": name}
+        assert _run_shared_guard(command, native, grok=True).returncode == 2
+        if command != hook_files.plain_command(command):
+            result = _run_shared_guard(command, call(own, {}, loadout, event=event), grok=True)
+            assert result.returncode == 0, result.stderr
+            assert (b'"deny"' if event == "PreToolUse" else b'"block"') in result.stdout
+    if change != "first" and cut != "prune":
+        shared = _group(grok_file, next(iter(_json(grok_file)["hooks"])))["hooks"][0]["command"]
+        old_call = call("run_terminal_command", {}, loadout)
+        assert b'"deny"' in _run_shared_guard(shared, old_call, grok=True).stdout
+    retry = install.install()
+    assert retry.code == 0, retry.text()
+    assert "previous" not in _json(stores.hooks_path())["hooks"]["guard"]
+
+
+def test_permission_request_row_does_not_say_grok_runs_it(loadout):
+    kit.use_grok()
+    kit.manifest(loadout, '[user]\nhooks = ["guard"]\n' + GUARD.replace("PreToolUse", "PermissionRequest"))
+    assert install.install().code == 0
+    row = _rows(install.status())["hook", "guard", "user"]
+    assert row.state == "off"
+    assert row.reason == "grok starts no hook on PermissionRequest"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only POSIX shells use the shared command")
+def test_a_hook_installed_before_the_ledger_keeps_its_table_row(loadout, monkeypatch):
+    kit.use_grok()
+    kit.manifest(loadout, '[user]\nhooks = ["guard"]\n'
+                 + GUARD.replace('command = "guard"', 'command = "exit 2"'))
+    write_file = harness.write
+
+    def interrupted(doc, harness_name, *args, **kwargs):
+        result = write_file(doc, harness_name, *args, **kwargs)
+        if harness_name == "claude":
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(harness, "write", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            install.install()
+    kit.manifest(loadout, '[user]\nhooks = []\n')
+    assert install.install().code == 0
+    command = _group(harness.settings_file("claude"))["hooks"][0]["command"]
+    payload = {"hook_event_name": "PreToolUse", "cwd": str(loadout), "tool_name": "Bash"}
+    assert _run_shared_guard(command, payload, grok=True).returncode == 2
 
 
 def test_disable_remove_and_uninstall_keep_the_remaining_claude_guard(loadout):
@@ -368,6 +542,10 @@ def test_disable_remove_and_uninstall_keep_the_remaining_claude_guard(loadout):
     _run_claude_guard(managed)
 
     assert cli.main(["disable", "hook:guard@grok"]) == 0
+    row = _rows(install.status())["hook", "guard", "user"]
+    assert row.state == "off"
+    assert "still reads the command from Claude" in row.reason
+    assert "hooks = false under [compat.claude]" in row.reason
     assert groups() == [own, {"matcher": "Bash", "hooks": [
         {"type": "command", "command": "exit 2"}]}]
     assert not grok.exists() and not stores.hooks_path().exists()
