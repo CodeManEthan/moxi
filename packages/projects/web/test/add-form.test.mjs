@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  addBody, createOf, defaultShown, drawnAsTick, emptyForm, filledLine, folderNameLine, folderNameRefused, keyOf,
-  lastPart, makesLine, missingLine, NAME_RULE, nameRefused, newNameLine, otherNameLine, parentLine, parseNewDir,
-  PARENT_MISSING, PICK_PARENT, rootOf, shownForm, wholePath,
+  addBody, createOf, defaultShown, drawnAsTick, emptyForm, filledLine, folderFilled, folderNameLine, folderNameRefused,
+  keyOf, lastPart, leadTyped, makesLine, missingLine, NAME_RULE, nameRefused, nameTyped, newNameLine, otherNameLine,
+  otherNameTyped, parentLine, parseNewDir, PARENT_MISSING, PICK_PARENT, rootOf, shownForm, wholePath, withLead,
 } from "../src/views.ts";
 
 const KINDS = {
@@ -169,4 +169,42 @@ test("a folder that didn't answer, is there, or can't be read isn't missing", ()
   assert.equal(missingLine(form, said({ path: null, exists: null }), KINDS), null);
   assert.equal(missingLine(form, null, KINDS), null);
   assert.equal(missingLine(fresh({ name: "x" }), said({ exists: false }), KINDS), null);
+});
+
+test("the lead follows the name, a different name and the folder until someone types in it", () => {
+  let form = fresh();
+  assert.equal(form.lead, "");
+  form = nameTyped(form, "robotics", KINDS);
+  assert.equal(form.lead, "robotics-lead");
+  form = nameTyped(form, "robots", KINDS);
+  assert.equal(form.lead, "robots-lead");
+  form = otherNameTyped(form, "bots", KINDS);
+  assert.equal(form.lead, "bots-lead");
+  form = otherNameTyped(form, "", KINDS);
+  assert.equal(form.lead, "robots-lead");
+  form = nameTyped(form, "", KINDS);
+  assert.equal(form.lead, "");
+  let have = folderFilled(had(), "~/code/finch", KINDS);
+  assert.equal(have.lead, "finch-lead");
+  have = folderFilled({ ...have, made: "~/code/finch" }, "~/code/wren", KINDS);
+  assert.equal(have.lead, "wren-lead");
+  assert.equal(have.made, "");
+  // A kind whose folder can't be made counts the folder's name, not the new folder's.
+  assert.equal(withLead({ ...fresh({ kind: "shelf", name: "n" }), folder: "~/s/shelf-one" }, KINDS).lead,
+               "shelf-one-lead");
+});
+
+test("a typed lead is kept whatever the name becomes, and a cleared one stays empty", () => {
+  let form = nameTyped(fresh(), "robotics", KINDS);
+  form = leadTyped(form, "chief");
+  form = nameTyped(form, "robots", KINDS);
+  assert.equal(form.lead, "chief");
+  form = leadTyped(form, "");
+  form = nameTyped(form, "robo", KINDS);
+  assert.equal(form.lead, "");
+  form = otherNameTyped(form, "other", KINDS);
+  assert.equal(form.lead, "");
+  assert.equal(addBody(form, { kinds: KINDS, notes: false, separator: "/" }).lead, undefined);
+  const led = nameTyped(fresh(), "robotics", KINDS);
+  assert.equal(addBody(led, { kinds: KINDS, notes: false, separator: "/" }).lead, "robotics-lead");
 });

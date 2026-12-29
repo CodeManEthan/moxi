@@ -113,7 +113,12 @@ parent that isn't there is made too. A new folder that is there already with fil
 holds the add, with `Use that folder`, which goes over to `One I already have` with that
 path; an empty one is taken, and its Git repo made in it. Under `One I already have` the
 project takes its folder's name; `A different name in Moxi`, under More settings, gives
-another, and opens by itself when the folder's name can't be one.
+another, and opens by itself when the folder's name can't be one. `Lead agent` stands right
+under the name: until you type in it, it holds the project's name and `-lead`
+(`robotics-lead`), and follows the name as it changes; a lead you type stays, and a box
+you clear stays empty, for a project with no lead. The prefilled lead's questions are read
+as a typed lead's are, so nothing that names a lead is sent before its questions were on
+the screen.
 
 A folder typed under `One I already have` that isn't there stops the add: the form says
 `That folder doesn't exist. Make it?`, and `Make it` makes it as a new folder is made,

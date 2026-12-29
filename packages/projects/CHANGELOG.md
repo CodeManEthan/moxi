@@ -13,6 +13,9 @@
   with `That folder doesn't exist. Make it?`; `Make it` makes it with its Git repo, after
   showing the questions for a made folder. A kind whose folder Moxi may not make asks you
   to make it first, and a folder that didn't answer goes ahead as before.
+- Home's Add project form has `Lead agent` right under the name, filled with the
+  project's name and `-lead` until you type in it; cleared, it stays empty. The prefilled
+  lead's questions show before anything is sent, as a typed lead's do.
 - A repository `moxi projects add --create`, the page's create or `moxi projects promote
   --create` makes gets one empty first commit, `First commit`, so a build can start in
   it at once. It is made under your own Git name and email, never a guessed one, and
