@@ -1067,12 +1067,14 @@ def ci_notes(path: str, name: str, *, github: str | None = None, remote: str = R
 #: The resolutions the release test installs at: the newest published siblings the package
 #: admits, then the lowest set that resolves.
 RESOLUTIONS = ("highest", "lowest-direct")
-#: How long installing into a fresh venv may take, and the suite's run.
+#: How long installing into a fresh venv may take.
 INSTALL_TIMEOUT_S = 900.0
 #: The file, from a repo's root, of the build tools' versions and hashes the release
 #: workflow's build takes when the repo has it, and so do the siblings built here.
 BUILD_CONSTRAINTS = ".github/build-constraints.txt"
-SUITE_TIMEOUT_S = 3600.0
+#: How long the suite's run may take: within the 120 minutes the release workflow gives
+#: each job that runs it, with room left for the job's sync and the install.
+SUITE_TIMEOUT_S = 6000.0
 #: The name the site-packages check is loaded under in the release test's pytest run.
 SITE_CHECK = "moxi_publishing_site_check"
 #: The lockfile the test tools' versions are read from, at the repo's root.
