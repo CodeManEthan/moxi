@@ -26,7 +26,7 @@ YES, NO = "yes", "no"
 OFF = "off"
 _MARK_CHOICES = ("20%", "30%", "40%", "50%", "60%", "2x")
 _NEXT_START = ("It counts from its next start; a session running now keeps what it "
-               "started with. Start it by its name under Agents to use them.")
+               "started with.")
 
 
 @dataclass(frozen=True)
