@@ -125,7 +125,10 @@ def test_an_entry_a_newer_tunnel_wrote_is_kept_and_never_changed():
     record.record_path().write_text(json.dumps(data))
     rec = record.read()
     assert not rec.entries["n/w"].known and rec.entries["a/x"].known
-    assert api.address("n", "w") is None
+    with pytest.raises(Refused, match="written by a newer tunnel") as caught:
+        api.address("n", "w")
+    assert caught.value.fix == api.UPGRADE and caught.value.exit_code == 3
+    assert api.address("a", "x").state == "on"
     for change in ({"n/w": None}, {"n/w": entry()}):
         with pytest.raises(Refused, match="written by a newer tunnel") as caught:
             commit(change)
@@ -285,3 +288,50 @@ def test_an_address_says_who_can_reach_it():
     assert (site.exposure, site.state) == ("internet", "applying")
     assert api.address("ui", "nosuch") is None
     assert record.normal_host("Box.Tail1234.TS.net.") == "box.tail1234.ts.net"
+
+
+def write_raw(data: object) -> None:
+    path = record.record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+KNOWN = {"reach": "public", "provider": "tailscale", "form": "http", "host": "box.ts.net",
+         "port": 443, "target": 9100, "state": "on", "generation": 3}
+
+
+def test_an_address_is_none_only_when_the_record_was_read_and_holds_no_entry():
+    assert api.address("connector", "mcp") is None
+    commit({"ui/gateway": entry()})
+    assert api.address("connector", "mcp") is None
+
+
+@pytest.mark.parametrize("data", [
+    {"format": 2, "id": "0" * 32, "entries": {"ui/gateway": KNOWN}},
+    {"format": 2, "id": "0" * 32, "targets": {"connector/mcp": KNOWN}},
+    {"format": 2, "id": "0" * 32, "entries": [{"name": "connector/mcp", **KNOWN}]},
+    {"format": "2.0", "entries": {}},
+    {"entries": {}},
+], ids=["other-entry", "another-key", "a-list", "text-format", "no-format"])
+def test_a_newer_format_with_no_entry_it_knows_is_refused_with_the_upgrade(data):
+    write_raw(data)
+    with pytest.raises(Refused, match="which this version doesn't read") as caught:
+        api.address("connector", "mcp")
+    assert caught.value.fix == api.UPGRADE and caught.value.exit_code == 3
+
+
+def test_an_entry_it_knows_is_given_whatever_the_records_format():
+    write_raw({"format": 2, "id": "0" * 32, "entries": {"connector/mcp": KNOWN},
+               "later": {"connector/mcp": {"form": "quic"}}})
+    got = api.address("connector", "mcp")
+    assert (got.host, got.port, got.state, got.exposure) == ("box.ts.net", 443, "on",
+                                                             "internet")
+
+
+@pytest.mark.parametrize("fmt", [1, 2])
+def test_an_entry_a_newer_tunnel_wrote_is_refused_in_any_format(fmt):
+    write_raw({"format": fmt, "id": "0" * 32, "last_generation": 3, "warned_ct": [],
+               "entries": {"connector/mcp": {**KNOWN, "form": "quic"}}})
+    with pytest.raises(Refused, match="written by a newer tunnel") as caught:
+        api.address("connector", "mcp")
+    assert caught.value.fix == api.UPGRADE
