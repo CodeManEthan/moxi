@@ -152,9 +152,12 @@ def test_the_one_button_is_in_the_accent_and_the_dark_scheme_takes_the_dark_colo
     expect(page.get_by_role("button")).to_have_count(1)
     assert _colour(button, "backgroundColor") == _accent(page)
     light_bg = _colour(page.locator("body"), "backgroundColor")
-    dark, dark_errors = phone(WIDTHS[1], color_scheme="dark")
+    dark, dark_errors = phone(WIDTHS[1])
     dark.goto("/signin")
+    # Firefox loses the emulated colour scheme when it first opens the gateway origin.
+    dark.emulate_media(color_scheme="dark")
     expect(dark.get_by_role("button", name="Sign in with a passkey")).to_be_visible()
+    assert dark.evaluate("matchMedia('(prefers-color-scheme: dark)').matches")
     assert _colour(dark.locator("body"), "backgroundColor") != light_bg
     assert errors == dark_errors == []
 
