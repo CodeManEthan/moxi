@@ -1,0 +1,17 @@
+{
+  "tip": "04d5b49086142753bbb29ee805a0c37133ea5fb7",
+  "base": "a9fd9aa19d87db055505f0c1fcf971290074dc2d",
+  "command": "uv run --locked moxi-dev check --base \"a9fd9aa19d87db055505f0c1fcf971290074dc2d\"",
+  "exit": 0,
+  "packages": {
+    "loadout": "passed"
+  },
+  "failed_ids": [],
+  "flaky": [],
+  "environment_failures": [],
+  "skipped": {
+    "loadout": 3
+  },
+  "duration_s": 488,
+  "notes": "All static steps and the loadout suite passed (2275 passed, 3 skipped), browser tests included. git 2.43.0 in the sandbox (git-core PPA blocked by the proxy)."
+}
