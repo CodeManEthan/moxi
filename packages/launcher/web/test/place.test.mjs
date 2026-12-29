@@ -213,3 +213,153 @@ test("no line for an agent home not running, a project, a topic, a folder or scr
   }
   assert.equal(placeLine({ kind: "project", key: "desk-agent" }, null, held, ""), null);
 });
+
+// --- the one menu ------------------------------------------------------------------------------
+
+import {
+  AGENT_CUT, FOLDER_MISSING, GROUPS, groupsShown, moreWords, NEEDS_FIX, NO_AGENT_ON, nothingMatches, oneGroups, oneMiss, oneOrder,
+  oneRows, PLACE_CUT,
+} from "../src/place-model.ts";
+import { AGENTS_UNREAD } from "../src/agents-model.ts";
+
+const agent = (name, more = {}) => ({
+  name, settings: "log", sources: ["log"], seat: null, seats: [], presets: [], project_key: null, cwd: null, works: null,
+  folder_missing: false, harness: "claude", running: 0, open: null, session: null, last_started: null, last_request: null,
+  again: null, ...more,
+});
+const answer = (agents, more = {}) => ({ agents, total: agents.length, more: 0, projects: true, unread: "", ...more });
+const one = (more = {}) => ({ ...facts(), agents: answer([]), agentsFailed: false, problems: [], on: NO_AGENT_ON, unread: "",
+                               ...more });
+const groups = (f, query = "", whole = new Set(), pick = CHOOSE) => oneGroups(oneRows(f, pick, TIMES, NOW), f, query, whole, pick);
+const byGroup = (views) => Object.fromEntries(views.map((view) => [view.group, ids(view.rows)]));
+
+test("the one menu's groups come in their order, each only where it can be filled", () => {
+  assert.deepEqual(GROUPS, ["agent", "project", "topic", "inbox", "neither"]);
+  assert.deepEqual(groupsShown(one()), ["agent", "project", "topic", "inbox", "neither"]);
+  assert.deepEqual(groupsShown(one({ listed: null, inbox: null, agents: answer([]) })), ["neither"]);
+  assert.deepEqual(groupsShown(one({ listed: null, inbox: null, agents: answer([agent("planner")]) })), ["agent", "neither"]);
+  assert.deepEqual(groupsShown(one({ inbox: null, listed: LISTED.filter((row) => row.kind !== "topic") })),
+                   ["agent", "project", "neither"]);
+  assert.deepEqual(groupsShown(one({ newInbox: false, inbox: [] })), ["agent", "project", "topic", "neither"]);
+  assert.deepEqual(groupsShown(one({ listed: [], agents: null, agentsFailed: true })),
+                   ["agent", "project", "topic", "inbox", "neither"]);
+});
+
+test("each group holds its own kind of place, Neither holding Scratch and the folders no project holds", () => {
+  assert.deepEqual(byGroup(groups(one(), "", new Set(GROUPS))), {
+    agent: ["key:desk-agent", "key:career-strategist"],
+    project: ["key:atlas", "key:kestrel", "key:site"],
+    topic: ["key:gardening"],
+    inbox: ["new-inbox", "inbox:2026-11-25-paint", "inbox:2026-11-20-tax-forms"],
+    neither: ["scratch", "folder:~/scratchpad"],
+  });
+  const fresh = oneRows(one(), CHOOSE, TIMES, NOW).find((row) => row.id === "new-inbox");
+  assert.deepEqual([fresh.name, fresh.group, fresh.pick], ["New inbox folder", "inbox", { kind: "inbox" }]);
+  const views = groups(one({ listed: null, inbox: null }), "", new Set(GROUPS));
+  assert.deepEqual(byGroup(views), { neither: ["scratch", "folder:/srv/atlas", "folder:~/notes/inbox/2026-11-20-tax-forms",
+                                              "folder:~/scratchpad", "folder:~/agents/desk-agent"] });
+});
+
+test("Agents cuts after its first four names, the rows of one name never parted, and counts the names left out", () => {
+  const names = Array.from({ length: 14 }, (_, at) => agent(`a${String(at).padStart(2, "0")}`,
+    { last_started: new Date(Date.UTC(2026, 10, 20, 23 - at)).toISOString() }));
+  names[3] = { ...names[3], seats: ["s1", "s2"] };
+  const f = one({ agents: answer(names), listed: [] });
+  const [view] = groups(f);
+  assert.equal(AGENT_CUT, 4);
+  assert.deepEqual(ids(view.rows), ["agent:a00", "agent:a01", "agent:a02", "agent:a03:seat:s1", "agent:a03:seat:s2"]);
+  assert.equal(view.more, 10);
+  assert.equal(moreWords("agent", view.more), "10 more agents");
+  assert.equal(groups(f, "", new Set(["agent"]))[0].rows.length, 15);
+  assert.equal(view.older, false);
+  assert.equal(groups(one({ agents: answer(names, { more: 3 }), listed: [] }))[0].older, true);
+});
+
+test("each other group cuts after three rows, keeps the row in force past the cut, and counts the rest", () => {
+  const listed = Array.from({ length: 9 }, (_, at) => ({ key: `p${at}`, kind: "project", root: `/srv/p${at}` }));
+  const f = one({ listed, places: [], agents: answer([]) });
+  const view = groups(f).find((one) => one.group === "project");
+  assert.equal(PLACE_CUT, 3);
+  assert.deepEqual(ids(view.rows), ["key:p0", "key:p1", "key:p2"]);
+  assert.equal(moreWords("project", view.more), "6 more projects");
+  const picked = { kind: "project", key: "p7" };
+  const kept = groups(f, "", new Set(), picked).find((one) => one.group === "project");
+  assert.deepEqual(ids(kept.rows), ["key:p0", "key:p1", "key:p2", "key:p7"]);
+  assert.equal(kept.more, 5);
+  assert.equal(kept.rows[3].current, true);
+});
+
+test("a search reads every group at once and shows every match, with no cut", () => {
+  const f = one({ agents: answer([agent("atlas-helper"), agent("planner")]) });
+  const views = groups(f, "ATL");
+  assert.deepEqual(byGroup(views), { agent: ["agent:atlas-helper"], project: ["key:atlas"] });
+  assert.ok(views.every((view) => view.more === 0));
+  assert.deepEqual(byGroup(groups(f, "paint")), { inbox: ["inbox:2026-11-25-paint"] });
+  assert.equal(oneMiss(groups(f, "zzz"), "zzz"), nothingMatches("zzz"));
+  assert.equal(nothingMatches(" zzz "), "Nothing matches “zzz”. Type a folder path to start in that folder.");
+  assert.equal(oneMiss(groups(f, "atl"), "atl"), null);
+});
+
+test("a typed path is offered first, under Neither, with /, ~ or a Windows drive", () => {
+  for (const path of ["/srv/new", "~/work/new", "C:\\work\\new", "D:/work"]) {
+    const views = groups(one(), path);
+    assert.equal(views[0].group, "neither", path);
+    assert.deepEqual(views[0].rows[0].pick, { kind: "folder", path });
+    assert.equal(oneOrder(views)[0].id, `typed:${path}`);
+  }
+  assert.ok(groups(one(), "work").every((view) => view.rows.every((row) => !row.id.startsWith("typed:"))));
+});
+
+test("an agent folder is reached through its agent, stands by itself without one, and stays with no agents answer", () => {
+  const owner = agent("desk-agent", { project_key: "desk-agent", works: "own", sources: ["agent"] });
+  const held = groups(one({ agents: answer([owner]) }), "", new Set(GROUPS))[0];
+  assert.deepEqual(ids(held.rows), ["agent:desk-agent", "key:career-strategist"]);
+  assert.deepEqual(held.rows[0].agent, { kind: "own", key: "desk-agent", name: "desk-agent" });
+  assert.equal(held.rows[0].detail, "own folder");
+  assert.deepEqual(held.rows[1].pick, { kind: "project", key: "career-strategist" });
+  const failed = groups(one({ agents: null, agentsFailed: true }), "", new Set(GROUPS))[0];
+  assert.deepEqual(ids(failed.rows), ["key:desk-agent", "key:career-strategist"]);
+  assert.equal(failed.unread, AGENTS_UNREAD);
+  assert.equal(groups(one({ agents: null, agentsFailed: false }), "", new Set(GROUPS))[0].rows.length, 2);
+});
+
+test("each preset under one name is a row of its own that says which", () => {
+  const twoSeats = agent("planner", { seat: "planner", seats: ["planner", "planner-codex"] });
+  const twoPresets = agent("crew", { presets: [{ name: "kestrel", project: "kestrel" }, { name: "atlas", project: "atlas" }] });
+  const mixed = agent("scout", { seat: "scout", seats: ["scout"], presets: [{ name: "kestrel", project: "kestrel" }] });
+  const rows = oneRows(one({ agents: answer([twoSeats, twoPresets, mixed]), listed: [] }), CHOOSE, TIMES, NOW);
+  const said = rows.filter((row) => row.group === "agent").map((row) => [row.id, row.which, row.agent]);
+  assert.deepEqual(said, [
+    ["agent:planner:seat:planner", "seat preset planner", { kind: "seat", seat: "planner", name: "planner" }],
+    ["agent:planner:seat:planner-codex", "seat preset planner-codex", { kind: "seat", seat: "planner-codex", name: "planner" }],
+    ["agent:crew:project:kestrel", "project preset kestrel in kestrel", { kind: "preset", preset: "kestrel", name: "crew" }],
+    ["agent:crew:project:atlas", "project preset atlas in atlas", { kind: "preset", preset: "atlas", name: "crew" }],
+    ["agent:scout:seat:scout", "seat preset scout", { kind: "seat", seat: "scout", name: "scout" }],
+    ["agent:scout:project:kestrel", "project preset kestrel in kestrel", { kind: "preset", preset: "kestrel", name: "scout" }],
+  ]);
+  const single = oneRows(one({ agents: answer([agent("solo", { seat: "solo", seats: ["solo"] })]), listed: [] }), CHOOSE, TIMES, NOW);
+  assert.deepEqual(single.filter((row) => row.group === "agent").map((row) => [row.id, row.which]), [["agent:solo", ""]]);
+});
+
+test("an agent row picks what All agents would start, says a fix or a missing folder, and ticks what the box has on", () => {
+  const rows = oneRows(one({
+    agents: answer([agent("old", { again: "r9" }), agent("bare"), agent("gone", { seat: "gone", seats: ["gone"], folder_missing: true }),
+                    agent("broken", { seat: "broken", seats: ["broken"] }),
+                    agent("crew", { presets: [{ name: "kestrel", project: "kestrel" }] })]),
+    listed: [], problems: [{ where: "seat.broken", key: null, problem: "bad", hint: "", code: "x", level: "error" }],
+    on: { seat: null, preset: "kestrel", name: "crew" },
+  }), CHOOSE, TIMES, NOW);
+  const of = (id) => rows.find((row) => row.id === id);
+  assert.deepEqual(of("agent:old").agent, { kind: "again", request: "r9", name: "old" });
+  assert.deepEqual(of("agent:bare").agent, { kind: "name", name: "bare" });
+  assert.deepEqual([of("agent:gone").note, of("agent:gone").off], [FOLDER_MISSING, true]);
+  assert.deepEqual([of("agent:broken").note, of("agent:broken").off], [NEEDS_FIX, false]);
+  assert.deepEqual(rows.filter((row) => row.current).map((row) => row.id), ["agent:crew"]);
+});
+
+test("a running agent says so, with the launch Open goes to", () => {
+  const holder = running("planner");
+  const rows = oneRows(one({ agents: answer([agent("planner", { running: 1, open: "r1" })]), listed: [], running: [holder] }),
+                       CHOOSE, TIMES, NOW);
+  assert.deepEqual([rows[0].running, rows[0].holder, rows[0].open, rows[0].time], [true, holder, "r1", ""]);
+});
