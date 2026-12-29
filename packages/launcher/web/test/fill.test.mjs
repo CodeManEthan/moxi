@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
-  harnessStep, keptFill, keptForPick, lastFor, lastKey, lastValue, lastWhen, parseLast, pickedHarnessFill, refusalNote, WHOSE, withoutFill,
+  addedProject, BY_DEFAULT, CHIP_ROWS, filledAt, filledNote, filledRefusal, fillFace, fillIn, fillNote, fillOf, fillRows, fills, fillText, fromLast, FROM_LAST,
+  harnessStep, keptFill, keptForPick, lastFor, lastKey, lastValue, lastWhen, leadFirst, parseLast, pickedHarnessFill, PROJECT_ADDED_EVENT,
+  refusalNote, WHOSE, withoutFill,
 } from "../src/fill-model.ts";
 import { timesFor } from "../../../ui/web/src/times.ts";
 const TIMES = timesFor({ zone: "UTC", clock: "24-hour" });
@@ -378,4 +379,52 @@ test("while a project preset is applied, Home fills no earlier or default comms 
   // Switching from no preset to a project preset drops any already-filled identity rows.
   assert.deepEqual(keptFill({ model: "opus", identity: "kestrel-lead", scope: null }, fields, form, "project"),
                    { model: "opus" });
+});
+
+test("an added project's event gives its key and its lead, and a detail that can't be read gives none", () => {
+  assert.equal(PROJECT_ADDED_EVENT, "moxi-projects-added");
+  const row = { key: "orchard", root: "/home/you/work/orchard", kind: "repo", lead: "orchard-lead" };
+  assert.deepEqual(addedProject({ project: row, hasNotices: false }), { key: "orchard", lead: "orchard-lead" });
+  // A project with no lead, written null or empty.
+  assert.deepEqual(addedProject({ project: { ...row, lead: null } }), { key: "orchard", lead: null });
+  assert.deepEqual(addedProject({ project: { ...row, lead: "" } }), { key: "orchard", lead: null });
+  for (const detail of [undefined, null, "orchard", 3, [], {}, { project: null }, { project: "orchard" },
+                        { project: [row] }, { project: { lead: "orchard-lead" } }, { project: { ...row, key: "" } },
+                        { project: { ...row, key: 7 } }, { project: { key: "orchard" } },
+                        { project: { ...row, lead: 7 } }, { project: { ...row, lead: ["orchard-lead"] } }]) {
+    assert.equal(addedProject(detail), null, JSON.stringify(detail));
+  }
+});
+
+test("an added project's lead goes before the name its key last launched under", () => {
+  const catalog = [...CATALOG, IDENTITY, SCOPE];
+  const form = formOf("claude", ["harness", "claude"], ["model", null], ["identity", null], ["scope", null]);
+  const fields = filledFields(catalog, form, NO_PRESET);
+  const refused = { code: "held", problem: "orchard-helper is held", hint: "Pick another name" };
+  const earlier = parseLast({
+    state: "up", detail: null, at: AT, harness: "claude",
+    values: [{ name: "model", value: "opus", items: null }],
+    identities: [{ harness: "claude", identity: "orchard-helper", at: AT, refused, note: "a note" },
+                 { harness: "codex", identity: "orchard-lead", at: AT, refused: null, note: "kept" }],
+  });
+  const first = leadFirst(earlier, "orchard-lead");
+  // The launch's own values still fill; the name is the lead, as a default no one was asked about.
+  assert.deepEqual(fillOf(first, fields, form), { model: "opus", identity: "orchard-lead" });
+  assert.deepEqual(first.identities[0], { harness: "claude", identity: "orchard-lead", at: null, refused: null, note: null });
+  assert.equal(filledAt(first, { identity: "orchard-lead" }, "claude"), null);
+  assert.equal(filledRefusal(first, { identity: "orchard-lead" }, "claude"), null);
+  assert.equal(filledNote(first, { identity: "orchard-lead" }, "claude"), null);
+  // An identity that is the lead already stays as it was read.
+  assert.deepEqual(first.identities[1], earlier.identities[1]);
+  assert.equal(first.at, AT);
+  assert.deepEqual(earlier.identities[0].identity, "orchard-helper");
+  // A project never launched in gives the lead as its default, which stays whole.
+  const fresh = parseLast({ state: "up", detail: null, at: null, harness: null, values: [],
+                            identities: [{ harness: "claude", identity: "orchard-lead", at: null, refused, note: null }] });
+  assert.deepEqual(leadFirst(fresh, "orchard-lead"), fresh);
+  assert.equal(filledRefusal(leadFirst(fresh, "orchard-lead"), { identity: "orchard-lead" }, "claude").problem,
+               "orchard-helper is held");
+  // A harness the answer gives no identity gets none, and a row set here is not filled over.
+  assert.deepEqual(leadFirst({ ...earlier, identities: [] }, "orchard-lead").identities, []);
+  assert.deepEqual(fillOf(first, fields, form, new Set(["identity"])), { model: "opus" });
 });

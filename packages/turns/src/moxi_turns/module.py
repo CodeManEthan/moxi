@@ -38,7 +38,9 @@ read-only.
 #: Interface 20 adds `Line`, a `start` row's answer for its package's line in the block of
 #: package lines, the row option `listed_only`, the constant line a package announces as
 #: `START_LINE`, and the setting `start.left_out`, whose names `start_text_off` gives too.
-#: Interface 21 adds `Session.relaunch_ask`, the person's standing relaunch request.
+#: Interface 21 adds `PartedText`, a `start` row's plain text with a piece for each of
+#: other packages, which turns takes out once that package's line stands in the block.
+#: Interface 22 adds `Session.relaunch_ask`, the person's standing relaunch request.
 INTERFACES = frozenset({
     2,
     3,
@@ -60,6 +62,7 @@ INTERFACES = frozenset({
     19,
     20,
     21,
+    22,
 })
 API = "moxi_turns"
 CLI = "moxi_turns.cli:main"

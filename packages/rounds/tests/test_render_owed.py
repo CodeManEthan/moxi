@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from moxi_rounds import (asking, checking, commissioning, dropping, finishing, log,
-                         opening, pointers, render_step, verdicts, write)
+from moxi_rounds import (asking, checking, commissioning, dropping, finishing, flows,
+                         log, opening, pointers, render_step, verdicts, write)
 from moxi_rounds import settings as own
 from moxi_rounds import state as states
 from moxi_rounds.cli import main
@@ -411,7 +411,9 @@ def test_a_criss_cross_with_two_merge_bases_reads_from_the_builds_base(repo,
     monkeypatch.setattr(render_step, "recorded", lambda _state, _build: settings)
     found = SimpleNamespace(base=base, repo="proj-a", stage="B1")
 
-    item = render_step.owed_item(None, found, git, tip=tip, target_before=before)
+    judged = SimpleNamespace(steps=flows.BUILT_IN["fix"])
+
+    item = render_step.owed_item(judged, found, git, tip=tip, target_before=before)
 
     assert item.files == ("one.css", "other.css") and item.problem is None
 

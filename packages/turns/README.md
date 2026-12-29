@@ -1898,6 +1898,22 @@ sets one in turns' config file, `~/.config/moxi/turns/config.toml` by default
   under the line as its facts, and leaves with the line when the line is out. A listed
   module's plain text stays an entry of its own at its place, also beside a `Line`, and
   so does any module's plain text with no `Line`.
+  A module whose text says of other packages what their own lines say, such as a list of
+  modules, answers `moxi_turns.PartedText(text, parts, instead)` (interface 21), alone or
+  in a list. `text` is its plain text whole; `parts` maps a package's name to the piece
+  of `text` about it, an exact piece with its line break; `instead` is a sentence. The
+  start counts, shares and cuts `text` exactly as it would the same plain text, so every
+  other entry and every line gets the same room. Once the room is shared, turns takes
+  out of what the entry was given the piece of each package whose line stands in that
+  start's block, where the piece still stands whole, and puts `instead` once, on a line
+  of its own, where the first piece stood. A package that is off, silent, late or
+  failing, or whose line had no room, keeps its piece, and so does a piece the cut
+  broke. A name that is no package, a piece not found in `text` and pieces that overlap
+  are never taken out, and a taking-out that would make the text longer than it was
+  given is not done, so a start only gets shorter. Pieces in the facts under a line stay
+  as they are. The record of a start's sizes and the start count take the whole `text`.
+  A module answers one only where the installed turns offers interface 21, and its
+  plain text otherwise.
   `moxi_turns.start_plan(harness, kept_chars={entry: length})` reads the shares a
   caller's kept lengths would leave, and `moxi_turns.SMALLEST_START_CHARS` is the
   smallest total turns gives any harness. With `off=(name, ...)` the plan is that of a

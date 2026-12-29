@@ -894,6 +894,8 @@ def _install(scope: Scope, replace: list[str], loadout_dir, resolver, lines: lis
         rows.append(Row(name, "section", name, "*", "blocked", res.line, None, res.code))
     codes = [r.code for r in rows if r.state not in FINE] + [REFUSED] * bool(
         unclaimed or refused)
+    if ran[0].hook_table_failed:
+        codes.append(ERROR)
     for level, line in opencode_reads_claude(plan, ran[0], after=True):
         said.append((level, line))
         lines.append(line)

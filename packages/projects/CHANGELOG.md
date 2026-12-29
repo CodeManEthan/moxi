@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- A repository `moxi projects add --create`, the page's create or `moxi projects promote
+  --create` makes gets one empty first commit, `First commit`, so a build can start in
+  it at once. It is made under your own Git name and email, never a guessed one, and
+  unsigned; `git init` and the commit share the create's time limit. Without a Git name
+  and email, or when the commit fails, the add still succeeds and one warning names the
+  command that makes the commit.
+- The setting `projects_dir` (`Projects folder`, no default) names where a new project's
+  folder goes. The page server gives it back at `GET /api/new-folder`, with the home
+  folder and the system's path separator, and saves one sent to `POST /api/projects-dir`,
+  after the comparison with your terminal. `/api/folder` gains `is_empty`, whether the
+  folder holds nothing.
 - Show link questions for the typed lead in Home's Add project form and send the
   answers when you add the project.
 

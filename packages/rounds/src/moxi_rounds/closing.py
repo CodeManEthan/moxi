@@ -35,6 +35,9 @@ step waits for that step like any other; the step is due once the close waits fo
 nothing else (`waits_before_retro`, which does not read the round's done-when line, the
 retro report being what answers it), and done once a retro report is recorded.
 
+`ends(state, name)` gives, for each line of the last four parts, the command that ends
+what the line names, which `moxi rounds next` prints under it for a round at no step.
+
 Whether the round closes reads its own log alone: a question parked until another
 round closes keeps this one open whether or not that round has closed. How such a
 question is named in a line is another matter, since it reads as open once that round
@@ -72,6 +75,8 @@ RATIFY = steps.RATIFY
 RATIFY_OFF = steps.RATIFY_OFF
 #: The setting read when none is passed.
 RATIFY_DEFAULT = "majors"
+#: The command that marks an install step done.
+INSTALLED = "moxi rounds installed"
 
 
 Closed = Callable[[str], bool]
@@ -112,50 +117,92 @@ def _plan_done(state: states.State, on_closed: Closed, ratify: str, *,
         yield "a finished stage: the plan holds none"
 
 
-def _nothing_open(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
-    """Nothing is open: no build, no question that holds the close, no waiting item
-    and no switch. Which questions hold it is the hold rule's to say; this names each as
-    it reads now. A switch is read from the log alone, as the fold leaves it: nothing
-    here reads the config."""
+#: A line of what the close waits for, with what gives the command that ends it from
+#: the round's name; None where a step of the round names the command.
+_Held = tuple[str, Callable[[str], str] | None]
+
+
+def _open_now(state: states.State, on_closed: Closed, ratify: str) -> Iterator[_Held]:
     for build in built.builds(state):
         if build.ended is None and not decisions.finished(state, build):
-            yield f"build of {build.stage}, open"
+            yield f"build of {build.stage}, open", None
     for question in holds.on_close(state):
         reads = questions.current(question, state, on_closed=on_closed)
-        yield f"question {question.id}, {reads}"
+        yield (f"question {question.id}, {reads}",
+               lambda name, question=question: steps.answer(name, question))
     for wait in waiting_items.open_of(state):
-        yield f"waiting item {wait.key}, open"
+        yield (f"waiting item {wait.key}, open",
+               lambda name, key=wait.key: waiting_items.mark_line(name, key))
     for one in switches.open_of(state):
-        yield f"switch {one.id}, open"
+        yield (f"switch {one.id}, open",
+               (lambda name: INSTALLED) if one.kind == switches.INSTALL
+               else lambda name, id_=one.id: switches.mark_line(name, id_))
 
 
-def _ratified(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
-    """Every decision that is the operator's is ruled, and every finished build has a
-    report that declares its decisions; or `ratify` is skipped, not in the flow, or
-    off."""
+def _to_ratify(state: states.State, on_closed: Closed, ratify: str) -> Iterator[_Held]:
     if decisions.not_ratified(state) is not None or ratify == RATIFY_OFF:
         return
     to_rule = {one.key for one in decisions.to_rule(state, ratify)}
     for build in decisions.finished_builds(state):
         if not _declared(state, build):
             yield (f"a report that declares the decisions of {build.stage}'s build: a "
-                   f"build report, or a majors report naming {build.stage}")
+                   f"build report, or a majors report naming {build.stage}",
+                   report_line)
         for decision in decisions.of_build(state, build):
             if decision.key in to_rule:
-                yield f"decision {decision.key}, {decision.weight} and not yet ruled"
+                yield (f"decision {decision.key}, {decision.weight} and not yet ruled",
+                       lambda name, key=decision.key: decisions.rule_line(name, key))
+
+
+def _to_settle(state: states.State, on_closed: Closed, ratify: str) -> Iterator[_Held]:
+    for decision in decisions.to_settle(state, ratify):
+        yield (f"decision {decision.key}, minor, not yet settled by the lead",
+               lambda name, key=decision.key: decisions.settle_line(name, key))
+
+
+def _to_answer(state: states.State, on_closed: Closed, ratify: str) -> Iterator[_Held]:
+    for line in done_when.round_waits(state):
+        yield line, retro_line
+
+
+def _nothing_open(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
+    """Nothing is open: no build, no question that holds the close, no waiting item
+    and no switch. Which questions hold it is the hold rule's to say; this names each as
+    it reads now. A switch is read from the log alone, as the fold leaves it: nothing
+    here reads the config."""
+    return (line for line, _ends in _open_now(state, on_closed, ratify))
+
+
+def _ratified(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
+    """Every decision that is the operator's is ruled, and every finished build has a
+    report that declares its decisions; or `ratify` is skipped, not in the flow, or
+    off."""
+    return (line for line, _ends in _to_ratify(state, on_closed, ratify))
 
 
 def _settled(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
     """Every minor decision of a finished build that is not the operator's is settled
     by the lead, in every flow."""
-    for decision in decisions.to_settle(state, ratify):
-        yield f"decision {decision.key}, minor, not yet settled by the lead"
+    return (line for line, _ends in _to_settle(state, on_closed, ratify))
 
 
 def _answered(state: states.State, on_closed: Closed, ratify: str) -> Iterator[str]:
     """The round's done-when line is answered by its retrospective, where it has one
     and a retro step to answer it."""
-    yield from done_when.round_waits(state)
+    return (line for line, _ends in _to_answer(state, on_closed, ratify))
+
+
+def report_line(name: str) -> str:
+    """The command that records a report declaring a finished build's decisions, with
+    the command that prints the block such a report holds."""
+    return (f"moxi rounds verdict {name} <your report>, a report with the block from: "
+            f"moxi rounds next --schema {report_block.BUILD}")
+
+
+def retro_line(name: str) -> str:
+    """The command that records a retro report answering the round's done-when line."""
+    return (f"moxi rounds verdict {name} <your report>, a report with the block from: "
+            f"moxi rounds next --schema {report_block.RETRO}")
 
 
 def _declared(state: states.State, build: built.Build) -> bool:
@@ -214,6 +261,22 @@ def waits(state: states.State, *, on_closed: Closed | None = None,
     return tuple(lines)
 
 
+def ends(state: states.State, name: str, *, on_closed: Closed | None = None,
+         ratify: str | None = None) -> dict[str, str]:
+    """The command that ends each thing the close of the round `name` waits for that
+    somebody put in the round, by the line `waits` gives for it with the same
+    `on_closed` and `ratify`: a question's ruling, a waiting item's or a switch's mark,
+    the verdict of a report that declares a build's decisions or answers the round's
+    done-when line, a decision's ruling or its settling. A line of the first part, a
+    step or a stage, and an open build have none here: the step that is next in the
+    round names its command. It reads the state alone."""
+    asked = _never if on_closed is None else on_closed
+    setting = RATIFY_DEFAULT if ratify is None else ratify
+    return {line: make(name)
+            for part in (_open_now, _to_ratify, _to_settle, _to_answer)
+            for line, make in part(state, asked, setting) if make is not None}
+
+
 def waits_before_retro(state: states.State, *, ratify: str | None = None
                        ) -> tuple[str, ...]:
     """What the close of the round waits for apart from its retro step, a line each:
@@ -256,6 +319,6 @@ def said(waited: tuple[str, ...] | list[str]) -> str:
     return f"close waits for: {'; '.join(waited)}"
 
 
-__all__ = ["CLOSED", "BUILD", "RATIFY", "RATIFY_OFF", "RATIFY_DEFAULT", "CONDITIONS",
-           "builds", "waits", "waits_before_retro", "ratify_of", "is_due", "entry",
-           "said"]
+__all__ = ["CLOSED", "BUILD", "INSTALLED", "RATIFY", "RATIFY_OFF", "RATIFY_DEFAULT",
+           "CONDITIONS", "builds", "ends", "waits", "waits_before_retro", "ratify_of",
+           "is_due", "entry", "report_line", "retro_line", "said"]

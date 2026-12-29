@@ -243,7 +243,8 @@ def two_landed(repo, ready, fake, lander_pass, write_config, comms):
 def test_a_red_target_tells_its_owner_and_a_covered_lead_the_kinds_of_the_fix(
         two_landed, comms):
     two_landed()
-    owner, covered = comms.to("lead-a")[-1], comms.to("lead-b")[-1]
+    owner, covered = (comms.to(lead)[-1].split("\nFull notice: ", 1)[0]
+                      for lead in ("lead-a", "lead-b"))
     assert owner.count(RED_MAIN) == 1 and covered.count(RED_MAIN) == 1
     assert owner.endswith(RED_MAIN + " The queue keeps landing builds that add no new "
                           "failure meanwhile.")
@@ -256,7 +257,7 @@ def test_a_red_target_with_no_owner_session_tells_the_director_the_kinds_once(
     comms.states.update({"lead-a": "standing", "dir-a": "free"})
     comms.delivery.update({"lead-a": "unbound", "dir-a": "unbound"})
     two_landed()
-    notice = comms.to("dir-a")[-1]
+    notice = comms.to("dir-a")[-1].split("\nFull notice: ", 1)[0]
     assert notice.startswith("For the director of proj-a: main is red at ")
     assert notice.count(RED_MAIN) == 1
     assert notice.endswith("The queue keeps landing builds that add no new failure.")
