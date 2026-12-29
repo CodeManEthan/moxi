@@ -109,6 +109,9 @@ out of the harness. This package is turns' whole public API, the announcement's
     turns.KeptText(text)      # a start row's answer the start keeps whole: its length
                               # comes off the total first, cut only when kept texts
                               # together pass it
+    turns.Line(text)          # a start row's answer for its package's one line in the
+                              # block of package lines; plain text an unlisted package
+                              # gives beside it stands under the line as its facts
     turns.SMALLEST_START_CHARS   # the smallest start total turns gives any harness
     s = turns.codex.launch(cwd, *, instructions=None, env=None, window=True, options=None,
                            verify=None, additions=None, resume=None)   # a Codex host
@@ -282,6 +285,7 @@ _RESULT_EXPORTS = (
     "InteractionOpened",
     "KeptText",
     "LeftShell",
+    "Line",
     "Lost",
     "OUTCOMES",
     "OpenTurn",
