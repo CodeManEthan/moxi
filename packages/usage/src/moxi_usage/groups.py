@@ -136,9 +136,10 @@ def close_group(group: str, closed_at: float, *, opened_at: float | None = None,
                 env: Mapping[str, str] | None = None) -> GroupOpening:
     """Close an opening of `group` at `closed_at` and return it.
 
-    With no `opened_at` it is the group's open opening. With one it is the opening on
-    record at that time, or, when there is none, a whole opening from `opened_at` to
-    `closed_at` recorded now. `outcome` is `FINISHED` or `DROPPED`; `missing_runs` is
+    With no `opened_at`, a close already on record with the same facts takes priority
+    over the group's open opening. With one it is the opening on record at that time,
+    or, when there is none, a whole opening from `opened_at` to `closed_at` recorded
+    now. `outcome` is `FINISHED` or `DROPPED`; `missing_runs` is
     the number of runs made for the group that usage has no record of. Closing a closed
     opening again with the same facts changes nothing. Raises ValueError when there is
     no opening to close, when the facts differ from a close on record, when `closed_at`
@@ -156,6 +157,10 @@ def close_group(group: str, closed_at: float, *, opened_at: float | None = None,
     try:
         with moxi.store.transaction(conn):
             if opened is None:
+                replay = _one(conn, "label_group = ? AND closed_at = ? AND outcome = ? "
+                              "AND missing_runs = ?", (name, closed, outcome, missing_runs))
+                if replay is not None:
+                    return replay
                 held = _one(conn, "label_group = ? AND closed_at IS NULL", (name,))
                 if held is None:
                     held = _one(conn, "label_group = ? AND closed_at = ?", (name, closed))
@@ -202,6 +207,11 @@ def openings_of(conn: sqlite3.Connection, group: str) -> tuple[GroupOpening, ...
     return tuple(_opening(row) for row in conn.execute(
         f"SELECT {_COLUMNS} FROM usage_group_openings WHERE label_group = ? "
         "ORDER BY opened_at", (group,)))
+
+
+def _expired_runs_key(group: str, opened_at: float) -> str:
+    """The readings metadata key that counts expired runs for one opening."""
+    return f"group_expired_runs:{group}:{float(opened_at).hex()}"
 
 
 def _opening(row: Any) -> GroupOpening:

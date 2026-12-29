@@ -143,6 +143,19 @@ def test_a_group_opens_again_after_it_closed_and_openings_never_overlap():
     assert groups.group_openings("example/none") == ()
 
 
+@pytest.mark.parametrize("reopened_at", [T + 50, T + 51])
+def test_a_close_without_opened_at_can_be_replayed_after_reopening(reopened_at):
+    groups.open_group(GROUP, T)
+    closed = groups.close_group(GROUP, T + 50, missing_runs=2)
+    reopened = groups.open_group(GROUP, reopened_at)
+
+    assert groups.close_group(GROUP, T + 50, missing_runs=2) == closed
+    assert groups.group_openings(GROUP) == (closed, reopened)
+    assert groups.close_group(GROUP, reopened_at, opened_at=reopened_at,
+                              outcome=groups.DROPPED).opened_at == reopened_at
+    assert groups.close_group(GROUP, T + 50, missing_runs=2) == closed
+
+
 def test_a_close_with_no_opening_on_record_records_the_whole_opening():
     with pytest.raises(ValueError, match="no open opening"):
         groups.close_group(GROUP, T + 50)
@@ -227,6 +240,45 @@ def test_beginning_a_run_prunes_and_keeps_the_open_openings_runs():
     assert stored_runs() == {"kept", "new"}
 
 
+def test_partly_expired_opening_reports_a_lower_bound(clock, capsys):
+    now = ready_account()
+    clock["now"] = now
+    groups.open_group(GROUP, T - 3 * 3600)
+    add_run("early", ended=now - 500, tokens=[stored(scale=2)])
+    add_run("late", ended=now - 100, tokens=[stored()])
+    add_run("no-turn", ended=now - 600, outcome="launch-failed")
+    for run_id in ("early", "late", "no-turn"):
+        label(run_id, "builder")
+    closed = groups.close_group(GROUP, now)
+    before = points.group_usage_points(GROUP)
+    assert before.is_complete
+
+    def prune_before(cutoff):
+        conn = readings.open_store()
+        try:
+            return jobs.prune_store(conn, now=cutoff + DAY, days=1)
+        finally:
+            conn.close()
+
+    assert prune_before(now - 550) == 1
+    assert points.group_usage_points(GROUP).is_complete
+    assert prune_before(now - 300) == 1
+    assert prune_before(now - 300) == 0
+    assert stored_runs() == {"late"}
+    after = points.group_usage_points(GROUP)
+    assert after.opening == closed
+    assert not after.is_complete and after.reasons == ("1 run expired from usage history",)
+    assert after.whole.counted_runs == 1 and after.whole.is_lower_bound
+    assert after.parts[0].share is None
+    assert cost_on(after.whole).points.typical.value == pytest.approx(
+        cost_on(before.whole).points.typical.value / 3)
+    assert groups.close_group(GROUP, now) == closed
+    assert cli.main(["points", "group", GROUP]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].endswith("incomplete (1 run expired from usage history)")
+    assert "at least 3.0 of 100" in lines[1]
+
+
 # --- the sums -------------------------------------------------------------------------
 
 def test_an_opening_sums_its_runs_by_part_and_is_complete_once_closed(clock):
@@ -293,6 +345,37 @@ def test_a_run_counts_to_the_opening_that_was_open_when_it_started(clock):
     assert old.reasons == ("the group was dropped",) and not old.is_complete
     assert points.group_usage_points(GROUP, opened_at=T - 1) is None
     assert points.group_usage_points("example/none") is None
+
+
+@pytest.mark.parametrize("via_cli", [False, True])
+def test_openings_and_runs_use_the_same_snapshot(clock, monkeypatch, capsys, via_cli):
+    now = ready_account()
+    clock["now"] = now
+    old = groups.open_group(GROUP, T - 3000)
+    add_run("old", started=T - 2500, ended=T - 2100, tokens=[stored()])
+    label("old", "builder")
+    openings_of = groups.openings_of
+
+    def close_and_reopen_after_read(conn, group):
+        snapshot = openings_of(conn, group)
+        monkeypatch.setattr(groups, "openings_of", openings_of)
+        groups.close_group(group, T - 2000)
+        groups.open_group(group, T - 2000)
+        add_run("next", started=T - 1500, ended=T - 1000, tokens=[stored()])
+        label("next", "builder", group)
+        return snapshot
+
+    monkeypatch.setattr(groups, "openings_of", close_and_reopen_after_read)
+    if via_cli:
+        assert cli.main(["points", "group", GROUP, "--json"]) == 0
+        snapshot, = json.loads(capsys.readouterr().out)["openings"]
+        assert snapshot["opening"] == old.as_dict()
+        assert [run["run_id"] for run in snapshot["runs"]] == ["old"]
+    else:
+        snapshot = points.group_usage_points(GROUP)
+        assert snapshot.opening == old
+        assert [run.run_id for run in snapshot.runs] == ["old"]
+    assert [run.run_id for run in points.group_usage_points(GROUP).runs] == ["next"]
 
 
 def test_a_run_not_counted_makes_the_figure_a_lower_bound_and_the_opening_incomplete(clock):
@@ -413,6 +496,19 @@ def test_points_group_exits_1_for_a_group_with_no_opening(capsys):
     assert capsys.readouterr().out == "example/none: no opening on record\n"
     assert cli.main(["points", "group", "example/none", "--json"]) == 1
     assert json.loads(capsys.readouterr().out) == {"group": "example/none", "openings": []}
+
+
+@pytest.mark.parametrize(("scale", "bound"), [(0.0135, "0.04"), (0.054, "0.1")])
+def test_points_group_displays_a_bound_without_rounding_up(clock, capsys, scale, bound):
+    now = ready_account()
+    clock["now"] = now
+    groups.open_group(GROUP, T - 3 * 3600)
+    add_run("priced", ended=now - 100, tokens=[stored(scale=scale)])
+    label("priced", "builder")
+    groups.close_group(GROUP, now, missing_runs=1)
+
+    assert cli.main(["points", "group", GROUP]) == 0
+    assert f"at least {bound} of 100" in capsys.readouterr().out
 
 
 # --- the interface --------------------------------------------------------------------

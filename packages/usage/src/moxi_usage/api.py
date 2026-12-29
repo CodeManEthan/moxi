@@ -190,9 +190,10 @@ from `moxi_usage.points`):
   to the opening that was open when it started. `close_group` with an `opened_at` no
   opening has records the whole opening at once. `outcome` is `GROUP_FINISHED` or
   `GROUP_DROPPED`; `missing_runs` is the number of runs made for the group that usage
-  has no record of. Repeating a call with the same facts changes nothing; an opening
-  that would overlap another, and a close with other facts, raise ValueError. An ended
-  run of an open opening is kept past `points.history_days` until the opening closes.
+  has no record of. An exact close replay with no `opened_at` returns the previous
+  close even after the group reopens. An opening that would overlap another, and a
+  close with other facts for the same opening, raise ValueError. An ended run of an
+  open opening is kept past `points.history_days` until the opening closes.
 * `group_openings(group)`: every opening of the group on record, oldest first.
 * `group_usage_points(group, *, opened_at=None, now=None, env=None)`: what one opening
   used, the newest unless `opened_at` names one, as `GroupUsagePoints`: the whole and
@@ -200,8 +201,8 @@ from `moxi_usage.points`):
   the cost on every window of every account, whether that cost is a lower bound, and
   the part's share of the whole), every run read as a `GroupRun`, and `is_complete` with
   the `reasons` it is not. An opening is complete only when it closed as finished, a run
-  of it is counted, none is not counted and `missing_runs` is 0. None when the group has
-  no such opening.
+  of it is counted, none is uncounted or expired and `missing_runs` is 0. Expiry leaves
+  the remaining figures as lower bounds. None when the group has no such opening.
 
 Usage points (under interface 19; `moxi_usage.points`):
 

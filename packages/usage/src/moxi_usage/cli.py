@@ -37,8 +37,8 @@ of which reset. It exits 0 whatever the states.
 `points group GROUP` prints what each opening of a group of labelled runs used, oldest
 first: when it opened and closed, whether it is complete and why not, then the whole
 and each part with its runs counted and not counted and its cost on each account's
-window that has a figure, `at least` where a run is not counted, and each run not
-counted with its reason. It exits 1 when the group has no opening on record.
+window that has a figure, `at least` where the figure is a lower bound, and each run
+not counted with its reason. It exits 1 when the group has no opening on record.
 
 `room HARNESS` prints whether that harness has room under the marks given, and `wrap`
 on its own line when a wrap mark is over. It exits 0 when there is room, 1 when there
@@ -109,6 +109,7 @@ import json
 import math
 import sys
 from collections.abc import Sequence
+from decimal import ROUND_FLOOR, Decimal, localcontext
 from typing import Any
 
 from moxi import exit as codes
@@ -585,14 +586,13 @@ def _points(args: argparse.Namespace, prog: str) -> int:
 def _points_group(args: argparse.Namespace) -> int:
     from . import groups, points
 
-    found = [points.group_usage_points(args.group, opened_at=opening.opened_at)
-             for opening in groups.group_openings(args.group)]
-    results = [item for item in found if item is not None]
+    group = groups._text(args.group, "group")
+    results = points._group_usage_results(group)
     if args.json:
-        print(json.dumps({"group": args.group.strip(),
+        print(json.dumps({"group": group,
                           "openings": [item.as_dict() for item in results]}, indent=2))
     elif not results:
-        print(f"{args.group.strip()}: no opening on record")
+        print(f"{group}: no opening on record")
     else:
         for line in point_group_lines(results):
             print(line)
@@ -645,12 +645,21 @@ def _group_part_line(item: Any) -> str:
         name = found.account_name
         if found.limit_id is not None and found.limit_id not in _main_limits():
             name = f"{name} [{found.limit_id}]"
-        costs.append(f"{name} {found.window} {'at least ' if item.is_lower_bound else ''}"
-                     f"{_points_text(value.value)} of 100" + _point_marks(value))
+        amount = (_point_lower_bound_text(value.value) if item.is_lower_bound
+                  else _points_text(value.value))
+        costs.append(f"{name} {found.window} {amount} of 100" + _point_marks(value))
     if not costs:
         reason = next((found.reason for found in item.costs if found.reason), None)
         costs = ["no usage account" if reason is None else f"? ({reason})"]
     return f"{'whole' if item.part is None else item.part}: {runs}; " + "; ".join(costs)
+
+
+def _point_lower_bound_text(value: float) -> str:
+    """Round a lower bound down, keeping the first nonzero place below a tenth."""
+    bound = Decimal(str(value))
+    places = max(1, -bound.adjusted())
+    with localcontext(rounding=ROUND_FLOOR):
+        return f"at least {bound:.{places}f}"
 
 
 #: The window lengths `points` always tables, in this order, with every account.

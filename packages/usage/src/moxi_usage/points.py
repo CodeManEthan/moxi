@@ -55,7 +55,8 @@ end recorded, is not counted: a class left out still adds what it reported, the 
 add nothing, and each makes its part's and the whole's figure a lower bound. A run
 that started no turn, by the profiles' rule, spent nothing and is neither. The opening
 is complete only when it closed as finished, at least one run is counted, none is not
-counted, and its closer named no run usage has no record of.
+counted or expired from usage history, and its closer named no run usage has no record
+of. Expiry makes the remaining figures lower bounds.
 
 The planner reads the account-aware token index and the readings store as they stand.
 It changes neither job observations nor provider readings.
@@ -1296,18 +1297,25 @@ def _stored_runs(conn: sqlite3.Connection, where: str, args: Sequence[Any],
     return list(runs.values())
 
 
+def _recorded_tokens(tokens: Sequence[Any]) -> list[Any]:
+    from .models import SYNTHETIC
+
+    recorded = [row for row in tokens if row["model"] != SYNTHETIC]
+    return recorded if cost.reports_tokens(recorded) else []
+
+
+def _started_no_turn(outcome: str | None, recorded: Sequence[Any]) -> bool:
+    return outcome in NO_TURN_OUTCOMES and not any(row["model"] for row in recorded)
+
+
 def _run_state(head: Any, tokens: Sequence[Any], table: Any) -> tuple[str, _Size | None]:
     """One stored run's state and size, by the rule `work_profiles` gives: no size for
     a run with no end or that started no turn, an unknown one for a run with no
     recorded tokens or an unpriced model."""
-    from .models import SYNTHETIC
-
-    recorded = [row for row in tokens if row["model"] != SYNTHETIC]
-    if not cost.reports_tokens(recorded):
-        recorded = []
     if head["ended_at"] is None:
         return NO_END, None
-    if head["outcome"] in NO_TURN_OUTCOMES and not any(row["model"] for row in recorded):
+    recorded = _recorded_tokens(tokens)
+    if _started_no_turn(head["outcome"], recorded):
         return NO_TURN, None
     if not recorded:
         return NO_TOKENS, _Size(None, reason=NO_TOKENS)
@@ -1453,10 +1461,21 @@ class GroupSums:
     parts: tuple[_PartSum, ...]
     runs: tuple[GroupRun, ...]
     reasons: tuple[str, ...]
+    expired_runs: int = 0
 
     @property
     def is_complete(self) -> bool:
         return not self.reasons
+
+
+def _expiring_group_runs(conn: sqlite3.Connection, group: str, opened_at: float,
+                         closed_at: float, cutoff: float) -> int:
+    """Count the opening's runs that expiry removes, excluding runs with no turn."""
+    runs = _stored_runs(conn, "j.label_group = ? AND j.started_at >= ? "
+                        "AND j.started_at < ? AND j.ended_at < ?",
+                        (group, opened_at, closed_at, cutoff))
+    return sum(not _started_no_turn(head["outcome"], _recorded_tokens(tokens))
+               for head, tokens in runs)
 
 
 def group_sums(conn: sqlite3.Connection, opening: groups.GroupOpening, *,
@@ -1498,8 +1517,15 @@ def group_sums(conn: sqlite3.Connection, opening: groups.GroupOpening, *,
     if opening.missing_runs:
         reasons.append(f"{opening.missing_runs} {_plural(opening.missing_runs, 'run')} "
                        "with no usage record")
+    expired = conn.execute("SELECT value FROM meta WHERE key = ?",
+                           (groups._expired_runs_key(opening.group, opening.opened_at),)
+                           ).fetchone()
+    expired_runs = 0 if expired is None else int(expired[0])
+    if expired_runs:
+        reasons.append(f"{expired_runs} {_plural(expired_runs, 'run')} "
+                       "expired from usage history")
     return GroupSums(opening=opening, whole=whole, parts=parts, runs=tuple(runs),
-                     reasons=tuple(reasons))
+                     reasons=tuple(reasons), expired_runs=expired_runs)
 
 
 def _part_sum(part: str | None, runs: Sequence[GroupRun],
@@ -1524,19 +1550,35 @@ def group_usage_points(group: str, *, opened_at: float | None = None,
     """What one opening of `group` used, by part and as a whole, on every window of
     every account (`group_sums`, in points): the opening at `opened_at`, or the newest
     one. None when the group has no such opening. Reads the stores as they stand."""
+    results = _group_usage_results(group, latest_only=True, opened_at=opened_at,
+                                   now=now, env=env)
+    return results[0] if results else None
+
+
+def _group_usage_results(group: str, *, latest_only: bool = False,
+                         opened_at: float | None = None, now: float | None = None,
+                         env: Mapping[str, str] | None = None) -> tuple[GroupUsagePoints, ...]:
+    """Read the selected openings and their runs in a single readings-store snapshot."""
     at = _clock() if now is None else float(now)
     table = _table(env)
     conn = readings.open_store(env)
     try:
-        found = [item for item in groups.openings_of(conn, group.strip())
-                 if opened_at is None or item.opened_at == float(opened_at)]
+        conn.execute("BEGIN")
+        found = groups.openings_of(conn, group.strip())
+        if opened_at is not None:
+            found = tuple(item for item in found if item.opened_at == float(opened_at))
         if not found:
-            return None
-        sums = group_sums(conn, found[-1], table=table)
+            return ()
+        sums = tuple(group_sums(conn, item, table=table)
+                     for item in (found[-1:] if latest_only else found))
     finally:
         conn.close()
     frames = _rate_frames(None, at, env, table)
-    bounded = bool(sums.whole.uncounted or sums.opening.missing_runs)
+    return tuple(_shown_group(item, frames) for item in sums)
+
+
+def _shown_group(sums: GroupSums, frames: Sequence[_Frame]) -> GroupUsagePoints:
+    bounded = bool(sums.whole.uncounted or sums.opening.missing_runs or sums.expired_runs)
 
     def shown(item: _PartSum) -> GroupPartPoints:
         share = None
@@ -1546,7 +1588,8 @@ def group_usage_points(group: str, *, opened_at: float | None = None,
         return GroupPartPoints(
             part=item.part, counted_runs=item.counted, uncounted_runs=item.uncounted,
             no_turn_runs=item.no_turn,
-            is_lower_bound=bool(item.uncounted) or (item.part is None and bounded),
+            is_lower_bound=bool(item.uncounted or sums.expired_runs)
+            or (item.part is None and bounded),
             share=share, costs=_window_costs(frames, item.size, local=True))
 
     return GroupUsagePoints(

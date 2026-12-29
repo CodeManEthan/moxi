@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Group usage reads openings and runs together and marks figures as lower bounds
+  when runs expire. The CLI rounds lower bounds down. A repeated close leaves a
+  reopened group open.
 - A queue run's usage record can carry a label, the group of work it was made for and
   its part in it: `begin_job` takes `group` and `part`, and `label_run` gives one later
   by the run's id. A group is opened and closed with `open_group` and `close_group`,

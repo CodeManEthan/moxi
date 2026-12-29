@@ -259,14 +259,32 @@ def ingest_source_sessions(*, lanes: Iterable[str] | None = None,
 
 def prune_store(conn: Any, *, now: float, days: float) -> int:
     """Delete ended compact observations older than ``points.history_days``, except a
-    labelled run that belongs to an open opening of its group."""
+    labelled run that belongs to an open opening of its group. Keep a count of lost
+    runs for each recorded closed opening, apart from runs that started no turn."""
+    from moxi.store import transaction
+
+    from . import points
+
     cutoff = now - days * readings.DAY
-    return conn.execute(
-        "DELETE FROM usage_jobs WHERE ended_at IS NOT NULL AND ended_at < ? "
-        "AND NOT EXISTS (SELECT 1 FROM usage_group_openings o "
-        "WHERE o.label_group = usage_jobs.label_group AND o.closed_at IS NULL "
-        "AND o.opened_at <= usage_jobs.started_at)", (cutoff,)
-    ).rowcount
+    with transaction(conn):
+        affected = conn.execute(
+            "SELECT DISTINCT o.label_group, o.opened_at, o.closed_at "
+            "FROM usage_jobs j JOIN usage_group_openings o ON o.label_group = j.label_group "
+            "AND o.opened_at <= j.started_at AND j.started_at < o.closed_at "
+            "WHERE j.ended_at < ?", (cutoff,)).fetchall()
+        for group, opened_at, closed_at in affected:
+            expired = points._expiring_group_runs(conn, group, opened_at, closed_at, cutoff)
+            if expired:
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES (?, ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = value + excluded.value",
+                    (groups._expired_runs_key(group, opened_at), expired))
+        return conn.execute(
+            "DELETE FROM usage_jobs WHERE ended_at < ? "
+            "AND NOT EXISTS (SELECT 1 FROM usage_group_openings o "
+            "WHERE o.label_group = usage_jobs.label_group AND o.closed_at IS NULL "
+            "AND o.opened_at <= usage_jobs.started_at)", (cutoff,)
+        ).rowcount
 
 
 def _record_end(start: JobStart, ended: float, outcome: str, session_id: str | None,

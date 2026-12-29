@@ -650,14 +650,15 @@ with no price and one with no end recorded are not counted, and the figure of th
 and of the whole then reads `at least`: unknown is never counted as nothing. A run that
 started no turn, by the rule for work profiles above, spent nothing and is neither. An
 opening is complete only when it closed as finished, at least one of its runs is counted,
-none is not counted, and whoever closed it named no run usage has no record of
-(`missing_runs`); otherwise the line says why. A part's share of the whole is given only
-when no figure of the opening is a lower bound.
+none is uncounted or expired, and whoever closed it named no run usage has no record
+of (`missing_runs`). The line names any reason the opening is incomplete. A part's
+share of the whole is given only when no figure of the opening is a lower bound.
 
 Ended runs are deleted after `points.history_days`. A labelled run that belongs to an
 opening still open is kept until that opening closes, so long work is not short of its
 early runs when it ends. A labelled run whose group has no open opening is deleted like
-any other.
+any other. Once a run that can affect an opening's usage expires, the remaining sums
+for the opening are reported as lower bounds.
 
 Every request every harness wrote is kept in one SQLite file, `STATE/usage/index.db`, so a
 report never reads the harnesses' files itself. A pass brings it up to date: it lists each
