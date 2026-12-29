@@ -61,18 +61,30 @@ def test_native_windows_slots_uses_the_core_memory_limit_suggestion(monkeypatch,
 
     row = doctor.memory_cap_row()
     assert row.state == "off"
-    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert "For this computer: 5632 MiB." in row.detail
+    assert "swap" not in row.detail
     assert ("queue jobs may wait for it" in row.detail) == bool(reserve_mib)
-    assert "moxi config set slots memory.pane_max_mib 5632" in row.fix
-    assert "moxi config set slots memory.pane_swap_mib 3072" in row.fix
+    assert row.fix == "Turn it on with `moxi config set slots memory.pane_max_mib 5632`"
 
-    record("memory.pane_max_mib", 2048)
     record("memory.pane_swap_mib", 1024)
+    assert doctor.memory_cap_row() == row
+    record("memory.pane_max_mib", 2048)
     row = doctor.memory_cap_row()
     assert row.state == "ok"
-    assert "2048 MiB (swap setting 1024 MiB)" in row.detail
-    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert "2048 MiB. Windows slot runs ignore the swap setting (1024 MiB)." in row.detail
+    assert "For this computer: 5632 MiB." in row.detail
     assert ("queue jobs may wait for it" in row.detail) == bool(reserve_mib)
+    assert row.fix is None
+
+
+def test_linux_slots_doctor_recommends_both_memory_and_swap(monkeypatch):
+    monkeypatch.setattr(proc, "suggested_cap", lambda: proc.SuggestedCap(5632, 3072, 32768))
+
+    row = doctor.memory_cap_row()
+    assert row.state == "off"
+    assert "5632 MiB, and 3072 MiB of swap" in row.detail
+    assert row.fix == ("Turn it on with `moxi config set slots memory.pane_max_mib 5632`, "
+                       "then `moxi config set slots memory.pane_swap_mib 3072`")
 
 
 def test_slots_doctor_explains_an_unavailable_memory_limit(monkeypatch):

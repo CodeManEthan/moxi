@@ -124,25 +124,33 @@ def pane_cap(env: Mapping[str, str] | None = None, *, windows_job: bool = False)
     Only the two pane figures are read: another key the file gets wrong is the doctor's
     to name. Raises `PaneCapError` on a figure below 0, or a figure or config file that
     can't be read."""
+    max_mib, swap_mib = _pane_figures(env)
+    return _pane_cap(max_mib, swap_mib, windows_job=windows_job)
+
+
+def _pane_figures(env: Mapping[str, str] | None) -> tuple[int, int]:
+    """Read and validate the configured memory and swap figures, in that order."""
     from moxi.config import ConfigError
-    from moxi.proc import Cap
 
     try:
-        settings = _slots_read((MAX_KEY, SWAP_KEY), env)
+        figures = _slots_read((MAX_KEY, SWAP_KEY), env)
     except ConfigError as exc:
         raise PaneCapError(f"slots' config can't be read, so its pane cap isn't known: "
                            f"{exc}") from None
-    figures = {}
     for key in (MAX_KEY, SWAP_KEY):
-        value = settings[key]
+        value = figures[key]
         if value < 0:
             raise PaneCapError(f"{key} is {value}, below 0: set it to 0 or more MiB "
                                f"(moxi config set {MODULE} {key} 0)")
-        figures[key] = value
-    if figures[MAX_KEY if windows_job else SWAP_KEY] == 0:
+    return figures[MAX_KEY], figures[SWAP_KEY]
+
+
+def _pane_cap(max_mib: int, swap_mib: int, *, windows_job: bool) -> Cap | None:
+    from moxi.proc import Cap
+
+    if (max_mib if windows_job else swap_mib) == 0:
         return None
-    return Cap(figures[MAX_KEY] or None, figures[SWAP_KEY], group="sessions", kind="job",
-               name="pane", waiter=False)
+    return Cap(max_mib or None, swap_mib, group="sessions", kind="job", name="pane", waiter=False)
 
 
 def _required(env: Mapping[str, str] | None) -> bool:
@@ -158,15 +166,16 @@ def _required(env: Mapping[str, str] | None) -> bool:
         raise PaneCapError(f"the core's memory cap settings can't be read: {exc}") from None
 
 
-def windows_pane_cap() -> tuple[Cap | None, bool]:
-    """The slot worker's job cap and whether the core requires it."""
-    cap = pane_cap(windows_job=True)
+def windows_pane_cap() -> tuple[Cap | None, bool, int]:
+    """The worker's job cap, whether it is required, and the configured swap in MiB."""
+    max_mib, swap_mib = _pane_figures(None)
+    cap = _pane_cap(max_mib, swap_mib, windows_job=True)
     required = _required(None)
     if cap is None and required:
         raise PaneCapError(f"{REQUIRED}, and slots' pane cap is off with no cap above "
                            f"where the pane runs: set {MAX_KEY} "
                            f"(moxi config set {MODULE} {MAX_KEY} <MiB>)")
-    return cap, required
+    return cap, required, swap_mib
 
 
 def pane_argv(argv: Sequence[str], env: Mapping[str, str], *,

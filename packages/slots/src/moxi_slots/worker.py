@@ -32,6 +32,24 @@ from .model import (ENDED, FAILED, FREE, MISSING, STARTED, UNCONFIRMED, Ended, H
                     Last, PaneScope, PaneUse, Placed, RunEnd)
 from .registry import BackendRow, JobRecord, ProcRef, Row as SlotRow
 
+
+def _job_cap_failed(exc: OSError) -> bool:
+    """Recognize a cap refusal or an error from the core's Windows job setup."""
+    if isinstance(exc, proc.CapError):
+        return True
+    # The core's job setup adds the operation to the native error text.
+    # A CreateProcess error carries only the system's error text.
+    return getattr(exc, "winerror", None) is not None and (exc.strerror or "").startswith((
+        "CreateFileMappingW failed:",
+        "CreateIoCompletionPort failed:",
+        "CreateJobObjectW failed:",
+        "MapViewOfFile failed:",
+        "SetInformationJobObject failed:",
+        "opening process ",
+        "putting process ",
+    ))
+
+
 #: Windows batch file endings run through `cmd.exe`, equal to
 #: `moxi_launcher.targets.BATCH_ENDINGS`.
 BATCH_ENDINGS = (".cmd", ".bat")
@@ -328,17 +346,22 @@ class RunWorker:
 
     def _spawn_slot(self, argv: list[str], cwd: str,
                     env: dict[str, str]) -> tuple[subprocess.Popen, PaneScope | None]:
-        cap, required = shell.windows_pane_cap()
+        cap, required, swap_mib = shell.windows_pane_cap()
         if cap is not None:
             try:
                 child = self._spawn(argv, lifeline="watch", cwd=cwd, env=env, cap=cap)
-            except OSError as exc:  # CapError is an OSError too.
+            except OSError as exc:
+                if not _job_cap_failed(exc):
+                    raise
                 why = f"no memory limit could be made here: {exc}"
                 if required:
                     raise PaneCapError(f"{shell.REQUIRED}, and {why}") from None
                 print(f"{wezterm.RUN_SCRIPT}: {why}", file=sys.stderr, flush=True)
             else:
                 return child, PaneScope("", None, child.pid, cap.max_mib, cap.swap_max_mib)
+        elif swap_mib:
+            print(f"{wezterm.RUN_SCRIPT}: Windows slot runs ignore {shell.SWAP_KEY}. "
+                  f"Set {shell.MAX_KEY} to limit this slot's memory.", file=sys.stderr, flush=True)
         return self._spawn(argv, lifeline="watch", cwd=cwd, env=env), None
 
     def _commit_child(self, token: str, child_argv: list[str], cwd: str,

@@ -829,6 +829,67 @@ def _live_ref() -> ProcRef:
     return ProcRef(ident.pid, ident.started)
 
 
+@pytest.mark.parametrize(("entry", "new_tab"), [
+    ("start_run", True), ("respawn_run", True), ("respawn_run", False),
+])
+def test_slot_cap_refusal_restores_the_claim_and_removes_only_a_new_tab(
+        monkeypatch, tmp_path, entry, new_tab):
+    sid = "b1:984@100000"
+    calls: list[tuple[str, ...]] = []
+    live = _live_ref()
+    be = _one_slot_world(monkeypatch, sid, worker_proc=None if new_tab else live, calls=calls)
+    reg = registry.read()
+    if entry == "respawn_run":
+        reg.rows[1].last = Last(at=1.0, label="old", run="tok-old", server=sid,
+                                ended=RunEnd(2.0, 0, None))
+        registry.write(reg)
+    before = registry.read()
+    config.set_value("moxi", "memory_cap.required", value=True, by="test")
+    endpoint = "ep-new" if new_tab else "ep-live"
+    pane_id = "30" if new_tab else "20"
+    moved = []
+
+    def move_home(slot, token):
+        moved.append((slot, token))
+        return True, None
+
+    watch = watcher.WatcherState(mux_proc=None, mux_pid=1, mux_started=100.0,
+                                 server_id=sid, move_home_fn=move_home)
+    watch.slot_watch(1).worker_endpoint = endpoint
+
+    def watch_call(method, params):
+        return asyncio.run(watch.handle(None, method, params))
+
+    def spawn(*args, **kwargs):
+        pytest.fail("the required memory limit is missing")
+
+    rw = worker.RunWorker(endpoint=endpoint, server_id=sid, slot=1, pane_id=pane_id,
+                          watcher_call_fn=watch_call, spawn_fn=spawn)
+
+    def call(ep, method, params, *, timeout_s):
+        assert (ep, method) == (endpoint, "launch")
+        assert registry.read().rows[1].backend.run_pane_id == pane_id
+        return rw._handle_launch_sync(params)
+
+    monkeypatch.setattr(worker, "_worker_ping", lambda *a, **kw: {"ok": True, "busy": False})
+    monkeypatch.setattr(worker, "_spawn_slot_worker",
+                        lambda *a: worker._SpawnedWorker("3", "30", "ep-new", live))
+    monkeypatch.setattr(worker, "_worker_call", call)
+
+    options = {"create": False} if entry == "start_run" else {}
+    with pytest.raises(PaneCapError, match=r"requires a memory cap .* set memory.pane_max_mib"):
+        getattr(be, entry)(1, [sys.executable], env={"PATH": ""}, cwd=str(tmp_path),
+                           label="new", meta=None, hold=None, status_trusted=True, **options)
+    assert [args for args in calls if args[0] == "kill-pane"] == (
+        [("kill-pane", "--pane-id", "30")] if new_tab else [])
+    assert registry.read() == before
+    token = watch.slot_watch(1).current_token
+    assert token and token != "tok-old"
+    assert moved == [(1, token)]
+    assert watch_call("report_end", {"slot": 1, "token": token}) == {"ok": True, "moved": False}
+    assert registry.read() == before
+
+
 def test_concurrent_starts_never_place_two_launches_in_one_slot(fence, tmp_path, monkeypatch):
     sid = "b1:960@100000"
     be = _one_slot_world(monkeypatch, sid, worker_proc=_live_ref())
@@ -1406,7 +1467,17 @@ def test_slot_worker_records_its_job_limit_and_end(tmp_path, status):
         assert runs.memory_end_words(last) is None
 
 
-@pytest.mark.parametrize("error", [proc.CapError("cannot assign the job"), OSError("denied")])
+def _windows_error(message):
+    error = PermissionError(13, message)
+    error.winerror = 5
+    return error
+
+
+@pytest.mark.parametrize("error", [
+    proc.CapError("no job backend"),
+    _windows_error("SetInformationJobObject failed: Access is denied."),
+    _windows_error("putting process 12345 in a job failed: Access is denied."),
+])
 @pytest.mark.parametrize("required", [False, True])
 def test_slot_worker_retries_without_a_failed_job_limit_only_when_optional(
         tmp_path, capsys, error, required):
@@ -1443,6 +1514,56 @@ def test_slot_worker_retries_without_a_failed_job_limit_only_when_optional(
         assert ans["status"] == "started"
         assert spawns[1:] == [{}]
         assert capsys.readouterr().err.splitlines() == [f"moxi-slots-run: {why}"]
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_slot_worker_does_not_retry_a_process_creation_error(tmp_path, capsys, required):
+    sid = "b1:985@100000"
+    record("memory.pane_max_mib", 256)
+    config.set_value("moxi", "memory_cap.required", value=required, by="test")
+    registry.write(_launch_row(sid))
+    error = _windows_error("Access is denied.")
+    spawns = []
+    ends = []
+
+    def spawn(argv, *, lifeline, cwd, env, **kwargs):
+        spawns.append(kwargs)
+        raise error
+
+    def watch_call(method, params):
+        if method == "report_end":
+            ends.append(params)
+        return {"ok": True}
+
+    rw = worker.RunWorker(endpoint="job-cap", server_id=sid, slot=1, pane_id="20",
+                          watcher_call_fn=watch_call, spawn_fn=spawn)
+    ans = rw._handle_launch_sync(_launch_payload(sid, tmp_path))
+    assert ans == {"status": "failed", "line": f"failed: {error}"}
+    assert spawns == [{"cap": proc.Cap(256, 0, group="sessions", kind="job",
+                                       name="pane", waiter=False)}]
+    assert ends == [{"slot": 1, "token": "tok", "reason": "spawn-failed"}]
+    assert registry.read().rows[1].backend.child_proc is None
+    assert capsys.readouterr().err == ""
+
+
+def test_slot_worker_warns_once_and_spawns_uncapped_with_only_swap_set(tmp_path, capsys):
+    record("memory.pane_swap_mib", 128)
+    spawns = []
+    child = _ExitedChild(0)
+
+    def spawn(argv, *, lifeline, cwd, env):
+        spawns.append((argv, lifeline, cwd, env))
+        return child
+
+    rw = worker.RunWorker(endpoint="job-cap", server_id="b1:986@100000", slot=1,
+                          pane_id="20", spawn_fn=spawn)
+    argv, cwd, env = [sys.executable], str(tmp_path), {"PATH": ""}
+    assert rw._spawn_slot(argv, cwd, env) == (child, None)
+    assert spawns == [(argv, "watch", cwd, env)]
+    assert capsys.readouterr().err.splitlines() == [
+        "moxi-slots-run: Windows slot runs ignore memory.pane_swap_mib. "
+        "Set memory.pane_max_mib to limit this slot's memory."
+    ]
 
 
 def test_slot_worker_requires_a_memory_figure_when_the_policy_is_on(tmp_path):
@@ -1808,4 +1929,6 @@ def test_the_pane_cap_still_refuses_detached_wezterm_jobs_before_any_tab_or_toke
     # With the pane cap off and none required, a launch's argv is left as it is.
     config.set_value("moxi", "memory_cap.required", value=False, by="test")
     argv = [sys.executable, "-c", "pass"]
+    assert worker._pane_argv(argv, {"PATH": os.environ.get("PATH", "")}, os.getcwd()) == argv
+    record("memory.pane_max_mib", 256)
     assert worker._pane_argv(argv, {"PATH": os.environ.get("PATH", "")}, os.getcwd()) == argv
