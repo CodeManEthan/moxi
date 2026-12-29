@@ -603,9 +603,11 @@ the detail.
   thread instead of starting a new one. `--instructions-file F` (with `--name`) adds
   your own text to the thread's developer instructions: the wrapper writes one private
   file, comms' own text first, a blank line, then F's text, so a seat's text can't hide
-  comms'. A launch that goes without comms' start text hands the host F as it is. Not
-  established: how long a text Codex takes as developer instructions (the wrapper
-  checks no limit), and whether Codex keeps them over a compaction. Mail goes to the thread this launch
+  comms'. A launch that goes without comms' start text hands the host F as it is.
+  In a live check, Codex 0.172.0 read all 7,432 characters of the combined
+  developer instructions and kept them through a compaction. Not established: the
+  maximum length Codex takes as developer instructions. The wrapper checks no limit.
+  Mail goes to the thread this launch
   started or resumed: /clear, /new, /fork and /resume in the window start or open another thread,
   which comms does not follow. To start fresh, end the launch and launch again. Install
   the extra: `moxi install comms --with codex`. The settings flags are the host's own

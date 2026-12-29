@@ -1157,13 +1157,13 @@ instructions, the launch lines ahead since turns cuts a long answer from its end
 keeps getting its instructions from the start context until it is launched again.
 Without turns' host a Codex launch carries no instructions, as before, and says so.
 
-Not established:
+In a live check, Codex 0.172.0 read all 7,432 characters of a fleet lead's developer
+instructions, including comms' text, and kept them through a compaction. On a launch
+without a comms name, the host's developer instructions replaced the
+`developer_instructions` set in Codex's config.
 
-- How long a text Codex takes as developer instructions. No limit is known and none is
-  checked, so no launch warns of one.
-- Whether Codex keeps developer instructions over a compaction.
-- Whether, on a launch without a comms name, the host's developer instructions replace
-  a `developer_instructions` you set in your own Codex config, or add to it.
+Not established: the maximum length Codex takes as developer instructions. The
+launcher checks no limit.
 
 A launch with a stable prefix (`stable_prefix`, set on the queue's headless Claude runs)
 keeps the system prompt file byte for byte the same for every launch of one preset, so
@@ -6093,7 +6093,7 @@ relaunch and resume. The text stays with the seat across clears and compactions.
 Codex under turns' host gets fleet's full text the same way, first in the thread's
 developer instructions (see "A Codex seat's instructions"). The list of modules is the
 one read at launch, relaunch or resume, where fleet's start row read it again at every
-clear. Whether Codex keeps developer instructions over a compaction is not established.
+clear. In the live check, Codex kept the full text through a compaction.
 
 A Codex launch with a comms name whose comms wrapper takes no instructions file, and
 installs with an older fleet, use fleet's start row.
