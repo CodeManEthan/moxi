@@ -21,4 +21,4 @@ def test_tracker_needs_only_the_core():
     found = modules.load("tracker")
     assert found.cli == "moxi_tracker.cli:main"
     assert found.state == "present"
-    assert set(found.optional) == {"launcher"}
+    assert set(found.optional) == {"launcher", "tunnel"}

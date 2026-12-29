@@ -2,6 +2,10 @@
 
 CLI = "moxi_tracker.cli:main"
 CONFIG_FENCE = "moxi_tracker.settings:person_only"
+#: The door, behind its switch: it runs only while `door.enabled` is on.
+DAEMONS = {"door": {"command": "moxi-tracker-door",
+                    "doc": "the door that takes in reports from your phone",
+                    "switch": "door.enabled"}}
 DOCTOR = "moxi_tracker.doctor:rows"
 INTERNAL_ENV = {
     "MOXI_COMMS_NAME": "comms stamp: the agent identity carried by a launch",
@@ -11,9 +15,11 @@ INTERNAL_ENV = {
 }
 OPTIONAL = {
     "launcher": "Names the launch that added a report and carries requests for your "
-                "approval to remove reports and places. Without launcher, reports use "
+                "approval to remove reports and places and to change keys. Without launcher, reports use "
                 "the agent identity stamp or launch request, and you remove them from "
                 "your own terminal.",
+    "tunnel": "Gives the door an address your phone can reach away from home, on your "
+              "private network or on the internet.",
 }
 SESSION_ENV = {
     "MOXI_TRACKER_ACCESS": "launcher stamp: whether this launch may use the tracker",
