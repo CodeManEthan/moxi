@@ -890,6 +890,9 @@ sign-in page so before any tap: `POST /api/signin/begin` answers `"ended": "remo
 a request whose cookie names one of them. A session that ended another way, by its age,
 a sign-out, a changed address or a new pairing under the same name, gets `"ended": null`.
 
+A signed-in phone reads the name it was paired under from `GET /gw/phone`, which answers
+`{"name"}` for the device of the session that asks, and a 403 once that device is revoked.
+
 `gateway.enabled` turns the gateway on. While it is on, the shell starts at login on systemd
 and launchd (on macOS from the next login) and is restarted after a crash; on Windows the
 shell's logon task starts it at every logon either way. Changing it never restarts a running

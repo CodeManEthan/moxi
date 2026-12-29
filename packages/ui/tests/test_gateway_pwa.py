@@ -123,9 +123,11 @@ def test_only_one_mark_of_1_on_a_get_makes_a_navigation(tmp_path: Path) -> None:
 
 
 #: Every kind of path a marked GET could try for: a module's route and file, the push
-#: stream, the act paths, the shell's files and routes, sign-out, the PWA's files.
+#: stream, the act paths, the phone's name, the shell's files and routes, sign-out, the
+#: PWA's files.
 _MARKED_PATHS = ("/m/fixture/api/rows?x=1", "/m/ui/api/push", "/gw/act/prepare",
-                 "/gw/act/commit", "/gw/act/state?act=x", "/m/ui/client.js", "/m/ui/theme.css",
+                 "/gw/act/commit", "/gw/act/state?act=x", "/gw/phone", "/m/ui/client.js",
+                 "/m/ui/theme.css",
                  "/m/fixture/page.js", "/m/ui/api/devices", "/api/signout",
                  "/m/ui/api/modules", "/manifest.webmanifest", "/offline", "/sw.js",
                  "/nosuch")

@@ -15,10 +15,13 @@
   3. the PWA's files (`/manifest.webmanifest`, `/sw.js`, `/offline` and its script, the
      icons);
   4. the act paths (`/gw/act/...`), present in the table only while the acts mount;
-  5. the push channel, in its gateway form;
-  6. `/m/ui/<file>`: the shell's own files; `/m/ui/<route>`: the shell's own page, in
+  5. `GET /gw/phone`: `{"name"}`, the name of the device whose session asks, or a 403
+     when the device file no longer holds it. A read of the router's own, in the table
+     whether or not the acts mount, so it needs the cookie and the key;
+  6. the push channel, in its gateway form;
+  7. `/m/ui/<file>`: the shell's own files; `/m/ui/<route>`: the shell's own page, in
      process, redacted;
-  7. `/m/<module>/<file>`: the module's file as sent; `/m/<module>/<route>`: the module's
+  8. `/m/<module>/<file>`: the module's file as sent; `/m/<module>/<route>`: the module's
      read by proxy, redacted.
 
 Every answer the router builds carries the gateway's policy. A module's answer keeps the
@@ -27,6 +30,7 @@ headers its server set; a refusal the check made before the router keeps loopbac
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
@@ -49,7 +53,8 @@ from .mount import Mount
 from .shapes import BODY_LIMIT, redact, refusals, route_of
 from .shapes import table as gateway_table
 
-__all__ = ["ERROR_SHAPE", "GATE_CODES", "ICONS", "PWA_FILES", "STRIPPED", "GatewayRouter",
+__all__ = ["ERROR_SHAPE", "GATE_CODES", "ICONS", "PHONE_PATH", "PWA_FILES", "STRIPPED",
+           "GatewayRouter",
            "document", "mark", "strip", "watch"]
 
 _log = logging.getLogger("moxi.ui.gateway")
@@ -64,6 +69,8 @@ PWA_FILES = {
     "/icon-192.png": ("icon-192.png", "image/png"),
     "/icon-512.png": ("icon-512.png", "image/png"),
 }
+#: The read that names the device whose session asks.
+PHONE_PATH = "/gw/phone"
 #: The icons, which the browser fetches for the manifest before any sign-in.
 ICONS = frozenset({"/icon-192.png", "/icon-512.png"})
 #: The proxy's own error answers, `{"error", "module", "exit", "log"}`, `log` a path.
@@ -277,9 +284,10 @@ class GatewayRouter:
 
     def entries(self, mount: Mount) -> list[tuple[str, str, str]]:
         """The gateway's own entries for `mount`: the push and worker paths, the PWA's
-        files, and the act paths while the acts mount."""
+        files, the phone's name, and the act paths while the acts mount."""
         own = [("GET", PUSH_PATH, "builtin"), ("GET", WORKER_PATH, "builtin"),
-               *(("GET", path, "asset") for path in PWA_FILES)]
+               *(("GET", path, "asset") for path in PWA_FILES),
+               ("GET", PHONE_PATH, "read")]
         return [*own, *ACT_PATHS] if mount.mounted else own
 
     def build(self, mount: Mount) -> Table:
@@ -318,6 +326,9 @@ class GatewayRouter:
                 _note(scope)["refusal"] = code
             await _send(send, answer)
             return
+        if raw == PHONE_PATH:
+            await _send(send, await asyncio.to_thread(self._phone, admitted.get()))
+            return
         if raw == PUSH_PATH:
             if self._push is None:
                 await _send(send, _empty(404))
@@ -346,6 +357,15 @@ class GatewayRouter:
         if answer[0] >= 500 and answer[0] != 503:
             _note(scope)["refusal"] = "upstream"
         await _send(send, answer)
+
+    def _phone(self, id_hash: str | None) -> Static:
+        """The name of the device whose session is `id_hash`, or a 403 when the session or
+        its device is gone. Blocking: it reads the device file."""
+        device_id = self.phone.device_of(id_hash)
+        device = self.phone.devices.get(device_id) if device_id is not None else None
+        if device is None:
+            return _empty(403)
+        return _json(200, {"name": device.name})
 
     def _file(self, spec: tuple[str, str], *, extra: Iterable[tuple[str, str]] = (),
               cache: str | None = None) -> Static:

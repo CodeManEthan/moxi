@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The gateway answers `GET /gw/phone` with `{"name"}`, the name the phone whose session
+  asks was paired under. It needs the cookie and the key, whether or not the phone's
+  acts are mounted, and is a 403 once the device is revoked. The desk has no such path.
 - The gateway's `POST /api/signin/begin` answers `ended` beside `options`: `"removed"`
   when the request's cookie names a session that ended because its phone was revoked,
   else null. The shell keeps that in memory only, so after a restart a revoked phone
