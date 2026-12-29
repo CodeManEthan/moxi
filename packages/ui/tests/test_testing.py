@@ -1536,8 +1536,10 @@ class _FrameLatePage:
     and closes it for a narrow one only at its next frame: a frame passes on a two-frame
     wait or on any other read of the page, never between a resize and a band read."""
 
-    def __init__(self, width: int) -> None:
+    def __init__(self, width: int, *, miss_first_press: bool = False) -> None:
         self.open, self.coming = width > 720, None
+        self.miss_first_press = miss_first_press
+        self.presses = 0
 
     def _frame(self) -> None:
         if self.coming is not None:
@@ -1561,13 +1563,26 @@ class _FrameLatePage:
 
         class Located:
             def click(self) -> None:
-                page.open = not page.open
+                page.presses += 1
+                if page.presses != 1 or not page.miss_first_press:
+                    page.open = not page.open
 
             def wait_for(self, *, state: str) -> None:
                 page._frame()
                 assert page.open == (state == "visible"), (selector, state)
 
         return Located()
+
+
+@pytest.mark.parametrize("show", [False, True])
+@pytest.mark.parametrize(("miss_first_press", "presses"), [(False, 1), (True, 2)])
+def test_flip_band_presses_again_only_when_the_first_press_misses(show, miss_first_press, presses):
+    from moxi_ui.testing.browser import _flip_band
+
+    page = _FrameLatePage(390 if show else 1280, miss_first_press=miss_first_press)
+    _flip_band(page, show=show)
+    assert page.open is show
+    assert page.presses == presses
 
 
 @pytest.mark.parametrize("toggle_band", [True, False])
@@ -1764,28 +1779,52 @@ import time
 
 import pytest
 
-READ = ("() => ({now: Date.now(), dark: matchMedia('(prefers-color-scheme: dark)').matches, "
+READ = ("() => ({now: Date.now(), boot: window.renderBootAt, "
+        "dark: matchMedia('(prefers-color-scheme: dark)').matches, "
         "ratio: devicePixelRatio, width: innerWidth, height: innerHeight})")
+
+@pytest.fixture
+def ui_contexts(ui_contexts):
+    def open_context(*args, **kwargs):
+        context = ui_contexts(*args, **kwargs)
+        context.pages[0].add_init_script(
+            "addEventListener('DOMContentLoaded', () => { window.renderBootAt = Date.now(); })"
+        )
+        return context
+
+    return open_context
 
 @pytest.mark.render
 def test_the_fixture_page(ui_page, ui_render, monkeypatch):
+    from moxi_ui import testing
     from moxi_ui.testing import browser
 
     shoot, seen = browser.shoot_page, []
+    open_settled, landings = testing._open_settled, []
+
+    def landing(page, path):
+        if path == testing.LANDING_PATH:
+            landings.append(page)
+        return open_settled(page, path)
 
     def reading(page, **kwargs):
         assert kwargs["require_stable"] is True
         seen.append((kwargs["theme"], page.evaluate(READ)))
         return shoot(page, **kwargs)
 
+    monkeypatch.setattr(testing, "_open_settled", landing)
     monkeypatch.setattr(browser, "shoot_page", reading)
     record = ui_render(ui_page, module="fixture")
     assert record["page"] == "fixture"
     assert [(theme, read["width"], read["height"]) for theme, read in seen] == [
         ("light", 390, 844), ("light", 1280, 900), ("dark", 1280, 900)], seen
+    assert len({page.context for page in landings}) == 3
+    loads_per_context = 1 if ui_page.context.browser.browser_type.name == "chromium" else 2
+    assert len(landings) == 3 * loads_per_context
     clock_ms = calendar.timegm(time.strptime(record["clock_at"], "%Y-%m-%dT%H:%M:%SZ")) * 1000
     for theme, read in seen:
         assert read["now"] == clock_ms, ("clock", theme, read)
+        assert read["boot"] == clock_ms, ("boot clock", theme, read)
         assert read["dark"] == (theme == "dark"), ("scheme", theme, read)
         assert read["ratio"] == 1, ("ratio", theme, read)
 

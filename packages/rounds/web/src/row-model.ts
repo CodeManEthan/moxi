@@ -1,11 +1,7 @@
-// The row's reading of a round, the same however its fan-out is drawn: the round split
-// into its design, its builds and its close; one status per build with its words; where
-// each build came from; which builds started together; the versions that handed builds
-// off; and the header's summary in words. Everything here is read from what the board
-// serves; nothing parses rounds' words.
+// Split the board's round into its own steps, builds and close, with the status and
+// commission waits of each build.
 
 import type { Cell, Column, Line as FeedLine, Round as FeedRound } from "./feed.ts";
-import { ageWord, type Lengths } from "./model.ts";
 
 /** A wait of a stage's commission, as `moxi rounds next` gives it: where it comes from
  * (`kind`: `repo`, `frozen`, `moved`, `verified`, `question`, `after`, `need`,
@@ -59,9 +55,6 @@ export type Status = (typeof STATUSES)[number];
 
 /** The wait kinds that only the operator lifts, so a build with one is held. */
 const HOLDING = new Set(["question", "need-gone"]);
-
-/** Builds commissioned within this long of the one before them started together. */
-export const TOGETHER_MS = 20 * 60 * 1000;
 
 export interface Here { column: string; cell: Cell }
 
@@ -199,109 +192,4 @@ export function splitRound(round: Round, columns: readonly Column[]): Split {
 /** Whether the build is active: failed or in flight, so its lane always shows. */
 export function isActive(build: Build): boolean {
   return build.status === FAILED || build.status === IN_FLIGHT;
-}
-
-/** Whether the round has a design lane: its flow has a `design` step. */
-export function hasDesignLane(split: Split): boolean {
-  return split.design.has("design");
-}
-
-/** Where a build came from: a build of its `after`, a frozen version, or the round's
- * start. */
-export type Branch =
-  | { kind: "build"; id: string }
-  | { kind: "version"; n: number }
-  | { kind: "start"; at: string | null };
-
-function versionAt(round: Round, at: string): number | null {
-  const time = Date.parse(at);
-  let found: number | null = null;
-  for (const one of round.versions ?? []) {
-    if (one.at && Date.parse(one.at) <= time) found = one.n;
-  }
-  return found;
-}
-
-/** The one thing a build is drawn coming from, the first that fits: of its `after`
- * builds not finished, the last listed that no other of them waits for, directly or
- * through others; else, all finished, the one whose finish landed last; else the
- * newest version frozen by its commission (the current one for a build not started);
- * else the round's start. */
-export function branchPoint(build: Build, split: Split, round: Round): Branch {
-  const byId = new Map(split.builds.map((one) => [one.id, one]));
-  const after = (build.line.after ?? []).filter((id) => byId.has(id));
-  const open = after.filter((id) => byId.get(id)!.status !== LANDED);
-  if (open.length) {
-    const reaches = (from: string, to: string, seen = new Set<string>()): boolean => {
-      if (seen.has(from)) return false;
-      seen.add(from);
-      const next = byId.get(from)?.line.after ?? [];
-      return next.includes(to) || next.some((id) => reaches(id, to, seen));
-    };
-    const kept = open.filter((id) => !open.some((other) => other !== id && reaches(other, id)));
-    return { kind: "build", id: kept[kept.length - 1] };
-  }
-  if (after.length) {
-    const landedAt = (id: string) => Date.parse(byId.get(id)!.cells.get("finish")?.done_at ?? "") || 0;
-    const last = after.reduce((best, id) => (landedAt(id) >= landedAt(best) ? id : best));
-    return { kind: "build", id: last };
-  }
-  const versions = round.versions ?? [];
-  if (versions.length) {
-    const n = build.started ? versionAt(round, build.started) : versions[versions.length - 1].n;
-    if (n !== null) return { kind: "version", n };
-  }
-  return { kind: "start", at: round.opened_at ?? null };
-}
-
-/** The groups of builds that started together: in commission order, a build
- * commissioned within `TOGETHER_MS` of the one before it joins that one's group. Only
- * groups of two or more, each in commission order. */
-export function startedTogether(split: Split): Build[][] {
-  const started = split.builds.filter((one) => one.started && !Number.isNaN(Date.parse(one.started)))
-    .sort((a, b) => Date.parse(a.started!) - Date.parse(b.started!));
-  const groups: Build[][] = [];
-  let previous: Build | null = null;
-  for (const one of started) {
-    if (previous && Date.parse(one.started!) - Date.parse(previous.started!) <= TOGETHER_MS) {
-      groups[groups.length - 1].push(one);
-    } else {
-      groups.push([one]);
-    }
-    previous = one;
-  }
-  return groups.filter((group) => group.length > 1);
-}
-
-/** The versions that handed builds off, each with the builds it handed off by id: a
- * started build hands off from the version current at its commission. */
-export function handOffs(split: Split, round: Round): Map<number, string[]> {
-  const found = new Map<number, string[]>();
-  for (const one of split.builds) {
-    if (!one.started) continue;
-    const n = versionAt(round, one.started);
-    if (n === null) continue;
-    found.set(n, [...(found.get(n) ?? []), one.id]);
-  }
-  return new Map([...found.entries()].sort((a, b) => a[0] - b[0]));
-}
-
-/** Each status's word in the header's summary, in the summary's order. */
-export const SUMMARY_WORDS: readonly [Status, string][] = [
-  [IN_FLIGHT, "building"], [FAILED, "failed"], [LANDED, "landed"], [NEXT, "next"],
-  [WAITS, "waiting"], [HELD, "held"], [CHILD, "in child rounds"],
-];
-
-/** The header's formation summary, a part each: the design's version where one is
- * frozen, a count per status with builds, and how long the round has been open. */
-export function summary(round: Round, split: Split, lengths: Lengths): string[] {
-  const parts: string[] = [];
-  if (round.version !== null) parts.push(`design v${round.version}`);
-  for (const [status, word] of SUMMARY_WORDS) {
-    const n = split.builds.filter((one) => one.status === status).length;
-    if (n) parts.push(`${n} ${word}`);
-  }
-  const open = ageWord(round.opened_at, lengths);
-  if (open) parts.push(`open ${open}`);
-  return parts;
 }

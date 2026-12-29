@@ -621,8 +621,11 @@ class Watch:
                     MODULE, f"{len(now)} message(s) wait unsent for a session that asks, "
                     "and no notice of them is known to have reached anyone: "
                     f"{listed_pairs}", key=NOBODY_RECORD,
-                    fix="moxi comms explain NAME MESSAGE-ID says why each waits; comms' "
-                        "connector.identity and policy.queue_owner name who is told")
+                    problem="Messages wait unsent for a session that asks, and "
+                            "nobody was told of them",
+                    fix_words="Run moxi comms explain NAME MESSAGE-ID to see why "
+                              "each waits; comms' connector.identity and "
+                              "policy.queue_owner name who is told")
             else:
                 moxi_doctor.clear(MODULE, NOBODY_RECORD)
         except Exception:                                      # noqa: BLE001
@@ -660,8 +663,12 @@ def doctor_rows(env=None) -> list:
                            f"message {hand.message_id} was sent into {hand.name}'s terminal "
                            f"{times.moment(hand.sent_at)} and hasn't shown there, and no "
                            "notice of it is known to have reached anyone",
-                           f"moxi comms unseen --send-again {hand.message_id} {hand.name} "
-                           "--as NAME, or --let-go"))
+                           problem="A message sent into a terminal has not shown "
+                                   "there, and nobody was told of it",
+                           fix_words=f"To resend, run moxi comms unseen --send-again "
+                                     f"{hand.message_id} {hand.name} --as NAME, "
+                                     "or end the message with moxi comms unseen --let-go "
+                                     f"{hand.message_id} {hand.name} --as NAME"))
     return out
 
 

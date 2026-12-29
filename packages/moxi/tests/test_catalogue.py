@@ -36,7 +36,7 @@ def test_the_shipped_catalogue_lists_every_first_party_module():
                                "directories", "fleet", "launcher", "loadout", "machines",
                                "memory", "notes", "projects", "publishing", "remote", "repo",
                                "rounds", "secrets", "services", "sessions", "slots",
-                               "statusline", "tunnel", "turns", "ui", "usage"]
+                               "statusline", "tracker", "tunnel", "turns", "ui", "usage"]
     for entry in shipped.entries:
         assert entry.distribution == f"moxi-{entry.name}"
         assert entry.summary and "\n" not in entry.summary

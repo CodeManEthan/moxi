@@ -488,10 +488,33 @@ def test_the_lead_and_the_agents_are_set_added_taken_off_and_cleared(seeded, ui_
     expect(aside.get_by_label("Lead", exact=True)).to_have_value("")
     expect(aside.locator("[data-agent]")).to_have_count(0)
 
-    aside.get_by_label("Lead", exact=True).fill("captain")
     aside.get_by_label("Add an agent by name").fill("deckhand")
-    aside.get_by_role("button", name="Save").click()
+    sets = posts_to(ui_page, "api/set")
+    save = aside.get_by_role("button", name="Save")
+    preview_url = re.compile(r"/m/projects/api/questions\?.*&lead=captain(?:&|$)")
+    held = []
+    # Keep the real preview in flight for the first press, even if the server is fast.
+    ui_page.route(preview_url, lambda route: held.append(route), times=1)
+    with ui_page.expect_request(preview_url):
+        aside.get_by_label("Lead", exact=True).fill("captain")
+        save.click()
+    pending = held[0]
+    preview = pending.fetch()
+    assert preview.ok, preview.status
+    questions = preview.json()["questions"]
+    pending.fulfill(response=preview)
+    if questions:
+        expect(aside.get_by_label(questions[0]["text"], exact=True)).to_be_focused()
+        for question in questions:
+            expect(aside.get_by_label(question["text"], exact=True)).to_have_value(question["suggested"])
+        assert sets == []
+        save.click()
+        expect(aside.locator('[data-line="said"]')).to_have_attribute("data-outcome", "done")
+        aside.get_by_role("button", name="Close", exact=True).click()
     panel_closed(panel)
+    assert len(sets) == 1
+    sent = sets[0].post_data_json
+    assert sent.get("answers", []) == [f"{q['module']}.{q['key']}={q['suggested']}" for q in questions]
     expect(agents_row).to_contain_text("captain leads")
     expect(agents_row).to_contain_text("deckhand also works here")
 

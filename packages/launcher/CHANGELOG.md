@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+- Grok's shell commands use their own folder trust when they start another Grok.
+  If Moxi can't safely merge your shell exclusions for the launch, it says why.
 - Local launches with `writing_skill` ask agents to read the applicable rules before
   saving new drafts, committing, or writing to code sites with `gh` or `glab`.
+- When you add a project with a lead or change its lead, Projects offers to save the
+  lead's context warning and self-restart settings in its seat. A terminal launch
+  that types the lead's name with `--identity` points you to `--seat`.
 - With `lead_fleet` on, Claude Code, Pi, hosted OpenCode, and ACP carry the whole
   fleet lead text with the seat's own instructions. The launcher warns if it has
   no way to deliver the text.
@@ -28,6 +33,8 @@
   the queue when the memory gate is on.
 - Show which launches and queue jobs ended at a memory limit, and list up to three
   recent processes killed at a launch's own limit.
+- The `moxi-handoff` skill tells agents to register background programs with Moxi
+  services if they should keep running after a relaunch.
 - Start text and the start count show only the seat's own waiting handoff.
 - Approved agents can load a writing skill at startup with `writing_skill` in a preset
   or `--writing-skill` on a local launch. Launches and previews report delivery limits

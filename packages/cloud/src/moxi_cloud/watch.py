@@ -4,18 +4,19 @@ folder, on a branch `notes-cloud/<id>` of the export.
 It runs only in a cloud session. Every pass takes one look at each clone (`notesedits`),
 whatever branch the clone is on and whoever commits there, and brings what the session wrote
 into a work tree of the watcher's own (`notestree`). Repo's committer commits and pushes from
-that tree. The clone's files, index, branch and HEAD are never changed, and the branch holds
-only the watcher's own commits.
+that tree. The clone keeps its files, index, branch and HEAD. The watcher registers the
+notes push gate through repo in the clone's shared local config or hooks directory.
 
 Each linked work tree an agent makes of a clone is a clone of its own here, with its own id,
 tree and branch. The tree of a clone that is gone is retired: what it holds is still pushed,
 except deletions not yet committed, which are given back, because the removal may have made
 them. It goes once all of it is pushed.
 
-The committer's prepare step drops a staged blob holding a credential its tip copy (at the
-remote-tracking default branch) does not hold. A push that failed is tried again by a later
-pass, with or without a new change: repo's committer keeps the time between tries, and only
-the last pass at a stop goes ahead of it.
+The committer's prepare step holds a note with a credential in its text or new name. The
+shared allowance can clear a text finding already present in any note at the cached default
+tip when origin has a single matching fetch and push address. A push that failed is tried
+again by a later pass, with or without a new change. Repo's committer keeps the time between
+tries, and only the last pass at a stop goes ahead of it.
 
 The state file is written after the tree. A pass cut off between the two is taken again and
 ends at the same notes.
@@ -38,7 +39,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import git, notesedits, notessession, notestree, session
+from . import git, notesedits, notesgate, notessession, notestree, session
 from .notestree import BRANCH_PREFIX
 
 SPEC_PREFIX = "cloud/notes-watch."
@@ -187,23 +188,6 @@ def _record_default(clone: str) -> str | None:
     return None if wrote.ok else f"its default branch can't be recorded ({wrote.line()})"
 
 
-def _tip_text(clone: str, path: str) -> str | None:
-    """The tip copy: the file at `path` on the remote-tracking default branch or, for a
-    second copy the branch doesn't have, the file it is a copy of. None both when there is
-    no such file and when git can't say: without a tip copy the scan allows nothing, so
-    None can only hold a file back."""
-    ref = _default_ref(clone)
-    if not ref:
-        return None
-    for each in dict.fromkeys((path, notesedits.copied_from(path))):
-        ran = git.run(["show", f"{ref}:{each}", "--"], cwd=clone)
-        if ran.ok:
-            return ran.answer.shown
-        if not ran.answered:
-            return None
-    return None
-
-
 def _repo_api():
     from moxi import modules
     found = modules.load("repo", interface=1)
@@ -217,7 +201,7 @@ def _secrets_api():
 
 
 def prepare(ctx):
-    """Repo committer prepare: drop a staged blob with a new credential finding."""
+    """Drop a staged note with a credential in its new name or an unallowed finding."""
     repo_api = _repo_api()
     if repo_api is None:
         # No Prepared available without repo; refuse by raising, which the
@@ -227,51 +211,74 @@ def prepare(ctx):
     secrets_api = _secrets_api()
     if secrets_api is None:
         return prepared_cls(refuse="secrets can't be loaded: the watcher never pushes unscanned")
-    allowlist_cls, scan = secrets_api.Allowlist, secrets_api.scan
     drop = []
     clone = str(ctx.root)
+    allow = notesgate.Allowance(clone, secrets_api, repo_api, ctx.git)
     for change in ctx.changes:
         if not change.blob or not change.path.startswith("notes/"):
             if change.path != "notes" and not change.path.startswith("notes/"):
                 drop.append((change.path, "cloud/not-notes"))
             continue
         # The staged text. Whatever keeps git from giving it, the file wasn't scanned.
-        staged = git.run(["cat-file", "-p", change.blob], cwd=clone)
-        if not staged.ok:
-            drop.append((change.path, "credentials/unscanned"))
-            continue
-        text = staged.answer.shown
-        tip = _tip_text(clone, change.path)
-        allow = None
-        if tip is not None:
-            try:
-                tip_hits = scan(tip, ("credentials",), path=change.path)
-                lines = []
-                for hit in tip_hits:
-                    fp = hit.fingerprint.removeprefix("sha256:")
-                    lines.append(f"{change.path}\tcredentials/{hit.rule}\tsha256:{fp}\t2026-01-01\ttip copy")
-                allow = allowlist_cls.from_text("\n".join(lines) + ("\n" if lines else ""))
-            except Exception:  # noqa: BLE001 -- can't build allowance: hold the file
-                drop.append((change.path, "credentials/unscanned"))
-                continue
-        try:
-            hits = scan(text, ("credentials",), path=change.path, allow=allow)
-        except Exception:  # noqa: BLE001
-            drop.append((change.path, "credentials/unscanned"))
-            continue
-        if hits:
-            drop.append((change.path, f"credentials/{hits[0].rule}"))
+        if why := _hold_note(clone, change, secrets_api, allow):
+            drop.append((change.path, why))
     return prepared_cls(drop=tuple(drop))
+
+
+def _hold_note(clone, change, secrets, allow: notesgate.Allowance) -> str | None:
+    if change.status in ("A", "R", "C"):
+        try:
+            names = notesgate.credential_matches(secrets, change.path, "@path")
+        except notesgate._ScanUnavailable:
+            return "credentials/name/unscanned"
+        if names:
+            return f"credentials/name/{names[0][0].rule}"
+    staged = git.run(["--no-replace-objects", "cat-file", "-p", change.blob], cwd=clone)
+    if not staged.ok:
+        return "credentials/unscanned"
+    try:
+        matches = notesgate.credential_matches(secrets, staged.answer.text, change.path)
+        hits = allow.remaining(change.path, matches)
+    except (notesgate._ScanUnavailable, OSError):
+        return "credentials/unscanned"
+    return f"credentials/{hits[0].rule}" if hits else None
+
+
+def _name_has_finding(path: str) -> bool:
+    """Whether the row gives a number for a held note's path: the scan finds a credential in
+    it, or can't tell."""
+    secrets = _secrets_api()
+    try:
+        return secrets is None or bool(notesgate.credential_matches(secrets, path, "@path"))
+    except notesgate._ScanUnavailable:
+        return True
 
 
 def _has_foreign_commit(tree: notestree.Tree) -> bool:
     """True when the tree's branch holds a commit since its base that the watcher didn't
     both author and commit, or git can't say: it would be pushed unscanned. Each email is
     printed in `<>`, so an empty one is still a line."""
-    ran = git.run(["log", "--format=<%ae>%n<%ce>", f"{tree.base}..refs/heads/{tree.branch}",
-                   "--"], cwd=tree.path)
-    own = f"<{_author(tree)[1]}>"
-    return not ran.ok or any(line != own for line in ran.out.splitlines())
+    return _watcher_commits(tree, f"refs/heads/{tree.branch}") is None
+
+
+def _watcher_commits(tree: notestree.Tree, tip: str) -> set[str] | None:
+    """Commit ids from the tree's base to tip when the watcher made all of them."""
+    ancestor = git.run(["--no-replace-objects", "merge-base", "--is-ancestor", tree.base, tip],
+                       cwd=tree.path)
+    if not ancestor.ok:
+        return None
+    ran = git.run(["--no-replace-objects", "log", "--format=%H <%ae> <%ce>",
+                   f"{tree.base}..{tip}", "--"], cwd=tree.path)
+    if not ran.ok:
+        return None
+    author = _author(tree)[1]
+    own = set()
+    for line in ran.out.splitlines():
+        oid, _, emails = line.partition(" ")
+        if emails != f"<{author}> <{author}>":
+            return None
+        own.add(oid)
+    return own
 
 
 def _author(tree: notestree.Tree) -> tuple[str, str]:
@@ -418,7 +425,8 @@ def _work_trees(path: str) -> list[str]:
 #   changed_at, unsaved_since, at_once   when the tree changed last, when first since the
 #                       last commit, and that the change came from the clone's log
 #   deletions           the notes deleted in the tree and not committed: the text and when
-#   held, held_at       the files the scan or the committer left out, and when
+#   held, held_at       the files the scan or the committer left out, and when; `hide_name`
+#                       is set on one whose path has a finding
 #   waiting             the notes whose text isn't pushed: since when, and the pushed text
 #   looked_at, look_why the last look that counted, and why the latest one didn't
 #   unmerged, not_carried, ignored, left_lock, no_log   what the last look that counted met
@@ -643,8 +651,8 @@ def _run_committer(info: dict, tree: notestree.Tree, *, commit: bool, push: bool
         info["reason"] = f"the commit failed: {exc}"
         return None
     if commit and result.status in ("committed", "clean"):
-        info["held"] = [{"path": path, "rule": why, "text": unsaved.get(path)}
-                        for path, why in result.left]
+        info["held"] = [{"path": path, "rule": why, "text": unsaved.get(path),
+                         "hide_name": _name_has_finding(path)} for path, why in result.left]
         info["held_at"] = time.time()
     if result.status not in ("committed", "clean", "throttled"):
         info["reason"] = f"the commit failed: {result.detail or result.status}"
@@ -670,6 +678,9 @@ def _retire(env, state: dict, key: str) -> None:
     tree that went with the clone leaves a row only when something in it wasn't pushed.
     When the tree can't be read or written it raises, and the row stays as it is."""
     info = state["clones"][key]
+    common_dir = (info.get("push_gate") or {}).get("common_dir")
+    if common_dir and (repo := _repo_api()) is not None:
+        notesgate.forget_gone(common_dir, repo)
     tree = notestree.find(_tree_path(env, info)) if info.get("id") else None
     if tree is not None:
         reader = notesedits.Clone(tree.path)
@@ -767,10 +778,26 @@ def _has_lock(info: dict) -> bool:
 
 
 def _pass_clone(env, state: dict, key: str, item: _Item, *, look: bool, wait_s: float,
-                **how) -> None:
-    """One clone's part of a pass: with `look`, a look at it, tried again for `wait_s` while
-    none counts; then its tree is saved."""
+                last: bool, **how) -> None:
+    """Check the clone's gate when due, then find its default branch and save its tree.
+
+    With `look`, retry a look that doesn't count for up to `wait_s`. The last pass skips
+    registration.
+    """
     info = state["clones"][key]
+    gate = info.get("push_gate") or {}
+    now = time.time()
+    if not last and (not gate or not 0 <= now - gate["at"] < PUSH_RETRY_S):
+        repo = _repo_api()
+        if repo is None:
+            lines, common_dir = ["moxi-repo can't load. Update it to check pushes."], None
+        else:
+            lines, common_dir = notesgate.registration(info["path"], repo)
+        if _secrets_api() is None:
+            lines.append("Install moxi-secrets here so the watcher can save notes "
+                         "and the push gate can check this clone.")
+        info["push_gate"] = {"at": now, "lines": lines,
+                             "common_dir": common_dir or gate.get("common_dir")}
     default_ref = _known_default(info["path"], info)
     if default_ref is None:
         return
@@ -813,7 +840,8 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     With `settle`, as the loop runs it, a tree that hasn't held still is left for a later
     pass, and so is a clone whose look doesn't count. The `last` pass, at a stop, commits every
     tree before it pushes any, and then tries each push once, however short ago one failed.
-    A clone that may hold the others up goes after them."""
+    A clone that may hold the others up goes after them, and so does a first push to an
+    address that answers no read."""
     from moxi import modules
     state = read_state(env)
     state.setdefault("since", _now_stamp())
@@ -824,7 +852,7 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     if not modules.available("repo"):
         missing = "repo is not installed"
     elif not modules.available("secrets"):
-        missing = "secrets is not installed"
+        missing = "secrets is not installed, so pushes from watched clones can't be checked"
     if missing:
         state["off_reason"] = missing
         state["watching"] = 0
@@ -854,25 +882,27 @@ def one_pass(env=None, cwd=None, *, settle: bool = False, starter: str = "watch"
     state["watching"] = len(present)
     keys = [("clones", key) for key in state["clones"] if key not in kept] + [
         ("retired", key) for key in state["retired"]]
-    # In the last pass every tree is committed before a push can hang.
-    for commit, push in ((True, False), (False, True)) if last else ((True, True),):
-        if last:
-            keys.sort(key=lambda row: _may_hold_up(state, *row))
-        how = {"commit": commit, "push": push, "settle": settle,
-               "push_retry_s": 0 if last else PUSH_RETRY_S}
-        for kind, key in keys:
-            info = state[kind].get(key)
-            if info is None:
-                continue
-            try:
-                if kind == "clones":
-                    _pass_clone(env, state, key, items[key], look=commit,
-                                wait_s=0 if settle else LAST_LOOK_S, **how)
-                else:
-                    _save_retired(env, state, key, **how)
-            except _CANT_SAY as exc:
-                state[kind].get(key, info)["reason"] = str(exc)
-            _write_state(env, state)
+    with notesgate.last_pass_marked(last=last):
+        # In the last pass every tree is committed before a push can hang.
+        for commit, push in ((True, False), (False, True)) if last else ((True, True),):
+            if last:
+                silent = _silent_first_pushes(env, state, keys) if push else set()
+                keys.sort(key=lambda row: (row in silent, *_may_hold_up(state, *row)))
+            how = {"commit": commit, "push": push, "settle": settle,
+                   "push_retry_s": 0 if last else PUSH_RETRY_S}
+            for kind, key in keys:
+                info = state[kind].get(key)
+                if info is None:
+                    continue
+                try:
+                    if kind == "clones":
+                        _pass_clone(env, state, key, items[key], look=commit,
+                                    wait_s=0 if settle else LAST_LOOK_S, last=last, **how)
+                    else:
+                        _save_retired(env, state, key, **how)
+                except _CANT_SAY as exc:
+                    state[kind].get(key, info)["reason"] = str(exc)
+                _write_state(env, state)
     state["passed_at"] = time.time()
     _write_state(env, state)
     return state
@@ -885,6 +915,27 @@ def _may_hold_up(state: dict, kind: str, key: str) -> tuple[bool, bool, bool]:
     info = state[kind].get(key) or {}
     return (kind == "clones" and _has_lock(info),
             _recorded_default(info.get("path", ".")) is None, "push_error" in info)
+
+
+def _silent_first_pushes(env, state: dict, keys: list[tuple[str, str]]) -> set:
+    """Those of `keys` whose branch goes to its remote for the first time while origin
+    answers no read. The push gate and repo's committer both ask origin about such a push,
+    so it takes long to fail. Each origin is asked once, and none for a push that is alone."""
+    waiting = [(kind, key, info) for kind, key in keys if (info := state[kind].get(key))
+               and info.get("id") and info.get("waiting") and not info.get("lost")]
+    silent, answers = set(), {}
+    for kind, key, info in waiting if len(waiting) > 1 else ():
+        tree_path = _tree_path(env, info)
+        branch = BRANCH_PREFIX + info["id"]
+        if info.get("pushed_tip") or _tip(tree_path, f"refs/remotes/origin/{branch}"):
+            continue
+        address = git.origin(tree_path)
+        if address not in answers:
+            answers[address] = git.run(["ls-remote", "--heads", "origin", branch], cwd=tree_path,
+                                       timeout_s=notesgate.LAST_PASS_ASK_S).ok
+        if not answers[address]:
+            silent.add((kind, key))
+    return silent
 
 
 def _stop_pass(env, starter: str, cwd: str | None = None) -> None:
@@ -1082,9 +1133,10 @@ def report(env=None) -> list[Said]:
             out.append(Said(f"{info['path']}: {info['reason']}",
                             warns=bool(info.get("unsaved"))))
         for info in state["clones"].values():
-            out += _of_row(info) + _of_clone(info)
+            out += _hide_held_names(info, _of_row(info) + _of_clone(info))
         for info in state["retired"].values():
-            out += _of_retired(info) + _of_row(info)
+            kept = _tree_path(env, info)
+            out += _hide_held_names(info, _of_retired(info) + _of_row(info, kept))
     return [*out, _of_hook(read_hook(env))]
 
 
@@ -1106,14 +1158,31 @@ def _running(state: dict) -> list[Said]:
     return out
 
 
-def _of_row(info: dict) -> list[Said]:
-    """What keeps the notes of a clone or of a gone one's tree from being saved."""
+def _of_row(info: dict, kept: Path | None = None) -> list[Said]:
+    """What keeps the notes of a clone or of a gone one's tree from being saved. `kept` is
+    that tree, where the clone is gone."""
     path, held = info["path"], info.get("held") or []
-    out = [Said(f"{path}: {row['path']} is held, not saved ({row['rule']})", warns=True)
-           for row in held]
+    out = []
+    for row in held:
+        reason = row["rule"]
+        if reason.startswith(_HELD_NAME):
+            rule = reason.removeprefix(_HELD_NAME)
+            out.append(Said(f"{path}: a note whose name has a finding (credentials/{rule}), "
+                            f"{row['path']}. Rename the note to save it.", warns=True))
+        else:
+            out.append(Said(f"{path}: {row['path']} is held, not saved ({reason})", warns=True))
+    if any(row["text"] is None and row["rule"].startswith(
+            ("held back:", "dropped with its rename")) for row in held):
+        out.append(Said(f"{path}: deletions are waiting for a held note. Take the credential "
+                        "out of its text or rename the note if the credential is in its name. "
+                        "The deletions go with the next save.", warns=True))
     if info.get("push_error"):
+        why = info["push_error"]
+        if notesgate.NOT_THERE in why:
+            why = ("it would send a credential that origin doesn't have. "
+                   + notesgate.history_fix(kept or path))
         out.append(Said(f"{path}: push refused since {_moment(info.get('push_error_since'))}: "
-                        f"{info['push_error']}", warns=True))
+                        f"{why}", warns=True))
     if info.get("reason"):
         out.append(Said(f"{path}: {info['reason']}", warns=True))
     since = {**(info.get("changing") or {}),
@@ -1126,9 +1195,28 @@ def _of_row(info: dict) -> list[Said]:
     return out
 
 
+_HELD_NAME = "dropped: credentials/name/"
+
+
+def _hide_held_names(info: dict, lines: list[Said]) -> list[Said]:
+    # The line on a second copy also names the note it is a copy of.
+    paths = sorted({path for row in info.get("held") or ()
+                    if row.get("hide_name") or row["rule"].startswith(_HELD_NAME)
+                    for path in (row["path"], notesedits.copied_from(row["path"]))},
+                   key=lambda path: (-len(path), path))
+    if not paths:
+        return lines
+    labels = {path: f"held note {number}" for number, path in enumerate(paths, 1)}
+    pattern = re.compile("|".join(map(re.escape, paths)))
+    return [Said(pattern.sub(lambda match: labels[match[0]], line.text), warns=line.warns)
+            for line in lines]
+
+
 def _of_clone(info: dict) -> list[Said]:
     """What the looks at a clone that stands met."""
     path, out = info["path"], []
+    out.extend(Said(f"{path}: {line}", warns=True)
+               for line in (info.get("push_gate") or {}).get("lines", ()))
     looked = info.get("looked_at") or info.get("seen_at") or 0
     if _is_past(looked, WAIT_WARN_S):
         why = f": {info['look_why']}" if info.get("look_why") else ""
