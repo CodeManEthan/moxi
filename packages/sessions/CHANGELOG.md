@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A paired phone's Sessions page replaces the no-agent line when the latest request read
+  fails and shows the failure in heavier text.
 - On a paired phone, the Sessions page that names no session says `No agent is waiting on
   you.` once turns has answered that no request is open, and `Can't read what is waiting
   on you right now.` when that read fails; before an answer it says nothing, and the desk

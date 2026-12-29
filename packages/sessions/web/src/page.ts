@@ -20,6 +20,7 @@ import { css, html, LitElement, nothing } from "lit";
 import { gateway, installed } from "/m/ui/client.js";
 
 import { AsksFeed } from "./asks-feed.ts";
+import { ASKS_UNREAD } from "./asks.ts";
 import type { RunningEntry } from "./running.ts";
 import { BASE } from "./styles.ts";
 import { parseRoute } from "./views.ts";
@@ -31,6 +32,7 @@ const TAG = "moxi-sessions-page";
 
 const STYLES = [BASE, css`
   :host([data-view="session"]) { font-size: 14px; line-height: 20px; }
+  [data-line="waiting"][data-unread] { font-weight: 600; }
 `];
 
 export class SessionsPage extends LitElement {
@@ -82,7 +84,9 @@ export class SessionsPage extends LitElement {
         ? html`<moxi-sessions-chat .session=${route.target.session} .harness=${route.target.harness}></moxi-sessions-chat>`
         : nothing;
       const line = route.view === "session" ? null : this.#asks?.emptyLine ?? null;
-      return html`${waiting}${line !== null ? html`<p data-line="waiting">${line}</p>` : nothing}${chat}`;
+      const waitingLine = line === null ? nothing
+        : html`<p data-line="waiting" ?data-unread=${line === ASKS_UNREAD}>${line}</p>`;
+      return html`${waiting}${waitingLine}${chat}`;
     }
     const asks = this.#asks?.rows ?? null;
     const sessions = this.#asks?.deskSessions ?? null;

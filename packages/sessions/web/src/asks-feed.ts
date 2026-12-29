@@ -21,7 +21,9 @@ export class AsksFeed {
   emptyLine: string | null = null;
   rows: Map<string, WaitingAsk> = new Map();
   deskSessions: DeskSessions | null = null;
+  // The last usable list keeps its cards if the next read or topic value fails.
   #interactions: Interaction[] | null | undefined;
+  #interactionReadFailed = false;
   #phoneSessions: LiveSession[] = [];
   #records = new Map<string, Interaction>();
   #askTimes = new Map<string, number>();
@@ -45,11 +47,16 @@ export class AsksFeed {
       subscribe("turns", "interactions", (data) => {
         const value = parseInteractions(data);
         if (value === null) {
+          if (!this.#desk && !this.#interactionReadFailed) {
+            this.#interactionReadFailed = true;
+            this.#wake();
+          }
           void this.#readInteractions();
           return;
         }
         this.#interactionRevision += 1;
         this.#interactions = value;
+        this.#interactionReadFailed = false;
         this.#wake();
       }),
       subscribe("turns", LIVE_TOPIC, (data) => {
@@ -87,10 +94,10 @@ export class AsksFeed {
       const answer = await api("turns", "api/interactions");
       if (this.#closed || revision !== this.#interactionRevision) return;
       const value = answer.status === 200 ? parseInteractions(answer.data) : null;
-      if (value !== null || this.#interactions === undefined) {
-        this.#interactions = value;
-        this.#wake();
-      }
+      this.#interactionReadFailed = value === null;
+      const takeList = value !== null || this.#interactions === undefined;
+      if (takeList) this.#interactions = value;
+      if (takeList || !this.#desk) this.#wake();
     } finally {
       this.#readingInteractions = false;
     }
@@ -164,7 +171,8 @@ export class AsksFeed {
     clearTimeout(this.#timer);
     const sessions = this.deskSessions?.sessions ?? this.#phoneSessions;
     this.cards = waitingCards(sessions, this.#interactions ?? [], this.#records);
-    this.emptyLine = this.#desk ? null : phoneWaitingLine(this.#interactions, this.cards.length);
+    const latest = this.#interactionReadFailed ? null : this.#interactions;
+    this.emptyLine = this.#desk ? null : phoneWaitingLine(latest, this.cards.length);
     if (this.#desk) {
       for (const { request, session } of this.cards) {
         if (session === null) continue;

@@ -170,7 +170,7 @@ def live_row() -> dict:
 class TurnsRoutes:
     def __init__(self, page: Any, *, refuse: bool = False, self_started: bool = True,
                  capabilities: list[str] | None = None, items: list[dict] | None = None,
-                 status_taken: bool = True) -> None:
+                 status_taken: bool = True, push_script: str = "") -> None:
         self.permission = interaction("permission", "permission-1")
         self.question = interaction("question", "question-1")
         self.posts: list[tuple[str, dict]] = []
@@ -181,7 +181,7 @@ class TurnsRoutes:
         self.status_taken = status_taken
         #: What answers the read of the open requests in place of the one permission.
         self.waiting: Any = None
-        page.add_init_script(_DROP_TURNS)
+        page.add_init_script(f"{_DROP_TURNS};{push_script}")
         page.route("**/m/turns/api/interactions", self._interactions)
         page.route("**/m/turns/api/sessions", self._sessions)
         page.route("**/m/turns/api/chat?*", self._chat)
@@ -791,12 +791,13 @@ def no_request(route: Any) -> None:
     route.fulfill(json={"interactions": []})
 
 
-def phone_page(shell: Any, ui_contexts: Any, *, acts: bool = False, waiting: Any = no_request) -> tuple:
+def phone_page(shell: Any, ui_contexts: Any, *, acts: bool = False, waiting: Any = no_request,
+               push_script: str = "") -> tuple:
     """A page of `shell` served as the gateway serves it, with the phone's acts mounted or
     not, and its stand-in for turns, whose read of the open requests `waiting` answers."""
     page = ui_contexts(shell, service_workers="block", viewport={"width": 390, "height": 844}).pages[0]
     page.add_init_script(NO_WORKER)
-    turns = TurnsRoutes(page)
+    turns = TurnsRoutes(page, push_script=push_script)
     turns.waiting = waiting
     if acts:
         through_gateway_with_acts(page, turns)
@@ -845,8 +846,29 @@ def test_the_phone_says_it_cannot_read_what_waits_when_turns_read_fails(
     page, _ = phone_page(full_shell, ui_contexts, waiting=failed)
     panel = open_phone_list(page)
     expect(panel.locator(LINE)).to_have_text(ASKS_UNREAD)
+    expect(panel.locator(LINE)).to_have_css("font-weight", "600")
     expect(panel).not_to_contain_text(NO_ASKS)
     expect(panel.get_by_role("heading", name="Waiting on you")).to_have_count(0)
+
+
+@HAS_TURNS
+def test_the_phone_replaces_the_no_agent_line_when_a_later_read_fails(full_shell, ui_contexts):
+    page, turns = phone_page(full_shell, ui_contexts, push_script=f"({_SEND_INTERACTIONS})(null);")
+    panel = open_phone_list(page)
+    line = panel.locator(LINE)
+    expect(line).to_have_text(NO_ASKS)
+    expect(line).to_have_css("font-weight", "400")
+
+    turns.waiting = lambda route: route.fulfill(status=503, json={"error": "down"})
+    with page.expect_response("**/m/turns/api/interactions") as reread:
+        page.evaluate("() => window.sendTurnsInteractions({interactions: null})")
+    assert reread.value.status == 503
+    expect(page.locator("#moxi-panel[data-reading]")).to_have_count(0)
+    expect(line).to_have_text(ASKS_UNREAD)
+
+    page.evaluate("() => window.sendTurnsInteractions([])")
+    expect(line).to_have_text(NO_ASKS)
+    expect(line).to_have_css("font-weight", "400")
 
 
 @HAS_TURNS
@@ -1103,6 +1125,9 @@ _SEND_SESSIONS = r"""(value) => {
     return new Response(body, { status: answer.status, statusText: answer.statusText, headers: answer.headers });
   };
 }"""
+
+_SEND_INTERACTIONS = _SEND_SESSIONS.replace("turns.sessions", "turns.interactions").replace(
+    "sendTurnsSessions", "sendTurnsInteractions")
 
 
 def agent_entry(agent_id: str, description: str | None) -> dict:

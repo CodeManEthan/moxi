@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 from test_browser_acp import (
     _DROP_TURNS,
+    _SEND_INTERACTIONS,
     _SEND_SESSIONS,
     TurnsRoutes,
     interaction,
@@ -26,8 +27,6 @@ pytestmark = [
     pytest.mark.skipif(not all(has(name) for name in ("launcher", "turns")), reason="needs launcher and turns"),
 ]
 
-_SEND_INTERACTIONS = _SEND_SESSIONS.replace("turns.sessions", "turns.interactions").replace(
-    "sendTurnsSessions", "sendTurnsInteractions")
 _LONG = "p" * 80
 _PHONE = {"width": 390, "height": 844}
 _COMMAND = 'echo "<img src=x>"\n' + "x" * 7950 + "\nprintf done"
