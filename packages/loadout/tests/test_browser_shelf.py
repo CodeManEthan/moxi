@@ -823,8 +823,10 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     expect(picker).to_have_value("grok")
 
     release_reader_route = "item/user/agent/release-reader"
-    panel = kit.open_page(world.page, release_reader_route)
-    lane = panel.locator('[slot="pane"] [data-lane="grok"]')
+    # At this width the open pane takes the shelf's place.
+    world.page.goto(f"/m/loadout/{release_reader_route}")
+    expect(pane.get_by_role("heading", name="release-reader", exact=True)).to_be_visible()
+    lane = pane.locator('[data-lane="grok"]')
     expect(lane.get_by_text("generated", exact=True)).to_be_visible()
     expect(lane.get_by_text(
         'Grok\'s own switch hides this agent: "release-reader" = false under [subagents.toggle] '
