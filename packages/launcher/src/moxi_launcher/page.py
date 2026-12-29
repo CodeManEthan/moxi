@@ -32,6 +32,8 @@
                         the user opens on claude.ai, with the notes picked: cloud's
                         lines, then the link or cloud's refusal; nothing goes in the
                         launch log
+    GET  /api/ended     the count of sessions ended since an ISO time and the newest 100
+                        ends, one per session id and excluding sessions now running
     GET  /api/events    the stream; topics `sessions`, `launches`, `running` and `queue`
     GET  /api/form      the value of each row a launch takes from the shipped defaults,
                         `[defaults]` and at most one preset, for one harness: what the
@@ -449,6 +451,11 @@ LAUNCH = _table(
 LAUNCHES = {**STANDING, "launches": Out("list", items=LAUNCH),
             "refused": Out("table", items=REFUSAL.items, nullable=True),
             "why": _text(nullable=True, mark="redact"), "slot_made": Out("bool")}
+
+#: Ended sessions since the requested time, with the newest ends named for Home's feed.
+ENDED = {"count": Out("int"), "items": Out("list", items=_table(
+    at=_text(), harness=_text(), name=_text(), request_id=_text(), session_id=_text(),
+))}
 
 #: One entry of the past-sessions list. `live` is null when it could not be read;
 #: `project_key` is null for a launch in a folder alone; `parked` is the slot an open
@@ -1015,6 +1022,8 @@ PAGE = lb.Page(
                  returns=CLOUD_NOTES),
         lb.Route("/api/cloud-start", "act", _target("cloud_start"), body=CLOUD_START,
                  returns=CLOUD_STARTED),
+        lb.Route("/api/ended", "read", _target("read_ended"),
+                 query={"since": Field("string", max=QUERY_MAX)}, returns=ENDED),
         lb.Route("/api/events", "read", _target("events"), stream=True,
                  topics={"sessions": _table(**STANDING,
                                             sessions=Out("list", items=SESSION_STATE)),

@@ -99,7 +99,13 @@ with a two-word code, names the ways to approve that work here, and exits 3. Onc
 operator has approved it, the same command goes through. A row has one request at a time;
 asking again shows the same code until the row changes. A timer of a module turned on
 with `moxi services enable` whose unit is not written yet gets one more line, naming
-`moxi install <module> --units-only`, which writes it. It is a fence,
+`moxi install <module> --units-only`, which writes it. A module's timer with no switch
+has no on and off, and `enable` of it is refused, but while its unit is not written as
+declared `enable` is the write of that unit, which `moxi install <module> --units-only`
+keeps for the person at the keyboard: at your own terminal it writes at once, and from
+any other run it takes the same request, block, code and ways to approve (the launcher's
+door aside). Such an approval covers that one timer as declared, is used by one write
+and ends with it, and turns no switch. It is a fence,
 not a lock: a program that clears its environment and runs outside the agent's process
 tree is not caught.
 
@@ -350,6 +356,20 @@ refusal and no line about it. With services but without turns, `moxi services` s
 for approval and nothing refuses a shell command; `moxi doctor services` shows it in its
 `schedule guard` row, `off` with `moxi install turns` as the fix, and `off` naming the
 switch while it is off.
+
+## Background shell reminder
+
+With turns installed, `services.background-shell` is on by default. It is not carried
+into a Claude Code cloud session. After the first
+Claude Code `Bash` or `PowerShell` call marked to run in the background, it tells the
+agent to use `moxi services add` for a program that should outlive the session. It uses
+the project of the call's working directory when one is known. Subagents share the
+session's reminder, and a clear or compaction lets it appear again.
+
+The reminder allows the shell call to run. The operator still approves turning on a
+registered service. Put `services` among a launch's `start_text_off` names to silence the
+reminder. Claude Code supplies the background flag. Other harnesses and shell syntax
+such as `&`, `nohup` and `setsid` inside a command don't trigger it.
 
 ## One verdict per row
 
@@ -684,7 +704,7 @@ covers the `moxi` command and lists the other modules.
 CPU time, and when the machine booted. The `comms` extra (`moxi-comms`) carries the alert
 pass's messages, copies and rings. The `projects` extra (`moxi-projects`) files rows
 under projects, the `slots` extra (`moxi-slots`) says what stopping slots' server ends,
-the `turns` extra (`moxi-turns`) runs the schedule guard, and the `ui` extra (`moxi-ui`,
+the `turns` extra (`moxi-turns`) runs the shell guards, and the `ui` extra (`moxi-ui`,
 the browser UI shell) adds the page.
 
 ## License

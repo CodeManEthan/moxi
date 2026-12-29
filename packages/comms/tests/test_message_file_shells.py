@@ -57,13 +57,23 @@ WAYS = [
 ]
 
 
-def _command(shell: str, script: str) -> list[str]:
+def _written(shell, script, body, tmp_path):
     found = shutil.which(shell)
     if found is None:
         pytest.skip(f"{shell} is not on this machine")
+    source = script(body)
     if shell in POWERSHELL:
-        return [found, "-NoProfile", "-NonInteractive", "-Command", script]
-    return [found, "-c", script]
+        command = [found, "-NoProfile", "-NonInteractive", "-Command", source]
+        stdin = None
+    else:
+        # Git Bash on Windows can change quotes in a script passed as an argument.
+        command = [found, "-s"]
+        stdin = source.encode("utf-8")
+    done = subprocess.run(command, input=stdin, cwd=tmp_path, capture_output=True,
+                          timeout=PROC_WAIT_S * 6, check=False)
+    path = tmp_path / "message.json"
+    assert path.exists(), done.stderr
+    return path
 
 
 def _cases():
@@ -75,14 +85,6 @@ def _cases():
 @pytest.fixture
 def reviewer(rig):
     return rig.shim(name="reviewer", scope="proj-a")
-
-
-def _written(shell, script, body, tmp_path):
-    done = subprocess.run(_command(shell, script(body)), cwd=tmp_path, capture_output=True,
-                          timeout=PROC_WAIT_S * 6, check=False)
-    path = tmp_path / "message.json"
-    assert path.exists(), done.stderr
-    return path
 
 
 def _sent_or_refused(rig, path, *, exact: bool):

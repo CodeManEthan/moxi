@@ -1058,7 +1058,8 @@ def test_a_moxi_daemon_stopped_by_hand_reads_so_and_does_not_rise(seeded, ui_she
     assert "cache/watch" in listed, sorted(listed)
     panel = panel_of(ui_page)
     item = row(panel, "cache/watch")
-    part = opened(panel, "cache/watch", listed["cache/watch"]["name"])
+    part = opened(panel, "cache/watch",
+                  listed["cache/watch"]["title"] or listed["cache/watch"]["name"])
     foot = part.locator('[data-part="foot"] button')
     expect(foot).to_have_text(["Restart", "Stop"])
     expect(part.locator('[data-line="stop-lasts"]')).to_have_count(0)

@@ -31,6 +31,7 @@ def test_the_defaults_put_the_loadout_dir_in_loadouts_data_dir():
         "opencode": {"skills": ".opencode/skills", "agents": ".opencode/agents"},
         "pi": {"skills": ".pi/skills"},
         "grok": {"skills": ".grok/skills", "agents": ".grok/agents"},
+        "muse": {"skills": ".agents/skills", "agents": ".agents/agents"},
     }
 
 
@@ -88,11 +89,13 @@ def test_the_stores_are_declared_as_loadout_keeps_them():
     assert module.STORES["ledger"]["root"] == "state"
     assert module.STORES["ledger"]["private"] and not module.STORES["ledger"]["rebuildable"]
     assert module.STORES["generated"]["rebuildable"]
+    assert module.STORES["hooks"]["private"] and module.STORES["hooks"]["rebuildable"]
     assert module.STORES["backups"]["private"] and module.STORES["backups"]["root"] == "data"
     assert module.STORES["push"]["private"] and module.STORES["push"]["root"] == "state"
     layout = Layout("loadout")
     assert stores.default_source() == layout.data_dir() / "source"
     assert stores.ledger_path() == layout.state_dir() / "ledger.json"
+    assert stores.hooks_path() == layout.state_dir() / "hooks.json"
     assert stores.generated_dir() == layout.state_dir() / "generated"
     assert stores.backups_dir() == layout.data_dir() / "backups"
     assert stores.push_path() == layout.state_dir() / "push.json"
@@ -102,7 +105,7 @@ def test_the_core_reads_the_announcement():
     import moxi.modules
 
     found = moxi.modules.load("loadout")
-    assert set(found.stores) == {"source", "ledger", "generated", "backups", "push"}
+    assert set(found.stores) == {"source", "ledger", "generated", "hooks", "backups", "push"}
     assert {"projects", "repo", "secrets"} <= set(found.optional)
 
 

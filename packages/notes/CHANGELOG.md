@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- An export row takes `max_file_mib`: a file larger than that many MiB is left out as
+  `notes/over-limit`, with a line and in the marker's count. The new setting
+  `export.max_file_mib` is the limit for every row that doesn't say; `0`, its default,
+  sets none.
+- An export of a folder with more paths than repo's committer takes in one commit now
+  commits until nothing is left and only then pushes, so one `moxi notes export` gives
+  the whole copy and a push never publishes a part of it under a marker that counts the
+  whole.
+- The start line's listener no longer imports the whole notes API before its first line,
+  so a session's start loads the resolver and the settings alone and takes less time.
+- The push gate reads whole files, commit messages and new names through repo's shared
+  scanner.
 - Notes asks before taking over an occupied notes folder on the first interactive
   install. If you decline or install unattended, the folder is left alone until you
   run `moxi notes setup` and agree. Updates honor disabled secret gates. The home-paths

@@ -120,7 +120,7 @@ def test_an_unknown_key_names_the_closest_known_one(loadout_dir, text, line):
     ("[hook.h]\nevent = 'E'\ncommand = 'c'\ntimeout = 0\n", "hook.h.timeout"),
     ("[hook.h]\nevent = 'E'\ncommand = 'c'\ntimeout = true\n", "hook.h.timeout"),
     ("[mcp.m]\nargs = []\n", "mcp.m: needs command or url"),
-    ("[mcp.m]\ncommand = 'c'\nenv = { TOKEN = 3 }\n", "mcp.m.env.TOKEN: want a string"),
+    ("[mcp.m]\ncommand = 'c'\nenv = { TOKEN = [3] }\n", "mcp.m.env.TOKEN: want a string"),
     ("[permissions.p]\nallow = ['Bash(ls)']\n", "a rule in a harness's own form"),
     ("[permissions.p]\nallow = [{ shell = [] }]\n", "permissions.p.allow[1].shell"),
     ("[skill.x]\nharnesses = ['claude', 'Open Code']\n", "names the harness 'Open Code'"),

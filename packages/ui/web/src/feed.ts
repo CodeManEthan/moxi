@@ -270,13 +270,17 @@ export class FeedView {
     const { item } = line;
     node.dataset.item = item.key;
     node.dataset.kind = item.kind;
-    const parts: Array<Node | string> = [el("span", times.clock(item.at), "moxi-feed-time"),
-      el("span", item.title, "moxi-feed-title")];
-    if (item.words !== "") parts.push(" ", el("span", item.words, "moxi-feed-words"));
+    const title = el("span", item.harness === null ? item.title : undefined, "moxi-feed-title");
     if (item.harness !== null) {
+      // The mark sits in the title's line, beside the title.
       const chip = document.createElement("moxi-ui-harness");
       chip.setAttribute("name", item.harness);
-      parts.push(" ", chip);
+      title.append(el("span", item.title, "moxi-feed-name"), chip);
+    }
+    const parts: Array<Node | string> = [el("span", times.clock(item.at), "moxi-feed-time"), title];
+    if (item.words !== "") {
+      if (item.harness === null) parts.push(" ");
+      parts.push(el("span", item.words, "moxi-feed-words"));
     }
     if (item.href === null) node.append(...parts);
     else node.append(linkTo(item.href, ...parts));

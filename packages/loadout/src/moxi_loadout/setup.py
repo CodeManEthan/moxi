@@ -66,8 +66,8 @@ def setup(*, say: Callable[[str], object] = print) -> int | str:
             say(line)
     try:
         if not gone and write_example(loadout_dir):
-            say(f"loadout: wrote an example manifest, every item commented out: "
-                f"{stores.manifest_path(loadout_dir)}")
+            say(f"loadout: wrote {stores.manifest_path(loadout_dir)} with commented examples "
+                "for Claude Code, Codex, Grok, Muse, OpenCode and Pi")
     except (OSError, LockTimeout) as exc:
         failed.append(f"loadout: the example manifest wasn't written: {exc}")
     try:

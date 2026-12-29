@@ -5,13 +5,17 @@ the doctor runs and says of it."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
+import sys
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from moxi_launcher import catalog, compose, doctor, named_terminal, presets, store, targets
+from moxi_launcher import (catalog, compose, doctor, grok_config, named_terminal, presets, store,
+                           targets)
 from moxi_launcher.compose import acp, plain
 from moxi_launcher.compose import Context, common
 from moxi_launcher.presets import Request
@@ -24,6 +28,13 @@ def work(tmp_path) -> Path:
     path = tmp_path / "work"
     path.mkdir()
     return path
+
+
+@pytest.fixture(autouse=True)
+def isolated_grok_config(monkeypatch, tmp_path):
+    monkeypatch.setattr(grok_config, "SYSTEM_GROK_DIR", tmp_path / "system-grok")
+    for name in ("GROK_CONFIG", "GROK_CONFIG_PATH"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def resolve(text: str = "", **request):
@@ -52,9 +63,10 @@ def test_grok_is_in_the_three_harness_lists():
 def test_a_slot_launch_puts_the_first_turn_after_the_command(work):
     got = composed(work, brief="hi", target="slot", model="grok-4.7")
     text = common.first_turn("ann", brief="hi")
-    assert list(got.argv) == ["grok", text, "--cwd", str(work), "-m", "grok-4.7",
+    assert list(got.argv) == ["grok", text, "--no-leader", "--cwd", str(work), "-m", "grok-4.7",
                               "--permission-mode", "default"]
-    assert got.mode == "interactive" and got.unset_env == ("GROK_SANDBOX",)
+    assert got.mode == "interactive"
+    assert got.unset_env == ("GROK_SANDBOX", "GROK_LEADER_SOCKET")
 
 
 def test_a_headless_launch_reads_its_first_turn_from_the_brief_run_file(work):
@@ -234,10 +246,10 @@ def slots_here(monkeypatch):
 
 
 def guard_lines(got) -> tuple[str, ...]:
-    """The launch's warnings but the compaction one, which is last when there is one."""
+    """Guard and trust warnings, with compaction last when it is present."""
     rest = tuple(w for w in got.warnings if not w.startswith("compaction stays on"))
     assert got.warnings[:len(rest)] == rest
-    return rest
+    return tuple(w for w in rest if w != grok_config.KEPT)
 
 
 def previewed(work, target, *, env=None):
@@ -307,7 +319,7 @@ def test_the_preview_prints_the_warning(monkeypatch, work, capsys):
     assert NO_GUARDS_LINE in capsys.readouterr().err
 
 
-def test_an_acp_launch_is_never_asked_and_never_warns(monkeypatch, work):
+def test_an_acp_launch_leaves_trust_to_grok_without_asking_turns(monkeypatch, work):
     asked: list = []
     fake_turns(monkeypatch, NO_HOOK, asked=asked)
     monkeypatch.setattr(presets, "acp_command", lambda harness, env: None)
@@ -315,11 +327,20 @@ def test_an_acp_launch_is_never_asked_and_never_warns(monkeypatch, work):
     monkeypatch.setattr(presets, "check_acp_guards", lambda *args: ())
     monkeypatch.setattr(presets, "acp_host", lambda: "/fake/acp-host")
     values = {"harness": "grok", "target": acp.TARGET, "cwd": str(work)}
-    ctx = compose.context(values, request_id="r1", modules=frozenset())
+    record = work / "trusted_folders.toml"
+    record.write_text("folders = 17")
+    env = {**os.environ, "GROK_HOME": str(work), "GROK_FOLDER_TRUST": "0"}
+    ctx = compose.context(values, request_id="r1", modules=frozenset(), env=env)
     assert ctx.grok_points is None and asked == []
-    got = compose.compose(values, Context(request_id="r1", grok_points=NO_HOOK,
-                                          acp_host="/fake/acp-host"))
+    assert ctx.grok_trust_hold is None
+    assert ctx.grok_overlay is None
+    got = compose.compose(values, ctx)
     assert not [w for w in got.warnings if "Moxi guards" in w]
+    assert "trust" not in got.values and "GROK_FOLDER_TRUST" not in got.env
+    assert "GROK_FOLDER_TRUST" in got.unset_env
+    assert "GROK_FOLDER_TRUST" not in common.child_env(env, got)
+    assert "GROK_CONFIG" not in common.child_env(env, got)
+    assert "--no-leader" not in got.argv
 
 
 def test_the_compaction_warning_stays_last(work):
@@ -331,39 +352,154 @@ def test_the_compaction_warning_stays_last(work):
                             "compaction stays on: grok has no per-run control Moxi knows")
 
 
-# -- folder trust in a slot ----------------------------------------------------------------
+# -- folder trust for one launch ----------------------------------------------------------
 
 
-def test_only_a_slot_launch_trusts_its_work_dir_for_that_launch(monkeypatch, work):
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_a_plain_launch_trusts_its_work_dir_for_that_launch(monkeypatch, work, target):
     slots_here(monkeypatch)
     fake_turns(monkeypatch, IN_PLACE)
-    slot = previewed(work, "slot")
-    assert slot.env["GROK_FOLDER_TRUST"] == "0"
-    trust = slot.values["trust"]
+    caller = {**os.environ, "GROK_FOLDER_TRUST": "1", "GROK_HOME": str(work)}
+    got = previewed(work, target, env=caller)
+    assert got.env["GROK_FOLDER_TRUST"] == "0"
+    trust = got.values["trust"]
     assert trust["env"] == {"GROK_FOLDER_TRUST": "0"}
     assert "for this launch" in trust["line"] and "nothing is written" in trust["line"]
-    assert "inherits it" in trust["line"] and "project hooks and MCP servers" in trust["line"]
-    child = common.child_env({"GROK_FOLDER_TRUST": "1", "PATH": "/bin"}, slot,
-                             is_windows=False)
+    assert grok_config.KEPT in trust["line"]
+    assert "GROK_CONFIG" not in got.env
+    child = common.child_env(caller, got)
     assert child["GROK_FOLDER_TRUST"] == "0"
-    for target in ("terminal", "headless"):
-        got = previewed(work, target)
-        assert "GROK_FOLDER_TRUST" not in got.env and "trust" not in got.values
-        child = common.child_env({"PATH": "/bin"}, got, is_windows=False)
-        assert "GROK_FOLDER_TRUST" not in child
+    assert json.loads(child["GROK_CONFIG"]) == {
+        "shell_environment_policy": {"exclude": ["GROK_FOLDER_TRUST", "GROK_CONFIG"]}}
+    windows_child = common.child_env({"grok_folder_trust": "1", "grok_config": "{}"},
+                                     got, is_windows=True)
+    assert windows_child["GROK_FOLDER_TRUST"] == "0"
+    assert "grok_folder_trust" not in windows_child
+    assert windows_child["GROK_CONFIG"] == child["GROK_CONFIG"]
+    assert "grok_config" not in windows_child
+    inner = previewed(work, target, env=child)
+    assert common.child_env(child, inner)["GROK_CONFIG"] == child["GROK_CONFIG"]
 
 
-def test_the_preview_prints_a_slots_trust_line(monkeypatch, work, capsys):
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_the_preview_prints_the_trust_line(monkeypatch, work, capsys, target):
     from moxi_launcher import cli
 
     slots_here(monkeypatch)
     fake_turns(monkeypatch, IN_PLACE)
-    code = cli.main(["preview", "--harness", "grok", "--target", "slot", "--cwd",
+    monkeypatch.setenv("GROK_HOME", str(work))
+    code = cli.main(["preview", "--harness", "grok", "--target", target, "--cwd",
                      str(work), "--brief", "hi"])
     assert code == 0
     out = capsys.readouterr().out
     line = next(line for line in out.splitlines() if line.startswith("folder trust:"))
     assert "GROK_FOLDER_TRUST=0 for this launch" in line
+    assert grok_config.KEPT in line
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_launch_leaves_saved_no_or_unreadable_trust_to_grok(
+        monkeypatch, work, capsys, target, readable):
+    from moxi_launcher import cli
+
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    monkeypatch.setenv("GROK_HOME", str(work))
+    monkeypatch.setenv("GROK_FOLDER_TRUST", "0")
+    record = work / "trusted_folders.toml"
+    saved = f"[folders.'{work}']\ntrusted = false\n" if readable else "folders = ["
+    record.write_text(saved, encoding="utf-8", newline="")
+
+    got = previewed(work, target)
+    expected = ("Grok holds this folder as untrusted" if readable
+                else "Grok's trust record can't be read")
+    line = f"{expected} ({record}). Grok decides folder trust."
+    assert got.values["trust"] == {"line": line}
+    assert guard_lines(got) == (line,)
+    assert "GROK_FOLDER_TRUST" not in got.env
+    assert "GROK_FOLDER_TRUST" in got.unset_env
+    assert "GROK_FOLDER_TRUST" not in common.child_env(os.environ, got)
+    assert "GROK_CONFIG" not in common.child_env(os.environ, got)
+    assert "grok_folder_trust" not in common.child_env(
+        {"grok_folder_trust": "0"}, got, is_windows=True)
+
+    code = cli.main(["preview", "--harness", "grok", "--target", target, "--cwd",
+                     str(work), "--brief", "hi"])
+    assert code == 0
+    shown = capsys.readouterr()
+    assert f"folder trust: {line}" in shown.out
+    assert line in shown.err
+    assert record.read_bytes() == saved.encode("utf-8")
+
+
+@pytest.mark.parametrize("own", ['{"env":{"GROK_FOLDER_TRUST":"private-value"}}', None])
+def test_a_held_overlay_passes_the_callers_settings_through(monkeypatch, work, own):
+    fake_turns(monkeypatch, IN_PLACE)
+    caller = {**os.environ, "GROK_HOME": str(work)}
+    if own is not None:
+        caller["GROK_CONFIG"] = own
+        reason = "GROK_CONFIG names GROK_FOLDER_TRUST in env"
+    else:
+        path = work / "separate.json"
+        path.write_text('{"model":"private-value"}', encoding="utf-8")
+        caller["GROK_CONFIG_PATH"] = str(path)
+        reason = "GROK_CONFIG_PATH is set without GROK_CONFIG"
+    got = previewed(work, "terminal", env=caller)
+    child = common.child_env(caller, got)
+    assert child["GROK_FOLDER_TRUST"] == "0"
+    assert child.get("GROK_CONFIG") == own
+    assert child.get("GROK_CONFIG_PATH") == caller.get("GROK_CONFIG_PATH")
+    warning, = guard_lines(got)
+    assert warning == f"A Grok started from inside this session will trust its folder: {reason}."
+    assert warning in got.values["trust"]["line"]
+    assert "private-value" not in repr(got)
+
+
+def test_the_grok_overlay_reaches_only_the_child(monkeypatch, work, capsys, caplog):
+    from moxi_launcher import api, cli, pagehandlers
+
+    caplog.set_level("DEBUG", logger="moxi_launcher")
+    fake_turns(monkeypatch, IN_PLACE)
+    monkeypatch.setattr(pagehandlers, "_available", lambda: lambda _: True)
+    monkeypatch.setenv("GROK_HOME", str(work))
+    marker = "private-inline-setting"
+    monkeypatch.setenv("GROK_CONFIG", json.dumps({"model": marker}))
+    args = ["preview", "--harness", "grok", "--target", "terminal", "--cwd", str(work),
+            "--brief", "hi"]
+    for flags in ([], ["--json"]):
+        assert cli.main([*args, *flags]) == 0
+        captured = capsys.readouterr()
+        assert grok_config.KEPT in captured.out
+        assert marker not in captured.out + captured.err
+        assert "GROK_CONFIG" not in captured.out + captured.err
+    page = pagehandlers.previewed({"values": {"harness": "grok", "target": "terminal",
+                                             "cwd": str(work), "brief": "hi"}})
+    assert grok_config.KEPT in page["warnings"]
+    assert marker not in json.dumps(page)
+    assert "GROK_CONFIG" not in json.dumps(page)
+
+    # Use a command already on PATH and record the environment the target gets.
+    monkeypatch.setattr(targets, "find", lambda *args, **kwargs: sys.executable)
+    child = {}
+
+    def spawn(argv, *, env, **kwargs):
+        child.update(env)
+        return 99
+
+    monkeypatch.setattr(targets, "_spawn", spawn)
+    request = api.LaunchRequest(typed={"harness": "grok", "target": "headless", "brief": "hi"},
+                                cwd=str(work), request_id="r1", actor="ann")
+    launched = api.launch(request)
+    assert grok_config.KEPT in launched.warnings
+    assert json.loads(child["GROK_CONFIG"]) == {
+        "model": marker, "shell_environment_policy": {"exclude": ["GROK_FOLDER_TRUST"]}}
+    with closing(store.connect(create=False)) as conn:
+        row = store.get(conn, "r1")
+    assert grok_config.KEPT in row.values["trust"]["line"]
+    assert "GROK_CONFIG" not in row.env and "GROK_CONFIG" not in row.base_env_json
+    assert marker not in repr(row)
+    assert marker not in caplog.text
 
 
 def test_trust_env_is_a_table_of_names_and_values_for_a_plain_harness():
@@ -377,6 +513,55 @@ def test_trust_env_is_a_table_of_names_and_values_for_a_plain_harness():
                  'trust_env = { TOY_TRUST = 0 }'):
         with pytest.raises(catalog.CatalogError, match="trust_env is not a table"):
             kit.parse(meta=meta)
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot", "headless"])
+def test_only_grok_windows_with_no_comms_name_add_no_leader(monkeypatch, work, target):
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    got = previewed(work, target)
+    assert got.argv.count("--no-leader") == (0 if target == "headless" else 1)
+    child = common.child_env({"GROK_LEADER_SOCKET": "caller.sock"}, got)
+    if target == "headless":
+        assert child["GROK_LEADER_SOCKET"] == "caller.sock"
+    else:
+        assert "GROK_LEADER_SOCKET" not in child
+        assert "grok_leader_socket" not in common.child_env(
+            {"grok_leader_socket": "caller.sock"}, got, is_windows=True)
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("extra", [
+    ["--leader"], ["--leader-socket", "caller.sock"], ["--leader-socket=caller.sock"],
+])
+@pytest.mark.parametrize("off_posture", [False, True])
+def test_the_cli_refuses_shared_leader_flags(monkeypatch, work, capsys, target, extra,
+                                             off_posture):
+    from moxi_launcher import cli
+
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    flags = ["--off-posture"] if off_posture else []
+    code = cli.main(["preview", *flags, "--harness", "grok", "--target", target,
+                     "--cwd", str(work), "--", *extra])
+    assert code != 0
+    err = capsys.readouterr().err
+    assert ("a Grok that Moxi starts runs outside Grok's shared leader, where it could "
+            "lose its hooks and turns' guards") in err
+    assert "give the launch a comms name for a leader of its own, or leave the flag out" in err
+
+
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+def test_the_cli_accepts_a_passed_no_leader_once(monkeypatch, work, capsys, target):
+    from moxi_launcher import cli
+
+    slots_here(monkeypatch)
+    fake_turns(monkeypatch, IN_PLACE)
+    code = cli.main(["preview", "--harness", "grok", "--target", target, "--cwd",
+                     str(work), "--", "--no-leader"])
+    shown = capsys.readouterr()
+    assert code == 0, shown.err
+    assert shown.out.count("--no-leader") == 1
 
 
 def test_the_launch_carries_the_warning_its_preview_shows(monkeypatch, work, tmp_path):
@@ -445,12 +630,24 @@ def named_ctx(**given):
     return Context(**{**base, **given})
 
 
+@pytest.mark.parametrize("target", ["terminal", "slot"])
+@pytest.mark.parametrize("flag", ["--leader", "--no-leader"])
+@pytest.mark.parametrize("off_posture", [False, True])
+def test_a_named_grok_launch_refuses_leader_switches(work, target, flag, off_posture):
+    values = {"harness": "grok", "target": target, "cwd": str(work), "identity": "x",
+              "off_posture": off_posture, catalog.EXTRA: [flag]}
+    with pytest.raises(catalog.Refused, match=flag):
+        plain.compose(values, named_ctx())
+
+
 @pytest.mark.parametrize("harness", ["grok", "muse"])
 @pytest.mark.parametrize("target", ["terminal", "slot"])
 def test_a_named_launch_is_its_command_line_behind_comms_terminal_wrapper(work, harness,
                                                                          target):
     values = {"harness": harness, "target": target, "cwd": str(work), "model": "m1"}
     plain_argv = list(plain.compose(values, named_ctx()).argv)
+    if harness == "grok":
+        plain_argv.remove("--no-leader")
     named = {**values, "identity": "ann-grok", "scope": "moxi", "director": ["lead"],
              "takes_policy_directors": False, "posture": "go"}
     got = plain.compose(named, named_ctx(instructions="Mind the tests."))
@@ -466,6 +663,12 @@ def test_a_named_launch_is_its_command_line_behind_comms_terminal_wrapper(work, 
     assert "Mind the tests." in text and text.endswith("start posture: go")
     assert "project cwd:" in text and "moxi" in text
     assert targets._wrapped(got)
+    assert "--no-leader" not in got.argv
+    child = common.child_env({"GROK_LEADER_SOCKET": "caller.sock"}, got)
+    if harness == "grok":
+        assert "GROK_LEADER_SOCKET" not in child
+    else:
+        assert child["GROK_LEADER_SOCKET"] == "caller.sock"
 
 
 @pytest.mark.parametrize("harness", ["grok", "muse"])

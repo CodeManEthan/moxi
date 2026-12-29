@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- The doctor's project sentence now matches how many rows name the missing project:
+  one row is one, and more are some.
+- The doctor now says what is wrong with each failing or warning Services row in one
+  plain sentence, and gives the remedy in words with a command to copy where one command
+  runs on its own. Services has its short line on the Modules page, and its alert timer
+  and approval watch have a name and a purpose a person reads.
+- `moxi services enable MODULE/TIMER` of a module's timer with no switch, while its unit
+  is not written as declared, writes that unit: at once for the operator at their own
+  terminal, and for any other run on the operator's approval of that one timer, asked
+  for and given as a turn-on's is. The approval is used by one write. A timer whose
+  unit is as declared is refused as before.
+- The background-shell reminder now says it is not carried into a Claude Code cloud
+  session, so a cloud setup script no longer installs services for it alone. Under a
+  turns without that option the other three guards load and the reminder is absent.
+- A refused Claude Code background shell leaves the registration reminder for the next
+  background shell that runs.
+- When Claude Code starts a shell call in the background, Moxi reminds the agent to
+  register the program as a service if it should outlive the session. The reminder
+  appears once per session and can appear again after a clear or compaction.
 - At the desk, a service whose runs launch sessions names the last session started
   and, when each of this week's launches has a known cost, what those sessions cost
   this week. An opened run names the session it launched. Both show only with the

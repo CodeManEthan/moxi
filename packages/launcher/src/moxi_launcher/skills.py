@@ -50,6 +50,7 @@ from moxi import harnesses as harness_table
 from moxi import paths, place
 
 from . import catalog
+from .writing_rules import WRITING_SKILL_ENV
 
 #: The harnesses whose launches carry a `skills` row.
 HARNESSES = ("claude", "codex", "opencode")
@@ -68,7 +69,6 @@ OFF = "off"
 #: A skill's own file.
 SKILL_FILE = "SKILL.md"
 WRITING_ROW = "writing_skill"
-WRITING_SKILL_ENV = "MOXI_LAUNCHER_WRITING_SKILL"
 WRITING_GIVEN = "writing_main_given"
 WRITING_MAIN_CHARS = 6_000
 #: The folder, in the launcher's state, that holds the hash-named settings files.

@@ -452,6 +452,19 @@ def test_a_loader_with_a_problem_or_that_fails_stops_every_allow(cloud, load):
     assert cloud.check() is None
 
 
+def test_a_guard_that_is_not_carried_does_not_run_in_a_cloud_session(cloud):
+    path = cloud.root / "home.py"
+    path.write_text('''
+from moxi_turns.guards import Deny, Guard
+def no(call): return Deny("refused at home")
+GUARDS = (Guard(name="home", calls={"claude": ("Bash",)}, judge=":no",
+                cloud_carried=False),)
+''')
+    cloud.config(f"[guards]\nrun = ['{path}']\nremoval = true\n")
+    assert allowed(cloud.check())
+    assert allowed(cloud.check(tool_input={"command": "no"}))
+
+
 def test_question_mode_is_left_out_and_its_call_gets_no_answer(cloud):
     cloud.config("[guards]\nquestion_mode = true\n")
     assert cloud.check("AskUserQuestion", {"questions": []}) is None

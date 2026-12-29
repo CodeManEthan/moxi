@@ -19,8 +19,10 @@ from moxi import modules, proc
 from moxi.paths import Layout
 from moxi_dev.testing import PROC_WAIT_S, wait_for
 
-from moxi_launcher import (handoffs, listen_acp, listen_codex, listen_handoff, listen_ready,
-                           listeners, queue_store, round_step, store, tick)
+from moxi_launcher import (
+    firing, handoff_prompt, handoffs, keepwarm, listen_acp, listen_children, listen_codex,
+    listen_handoff, listen_ready, listeners, notices, queue_store, round_step, store, tick,
+)
 from moxi_launcher.compose import common
 
 CLAUDE_ID = "5f0c3a1e-7f43-4c8e-9e0a-1d2b3c4d5e6f"
@@ -217,6 +219,7 @@ def test_the_registration_names_its_rows_in_answer_order():
         (("stop",), "moxi_launcher.listen_handoff:hold"),
         (("ready", "load", "turn", "gone"), "moxi_launcher.listen_handoff:describe"),
         (("start",), "moxi_launcher.listen_children:start"),
+        (("prompt",), "moxi_launcher.handoff_prompt:on_prompt"),
         (("prompt",), "moxi_launcher.listen_children:prompt",
          {"wait_ms": "moxi_launcher.listen_children:wait_ms",
           "recent_turns": "moxi_launcher.listen_children:recent_turns_wanted"}),
@@ -231,12 +234,157 @@ def test_the_registration_names_its_rows_in_answer_order():
          {"floor": "moxi_launcher.listen_status:floor"}),
         (("gone",), "moxi_launcher.listen_children:gone"),
         (("ready", "interaction"), "moxi_launcher.listen_acp:observe"),
+        (("ready",), "moxi_launcher.writing_rules:on_ready"),
     )
     for _, target, *options in listeners.LISTENERS:
         for named in (target, *(options[0].values() if options else ())):
             module_name, _, attr = named.partition(":")
             module = __import__(module_name, fromlist=[attr])
             assert callable(getattr(module, attr))
+
+
+def handoff_mark(conn, *, at="2026-01-01T01:00:00.000000Z"):
+    run = store.insert_run(conn, kind=keepwarm.KIND, mode=handoff_prompt.MODE,
+                           request_id="r1", session_id=CLAUDE_ID, by=store.LAUNCHER,
+                           turn_number=4, at=at)
+    store.add_run_event(conn, run.run_id, handoff_prompt.PROMPT, at=run.created_at)
+    store.end_run(conn, run.run_id, handoff_prompt.PROMPTED)
+    return store.get_run(conn, run.run_id)
+
+
+@pytest.mark.parametrize("own,by,senders,opens,lifts", [
+    (True, None, None, True, True),
+    (True, None, None, False, True),
+    (False, "notes", (), True, True),
+    (False, "comms", ("worker@scope",), True, True),
+    (False, "comms", ("console", "worker@scope"), True, True),
+    (False, "comms", ("console", "console"), True, False),
+    (False, "comms", (), True, False),
+    (False, "launcher", ("worker@scope",), True, False),
+    (False, None, (), True, False),
+    (False, None, None, True, False),
+], ids=["own", "own-during-handoff", "other-module", "mail-after-handoff",
+        "mixed-mail", "launcher-notices", "mail-without-senders", "launcher",
+        "unnamed-delivery", "harness-turn"])
+def test_handoff_prompt_mark_lifts_once_for_new_work(
+        conn, endpoint, own, by, senders, opens, lifts):
+    launch_claude(conn)
+    mark = handoff_mark(conn)
+    event = SimpleNamespace(event="prompt", harness="claude", session_id=CLAUDE_ID,
+                            env=stamp("r1"), own=own, delivery_by=by,
+                            delivery_senders=senders, opens=opens)
+    handoff_prompt.on_prompt(event)
+    handoff_prompt.on_prompt(event)
+    recorded = [event for event in store.events(conn, "r1")
+                if event.kind == handoff_prompt.LIFTED]
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == (None if lifts else mark)
+    assert [event.detail for event in recorded] == ([{"run_id": mark.run_id}] if lifts else [])
+    if lifts:
+        assert recorded[0].session_id == CLAUDE_ID
+
+
+def test_steered_mail_lifts_only_if_it_opens_a_later_prompt(conn, endpoint):
+    launch_claude(conn)
+    mark = handoff_mark(conn)
+    event = SimpleNamespace(event="turn", harness="claude", session_id=CLAUDE_ID,
+                            env=stamp("r1"), own=False, delivery_by="comms",
+                            delivery_senders=("worker@scope",))
+    # An in-turn steer raises no prompt event. Held-over mail raises its own.
+    handoff_prompt.on_prompt(event)
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    event.event = "prompt"
+    handoff_prompt.on_prompt(event)
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) is None
+
+
+def test_a_lift_does_not_apply_to_the_next_mark(conn, endpoint, monkeypatch):
+    launch_claude(conn)
+    handoff_mark(conn)
+    monkeypatch.setattr(store, "now", lambda: "2026-01-01T02:00:00.000000Z")
+    handoff_prompt.on_prompt(SimpleNamespace(event="prompt", harness="claude",
+                                            session_id=CLAUDE_ID, env=stamp("r1"), own=True))
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) is None
+    mark = handoff_mark(conn, at="2026-01-01T03:00:00.000000Z")
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+
+
+def test_a_prompt_without_a_mark_or_from_a_nested_endpoint_writes_no_lift(conn, endpoint):
+    launch_claude(conn)
+    event = SimpleNamespace(event="prompt", harness="claude", session_id=CLAUDE_ID,
+                            env=stamp("r1"), own=True)
+    handoff_prompt.on_prompt(event)
+    mark = handoff_mark(conn)
+    endpoint(NESTED)
+    handoff_prompt.on_prompt(event)
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    assert all(event.kind != handoff_prompt.LIFTED for event in store.events(conn, "r1"))
+
+
+def test_handoff_mark_follows_the_session_id(conn, endpoint):
+    row = launch_claude(conn, at="2026-01-01T00:00:00.000000Z")
+    mark = handoff_mark(conn)
+    listen_ready.observe(ready("claude", CLAUDE_ID, row.request_id, source="compact"))
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    listen_ready.observe(ready("claude", CLEARED_ID, row.request_id, source="clear"))
+    assert handoff_prompt.standing_mark(conn, CLEARED_ID) is None
+    launch_claude(conn, "r2", session_id=NESTED_ID, relaunch_of=row.request_id,
+                  brief="Continue.")
+    assert handoff_prompt.standing_mark(conn, NESTED_ID) is None
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+
+
+def test_a_later_plain_resume_does_not_restore_a_mark_lifted_by_a_brief(conn):
+    launch_claude(conn, at="2026-01-01T00:00:00.000000Z")
+    handoff_mark(conn)
+    launch_claude(conn, "r2", resume_of="r1", brief="New work.",
+                  at="2026-01-01T02:00:00.000000Z")
+    launch_claude(conn, "r3", resume_of="r2", at="2026-01-01T03:00:00.000000Z")
+    assert store.resolve(conn, CLAUDE_ID).request_id == "r3"
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) is None
+
+
+def test_real_work_also_ends_the_keep_warm_nudge_count(conn, endpoint):
+    launch_claude(conn)
+    run = store.insert_run(conn, kind=keepwarm.KIND, mode="ask", request_id="r1",
+                           session_id=CLAUDE_ID, by=store.LAUNCHER, turn_number=4,
+                           at="2026-01-01T00:00:00.000000Z")
+    store.end_run(conn, run.run_id, "nudged", word="director")
+    handoff_mark(conn)
+    assert [r.run_id for r in keepwarm.run_of_nudges(conn, "r1", CLAUDE_ID, 5)] == [run.run_id]
+    handoff_prompt.on_prompt(SimpleNamespace(event="prompt", harness="claude",
+                                            session_id=CLAUDE_ID, env=stamp("r1"), own=True))
+    assert keepwarm.run_of_nudges(conn, "r1", CLAUDE_ID, 6) == []
+
+
+def test_launcher_deliveries_leave_the_mark_and_start_no_helper(conn, endpoint, monkeypatch):
+    results = pytest.importorskip("moxi_turns.results")
+    row = launch_claude(conn, values={"children": [
+        {"name": "helper", "trigger": "prompt-submit", "trigger_prompts": "own-and-deliveries"},
+    ]})
+    mark = handoff_mark(conn)
+    started = []
+    monkeypatch.setattr(firing, "start", lambda job, **kw: started.append(job))
+
+    class Session:
+        def deliver(self, text, *, by=None, senders=(), **options):
+            event = results.SessionEvent("prompt", "claude", CLAUDE_ID, env=stamp(row.request_id),
+                                         text=text, own=False, delivery_by=by,
+                                         delivery_senders=tuple(senders), opens=True)
+            handoff_prompt.on_prompt(event)
+            assert listen_children.prompt(event) is None
+            return SimpleNamespace(wait_started=lambda timeout_s: SimpleNamespace(KIND="started"))
+
+    session = Session()
+    assert keepwarm.delivered(session, "nudge", 4, ref="nudge").outcome == "nudged"
+    assert notices.note(conn, mark, session, wait_s=1)
+    verdict, refused = handoff_prompt._deliver(session, mark, "handoff prompt")
+    assert verdict.outcome == handoff_prompt.PROMPTED and not refused
+    assert started == []
+    assert handoff_prompt.standing_mark(conn, CLAUDE_ID) == mark
+    own = results.SessionEvent("prompt", "claude", CLAUDE_ID, env=stamp(row.request_id),
+                               text="new work", own=True, opens=True)
+    listen_children.prompt(own)
+    assert len(started) == 1
 
 
 def test_the_registration_module_imports_only_the_standard_library():
@@ -1084,12 +1232,22 @@ def test_a_seat_with_only_other_seats_handoffs_gets_no_pointer(conn, endpoint):
     assert store.picked(conn, "lead") == [] and store.picked(conn, "planner") == []
 
 
-def test_a_relaunch_gets_no_pointer(conn, endpoint):
-    launch_claude(conn)
-    handoff("lead")
-    handoff("planner")
-    event = start("claude", CLAUDE_ID, "r1", MOXI_LAUNCHER_RELAUNCH="1")
-    assert listen_handoff.answer(event) is None
+def test_a_relaunch_gets_its_waiting_handoff_after_a_clear_and_a_resume(conn, endpoint):
+    carried = handoff("lead", "2026-10-28")
+    launch_claude(conn, handoff_path=str(carried), handoff_key="lead")
+    waiting = handoff("lead")
+    relaunch = {"MOXI_LAUNCHER_RELAUNCH": "1"}
+
+    assert listen_handoff.answer(start("claude", CLAUDE_ID, "r1", **relaunch)) is None
+    listen_ready.observe(ready("claude", CLAUDE_ID, "r1", **relaunch))
+
+    cleared = start("claude", CLEARED_ID, "r1", source="clear", **relaunch)
+    assert listen_handoff.answer(cleared) == pointer(waiting, "2026-10-29")
+    listen_ready.observe(ready("claude", CLEARED_ID, "r1", source="clear", **relaunch))
+
+    resumed = start("claude", CLEARED_ID, "r1", source="resume", **relaunch)
+    assert listen_handoff.answer(resumed) == pointer(waiting, "2026-10-29")
+    assert store.picked(conn, "lead") == [str(carried)]
 
 
 def test_a_headless_launch_gets_no_pointer(conn, endpoint):

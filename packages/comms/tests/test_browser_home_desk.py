@@ -440,12 +440,16 @@ def test_without_a_seeded_desk_home_shows_comms_one_line_at_desk_and_390_px(
     # At 390 px Home keeps comms' one line, with label and time on the first line and the
     # fact wrapped under them, and no horizontal overflow.
     page.set_viewport_size({"width": 390, "height": 844})
+    expect(page.locator("#moxi-pages")).to_be_hidden()
     expect(home.locator("moxi-ui-home-count")).to_have_count(0)
     expect(line).to_be_visible()
     expect(line.locator(".fact")).to_have_text("1 message waiting · main isn't running")
-    label = line.locator(".label").bounding_box()
-    when = line.locator(".time").bounding_box()
-    fact = line.locator(".fact").bounding_box()
+    label, when, fact = line.evaluate(
+        """(row) => [".label", ".time", ".fact"].map((selector) => {
+            const cell = row.querySelector(selector);
+            return cell?.getClientRects().length ? cell.getBoundingClientRect().toJSON() : null;
+        })"""
+    )
     assert label is not None and when is not None and fact is not None
     assert label["y"] == when["y"] and fact["y"] >= label["y"] + label["height"]
     assert page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")

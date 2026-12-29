@@ -19,7 +19,7 @@ import pytest
 
 import moxi.config
 from moxi import _mark, harnesses, paths, proc
-from moxi.terminal import Evidence, Run, Undecided, walk
+from moxi.terminal import Blocked, Evidence, Run, Undecided, walk, walk_moxi
 from moxi.terminal import _view, _walk
 from moxi.terminal._view import Gone, Proc, Unread
 
@@ -1948,3 +1948,60 @@ def test_the_command_s_own_text_is_known():
     """The script this environment's installer wrote, and the module's own file."""
     for held in (paths.script("moxi"), moxi.__path__[0]):
         assert _walk._ENTRY_IMPORT.search(_view.default_view().script_text(str(held)))
+
+
+# -- the climb past a harness -------------------------------------------------------------
+
+@pytest.mark.parametrize("is_windows", [False, True])
+def test_walk_moxi_reads_the_harness_start_mark_with_a_tool_mark(*, is_windows):
+    program = "CODEX.EXE" if is_windows else "codex"
+    mark = _mark.STARTED_BY_ENV.lower() if is_windows else _mark.STARTED_BY_ENV
+    view = Table(chain(ME, SHELL, p([program], env={mark: "launcher"}), INIT),
+                 is_windows=is_windows)
+    caller = run(tool_marks=("CLAUDECODE",))
+    assert walk(view, caller).kind == "E2"
+    assert walk_moxi(view, caller) == Evidence("E4", RUN + 2, "codex", "launcher")
+
+
+@pytest.mark.parametrize("above, expected", [
+    (p(["moxi-launcher-run"]), Evidence("E1", RUN + 2, "moxi-launcher-run",
+                                       "moxi-launcher-run", "launcher")),
+    (p(["zsh"], unit="moxi.launcher.test"),
+     Evidence("E3", RUN + 2, "zsh", "moxi.launcher.test", "launcher")),
+    (TERMINAL, None),
+])
+def test_walk_moxi_climbs_above_the_harness(above, expected):
+    view = Table(chain(ME, p(["claude"]), above, INIT))
+    assert walk(view, run()).kind == "E2"
+    assert walk_moxi(view, run()) == expected
+
+
+@pytest.mark.parametrize("top, tool_marks", [
+    (p(["codex-linux-sandbox"]), ()),
+    (p(["/proc/self/fd/7"]), ()),
+    (p(["bwrap"]), ("CLAUDECODE",)),
+])
+def test_walk_moxi_reports_a_blocked_namespace(top, tool_marks):
+    procs = chain(ME, SHELL, top)
+    procs[-2:] = [
+        Proc(pid=RUN + 1, parent=1, started=999, **SHELL),
+        Proc(pid=1, parent=0, started=998, **top),
+    ]
+    got = walk_moxi(Table(procs), run(tool_marks=tool_marks))
+    assert isinstance(got, Blocked)
+    assert got.pid == 1
+
+
+def test_walk_moxi_takes_evidence_above_a_shielded_harness():
+    shielded = p(None, shielded=True, name="codex")
+    assert walk_moxi(Table(chain(ME, shielded, INIT)), run()) == Blocked(RUN + 1, "codex")
+    launcher = p(["moxi-launcher-run"])
+    got = walk_moxi(Table(chain(ME, shielded, launcher, INIT)), run())
+    assert got == Evidence("E1", RUN + 2, "moxi-launcher-run", "moxi-launcher-run", "launcher")
+
+
+def test_walk_moxi_preserves_an_unread_ancestor_above_a_harness():
+    view = Table(chain(ME, p(["claude"]), TERMINAL, INIT),
+                 errors={RUN + 2: Unread(RUN + 2, "unreadable", "terminal")})
+    assert walk(view, run()).kind == "E2"
+    assert walk_moxi(view, run()) == Undecided("N1", "unread", RUN + 2, "terminal", "unreadable")

@@ -3,9 +3,11 @@
 #: 1 is the component contract this module's shell places, and its own components are
 #: written for. 2 is 1 plus the API: the check a page part makes before it writes. 3 is 2
 #: plus `api.loopback`, the page-server base every page module is built on. 4 adds the
-#: person mark of the current page request and Settings' child hand-off.
-INTERFACES = frozenset({1, 2, 3, 4})
-#: Schema 6 lets the shell declaration give its title, purpose and what needs it.
+#: person mark of the current page request and Settings' child hand-off. 5 adds
+#: `api.loopback.jobs`, the thread a page's slow acts run on and the record of each.
+INTERFACES = frozenset({1, 2, 3, 4, 5})
+#: Schema 6 lets the shell declaration give its title, purpose and what needs it, and
+#: holds schema 2's switch form of a socket daemon's `start`, which the shell uses.
 ANNOUNCES = 6
 #: Imports only the standard library, since every `moxi.modules.load("ui")` imports it.
 API = "moxi_ui.api"

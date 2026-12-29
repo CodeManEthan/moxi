@@ -78,13 +78,17 @@ def alive_now() -> Callable[[Looked], bool]:
 def end_words(conn: sqlite3.Connection, row: store.LaunchRow) -> str | None:
     """How the launch `row`'s process ended, or None while it runs or when no process
     was recorded. A failed launch says nothing; a waiter's end names its status or signal
-    and its wall-clock or stop-idle cause, else a recorded process that is gone says
+    and its recorded cause, else a recorded process that is gone says
     `ended`."""
     if row.state == "failed":
         return None
     event = store.last_event(conn, row.request_id, ENDED)
     if event is not None:
+        from . import jobcap
+
         detail = event.detail
+        if memory := jobcap.end_words(row, detail):
+            return memory
         status = detail.get("status")
         signal = detail.get("signal")
         if isinstance(status, int) and not isinstance(status, bool):

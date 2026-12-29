@@ -613,7 +613,8 @@ def test_the_data_holds_each_group_and_each_warning(opened, capsys):
              "causes": [{"kind": "internal", "slot": 0}],
              "waits": [{"reason": "the design is not verified: it stands at none",
                         "fix": f"moxi rounds next {ROUND}"}]}],
-        "close": {"waits": list(closing.waits(showing.show(ROUND).state))},
+        "close": {"waits": list(closing.waits(showing.show(ROUND).state)),
+                  "ends": [None] * len(closing.waits(showing.show(ROUND).state))},
             "warnings": [], "stalls": [], "later": [], "later_waiting": 0}
 
 

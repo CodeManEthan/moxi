@@ -44,6 +44,9 @@ import os
 
 from . import settings as _settings
 
+#: The launch override read by notes' CLI and listener.
+NOTES_DIR_ENV = "MOXI_NOTES_DIR"
+
 #: The rule names a `Resolution` carries.
 RULES = ("override", "project", "excluded", "inside", "computed", "reserved", "none")
 
@@ -289,5 +292,5 @@ def notes_root_for(root, kind: str = "project", key: str | None = None):
     return computed(_absolute(root), places)[0]
 
 
-__all__ = ["RULES", "PROJECTS_UNREADABLE", "Resolution", "below", "under", "same",
+__all__ = ["NOTES_DIR_ENV", "RULES", "PROJECTS_UNREADABLE", "Resolution", "below", "under", "same",
            "notes_dir", "notes_root_for", "git_top", "computed", "by_path"]

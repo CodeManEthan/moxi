@@ -38,8 +38,8 @@ transcripts, and, with the `ui` extra, a page in the browser UI shell that lists
 sessions and shows one session's last turns, and a block other pages may place for that
 view. With the `secrets` extra, `moxi sessions read` redacts what it prints, and a
 session's description is redacted before it is kept and as it is read. With the
-`turns` extra, turns enforces sessions' transcript-read guard, off until the install's
-question or its switch turns it on. With the `projects` extra and the `ui` one, the page
+`turns` extra, turns enforces sessions' transcript-read guard, off until its switch
+turns it on. With the `projects` extra and the `ui` one, the page
 server folds the sessions into projects, and the `project-facts` component reports them
 on the Projects page. With the `connector` extra, the public MCP host serves
 `list_sessions` and `read_session` to the Claude apps, every text through secrets' chat
@@ -88,7 +88,10 @@ INTERNAL_ENV = {}
 SETTINGS = "settings.toml"
 #: Refuses a negative `cloud.keep_days` when the config file is written.
 CONFIG_CHECK = "moxi_sessions.settings:check_text"
-#: The install questions, asked as "sessions: <text>? [y/N]".
+#: The switches an install settles. A new install leaves each off without asking, the list
+#: it ends with names them, and `moxi config set sessions KEY true` turns one on. Each
+#: text says what its switch does, and names it in the list where its setting has no
+#: `label`.
 QUESTIONS = {
     "guard.transcript_read": "the transcript-read guard (refuse an agent's Read, Grep, "
                              "Glob or shell read of a harness transcript and point it to "
@@ -114,6 +117,9 @@ SEGMENT = None
 # are kept too, since no transcript holds them; the core's doctor checks that store.
 ANNOUNCES = 1
 STORES = {
+    "older-sessions": {"root": "state", "path": "archived.db", "kind": "sqlite",
+                       "private": True, "retention": "keep", "rebuildable": True,
+                       "lazy": True},
     "descriptions": {"root": "state", "path": "descriptions.db", "kind": "sqlite",
                      "private": True, "retention": "keep", "rebuildable": False,
                      "lazy": True},

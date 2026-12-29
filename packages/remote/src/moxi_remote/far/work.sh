@@ -578,15 +578,22 @@ remote_room() {
 remote_prepare() {
     remote_work_raw=$1
     remote_job=$2
-    remote_from=$3
-    remote_age=$4
-    remote_tar_bytes=$5
-    remote_silence=$6
-    remote_min_free=$7
+    remote_run_name=$3
+    remote_from=$4
+    remote_age=$5
+    remote_tar_bytes=$6
+    remote_silence=$7
+    remote_min_free=$8
+    case "$remote_run_name" in
+        r????????) case "${remote_run_name#r}" in
+            *[!0123456789abcdef]*) remote_fail "invalid run directory name"; return ;;
+        esac ;;
+        *) remote_fail "invalid run directory name"; return ;;
+    esac
     remote_work=$(remote_guard "$remote_work_raw" 1) || return 125
     remote_sweep "$remote_work" "$remote_age" 0 0 0 || return
     remote_room "$remote_work" "$remote_min_free" || return 125
-    remote_run_dir=$remote_work/$remote_job-$(remote_random)
+    remote_run_dir=$remote_work/$remote_run_name
     (umask 077 && mkdir -- "$remote_run_dir") || {
         remote_fail "work directory exists: $remote_run_dir"; return; }
     remote_marker=$remote_run_dir/moxi-work.marker

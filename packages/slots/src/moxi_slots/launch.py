@@ -34,9 +34,12 @@ slot's last launch, and sets the run window's ended hook for that token (see `ru
 
 Neither call needs an attached terminal, so a timer can launch into a slot.
 
-The launch file holds the argv under the pane cap when slots' pane figures are on
+On tmux the launch file holds the argv under the pane cap when slots' pane figures are on
 (`shell.launch_argv`), worked out before the module lock: a cap that can't be made, or one
 that is required and absent, refuses the start (`PaneCapError`) before any pane is made.
+On Windows the run worker starts the child in a memory-limited job when configured.
+If the job limit can't be made, the worker reports it and tries the start without a
+limit when the core policy allows it.
 """
 
 from __future__ import annotations
@@ -44,12 +47,16 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping, Sequence
 from os import PathLike
+from typing import TYPE_CHECKING
 
 from . import backend, launchfile, panes, registry, runs, tmux
 from .errors import Refused, SlotsError, TmuxError, TryAgain, UsageError
-from .model import (FREE, MISSING, OCCUPIED, RUN_MARK, Ended, Last, Placed, Slot,
+from .model import (FREE, MISSING, OCCUPIED, RUN_MARK, Ended, Last, PaneScope, Placed, Slot,
                     check_holder, check_label, check_meta, launchable, session_name)
 from .slots import _holder_of, resolve, until_words
+
+if TYPE_CHECKING:
+    from moxi.proc import CapPlan
 
 #: The `pane-died` hook's index on a run window; the hook signals `wait_ended`.
 HOOK = "pane-died[64]"
@@ -127,36 +134,39 @@ def shell_hook_args(window: str, shell: str) -> list[str]:
 
 
 def _new_window(number: int, seen: list[panes.Pane], script: str, path,
-                label: str, token: str) -> tuple[str, str]:
+                label: str, token: str) -> tuple[str, str, int | None]:
     """Make slot `number`'s run window at a fresh index, with run `token`'s ended hook
-    and the shell hook, in one tmux call; return its window and pane ids."""
+    and the shell hook, in one tmux call; return its window id, pane id and pid."""
     name = session_name(number)
     index = max((p.window_index for p in seen if p.session == name), default=0) + 1
     target = f"={name}:{index}"
-    made = tmux.call("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}",
+    made = tmux.call("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id} #{pane_pid}",
                      "-t", target, "-n", tmux_text(label), script, str(path),
                      ";", "set-option", "-w", "-t", target, RUN_MARK, "on",
                      ";", "set-option", "-w", "-t", target, "remain-on-exit", "on",
                      ";", *runs.set_hook_args(target, number, token),
                      ";", *shell_hook_args(target, _shell_target(number, seen)),
                      ";", "select-window", "-t", target)
-    window_id, pane_id = made.out.split()[:2]
-    return window_id, pane_id
+    window_id, pane_id, *fields = made.out.split()
+    pid = int(fields[0]) if fields and fields[0].isdigit() else None
+    return window_id, pane_id, pid
 
 
 def _respawn(number: int, found: Slot, script: str, path, label: str,
-             token: str, seen: list[panes.Pane]) -> None:
+             token: str, seen: list[panes.Pane]) -> int | None:
     """Run the trampoline in slot `number`'s ended run pane, keeping its id, and set run
-    `token`'s ended hook and the shell hook after it. A pane that is live is refused
+    `token`'s ended hook and the shell hook after it. Return the new pid. A live pane is refused
     (`live-pane`); tmux refuses it too, since no `-k` is given, and then sets no hook."""
     result = tmux.attempt("respawn-pane", "-t", found.pane_id, script, str(path),
                           ";", *runs.set_hook_args(found.window_id, number, token),
                           ";", *shell_hook_args(found.window_id,
                                                 _shell_target(number, seen)),
                           ";", "rename-window", "-t", found.window_id, tmux_text(label),
-                          ";", "select-window", "-t", found.window_id)
+                          ";", "select-window", "-t", found.window_id,
+                          ";", "display-message", "-p", "-t", found.pane_id, "#{pane_pid}")
     if result.ok:
-        return
+        pid = result.out.strip()
+        return int(pid) if pid.isdigit() else None
     err = result.err.strip()
     if "still active" in err:
         raise Refused("live-pane", f"slot {number}'s run pane {found.pane_id} is live; "
@@ -169,25 +179,30 @@ def _respawn(number: int, found: Slot, script: str, path, label: str,
 
 def _place(number: int, found: Slot | None, seen: list[panes.Pane], reg, script: str,
            argv, env, cwd, label: str, meta, hold: str | None, *,
-           status_trusted: bool) -> tuple:
+           status_trusted: bool, plan: CapPlan | None = None,
+           cgroup: str | None = None) -> tuple:
     """Write the launch file and make (or respawn) the run pane with a new run's ended
     hook; record the launch, its run token and server, and end the caller's hold. Runs
     under the module lock. Returns (path, window, pane)."""
     token = runs.new_token()
     server_id = runs.server_id(runs.server_pid())
     path = launchfile.write(argv, env, cwd)
+    started_at = time.time()
     try:
         if found is None or found.state == FREE:
-            window_id, pane_id = _new_window(number, seen, script, path, label, token)
+            window_id, pane_id, pid = _new_window(number, seen, script, path, label, token)
         else:
-            _respawn(number, found, script, path, label, token, seen)
+            pid = _respawn(number, found, script, path, label, token, seen)
             window_id, pane_id = found.window_id, found.pane_id
     except BaseException:
         launchfile.remove(path)
         raise
     row = reg.rows[number]
-    row.last = Last(time.time(), label, meta, run=token, server=server_id,
-                    status_trusted=status_trusted)
+    scope = None
+    if plan is not None and pid:
+        scope = PaneScope(plan.unit, cgroup, pid, plan.cap.max_mib, plan.cap.swap_max_mib)
+    row.last = Last(started_at, label, meta, run=token, server=server_id,
+                    status_trusted=status_trusted, scope=scope)
     if hold is not None and row.hold is not None and row.hold.holder == hold:
         row.hold = None
     return path, window_id, pane_id

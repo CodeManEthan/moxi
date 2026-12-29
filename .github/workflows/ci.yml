@@ -1,6 +1,9 @@
 # The check of every push but one to a ci/ branch other than ci/main: queue.yml checks a
 # merge queue's candidates, on ci/queue- branches, and check.yml a branch's tip pushed to
 # any other ci/ branch; this workflow ignores those branches.
+# It ignores a claude/ branch too: that is the working branch of an agent's cloud session,
+# whose work is checked once it is handed in, and a whole run for a push there takes the
+# account's runners from the runs that wait to merge.
 # One job, pick, decides for the whole run, by tools/ci/pick.py: whether it checks every
 # package (whole) or only the packages a change reaches and every package that depends
 # on one (scoped), and which jobs of Linux, Windows and macOS run for them. Every
@@ -51,7 +54,7 @@ name: check
 
 on:
   push:
-    branches: ["**", "!ci/**", "ci/main"]
+    branches: ["**", "!ci/**", "ci/main", "!claude/**"]
 
 concurrency:
   group: ${{ (startsWith(github.ref, 'refs/heads/ci/') || startsWith(github.ref, 'refs/heads/ci-full/')) && github.ref || github.run_id }}

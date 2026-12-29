@@ -209,7 +209,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1176,6 +1176,25 @@ def launches(*, limit: int = LIMIT, before: str | None = None,
         if conn is not None:
             shown = [launch_row(conn, row, after, now, known) for row in rows]
     return _up(launches=shown, refused=refused, why=why, slot_made=made)
+
+
+def read_ended(call: Any) -> dict[str, Any]:
+    """`GET /api/ended`: the count and newest session ends since an ISO time."""
+    try:
+        since = store.parse_time(call.query["since"]).astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        raise lb.Refused("since must be an ISO time, such as 2026-01-01T00:00:00Z") from None
+    with call.busy("read"):
+        try:
+            with closing(store.connect(read_only=True)) as conn:
+                count, rows = store.ended_sessions(conn, since=since)
+        except store.NoLaunchLog:
+            count, rows = 0, []
+    return {"count": count, "items": [
+        {"at": at, "harness": row.harness, "name": row.title or names.shown(row),
+         "request_id": row.request_id, "session_id": row.session_id}
+        for row, at in rows
+    ]}
 
 
 def read_launches(call: Any) -> dict[str, Any]:
@@ -2684,11 +2703,15 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
     hands on no target) is named in `not_offered` instead. `leave_out` has each row the request
     left out, and each one it set to nothing (a list emptied, a switch with an optional
     value set off, a text emptied). A brief row is there only when `brief` is not in
-    `values`, and both are there when the launch left one out and read no brief, so a
-    preset's brief is not given again to a launch that read none. `row` must be a
-    launch that recorded its sources."""
+    `values`, and both are there when the request left one out and the launch read no
+    brief, so a preset's brief is not given again to a launch that read none. `row` must be a
+    launch that recorded its sources. An older row without `requested_left_out` hands
+    on each row with source `left-out`."""
     stored = row.values
     sources: Mapping[str, str] = stored["sources"]
+    requested_left_out = stored.get(api.REQUESTED_LEFT_OUT, sources)
+    left_out_by_request = {name for name in requested_left_out
+                           if sources.get(name) == presets.LEFT_OUT}
     offered = catalog.offered_somewhere(row.harness, available)
     values: dict[str, Any] = {}
     leave_out: list[str] = []
@@ -2697,7 +2720,7 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
         if name in (*_WHERE_IT_RAN, *_PLACE_ROWS, *_BRIEF_ROWS):
             continue
         if source == presets.LEFT_OUT:
-            if _a_row(name):
+            if name in left_out_by_request and _a_row(name):
                 leave_out.append(name)
             continue
         if source not in GIVEN:
@@ -2716,7 +2739,7 @@ def request_of(row: store.LaunchRow, available: Callable[[str], bool]) -> dict[s
         values["cwd"] = row.cwd
     if any(sources.get(name) in GIVEN for name in _BRIEF_ROWS) and row.brief:
         values["brief"] = row.brief
-    left = [name for name in _BRIEF_ROWS if sources.get(name) == presets.LEFT_OUT
+    left = [name for name in _BRIEF_ROWS if name in left_out_by_request
             or (sources.get(name) in GIVEN and not row.brief)]
     if left and not row.brief:
         # The launch read no first turn: neither spelling may give one again.
@@ -3817,6 +3840,7 @@ __all__ = [
     "read_accounts",
     "read_catalog",
     "read_cloud_notes",
+    "read_ended",
     "read_form",
     "read_last",
     "read_launches",

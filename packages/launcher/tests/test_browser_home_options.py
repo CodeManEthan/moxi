@@ -62,8 +62,7 @@ def module_fake(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ui_shell_options(module_fake, on_path):
-    """Use the launcher desk without the rounds and comms sections that open Home's
-    right side. `toy` has both."""
+    """Use the launcher desk with the launcher's own sections on both sides."""
     return {**module_fake.options(), "leave_out": ["rounds", "comms"]}
 
 
@@ -114,11 +113,62 @@ def row(panel, name: str):
     return panel.locator(f'[data-row="{name}"] [data-control="{name}"]')
 
 
+@pytest.mark.render
+def test_a_claude_slot_box_renders_the_relaunch_default_in_options(
+        fake, ui_shell, ui_page, ui_render, own_dir, monkeypatch):
+    file = presets.path(env=ui_shell.env)
+    # ui_shell lasts for the module. Put the presets file back so a later test reads
+    # the bytes this test found.
+    before = file.read_bytes() if file.is_file() else None
+    try:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('[defaults]\nrecycle_at_limit = "relaunch"\nwarn_at = "30%"\n'
+                        '[seat.relaunch-demo]\nharness = "claude"\nmodel = "opus"\n'
+                        f'notes_dir = "{own_dir.as_posix()}"\n')
+        open_page = _copying._open_page
+        flip_band = _copying._flip_band
+
+        def open_with_options(page, module, route):
+            # Each shot starts in a fresh context and opens the route again.
+            open_page(page, module, route)
+            piece = kit.home_prompt(page)
+            go = piece.get_by_role("button", name="Launch in slot 2", exact=True)
+            expect(go).to_be_enabled()
+            piece.get_by_role("button", name=re.compile(r"^Options\b")).click(timeout=5_000)
+            panel = piece.get_by_role("complementary", name="Options")
+            panel.get_by_label("Find an option").fill("Recycle at limit")
+            control = row(panel, "recycle_at_limit")
+            expect(control).to_be_visible()
+            expect(control).to_have_value("relaunch")
+            expect(panel.get_by_text("as a default it is left out of any other.", exact=False)).to_be_visible()
+
+        def flip_with_options(page, *, show):
+            if page.viewport_size["width"] > PANEL:
+                flip_band(page, show=show)
+                return
+            # The drawer covers the shell button on a phone. Set the band behind it for the shot.
+            page.evaluate(_copying._NEXT_FRAME)
+            if _copying._band_open(page) != show:
+                page.locator(_copying._BAND_BUTTON).dispatch_event("click")
+            page.locator(_copying._BAND).wait_for(state="visible" if show else "hidden")
+
+        monkeypatch.setattr(_copying, "_open_page", open_with_options)
+        monkeypatch.setattr(_copying, "_flip_band", flip_with_options)
+        ui_render(ui_page, module="ui", route="box/seat/relaunch-demo")
+    finally:
+        if before is None:
+            if file.exists():
+                file.unlink()
+        else:
+            file.write_bytes(before)
+
+
 def test_options_opens_a_panel_at_the_right_edge_and_the_column_moves_aside(fake, ui_page):
     kit.close_home_left(ui_page)
     width = 1400 + STRIP
     piece = home_at(ui_page, width)
-    centred = STRIP + (width - STRIP - COLUMN) // 2
+    expect(ui_page.locator("#moxi-side-right")).to_have_attribute("data-pose", "strip")
+    centred = STRIP + (width - 2 * STRIP - COLUMN) // 2
     expect_box_at(piece, centred)
     word = piece.get_by_role("button", name="Options", exact=True)
     expect(word).to_have_attribute("aria-expanded", "false")

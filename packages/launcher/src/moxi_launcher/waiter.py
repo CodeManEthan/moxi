@@ -52,8 +52,8 @@ kind's figures are on (`jobcap`): a queued run's at `memory.job_*`, any other la
 `memory.session_*`. The scope keeps the harness's pid, so the row is unchanged; its values
 gain the cap. A cap that is on and can't be made, or that refuses the launch, ends the
 row `failed`, `spawn-failed`, saying why, and nothing starts. The `ended` event of a run
-in a scope names how many processes the kernel killed there at its MemoryMax
-(`oom_kills`), and `cause = "memory"` when the harness was one of them; on Windows,
+in a scope names the scope's `oom_kills` count. The kernel's record of the harness's
+own death at its limit gives `cause = "memory"`; on Windows,
 `cause = "memory"` when the job's memory limit ended the job.
 
 A queued command job uses the headless path unchanged: its argv is the child command, so
@@ -151,6 +151,7 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
     start_exc = None
     pid = None
     moved = False
+    started_at = store.now()
 
     def spawn() -> None:
         nonlocal pid, start_exc
@@ -161,12 +162,18 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
         except OSError as exc:
             start_exc = exc
 
-    def mark_started() -> bool:
+    def mark_started(cgroup: str | None = None) -> bool:
         ident = proc.identity(pid)
-        return store._move_state(
+        started = store._move_state(
             conn, request_id, "started", reason=None, leaving=("spawning",),
             at=store.now(), pid=pid,
             pid_started=ident.started if ident is not None else None)
+        if started and made is not None:
+            cap = {**jobcap.described(made), "pid": pid, "started_at": started_at}
+            if cgroup:
+                cap["cgroup"] = cgroup
+            store.add_values(conn, request_id, **{jobcap.CAP: cap})
+        return started
 
     if made is None:
         with store._writing(conn):
@@ -184,8 +191,13 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
             return None
         spawn()
         if pid is not None:
+            cgroup = None
+            if made.backend == "scope":
+                cgroup = jobcap.cgroup_of(pid)
+                if not cgroup or cgroup.rsplit("/", 1)[-1] != made.unit:
+                    cgroup = jobcap.planned_cgroup(made, os.environ)
             with store._writing(conn):
-                moved = mark_started()
+                moved = mark_started(cgroup)
     if start_exc is not None:
         targets.fail(conn, request_id, targets.SPAWN_FAILED,
                      f"{command[0]} could not be started: {start_exc}")
@@ -197,9 +209,6 @@ def begin(conn, request_id: str, command: Sequence[str], *, cwd: str,
         elif pid is not None:
             targets._end_process(pid)
         return None
-    if made is not None and (cgroup := jobcap.cgroup_of(pid)):
-        store.add_values(conn, request_id,
-                         **{jobcap.CAP: {**jobcap.described(made), "cgroup": cgroup}})
     return pid
 
 
@@ -307,16 +316,15 @@ def follow(conn, request_id: str, pid: int, *,
            status: Callable[[int], int | None] = proc.status,
            clock: Callable[[], float] = time.time,
            watch: Callable[[object], None] | None = None,
-           kills=None) -> dict[str, object]:
+           kills=None, log: proc.KillLog | None = None) -> dict[str, object]:
     """Wait for the harness `pid` this process started to end, and write its `ended`
     event; end its tree first when it runs past the row's wall-clock bound. `watch`, when
     given, is called with the row at each poll while the harness runs. `kills`, when
     given (`jobcap.Kills`), reads how many processes the kernel has killed in the run's
     job scope at its MemoryMax, and the wait between polls wakes at each change of it: a
-    count above 0 goes in the event as `oom_kills`, and a harness ended by SIGKILL while
-    it rose ended by its cap (`cause = "memory"`). On Windows a harness whose job its
-    memory limit ended (`jobcap.job_limit_ended`) ended by its cap too. Returns the
-    event's detail."""
+    count above 0 goes in the event as `oom_kills`. The journal (`log` can stand in for
+    it) identifies the process or unit that memory ended. Windows' job status identifies
+    an end by its memory limit. Returns the event's detail."""
     row = store.get(conn, request_id)
     own = row is not None and row.pid == pid
     bounded = own and bound_of(row) is not None
@@ -348,6 +356,7 @@ def follow(conn, request_id: str, pid: int, *,
             kills.wait(WAIT_POLL_S)
         else:
             time.sleep(WAIT_POLL_S)
+    ended_at = store.now()
     if cut.get("cause") == STOP_IDLE:
         write_stub(conn, row, cut)
     from . import jobcap
@@ -355,7 +364,13 @@ def follow(conn, request_id: str, pid: int, *,
     killed = kills.read() if kills is not None else 0
     if killed:
         detail["oom_kills"] = killed
-        if detail.get("signal") == 9 and not cut:
+    if own and not cut:
+        signal = detail.get("signal")
+        until = store.parse_time(ended_at).timestamp()
+        found = jobcap.memory_records(row, until, wait=signal == 9, log=log)
+        detail.update(jobcap.memory_end(row, found, until, signal=signal,
+                                       infer=detail.get("unread") is True))
+        if detail.get("memory_end") == "own" or jobcap.job_limit_ended(row, detail.get("status")):
             detail["cause"] = jobcap.MEMORY
     elif not cut and jobcap.job_limit_ended(row, detail.get("status")):
         detail["cause"] = jobcap.MEMORY
@@ -367,7 +382,7 @@ def follow(conn, request_id: str, pid: int, *,
                 at_end()
             except Exception:  # noqa: BLE001 -- a watch never ends its waiter
                 pass
-    detail["at"] = store.now()
+    detail["at"] = ended_at
     store.add_event(conn, ENDED, detail, request_id=request_id)
     return detail
 

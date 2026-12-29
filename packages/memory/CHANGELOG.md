@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- `moxi install memory` can ask one question, and only you: whether to turn Claude Code's
+  own auto memory off, which changes a file that was yours before Moxi. You are asked
+  when you type the install at your own terminal, the first time memory is set up here,
+  if its settings can be written. Enter leaves auto memory on. An update asks nothing.
+  An install that an agent, a timer or a script with nobody at its terminal runs asks
+  nothing either and leaves Claude Code's settings file byte for byte as it was.
+  Where Claude Code's folder holds only what Moxi put there, setup asks nothing and
+  writes nothing. That is an empty folder, a skill Moxi placed, and a settings file that
+  holds nothing but the status line Moxi just wrote. Where the folder holds something of
+  yours, setup asks even when there is no settings file. A yes then creates the file
+  with auto memory off. Enter writes nothing.
+  Setup no longer prints the key to
+  set by hand: the list the install ends with names auto memory under what is yours, with
+  the command that changes it when the settings can be written. Otherwise the list gives
+  the reason, including the file or folder to make writable if it lacks write access.
+- `moxi memory auto-memory disable` and `moxi memory auto-memory enable`, new, turn Claude
+  Code's auto memory off and back on at any time, without a question. Each sets
+  `autoMemoryEnabled` in Claude Code's user settings file and keeps the other keys and
+  any UTF-8 byte-order mark.
+  A file that says so already is left alone. `enable` tells you when
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` keeps auto memory off all the same. On a machine
+  without Claude Code, and where the file can't be parsed or written, they change nothing,
+  say why and exit 1.
+- The list `moxi install memory` ends with, which `moxi modules --choices memory` shows
+  again, has memory's own lines: "Reading your past sessions" with
+  `moxi memory old-sessions disable`, Claude Code's auto memory with the command that turns
+  it off or back on, and the timer as "Hourly catch-up read", which an install leaves off.
+  Each extra that isn't installed opens with what you get from it.
+- memory's setup no longer repeats how long each harness keeps its transcripts. sessions'
+  setup prints that, and `moxi doctor sessions` shows it at any time.
 - A new install starts reading past sessions in the background without asking. To keep
   them out from the start, use `moxi install memory --set ingest.old_sessions=false`.
   Search, status and the doctor show how far the first read has got. A later turn can

@@ -4683,6 +4683,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
         tell = ("ended done: the run limit stopped it after it said it was done."
                 if limit_answer else "ended done: it said it was done, and turns can't "
                 "tell whether its run limit stopped it after.")
+    memory_words = jobcap.end_words(row, end)
     if run:
         run["end"] = {"outcome": outcome, "status": status, "signal": signal,
                       "at": end.get("at") or store.now(),
@@ -4703,6 +4704,8 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             run["end"]["screen"] = str(held_end_event.detail.get("screen", ""))
         if end.get("cause") in (jobcap.MEMORY, jobcap.WAITER_GONE):
             run["end"]["cause"] = end["cause"]
+        if memory_words:
+            run["end"]["words"] = memory_words
         if unread is not None:
             run["end"][step_result.UNREAD] = unread
         if requeued.requeued:
@@ -4773,7 +4776,7 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
                        "job runs.",
             f"uncommitted:{job.seq}", needs=queue_store.NEEDS_TENDER,
             extra={queue_store.KEEPS_CLASS: True})
-    if tell:
+    if tell or memory_words:
         if job.is_command and not requeued.requeued:
             shown = queue.command_line(job.command[:3])
             if state == "removed":
@@ -4789,9 +4792,11 @@ def settle(conn, job: queue_store.Job, row: store.LaunchRow | None,
             text = (f"queue: {job.chain}: {job.job_id} command {shown} {result}. "
                     f"Run log: {_run_log(request_id, env)}.")
         else:
-            text = f"queue: {job.chain}: {job.job_id} {tell}"
+            text = f"queue: {job.chain}: {job.job_id} {tell or ''}".rstrip()
             if reason != GIT_UNREAD and (checked := _unchecked_words(run)):
                 text += f" {checked}"
+        if memory_words:
+            text += f" {memory_words}"
         if behind:
             text += f" {_held_behind_words(conn, job)}"
         if state == "failed" and not job.is_command:

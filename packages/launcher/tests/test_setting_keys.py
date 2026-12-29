@@ -80,6 +80,7 @@ def test_each_guard_names_the_settings_it_reads(world):
                     Sample("pass", call("moxi launcher run --declaration d-1 --seat x"))],
         "scope-leave": [Sample("refuse", call("ssh localhost pytest")),
                         Sample("pass", call("pytest -x"))],
+        "writing-rules": [Sample("pass", call("cat sample.md"))],
         "queue-foreground": [
             Sample("refuse", call("pytest", stamped=True, run_in_background=True)),
             Sample("refuse", call("", tool="Monitor", stamped=True)),
@@ -112,5 +113,6 @@ def floor_load(module: str) -> list:
 
 def test_the_guards_load_with_the_floors_turns():
     rows = floor_load("moxi_launcher.guards")
-    assert [g.name for g in rows] == ["wake", "declare", "scope-leave", "queue-foreground"]
+    assert [g.name for g in rows] == ["wake", "declare", "scope-leave", "queue-foreground",
+                                      "writing-rules"]
     assert set(guards.SETTING_KEYS) == {g.name for g in rows}

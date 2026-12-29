@@ -49,10 +49,10 @@
   clone that has waited more than two minutes, a refused push, a file the scan held, a
   link or nested repository, a note with conflict markers, a clone whose default branch or
   log can't be read, a work tree of the watcher's that can't be made, git's lock left in a
-  clone, a clone gone or another user's with notes not pushed. These have a
-  line and don't warn: a second copy of a note, a note whose older text or missing file
-  didn't change what is saved, a new note git ignores, and a clone whose export the
-  session's catalogue doesn't list.
+  clone, a clone gone or another user's with notes not pushed, or a clone with a push gate
+  or credential allowance problem. These have a line and don't warn: a second copy of a
+  note, a note whose older text or missing file didn't change what is saved, a new note
+  git ignores, and a clone whose export the session's catalogue doesn't list.
 
 Nothing here writes a file or reaches a remote.
 """

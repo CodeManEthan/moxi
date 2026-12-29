@@ -38,6 +38,74 @@ def claude(conn, request_id="r1", session_id=CLAUDE_ID, **overrides):
     return store.insert(conn, **args)
 
 
+def test_ended_counts_own_ids_once_and_excludes_sessions_that_run_again(conn, monkeypatch):
+    from moxi_launcher import live
+
+    monkeypatch.setattr(live, "alive_now", lambda: lambda row: row.pid == 42)
+    midnight = store.parse_time("2026-01-02T00:00:00-06:00")
+    before = store.stamp(midnight - timedelta(microseconds=1))
+
+    def after(seconds):
+        return store.stamp(midnight + timedelta(seconds=seconds))
+
+    def end(request, *, seconds=0, kind="ended", session=None):
+        at = after(seconds)
+        store.set_state(conn, request, "started", at=at)
+        store.add_event(conn, kind, request_id=request, session_id=session, at=at)
+        return at
+
+    claude(conn, "overnight", "past-midnight", at=before)
+    exact = end("overnight")
+    claude(conn, "original-run", "resumed", at=before)
+    end("original-run", seconds=1)
+    claude(conn, "first-resume", "resumed", resume_of="original-run", at=after(2))
+    end("first-resume", seconds=60)
+    claude(conn, "second-resume", "resumed", resume_of="first-resume", at=after(61))
+    latest = end("second-resume", seconds=120)
+
+    claude(conn, "cleared", "original", at=before)
+    store.learn_session(conn, "cleared", "cleared-id", "clear")
+    end("cleared", seconds=20, session="original")
+    cleared = end("cleared", seconds=30, session="cleared-id")
+
+    claude(conn, "no-session", None, harness="codex", at=before)
+    end("no-session", seconds=40, session="event-only")
+    claude(conn, "lost", "found-gone", at=before)
+    gone = end("lost", seconds=10, kind="gone")
+
+    claude(conn, "earlier", "came-back", at=before)
+    end("earlier", seconds=50)
+    # A resumed launch can hold a session as an alias rather than its own id.
+    claude(conn, "running", "another-id", resume_of="earlier", at=after(121))
+    assert store.learn_session(conn, "running", "came-back", "resume", at=after(121))
+    store.set_state(conn, "running", "started", pid=42, at=after(121))
+
+    claude(conn, "yesterday", "outside", at=before)
+    store.add_event(conn, "ended", request_id="yesterday", at=before)
+
+    count, items = store.ended_sessions(conn, since=midnight)
+    assert count == 4
+    assert [(row.request_id, row.session_id, at) for row, at in items] == [
+        ("second-resume", "resumed", latest),
+        ("cleared", "original", cleared),
+        ("lost", "found-gone", gone),
+        ("overnight", "past-midnight", exact),
+    ]
+    _, items = store.ended_sessions(conn, since=store.parse_time(before))
+    assert items[-1][0].session_id == "outside"
+
+
+def test_ended_counts_beyond_the_item_limit(conn):
+    midnight = store.parse_time("2026-01-02T00:00:00Z")
+    for n in range(105):
+        at = store.stamp(midnight + timedelta(seconds=n))
+        claude(conn, f"request-{n}", f"session-{n}", at=at)
+        store.add_event(conn, "ended", request_id=f"request-{n}", at=at)
+    count, items = store.ended_sessions(conn, since=midnight)
+    assert count == 105
+    assert [row.session_id for row, _ in items] == [f"session-{n}" for n in range(104, 4, -1)]
+
+
 def codex(conn, request_id="c1", **overrides):
     args = {"request_id": request_id, "by": "someone", "harness": "codex",
             "target": "terminal", "cwd": "/work", "values": {"sandbox": "workspace-write"},

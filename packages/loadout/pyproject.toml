@@ -1,7 +1,7 @@
 [project]
 name = "moxi-loadout"
 version = "0.1.7"
-description = "Your own skills, agents and settings, placed for Claude Code, Codex, Grok, OpenCode and Pi."
+description = "Your own skills, agents and settings, placed for Claude Code, Codex, Grok, Muse, OpenCode and Pi."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
@@ -43,6 +43,9 @@ ui = ["moxi-ui>=0.2.10,<0.3"]
 Homepage = "https://github.com/CodeManEthan/moxi"
 Repository = "https://github.com/CodeManEthan/moxi"
 Issues = "https://github.com/CodeManEthan/moxi/issues"
+
+[project.scripts]
+moxi-loadout-hook = "moxi_loadout.hook_runner:main"
 
 # The module's one announcement, read by moxi.modules.
 [project.entry-points."moxi.modules"]

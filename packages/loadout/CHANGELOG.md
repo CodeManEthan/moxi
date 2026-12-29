@@ -2,10 +2,36 @@
 
 ## Unreleased
 
+- A one-hook install warns when an overlapping shared hook can run twice for one
+  call. Status marks the shared hook stale and gives the command to update it.
+- Keep Grok hook refusals when child processes outlive the guard or its answer
+  contains cut text, and report which hook calls reach a guard.
+- Loadout installs manifest hooks for Grok. On Linux and macOS, a hook shared
+  with Claude Code gets the same command in both settings files so Grok runs it
+  once. The hook pane shows your manifest command and what each harness can
+  enforce. Shared Windows hooks receive Grok's own input and show their limits.
+- If you use Muse, the next `moxi loadout install` places your skills, agents,
+  global instructions and MCP servers for it. The Loadout page and `status`
+  show what Muse reads and which agent limits only hold in part, including
+  MCP tools a Muse override gives the agent beyond its source limits. Use
+  `moxi loadout disable KIND:NAME@muse` to remove an item's Muse
+  placement, or list the harnesses you want in the item's `harnesses` setting.
+  If Muse still reads a skill from another folder, status gives you the Muse
+  setting that hides it.
+- If an older Loadout put a project skill in `.agents/skills` for Codex alone
+  and you use the default folders, the first install places it in `.codex/skills`
+  and the second removes the old copy, so Codex may list it twice in between.
 - Doctor warnings and failures say what is wrong in one sentence, and separate
   the instructions from the command. The module has a short summary.
 - Loadout installs without asking about the global file. The file starts off unless
   your manifest sets a mode. The install list shows how to change it.
+- When a harness still reads an item you switched off, Loadout's shelf, item pane,
+  status and doctor show the path and the harness's switch when there is one. Grok's
+  row names the skill or agent it takes, including a copy in your home when a project
+  has none. It warns when a Claude agent can lose its tool limits. In Grok's
+  `config.toml`, `[skills] disabled` and `[subagents.toggle]` hide the named item in
+  every project, including your own copy. Remove the item's entry when you switch it
+  back on.
 - On Windows, Grok denies and asks for bare `Edit`, `Read` and `Write` also
   show as partial because some PowerShell commands fall outside those rules.
 - Grok agent hook rows name MCP tools and command follow-ups as Grok sends them.

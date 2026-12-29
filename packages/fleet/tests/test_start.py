@@ -19,7 +19,8 @@ def event(env, harness="claude"):
 
 
 def test_the_row_is_registered_for_start():
-    assert listeners.LISTENERS == ((("start",), "moxi_fleet.start:answer"),)
+    assert listeners.LISTENERS == ((("start",), "moxi_fleet.start:answer",
+                                    {"listed_only": True}),)
 
 
 @pytest.mark.parametrize("env", [{}, {api.LEAD_ENV: ""}, {api.LEAD_ENV: "0"},
@@ -31,6 +32,11 @@ def test_an_ordinary_session_gets_nothing(env):
 def test_a_session_whose_event_carries_no_env_gets_nothing():
     assert start.answer(turns.SessionEvent("start", "claude", "s1")) is None
     assert start.answer(turns.SessionEvent("start", "claude", "s1", env={})) is None
+
+
+def test_the_row_is_silent_when_the_instructions_carry_the_text():
+    env = {api.LEAD_ENV: api.LEAD_IN_INSTRUCTIONS}
+    assert start.answer(event(env)) is None
 
 
 @pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
@@ -110,6 +116,12 @@ def test_the_launchs_setting_makes_a_lead_and_decides_over_env():
     assert start.preview(request(lead, lead_fleet=False)) is None
     assert start.preview(request(lead, lead_fleet="yes")) is None
     assert start.preview(turns.PreviewRequest("claude", "/work", None, {}, bare)) is None
+
+
+def test_the_preview_checks_the_instructions_stamp_before_the_setting():
+    env = {api.LEAD_ENV: api.LEAD_IN_INSTRUCTIONS}
+    assert start.preview(request(env)) is None
+    assert start.preview(request(env, lead_fleet=True)) is None
 
 
 def test_an_empty_env_is_no_lead_and_the_text_reads_this_processs_env():

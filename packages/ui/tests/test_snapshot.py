@@ -821,7 +821,7 @@ def test_the_announcement_declares_the_shell_its_page_and_components():
 
     found = modules.load("ui")
     assert found.state == modules.PRESENT, found.reason
-    assert found.interfaces == frozenset({1, 2, 3, 4}) and found.page == "moxi_ui.page:PAGE"
+    assert found.interfaces == frozenset({1, 2, 3, 4, 5}) and found.page == "moxi_ui.page:PAGE"
     shell = found.daemons["shell"]
     assert "win32" in shell["platforms"] and shell["socket"]["setting"] == "port"
     assert found.announces == 6

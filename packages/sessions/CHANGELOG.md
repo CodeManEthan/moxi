@@ -2,7 +2,34 @@
 
 ## Unreleased
 
+- A cloud session made under a Claude Code account that is not the default one of the
+  core's `accounts` list is copied: a pull asks each of the list's accounts in turn, the
+  default first, keeps the account that held the session for later pulls, and counts "no
+  such session" once when every account gave it. The same spending stop applies to every
+  account. If a try uses a model, it leaves the stop in place and Moxi asks no account
+  until the stop is cleared.
+- The retention lines for Claude Code and Muse Code read a settings file that starts with
+  a UTF-8 byte-order mark, as some Windows editors write, in place of saying the file
+  cannot be parsed.
+- With `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set in the shell that starts the reading
+  process, the harness's default folder (`~/.claude`, `~/.codex`) stays a live root when
+  it exists, so its sessions no longer leave the Sessions page or read as an archive.
+  The retention lines read that folder too, and `moxi sessions root` names it. A root
+  setting (`claude.projects`, `codex.sessions`) that names the root leaves it out.
 - Sessions threads show the quotes and questions carried by Comms messages.
+- Sessions has a local index for older sessions and a read-only walk per archive folder.
+  Walks reuse completed reads and keep entries when a folder goes offline. `moxi doctor
+  sessions` reports the index and each folder's walk status.
+- `moxi install sessions` says nothing of Cowork while `cowork.enabled` is off. An install
+  leaves Cowork, the cloud sessions' pull and the transcript-read guard off without asking,
+  and the list it ends with names the three switches;
+  `moxi config set sessions cowork.enabled true` turns one on. With Cowork on, setup's
+  line is as it was.
+- Sessions checks older launches for pins as filters or Find reveal their rows, and
+  stops paging once the launch history covers the sessions shown.
+- A session the launcher launched can be pinned from its row on the Sessions page.
+  The control is on that row, including one that is still running, and a session
+  started by hand has none. Pinning it shows the session on the left side.
 - Sessions keeps ACP answer controls and waiting marks when ask details fail to load.
   When two endpoints share a Sessions route, their cards show the requests without
   links or launcher locations, and the shared row carries no ask summary.

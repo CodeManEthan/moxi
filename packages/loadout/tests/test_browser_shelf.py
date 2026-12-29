@@ -176,6 +176,20 @@ def test_pop_out_route_is_the_reading_pane_without_acts(world):
     expect(pane.locator('[data-action="turn-off"], [data-action="remove"]')).to_have_count(0)
 
 
+def test_pop_out_shows_why_grok_still_reads_a_disabled_agent(world):
+    with_disabled_grok_agent(world)
+    world.page.goto("/w/loadout/item/user/agent/agent-denier")
+    pane = world.page.locator('moxi-loadout-page [slot="pane"]')
+    lane = pane.locator('[data-lane="grok"]')
+    borrowed_path = str(world.home / ".claude" / "agents" / "agent-denier.md")
+    borrowing = f"Grok still reads the raw Claude agent at {borrowed_path}"
+    expect(lane).to_contain_text(borrowing)
+    expect(lane).to_contain_text('"agent-denier" = false under [subagents.toggle]')
+    expect(pane.locator('[data-part="opened"]')).to_have_count(0)
+    expect(pane.get_by_text(borrowing)).to_have_count(1)
+    expect(pane).not_to_contain_text("disabled. ")
+
+
 def test_add_opens_in_the_pane_and_lists_unlisted_files_first(world):
     panel = kit.open_page(world.page)
     press(panel.get_by_role("button", name="Add…"))
@@ -702,28 +716,71 @@ def test_the_long_reasons_of_a_limited_agent_are_shown_whole(world, ui_clip_chec
     expect(pane).to_contain_text("nothing in codex takes")
 
 
-# The shelf and reading pane with long names and the reasons people need to act on.
+def with_disabled_grok_agent(world):
+    manifest = world.dir / "loadout.toml"
+    text = manifest.read_text(encoding="utf-8").replace(
+        'agents = ["code-reviewer"', 'agents = ["code-reviewer", "agent-denier"').replace(
+        '"skill:write-changelog@codex"]', '"skill:write-changelog@codex", "agent:agent-denier@grok"]')
+    loadout_kit.agent(world.dir / "agents" / "agent-denier.md", "agent-denier",
+                      "disallowedTools: Bash, Write\n")
+    manifest.write_text(text + '\n[agent.agent-denier]\nharnesses = ["claude", "grok"]\n',
+                        encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
+
+
+# The shelf and reading pane with long names, off reasons and issues that need action.
 @pytest.mark.render
 @pytest.mark.timeout(600, method="thread")
 def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     loadout_kit.agent(world.home / ".grok" / "agents" / "loose-agent.md", "loose-agent")
     with_a_limited_agent(world)
     with_long_names(world)
+    with_disabled_grok_agent(world)
     manifest = world.dir / "loadout.toml"
     text = manifest.read_text(encoding="utf-8").replace(
-        'hooks = ["guard-rm"]', 'hooks = ["guard-rm", "guard-server"]')
+        'hooks = ["guard-rm"]',
+        'hooks = ["guard-rm", "guard-server", "guard-shell", "guard-edit"]')
     manifest.write_text(text + '\n[hook.guard-server]\nevent = "PreToolUse"\n'
                         'matcher = "mcp__a-b__.*"\ncommand = "true"\n'
-                        'harnesses = ["codex"]\n', encoding="utf-8")
+                        'harnesses = ["codex"]\n'
+                        '\n[hook.guard-shell]\nevent = "PreToolUse"\nmatcher = "Bash"\n'
+                        'command = "python3 {source}/hooks/guard_rm.py shell"\n'
+                        'harnesses = ["claude", "grok"]\n'
+                        '\n[hook.guard-edit]\nevent = "PreToolUse"\nmatcher = "Edit"\n'
+                        'command = "python3 {source}/hooks/guard_rm.py edit"\n'
+                        'harnesses = ["claude", "grok"]\n', encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", "--user", check=False)
     [hook] = [row for row in kit.status(world.shell)["rows"] if row["name"] == "guard-server"]
     assert (hook["harness"], hook["state"], hook["mendable"]) == ("codex", "off", True)
     assert "mcp__a[-_]b__.*" in hook["reason"]
 
     panel = kit.open_page(world.page)
-    expect(panel.locator('[data-group="placed"]')).to_contain_text("guard-server")
+    needs = panel.locator('[data-group="placed"]')
+    expect(needs).to_contain_text("guard-server")
+    expect(needs).not_to_contain_text("agent-denier")
+    denier = kit.shelf_row(panel, "agent-denier")
+    borrowed_path = str(world.home / ".claude" / "agents" / "agent-denier.md")
+    switch = '"agent-denier" = false under [subagents.toggle]'
+    expect(denier).to_contain_text("Off for Grok Build")
+    expect(denier).to_contain_text(borrowed_path)
+    expect(denier).to_contain_text("Grok can give this agent every tool")
+    expect(denier).to_contain_text(switch)
+
+    press(kit.chevron(denier))
+    pane = panel.locator('[slot="pane"]')
+    grok = pane.locator('[data-part="opened"] .r[data-harness="grok"]')
+    expect(grok.locator('[data-line="word"]')).to_have_text("off")
+    expect(grok.locator('[data-line="why"]')).to_contain_text("you switched it off for Grok Build")
+    expect(grok).to_contain_text(borrowed_path)
+    expect(grok).to_contain_text("Grok can give this agent every tool")
+    expect(grok).to_contain_text(switch)
+    expect(grok.get_by_role("button", name="Turn on")).to_be_visible()
+    expect(pane.get_by_text(f"Grok still reads the raw Claude agent at {borrowed_path}")).to_have_count(1)
+    expect(pane).not_to_contain_text("disabled. ")
+    expect(pane.locator('[data-lane="grok"]').get_by_text("disabled", exact=True)).to_be_visible()
+
     stray = kit.shelf_row(panel.locator('[data-shelf-section="strays"]'), "loose-agent")
     press(kit.chevron(stray))
-    pane = panel.locator('[slot="pane"]')
     expect(pane.get_by_text("It can't move into your loadout:", exact=False)).to_contain_text(
         "its limits would be lost")
     expect(pane.get_by_role("button", name="Move into your loadout…")).to_have_count(0)
@@ -742,3 +799,62 @@ def test_every_section_and_the_open_pane_cut_off_no_text(world, ui_render):
     ui_render(world.page, module="loadout", route="stray/grok/loose-agent")
     ui_render(world.page, module="loadout", route="item/user/agent/site-reader")
     ui_render(world.page, module="loadout", route="item/user/hook/guard-server")
+    ui_render(world.page, module="loadout", route="item/user/agent/agent-denier")
+    for name, word in (("guard-shell", "placed"), ("guard-edit", "holds partly")):
+        route = f"item/user/hook/{name}"
+        world.page.set_viewport_size({"width": 1280, "height": 900})
+        panel = kit.open_page(world.page, route)
+        for width, height in ((1280, 900), (390, 844)):
+            world.page.set_viewport_size({"width": width, "height": height})
+            pane = panel.locator('[slot="pane"]')
+            grok = pane.locator('[data-part="opened"] .r[data-harness="grok"]')
+            expect(grok.locator('[data-line="word"]')).to_have_text(word)
+            if name == "guard-edit":
+                expect(grok.locator('[data-line="why"]')).to_contain_text("apply_patch sends a patch")
+            expect(pane.get_by_role("heading", name="Hook from loadout.toml")).to_be_visible()
+            what = pane.locator('[data-part="what"]')
+            expect(what).to_contain_text(f"python3 ~/my-loadout/hooks/guard_rm.py {name.split('-')[1]}")
+            expect(what).not_to_contain_text("moxi-loadout-hook")
+        ui_render(world.page, module="loadout", route=route)
+
+
+@pytest.mark.render
+@pytest.mark.timeout(600, method="thread")
+def test_muse_agent_reasons_and_project_skill_paths(world, ui_render):
+    muse_dir = Path(world.shell.env["XDG_CONFIG_HOME"]) / "muse"
+    muse_dir.mkdir(parents=True)
+    (muse_dir / "settings.json").write_text('{"schema_version": 1}', encoding="utf-8")
+    with_a_limited_agent(world)
+    kit.skill(world.dir, "shared-checklist")
+    manifest = world.dir / "loadout.toml"
+    contents = manifest.read_text(encoding="utf-8").replace(
+        'skills = ["release-checklist"]',
+        'skills = ["release-checklist", "shared-checklist"]')
+    manifest.write_text(contents + '\n[skill.shared-checklist]\nharnesses = ["muse"]\n',
+                        encoding="utf-8")
+    kit.moxi(world.shell, "loadout", "install", check=False)
+    project_dir = world.home / "code" / "atlas-api"
+    agents_dir = project_dir / ".agents" / "agents"
+    (agents_dir / "personal-agent-notes-link").symlink_to(world.dir / "global.md")
+
+    desktop = {"width": 1280, "height": 900}
+    world.page.set_viewport_size(desktop)
+    panel = kit.open_page(world.page, "show/muse")
+    expect(kit.shelf_row(panel, "site-reader")).to_contain_text("Holds only partly for")
+    problem = panel.locator('[data-group="placed"] .prob').filter(has_text="api-lead")
+    expect(problem.locator('[data-line="fix"]')).to_contain_text("Move the link aside")
+    expect(problem.get_by_role("button", name="Replace")).to_have_count(0)
+    for route, word, detail in (
+        ("item/user/agent/site-reader", "holds partly", "permissionMode: plan"),
+        ("item/atlas-api/agent/api-lead", "in the way", "personal-agent-notes-link is a link"),
+        ("item/atlas-api/skill/release-checklist", "placed", ".codex/skills/release-checklist"),
+        ("item/atlas-api/skill/shared-checklist", "placed", ".agents/skills/shared-checklist"),
+    ):
+        route = f"show/muse/{route}"
+        world.page.set_viewport_size(desktop)
+        panel = kit.open_page(world.page, route)
+        muse = panel.locator('[slot="pane"] [data-part="opened"] .r[data-harness="muse"]')
+        expect(muse.locator('[data-line="word"]')).to_have_text(word)
+        expect(muse).to_contain_text(detail)
+        ui_render(world.page, module="loadout", route=route)
+    ui_render(world.page, module="loadout", route="show/muse")

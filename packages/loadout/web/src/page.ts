@@ -103,6 +103,7 @@ import {
   GLOBAL_PLACE, GONE, INSTALL_ALL_PLACE, itemPlace, jobPlace, noteGroup, pageState, parseShownOnly, PLACED_PLACE,
   problemPlace, READING, READING_AFTER_MS, REFRESH_MS, SETTINGS_LINK, SETTINGS_ROUTE,
 } from "./frame-model.ts";
+import { disabledDetail } from "./items-model.ts";
 import { followLine, showView } from "./job-model.ts";
 import type { Unfollowed } from "./job-model.ts";
 import { fromParts, openedGlobal, openedItem, replaceArgv, sentences, whatLines } from "./opened-model.ts";
@@ -1294,6 +1295,8 @@ export class LoadoutPage extends LitElement {
 
   #detailPane(detail: ItemDetail, ctx: Ctx, at: Extract<Address, { piece: "item" | "global" | "stray" }>) {
     const canAct = !gateway() && !inWindow();
+    const opened = canAct ? ctx.opened : null;
+    const hasFrom = at.piece === "item" && opened !== null;
     const owner = at.piece === "item" ? (at.section === "user" ? "Yours" : `Held by ${at.section}`)
       : at.piece === "stray" ? `${harnessWord(at.harness)} folder` : "Yours";
     const item = at.piece !== "item" ? null : ctx.view.items.find((one) => one.scope === at.section
@@ -1321,19 +1324,23 @@ export class LoadoutPage extends LitElement {
     return html`${this.#paneHeader(detail.name)}<p class="facts" data-line="facts">${summary}.</p>
       ${detail.description !== null ? html`<h3>When agents load it</h3><p>${detail.description}</p>` : nothing}
       ${this.#paneUse(ctx.uses, at, detail.kind)}
-      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => html`<div class="lane"
-        data-lane=${form.harness}>
-        <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
-          form.state !== "ok" ? html` · ${form.state.replaceAll("-", " ")}` : nothing}${form.target !== null
-            ? html`<span class="loss">${form.target}</span>` : nothing}${form.reason !== ""
-              ? html`<span class="loss">${form.reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}${
-          kept.filter((line) => line.harness === form.harness).map((line) => this.#keptLine(line, canAct))}</span>
-      </div>`)}` : nothing}
-      ${canAct && at.piece === "item" && ctx.opened !== null ? this.#opened(ctx.opened,
+      ${detail.forms.length > 0 ? html`<h3>Harnesses</h3>${detail.forms.map((form) => {
+        const borrowing = disabledDetail(form);
+        const reason = borrowing === null ? form.reason : hasFrom ? "disabled" : borrowing;
+        return html`<div class="lane" data-lane=${form.harness}>
+          <span class="harness">${harnessWord(form.harness)}</span><span class="lane-main"><b>${form.form ?? "not given"}</b>${
+            form.state !== "ok" ? html` · ${form.state.replaceAll("-", " ")}` : nothing}${form.target !== null
+              ? html`<span class="loss">${form.target}</span>` : nothing}${reason !== ""
+                ? html`<span class="loss">${reason}</span>` : nothing}${form.losses.map((loss) => html`<span class="loss">Lost in conversion: ${loss}</span>`)}${
+            kept.filter((line) => line.harness === form.harness).map((line) => this.#keptLine(line, canAct))}</span>
+        </div>`;
+      })}` : nothing}
+      ${hasFrom ? this.#opened(opened,
         JSON.stringify([at.section, at.kind, at.name]), ctx) : nothing}
       ${canAct && at.piece === "global" ? this.#openedGlobal(openedGlobal(ctx.view), ctx) : nothing}
       ${canAct && at.piece === "stray" ? this.#moveInPart(at, detail.kind) : nothing}
-      ${entry && what.length > 0 ? html`<h3>What it writes</h3><div class="what" data-part="what">${what.map((line) => html`<div
+      ${entry && what.length > 0 ? html`<h3>${detail.kind === "hook" ? "Hook from loadout.toml" : "What it writes"}</h3>
+        <div class="what" data-part="what">${what.map((line) => html`<div
         class="lane"><span class="harness">${line.label}</span><code class="lane-main">${line.text}</code></div>`)}</div>` : nothing}
       ${!entry && !sideBySide && documents.length > 1 ? html`<moxi-ui-tabs class="form-tabs" label="Read it as" @moxi-tab-select=${(event: CustomEvent<TabEvent>) => {
         if (event.detail.key !== null) this.#readAs(event.detail.key);
