@@ -1,4 +1,6 @@
-"""Run a manifest hook on Grok input, using the Claude Code hook contract."""
+"""Run a manifest hook on Grok's or Muse's input, using the Claude Code hook contract.
+
+The runner loads the table of calls of the harness it was called for alone."""
 
 from __future__ import annotations
 
@@ -6,7 +8,7 @@ import json
 import os
 import sys
 
-from moxi_loadout import grok_calls
+from moxi_loadout import hook_calls
 
 _GIT_BASH_ENV = "CLAUDE_CODE_GIT_BASH_PATH"
 _GROK_HOOK_PREFIX = "GROK_HOOK_"
@@ -60,10 +62,12 @@ def _agent_type(fields: dict, names: dict) -> dict:
     return fields
 
 
-def _row(name: str, fields: dict) -> grok_calls.Call:
+def _row(name: str, fields: dict) -> hook_calls.Call:
+    from moxi_loadout import grok_calls
+
     choices = grok_calls.CALLS.get(name)
     if not choices:
-        return grok_calls.Call()
+        return hook_calls.Call()
     return next((row for row in choices if row.fields.keys() & fields.keys()), choices[0])
 
 
@@ -86,7 +90,7 @@ def _mcp_name(own: str) -> str:
 class ToolInput:
     """A call handed to a guard, with the information needed to write its answer back."""
 
-    def __init__(self, name: str, fields: dict, *, row: grok_calls.Call | None = None,
+    def __init__(self, name: str, fields: dict, *, row: hook_calls.Call | None = None,
                  raw: dict | None = None, mcp_key: str = "", patch: bool = False):
         self.name = name
         self.fields = fields
@@ -96,6 +100,8 @@ class ToolInput:
         self.patch = patch
 
     def rewrite(self, changed: dict) -> dict:
+        from moxi_loadout import grok_calls
+
         if self.patch:
             if changed != self.fields:
                 raise Refuse("A hook changed one file of an apply_patch call")
@@ -159,6 +165,8 @@ def _patch_files(text: str, cwd: str):
 
 
 def _tool_inputs(payload: dict, finders: list, cwd: str):
+    from moxi_loadout import grok_calls
+
     own, raw = payload.get("tool_name"), payload.get("tool_input")
     if not isinstance(own, str) or not isinstance(raw, dict):
         raise ValueError("expected a tool name and an input object")
@@ -212,7 +220,9 @@ def _tool_inputs(payload: dict, finders: list, cwd: str):
 
 
 def _event_input(event: str, payload: dict) -> dict:
-    field = grok_calls.EVENT_FIELDS.get(event)
+    from moxi_loadout import grok_calls
+
+    field = hook_calls.EVENT_FIELDS.get(event)
     if field is None:
         return payload
     value = payload.get("source" if field == "trigger" else field)
@@ -224,7 +234,7 @@ def _event_input(event: str, payload: dict) -> dict:
 def _matcher(matcher: str):
     if matcher in ("", "*"):
         return lambda name: True
-    if (names := grok_calls.matcher_names(matcher)) is not None:
+    if (names := hook_calls.matcher_names(matcher)) is not None:
         return names.__contains__
     from moxi_loadout import patterns
 
@@ -263,7 +273,7 @@ def _answer(event: str, code: int, stdout: bytes, stderr: bytes, tool: ToolInput
         return {}
     if event in ("Notification", "PostCompact", "SessionEnd"):
         return {}
-    if event == "PreToolUse":
+    if event == "PreToolUse" and tool is not None:
         return _pre_answer(answer, tool)
     return answer
 
@@ -381,27 +391,34 @@ def _collect(proc, body: bytes, deadline: float, timeout_s: float) -> tuple[int,
     return code, bytes(stdout), bytes(stderr)
 
 
-def hook_values(hook: dict) -> tuple[str, str, str, float]:
-    """Read a table entry using the same defaults and checks as a live call."""
+def hook_values(hook: dict, events=None) -> tuple[str, str, str, float]:
+    """Read a table entry using the same defaults and checks as a live call. `events` are
+    the harness's, Grok's by default."""
+    if events is None:
+        from moxi_loadout import grok_calls
+        events = grok_calls.EVENTS
     event, command = hook["event"], hook["command"]
     matcher = hook.get("matcher") or ""
     timeout_s = hook.get("timeout")
     if timeout_s is None:
         timeout_s = default_timeout_s(event)
     if (not all(isinstance(value, str) for value in (event, command, matcher))
-            or event not in grok_calls.EVENTS or not command or type(timeout_s) not in (int, float)
+            or event not in events or not command or type(timeout_s) not in (int, float)
             or not 0 < timeout_s < float("inf")):
         raise ValueError("expected a command, event, matcher and positive timeout")
     return event, command, matcher, timeout_s
 
 
-def hook_selectors(hook: dict) -> list[tuple[str, str]]:
+def hook_selectors(hook: dict, events=None) -> list[tuple[str, str]]:
     """Read the current selector and any selectors needed during a file update."""
-    event, _, matcher, _ = hook_values(hook)
+    if events is None:
+        from moxi_loadout import grok_calls
+        events = grok_calls.EVENTS
+    event, _, matcher, _ = hook_values(hook, events)
     selectors = [(event, matcher)]
     for previous in hook.get("previous", []):
         old_event, old_matcher = previous
-        if old_event not in grok_calls.EVENTS or not isinstance(old_matcher, str):
+        if old_event not in events or not isinstance(old_matcher, str):
             raise ValueError("expected a previous event and matcher")
         selectors.append((old_event, old_matcher))
     return selectors
@@ -453,13 +470,13 @@ def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
         raise Refuse("Grok cut the tool input at 128 KiB. Send the input in smaller pieces.")
     payload = _event_input(event, payload)
     finders = [_matcher(matcher) for matcher in
-               ([""] if event in grok_calls.NO_MATCHER else matchers)]
+               ([""] if event in hook_calls.NO_MATCHER else matchers)]
 
     deadline = time.monotonic() + timeout_s
-    if event in grok_calls.TOOL_EVENTS:
+    if event in hook_calls.TOOL_EVENTS:
         inputs = _tool_inputs(payload, finders, cwd)
     else:
-        value = payload.get(grok_calls.EVENT_FIELDS.get(event), "")
+        value = payload.get(hook_calls.EVENT_FIELDS.get(event), "")
         if not any(finds(value if isinstance(value, str) else "") for finds in finders):
             return {}
         inputs = (None,)
@@ -493,6 +510,291 @@ def _grok_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str]
     return answer
 
 
+class MuseInput:
+    """One of Muse's calls, or one part of an edit with several, as a guard gets it, with
+    what is needed to put a changed input back under Muse's names."""
+
+    def __init__(self, name: str, fields: dict, *, call=None, raw: dict, part: int | None = None,
+                 call_dir: str = "", own: str = ""):
+        self.own = own
+        self.name = name
+        self.fields = fields
+        self.call = call
+        self.raw = raw
+        self.part = part
+        self.call_dir = call_dir
+
+    def changes(self, changed: dict) -> dict:
+        """Muse's fields that `changed` sets otherwise than the guard was given them."""
+        call = self.call
+        if call is None:
+            return {key: value for key, value in changed.items()
+                    if self.fields.get(key, _ABSENT) != value}
+        own_names = {claude: own for own, claude in call.fields.items()}
+        lists = {claude: own for own, claude in call.lists.items()}
+        out = {}
+        for key, value in changed.items():
+            if self.fields.get(key, _ABSENT) == value:
+                continue
+            if key in call.claude_only:
+                raise Refuse(f"The hook changed {key}, which Muse's {self.own} has no "
+                             "field for")
+            if self.part is not None and key == "file_path":
+                raise Refuse("The hook changed the file of one part of an edit")
+            if key in lists and key not in own_names and not isinstance(value, list):
+                out[lists[key]] = [value]
+            else:
+                out[own_names.get(key, key)] = value
+        return out
+
+
+_ABSENT = object()
+
+
+def _muse_long(path: str) -> str:
+    from moxi_loadout.muse_calls import LONG_PATH
+
+    return path[len(LONG_PATH):] if path.startswith(LONG_PATH) else path
+
+
+def _muse_inputs(payload: dict, finders: list, cwd: str, servers: dict):
+    """The calls a guard is asked about for one of Muse's calls: none when the matcher means
+    none, one for each part of an edit with several, else one."""
+    from moxi_loadout import muse_calls
+
+    own, raw = payload.get("tool_name"), payload.get("tool_input")
+    if not isinstance(own, str) or not isinstance(raw, dict):
+        raise ValueError("expected a tool name and an input object")
+    if own.startswith("mcp__") and own.count("__") >= 2:
+        name = next((name for name in muse_calls.mcp_names(own, servers)
+                     if any(finds(name) for finds in finders)), None)
+        if name is not None:
+            yield MuseInput(name, raw, raw=raw)
+        return
+    call = muse_calls.CALLS.get(own)
+    if call is None:
+        if any(finds(own) for finds in finders):
+            yield MuseInput(own, raw, raw=raw)
+        return
+    for finds in finders:
+        if names := call.matching(own, finds, windows=_WINDOWS):
+            break
+    else:
+        return
+    call_dir = cwd
+    if call.cwd_key and isinstance(work_dir := raw.get(call.cwd_key), str) and work_dir:
+        call_dir = _muse_long(work_dir)
+        if not os.path.isabs(call_dir):
+            call_dir = _absolute(call_dir, cwd)
+    base = {key: value for key, value in raw.items() if key != call.cwd_key}
+    for own_list, claude in call.lists.items():
+        value = base.get(own_list)
+        if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+            del base[own_list]
+            base[claude] = value[0]
+    fields = _rename(base, call.fields)
+    for key in ("file_path", "path"):
+        if isinstance(path := fields.get(key), str) and path:
+            fields[key] = _absolute(path, cwd)
+    parts = raw.get(call.parts) if call.parts else None
+    if isinstance(parts, list):
+        if not parts or not all(isinstance(part, dict) for part in parts):
+            raise Refuse(f"A hook could not read the parts of Muse's {own} call")
+        fields.pop(call.parts, None)
+        for position, part in enumerate(parts):
+            yield MuseInput(names[0], dict(fields, **_rename(part, call.fields)), call=call,
+                            raw=raw, part=position, call_dir=call_dir, own=own)
+        return
+    yield MuseInput(names[0], fields, call=call, raw=raw, call_dir=call_dir, own=own)
+
+
+def _muse_event_input(event: str, payload: dict) -> dict:
+    from moxi_loadout import muse_calls
+
+    field = hook_calls.EVENT_FIELDS.get(event)
+    if event in ("SubagentStart", "SubagentStop"):
+        payload = dict(payload)
+        payload.setdefault("agent_id", payload.get(muse_calls.SUBAGENT_FIELD))
+        return payload
+    value = payload.get(field) if field else None
+    if isinstance(value, str):
+        return dict(payload, **{field: muse_calls.EVENT_RENAMES.get(event, {}).get(value, value)})
+    return payload
+
+
+def _muse_answer(event: str, payload: dict, cwd: str, env: dict, argv: list[str],
+                 matchers: list[str], timeout_s: float, servers: dict) -> dict:
+    """The guard's answer to one of Muse's calls, in Claude's form."""
+    import re
+    import time
+    from subprocess import SubprocessError, TimeoutExpired
+
+    from moxi_loadout import muse_calls
+
+    if event in ("SubagentStart", "SubagentStop") and not re.fullmatch(
+            muse_calls.SUBAGENT_ID, str(payload.get(muse_calls.SUBAGENT_FIELD))):
+        return {}   # one of Muse's own reviewers
+    payload = _muse_event_input(event, payload)
+    finders = [_matcher(matcher) for matcher in
+               ([""] if event in hook_calls.NO_MATCHER else matchers)]
+    deadline = time.monotonic() + timeout_s
+    if event in hook_calls.TOOL_EVENTS:
+        inputs = list(_muse_inputs(payload, finders, cwd, servers))
+    else:
+        value = payload.get(hook_calls.EVENT_FIELDS.get(event), "")
+        if not any(finds(value if isinstance(value, str) else "") for finds in finders):
+            return {}
+        inputs = [None]
+    if not inputs:
+        return {}
+
+    asked, allowed, contexts, changed, last = None, None, [], {}, {}
+    for tool in inputs:
+        call, call_dir = payload, cwd
+        if tool is not None:
+            call = dict(payload, tool_name=tool.name, tool_input=tool.fields)
+            if tool.call_dir and tool.call_dir != cwd:
+                call_dir = tool.call_dir
+                call["cwd"] = call_dir
+        remaining_s = deadline - time.monotonic()
+        try:
+            if remaining_s <= 0:
+                raise TimeoutExpired(argv, timeout_s)
+            result = _run_command(argv, json.dumps(call).encode("utf-8"), call_dir, env,
+                                  remaining_s)
+        except (OSError, SubprocessError):
+            if asked is not None or changed:
+                raise Refuse("The hook gave an answer that limits the call and then failed "
+                             "on another part of it") from None
+            raise
+        part = _answer(event, *result, None)
+        if part.get("decision") == "block" or part.get("continue") is False:
+            return part
+        if event != "PreToolUse":
+            last = part or last
+            continue
+        specific = part.get("hookSpecificOutput")
+        specific = specific if isinstance(specific, dict) else {}
+        decision = specific.get("permissionDecision")
+        if decision == "deny":
+            return part
+        if decision == "defer":
+            raise Refuse("The hook deferred its decision, and Muse would let the call proceed")
+        if decision == "ask" and asked is None:
+            asked = specific.get("permissionDecisionReason") or ""
+        if decision == "allow" and allowed is None:
+            allowed = specific.get("permissionDecisionReason") or ""
+        if isinstance(context := specific.get("additionalContext"), str) and context:
+            contexts.append(context)
+        if "updatedInput" in specific:
+            new = specific["updatedInput"]
+            if not isinstance(new, dict):
+                raise Refuse("The hook returned an updatedInput that is not an object")
+            if tool is not None and (moved := tool.changes(new)):
+                changed[tool.part] = moved
+    if event != "PreToolUse":
+        return last
+    specific = {"hookEventName": event}
+    if asked is not None:
+        specific |= {"permissionDecision": "ask", "permissionDecisionReason": asked}
+    elif allowed is not None:
+        specific |= {"permissionDecision": "allow", "permissionDecisionReason": allowed}
+    if contexts:
+        specific["additionalContext"] = "\n".join(contexts)
+    if changed:
+        specific["updatedInput"] = _muse_rewrite(inputs[0].raw, inputs[0].call, changed)
+    return {"hookSpecificOutput": specific} if len(specific) > 1 else {}
+
+
+def _muse_rewrite(raw: dict, call, changed: dict) -> dict:
+    """Muse's whole input with each change laid over the call's own fields."""
+    out = dict(raw)
+    for position, moved in sorted(changed.items(), key=lambda item: item[0] or 0):
+        if position is None:
+            out.update(moved)
+            continue
+        parts = [dict(part) for part in out[call.parts]]
+        moved = dict(moved)
+        if "path" in moved:
+            raise Refuse("The hook changed the file of one part of an edit")
+        parts[position].update(moved)
+        out[call.parts] = parts
+    try:
+        json.dumps(out, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise Refuse("The hook returned an updatedInput with an incomplete Unicode character") from exc
+    return out
+
+
+def _muse_limits(event: str, answer: dict, payload: dict) -> dict:
+    """The answer in the form Muse takes it, with every limit kept: what Muse would take as a
+    yes or ignore becomes a refusal."""
+    stopped = answer.get("continue") is False
+    reason = answer.get("stopReason") or "The hook stopped the session"
+    if event == "UserPromptSubmit" and stopped and answer.get("decision") != "block":
+        return {"decision": "block", "reason": reason}
+    if event != "PreToolUse":
+        return answer
+    if stopped:
+        return _denied(event, reason)
+    specific = answer.get("hookSpecificOutput")
+    if not isinstance(specific, dict):
+        return answer
+    if specific.get("permissionDecision") == "ask" and payload.get("permission_mode") != "default":
+        said = specific.get("permissionDecisionReason") or "The hook asks for approval"
+        return _denied(event, f"{said.rstrip('.')}. Muse lets an asked call through while "
+                              "approvals are off, so loadout refuses it.")
+    if specific.get("permissionDecision") == "allow" and specific.get("additionalContext"):
+        specific.pop("permissionDecision")
+        specific.pop("permissionDecisionReason", None)
+    return answer
+
+
+def _muse_table(arg: str) -> str:
+    """The table's path: plain where it is absolute, else base64url of its UTF-8 bytes, as a
+    Windows entry writes it."""
+    if os.path.isabs(arg):
+        return arg
+    import base64
+
+    try:
+        return base64.urlsafe_b64decode(arg + "=" * (-len(arg) % 4)).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError("expected an absolute or encoded table path") from exc
+
+
+def _run_muse(table: str, hook: str, body: bytes) -> int:
+    from moxi_loadout import muse_calls
+
+    payload = json.loads(body.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("expected a JSON object on stdin")
+    if payload.get("tool_name") == muse_calls.REVIEWER_TOOL:
+        return 0
+    with open(_muse_table(table), encoding="utf-8") as fh:
+        data = json.load(fh)
+    line = data["muse"][hook]
+    servers = data.get("muse_servers") or {}
+    _, command, _, timeout_s = hook_values(line, muse_calls.EVENTS)
+    event = payload["hook_event_name"]
+    current, *previous = hook_selectors(line, muse_calls.EVENTS)
+    matchers = [matcher for selected, matcher in (*previous, current) if selected == event]
+    if not matchers:
+        return 0
+    cwd = payload["cwd"]
+    if not isinstance(cwd, str) or not os.path.isabs(cwd := _muse_long(cwd)):
+        raise ValueError("expected an absolute cwd")
+    env = dict(os.environ)
+    env[_PROJECT_DIR_ENV] = cwd
+    argv = _shell(command, env)
+    try:
+        answer = _muse_answer(event, payload, cwd, env, argv, matchers, timeout_s, servers)
+    except Refuse as exc:
+        answer = _denied(event, str(exc))
+    _write_answer(_muse_limits(event, answer, payload))
+    return 0
+
+
 def _write_answer(answer: dict) -> None:
     if answer:
         text = json.dumps(answer, ensure_ascii=False)
@@ -510,9 +812,11 @@ def main() -> int:
     from subprocess import SubprocessError
 
     try:
-        if len(sys.argv) != 4 or sys.argv[1] != "grok":
-            raise ValueError("usage: moxi-loadout-hook grok <table> <hook name>")
-        return _run(sys.argv[2], sys.argv[3], sys.stdin.buffer.read())
+        harness = sys.argv[1] if len(sys.argv) == 4 else ""
+        if harness != "grok" and harness != "muse":
+            raise ValueError("usage: moxi-loadout-hook grok|muse <table> <hook name>")
+        run = _run_muse if harness == "muse" else _run
+        return run(sys.argv[2], sys.argv[3], sys.stdin.buffer.read())
     except (KeyError, OSError, SubprocessError, TypeError, ValueError) as exc:
         line = " ".join(str(exc).splitlines())
         sys.stderr.buffer.write(f"moxi-loadout-hook: {line}\n".encode("utf-8", errors="replace"))
