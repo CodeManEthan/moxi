@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Look up the address of a stop at a place with no name. The lookup is off until you set
+  `lookup.enabled` and type your own map service key with `moxi tracker lookup key`.
+  `now --address` and `history --address` show the address, a place the map names there
+  and the source's credit. Tracker stores each answer and uses it again.
 - Show current and last-known facts, their history and stored reports. Removing reports or
   places requires your terminal or your approval through Launcher.
 - Add phone reports and named places. Replay reports to work out place, driving and sleep.
