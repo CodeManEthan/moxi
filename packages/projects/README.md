@@ -136,12 +136,60 @@ the questions for the row, and `answer(project, key, value)` acts on each answer
 the store lock. To ask at a set as well, declare `ASKS_ON_SET = True` in the link module.
 At a set, `fields["changed"]` lists the names of the changed fields, such as `lead`.
 At an add, `fields` has no `changed` key. In a page preview, `lead` may be a name typed
-so far. See the contract in `moxi_projects/contributions.py`.
+so far. From the same interface on, a link module may offer `on_removed(project)`,
+called after a remove has taken the row away, to let go of what the module keeps under
+the project's key. See the contract in `moxi_projects/contributions.py`.
 
 A module whose part of projects won't load blocks only what it bears on: a remove, since
 it can't say whether it holds the project, and an add or set of a kind no loaded module
 declares. Any other add goes ahead with a warning naming it. `moxi projects kinds` and
 `moxi doctor projects` name it with the fix: repair it, or `moxi uninstall` it.
+
+## The packages a project's agents are told about
+
+A project can keep a list of the Moxi packages its agents aren't told about at their
+start. projects keeps the names that are left out, never those that are told, so a
+package installed later is told about by itself. The list is the setting
+`packages.left_out_by_project` in projects' config: a table from a project's key to package names.
+
+```toml
+[packages.left_out_by_project]
+robotics = ["machines"]
+```
+
+Keys are matched ignoring case, as projects matches them everywhere. projects only keeps
+the list and reads it back: other modules ask for it through the API's
+`packages_left_out(key)` (interface 5), which answers the names for one project and an
+empty list for a project that has none.
+
+**Only you change it.**
+
+- `moxi config set projects packages.left_out_by_project '{robotics = ["machines"]}'` typed in your
+  own terminal changes it at once. The value is the whole table.
+- The same command run by an agent changes nothing. It becomes a request that you
+  answer, and the agent runs it again with the request's id after your yes. `unset` is
+  held the same way.
+- The Projects page's server has a route for it, `POST /api/packages-set`, which takes
+  one project's whole list. It is taken only from a page opened from your own terminal
+  (`moxi ui open`): the browser shell marks such a page's requests, and the route refuses
+  one without the mark. A `moxi-ui` too old to give the mark counts as no mark.
+  `GET /api/packages?key=KEY` lists the packages that have a text at an agent's start,
+  each with the two lines of its announcement and whether the project's agents are told
+  about it, and says whether this page may change the list. It asks turns which packages
+  those are, so without turns the list is empty. The launcher's own text is never in it.
+- No `moxi projects` command changes the list.
+
+This guides agents that follow their rules. It is not a lock: the config file is yours
+and any program running as you can edit it.
+
+**The list goes with the project.** `moxi projects remove` and the page's Remove take
+the project's entry out of the table, whoever runs them, so a new project of the same
+name starts with every package told about. Other modules that keep something under a
+project's key hear of the remove too: a link module may offer `on_removed(project)`,
+which projects calls once the row is gone. If the entry can't be cleared, or a module
+can't let go, the project is removed all the same and the answer says what stays and the
+command that clears it: a `warning:` line from the command, and `warnings` in the page
+route's answer.
 
 ## The store
 
@@ -157,6 +205,8 @@ the module that owns the name); a module that calls either loads projects with t
 interface, so an older projects reads as absent. Interface 4 is interface 3 and
 `agents_dir`, `make_agent_project` and `take_back`, which make an agent's own folder and
 its project together and take them back (below); they are the API's only writes.
+Interface 5 is interface 4 and `packages_left_out`, the packages a project's agents
+aren't told about (above).
 Contribution interface 4 lets a
 module's `prepare` default `dirs` entries at add. `moxi install projects` again is the
 upgrade, and moves an older store to the current schema.
@@ -352,7 +402,9 @@ would run in a terminal, and refuses where that command refuses, before it makes
   all get the first answer and act once. When an answer is lost, the page reads the
   outcome kept under its job. A store newer than this version of projects reads, an
   unreadable or locked one, or none yet, is answered at once, and nothing is written.
-  `moxi projects remove` in a terminal keeps nothing.
+  `moxi projects remove` in a terminal keeps nothing. A remove also clears what is kept
+  under the project's key (above); what it could not clear comes back in that one
+  answer's `warnings`.
 - **The page writes only where your terminal does.** When you type a `moxi` command in a
   terminal of your own, Moxi records the environment variables that place its folders
   (projects records nothing itself; `moxi paths moxi` names the file). Before every
