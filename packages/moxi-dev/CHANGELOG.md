@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A temp tree whose own root refuses its removal gets owner read and write on that root
+  alone, no longer on every folder above it.
 - The dev group names every workspace package. A change to any package's setup is
   checked with that package installed, and settling an install from this environment
   reaches each package's setup.
