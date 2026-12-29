@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Watcher's doctor sentence now matches how many sessions or accounts it names:
+  two long-running sessions are two, not several, and one uncovered session is one.
 - The doctor now says what is wrong with the Watcher in one plain sentence, and gives
   the remedy in words with a command to copy where one command runs on its own. Cache
   has its short line on the Modules page, and the Watcher has a name, a purpose and what

@@ -175,11 +175,22 @@ def test_two_old_records_with_no_clock_fail():
                           f"clock (no-request), so the timer asks nothing about them: "
                           f"{SIDS[0]}, {SIDS[1]}")
     assert _parts(row) == (
-        "Several long-running sessions have no cache clock, so nothing keeps them warm or "
+        "Two long-running sessions have no cache clock, so nothing keeps them warm or "
         "acts at expiry",
         f"Read the clock record of {SIDS[0]} to see why it has no clock",
         f"moxi cache read {SIDS[0]}")
     assert row.fix == f"{row.fix_words}. Run: moxi cache read {SIDS[0]}"
+
+
+def test_three_old_records_with_no_clock_fail_as_several():
+    _reading(NOW - 2, NOW - 2)
+    for session in SIDS:
+        _record(session, clock=False)
+    row = health.check(NOW)
+    assert row.state == "fail"
+    assert row.problem == (
+        "Several long-running sessions have no cache clock, so nothing keeps them warm "
+        "or acts at expiry")
 
 
 @pytest.mark.parametrize("harness, kind, code", [("opencode", "no-cache", "no-row"),
@@ -289,6 +300,19 @@ def test_an_account_whose_list_cant_be_read_warns_with_why():
                          "`claude agents --json` exited 1")
 
 
+OTHER = {"account": "other", "name": "Other", "reason": "`claude agents --json` exited 2"}
+
+
+def test_two_accounts_whose_lists_cant_be_read_warn_as_two():
+    _reading(NOW - 2, NOW - 2, unread=[SPARE, OTHER])
+    _record(SIDS[0])
+    row = health.check(NOW)
+    assert row.state == "warn"
+    assert row.problem == (
+        "The cache watcher cannot list 2 watched accounts' live sessions, so their "
+        "clocks stand still")
+
+
 def test_a_reading_with_no_unread_accounts_is_ok():
     _reading(NOW - 2, NOW - 2, unread=[])
     _record(SIDS[0])
@@ -318,8 +342,7 @@ def test_uncovered_sessions_warn_and_never_fail():
     row = health.check(NOW)
     assert row.state == "warn"
     assert _parts(row) == (
-        "Live Claude sessions run in an account the cache watcher does not watch, so "
-        "they have no clock",
+        "Live Claude sessions are in no watched account, so they have no clock",
         "Add the folder to the core's accounts list (moxi config moxi, accounts)", None)
     assert row.fix == row.fix_words == _capital(health.UNLISTED_FIX)
     assert row.detail == (f"2 live Claude session(s) {WITHOUT}{SIDS[0]} (folder "
@@ -333,8 +356,8 @@ def test_an_uncovered_session_it_cannot_place_has_its_own_fix():
     row = health.check(NOW)
     assert row.state == "warn" and "(its folder can't be read)" in row.detail
     assert _parts(row) == (
-        "Live Claude sessions run in an account the cache watcher does not watch, so "
-        "they have no clock",
+        "A live Claude session runs in an account the cache watcher does not watch, so "
+        "it has no clock",
         "For a session whose folder can't be read, restart it with turns' doctor clean, "
         f"or read its record: moxi cache read {SIDS[0]}", None)
     assert row.fix == row.fix_words
@@ -352,10 +375,20 @@ def test_unread_accounts_and_uncovered_sessions_share_one_row():
     assert row.state == "warn"
     assert "account spare (Spare)" in row.detail and SIDS[0] in row.detail
     assert _parts(row) == (
-        "The cache watcher cannot list one account's sessions, and others run in an "
-        "account it does not watch",
+        "The cache watcher cannot list one account's sessions, and one session runs "
+        "in an account it does not watch",
         f"{_capital(health.UNREAD_FIX)}; {health.UNLISTED_FIX}", None)
     assert row.fix == row.fix_words
+
+
+def test_unread_and_uncovered_with_more_than_one_each_share_one_row():
+    _reading(NOW - 2, NOW - 2, unread=[SPARE, OTHER],
+             uncovered=[_away(SIDS[0], "/else"), _away(SIDS[1], "/else")])
+    row = health.check(NOW)
+    assert row.state == "warn"
+    assert row.problem == (
+        "The cache watcher cannot list 2 accounts' sessions, and some sessions run "
+        "in no watched account")
 
 
 def test_an_uncovered_session_hides_no_watched_session_without_a_clock():

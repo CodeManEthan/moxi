@@ -343,24 +343,38 @@ def check(now: float | None = None) -> Row:
         first = min(r["session"] for r in old)
         return Row(MODULE, ROW_NAME, "fail" if len(old) >= 2 else "warn",
                    _joined([detail, unread, uncovered]),
-                   problem=("Several long-running sessions have no cache clock, so "
+                   problem=("Two long-running sessions have no cache clock, so "
                             "nothing keeps them warm or acts at expiry"
-                            if len(old) >= 2 else
+                            if len(old) == 2 else
+                            "Several long-running sessions have no cache clock, so "
+                            "nothing keeps them warm or acts at expiry"
+                            if len(old) > 2 else
                             "A long-running session has no cache clock, so nothing "
                             "keeps it warm or acts at expiry"),
                    fix_words=_joined([f"Read the clock record of {first} to see why it "
                                       "has no clock", *fixes]),
                    fix_command=["moxi", "cache", "read", first])
     if unread is not None or uncovered is not None:
+        unread_count = len((reading or {}).get(records.UNREAD) or ())
+        uncovered_count = len((reading or {}).get(records.UNCOVERED) or ())
         if uncovered is None:
             problem = ("The cache watcher cannot list one watched account's live "
-                       "sessions, so their clocks stand still")
+                       "sessions, so their clocks stand still" if unread_count == 1 else
+                       f"The cache watcher cannot list {unread_count} watched accounts' "
+                       "live sessions, so their clocks stand still")
         elif unread is None:
-            problem = ("Live Claude sessions run in an account the cache watcher does "
-                       "not watch, so they have no clock")
+            problem = ("A live Claude session runs in an account the cache watcher does "
+                       "not watch, so it has no clock" if uncovered_count == 1 else
+                       "Live Claude sessions are in no watched account, so they have "
+                       "no clock")
         else:
-            problem = ("The cache watcher cannot list one account's sessions, and "
-                       "others run in an account it does not watch")
+            unread_part = ("one account's sessions" if unread_count == 1 else
+                           f"{unread_count} accounts' sessions")
+            uncovered_part = ("one session runs in an account it does not watch"
+                              if uncovered_count == 1 else
+                              "some sessions run in no watched account")
+            problem = (f"The cache watcher cannot list {unread_part}, and "
+                       f"{uncovered_part}")
         words = _joined(fixes)
         return Row(MODULE, ROW_NAME, "warn", _joined([unread, uncovered]),
                    problem=problem, fix_words=words[:1].upper() + words[1:])
