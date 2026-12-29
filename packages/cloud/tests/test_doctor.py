@@ -391,19 +391,20 @@ def test_memory_export_dirs(tmp_path):
     write_config("memory", f'[export.dirs]\n"{tmp_path / "api"}" = "{api_out}"\n')
     row = doctor.memory_export_row()
     assert row.state == "warn" and "has a remote for acme/web-memory," in row.detail
+    one_repo_words = ("Clone the repo if needed, then name that project's folder and its clone "
+                      "in memory's export.dirs setting")
     parts(row, "A project's memory repo has no export folder, so its sessions get no past "
-               "sessions",
-          "Clone the repo, then name the clone as the project's folder in memory's "
-          "export.dirs with moxi config memory")
+               "sessions", one_repo_words)
     config.change_table("cloud", "repos.acme/app", "set",
                         '{ memory_repo = "acme/app-memory" }', by="test")
     parts(doctor.memory_export_row(),
           "Some projects' memory repos have no export folder, so their sessions get no past "
           "sessions",
-          "Clone each repo, then name the clone as the project's folder in memory's "
-          "export.dirs with moxi config memory")
+          "Clone each repo if needed, then name each project's folder and its clone in "
+          "memory's export.dirs setting")
     config.change_table("cloud", "repos.acme/app", "unset", by="test")
     clone_of(tmp_path / "exports" / "web", "git@github.com:acme/web-memory.git")
+    parts(doctor.memory_export_row(), row.problem, one_repo_words)
     write_config("memory", f'[export.dirs]\n"{tmp_path / "api"}" = "{api_out}"\n'
                            f'"{tmp_path / "web"}" = "{tmp_path / "exports" / "web"}"\n')
     row = doctor.memory_export_row()
@@ -883,9 +884,9 @@ def test_the_notes_watcher_row_warns_by_the_lines_marks_not_their_words(monkeypa
     assert row.state == ("warn" if warns else "ok")
     assert row.detail == "notes watcher: off, held, refused; all well"
     if warns:
-        parts(row, "Something keeps notes written in this session from being saved",
-              "Mend what each warning in the detail names, and the watcher saves those notes "
-              "on a later pass")
+        parts(row, "The notes watcher runs, but changes to notes may not be saved, or your "
+                   "own pushes may go unchecked",
+              "Read each warning in the detail and mend what it names")
     else:
         assert row.problem is None
 

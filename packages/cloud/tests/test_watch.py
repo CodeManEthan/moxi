@@ -1264,8 +1264,9 @@ def test_the_gate_is_replaced_or_repaired_but_stays_disabled(tmp_path, clock, mo
     clock.at += 61
     watch.one_pass(cwd=str(clone))
     assert not repo.status(clone)[0]["pieces"][0]["enabled"]
-    assert any(str(clone) in line.text and "gate is disabled" in line.text
-               for line in watch.report() if line.warns)
+    found = doctor.notes_watcher_row()
+    assert found.state == "warn" and f"{clone}: the notes push gate is disabled" in found.detail
+    assert_running_warning_remedy(found)
 
 
 @pytest.mark.parametrize("call", ["status", "indexed_at"])
@@ -1494,6 +1495,13 @@ def test_once_keeps_the_id_the_loop_made(tmp_path, loop):
 
 # -- the doctor's row ---------------------------------------------------------------------
 
+def assert_running_warning_remedy(found):
+    assert found.problem == ("The notes watcher runs, but changes to notes may not be saved, "
+                             "or your own pushes may go unchecked")
+    assert found.fix_words == "Read each warning in the detail and mend what it names"
+    assert found.fix_command is None
+
+
 @pytest.fixture
 def said(clock, monkeypatch):
     """What the doctor's row says while a watcher runs: `said()` is its state and lines."""
@@ -1571,11 +1579,7 @@ def test_the_row_warns_of_a_last_pass_a_minute_ago(tmp_path, clock, said, monkey
     clock.at += 1
     state, lines = said()
     assert state == "warn" and any("the last pass ended" in line for line in lines)
-    found = doctor.notes_watcher_row()
-    assert found.problem == "Something keeps notes written in this session from being saved"
-    assert found.fix_words == ("Mend what each warning in the detail names, and the watcher "
-                               "saves those notes on a later pass")
-    assert found.fix_command is None
+    assert_running_warning_remedy(doctor.notes_watcher_row())
     if written:
         passes(clone)
         assert said()[0] == "ok"
@@ -1706,7 +1710,8 @@ def left_lock(tmp_path, bare, clone):
     lock.touch()
     os.utime(lock, (1_700_000_000, 1_700_000_000))
     passes(clone)
-    return f"{clone}: git's index.lock was left there"
+    return (f"{clone}: git's index.lock was left there; until it is removed, a note you delete "
+            "stays in what is saved")
 
 
 def no_tree(tmp_path, bare, clone):
@@ -1756,6 +1761,7 @@ def test_the_row_warns_at_once(tmp_path, clock, said, arrange):
     lines = watch.report()
     assert any(line.warns and line.text.startswith(expected) for line in lines), lines
     assert said()[0] == "warn" and not any("two minutes" in line.text for line in lines)
+    assert_running_warning_remedy(doctor.notes_watcher_row())
 
 
 def test_a_held_file_has_no_line_of_a_wait(tmp_path, clock, said):

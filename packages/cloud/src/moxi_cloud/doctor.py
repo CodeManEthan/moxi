@@ -342,9 +342,9 @@ def notes_watcher_row() -> Row:
                    fix_words=("Install the module the detail names, then start the notes "
                               "watcher again with moxi cloud watch"))
     return Row(MODULE, name, "warn", detail,
-               problem="Something keeps notes written in this session from being saved",
-               fix_words=("Mend what each warning in the detail names, and the watcher "
-                          "saves those notes on a later pass"))
+               problem=("The notes watcher runs, but changes to notes may not be saved, "
+                        "or your own pushes may go unchecked"),
+               fix_words="Read each warning in the detail and mend what it names")
 
 
 def _export_dirs() -> list[str]:
@@ -413,6 +413,9 @@ def memory_export_row() -> Row:
                    fix_words=_GIT_AGAIN[0], fix_command=_GIT_AGAIN[1])
     if missing:
         one = len(missing) == 1
+        remedy = ("Clone the repo if needed, then name that project's folder and its clone"
+                  if one else
+                  "Clone each repo if needed, then name each project's folder and its clone")
         return Row(MODULE, name, "warn", (
             f"no export folder in memory's export.dirs has a remote for "
             f"{', '.join(missing)}, so memory's export for that project goes nowhere a "
@@ -421,8 +424,7 @@ def memory_export_row() -> Row:
                      "past sessions" if one else
                      "Some projects' memory repos have no export folder, so their sessions "
                      "get no past sessions"),
-            fix_words=(f"Clone {'the' if one else 'each'} repo, then name the clone as the "
-                       "project's folder in memory's export.dirs with moxi config memory"))
+            fix_words=f"{remedy} in memory's export.dirs setting")
     return Row(MODULE, name, "ok", "; ".join(f"{repo} in {held[repo.lower()]}"
                                              for repo in wanted))
 
