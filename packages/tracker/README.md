@@ -54,13 +54,17 @@ moxi config set tracker door.enabled true
 moxi tunnel add tracker/door-public
 ```
 
-`moxi tracker key add NAME` prints a key once. Tracker keeps only its hash.
+`moxi tracker key add NAME` prints a key once at your own terminal. Tracker keeps
+only its hash. When a switched-on agent adds a key with your approval, the
+text and JSON output tell you to run `moxi tracker key claim NAME` at your
+own terminal. That command creates the credential and shows it once. If
+the agent used `--take`, the facts move when the agent adds the key. The
+sender can report with the new key after you claim it.
 The sender gives the key as a bearer token, or as the password of Basic
 sign-in with any user name. `moxi tracker key list` shows each key, the facts
 it gives and its last report. `moxi tracker key remove NAME` ends a key. Add,
 remove and `--take` need your own terminal, or your approval through Launcher
-when a switched-on agent asks. An agent that adds a key after your yes is the
-one that sees it.
+when a switched-on agent asks.
 
 Each of the three facts comes from at most one key. `--gives place,driving,asleep`
 names the facts a key gives, and all three when left out. A fact another key

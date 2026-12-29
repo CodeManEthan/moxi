@@ -16,6 +16,8 @@ from .reports import FACTS
 #: The refusal count's name for calls that came with no valid key.
 NO_KEY = ""
 _COMMAND_SENDER = "by hand"
+# A reservation is unique by name and cannot be a hex digest.
+_PENDING_PREFIX = "pending:"
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,20 @@ def read_hashes(conn: sqlite3.Connection | None) -> dict[str, str]:
     """Each key's hash and name, for the door's check."""
     if conn is None:
         return {}
-    return dict(conn.execute("SELECT key_hash, name FROM door_keys"))
+    return dict(conn.execute("SELECT key_hash, name FROM door_keys WHERE key_hash NOT LIKE ?",
+                             (_PENDING_PREFIX + "%",)))
+
+
+def claim(conn: sqlite3.Connection, name: str) -> str:
+    """Replace a reservation with a key hash in the caller's write transaction."""
+    row = conn.execute("SELECT key_hash FROM door_keys WHERE name = ?", (name,)).fetchone()
+    if row is None:
+        raise ValueError(f"no key named {name!r}")
+    if row[0] != _PENDING_PREFIX + name:
+        raise ValueError(f"the key for {name!r} was already shown")
+    key = secrets.token_urlsafe(32)
+    conn.execute("UPDATE door_keys SET key_hash = ? WHERE name = ?", (digest(key), name))
+    return key
 
 
 def read_refusals(conn: sqlite3.Connection | None) -> dict[str, int]:
@@ -92,8 +107,9 @@ class KeyAdd:
     name: str
     gives: tuple[str, ...]
     take: bool = False
+    defer_claim: bool = field(default=False, kw_only=True)
     creates_store = True
-    #: The key itself, set by `apply` and shown once by the command.
+    #: The key itself for an add at the person's terminal.
     key: str = field(default="", repr=False)
     took: dict[str, str] = field(default_factory=dict)
 
@@ -129,9 +145,13 @@ class KeyAdd:
             if left != gives:
                 conn.execute("UPDATE door_keys SET gives = ? WHERE name = ?",
                              (json.dumps(left), name))
-        self.key = secrets.token_urlsafe(32)
+        if self.defer_claim:
+            key_hash = _PENDING_PREFIX + self.name
+        else:
+            self.key = secrets.token_urlsafe(32)
+            key_hash = digest(self.key)
         conn.execute("INSERT INTO door_keys (name, key_hash, gives, made) VALUES (?, ?, ?, ?)",
-                     (self.name, digest(self.key), json.dumps(list(self.gives)), time.time()))
+                     (self.name, key_hash, json.dumps(list(self.gives)), time.time()))
         return 1
 
     def digest(self, rows: list) -> str:

@@ -11,11 +11,14 @@ from collections.abc import Sequence
 
 from moxi import exit as codes
 from moxi import store as sqlite_store
-from moxi import times
+from moxi import terminal, times
 from moxi.config import ConfigError
 
 from . import access, answers, keys, removal, reports, settings, store, views
 from .module import SUMMARY
+
+_KEY_HELP = ("Tracker keeps only the key's hash and cannot show it again. Give it to the "
+             "sender as a bearer token or as the password of Basic sign-in.")
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> int:
@@ -66,15 +69,17 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
     select.add_argument("--all", action="store_true", help="Remove every report")
     report_remove.add_argument("--since", type=_time, help="With --sender, limit by arrival time")
     _removal_flags(report_remove)
-    key = commands.add_parser("key", help="Add, list or remove the door's keys")
+    key = commands.add_parser("key", help="Add, claim, list or remove the door's keys")
     key_commands = key.add_subparsers(dest="key_command", required=True)
-    key_add = key_commands.add_parser("add", help="Add a key for one sender and show it once")
+    key_add = key_commands.add_parser("add", help="Add a key for one sender")
     key_add.add_argument("name")
     key_add.add_argument("--gives", metavar="FACTS",
                          help="Facts the key gives, from place,driving,asleep. Defaults to all")
     key_add.add_argument("--take", action="store_true",
                          help="Move a fact another key gives over to this key")
     _removal_flags(key_add, what="change")
+    key_commands.add_parser("claim", help="Get an agent-added key at your own terminal").add_argument(
+        "name")
     key_commands.add_parser("list", help="List the keys and what each gives").add_argument(
         "--json", action="store_true", help="Write JSON")
     key_remove = key_commands.add_parser("remove", help="Remove a key")
@@ -102,6 +107,8 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "moxi tracker") -> in
         if args.command == "key":
             if args.key_command == "add":
                 return _add_key(args, caller.caller)
+            if args.key_command == "claim":
+                return _claim_key(args, caller.caller)
             if args.key_command == "remove":
                 return _remove_key(args, caller.caller)
             return _list_keys(args)
@@ -267,16 +274,33 @@ def _remove_reports(args: argparse.Namespace, caller: access.Caller) -> int:
 
 
 def _add_key(args: argparse.Namespace, caller: access.Caller) -> int:
-    change = keys.KeyAdd(keys.key_name(args.name), keys.facts(args.gives), take=args.take)
+    change = keys.KeyAdd(keys.key_name(args.name), keys.facts(args.gives), take=args.take,
+                         defer_claim=caller is not access.Caller.PERSON)
     removal.run(change, caller, args.request)
-    data = {"name": change.name, "gives": list(change.gives), "took": change.took,
-            "key": change.key}
+    data = {"name": change.name, "gives": list(change.gives), "took": change.took}
     lines = [f"Added key {change.name}, which gives {', '.join(change.gives)}",
-             *(f"Took {fact} from the key {name}" for fact, name in change.took.items()),
-             f"Key: {change.key}",
-             "Tracker keeps only the key's hash and cannot show it again. Give it to the "
-             "sender as a bearer token or as the password of Basic sign-in."]
+             *(f"Took {fact} from the key {name}" for fact, name in change.took.items())]
+    if caller is access.Caller.PERSON:
+        data["key"] = change.key
+        lines.extend((f"Key: {change.key}", _KEY_HELP))
+    else:
+        command = terminal.pasted_line(("moxi", "tracker", "key", "claim", change.name))
+        message = f"Get the key at your own terminal with {command}"
+        data["message"] = message
+        lines.append(message)
     return views.show(data, lines, as_json=args.json)
+
+
+def _claim_key(args: argparse.Namespace, caller: access.Caller) -> int:
+    if caller is not access.Caller.PERSON:
+        raise removal.Withheld("run at your own terminal to claim the key")
+    name = keys.key_name(args.name)
+    if not store.store_path().exists():
+        raise ValueError(f"no key named {name!r}")
+    with store.changing() as conn:
+        key = keys.claim(conn, name)
+    print(f"Key: {key}", _KEY_HELP, sep="\n")
+    return codes.OK
 
 
 def _remove_key(args: argparse.Namespace, caller: access.Caller) -> int:

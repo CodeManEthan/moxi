@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When an agent adds a door key with your approval, text and JSON output give
+  the `moxi tracker key claim NAME` command for your own terminal, where Tracker
+  shows the key once.
 - Give the door a supervisor-held port under systemd and launchd. Cap the number
   of open connections and check for an HTTP answer in `moxi doctor tracker`.
 - Add the door, a listener behind `door.enabled` that takes in reports sent with a key,
