@@ -263,6 +263,32 @@ def test_a_ticket_outlives_a_browser_that_starts_cold(tmp_path):
     assert tickets.redeem(late) is False
 
 
+def test_is_live_reads_a_ticket_and_spends_nothing(tmp_path):
+    clock = Clock()
+    tickets = Tickets(tmp_path / "tickets", ttl=60, clock=clock)
+    ticket = tickets.mint(person=True)
+    before = sorted(os.listdir(tmp_path / "tickets"))
+    assert tickets.is_live(ticket) and tickets.is_live(ticket)
+    assert sorted(os.listdir(tmp_path / "tickets")) == before
+    assert not tickets.is_live(ticket + "x") and not tickets.is_live("A" * len(ticket))
+    assert not tickets.is_live(None) and not tickets.is_live(b"bytes") and not tickets.is_live("")
+    clock.now += 60
+    assert not tickets.is_live(ticket)
+    assert sorted(os.listdir(tmp_path / "tickets")) == before  # an expired file is left to the sweep
+    clock.now -= 1
+    assert tickets.redeem_with_person(ticket) is True
+    assert not tickets.is_live(ticket)
+
+
+def test_is_live_says_no_for_a_ticket_file_that_cant_be_read(tmp_path):
+    tickets = Tickets(tmp_path / "tickets")
+    ticket = tickets.mint()
+    (name,) = os.listdir(tmp_path / "tickets")
+    (tmp_path / "tickets" / name).write_text("not json")
+    assert not tickets.is_live(ticket)
+    assert os.listdir(tmp_path / "tickets") == [name]
+
+
 def test_tickets_expire_and_are_swept(tmp_path):
     clock = Clock()
     tickets = Tickets(tmp_path / "tickets", clock=clock)

@@ -337,6 +337,14 @@ class Tickets:
         finally:
             self.sweep()
 
+    def is_live(self, ticket: object) -> bool:
+        """Whether `ticket` was minted here and is neither spent nor expired. Spends
+        nothing and removes no file."""
+        if not isinstance(ticket, str) or not _TOKEN_SHAPE.match(ticket):
+            return False
+        record = _ticket_record(self._path(ticket))
+        return record is not None and self.clock() < record[0]
+
     def sweep(self) -> None:
         """Remove every expired or unreadable ticket file."""
         try:
