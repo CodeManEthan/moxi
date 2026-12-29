@@ -19,7 +19,8 @@ from moxi_ui.gateway import audit as audit_mod
 from moxi_ui.gateway.access import OPEN_PATHS, PAGES
 from moxi_ui.gateway.acts import Acts
 from moxi_ui.gateway.mount import Mount
-from moxi_ui.gateway.router import ICONS, GatewayRouter, mark, strip, watch
+from moxi_ui.gateway.devices import Devices
+from moxi_ui.gateway.router import ICONS, PHONE_PATH, GatewayRouter, mark, strip, watch
 from moxi_ui.gateway.shapes import handle, redact_value, scrub
 from moxi_ui.proxy import UpstreamError
 from moxi_ui.push import Push
@@ -446,7 +447,7 @@ def test_every_answer_the_router_builds_carries_the_gateway_policy(tmp_path: Pat
     assert b'data-gateway="on"' in document.body and b'data-gateway-acts="on"' in document.body
     assert b'<link rel="manifest" href="/manifest.webmanifest">' in document.body
     for path in (*PAGES, "/manifest.webmanifest", "/sw.js", "/offline", "/icon-192.png",
-                 "/m/ui/client.js", "/m/ui/theme.css"):
+                 "/m/ui/client.js", "/m/ui/theme.css", "/gw/phone"):
         answer = gate.get(path)
         assert answer.status == 200 and gateway_policy(answer), path
     worker = gate.get("/any/other.js", headers=(("service-worker", "script"),))
@@ -468,6 +469,66 @@ def test_every_answer_the_router_builds_carries_the_gateway_policy(tmp_path: Pat
     assert refused.status in (403, 404)
     (policy,) = refused.header("content-security-policy")
     assert "manifest-src" not in policy
+
+
+# --- the phone's name -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("acts", ["on", "off"])
+@pytest.mark.parametrize("name", ["Pixel", "Zoë's téléphone 📱"])
+def test_the_phone_reads_its_own_name_whether_or_not_the_acts_mount(
+        tmp_path: Path, acts: str, name: str) -> None:
+    gate = Gate(tmp_path, mounted=acts == "on")
+    assert gate.phone.pair(None, name=name).status == 200
+    entry = gate.profile.table.find("GET", PHONE_PATH)
+    assert entry is not None and entry.kind == "read"
+    answer = gate.get("/gw/phone")
+    assert answer.status == 200 and answer.json() == {"name": name}
+    assert gateway_policy(answer) and answer.header("cache-control") == ["no-store"]
+    assert answer.header("content-type") == ["application/json"]
+    (row,) = [row for row in gate.rows() if row.get("path") == "/gw/phone"]
+    assert (row["kind"], row["status"], row["module"]) == ("request", 200, None)
+    assert row["device"] == Devices.of(gate.state_dir).all()[0].id
+    assert name not in json.dumps(gate.rows(), ensure_ascii=False)
+
+
+def test_each_phone_reads_its_own_name(tmp_path: Path) -> None:
+    gate = Gate(tmp_path)
+    gate.phone.pair(None, name="first")
+    first = (gate.phone.cookie, gate.phone.key)
+    gate.phone.pair(None, name="second")
+    assert gate.get("/gw/phone").json() == {"name": "second"}
+    gate.phone.cookie, gate.phone.key = first
+    assert gate.get("/gw/phone").json() == {"name": "first"}
+
+
+def test_the_phones_name_needs_the_cookie_and_the_key(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    for cookie, key in ((True, False), (False, True), (False, False)):
+        answer = gate.get("/gw/phone", cookie=cookie, key=key)
+        assert answer.status == 403 and answer.body == b"", (cookie, key)
+    assert gate.phone.request("POST", "/gw/phone", {}).status == 404
+    codes = [row["kind"] for row in gate.rows() if row.get("path") == "/gw/phone"]
+    assert codes == ["credential", "credential", "credential", "route"]
+
+
+def test_a_device_that_is_gone_gets_a_403_for_its_name(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    (device,) = Devices.of(gate.state_dir).all()
+    # Another process revokes it; until the tick ends the session, the read is routed.
+    assert Devices.of(gate.state_dir).revoke(device.id)
+    answer = gate.get("/gw/phone")
+    assert answer.status == 403 and answer.body == b"" and gateway_policy(answer)
+    (row,) = [row for row in gate.rows() if row.get("path") == "/gw/phone"]
+    assert (row["kind"], row["status"], row["device"]) == ("request", 403, device.id)
+
+
+def test_a_stale_device_still_reads_its_name_until_its_session_ends(tmp_path: Path) -> None:
+    gate = Gate(tmp_path).paired()
+    assert Devices.of(gate.state_dir).stale_of(HOST, "cloudflare")
+    assert gate.get("/gw/phone").json() == {"name": "Pixel"}
+    gate.phone.access.tick()
+    assert gate.get("/gw/phone").status == 403
 
 
 def test_a_navigation_without_a_session_is_sent_to_sign_in(tmp_path: Path) -> None:
