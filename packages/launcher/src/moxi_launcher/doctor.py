@@ -45,9 +45,15 @@ is `ok` and says a stop shows only here and in the run lines.
 `memory.warning` reports whether the enabled memory warning can use comms. Without
 comms it warns that nobody will hear. The last reading is in `moxi launcher memory`.
 
+Every `warn` and `fail` row says what is wrong in one plain sentence (`problem`) and gives
+its remedy in parts: the words, and a command only where one command runs as it stands.
+A fix that another object writes (cache's for an uncovered session, the system's for the
+queue timer's PATH) stays whole, as `fix`.
+
 `queue.put-aside` is there only while the tick has put a job aside (a `held` job whose
-reason starts `put aside: `), and is a `warn` that lists each one's id and words with
-`moxi launcher queue release ID`. A launch log that can't be read is a `warn` too.
+reason starts `put aside: `), and is a `warn` that lists each one's id and words; its
+command releases the first, `moxi launcher queue release` and that job's id. A launch log
+that can't be read is a `warn` too.
 
 `queue.path` compares each harness in rotation on the terminal record's PATH with the
 PATH the queue's timer starts with. It is `off` when the timer is not written or there is
@@ -199,9 +205,18 @@ SCRATCH = "scratch"
 #: When to stop waiting for the scratch scan, from the start of the rows.
 SCRATCH_DEADLINE_S = 8.5
 SCRATCH_CODEX_POLICY = "scratch.codex-policy"
-#: The restart of cache's watcher: by services where it runs the watcher, else by hand.
-RESTART = ("moxi services restart cache/watch, or without services stop moxi cache watch "
-           "and start it again")
+#: The restart of cache's watcher, in a row's words: by services where it runs the
+#: watcher, which is the command beside them (`RESTART_COMMAND`), else by hand.
+RESTART = ("Restart cache's watcher, or without services stop moxi cache watch and start "
+           "it again")
+RESTART_COMMAND = ("moxi", "services", "restart", "cache/watch")
+#: What a row whose fault is the launcher's unreadable settings says to do, beside the
+#: command that checks them.
+CHECK_SETTINGS = "Check the launcher's settings"
+#: What the account rows say to do: the list is a table to write, so there is no command.
+ACCOUNTS_LIST = "Add this harness's accounts to the core's accounts list, moxi.accounts"
+#: The variable that pins Claude Code's folder, which the account rows name.
+PROFILE_ENV = "CLAUDE_CONFIG_DIR"
 
 
 @dataclass(frozen=True)
@@ -327,7 +342,8 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
         return _unlooked(row, name)
     settings = _saved_settings(saved)
     claimed: set[str] = set()
-    outcomes: list[tuple[str, str, str]] = []
+    # Each value read: its state, the detail, and for a warning its sentence and words.
+    outcomes: list[tuple[str, str, str | None, str | None]] = []
     for setting in settings:
         files = [found for found in reading.files
                  if found.harness == (setting.harness or saved.harness)
@@ -338,8 +354,10 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
             if group in claimed or not found.is_there:
                 continue
             file = found.file
-            if (problem := _unread_in(reading, file, setting.key)) is not None:
-                return _unread(row, name, problem)
+            if (unread := _unread_in(reading, file, setting.key)) is not None:
+                return _unread(row, name, unread.said,
+                               problem=unread.problem.format(name=name),
+                               fix_words=unread.fix_words)
             key = ".".join(setting.key)
             value = next((held.value for held in reading.values
                           if held.file == file and held.key == key), _ABSENT)
@@ -350,7 +368,7 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
             holds = f"{file} sets {key} = {json.dumps(value, default=str)}"
             still_asks = () if setting.still_asks is None else setting.still_asks.get(system, ())
             if value in setting.asks or value in still_asks:
-                outcomes.append(("ok", holds, key))
+                outcomes.append(("ok", holds, None, None))
             elif value in setting.unasked:
                 effect = f"which lets calls run that {name} would otherwise ask about"
                 if isinstance(value, Hashable):    # a table is matched whole, never a key
@@ -359,31 +377,46 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
                 # In a table only the rules that allow are named, so the others stay.
                 rules = (", ".join(f"{key}.{rule}" for rule in value)
                          if isinstance(value, Mapping) else key)
-                fix = (f"take {key} out of {file}" if put_back is None
-                       else f"set {rules} to {json.dumps(put_back)} in {file}")
+                change = (f"take {key} out of {file}" if put_back is None
+                          else f"set {rules} to {json.dumps(put_back)} in {file}")
                 if found.source in saved.administered:
-                    fix += "; that is the administrator's to change"
-                outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}", fix))
+                    problem = (f"A setting your administrator keeps lets {name} run calls "
+                               "it would otherwise ask you about")
+                    words = f"Ask your administrator to {change}"
+                elif setting.harness is not None:
+                    other = harness_table.display_name(setting.harness, env)
+                    problem = (f"A {other} setting that {name} also reads lets calls run "
+                               "that it would otherwise ask you about")
+                    words = change[0].upper() + change[1:]
+                else:
+                    problem = (f"{name}'s saved settings let calls run that it would "
+                               "otherwise ask you about")
+                    words = change[0].upper() + change[1:]
+                outcomes.append(("warn", f"{holds}, {effect}{_launches_too(saved, env)}",
+                                 problem, words))
             else:
-                outcomes.append(("off", holds, key))
+                outcomes.append(("off", holds, None, None))
 
     for state in ("warn", "off", "ok"):
-        for outcome, detail, last in outcomes:
+        for outcome, detail, problem, words in outcomes:
             if outcome != state:
                 continue
             if state == "warn":
-                return Row(MODULE, row, state, detail, last)
+                return Row(MODULE, row, "warn", detail, problem=problem, fix_words=words)
             if state == "off":
-                return Row(MODULE, row, state, f"{detail}, a value Moxi has not tried, so "
+                return Row(MODULE, row, "off", f"{detail}, a value Moxi has not tried, so "
                                                f"whether {name} still asks is not known")
-            return Row(MODULE, row, state,
+            return Row(MODULE, row, "ok",
                        f"{detail}, which lets no call run that {name} would otherwise ask about")
     own = [found for found in reading.files if found.harness == saved.harness
            and found.source not in saved.administered and not found.rules_only]
     own_files = list(dict.fromkeys(found.file for found in own))
     found_files = list(dict.fromkeys(found.file for found in own if found.is_there))
     if not own_files:
-        return _unread(row, name, "have no place: nothing places the home folder")
+        return _unread(row, name, "have no place: nothing places the home folder",
+                       problem=f"Where {name} keeps its saved settings can't be told, so "
+                               "whether it still asks is not known",
+                       fix_words=None)
     if not found_files:
         nor = "".join(f", nor {file}" for file in own_files[1:])
         return Row(MODULE, row, "ok",
@@ -399,23 +432,43 @@ def asking_row(saved: SavedAsking, *, env: Mapping[str, str] | None = None,
 _ABSENT = object()
 
 
+@dataclass(frozen=True)
+class _Unread:
+    """Why a saved setting couldn't be read: `said` in the detail's words, the row's
+    sentence with `{name}` for the harness, and what to do about it."""
+
+    said: str
+    problem: str
+    fix_words: str
+
+
 def _unread_in(reading: saved_asking.SavedReading, file: str,
-               key: tuple[str, ...]) -> str | None:
-    """Why `key` in `file` couldn't be read, in the row's words, else None: the whole
-    file, or a part of the way to the key that isn't a table."""
+               key: tuple[str, ...]) -> _Unread | None:
+    """Why `key` in `file` couldn't be read, else None: the whole file, or a part of the
+    way to the key that isn't a table."""
     for entry in reading.unread:
         if entry.file == file and entry.key is None:
             reason = entry.reason
             if reason.startswith(saved_asking.UNPARSED):
                 reason = "do not parse" + reason[len(saved_asking.UNPARSED):]
-            return f"in {file} {reason}"
+                return _Unread(f"in {file} {reason}",
+                               "A file of {name}'s saved settings does not parse, so "
+                               "whether it still asks is not known",
+                               f"Correct {file} so that it parses")
+            return _Unread(f"in {file} {reason}",
+                           "A file of {name}'s saved settings could not be read, so "
+                           "whether it still asks is not known",
+                           f"See that {file} is a file you can read")
     for entry in reading.unread:
         if entry.file != file or entry.key is None:
             continue
         at = tuple(entry.key.split(".")) if entry.key else ()
         if len(at) < len(key) and key[:len(at)] == at:
-            return (f"in {file} hold something else where the table with {key[len(at)]} "
-                    "belongs")
+            return _Unread(f"in {file} hold something else where the table with "
+                           f"{key[len(at)]} belongs",
+                           "{name}'s saved settings hold something else where a table "
+                           "belongs, so whether it asks is not known",
+                           f"Correct {file} so that {key[len(at)]} sits in a table")
     return None
 
 
@@ -424,9 +477,11 @@ def _unlooked(row: str, name: str) -> Row:
                                    "it keeps them on this system is not confirmed")
 
 
-def _unread(row: str, name: str, problem: str) -> Row:
-    return Row(MODULE, row, "warn", f"{name}'s saved settings {problem}, so whether it "
-                                    "still asks is not known")
+def _unread(row: str, name: str, said: str, *, problem: str,
+            fix_words: str | None) -> Row:
+    return Row(MODULE, row, "warn", f"{name}'s saved settings {said}, so whether it "
+                                    "still asks is not known",
+               problem=problem, fix_words=fix_words)
 
 
 def _launches_too(saved: SavedAsking, env: Mapping[str, str] | None) -> str:
@@ -450,7 +505,8 @@ def memory_cap_row() -> Row:
         suggestion = proc.suggested_cap()
         figures = jobcap.figures(jobcap.SESSION)
     except (ConfigError, OSError, ValueError) as exc:
-        return Row(MODULE, name, "warn", f"Session memory limits could not be checked. {exc}")
+        return Row(MODULE, name, "warn", f"Session memory limits could not be checked. {exc}",
+                   problem="Session memory limits could not be checked")
     gate = (" With the queue's memory gate on, each session also holds the part of its "
             "limit it doesn't use, and queue jobs may wait for it." if reserve_mib > 0 else "")
     if suggestion.max_mib is None:
@@ -642,8 +698,10 @@ def _old_code_row(conn: sqlite3.Connection, session: Any) -> Row | None:
                "asked to restart because its launch doesn't relaunch itself: set "
                f'recycle_at_limit = "relaunch" {where}, which a '
                "fresh launch takes",
-               f"exit the session, then moxi launcher resume {sid}, which keeps the "
-               "conversation")
+               problem="A session runs Moxi code from before an update, and nothing "
+                       "restarts it",
+               fix_words=f"Exit the session, then run moxi launcher resume {sid}, which "
+                         "keeps the conversation")
 
 
 def scratch_row(*, env: Mapping[str, str] | None = None,
@@ -657,9 +715,17 @@ def scratch_row(*, env: Mapping[str, str] | None = None,
     except ConfigError as exc:
         return Row(MODULE, SCRATCH, "warn",
                    f"the launcher's config can't be read, so the scratch sweep can't "
-                   f"read its settings: {exc}")
+                   f"read its settings: {exc}",
+                   problem="The launcher's settings can't be read, so the scratch sweep "
+                           "can't tell what to remove",
+                   fix_words=CHECK_SETTINGS,
+                   fix_command=["moxi", "config", MODULE, "check"])
     except scratch.ScratchError as exc:
-        return Row(MODULE, SCRATCH, "warn", exc.problem, exc.hint)
+        return Row(MODULE, SCRATCH, "warn", exc.problem,
+                   problem="The scratch folders could not be looked at, so what waits to "
+                           "be removed isn't known",
+                   fix_words="Check the launcher's cache and state files, then run the "
+                             "launcher checks again")
     if found.store_error:
         if found.entries:
             count = len(found.entries)
@@ -667,7 +733,9 @@ def scratch_row(*, env: Mapping[str, str] | None = None,
             detail = f"{count} scratch {word} could not be checked: {found.store_error}"
         else:
             detail = f"scratch folders could not be checked: {found.store_error}"
-        return Row(MODULE, SCRATCH, "warn", detail)
+        return Row(MODULE, SCRATCH, "warn", detail,
+                   problem="Scratch folders could not be checked, so what waits to be "
+                           "removed isn't known")
     overdue = found.overdue
     gone = found.owner_gone_entries
     unfinished = found.unfinished_trash
@@ -694,9 +762,29 @@ def scratch_row(*, env: Mapping[str, str] | None = None,
             parts.append(f"{len(unfinished)} unfinished trash {word}: {names}")
         if not found.enabled:
             parts.append("scratch.enabled is off")
-        fix = ("moxi launcher scratch remove --owner-gone" if gone
-               else "moxi launcher scratch remove")
-        return Row(MODULE, SCRATCH, "warn", "; ".join(parts), fix)
+        faults = []
+        if overdue:
+            faults.append("a scratch folder that could be removed has waited over a day"
+                          if len(overdue) == 1 else
+                          "scratch folders that could be removed have waited over a day")
+        if gone:
+            faults.append("a scratch folder is left whose owner is gone"
+                          if len(gone) == 1 else
+                          "scratch folders are left whose owner is gone")
+        if unfinished:
+            faults.append("a scratch folder is only half removed" if len(unfinished) == 1
+                          else "scratch folders are only half removed")
+        problem = (faults[0] if len(faults) == 1 else
+                   "scratch folders wait to be removed, for more than one reason")
+        problem = problem[0].upper() + problem[1:]
+        if gone:
+            return Row(MODULE, SCRATCH, "warn", "; ".join(parts), problem=problem,
+                       fix_words="Remove what is due and the folders whose owner is gone, "
+                                 "and finish what is half removed",
+                       fix_command=["moxi", MODULE, "scratch", "remove", "--owner-gone"])
+        return Row(MODULE, SCRATCH, "warn", "; ".join(parts), problem=problem,
+                   fix_words="Remove what is due and finish what is half removed",
+                   fix_command=["moxi", MODULE, "scratch", "remove"])
     if not found.enabled:
         return Row(MODULE, SCRATCH, "off",
                    "the scratch sweep timer is off (scratch.enabled); no folders waiting")
@@ -716,7 +804,10 @@ def usage_store_row() -> Row:
     if recorded != current:
         return Row(MODULE, "usage.store", "warn",
                    f"usage resolves {current}, but the queue last observed {recorded}",
-                   "remove MOXI_USAGE_STATE_HOME from launcher service and relaunch env")
+                   problem="The run queue last found usage's store in another folder "
+                           "than usage uses here",
+                   fix_words="Remove MOXI_USAGE_STATE_HOME from the launcher's service "
+                             "environment and from the relaunch pass lists")
     return Row(MODULE, "usage.store", "ok", f"usage and the queue resolve {current}")
 
 
@@ -735,20 +826,26 @@ def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[R
                 MODULE, "account.defaults", "warn",
                 f"defaults: {default_pair[0]}; account keeps this resolution until the "
                 "core accounts list is configured",
-                "add this harness's accounts to moxi.accounts, then make the pins agree")
+                problem="The launch defaults pin an account and a profile folder that "
+                        "name different accounts",
+                fix_words=f"{ACCOUNTS_LIST}, then make the two pins name the same account")
         elif found.defaults.get(accounts.ACCOUNT):
             yield Row(
                 MODULE, "account.defaults", "warn",
                 f"defaults: account {found.defaults[accounts.ACCOUNT]} still resolves "
                 "through usage until the core accounts list is configured",
-                "add this harness's accounts to moxi.accounts")
+                problem="The launch defaults name an account still looked up through "
+                        "usage, not the core's accounts list",
+                fix_words=ACCOUNTS_LIST)
         elif found.defaults.get("profile_dir"):
             pin = accounts.pin_id(found.defaults, defaults_harness, env)
             yield Row(
                 MODULE, "account.defaults", "warn",
                 f"defaults: profile_dir resolves to account {pin}; it keeps today's "
                 "profile selection until the core accounts list is configured",
-                "add this harness's accounts to moxi.accounts")
+                problem="The launch defaults pick an account by profile folder, and "
+                        "the core's accounts list isn't set up yet",
+                fix_words=ACCOUNTS_LIST)
     for preset in found.all():
         harness = str(preset.harness or base)
         if accounts.configured(harness, env):
@@ -760,18 +857,26 @@ def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[R
         names_profile = "profile_dir" in preset.values
         if not (names_account or names_profile):
             continue
+        words = ACCOUNTS_LIST
         if pair is not None:
             detail = (f"{preset.where}: {pair[0]}; account keeps this resolution until "
                       "the core accounts list is configured")
+            problem = ("A preset pins an account and a profile folder that name "
+                       "different accounts")
+            words = f"{ACCOUNTS_LIST}, then make the two pins name the same account"
         elif names_account:
             detail = (f"{preset.where}: account {pin} still resolves through usage until "
                       "the core accounts list is configured")
+            problem = ("A preset names an account still looked up through usage, not "
+                       "the core's accounts list")
         else:
             detail = (f"{preset.where}: profile_dir resolves to account {pin}; it keeps "
                       "today's profile selection until the core accounts list is "
                       "configured")
-        yield Row(MODULE, f"account.{preset.where}", "warn", detail,
-                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+            problem = ("A preset picks an account by profile folder, and the core's "
+                       "accounts list isn't set up yet")
+        yield Row(MODULE, f"account.{preset.where}", "warn", detail, problem=problem,
+                  fix_words=words)
     for item in rotation.entries(found):
         if not item.usage_account or accounts.configured(item.harness, env):
             continue
@@ -781,19 +886,27 @@ def account_conflict_rows(*, env: Mapping[str, str] | None = None) -> Iterator[R
             held = found.table(kind).get(name) if kind in presets.KINDS else None
         pin = (accounts.pin_id({**found.defaults, **held.values}, item.harness, env)
                if held is not None else None)
+        fix_words = ACCOUNTS_LIST
         if pin is not None and pin != item.usage_account:
             words = (f"rotation.{item.name} usage_account names {item.usage_account}, but "
                      f"preset {item.preset} pins {pin}; the preset keeps today's launch "
                      "resolution until the core accounts list is configured")
+            problem = ("A queue rotation entry names one account and its preset pins "
+                       "another")
+            fix_words = f"{ACCOUNTS_LIST}, then make the entry and its preset agree"
         elif pin is not None:
             words = (f"rotation.{item.name} usage_account and preset {item.preset} both "
                      f"name {pin}; it still resolves through usage until the core "
                      "accounts list is configured")
+            problem = ("A queue rotation entry's account is still looked up through "
+                       "usage, not the core's accounts list")
         else:
             words = (f"rotation.{item.name} usage_account {item.usage_account} still "
                      "resolves through usage until the core accounts list is configured")
-        yield Row(MODULE, f"account.rotation.{item.name}", "warn", words,
-                  "add this harness's accounts to moxi.accounts, then make the pins agree")
+            problem = ("A queue rotation entry's account is still looked up through "
+                       "usage, not the core's accounts list")
+        yield Row(MODULE, f"account.rotation.{item.name}", "warn", words, problem=problem,
+                  fix_words=fix_words)
 
 
 def _service_profile_dirs() -> list[tuple[str, str]]:
@@ -866,15 +979,19 @@ def account_pass_env_row() -> Row | None:
     except (ConfigError, OSError):
         return None
     found = [key for key in ("relaunch.pass_env", "relaunch.director_pass_env")
-             if "CLAUDE_CONFIG_DIR" in current[key]]
+             if PROFILE_ENV in current[key]]
     if not found:
         return None
     detail = (f"{', '.join(found)} lists CLAUDE_CONFIG_DIR; a relaunch, repair or "
               "resume applies its row's recorded account after the pass list, so "
               "the entry does not change the account")
+    also = (f", then from {found[1]} the same way" if len(found) > 1 else "")
     return Row(MODULE, "account.relaunch-pass-env", "warn", detail,
-               "remove CLAUDE_CONFIG_DIR from relaunch.pass_env and "
-               "relaunch.director_pass_env")
+               problem="A relaunch pass list names Claude Code's folder variable, which "
+                       "does not change a relaunch's account",
+               fix_words=f"Take {PROFILE_ENV} out of {found[0]}{also}",
+               fix_command=["moxi", "config", "set", MODULE, found[0], "--remove",
+                            PROFILE_ENV])
 
 
 def account_service_row() -> Row | None:
@@ -884,8 +1001,10 @@ def account_service_row() -> Row | None:
         return None
     detail = "; ".join(f"{name} carries CLAUDE_CONFIG_DIR={value}" for name, value in found)
     return Row(MODULE, "account.service-env", "warn", detail,
-               "remove CLAUDE_CONFIG_DIR from the launcher or queue service environment, "
-               "then reinstall or restart that service")
+               problem="A launcher service sets Claude Code's folder, so every launch it "
+                       "starts would use one profile",
+               fix_words=f"Remove {PROFILE_ENV} from that service's environment, then "
+                         "install the launcher again or restart the service")
 
 
 def scratch_policy_row(env: Mapping[str, str] | None = None) -> Row | None:
@@ -922,9 +1041,22 @@ def scratch_policy_row(env: Mapping[str, str] | None = None) -> Row | None:
         said.append(f"whether Codex's {codex_compose.SHELL_POLICY} lets "
                     f"{scratch.SCRATCH_ENV} into its tool shells can't be told: "
                     f"{'; '.join(problems)}")
+    include = f"include {scratch.SCRATCH_ENV} in that policy"
+    if found and problems:
+        return Row(MODULE, SCRATCH_CODEX_POLICY, "warn", "; ".join(said),
+                   problem="Codex's tool shells don't get their scratch folder, and a "
+                           "Codex settings file can't be read",
+                   fix_words=f"To let them have it, {include}, and correct the file "
+                             "that can't be read")
+    if found:
+        return Row(MODULE, SCRATCH_CODEX_POLICY, "warn", "; ".join(said),
+                   problem="Codex's shell environment policy keeps a session's scratch "
+                           "folder from its tool shells",
+                   fix_words=f"To let them have it, {include}")
     return Row(MODULE, SCRATCH_CODEX_POLICY, "warn", "; ".join(said),
-               f"to let them have it, include {scratch.SCRATCH_ENV} in that policy, "
-               "and fix a file that can't be read")
+               problem="A Codex settings file can't be read, so whether its tool shells "
+                       "get their scratch folder isn't known",
+               fix_words="Correct the file that can't be read")
 
 
 def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:
@@ -947,8 +1079,10 @@ def own_key_row(env: Mapping[str, str] | None = None) -> Row | None:
         return Row(MODULE, "muse.api-key", "warn",
                    f"{own_key.KEY_NAME} is set, but the launcher takes it out of every Muse "
                    "launch, so Muse must be signed in to an account",
-                   f"to have Muse runs bill the key: moxi config set launcher "
-                   f"{own_key.SETTING} true")
+                   problem="A Meta API key is set here, but Muse launches don't get it "
+                           "and use the signed-in account",
+                   fix_words="Only if Muse runs should bill the key, turn that on",
+                   fix_command=["moxi", "config", "set", MODULE, own_key.SETTING, "true"])
     return None
 
 
@@ -965,7 +1099,10 @@ def child_rows() -> Iterator[Row]:
         yield Row(MODULE, f"child.{child.request_id}", "warn",
                   f"child launch {child.request_id} still runs after its parent session "
                   f"{child.child_of} ended",
-                  f"moxi launcher end-child {child.request_id}")
+                  problem="A child session still runs though the session that started it "
+                          "has ended",
+                  fix_words="End the child session",
+                  fix_command=["moxi", MODULE, "end-child", child.request_id])
 
 
 def catalog_rows(diff: catalog.Diff) -> Iterator[Row]:
@@ -977,7 +1114,12 @@ def catalog_rows(diff: catalog.Diff) -> Iterator[Row]:
                   "the agent test can't tell its shells from yours; add one: moxi config "
                   f"set moxi harnesses --add '{{name = \"{diff.harness}\", programs = "
                   "[...]}'")
-        yield Row(MODULE, f"catalog.{diff.harness}.table", "warn", detail)
+        yield Row(MODULE, f"catalog.{diff.harness}.table", "warn", detail,
+                  problem="No harnesses row names this harness's programs, so its "
+                          "shells can't be told from yours",
+                  fix_words="Add a row that names its programs: moxi config set moxi "
+                            f"harnesses --add '{{name = \"{diff.harness}\", programs = "
+                            "[...]}'")
 
 
 def catalog_row(diff: catalog.Diff) -> Row:
@@ -996,27 +1138,42 @@ def _catalog_diff_row(diff: catalog.Diff) -> Row:
     errors = [h.error for h in diff.helps if h.error]
     removed = [f"{h.command} no longer lists {_flags(h.removed)}"
                for h in diff.helps if h.removed and not h.error]
+    who = harness_table.display_name(diff.harness)
     if removed:
         return Row(MODULE, name, "fail", "; ".join(removed + errors) + _version(diff),
-                   "update moxi-launcher, or install the harness version its catalog "
-                   "was checked against")
+                   problem=f"{who} no longer has a flag the launcher sets, so a launch "
+                           "that sets it would be refused",
+                   fix_words="Update moxi-launcher, or install the harness version its "
+                             "catalog was checked against")
     if errors:
-        return Row(MODULE, name, "warn", "; ".join(errors))
+        return Row(MODULE, name, "warn", "; ".join(errors),
+                   problem=f"{who}'s help could not be read, so its flags were not "
+                           "checked against the launcher's catalog")
     said = []
+    faults: dict[str, None] = {}
     for h in diff.helps:
         if h.added:
             said.append(f"{h.command} lists flags the catalog does not know: "
                         f"{_flags(h.added)}")
+            faults[f"{who} has flags the launcher's catalog does not know yet"] = None
         if h.gone:
             said.append(f"{h.command} no longer lists {_flags(h.gone)}")
+            faults[f"{who} no longer has a flag the launcher's catalog lists, one no "
+                   "launch sets"] = None
         if h.mismatched:
             said.append(f"{h.command} shows another value shape for "
                         f"{_flags(h.mismatched)} than the catalog holds")
+            faults[f"{who} takes another kind of value for a flag than the launcher's "
+                   "catalog holds"] = None
     if said:
+        problem = (next(iter(faults)) if len(faults) == 1 else
+                   f"{who}'s flags differ from the launcher's catalog in more than one "
+                   "way")
         return Row(MODULE, name, "warn", "; ".join(said) + _version(diff),
-                   "nothing to do now: an unknown flag "
-                   + ("needs --off-posture" if catalog.passes_on(diff.harness)
-                      else "is refused"))
+                   problem=problem,
+                   fix_words="Nothing to do now: an unknown flag "
+                             + ("needs --off-posture" if catalog.passes_on(diff.harness)
+                                else "is refused"))
     helps = " and ".join(h.command for h in diff.helps)
     return Row(MODULE, name, "ok", f"the catalog matches {helps}{_version(diff)}")
 
@@ -1068,21 +1225,34 @@ def queue_row() -> Row:
         current = settings.current()
     except (ConfigError, OSError) as exc:
         return Row(MODULE, QUEUE, "warn", f"the launcher's config can't be read, so the "
-                   f"queue's timer runs nothing: {exc}")
+                   f"queue's timer runs nothing: {exc}",
+                   problem="The launcher's settings can't be read, so the run queue's "
+                           "timer runs nothing",
+                   fix_words=CHECK_SETTINGS,
+                   fix_command=["moxi", "config", MODULE, "check"])
     if current["queue.enabled"] is not True:
         return Row(MODULE, QUEUE, "off", "the run queue is off (queue.enabled)")
-    hears, fix = _queue_hears(watch.settings_of(current))
+    heard = _queue_hears(watch.settings_of(current))
+    hears = heard.said
     failed = _failed_ticks()
     if failed is not None:
-        return Row(MODULE, QUEUE, "warn", f"on; {failed}; {hears}", fix)
-    if fix is not None:
-        return Row(MODULE, QUEUE, "warn", f"on; {hears}", fix)
+        count, failed_words = failed
+        problem = ("The run queue's last tick failed" if count == 1 else
+                   "The run queue's newest ticks failed, one after another")
+        if heard.problem is not None:
+            problem += ", and nobody is told if the queue stops"
+        return Row(MODULE, QUEUE, "warn", f"on; {failed_words}; {hears}", problem=problem,
+                   fix_words=heard.fix_words, fix_command=heard.fix_command)
+    if heard.problem is not None:
+        return Row(MODULE, QUEUE, "warn", f"on; {hears}", problem=heard.problem,
+                   fix_words=heard.fix_words, fix_command=heard.fix_command)
     return Row(MODULE, QUEUE, "ok", f"on; {hears}")
 
 
-def _failed_ticks() -> str | None:
-    """The words for the queue's newest ticks that fail, from the first, by the run lines
-    or the tick's stamp; None when the newest got through or neither can be read."""
+def _failed_ticks() -> tuple[int, str] | None:
+    """How many of the queue's newest ticks fail in a row and the words for them, from the
+    first, by the run lines or the tick's stamp; None when the newest got through or
+    neither can be read."""
     from . import tick_stamp, watch
 
     try:
@@ -1101,36 +1271,51 @@ def _failed_ticks() -> str | None:
     began = watch.epoch(found["since"])
     began_words = f" since {times.near(began)}" if began is not None else ""
     if found["step"] is None:
-        return f"the last {ticks} failed ({found['words']}){began_words}"
+        return count, f"the last {ticks} failed ({found['words']}){began_words}"
     words = f": {found['words']}" if found["words"] else ""
     launched = (f"; they still launched {found['launched']} job(s)"
                 if found["launched"] > 0 else "")
-    return f"the last {ticks} failed at {found['step']}{words}{began_words}{launched}"
+    return (count,
+            f"the last {ticks} failed at {found['step']}{words}{began_words}{launched}")
 
 
-def _queue_hears(current: Any) -> tuple[str, str | None]:
-    """Who the watch tells when the queue stops, in words, and the fix when that is
-    nobody (None otherwise)."""
+@dataclass(frozen=True)
+class _Hears:
+    """Who the watch tells when the queue stops, in the detail's words (`said`), and when
+    that is nobody the row's sentence and its fix in parts (each None otherwise)."""
+
+    said: str
+    problem: str | None = None
+    fix_words: str | None = None
+    fix_command: list[str] | None = None
+
+
+def _queue_hears(current: Any) -> _Hears:
     from . import watch
 
     if not current.queue_stop:
-        return ("nobody is told if it stops (watch.queue_stop is off)",
-                "moxi config set launcher watch.queue_stop true")
+        return _Hears("nobody is told if it stops (watch.queue_stop is off)",
+                      "Nobody is told if the run queue stops, because that notice is "
+                      "switched off",
+                      "Turn the notice of a stopped queue back on",
+                      ["moxi", "config", "set", MODULE, "watch.queue_stop", "true"])
     comms = watch.comms_of()
     if comms is None:
-        return ("comms isn't installed, so a stop shows only here and in the queue's "
-                "run lines"), None
+        return _Hears("comms isn't installed, so a stop shows only here and in the "
+                      "queue's run lines")
     owner = watch.owner_named(comms) is not False
     names = [*(["the queue owner"] if owner else []), *current.queue_stop_to]
     if names:
-        return f"the watch tells {', '.join(names)} if it stops", None
+        return _Hears(f"the watch tells {', '.join(names)} if it stops")
     leads = watch.stop_leads()
     if leads:
-        return (f"no queue owner is named, so the watch tells the leads of the jobs that "
-                f"wait or run ({', '.join(leads)}) if it stops"), None
-    return ("nobody is named to hear if it stops: set policy.queue_owner (comms) or "
-            "watch.queue_stop_to",
-            "moxi config set comms policy.queue_owner NAME")
+        return _Hears("no queue owner is named, so the watch tells the leads of the jobs "
+                      f"that wait or run ({', '.join(leads)}) if it stops")
+    return _Hears("nobody is named to hear if it stops: set policy.queue_owner (comms) or "
+                  "watch.queue_stop_to",
+                  "Nobody is named to hear if the run queue stops",
+                  "Name the queue's owner with moxi config set comms policy.queue_owner "
+                  "NAME, or add a name to the launcher's watch.queue_stop_to")
 
 
 def queue_aside_row(env: Mapping[str, str] | None = None) -> Row | None:
@@ -1143,17 +1328,30 @@ def queue_aside_row(env: Mapping[str, str] | None = None) -> Row | None:
             held = [] if conn is None else queue_store.jobs(conn, ("held",))
     except (StoreError, sqlite3.Error, OSError) as exc:
         return Row(MODULE, QUEUE_ASIDE, "warn",
-                   f"the launch log can't be read, so jobs put aside can't be listed: {exc}")
+                   f"the launch log can't be read, so jobs put aside can't be listed: {exc}",
+                   problem="The launch log can't be read, so jobs the queue put aside "
+                           "can't be listed")
     prefix = f"{queue_store.PUT_ASIDE}: "
     aside = [job for job in held if (job.reason or "").startswith(prefix)]
     if not aside:
         return None
     each = "; ".join(f"{job.job_id} ({(job.reason or '')[len(prefix):]})" for job in aside)
     jobs = "a job is" if len(aside) == 1 else f"{len(aside)} jobs are"
-    fix = (f"moxi launcher queue release {aside[0].job_id}" if len(aside) == 1
-           else "moxi launcher queue release ID, for each")
+    release = ["moxi", MODULE, "queue", "release", aside[0].job_id]
+    if len(aside) == 1:
+        return Row(MODULE, QUEUE_ASIDE, "warn",
+                   f"{jobs} put aside after faulting three ticks in a row: {each}",
+                   problem="The queue put a job aside after it faulted three ticks in a "
+                           "row, and it won't run until released",
+                   fix_words="Release the job so the queue tries it again",
+                   fix_command=release)
     return Row(MODULE, QUEUE_ASIDE, "warn",
-               f"{jobs} put aside after faulting three ticks in a row: {each}", fix)
+               f"{jobs} put aside after faulting three ticks in a row: {each}",
+               problem="The queue put jobs aside after each faulted three ticks in a row, "
+                       "and they won't run until released",
+               fix_words="Release the first job so the queue tries it again, then each "
+                         "other one the same way with its own id",
+               fix_command=release)
 
 
 def relaunch_fallback_row() -> Row:
@@ -1166,7 +1364,11 @@ def relaunch_fallback_row() -> Row:
         current = settings.current()
     except (ConfigError, OSError) as exc:
         return Row(MODULE, RELAUNCH_FALLBACK, "warn",
-                   f"the launcher's config can't be read: {exc}")
+                   f"the launcher's config can't be read: {exc}",
+                   problem="The launcher's settings can't be read, so who hears of a "
+                           "failed relaunch isn't known",
+                   fix_words=CHECK_SETTINGS,
+                   fix_command=["moxi", "config", MODULE, "check"])
     fallback = str(current[RELAUNCH_FALLBACK] or "").strip()
     if fallback:
         return Row(MODULE, RELAUNCH_FALLBACK, "ok",
@@ -1196,7 +1398,10 @@ def relaunch_fallback_row() -> Row:
             return Row(MODULE, RELAUNCH_FALLBACK, "warn",
                        f"a failed relaunch of {launch.identity} reaches only the operator's mail; "
                        "set relaunch.fallback",
-                       "moxi config set launcher relaunch.fallback NAME")
+                       problem="A failed relaunch of a live session would reach no "
+                               "awake agent, only the operator's mail",
+                       fix_words="Name an agent to tell instead: moxi config set launcher "
+                                 "relaunch.fallback NAME")
     return Row(MODULE, RELAUNCH_FALLBACK, "ok",
                "every live launch has an awake agent recipient besides itself")
 
@@ -1217,7 +1422,9 @@ def queue_path_row() -> Row:
                    "no terminal record to compare with; the core's units PATH row says why")
     if search.value is None:
         return Row(MODULE, QUEUE_PATH, "warn",
-                   f"the PATH the queue's timer runs with can't be told: {search.problem}")
+                   f"the PATH the queue's timer runs with can't be told: {search.problem}",
+                   problem="Where the queue's timer looks for programs can't be told, so "
+                           "it may not find your harnesses")
     try:
         commands = _rotation_commands()
     except Exception as exc:  # noqa: BLE001 - a broken presets file is this row's answer
@@ -1232,7 +1439,10 @@ def queue_path_row() -> Row:
         record_env["PATHEXT"] = timer_env["PATHEXT"] = pathext
     found: list[str] = []
     problems: list[str] = []
-    fixes: list[str] = []
+    # A fix the row writes itself, for a folder units left out, and the system's own.
+    own_fixes: list[str] = []
+    ready_fixes: list[str] = []
+    absent = other = 0
     taken = units.recorded_path() if units.path_source() is None else None
     for command in commands:
         there = paths.which(command, record_env)
@@ -1244,25 +1454,41 @@ def queue_path_row() -> Row:
             problems.append(f"{command} is on your terminal's PATH ({os.path.dirname(there)}) "
                             "but not on the PATH the queue's timer runs with "
                             f"({search.source})")
+            absent += 1
         elif os.path.normcase(os.path.abspath(there)) != os.path.normcase(
                 os.path.abspath(timer)):
             problems.append(f"{command} on your terminal's PATH is {there}, but the queue's "
                             f"timer would start {timer}")
+            other += 1
         else:
             continue
         command_dir = os.path.dirname(there)
         left_out = next((word for entry, word in (taken.left_out if taken else ())
                          if entry == command_dir), None)
-        fix = (f"{command_dir} is left out of units' PATH ({left_out}); put {command} in a "
-               "folder that is a full path, exists and isn't a virtual environment's, "
-               "then type moxi modules in your own terminal and moxi install launcher"
-               if left_out is not None else search.fix)
-        if fix is not None and fix not in fixes:
-            fixes.append(fix)
+        if left_out is not None:
+            fix = (f"Put {command} in a folder that is a full path, exists and isn't a "
+                   f"virtual environment's, since {command_dir} is left out of units' "
+                   f"PATH ({left_out}), then type moxi modules in your own terminal and "
+                   "run moxi install launcher")
+            if fix not in own_fixes:
+                own_fixes.append(fix)
+        elif search.fix is not None and search.fix not in ready_fixes:
+            ready_fixes.append(search.fix)
     if not problems:
         return Row(MODULE, QUEUE_PATH, "ok",
                    f"the queue's timer finds {', '.join(found)} where your terminal does")
-    return Row(MODULE, QUEUE_PATH, "warn", "; ".join(problems), "; ".join(fixes) or None)
+    if absent and other:
+        problem = ("The queue's timer would miss one harness and start another copy of "
+                   "one than your terminal does")
+    elif absent:
+        problem = "The queue's timer would not find a harness that your terminal finds"
+    else:
+        problem = ("The queue's timer would start another copy of a harness than your "
+                   "terminal does")
+    # The system's fix is ready-made and stays whole, under the row's own words if any.
+    return Row(MODULE, QUEUE_PATH, "warn", "; ".join(problems),
+               "; ".join(ready_fixes) or None, problem=problem,
+               fix_words="; ".join(own_fixes) or None)
 
 
 def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
@@ -1272,40 +1498,61 @@ def keep_warm_row(cache: Any, *, now: float | None = None) -> Row:
         return Row(MODULE, KEEP_WARM, "warn",
                    "the installed moxi-cache is older than 0.1.6 and does not say what its "
                    "timer asks, so whether a session launched with keep-warm is kept warm "
-                   "is not known; upgrade moxi-cache, then restart its watcher")
+                   "is not known; upgrade moxi-cache, then restart its watcher",
+                   problem="The installed cache is too old to say whether launched "
+                           "sessions are kept warm",
+                   fix_words="Upgrade moxi-cache, then restart its watcher")
     expected = asking({})
     if expected is None:
         return Row(MODULE, KEEP_WARM, "warn",
                    "the installed moxi-cache is older than the launcher's subscriptions "
                    "and does not ask about sessions on this system, so no session launched "
                    "with keep-warm is kept warm; upgrade moxi-cache, then restart its "
-                   "watcher")
+                   "watcher",
+                   problem="The installed cache is too old to keep launched sessions "
+                           "warm on this system",
+                   fix_words="Upgrade moxi-cache, then restart its watcher")
     if cachetimers.KEEP_WARM not in expected:
         return Row(MODULE, KEEP_WARM, "warn",
                    "cache does not take the launcher's keep-warm subscription, so no "
                    "launched session is kept warm; moxi cache timers lists it under "
-                   "refused with the reason", "moxi cache timers")
+                   "refused with the reason",
+                   problem="Cache refuses the launcher's keep-warm request, so no "
+                           "launched session is kept warm",
+                   fix_words="See the reason, listed under refused",
+                   fix_command=["moxi", "cache", "timers"])
     now = time.time() if now is None else now
     fresh = [record for record in cache.clock_records() if _fresh(record, now)]
     if any("asks" not in record for record in fresh):
         return Row(MODULE, KEEP_WARM, "warn",
                    "cache's watcher was started before cache was upgraded, so a session "
-                   "launched with keep-warm is not kept warm; restart the watcher", RESTART)
+                   "launched with keep-warm is not kept warm; restart the watcher",
+                   problem="Cache's watcher was started before cache was upgraded, so "
+                           "launched sessions are not kept warm",
+                   fix_words=RESTART, fix_command=list(RESTART_COMMAND))
     try:
         launched = _launched(fresh)
     except (StoreError, sqlite3.Error, OSError) as exc:
         return Row(MODULE, KEEP_WARM, "warn",
                    f"the launch log could not be read ({exc}), so whether cache's "
-                   "watcher asks about the launched sessions is not known")
+                   "watcher asks about the launched sessions is not known",
+                   problem="The launch log could not be read, so whether launched "
+                           "sessions are kept warm is not known")
     behind = [record for record in launched
               if cachetimers.KEEP_WARM not in (record["asks"] or ())]
     if behind:
         count = len(behind)
         sessions = "session" if count == 1 else "sessions"
+        problem = ("Cache's watcher does not ask about a launched session, so keep-warm "
+                   "does nothing for it" if count == 1 else
+                   "Cache's watcher does not ask about some launched sessions, so "
+                   "keep-warm does nothing for them")
         return Row(MODULE, KEEP_WARM, "warn",
                    f"cache's watcher does not ask about {count} launched {sessions} that "
                    "a watcher started now would ask about, so none of them is kept warm "
-                   "if it was launched with keep-warm; restart the watcher", RESTART)
+                   "if it was launched with keep-warm; restart the watcher",
+                   problem=problem, fix_words=RESTART,
+                   fix_command=list(RESTART_COMMAND))
     if launched:
         detail = "cache's timer asks about every launched session it times"
         if any(record.get("harness") == "codex" for record in launched):
@@ -1330,7 +1577,9 @@ def session_clock_row(cache: Any | None) -> Row | None:
         return Row(MODULE, SESSION_CLOCK, "warn",
                    f"the launch log could not be read ({exc}), so whether a live launch's "
                    "keep-warm or clear or compact at expiry waits on a session cache's "
-                   "watcher doesn't cover is not known")
+                   "watcher doesn't cover is not known",
+                   problem="The launch log could not be read, so whether cache's watcher "
+                           "covers the live launches is not known")
     uncovered = getattr(cache, "uncovered", None)
     entries = uncovered() if uncovered is not None else None
     if not waiting:
@@ -1345,12 +1594,19 @@ def session_clock_row(cache: Any | None) -> Row | None:
                    f"{count} live {launches} keep-warm on or a clear or compact at expiry "
                    "set, and the installed moxi-cache is too old to say which sessions its "
                    "watcher doesn't cover, so whether these act is not known; upgrade "
-                   "moxi-cache")
+                   "moxi-cache",
+                   problem="The installed cache is too old to say whether keep-warm and "
+                           "expiry settings act on live launches",
+                   fix_words="Upgrade moxi-cache")
     if entries is None:
         return Row(MODULE, SESSION_CLOCK, "warn",
                    f"{count} live {launches} keep-warm on or a clear or compact at expiry "
                    "set, and cache's watcher isn't reading, so whether it covers their "
-                   "sessions is not known; cache's own row says why", "moxi cache doctor")
+                   "sessions is not known; cache's own row says why",
+                   problem="Cache's watcher isn't reading, so whether it covers the live "
+                           "launches' sessions is not known",
+                   fix_words="See cache's own checks, which say why",
+                   fix_command=["moxi", "cache", "doctor"])
     named = [(launch, own) for launch in waiting
              if (own := _own_entries(launch, entries, cache))]
     if not named:
@@ -1358,7 +1614,9 @@ def session_clock_row(cache: Any | None) -> Row | None:
                    "cache's watcher covers the session of every live launch with keep-warm "
                    "on or a clear or compact at expiry set")
     return Row(MODULE, SESSION_CLOCK, "fail", _uncovered_words(named, cache),
-               cache.uncovered_fix([entry for _, own in named for entry in own]))
+               cache.uncovered_fix([entry for _, own in named for entry in own]),
+               problem="Cache's watcher doesn't cover a live launch's session, so its "
+                       "keep-warm or expiry setting can't act")
 
 
 def _waiting() -> list[tuple[store.LaunchRow, list[str], set[str]]]:

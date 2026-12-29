@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The doctor now explains every launcher problem in a plain sentence, with the remedy
+  in words and a command you can copy when it can be run on its own. The Modules page
+  shows the launcher's short line, and each of its four timers has a name and says
+  what it is for.
 - A self relaunch of a session on old Moxi code waits 3 minutes past a person's turn,
   where it waited 10. The same 3 minutes holds it after a client's use of the session,
   at the exit dialog too. A longer `relaunch.person_s` still wins, the normal 2 minutes

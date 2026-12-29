@@ -71,6 +71,7 @@ CLI = "moxi_launcher.cli:main"
 SUMMARY = ("Launch Claude Code, Codex and other harnesses' sessions from presets over a "
            "per-harness flag catalog, in this terminal, headless, in a slot or through "
            "turns' ACP host, and log every launch.")
+SHORT_SUMMARY = "launches sessions from presets"
 OPTIONAL = {
     "turns": "Readiness and the first turn: the brief or handoff is delivered as the "
              "session's first turn once it is ready, Codex session ids are learned, a Codex "
@@ -296,21 +297,27 @@ COMPONENTS = {
 }
 
 # The announcement's version, and the optional names it declares. Schema 3 brings a
-# timer's `stop`.
-ANNOUNCES = 3
+# timer's `stop`, and schema 6 each timer's words for a person (`title` and `purpose`).
+ANNOUNCES = 6
 #: The run queue's tick, every minute behind its switch. What a tick starts (a run's
 #: waiter and the harness under it) outlives the tick: `stop = "process"`.
 TIMERS = {
     "memory": {"command": "moxi-launcher-memory", "every": "1m",
-               "switch": "memory_warning.enabled", "doc": "check for a memory shortage"},
+               "switch": "memory_warning.enabled", "doc": "check for a memory shortage",
+               "title": "Memory shortage check",
+               "purpose": "Checks every minute whether this computer is running short "
+                          "of memory, and warns when it is."},
     "queue": {"command": "moxi-launcher-queue", "every": "1m",
               "switch": "queue.enabled", "stop": "process",
-              "doc": "run the next queued jobs that have room"},
+              "doc": "run the next queued jobs that have room",
+              "title": "Run queue",
+              "purpose": "Starts the next queued jobs that have room, once a minute."},
 }
 #: The watch's timer (`watch`, every 5 minutes) and the scratch sweep's timer (`scratch`,
 #: every 15 minutes), declared at run time because neither has a switch: a config file
 #: the gate can't read would stop a gated timer with the queue's, so each reads its own
-#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`).
+#: `*.enabled` setting itself (`moxi_launcher.watch`, `moxi_launcher.scratch`). Each
+#: carries its words for a person where it is declared.
 UNITS_FROM = "moxi_launcher.watch:declared"
 #: The launch log, the per-launch run files (prompt files and headless logs), the
 #: hash-named settings files of launches that keep skills, the handoff folder used when

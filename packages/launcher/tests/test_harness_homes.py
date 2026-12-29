@@ -100,7 +100,7 @@ def test_every_shipped_catalog_has_an_agent_test_row():
 def test_a_catalog_without_an_agent_test_row_warns_beside_a_removed_flag(monkeypatch):
     rows = doctor.harness_table.built_in()
     rows.pop("grok")
-    monkeypatch.setattr(doctor.harness_table, "known", lambda: rows)
+    monkeypatch.setattr(doctor.harness_table, "known", lambda env=None: rows)
     changed = SimpleNamespace(command="grok --help", removed=("--needed",), error=None,
                               version=None)
 
@@ -111,12 +111,25 @@ def test_a_catalog_without_an_agent_test_row_warns_beside_a_removed_flag(monkeyp
         ("catalog.grok", "fail"), ("catalog.grok.table", "warn")]
     assert "grok --help no longer lists --needed" in found[0].detail
     assert "catalog grok has no harnesses row naming its programs" in found[1].detail
+    # With no row in the table the harness goes by its own name.
+    assert found[0].problem == ("grok no longer has a flag the launcher sets, so a launch "
+                                "that sets it would be refused")
+    assert found[0].fix_words == ("Update moxi-launcher, or install the harness version "
+                                  "its catalog was checked against")
+    assert found[0].fix_command is None
+    assert found[1].problem == ("No harnesses row names this harness's programs, so its "
+                                "shells can't be told from yours")
+    assert found[1].fix_words == (
+        "Add a row that names its programs: moxi config set moxi harnesses --add "
+        "'{name = \"grok\", programs = [...]}'")
+    # The programs are the person's to fill in, so no command stands beside the words.
+    assert found[1].fix == found[1].fix_words and found[1].fix_command is None
 
 
 def test_an_uninstalled_catalog_keeps_its_table_warning(monkeypatch):
     rows = doctor.harness_table.built_in()
     rows.pop("grok")
-    monkeypatch.setattr(doctor.harness_table, "known", lambda: rows)
+    monkeypatch.setattr(doctor.harness_table, "known", lambda env=None: rows)
     help_ = catalog.load("grok").helps[0]
     diff = catalog.Diff("grok", (catalog.HelpDiff(help_, missing=True),))
 

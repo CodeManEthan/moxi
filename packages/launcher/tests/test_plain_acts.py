@@ -346,8 +346,8 @@ def test_a_shared_row_line_names_the_harnesses_that_have_it():
 
 
 @pytest.mark.parametrize("meta, hint", [
-    ("", "nothing to do now: an unknown flag needs --off-posture"),
-    ("passthrough = false\n", "nothing to do now: an unknown flag is refused")])
+    ("", "Nothing to do now: an unknown flag needs --off-posture"),
+    ("passthrough = false\n", "Nothing to do now: an unknown flag is refused")])
 def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
     kit.install(monkeypatch, meta=meta)
     gone = SimpleNamespace(command="toy --help", added=("--new",), gone=(), removed=(),
@@ -356,7 +356,9 @@ def test_the_doctor_hint_follows_passthrough(monkeypatch, meta, hint):
                            version=None, problems=(), not_found=False)
     monkeypatch.setattr(doctor, "_version", lambda d: "")
     row = doctor.catalog_row(diff)
-    assert row.state == "warn" and row.fix == hint
+    assert row.state == "warn"
+    assert row.problem == "toy has flags the launcher's catalog does not know yet"
+    assert row.fix_words == hint and row.fix == hint and row.fix_command is None
 
 
 def test_the_page_offers_no_resume_for_a_plain_launch(conn):
